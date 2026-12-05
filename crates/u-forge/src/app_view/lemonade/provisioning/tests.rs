@@ -204,6 +204,22 @@ async fn recheck_install_and_pull_only_when_still_missing() {
 }
 
 #[tokio::test]
+async fn incompatible_device_never_installs_or_pulls_a_gpu_only_chat_model() {
+    use u_forge_core::ChatDevice;
+    let f = Fixture::new(LemonadeOwnership::Embedded).await;
+    f.state.lock().backend = "installable";
+    let mut session = f.session().await.unwrap();
+    for device in [ChatDevice::Cpu, ChatDevice::Npu] {
+        let error = session
+            .prepare_chat(MODEL, &device, &AppConfig::default())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("cannot run"));
+    }
+    assert!(f.paths().is_empty());
+}
+
+#[tokio::test]
 async fn installing_guest_exposes_model_without_implicitly_pulling_it() {
     let f = Fixture::new(LemonadeOwnership::Embedded).await;
     {

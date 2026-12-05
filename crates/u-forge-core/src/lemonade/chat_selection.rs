@@ -6,6 +6,16 @@ use crate::ChatDevice;
 const GUFO: &str = "Qwen4-35B-A3B-Gufo";
 const LOOM: &str = "gemma-4-E4B-it-Loom";
 
+/// Recipe-level compatibility before Setup resolves a specific backend.
+pub fn recipe_supports_device(recipe: &str, device: &ChatDevice) -> bool {
+    match device {
+        ChatDevice::Auto => true,
+        ChatDevice::Cpu => recipe == "llamacpp",
+        ChatDevice::Gpu => matches!(recipe, "llamacpp" | "gufo" | "loom"),
+        ChatDevice::Npu => recipe == "flm",
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ChatPhase {
     Setup,

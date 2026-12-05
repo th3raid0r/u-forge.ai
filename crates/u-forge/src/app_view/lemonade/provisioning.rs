@@ -204,6 +204,10 @@ impl SetupSession {
             .ok_or_else(|| anyhow!("Selected chat model {id} is not in the current catalog"))?
             .recipe
             .clone();
+        ensure!(
+            u_forge_core::lemonade::chat_selection::recipe_supports_device(&recipe, device),
+            "Selected model {id} ({recipe}) cannot run on {device:?}; recheck the model and device"
+        );
         let preference = match recipe.as_str() {
             "gufo" => vec!["rocm".into()],
             "loom" => vec!["hrx".into()],

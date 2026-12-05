@@ -1164,14 +1164,6 @@ fn select_preferred_llm_index(
     preferred_device: u_forge_core::ChatDevice,
     explicit_model: Option<&str>,
 ) -> (usize, Option<String>) {
-    if let Some(explicit_model) = explicit_model
-        && let Some(index) = models
-            .iter()
-            .position(|model| model.model_id == explicit_model)
-    {
-        return (index, None);
-    }
-
     let requested = match preferred_device {
         u_forge_core::ChatDevice::Auto => None,
         u_forge_core::ChatDevice::Gpu => Some("gpu"),
@@ -1186,6 +1178,26 @@ fn select_preferred_llm_index(
             .min_by_key(|(_, model)| matches!(model.recipe.as_str(), "loom" | "gufo"))
             .map(|(index, _)| index)
     };
+    if let Some(pin) = explicit_model
+        && let Some(index) = models.iter().position(|model| model.model_id == pin)
+    {
+        let actual = selected_model_device(&models[index]);
+        if let Some(device) = requested.filter(|&device| device != actual) {
+            // Keep the saved pin intact. Prefer a runnable profile on the
+            // requested device; use the pin there only if its device matches.
+            let fallback = first_on_device(device).unwrap_or(index);
+            let model = &models[fallback];
+            return (
+                fallback,
+                Some(format!(
+                    "configured model {pin} runs on {actual}, not the preferred device {device}; using {} on {}",
+                    model.model_id,
+                    selected_model_device(model)
+                )),
+            );
+        }
+        return (index, None);
+    }
     let index = requested
         .and_then(first_on_device)
         .or_else(|| ["gpu", "npu", "cpu"].into_iter().find_map(first_on_device))
@@ -1405,6 +1417,29 @@ mod tests {
             let chat = prepare_lemonade_chat(connection, catalog, config);
             chat.models[chat.preferred_idx].clone()
         };
+        // Installed AMD software is not evidence of usable AMD hardware.
+        for (devices, backend, temperature) in [
+            (
+                serde_json::json!({"nvidia_gpu":[{"available":true}]}),
+                "cuda",
+                0.25,
+            ),
+            (
+                serde_json::json!({"amd_gpu":[{"available":true}]}),
+                "cpu",
+                0.8,
+            ),
+            (serde_json::json!({"cpu":{"available":true}}), "cpu", 0.8),
+        ] {
+            let mut other = catalog.clone();
+            other.amd_devices =
+                AmdDevices::from_system_info(&serde_json::json!({"devices":devices}));
+            other.backends[0].backend = backend.into();
+            let profile = activation(&other, &config);
+            assert_eq!(profile.recipe, "llamacpp");
+            assert_eq!(profile.backend.as_deref(), Some(backend));
+            assert_eq!(profile.sampling.temperature, Some(temperature));
+        }
         config.lemonade.hardware_profile_initialized = false;
         catalog.backends[1].state = "action_required".into();
         catalog.backends[2].state = "action_required".into();
@@ -1438,6 +1473,30 @@ mod tests {
         let selected = activation(&catalog, &config);
         assert_eq!(selected.model_id, "old-pin");
         assert_eq!(selected.sampling.temperature, Some(0.8));
+
+        // A legacy conflicting pin must not silently move CPU chat to GPU.
+        config.chat.cpu.model = Some("Qwen4-35B-A3B-Gufo".into());
+        for cpu_available in [true, false] {
+            catalog.models[0].downloaded = cpu_available;
+            let profile = activation(&catalog, &config);
+            let (id, temp) = if cpu_available {
+                ("old-pin", 0.8)
+            } else {
+                ("Qwen4-35B-A3B-Gufo", 0.25)
+            };
+            assert_eq!(profile.model_id, id);
+            assert_eq!(profile.sampling.temperature, Some(temp));
+            assert!(
+                profile
+                    .effective_limits
+                    .unwrap()
+                    .diagnostics
+                    .iter()
+                    .any(|d| d
+                        .contains("Qwen4-35B-A3B-Gufo runs on gpu, not the preferred device cpu")
+                        && d.contains(&format!("using {id} on ")))
+            );
+        }
     }
 
     #[test]

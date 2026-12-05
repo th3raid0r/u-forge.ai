@@ -176,9 +176,15 @@ struct ChatChoice {
 }
 
 impl ChatChoice {
-    fn from_catalog(catalog: &LemonadeServerCatalog) -> Vec<Self> {
+    fn from_catalog(catalog: &LemonadeServerCatalog, device: &ChatDevice) -> Vec<Self> {
         setup_chat_models(catalog)
             .into_iter()
+            .filter(|model| {
+                u_forge_core::lemonade::chat_selection::recipe_supports_device(
+                    &model.recipe,
+                    device,
+                )
+            })
             .map(|model| Self {
                 id: model.id.clone(),
                 recipe: model.recipe.clone(),
@@ -244,7 +250,6 @@ impl SetupPanel {
         high_quality_embedding: bool,
         npu_embedding_enabled: bool,
     ) -> Self {
-        let chat_models = ChatChoice::from_catalog(catalog);
         let component_rows = component_rows(catalog, high_quality_embedding, npu_embedding_enabled);
         let mut panel = Self {
             ownership,
@@ -253,7 +258,7 @@ impl SetupPanel {
             backend_rows: backend_rows(catalog),
             show_all_backends: false,
             component_rows,
-            chat_models,
+            chat_models: Vec::new(),
             selected_chat: None,
             chat: chat.clone(),
             chat_diagnostic: None,
@@ -303,7 +308,6 @@ impl SetupPanel {
     pub(crate) fn refresh_catalog(&mut self, catalog: &LemonadeServerCatalog) {
         self.catalog = catalog.clone();
         self.backend_rows = backend_rows(catalog);
-        self.chat_models = ChatChoice::from_catalog(catalog);
         self.refresh_chat_choice();
         self.pending_confirmation = None;
         self.component_rows = component_rows(
@@ -315,6 +319,7 @@ impl SetupPanel {
 
     fn refresh_chat_choice(&mut self) {
         use u_forge_core::lemonade::chat_selection::{ChatPhase, recommend_chat};
+        self.chat_models = ChatChoice::from_catalog(&self.catalog, &self.chat.preferred_device);
         let choices = &self.chat_models;
         let pin = self.chat.active_device_config().model.as_deref();
         let recommendation = recommend_chat(
@@ -324,17 +329,12 @@ impl SetupPanel {
             pin,
         );
         self.chat_diagnostic = recommendation.diagnostic;
-        let matches_device = |m: &ChatChoice| match self.chat.preferred_device {
-            ChatDevice::Npu => m.recipe == "flm",
-            ChatDevice::Cpu => m.recipe == "llamacpp",
-            ChatDevice::Gpu => m.recipe != "flm",
-            ChatDevice::Auto => true,
-        };
         self.selected_chat = if let Some(id) = pin {
             let found = choices.iter().position(|m| m.id == id);
             if found.is_none() {
                 self.chat_diagnostic = Some(format!(
-                    "Configured model {id} is unavailable. Recheck or select a replacement to continue."
+                    "Configured model {id} is unavailable for {}. Recheck, change device or select a replacement to continue.",
+                    device_text(&self.chat.preferred_device)
                 ));
             }
             found
@@ -348,7 +348,6 @@ impl SetupPanel {
                         .enumerate()
                         .min_by_key(|(_, m)| {
                             (
-                                !matches_device(m),
                                 // Non-default AMD models remain available for explicit picking.
                                 matches!(m.recipe.as_str(), "gufo" | "loom"),
                                 !m.is_recommended(),
@@ -1736,6 +1735,22 @@ mod tests {
         assert!(!auto.is_complete());
         assert_eq!(id(&pinned), "existing");
         assert!(pinned.show_advanced_models);
+        auto.cycle_device(); // GPU
+        assert_eq!(id(&auto), "Qwen4-35B-A3B-Gufo");
+        auto.cycle_device(); // NPU, no FLM in this catalog
+        assert!(auto.chat_models.is_empty());
+        assert!(auto.setup_request().is_err());
+        auto.cycle_device(); // CPU
+        assert_eq!(auto.chat_models.len(), 1);
+        assert_eq!(auto.setup_request().unwrap().chat_model, "existing");
+        auto.chat.cpu.model = Some("gemma-4-E4B-it-Loom".into());
+        auto.refresh_catalog(&catalog);
+        assert!(
+            auto.setup_request()
+                .unwrap_err()
+                .contains("unavailable for CPU")
+        );
+        auto.cycle_device(); // Auto
         catalog.models.pop(); // Guests are hidden until installed.
         auto.refresh_catalog(&catalog);
         pinned.refresh_catalog(&catalog);

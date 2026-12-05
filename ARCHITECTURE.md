@@ -181,7 +181,11 @@ offer an installable choice; startup only activates an installed engine with
 downloaded weights. Setup provisions the displayed choice only on request;
 accepting an automatic choice does not pin it. Only choosing a model in the
 picker sets a pin. If a saved pin disappears, Setup waits for rediscovery or
-explicit replacement rather than provisioning a substitute.
+explicit replacement rather than provisioning a substitute. CPU and NPU
+Setup profiles cannot select GPU-only recipes. If an existing pin conflicts
+with its preferred device at startup, use a model on that device if possible,
+otherwise keep the runnable pin. Report the effective choice without rewriting
+the profile.
 
 **Hardware capability mapping:**
 
