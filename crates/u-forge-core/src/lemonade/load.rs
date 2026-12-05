@@ -235,7 +235,7 @@ pub async fn load_model_for_recipe_with_connection(
     // The /load endpoint returns a JSON object; we don't need its contents —
     // error_for_status() inside post_json() is the signal we care about.
     let _: serde_json::Value = client
-        .post_json_load("/load", &body)
+        .post_model_load(&body)
         .await
         .with_context(|| format!("Failed to load model '{model_name}' via Lemonade Server"))?;
 

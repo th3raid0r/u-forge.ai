@@ -180,16 +180,13 @@ impl Model {
             // Device is a recipe option on /load, not a custom llama-server arg.
             // Keep the experiment-specific per-device binding out of app wiring.
             let _: Value = LemonadeHttpClient::from_connection(connection.clone())
-                .post_json_load(
-                    "/load",
-                    &json!({
-                        "model_name": self.id,
-                        "ctx_size": options.ctx_size,
-                        "llamacpp_backend": options.llamacpp_backend,
-                        "llamacpp_args": options.llamacpp_args,
-                        "llamacpp_device": device,
-                    }),
-                )
+                .post_model_load(&json!({
+                    "model_name": self.id,
+                    "ctx_size": options.ctx_size,
+                    "llamacpp_backend": options.llamacpp_backend,
+                    "llamacpp_args": options.llamacpp_args,
+                    "llamacpp_device": device,
+                }))
                 .await?;
         } else {
             load_model_for_recipe_with_connection(
