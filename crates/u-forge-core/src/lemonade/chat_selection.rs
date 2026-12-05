@@ -87,7 +87,18 @@ pub fn recommend_chat(
             }
             missing.push(format!("{id} is not downloaded"));
         } else {
-            missing.push(format!("{id} is not in the chat catalog"));
+            let install_hint = if phase == ChatPhase::Setup
+                && recipe == "gufo"
+                && catalog
+                    .backends
+                    .iter()
+                    .any(|b| b.recipe == "gufo" && b.backend == "rocm" && b.state == "installable")
+            {
+                ". Install gufo:rocm on the Backends page to expose its guest catalog (model download is separate)"
+            } else {
+                ""
+            };
+            missing.push(format!("{id} is not in the chat catalog{install_hint}"));
         }
     }
     if !missing.is_empty() {

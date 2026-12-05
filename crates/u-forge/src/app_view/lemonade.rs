@@ -653,7 +653,7 @@ impl AppView {
         if let Err(error) = next_config.persist_lemonade_setup(
             request.high_quality_embedding,
             request.preferred_device.clone(),
-            &request.chat_model,
+            request.chat_pin.as_deref(),
             request.reasoning_control,
         ) {
             self.setup_panel.update(cx, |panel, cx| {
@@ -665,16 +665,8 @@ impl AppView {
         next_config.embedding.high_quality_embedding = request.high_quality_embedding;
         next_config.chat.preferred_device = request.preferred_device.clone();
         next_config.chat.reasoning_control = request.reasoning_control;
-        match request.preferred_device {
-            u_forge_core::ChatDevice::Auto | u_forge_core::ChatDevice::Gpu => {
-                next_config.chat.gpu.model = Some(request.chat_model.clone())
-            }
-            u_forge_core::ChatDevice::Npu => {
-                next_config.chat.npu.model = Some(request.chat_model.clone())
-            }
-            u_forge_core::ChatDevice::Cpu => {
-                next_config.chat.cpu.model = Some(request.chat_model.clone())
-            }
+        if let Some(pin) = &request.chat_pin {
+            next_config.chat.active_device_config_mut().model = Some(pin.clone());
         }
         self.state.app_config = Arc::new(next_config.clone());
 
@@ -1028,16 +1020,9 @@ impl AppView {
         let mut setup = SetupPanel::new(
             metadata.connection.ownership(),
             &metadata.catalog,
-            self.state
-                .app_config
-                .chat
-                .active_device_config()
-                .model
-                .as_deref(),
+            &self.state.app_config.chat,
             setup_hq_default,
             self.state.app_config.embedding.standard.npu_enabled,
-            self.state.app_config.chat.preferred_device.clone(),
-            self.state.app_config.chat.reasoning_control,
         )
         .with_schema_loaded(self.state.schema_loaded)
         .with_startup_timeline(self.startup.clone());
@@ -1420,6 +1405,13 @@ mod tests {
             let chat = prepare_lemonade_chat(connection, catalog, config);
             chat.models[chat.preferred_idx].clone()
         };
+        config.lemonade.hardware_profile_initialized = false;
+        catalog.backends[1].state = "action_required".into();
+        catalog.backends[2].state = "action_required".into();
+        assert!(config.initialize_hardware_profile(&catalog));
+        assert_eq!(activation(&catalog, &config).model_id, "old-pin");
+        catalog.backends[1].state = "installed".into();
+        catalog.backends[2].state = "installed".into();
         let selected = activation(&catalog, &config);
         assert_eq!(selected.model_id, "Qwen4-35B-A3B-Gufo");
         assert_eq!(selected.recipe, "gufo");

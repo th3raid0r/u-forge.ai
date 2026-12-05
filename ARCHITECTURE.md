@@ -172,13 +172,16 @@ InferenceQueueBuilder::new()
 - `loom` and `gufo` chat recipes → `"gpu"` (no `llamacpp_backend` override)
 - other recipes (e.g. `whispercpp`, `kokoro`) → recipe name
 
-Fresh profiles leave the GPU chat model unpinned. For GPU/Auto, Setup and
+Fresh profiles keep the chat device on Auto across hardware discovery and leave
+the GPU chat model unpinned. For GPU/Auto, Setup and
 startup prefer `Qwen4-35B-A3B-Gufo` on eligible XDNA + AMD GPU systems,
 then `gemma-4-E4B-it-Loom` on eligible AMD GPUs. Both consult device
 availability/family, the exact backend state and the chat catalog. Setup may
 offer an installable choice; startup only activates an installed engine with
-downloaded weights. A saved model takes precedence. Neither discovery nor
-recommendation initiates a chat model download.
+downloaded weights. Setup provisions the displayed choice only on request;
+accepting an automatic choice does not pin it. Only choosing a model in the
+picker sets a pin. If a saved pin disappears, Setup waits for rediscovery or
+explicit replacement rather than provisioning a substitute.
 
 **Hardware capability mapping:**
 

@@ -859,6 +859,14 @@ impl ChatConfig {
         }
     }
 
+    pub fn active_device_config_mut(&mut self) -> &mut ChatDeviceConfig {
+        match self.preferred_device {
+            ChatDevice::Auto | ChatDevice::Gpu => &mut self.gpu,
+            ChatDevice::Npu => &mut self.npu,
+            ChatDevice::Cpu => &mut self.cpu,
+        }
+    }
+
     fn default_system_prompt() -> String {
         "You are a knowledgeable assistant for a TTRPG worldbuilding tool. \
          Answer questions accurately based on the provided knowledge graph context. \
@@ -1246,18 +1254,7 @@ impl AppConfig {
         } else {
             GpuRuntimePreference::Vulkan
         };
-        let chat_gpu = ["loom", "gufo"].iter().any(|recipe| {
-            crate::lemonade::chat_selection::ChatPhase::Setup.amd_recipe_ready(catalog, recipe)
-        });
-        if self.chat.preferred_device == ChatDevice::Auto && self.chat.gpu.model.is_none() {
-            self.chat.preferred_device = if gpu || chat_gpu {
-                ChatDevice::Gpu
-            } else if npu {
-                ChatDevice::Npu
-            } else {
-                ChatDevice::Cpu
-            };
-        }
+        // Chat Auto follows live discovery, including after a backend Recheck.
         self.lemonade.hardware_profile_initialized = true;
         true
     }
@@ -1280,7 +1277,7 @@ impl AppConfig {
         &self,
         high_quality_embedding: bool,
         preferred_device: ChatDevice,
-        selected_chat_model: &str,
+        chat_pin: Option<&str>,
         reasoning_control: ReasoningControl,
     ) -> Result<PathBuf> {
         use toml_edit::{DocumentMut, Item, Table, value};
@@ -1313,14 +1310,17 @@ impl AppConfig {
             ReasoningControl::Request => "request",
             ReasoningControl::Reload => "reload",
         });
-        let device_section = if device == "auto" { "gpu" } else { device };
-        if document["chat"]
-            .get(device_section)
-            .is_none_or(|item| !item.is_table())
-        {
-            document["chat"][device_section] = Item::Table(Table::new());
+        // An automatic provisioning target is not a model preference.
+        if let Some(pin) = chat_pin {
+            let section = if device == "auto" { "gpu" } else { device };
+            if document["chat"]
+                .get(section)
+                .is_none_or(|item| !item.is_table())
+            {
+                document["chat"][section] = Item::Table(Table::new());
+            }
+            document["chat"][section]["model"] = value(pin);
         }
-        document["chat"][device_section]["model"] = value(selected_chat_model);
 
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -1763,15 +1763,19 @@ mod tests {
             .persist_lemonade_setup(
                 true,
                 ChatDevice::Npu,
-                "chat-model-FLM",
+                Some("chat-model-FLM"),
                 ReasoningControl::Reload,
             )
             .unwrap();
         assert_eq!(written, path);
+        config
+            .persist_lemonade_setup(false, ChatDevice::Auto, None, ReasoningControl::Reload)
+            .unwrap();
         let text = std::fs::read_to_string(written).unwrap();
+        assert!(!text.contains("[chat.gpu]"));
         assert!(text.contains("# keep this comment"));
         assert!(text.contains("unknown = 42"));
-        assert!(text.contains("preferred_device = \"npu\""));
+        assert!(text.contains("preferred_device = \"auto\""));
         assert!(text.contains("reasoning_control = \"reload\""));
         assert!(text.contains("model = \"chat-model-FLM\""));
     }
@@ -2043,7 +2047,7 @@ cpu_enabled = false
             config.models.default_gpu_runtime,
             GpuRuntimePreference::Vendor
         );
-        assert_eq!(config.chat.preferred_device, ChatDevice::Gpu);
+        assert_eq!(config.chat.preferred_device, ChatDevice::Auto);
     }
 
     #[test]
@@ -2060,7 +2064,7 @@ cpu_enabled = false
             config.models.default_gpu_runtime,
             GpuRuntimePreference::Vulkan
         );
-        assert_eq!(config.chat.preferred_device, ChatDevice::Gpu);
+        assert_eq!(config.chat.preferred_device, ChatDevice::Auto);
         assert!(!config.embedding.standard.npu_enabled);
     }
 

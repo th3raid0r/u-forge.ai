@@ -220,6 +220,11 @@ async fn installing_guest_exposes_model_without_implicitly_pulling_it() {
     assert_eq!(session.catalog.models[0].id, MODEL);
     assert!(!session.catalog.models[0].downloaded);
     assert_eq!(f.paths(), ["/v1/install"]);
+    drop(session);
+    // A separate user request after rediscovery may now download that model.
+    assert!(f.provision().await.unwrap());
+    assert!(!f.provision().await.unwrap());
+    assert_eq!(f.paths(), ["/v1/install", "/v1/pull"]);
 }
 
 #[tokio::test]

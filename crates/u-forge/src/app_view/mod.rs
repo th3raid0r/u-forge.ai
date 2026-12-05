@@ -1036,11 +1036,9 @@ impl AppView {
             SetupPanel::new(
                 LemonadeOwnership::External,
                 &LemonadeServerCatalog::default(),
-                app_config.chat.active_device_config().model.as_deref(),
+                &app_config.chat,
                 setup_hq_default,
                 app_config.embedding.standard.npu_enabled,
-                app_config.chat.preferred_device.clone(),
-                app_config.chat.reasoning_control,
             )
             .with_schema_loaded(schema_loaded)
             .with_startup_timeline(setup_timeline)
