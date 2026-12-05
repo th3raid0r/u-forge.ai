@@ -257,8 +257,11 @@ impl AvailableModel {
     }
 
     fn uses_gpu(&self) -> bool {
-        self.recipe == "llamacpp"
-            && u_forge_core::lemonade::selector::is_gpu_backend(self.backend.as_deref())
+        self.device_slot() == Some("gpu")
+    }
+
+    fn device_slot(&self) -> Option<&'static str> {
+        u_forge_core::lemonade::selector::chat_device_slot(&self.recipe, self.backend.as_deref())
     }
 
     /// Keep registry identifiers recognizable while removing packaging noise
@@ -276,12 +279,10 @@ impl AvailableModel {
     }
 
     fn device_label(&self) -> &'static str {
-        match self.recipe.as_str() {
-            "flm" => "NPU",
-            "llamacpp" => match self.backend.as_deref() {
-                Some("cuda" | "rocm" | "vulkan" | "metal") => "GPU",
-                _ => "CPU",
-            },
+        match self.device_slot() {
+            Some("gpu") => "GPU",
+            Some("npu") => "NPU",
+            Some("cpu") => "CPU",
             _ => "",
         }
     }
@@ -461,14 +462,7 @@ impl ChatPanel {
     fn selected_runtime_profile(&self) -> Option<LemonadeRuntimeProfile> {
         let model = self.available_models.get(self.selected_model_idx)?;
         let reasoning_enabled = self.reasoning_enabled && model.reasoning_capable;
-        let device = match model.recipe.as_str() {
-            "flm" => Some("npu".to_string()),
-            "llamacpp" => Some(match model.backend.as_deref() {
-                Some("cuda" | "rocm" | "vulkan" | "metal") => "gpu".to_string(),
-                _ => "cpu".to_string(),
-            }),
-            _ => None,
-        };
+        let device = model.device_slot().map(str::to_owned);
         Some(
             LemonadeRuntimeProfile::new(
                 model.model_id.clone(),

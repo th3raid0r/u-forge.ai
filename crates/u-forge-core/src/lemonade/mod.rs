@@ -27,6 +27,7 @@ use std::sync::Arc;
 pub mod catalog;
 pub mod chat;
 mod chat_run;
+pub mod chat_selection;
 pub(crate) mod client;
 pub mod duplicate_guard;
 pub mod embedded;

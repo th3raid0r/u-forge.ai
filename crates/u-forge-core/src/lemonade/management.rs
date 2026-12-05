@@ -250,8 +250,10 @@ pub fn chat_component_state(
     let Some(model) = catalog.models.iter().find(|model| model.id == model_id) else {
         return SetupComponentState::Missing;
     };
-    if !matches!(model.recipe.as_str(), "llamacpp" | "flm") || !model.labels.contains("chat") {
-        return SetupComponentState::Conflict(format!("{model_id} is not a chat model"));
+    if !is_setup_chat_model(catalog, model) {
+        return SetupComponentState::Conflict(format!(
+            "{model_id} is not a supported chat model on this server"
+        ));
     }
     if model.downloaded {
         SetupComponentState::Ready
@@ -309,10 +311,13 @@ pub fn setup_chat_models(catalog: &LemonadeServerCatalog) -> Vec<&CatalogModel> 
     catalog
         .models
         .iter()
-        .filter(|model| {
-            matches!(model.recipe.as_str(), "llamacpp" | "flm") && model.labels.contains("chat")
-        })
+        .filter(|model| is_setup_chat_model(catalog, model))
         .collect()
+}
+
+fn is_setup_chat_model(catalog: &LemonadeServerCatalog, model: &CatalogModel) -> bool {
+    matches!(model.recipe.as_str(), "llamacpp" | "flm" | "loom" | "gufo")
+        && super::chat_selection::ChatPhase::Setup.allows(catalog, model)
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]

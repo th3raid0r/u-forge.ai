@@ -145,11 +145,26 @@ struct ChatChoice {
     id: String,
     recipe: String,
     downloaded: bool,
+    size_gb: Option<f64>,
     tools: bool,
     reasoning: bool,
 }
 
 impl ChatChoice {
+    fn from_catalog(catalog: &LemonadeServerCatalog) -> Vec<Self> {
+        setup_chat_models(catalog)
+            .into_iter()
+            .map(|model| Self {
+                id: model.id.clone(),
+                recipe: model.recipe.clone(),
+                downloaded: model.downloaded,
+                size_gb: model.size_gb,
+                tools: model.supports_tool_calling(),
+                reasoning: model.supports_reasoning(),
+            })
+            .collect()
+    }
+
     fn is_recommended(&self) -> bool {
         self.tools && self.reasoning
     }
@@ -176,6 +191,8 @@ pub(crate) struct SetupPanel {
     component_rows: Vec<ComponentRow>,
     chat_models: Vec<ChatChoice>,
     selected_chat: usize,
+    chat_pin: Option<String>,
+    chat_diagnostic: Option<String>,
     show_advanced_models: bool,
     chat_dropdown_open: bool,
     high_quality_embedding: bool,
@@ -205,30 +222,9 @@ impl SetupPanel {
         preferred_device: ChatDevice,
         reasoning_control: ReasoningControl,
     ) -> Self {
-        let chat_models: Vec<_> = setup_chat_models(catalog)
-            .into_iter()
-            .map(|model| ChatChoice {
-                id: model.id.clone(),
-                recipe: model.recipe.clone(),
-                downloaded: model.downloaded,
-                tools: model.supports_tool_calling(),
-                reasoning: model.supports_reasoning(),
-            })
-            .collect();
-        let saved_selection = selected_chat_model
-            .and_then(|selected| chat_models.iter().position(|model| model.id == selected));
-        let selected_chat = saved_selection
-            .filter(|index| chat_models[*index].is_recommended())
-            .or_else(|| {
-                chat_models
-                    .iter()
-                    .position(|model| model.is_recommended() && model.downloaded)
-            })
-            .or_else(|| chat_models.iter().position(ChatChoice::is_recommended))
-            .unwrap_or(0);
-        let show_advanced_models = !chat_models.iter().any(ChatChoice::is_recommended);
+        let chat_models = ChatChoice::from_catalog(catalog);
         let component_rows = component_rows(catalog, high_quality_embedding, npu_embedding_enabled);
-        Self {
+        let mut panel = Self {
             ownership,
             catalog: catalog.clone(),
             page: SetupPage::Backends,
@@ -236,8 +232,10 @@ impl SetupPanel {
             show_all_backends: false,
             component_rows,
             chat_models,
-            selected_chat,
-            show_advanced_models,
+            selected_chat: 0,
+            chat_pin: selected_chat_model.map(str::to_owned),
+            chat_diagnostic: None,
+            show_advanced_models: false,
             chat_dropdown_open: false,
             high_quality_embedding,
             npu_embedding_enabled,
@@ -250,7 +248,9 @@ impl SetupPanel {
             has_schema: false,
             external_confirmation_armed: false,
             startup: None,
-        }
+        };
+        panel.refresh_chat_choice();
+        panel
     }
 
     pub(crate) fn with_startup_timeline(mut self, startup: StartupTimeline) -> Self {
@@ -283,39 +283,71 @@ impl SetupPanel {
     pub(crate) fn refresh_catalog(&mut self, catalog: &LemonadeServerCatalog) {
         self.catalog = catalog.clone();
         self.backend_rows = backend_rows(catalog);
-        let selected = self
-            .chat_models
-            .get(self.selected_chat)
-            .map(|model| model.id.clone());
-        self.chat_models = setup_chat_models(catalog)
-            .into_iter()
-            .map(|model| ChatChoice {
-                id: model.id.clone(),
-                recipe: model.recipe.clone(),
-                downloaded: model.downloaded,
-                tools: model.supports_tool_calling(),
-                reasoning: model.supports_reasoning(),
-            })
-            .collect();
-        self.selected_chat = selected
-            .as_deref()
-            .and_then(|id| self.chat_models.iter().position(|model| model.id == id))
-            .filter(|index| self.show_advanced_models || self.chat_models[*index].is_recommended())
-            .or_else(|| {
-                self.chat_models
-                    .iter()
-                    .position(|model| model.is_recommended() && model.downloaded)
-            })
-            .or_else(|| self.chat_models.iter().position(ChatChoice::is_recommended))
-            .unwrap_or(0);
-        if !self.chat_models.iter().any(ChatChoice::is_recommended) {
-            self.show_advanced_models = true;
-        }
+        self.chat_models = ChatChoice::from_catalog(catalog);
+        self.refresh_chat_choice();
+        self.external_confirmation_armed = false;
         self.component_rows = component_rows(
             catalog,
             self.high_quality_embedding,
             self.npu_embedding_enabled,
         );
+    }
+
+    fn refresh_chat_choice(&mut self) {
+        use u_forge_core::lemonade::chat_selection::{ChatPhase, recommend_chat};
+        let choices = &self.chat_models;
+        let recommendation = recommend_chat(
+            &self.catalog,
+            ChatPhase::Setup,
+            &self.preferred_device,
+            self.chat_pin.as_deref(),
+        );
+        self.chat_diagnostic = recommendation.diagnostic;
+        let pin = self
+            .chat_pin
+            .as_deref()
+            .and_then(|id| choices.iter().position(|m| m.id == id));
+        if pin.is_none()
+            && let Some(id) = &self.chat_pin
+        {
+            self.chat_diagnostic = Some(format!(
+                "Configured model {id} is unavailable; showing available chat choices."
+            ));
+        }
+        let matches_device = |m: &ChatChoice| match self.preferred_device {
+            ChatDevice::Npu => m.recipe == "flm",
+            ChatDevice::Cpu => m.recipe == "llamacpp",
+            ChatDevice::Gpu => m.recipe != "flm",
+            ChatDevice::Auto => true,
+        };
+        self.selected_chat = pin
+            .or_else(|| {
+                choices
+                    .iter()
+                    .position(|m| Some(m.id.as_str()) == recommendation.model)
+            })
+            .or_else(|| {
+                choices
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, m)| {
+                        (
+                            !matches_device(m),
+                            // Non-default AMD models remain available for explicit picking.
+                            matches!(m.recipe.as_str(), "gufo" | "loom"),
+                            !m.is_recommended(),
+                            !m.downloaded,
+                        )
+                    })
+                    .map(|(i, _)| i)
+            })
+            .unwrap_or(0);
+        if choices
+            .get(self.selected_chat)
+            .is_some_and(|m| !m.is_recommended())
+        {
+            self.show_advanced_models = true;
+        }
     }
 
     pub(crate) fn set_downloads(&mut self, value: &serde_json::Value) {
@@ -354,19 +386,8 @@ impl SetupPanel {
             ChatDevice::Npu => ChatDevice::Cpu,
             ChatDevice::Cpu => ChatDevice::Auto,
         };
-        let preferred_recipe = match self.preferred_device {
-            ChatDevice::Npu => Some("flm"),
-            ChatDevice::Gpu | ChatDevice::Cpu => Some("llamacpp"),
-            ChatDevice::Auto => None,
-        };
-        if let Some(recipe) = preferred_recipe
-            && let Some(index) = self
-                .chat_models
-                .iter()
-                .position(|model| model.recipe == recipe)
-        {
-            self.selected_chat = index;
-        }
+        self.chat_pin = None;
+        self.refresh_chat_choice();
         self.external_confirmation_armed = false;
         cx.notify();
     }
@@ -510,6 +531,7 @@ fn recipe_capabilities(recipe: &str) -> &'static [BackendCapability] {
             BackendCapability::Embeddings,
             BackendCapability::SpeechToText,
         ],
+        "gufo" | "loom" => &[BackendCapability::Chat],
         "vllm" => &[
             BackendCapability::Chat,
             BackendCapability::ConcurrentServing,
@@ -566,7 +588,7 @@ fn recipe_description(recipe: &str) -> &'static str {
 fn friendly_device(device: &str) -> String {
     match device {
         "amd_igpu" => "AMD iGPU".to_string(),
-        "amd_dgpu" => "AMD GPU".to_string(),
+        "amd_gpu" | "amd_dgpu" => "AMD GPU".to_string(),
         "amd_npu" => "AMD NPU".to_string(),
         "nvidia_gpu" => "NVIDIA GPU".to_string(),
         "apple_gpu" => "Apple GPU".to_string(),
@@ -677,10 +699,12 @@ fn component_rows(
 }
 
 fn recipe_has_installed_backend(catalog: &LemonadeServerCatalog, recipe: &str) -> bool {
-    catalog
-        .backends
-        .iter()
-        .any(|backend| backend.recipe == recipe && backend.state == "installed")
+    use u_forge_core::lemonade::chat_selection::ChatPhase;
+    ChatPhase::Activation.amd_recipe_ready(catalog, recipe)
+        && catalog
+            .backends
+            .iter()
+            .any(|backend| backend.recipe == recipe && backend.state == "installed")
 }
 
 fn backend_requirement_text(catalog: &LemonadeServerCatalog, recipe: &str) -> String {
@@ -774,14 +798,18 @@ fn device_text(device: &ChatDevice) -> &'static str {
 
 fn chat_choice_label(model: &ChatChoice) -> String {
     format!(
-        "{} · {} · {}{}{}",
+        "{} · {} · {}{}{}{}",
         model.id,
         model.recipe,
         if model.downloaded {
-            "ready"
+            "downloaded"
         } else {
             "download"
         },
+        model
+            .size_gb
+            .map(|size| format!(" {size:.1} GB"))
+            .unwrap_or_default(),
         if model.tools { " · tools" } else { "" },
         if model.reasoning { " · thinking" } else { "" },
     )
@@ -997,6 +1025,8 @@ impl Render for SetupPanel {
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
                             this.selected_chat = index;
+                            this.chat_pin = Some(this.chat_models[index].id.clone());
+                            this.chat_diagnostic = None;
                             this.chat_dropdown_open = false;
                             this.external_confirmation_armed = false;
                             cx.notify();
@@ -1298,6 +1328,8 @@ impl Render for SetupPanel {
                                     this.chat_models.iter().position(ChatChoice::is_recommended)
                             {
                                 this.selected_chat = index;
+                                this.chat_pin = Some(this.chat_models[index].id.clone());
+                                this.chat_diagnostic = None;
                             }
                             this.chat_dropdown_open = false;
                             this.external_confirmation_armed = false;
@@ -1386,6 +1418,9 @@ impl Render for SetupPanel {
                     ),
             )
             .child(div().h(px(1.0)).bg(rgb(0x45475a)))
+            .when_some(self.chat_diagnostic.clone(), |panel, diagnostic| {
+                panel.child(diagnostic)
+            })
             .child("Server-owned downloads")
             .child(if self.downloads.is_empty() {
                 div().text_color(rgba(0x6c7086ff)).child("No active jobs")
@@ -1577,7 +1612,7 @@ mod tests {
         let panel = SetupPanel::new(
             LemonadeOwnership::Embedded,
             &catalog,
-            Some("plain"),
+            None,
             false,
             false,
             ChatDevice::Auto,
@@ -1586,6 +1621,94 @@ mod tests {
 
         assert_eq!(panel.chat_models[panel.selected_chat].id, "recommended");
         assert!(!panel.show_advanced_models);
+    }
+
+    #[test]
+    fn setup_recommends_installable_amd_models_without_overriding_a_pin() {
+        use u_forge_core::lemonade::{InstalledBackend, system_info::AmdDevices};
+        let mut catalog = LemonadeServerCatalog {
+            models: vec![chat_model("existing", &[], true)],
+            amd_devices: AmdDevices::from_system_info(&serde_json::json!({"devices":{
+                "amd_gpu":[{"available":true,"family":"gfx1151"}],
+                "amd_npu":{"available":true,"family":"XDNA2"}
+            }})),
+            ..Default::default()
+        };
+        for (recipe, backend, id) in [
+            ("loom", "hrx", "gemma-4-E4B-it-Loom"),
+            ("gufo", "rocm", "Qwen4-35B-A3B-Gufo"),
+        ] {
+            catalog.backends.push(InstalledBackend {
+                recipe: recipe.into(),
+                backend: backend.into(),
+                state: "installable".into(),
+                ..Default::default()
+            });
+            let mut model = chat_model(id, &["reasoning", "tool-calling"], false);
+            model.recipe = recipe.into();
+            catalog.models.push(model);
+        }
+        let panel = |pin| {
+            SetupPanel::new(
+                LemonadeOwnership::Embedded,
+                &catalog,
+                pin,
+                false,
+                false,
+                ChatDevice::Auto,
+                ReasoningControl::Request,
+            )
+        };
+        let id = |p: &SetupPanel| p.chat_models[p.selected_chat].id.clone();
+        let mut auto = panel(None);
+        let mut pinned = panel(Some("existing"));
+        assert_eq!(id(&auto), "Qwen4-35B-A3B-Gufo");
+        assert!(!auto.is_complete());
+        assert_eq!(id(&pinned), "existing");
+        assert!(pinned.show_advanced_models);
+        catalog.models.pop(); // Guests are hidden until installed.
+        auto.refresh_catalog(&catalog);
+        pinned.refresh_catalog(&catalog);
+        assert_eq!(id(&auto), "gemma-4-E4B-it-Loom");
+        assert!(
+            auto.chat_diagnostic
+                .as_deref()
+                .unwrap()
+                .contains("not in the chat catalog")
+        );
+        assert_eq!(id(&pinned), "existing");
+        catalog.amd_devices.npu = None;
+        auto.refresh_catalog(&catalog);
+        assert_eq!(id(&auto), "gemma-4-E4B-it-Loom");
+        assert!(auto.chat_diagnostic.is_none());
+        catalog.backends[0].state = "unsupported".into();
+        auto.refresh_catalog(&catalog);
+        assert_eq!(id(&auto), "existing");
+        assert!(
+            auto.chat_diagnostic
+                .as_deref()
+                .unwrap()
+                .contains("loom backend unavailable")
+        );
+        catalog.backends[0].state = "installed".into();
+        for devices in [
+            serde_json::json!({"nvidia_gpu":[{"available":true,"family":"gfx1151"}]}),
+            serde_json::json!({"cpu":{"available":true,"name":"Ryzen AI"}}),
+            serde_json::json!({"amd_gpu":[{"family":"gfx1151"}]}),
+            serde_json::json!({"amd_gpu":[{"available":true}]}),
+            serde_json::json!({"amd_gpu":[{"available":true,"family":"gfx1200","vram_gb":16.0}]}),
+            serde_json::json!({"amd_gpu":[{"available":true,"family":"gfx1201","vram_gb":8.0}]}),
+        ] {
+            catalog.amd_devices =
+                AmdDevices::from_system_info(&serde_json::json!({"devices":devices}));
+            auto.refresh_catalog(&catalog);
+            assert_eq!(id(&auto), "existing");
+        }
+        catalog.amd_devices = AmdDevices::from_system_info(&serde_json::json!({"devices":{
+            "amd_gpu":[{"available":true,"family":"gfx1201","vram_gb":16.0}]
+        }}));
+        auto.refresh_catalog(&catalog);
+        assert_eq!(id(&auto), "gemma-4-E4B-it-Loom");
     }
 
     #[test]

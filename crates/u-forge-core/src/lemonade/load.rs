@@ -36,7 +36,7 @@ fn is_flm_model(model_name: &str) -> bool {
     model_name.ends_with("-FLM")
 }
 
-/// Build the effective `llamacpp_args` string for a non-FLM model.
+/// Build the effective `llamacpp_args` string for a llama.cpp model.
 ///
 /// Injects `--ubatch-size` and `--batch-size` when they are not already
 /// present in `opts.llamacpp_args`:
@@ -147,7 +147,27 @@ struct LoadRequest<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     llamacpp_backend: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    llamacpp_args: Option<&'a str>,
+    llamacpp_args: Option<String>,
+}
+
+impl<'a> LoadRequest<'a> {
+    fn for_recipe(model_name: &'a str, recipe: &str, opts: &'a ModelLoadOptions) -> Self {
+        let llama = recipe == "llamacpp";
+        Self {
+            model_name,
+            ctx_size: opts.ctx_size,
+            llamacpp_backend: if llama {
+                opts.llamacpp_backend.as_deref()
+            } else {
+                None
+            },
+            llamacpp_args: if llama {
+                build_llamacpp_args(opts)
+            } else {
+                None
+            },
+        }
+    }
 }
 
 // ── Public API ────────────────────────────────────────────────────────────────
@@ -182,6 +202,10 @@ pub async fn load_model_with_connection(
 ) -> Result<()> {
     let inferred_recipe = if is_flm_model(model_name) {
         "flm"
+    } else if model_name.ends_with("-Loom") {
+        "loom"
+    } else if model_name.ends_with("-Gufo") {
+        "gufo"
     } else {
         "llamacpp"
     };
@@ -214,23 +238,7 @@ pub async fn load_model_for_recipe_with_connection(
 
     let client = LemonadeHttpClient::from_connection(connection);
 
-    let llamacpp = recipe == "llamacpp";
-    let effective_args: Option<String> = if llamacpp {
-        build_llamacpp_args(opts)
-    } else {
-        None
-    };
-
-    let body = LoadRequest {
-        model_name,
-        ctx_size: opts.ctx_size,
-        llamacpp_backend: if llamacpp {
-            opts.llamacpp_backend.as_deref()
-        } else {
-            None
-        },
-        llamacpp_args: effective_args.as_deref(),
-    };
+    let body = LoadRequest::for_recipe(model_name, recipe, opts);
 
     // The /load endpoint returns a JSON object; we don't need its contents —
     // error_for_status() inside post_json() is the signal we care about.
@@ -243,7 +251,7 @@ pub async fn load_model_for_recipe_with_connection(
         model = model_name,
         ctx_size = ?opts.ctx_size,
         recipe,
-        effective_llamacpp_args = ?effective_args,
+        effective_llamacpp_args = ?body.llamacpp_args,
         duration_us = start.elapsed().as_micros() as u64,
         "Model loaded via Lemonade Server"
     );
@@ -386,6 +394,26 @@ mod tests {
     }
 
     #[test]
+    fn amd_chat_recipes_never_send_llama_backend_or_arguments() {
+        let opts = ModelLoadOptions {
+            ctx_size: Some(4096),
+            llamacpp_backend: Some("rocm".into()),
+            llamacpp_args: Some("--parallel 2".into()),
+            batch_size: Some(128),
+            ..Default::default()
+        };
+        for recipe in ["loom", "gufo"] {
+            let request =
+                serde_json::to_value(LoadRequest::for_recipe("selected-id", recipe, &opts))
+                    .unwrap();
+            assert_eq!(
+                request,
+                serde_json::json!({"model_name":"selected-id","ctx_size":4096})
+            );
+        }
+    }
+
+    #[test]
     fn test_model_load_options_default_is_all_none() {
         let opts = ModelLoadOptions::default();
         assert!(opts.ctx_size.is_none());
@@ -401,12 +429,7 @@ mod tests {
             ctx_size: Some(4096),
             ..Default::default()
         };
-        let body = LoadRequest {
-            model_name: "test-model",
-            ctx_size: opts.ctx_size,
-            llamacpp_backend: opts.llamacpp_backend.as_deref(),
-            llamacpp_args: opts.llamacpp_args.as_deref(),
-        };
+        let body = LoadRequest::for_recipe("test-model", "llamacpp", &opts);
         let json = serde_json::to_value(&body).unwrap();
         assert_eq!(json["model_name"], "test-model");
         assert_eq!(json["ctx_size"], 4096);
@@ -414,9 +437,12 @@ mod tests {
             json.get("llamacpp_backend").is_none(),
             "unset fields must be omitted"
         );
-        assert!(
-            json.get("llamacpp_args").is_none(),
-            "unset fields must be omitted"
+        assert_eq!(json["llamacpp_args"], "--ubatch-size 4096");
+        let defaults = ModelLoadOptions::default();
+        let empty = LoadRequest::for_recipe("test-model", "llamacpp", &defaults);
+        assert_eq!(
+            serde_json::to_value(empty).unwrap(),
+            serde_json::json!({"model_name":"test-model"})
         );
     }
 
@@ -428,12 +454,7 @@ mod tests {
             llamacpp_args: Some("--batch-size 512 --ubatch-size 256".to_string()),
             ..Default::default()
         };
-        let body = LoadRequest {
-            model_name: "ggml-org/embeddinggemma-300M-GGUF",
-            ctx_size: opts.ctx_size,
-            llamacpp_backend: opts.llamacpp_backend.as_deref(),
-            llamacpp_args: opts.llamacpp_args.as_deref(),
-        };
+        let body = LoadRequest::for_recipe("ggml-org/embeddinggemma-300M-GGUF", "llamacpp", &opts);
         let json = serde_json::to_value(&body).unwrap();
         assert_eq!(json["ctx_size"], 8192);
         assert_eq!(json["llamacpp_backend"], "rocm");

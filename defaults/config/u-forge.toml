@@ -61,7 +61,7 @@ default_gpu_runtime = "vendor"
 "bge-reranker-v2-m3-GGUF"          = { ctx_size = 8192, batch_size = 2048, ubatch_size = 2048 }
 
 [chat]
-preferred_device = "gpu"
+preferred_device = "auto"
 system_prompt = "You are a knowledgeable assistant for a TTRPG worldbuilding tool. Answer questions accurately based on the provided knowledge graph context. Be concise and informative."
 max_history_turns = 10
 alpha = 0.5                     # 0.0 = FTS5-only, 1.0 = semantic-only
@@ -79,7 +79,7 @@ schema_summary_tokens = 768          # bounded whole-record schema prompt
 repeated_call_limit = 1              # unchanged repeats allowed per canonical call
 
 [chat.gpu]
-model = "Gemma-4-E4B-it-GGUF"
+# Leave model unset for hardware-aware chat selection. Set an exact ID to pin it.
 max_tokens = 262144
 temperature = 0.3               # low for reliable tool calling
 top_p = 0.9                     # nucleus sampling — mild focus

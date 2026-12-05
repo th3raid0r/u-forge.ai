@@ -1246,13 +1246,18 @@ impl AppConfig {
         } else {
             GpuRuntimePreference::Vulkan
         };
-        self.chat.preferred_device = if gpu {
-            ChatDevice::Gpu
-        } else if npu {
-            ChatDevice::Npu
-        } else {
-            ChatDevice::Cpu
-        };
+        let chat_gpu = ["loom", "gufo"].iter().any(|recipe| {
+            crate::lemonade::chat_selection::ChatPhase::Setup.amd_recipe_ready(catalog, recipe)
+        });
+        if self.chat.preferred_device == ChatDevice::Auto && self.chat.gpu.model.is_none() {
+            self.chat.preferred_device = if gpu || chat_gpu {
+                ChatDevice::Gpu
+            } else if npu {
+                ChatDevice::Npu
+            } else {
+                ChatDevice::Cpu
+            };
+        }
         self.lemonade.hardware_profile_initialized = true;
         true
     }
@@ -1583,10 +1588,7 @@ mod tests {
         assert_eq!(config.lemonade.max_loaded_models, 2);
         assert!(!config.lemonade.hardware_profile_initialized);
         assert!(!config.ui.show_advanced_controls);
-        assert_eq!(
-            config.chat.gpu.model.as_deref(),
-            Some("Gemma-4-E4B-it-GGUF")
-        );
+        assert!(config.chat.gpu.model.is_none());
     }
 
     #[test]

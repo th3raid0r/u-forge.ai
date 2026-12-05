@@ -196,13 +196,8 @@ fn prepare_lemonade_chat(
     app_config: &AppConfig,
 ) -> LemonadeChatActivation {
     let selector = ModelSelector::new(catalog, &app_config.models, &app_config.embedding);
-    let all_llm = selector.select_all_llm_models();
-    let preferred_model_id = app_config.chat.active_device_config().model.clone();
-    let (preferred_idx, selection_diagnostic) = select_preferred_llm_index(
-        &all_llm,
-        app_config.chat.preferred_device.clone(),
-        preferred_model_id.as_deref(),
-    );
+    let all_llm = selector.chat_picker_models(&app_config.chat.preferred_device);
+    let (preferred_idx, selection_diagnostic) = preferred_chat(&all_llm, catalog, &app_config.chat);
     let models = all_llm
         .iter()
         .enumerate()
@@ -354,13 +349,9 @@ async fn activate_lemonade_capabilities(
         None
     };
 
-    let all_llm = selector.select_all_llm_models();
-    let preferred_model_id = app_config.chat.active_device_config().model.clone();
-    let (preferred_idx, selection_diagnostic) = select_preferred_llm_index(
-        &all_llm,
-        app_config.chat.preferred_device.clone(),
-        preferred_model_id.as_deref(),
-    );
+    let all_llm = selector.chat_picker_models(&app_config.chat.preferred_device);
+    let (preferred_idx, selection_diagnostic) =
+        preferred_chat(&all_llm, &catalog, &app_config.chat);
     let llm_models = all_llm
         .iter()
         .enumerate()
@@ -1219,6 +1210,23 @@ impl AppView {
     }
 }
 
+fn preferred_chat(
+    models: &[u_forge_core::lemonade::SelectedModel],
+    catalog: &LemonadeServerCatalog,
+    chat: &u_forge_core::ChatConfig,
+) -> (usize, Option<String>) {
+    use u_forge_core::lemonade::chat_selection::{ChatPhase, recommend_chat};
+    let pin = chat.active_device_config().model.as_deref();
+    let recommendation =
+        recommend_chat(catalog, ChatPhase::Activation, &chat.preferred_device, pin);
+    let (index, fallback) = select_preferred_llm_index(
+        models,
+        chat.preferred_device.clone(),
+        pin.or(recommendation.model),
+    );
+    (index, recommendation.diagnostic.or(fallback))
+}
+
 fn select_preferred_llm_index(
     models: &[u_forge_core::lemonade::SelectedModel],
     preferred_device: u_forge_core::ChatDevice,
@@ -1238,19 +1246,17 @@ fn select_preferred_llm_index(
         u_forge_core::ChatDevice::Npu => Some("npu"),
         u_forge_core::ChatDevice::Cpu => Some("cpu"),
     };
+    let first_on_device = |device| {
+        models
+            .iter()
+            .enumerate()
+            .filter(|(_, model)| selected_model_device(model) == device)
+            .min_by_key(|(_, model)| matches!(model.recipe.as_str(), "loom" | "gufo"))
+            .map(|(index, _)| index)
+    };
     let index = requested
-        .and_then(|device| {
-            models
-                .iter()
-                .position(|model| selected_model_device(model) == device)
-        })
-        .or_else(|| {
-            ["gpu", "npu", "cpu"].into_iter().find_map(|device| {
-                models
-                    .iter()
-                    .position(|model| selected_model_device(model) == device)
-            })
-        })
+        .and_then(first_on_device)
+        .or_else(|| ["gpu", "npu", "cpu"].into_iter().find_map(first_on_device))
         .unwrap_or(0);
     let selected_device = models.get(index).map(selected_model_device);
     let diagnostic = if let Some(explicit) = explicit_model {
@@ -1271,15 +1277,8 @@ fn select_preferred_llm_index(
 }
 
 fn selected_model_device(model: &u_forge_core::lemonade::SelectedModel) -> &'static str {
-    match model.recipe.as_str() {
-        "flm" => "npu",
-        "llamacpp"
-            if u_forge_core::lemonade::selector::is_gpu_backend(model.backend.as_deref()) =>
-        {
-            "gpu"
-        }
-        _ => "cpu",
-    }
+    u_forge_core::lemonade::selector::chat_device_slot(&model.recipe, model.backend.as_deref())
+        .unwrap_or("cpu")
 }
 
 fn chat_device_config_for_model<'a>(
@@ -1434,10 +1433,10 @@ async fn provision_lemonade(
         .iter()
         .find(|model| model.id == request.chat_model)
         .ok_or_else(|| anyhow::anyhow!("selected chat model is no longer in the live catalog"))?;
-    let chat_preference = if chat_model.recipe != "llamacpp" {
-        Vec::new()
-    } else {
-        match config.chat.preferred_device {
+    let chat_preference = match chat_model.recipe.as_str() {
+        "gufo" => vec!["rocm".to_owned()],
+        "loom" => vec!["hrx".to_owned()],
+        "llamacpp" => match request.preferred_device {
             u_forge_core::ChatDevice::Cpu => vec!["cpu".to_string()],
             u_forge_core::ChatDevice::Gpu | u_forge_core::ChatDevice::Auto => {
                 let mut preference = config.models.gpu_backend_preference(&catalog);
@@ -1445,7 +1444,8 @@ async fn provision_lemonade(
                 preference
             }
             u_forge_core::ChatDevice::Npu => Vec::new(),
-        }
+        },
+        _ => Vec::new(),
     };
     let choice =
         select_setup_backend(&catalog, &chat_model.recipe, &chat_preference).ok_or_else(|| {
@@ -1506,6 +1506,72 @@ mod tests {
             reasoning_capable: false,
             diagnostics: Vec::new(),
         }
+    }
+
+    #[test]
+    fn activation_uses_only_runnable_amd_chat_models_with_gpu_sampling() {
+        use u_forge_core::lemonade::{CatalogModel, InstalledBackend, system_info::AmdDevices};
+        let mut config = AppConfig::default();
+        config.chat.gpu.temperature = Some(0.25);
+        config.chat.cpu.temperature = Some(0.8);
+        let mut catalog = LemonadeServerCatalog {
+            amd_devices: AmdDevices::from_system_info(&serde_json::json!({"devices":{
+                "amd_npu":{"available":true,"family":"XDNA2"},
+                "amd_gpu":[{"available":true,"family":"gfx1151"}]
+            }})),
+            ..Default::default()
+        };
+        for (recipe, backend, id) in [
+            ("llamacpp", "cpu", "old-pin"),
+            ("loom", "hrx", "gemma-4-E4B-it-Loom"),
+            ("gufo", "rocm", "Qwen4-35B-A3B-Gufo"),
+        ] {
+            catalog.models.push(CatalogModel {
+                id: id.into(),
+                recipe: recipe.into(),
+                downloaded: true,
+                labels: ["chat".into()].into_iter().collect(),
+                ..Default::default()
+            });
+            catalog.backends.push(InstalledBackend {
+                recipe: recipe.into(),
+                backend: backend.into(),
+                state: "installed".into(),
+                ..Default::default()
+            });
+        }
+        let activation = |catalog: &LemonadeServerCatalog, config: &AppConfig| {
+            let connection =
+                Arc::new(LemonadeConnection::external("http://127.0.0.1:1/v1").unwrap());
+            let chat = prepare_lemonade_chat(connection, catalog, config);
+            chat.models[chat.preferred_idx].clone()
+        };
+        let selected = activation(&catalog, &config);
+        assert_eq!(selected.model_id, "Qwen4-35B-A3B-Gufo");
+        assert_eq!(selected.recipe, "gufo");
+        assert_eq!(selected.backend, None);
+        assert_eq!(selected.sampling.temperature, Some(0.25));
+        catalog.models[2].downloaded = false;
+        let selected = activation(&catalog, &config);
+        assert_eq!(selected.recipe, "loom");
+        assert_eq!(selected.sampling.temperature, Some(0.25));
+        assert!(
+            selected
+                .effective_limits
+                .unwrap()
+                .diagnostics
+                .iter()
+                .any(|d| d.contains("not downloaded"))
+        );
+        catalog.backends[1].state = "installable".into();
+        assert_eq!(activation(&catalog, &config).model_id, "old-pin");
+        catalog.models[2].downloaded = true;
+        config.chat.gpu.model = Some("old-pin".into());
+        assert_eq!(activation(&catalog, &config).model_id, "old-pin");
+        config.chat.preferred_device = u_forge_core::ChatDevice::Cpu;
+        let selected = activation(&catalog, &config);
+        assert_eq!(selected.model_id, "old-pin");
+        assert_eq!(selected.sampling.temperature, Some(0.8));
     }
 
     #[test]
