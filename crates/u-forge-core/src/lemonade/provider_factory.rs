@@ -32,7 +32,7 @@ use super::gpu_manager::GpuResourceManager;
 use super::load::{ModelLoadOptions, load_model_for_recipe_with_connection};
 use super::rerank::{LemonadeRerankProvider, RerankProvider};
 use super::runtime::{LemonadeRuntime, LemonadeRuntimeProfile, ReasoningPolicy};
-use super::selector::{SelectedModel, is_gpu_backend};
+use super::selector::{SelectedModel, chat_device_slot};
 use super::stt::LemonadeSttProvider;
 use super::transcription::LemonadeTranscriptionProvider;
 use super::tts::LemonadeTtsProvider;
@@ -314,18 +314,8 @@ impl ProviderFactory {
         };
         let provider = LemonadeChatProvider::from_connection(connection.clone(), model_id, gpu);
         let runtime = Arc::new(LemonadeRuntime::from_connection(connection.clone()));
-        let device = match selected.recipe.as_str() {
-            "flm" => Some("npu".to_string()),
-            "llamacpp" => Some(
-                if is_gpu_backend(selected.backend.as_deref()) {
-                    "gpu"
-                } else {
-                    "cpu"
-                }
-                .to_string(),
-            ),
-            _ => None,
-        };
+        let device =
+            chat_device_slot(&selected.recipe, selected.backend.as_deref()).map(str::to_owned);
         let profile = LemonadeRuntimeProfile::new(model_id, false, load_opts.clone())
             .with_checkpoint(selected.checkpoint.clone())
             .with_backend_profile(selected.recipe.clone(), selected.backend.clone(), device)
@@ -377,10 +367,10 @@ impl ProviderFactory {
     /// Returns `true` when the model's resolved backend occupies shared GPU memory.
     ///
     /// Used to decide whether to attach the `GpuResourceManager`.  Only
-    /// llamacpp models with a GPU backend (rocm / vulkan / metal) need the lock;
+    /// GPU recipes and llamacpp models with a GPU backend need the lock;
     /// FLM (NPU) and CPU llamacpp run on dedicated or non-contended resources.
     fn backend_uses_gpu(selected: &SelectedModel) -> bool {
-        selected.recipe == "llamacpp" && is_gpu_backend(selected.backend.as_deref())
+        chat_device_slot(&selected.recipe, selected.backend.as_deref()) == Some("gpu")
     }
 
     /// Build a human-readable worker name for logging.

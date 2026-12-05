@@ -7,7 +7,7 @@ use gpui::{
     prelude::*, px, rgb, rgba,
 };
 use u_forge_core::{
-    ChatDevice, ReasoningControl,
+    ChatConfig, ChatDevice, ReasoningControl,
     lemonade::{
         DownloadAction, LemonadeOwnership, LemonadeServerCatalog, ManagementEventKind,
         ManagementProgressEvent, SetupComponentState, component_state, initial_setup_components,
@@ -23,6 +23,7 @@ use crate::ui::theme::UiTheme;
 #[derive(Debug, Clone)]
 pub(crate) struct SetupRequested {
     pub(crate) chat_model: String,
+    pub(crate) chat_pin: Option<String>,
     pub(crate) high_quality_embedding: bool,
     pub(crate) preferred_device: ChatDevice,
     pub(crate) reasoning_control: ReasoningControl,
@@ -32,7 +33,6 @@ pub(crate) struct SetupRequested {
 #[derive(Debug, Clone)]
 pub(crate) struct SetupDownloadRequested {
     pub(crate) job_id: String,
-    pub(crate) model_name: String,
     pub(crate) operation: SetupDownloadOperation,
     pub(crate) confirmed_external: bool,
 }
@@ -44,13 +44,21 @@ pub(crate) struct SetupBackendInstallRequested {
     pub(crate) confirmed_external: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SetupDownloadOperation {
     Control(DownloadAction),
     Retry,
 }
 
 pub(crate) struct SetupClosed;
+pub(crate) struct SetupRecheck;
+
+#[derive(Debug, PartialEq, Eq)]
+enum ExternalAction {
+    Provision,
+    Install(String, String),
+    Download(String, SetupDownloadOperation),
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SetupPage {
@@ -64,12 +72,29 @@ struct BackendRow {
     backend: String,
     state: String,
     message: String,
-    action: String,
+    container: bool,
     version: Option<String>,
     devices: Vec<String>,
 }
 
 impl BackendRow {
+    fn operator_steps(&self, ownership: LemonadeOwnership) -> Option<&'static str> {
+        if self.state != "action_required" {
+            return None;
+        }
+        Some(match ownership {
+            LemonadeOwnership::External => {
+                "Ask the Lemonade server operator to resolve the reported prerequisite on the server host, then choose Recheck. Do not change this workstation."
+            }
+            LemonadeOwnership::Embedded if self.container => {
+                "For the account running u-forge: install Podman and crun with your distribution's package manager. Run `podman info` as that user and verify rootless mode and the crun OCI runtime. Run `id -nG` to check effective render group membership. If missing, ask the administrator to grant this account render access, then log out, log back in, and restart u-forge. Choose Recheck before installing."
+            }
+            LemonadeOwnership::Embedded => {
+                "Resolve the reported prerequisite for the account running u-forge, then choose Recheck. No host changes are made by u-forge."
+            }
+        })
+    }
+
     fn can_install(&self) -> bool {
         matches!(self.state.as_str(), "installable" | "update_required")
     }
@@ -145,11 +170,32 @@ struct ChatChoice {
     id: String,
     recipe: String,
     downloaded: bool,
+    size_gb: Option<f64>,
     tools: bool,
     reasoning: bool,
 }
 
 impl ChatChoice {
+    fn from_catalog(catalog: &LemonadeServerCatalog, device: &ChatDevice) -> Vec<Self> {
+        setup_chat_models(catalog)
+            .into_iter()
+            .filter(|model| {
+                u_forge_core::lemonade::chat_selection::recipe_supports_device(
+                    &model.recipe,
+                    device,
+                )
+            })
+            .map(|model| Self {
+                id: model.id.clone(),
+                recipe: model.recipe.clone(),
+                downloaded: model.downloaded,
+                size_gb: model.size_gb,
+                tools: model.supports_tool_calling(),
+                reasoning: model.supports_reasoning(),
+            })
+            .collect()
+    }
+
     fn is_recommended(&self) -> bool {
         self.tools && self.reasoning
     }
@@ -175,82 +221,61 @@ pub(crate) struct SetupPanel {
     show_all_backends: bool,
     component_rows: Vec<ComponentRow>,
     chat_models: Vec<ChatChoice>,
-    selected_chat: usize,
+    selected_chat: Option<usize>,
+    chat: ChatConfig,
+    chat_diagnostic: Option<String>,
     show_advanced_models: bool,
     chat_dropdown_open: bool,
     high_quality_embedding: bool,
     npu_embedding_enabled: bool,
-    preferred_device: ChatDevice,
-    reasoning_control: ReasoningControl,
     downloads: Vec<DownloadJob>,
     status: String,
     busy: bool,
     has_schema: bool,
-    external_confirmation_armed: bool,
+    pending_confirmation: Option<ExternalAction>,
     startup: Option<StartupTimeline>,
 }
 
 impl EventEmitter<SetupRequested> for SetupPanel {}
 impl EventEmitter<SetupBackendInstallRequested> for SetupPanel {}
 impl EventEmitter<SetupDownloadRequested> for SetupPanel {}
+impl EventEmitter<SetupRecheck> for SetupPanel {}
 impl EventEmitter<SetupClosed> for SetupPanel {}
 
 impl SetupPanel {
     pub(crate) fn new(
         ownership: LemonadeOwnership,
         catalog: &LemonadeServerCatalog,
-        selected_chat_model: Option<&str>,
+        chat: &ChatConfig,
         high_quality_embedding: bool,
         npu_embedding_enabled: bool,
-        preferred_device: ChatDevice,
-        reasoning_control: ReasoningControl,
     ) -> Self {
-        let chat_models: Vec<_> = setup_chat_models(catalog)
-            .into_iter()
-            .map(|model| ChatChoice {
-                id: model.id.clone(),
-                recipe: model.recipe.clone(),
-                downloaded: model.downloaded,
-                tools: model.supports_tool_calling(),
-                reasoning: model.supports_reasoning(),
-            })
-            .collect();
-        let saved_selection = selected_chat_model
-            .and_then(|selected| chat_models.iter().position(|model| model.id == selected));
-        let selected_chat = saved_selection
-            .filter(|index| chat_models[*index].is_recommended())
-            .or_else(|| {
-                chat_models
-                    .iter()
-                    .position(|model| model.is_recommended() && model.downloaded)
-            })
-            .or_else(|| chat_models.iter().position(ChatChoice::is_recommended))
-            .unwrap_or(0);
-        let show_advanced_models = !chat_models.iter().any(ChatChoice::is_recommended);
         let component_rows = component_rows(catalog, high_quality_embedding, npu_embedding_enabled);
-        Self {
+        let mut panel = Self {
             ownership,
             catalog: catalog.clone(),
             page: SetupPage::Backends,
             backend_rows: backend_rows(catalog),
             show_all_backends: false,
             component_rows,
-            chat_models,
-            selected_chat,
-            show_advanced_models,
+            chat_models: Vec::new(),
+            selected_chat: None,
+            chat: chat.clone(),
+            chat_diagnostic: None,
+            show_advanced_models: false,
             chat_dropdown_open: false,
             high_quality_embedding,
             npu_embedding_enabled,
-            preferred_device,
-            reasoning_control,
             downloads: Vec::new(),
             status: "Install the backends you want Lemonade to use, then continue to model configuration."
                 .to_string(),
             busy: false,
             has_schema: false,
-            external_confirmation_armed: false,
+            pending_confirmation: None,
             startup: None,
-        }
+        };
+        panel.refresh_chat_choice();
+        panel
     }
 
     pub(crate) fn with_startup_timeline(mut self, startup: StartupTimeline) -> Self {
@@ -268,54 +293,73 @@ impl SetupPanel {
     }
 
     pub(crate) fn is_complete(&self) -> bool {
-        !self.chat_models.is_empty()
-            && self
-                .component_rows
-                .iter()
-                .all(|row| row.state == SetupComponentState::Ready && row.backend_ready)
-            && self.chat_models[self.selected_chat].downloaded
-            && recipe_has_installed_backend(
-                &self.catalog,
-                &self.chat_models[self.selected_chat].recipe,
-            )
+        self.selected_model().is_some_and(|model| {
+            model.downloaded && recipe_has_installed_backend(&self.catalog, &model.recipe)
+        }) && self
+            .component_rows
+            .iter()
+            .all(|row| row.state == SetupComponentState::Ready && row.backend_ready)
+    }
+
+    fn selected_model(&self) -> Option<&ChatChoice> {
+        self.selected_chat.and_then(|i| self.chat_models.get(i))
     }
 
     pub(crate) fn refresh_catalog(&mut self, catalog: &LemonadeServerCatalog) {
         self.catalog = catalog.clone();
         self.backend_rows = backend_rows(catalog);
-        let selected = self
-            .chat_models
-            .get(self.selected_chat)
-            .map(|model| model.id.clone());
-        self.chat_models = setup_chat_models(catalog)
-            .into_iter()
-            .map(|model| ChatChoice {
-                id: model.id.clone(),
-                recipe: model.recipe.clone(),
-                downloaded: model.downloaded,
-                tools: model.supports_tool_calling(),
-                reasoning: model.supports_reasoning(),
-            })
-            .collect();
-        self.selected_chat = selected
-            .as_deref()
-            .and_then(|id| self.chat_models.iter().position(|model| model.id == id))
-            .filter(|index| self.show_advanced_models || self.chat_models[*index].is_recommended())
-            .or_else(|| {
-                self.chat_models
-                    .iter()
-                    .position(|model| model.is_recommended() && model.downloaded)
-            })
-            .or_else(|| self.chat_models.iter().position(ChatChoice::is_recommended))
-            .unwrap_or(0);
-        if !self.chat_models.iter().any(ChatChoice::is_recommended) {
-            self.show_advanced_models = true;
-        }
+        self.refresh_chat_choice();
+        self.pending_confirmation = None;
         self.component_rows = component_rows(
             catalog,
             self.high_quality_embedding,
             self.npu_embedding_enabled,
         );
+    }
+
+    fn refresh_chat_choice(&mut self) {
+        use u_forge_core::lemonade::chat_selection::{ChatPhase, recommend_chat};
+        self.chat_models = ChatChoice::from_catalog(&self.catalog, &self.chat.preferred_device);
+        let choices = &self.chat_models;
+        let pin = self.chat.active_device_config().model.as_deref();
+        let recommendation = recommend_chat(
+            &self.catalog,
+            ChatPhase::Setup,
+            &self.chat.preferred_device,
+            pin,
+        );
+        self.chat_diagnostic = recommendation.diagnostic;
+        self.selected_chat = if let Some(id) = pin {
+            let found = choices.iter().position(|m| m.id == id);
+            if found.is_none() {
+                self.chat_diagnostic = Some(format!(
+                    "Configured model {id} is unavailable for {}. Recheck, change device or select a replacement to continue.",
+                    device_text(&self.chat.preferred_device)
+                ));
+            }
+            found
+        } else {
+            choices
+                .iter()
+                .position(|m| Some(m.id.as_str()) == recommendation.model)
+                .or_else(|| {
+                    choices
+                        .iter()
+                        .enumerate()
+                        .min_by_key(|(_, m)| {
+                            (
+                                // Non-default AMD models remain available for explicit picking.
+                                matches!(m.recipe.as_str(), "gufo" | "loom"),
+                                !m.is_recommended(),
+                                !m.downloaded,
+                            )
+                        })
+                        .map(|(i, _)| i)
+                })
+        };
+        if self.selected_model().is_some_and(|m| !m.is_recommended()) {
+            self.show_advanced_models = true;
+        }
     }
 
     pub(crate) fn set_downloads(&mut self, value: &serde_json::Value) {
@@ -347,61 +391,78 @@ impl SetupPanel {
         };
     }
 
-    fn cycle_device(&mut self, cx: &mut Context<Self>) {
-        self.preferred_device = match self.preferred_device {
+    fn cycle_device(&mut self) {
+        self.chat.preferred_device = match self.chat.preferred_device {
             ChatDevice::Auto => ChatDevice::Gpu,
             ChatDevice::Gpu => ChatDevice::Npu,
             ChatDevice::Npu => ChatDevice::Cpu,
             ChatDevice::Cpu => ChatDevice::Auto,
         };
-        let preferred_recipe = match self.preferred_device {
-            ChatDevice::Npu => Some("flm"),
-            ChatDevice::Gpu | ChatDevice::Cpu => Some("llamacpp"),
-            ChatDevice::Auto => None,
-        };
-        if let Some(recipe) = preferred_recipe
-            && let Some(index) = self
-                .chat_models
-                .iter()
-                .position(|model| model.recipe == recipe)
+        self.refresh_chat_choice();
+        self.pending_confirmation = None;
+    }
+
+    fn choose_model(&mut self, index: usize) {
+        self.chat.active_device_config_mut().model = Some(self.chat_models[index].id.clone());
+        self.refresh_chat_choice();
+        self.chat_dropdown_open = false;
+        self.pending_confirmation = None;
+    }
+
+    fn confirm_action(&mut self, action: ExternalAction) -> bool {
+        if self.ownership == LemonadeOwnership::Embedded
+            || self.pending_confirmation.take().as_ref() == Some(&action)
         {
-            self.selected_chat = index;
+            return true;
         }
-        self.external_confirmation_armed = false;
-        cx.notify();
+        self.pending_confirmation = Some(action);
+        false
+    }
+
+    fn setup_request(&mut self) -> Result<SetupRequested, String> {
+        let model = self
+            .selected_model()
+            .ok_or_else(|| {
+                self.chat_diagnostic.clone().unwrap_or_else(|| {
+                    "No compatible chat models were reported by Lemonade.".into()
+                })
+            })?
+            .id
+            .clone();
+        if !self.confirm_action(ExternalAction::Provision) {
+            return Err("External management will install backends and download models. Click again to confirm this action.".into());
+        }
+        Ok(SetupRequested {
+            chat_model: model,
+            chat_pin: self.chat.active_device_config().model.clone(),
+            high_quality_embedding: self.high_quality_embedding,
+            preferred_device: self.chat.preferred_device.clone(),
+            reasoning_control: self.chat.reasoning_control,
+            confirmed_external: true,
+        })
     }
 
     fn request_setup(&mut self, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
-        let Some(model) = self.chat_models.get(self.selected_chat) else {
-            self.status = "No compatible chat models were reported by Lemonade.".to_string();
-            cx.notify();
-            return;
-        };
-        if self.ownership == LemonadeOwnership::External && !self.external_confirmation_armed {
-            self.external_confirmation_armed = true;
-            self.status = "External management will install backends and download models. Click again to confirm this action.".to_string();
-            cx.notify();
-            return;
+        match self.setup_request() {
+            Ok(request) => cx.emit(request),
+            Err(message) => {
+                self.status = message;
+                cx.notify();
+            }
         }
-        cx.emit(SetupRequested {
-            chat_model: model.id.clone(),
-            high_quality_embedding: self.high_quality_embedding,
-            preferred_device: self.preferred_device.clone(),
-            reasoning_control: self.reasoning_control,
-            confirmed_external: self.ownership == LemonadeOwnership::Embedded
-                || self.external_confirmation_armed,
-        });
     }
 
     fn request_backend_install(&mut self, row: BackendRow, cx: &mut Context<Self>) {
         if self.busy || !row.can_install() {
             return;
         }
-        if self.ownership == LemonadeOwnership::External && !self.external_confirmation_armed {
-            self.external_confirmation_armed = true;
+        if !self.confirm_action(ExternalAction::Install(
+            row.recipe.clone(),
+            row.backend.clone(),
+        )) {
             self.status = format!(
                 "Installing {}:{} changes an external Lemonade server. Click Install again to confirm.",
                 row.recipe, row.backend
@@ -412,20 +473,17 @@ impl SetupPanel {
         cx.emit(SetupBackendInstallRequested {
             recipe: row.recipe,
             backend: row.backend,
-            confirmed_external: self.ownership == LemonadeOwnership::Embedded
-                || self.external_confirmation_armed,
+            confirmed_external: true,
         });
     }
 
     fn request_download_operation(
         &mut self,
         job_id: String,
-        model_name: String,
         operation: SetupDownloadOperation,
         cx: &mut Context<Self>,
     ) {
-        if self.ownership == LemonadeOwnership::External && !self.external_confirmation_armed {
-            self.external_confirmation_armed = true;
+        if !self.confirm_action(ExternalAction::Download(job_id.clone(), operation)) {
             self.status = format!(
                 "This will apply {operation:?} to a job on an external server. Click the control again to confirm."
             );
@@ -434,10 +492,8 @@ impl SetupPanel {
         }
         cx.emit(SetupDownloadRequested {
             job_id,
-            model_name,
             operation,
-            confirmed_external: self.ownership == LemonadeOwnership::Embedded
-                || self.external_confirmation_armed,
+            confirmed_external: true,
         });
     }
 }
@@ -452,7 +508,7 @@ fn backend_rows(catalog: &LemonadeServerCatalog) -> Vec<BackendRow> {
             backend: backend.backend.clone(),
             state: backend.state.clone(),
             message: backend.message.clone(),
-            action: backend.action.clone(),
+            container: backend.format == "container",
             version: backend.version.clone(),
             devices: backend.devices.clone(),
         })
@@ -510,6 +566,7 @@ fn recipe_capabilities(recipe: &str) -> &'static [BackendCapability] {
             BackendCapability::Embeddings,
             BackendCapability::SpeechToText,
         ],
+        "gufo" | "loom" => &[BackendCapability::Chat],
         "vllm" => &[
             BackendCapability::Chat,
             BackendCapability::ConcurrentServing,
@@ -566,7 +623,7 @@ fn recipe_description(recipe: &str) -> &'static str {
 fn friendly_device(device: &str) -> String {
     match device {
         "amd_igpu" => "AMD iGPU".to_string(),
-        "amd_dgpu" => "AMD GPU".to_string(),
+        "amd_gpu" | "amd_dgpu" => "AMD GPU".to_string(),
         "amd_npu" => "AMD NPU".to_string(),
         "nvidia_gpu" => "NVIDIA GPU".to_string(),
         "apple_gpu" => "Apple GPU".to_string(),
@@ -677,10 +734,12 @@ fn component_rows(
 }
 
 fn recipe_has_installed_backend(catalog: &LemonadeServerCatalog, recipe: &str) -> bool {
-    catalog
-        .backends
-        .iter()
-        .any(|backend| backend.recipe == recipe && backend.state == "installed")
+    use u_forge_core::lemonade::chat_selection::ChatPhase;
+    ChatPhase::Activation.amd_recipe_ready(catalog, recipe)
+        && catalog
+            .backends
+            .iter()
+            .any(|backend| backend.recipe == recipe && backend.state == "installed")
 }
 
 fn backend_requirement_text(catalog: &LemonadeServerCatalog, recipe: &str) -> String {
@@ -774,14 +833,18 @@ fn device_text(device: &ChatDevice) -> &'static str {
 
 fn chat_choice_label(model: &ChatChoice) -> String {
     format!(
-        "{} · {} · {}{}{}",
+        "{} · {} · {}{}{}{}",
         model.id,
         model.recipe,
         if model.downloaded {
-            "ready"
+            "downloaded"
         } else {
             "download"
         },
+        model
+            .size_gb
+            .map(|size| format!(" {size:.1} GB"))
+            .unwrap_or_default(),
         if model.tools { " · tools" } else { "" },
         if model.reasoning { " · thinking" } else { "" },
     )
@@ -834,22 +897,14 @@ impl Render for SetupPanel {
             let mut group_rows = div().flex().flex_col().gap(px(6.0));
             for (row_index, row) in group.rows.into_iter().enumerate() {
                 let can_install = row.can_install();
-                let action = if row.action.is_empty() {
-                    if row.state == "update_required" {
-                        "Update".to_string()
-                    } else {
-                        "Install".to_string()
-                    }
-                } else {
-                    row.action.clone()
+                let control_label = match row.state.as_str() {
+                    "update_required" => "Update",
+                    "installable" => "Install",
+                    "installed" => "Installed",
+                    "action_required" => "Setup required",
+                    _ => "Unavailable",
                 };
-                let control_label = if can_install {
-                    action
-                } else if row.state == "installed" {
-                    "Installed".to_string()
-                } else {
-                    "Unavailable".to_string()
-                };
+                let steps = row.operator_steps(self.ownership);
                 let mut tags = div().flex().flex_row().flex_wrap().gap(px(4.0));
                 for tag in backend_tags(&row) {
                     let (background, foreground) = match tag.tone {
@@ -892,6 +947,22 @@ impl Render for SetupPanel {
                                 .gap(px(5.0))
                                 .child(backend_display_name(&row.backend))
                                 .child(tags)
+                                .when_some(steps, |details, steps| {
+                                    details.child(div().text_xs().child(steps)).child(
+                                        div()
+                                            .id(format!("copy-steps-{group_index}-{row_index}"))
+                                            .text_xs()
+                                            .cursor_pointer()
+                                            .child("Copy operator steps")
+                                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                                cx.write_to_clipboard(
+                                                    gpui::ClipboardItem::new_string(
+                                                        steps.to_owned(),
+                                                    ),
+                                                );
+                                            }),
+                                    )
+                                })
                                 .when(!row.message.is_empty(), |details| {
                                     details.child(
                                         div()
@@ -957,10 +1028,16 @@ impl Render for SetupPanel {
         }
 
         let chat_label = self
-            .chat_models
-            .get(self.selected_chat)
+            .selected_model()
             .map(chat_choice_label)
-            .unwrap_or_else(|| "No compatible chat model".to_string());
+            .unwrap_or_else(|| {
+                self.chat
+                    .active_device_config()
+                    .model
+                    .as_ref()
+                    .map(|id| format!("{id} (unavailable)"))
+                    .unwrap_or_else(|| "No compatible chat model".into())
+            });
         let visible_chat_models = self
             .chat_models
             .iter()
@@ -978,7 +1055,7 @@ impl Render for SetupPanel {
             .rounded(px(4.0))
             .bg(rgb(0x1e1e2e));
         for (index, label) in visible_chat_models {
-            let selected = index == self.selected_chat;
+            let selected = Some(index) == self.selected_chat;
             chat_options = chat_options.child(
                 div()
                     .id(format!("setup-chat-option-{index}"))
@@ -996,9 +1073,7 @@ impl Render for SetupPanel {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
-                            this.selected_chat = index;
-                            this.chat_dropdown_open = false;
-                            this.external_confirmation_armed = false;
+                            this.choose_model(index);
                             cx.notify();
                         }),
                     )
@@ -1020,7 +1095,6 @@ impl Render for SetupPanel {
                 SetupDownloadOperation::Control(DownloadAction::Pause)
             };
             let active = matches!(job.status.as_str(), "downloading" | "active");
-            let model_name = job.label.clone();
             let label = match job.progress {
                 Some(progress) => format!("{} — {} ({progress:.1}%)", job.label, job.status),
                 None => format!("{} — {}", job.label, job.status),
@@ -1044,7 +1118,6 @@ impl Render for SetupPanel {
                     .unwrap_or_default()
             );
             let primary_job_id = job_id.clone();
-            let primary_model_name = model_name.clone();
             let operation_content = match operation {
                 SetupDownloadOperation::Retry => {
                     Icon::new(IconName::Refresh, IconSize::Medium, rgba(0xcdd6f4ff))
@@ -1077,19 +1150,13 @@ impl Render for SetupPanel {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
-                            this.request_download_operation(
-                                primary_job_id.clone(),
-                                primary_model_name.clone(),
-                                operation,
-                                cx,
-                            );
+                            this.request_download_operation(primary_job_id.clone(), operation, cx);
                         }),
                     )
                     .child(operation_content),
             );
             if active {
                 let cancel_job_id = job_id;
-                let cancel_model_name = model_name;
                 controls = controls.child(
                     div()
                         .id(format!("setup-download-cancel-{index}"))
@@ -1104,7 +1171,6 @@ impl Render for SetupPanel {
                             cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
                                 this.request_download_operation(
                                     cancel_job_id.clone(),
-                                    cancel_model_name.clone(),
                                     SetupDownloadOperation::Control(DownloadAction::Cancel),
                                     cx,
                                 );
@@ -1129,8 +1195,7 @@ impl Render for SetupPanel {
             "Working…"
         } else if self.page == SetupPage::Backends {
             "Next"
-        } else if self.ownership == LemonadeOwnership::External && self.external_confirmation_armed
-        {
+        } else if self.pending_confirmation == Some(ExternalAction::Provision) {
             "Confirm external provisioning"
         } else if self.has_schema {
             "Save"
@@ -1148,6 +1213,11 @@ impl Render for SetupPanel {
             .min_h_0()
             .gap(px(12.0))
             .child("1 of 2 · Lemonade backends")
+            .child(div().id("recheck-lemonade-backends").child("Recheck")
+                .when(!self.busy, |button| button.cursor_pointer().on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                    this.pending_confirmation = None;
+                    cx.emit(SetupRecheck);
+                }))))
             .child(
                 div()
                     .text_xs()
@@ -1168,7 +1238,7 @@ impl Render for SetupPanel {
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
                             this.show_all_backends = !this.show_all_backends;
-                            this.external_confirmation_armed = false;
+                            this.pending_confirmation = None;
                             cx.notify();
                         }),
                     )
@@ -1289,18 +1359,8 @@ impl Render for SetupPanel {
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
                             this.show_advanced_models = !this.show_advanced_models;
-                            if !this.show_advanced_models
-                                && this
-                                    .chat_models
-                                    .get(this.selected_chat)
-                                    .is_some_and(|model| !model.is_recommended())
-                                && let Some(index) =
-                                    this.chat_models.iter().position(ChatChoice::is_recommended)
-                            {
-                                this.selected_chat = index;
-                            }
                             this.chat_dropdown_open = false;
-                            this.external_confirmation_armed = false;
+                            this.pending_confirmation = None;
                             cx.notify();
                         }),
                     )
@@ -1330,7 +1390,7 @@ impl Render for SetupPanel {
                                         this.high_quality_embedding,
                                         this.npu_embedding_enabled,
                                     );
-                                    this.external_confirmation_armed = false;
+                                    this.pending_confirmation = None;
                                     cx.notify();
                                 }),
                             )
@@ -1353,9 +1413,12 @@ impl Render for SetupPanel {
                             .cursor_pointer()
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(|this, _, _, cx| this.cycle_device(cx)),
+                                cx.listener(|this, _, _, cx| {
+                                    this.cycle_device();
+                                    cx.notify();
+                                }),
                             )
-                            .child(device_text(&self.preferred_device)),
+                            .child(device_text(&self.chat.preferred_device)),
                     ),
             )
             .child(
@@ -1371,21 +1434,25 @@ impl Render for SetupPanel {
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| {
-                                    this.reasoning_control = match this.reasoning_control {
+                                    this.chat.reasoning_control = match this.chat.reasoning_control
+                                    {
                                         ReasoningControl::Request => ReasoningControl::Reload,
                                         ReasoningControl::Reload => ReasoningControl::Request,
                                     };
-                                    this.external_confirmation_armed = false;
+                                    this.pending_confirmation = None;
                                     cx.notify();
                                 }),
                             )
-                            .child(match self.reasoning_control {
+                            .child(match self.chat.reasoning_control {
                                 ReasoningControl::Request => "Request",
                                 ReasoningControl::Reload => "Reload fallback",
                             }),
                     ),
             )
             .child(div().h(px(1.0)).bg(rgb(0x45475a)))
+            .when_some(self.chat_diagnostic.clone(), |panel, diagnostic| {
+                panel.child(diagnostic)
+            })
             .child("Server-owned downloads")
             .child(if self.downloads.is_empty() {
                 div().text_color(rgba(0x6c7086ff)).child("No active jobs")
@@ -1477,7 +1544,7 @@ impl Render for SetupPanel {
                                                 MouseButton::Left,
                                                 cx.listener(|this, _, _, cx| {
                                                     this.page = SetupPage::Backends;
-                                                    this.external_confirmation_armed = false;
+                                                    this.pending_confirmation = None;
                                                     this.status = "Review or install Lemonade backends."
                                                         .to_string();
                                                     cx.notify();
@@ -1504,7 +1571,7 @@ impl Render for SetupPanel {
                                                 }
                                                 if this.page == SetupPage::Backends {
                                                     this.page = SetupPage::Configuration;
-                                                    this.external_confirmation_armed = false;
+                                                    this.pending_confirmation = None;
                                                     this.status = "Choose models and runtime preferences, then continue."
                                                         .to_string();
                                                     cx.notify();
@@ -1577,15 +1644,156 @@ mod tests {
         let panel = SetupPanel::new(
             LemonadeOwnership::Embedded,
             &catalog,
-            Some("plain"),
+            &ChatConfig::default(),
             false,
             false,
-            ChatDevice::Auto,
-            ReasoningControl::Request,
         );
 
-        assert_eq!(panel.chat_models[panel.selected_chat].id, "recommended");
+        assert_eq!(panel.selected_model().unwrap().id, "recommended");
         assert!(!panel.show_advanced_models);
+    }
+
+    #[test]
+    fn save_requires_an_explicit_replacement_for_an_unavailable_pin() {
+        let mut chat = ChatConfig::default();
+        chat.gpu.model = Some("guest".into());
+        chat.npu.model = Some("another-pin".into());
+        let mut catalog = LemonadeServerCatalog {
+            models: vec![chat_model("fallback", &["reasoning", "tool-calling"], true)],
+            ..Default::default()
+        };
+        let mut panel = SetupPanel::new(LemonadeOwnership::Embedded, &catalog, &chat, false, false);
+        assert!(!panel.is_complete());
+        assert!(panel.setup_request().unwrap_err().contains("guest"));
+        panel.cycle_device(); // Auto and GPU share a model preference.
+        assert!(panel.setup_request().unwrap_err().contains("guest"));
+        panel.cycle_device();
+        assert!(panel.setup_request().unwrap_err().contains("another-pin"));
+        panel.cycle_device(); // CPU is unpinned.
+        assert!(panel.setup_request().unwrap().chat_pin.is_none());
+        panel.cycle_device();
+        catalog.models.push(chat_model("guest", &[], true));
+        panel.refresh_catalog(&catalog);
+        assert_eq!(panel.setup_request().unwrap().chat_model, "guest");
+        catalog.models.pop();
+        panel.refresh_catalog(&catalog);
+        assert!(panel.setup_request().is_err());
+        panel.choose_model(0);
+        let replacement = panel.setup_request().unwrap();
+        assert_eq!(replacement.chat_model, "fallback");
+        assert_eq!(replacement.chat_pin.as_deref(), Some("fallback"));
+    }
+
+    #[test]
+    fn setup_recommends_installable_amd_models_without_overriding_a_pin() {
+        use u_forge_core::lemonade::{InstalledBackend, system_info::AmdDevices};
+        let mut catalog = LemonadeServerCatalog {
+            models: vec![chat_model("existing", &[], true)],
+            amd_devices: AmdDevices::from_system_info(&serde_json::json!({"devices":{
+                "amd_gpu":[{"available":true,"family":"gfx1151"}],
+                "amd_npu":{"available":true,"family":"XDNA2"}
+            }})),
+            ..Default::default()
+        };
+        for (recipe, backend, id) in [
+            ("loom", "hrx", "gemma-4-E4B-it-Loom"),
+            ("gufo", "rocm", "Qwen4-35B-A3B-Gufo"),
+        ] {
+            catalog.backends.push(InstalledBackend {
+                recipe: recipe.into(),
+                backend: backend.into(),
+                state: "installable".into(),
+                ..Default::default()
+            });
+            let mut model = chat_model(id, &["reasoning", "tool-calling"], false);
+            model.recipe = recipe.into();
+            catalog.models.push(model);
+        }
+        // A blocked first-run snapshot must not become a saved CPU/NPU preference.
+        let mut config = u_forge_core::AppConfig::default();
+        config.lemonade.hardware_profile_initialized = false;
+        for b in &mut catalog.backends {
+            b.state = "action_required".into();
+        }
+        assert!(config.initialize_hardware_profile(&catalog));
+        let panel = |pin: Option<&str>| {
+            let mut chat = config.chat.clone();
+            chat.gpu.model = pin.map(str::to_owned);
+            SetupPanel::new(LemonadeOwnership::Embedded, &catalog, &chat, false, false)
+        };
+        let id = |p: &SetupPanel| p.selected_model().unwrap().id.clone();
+        let mut auto = panel(None);
+        let mut pinned = panel(Some("existing"));
+        assert_eq!(id(&auto), "existing");
+        for b in &mut catalog.backends {
+            b.state = "installable".into();
+        }
+        auto.refresh_catalog(&catalog);
+        pinned.refresh_catalog(&catalog);
+        assert_eq!(id(&auto), "Qwen4-35B-A3B-Gufo");
+        assert!(auto.setup_request().unwrap().chat_pin.is_none());
+        assert!(!auto.is_complete());
+        assert_eq!(id(&pinned), "existing");
+        assert!(pinned.show_advanced_models);
+        auto.cycle_device(); // GPU
+        assert_eq!(id(&auto), "Qwen4-35B-A3B-Gufo");
+        auto.cycle_device(); // NPU, no FLM in this catalog
+        assert!(auto.chat_models.is_empty());
+        assert!(auto.setup_request().is_err());
+        auto.cycle_device(); // CPU
+        assert_eq!(auto.chat_models.len(), 1);
+        assert_eq!(auto.setup_request().unwrap().chat_model, "existing");
+        auto.chat.cpu.model = Some("gemma-4-E4B-it-Loom".into());
+        auto.refresh_catalog(&catalog);
+        assert!(
+            auto.setup_request()
+                .unwrap_err()
+                .contains("unavailable for CPU")
+        );
+        auto.cycle_device(); // Auto
+        catalog.models.pop(); // Guests are hidden until installed.
+        auto.refresh_catalog(&catalog);
+        pinned.refresh_catalog(&catalog);
+        assert_eq!(id(&auto), "gemma-4-E4B-it-Loom");
+        assert!(
+            auto.chat_diagnostic
+                .as_deref()
+                .unwrap()
+                .contains("Install gufo:rocm")
+        );
+        assert_eq!(id(&pinned), "existing");
+        catalog.amd_devices.npu = None;
+        auto.refresh_catalog(&catalog);
+        assert_eq!(id(&auto), "gemma-4-E4B-it-Loom");
+        assert!(auto.chat_diagnostic.is_none());
+        catalog.backends[0].state = "unsupported".into();
+        auto.refresh_catalog(&catalog);
+        assert_eq!(id(&auto), "existing");
+        assert!(
+            auto.chat_diagnostic
+                .as_deref()
+                .unwrap()
+                .contains("loom backend unavailable")
+        );
+        catalog.backends[0].state = "installed".into();
+        for devices in [
+            serde_json::json!({"nvidia_gpu":[{"available":true,"family":"gfx1151"}]}),
+            serde_json::json!({"cpu":{"available":true,"name":"Ryzen AI"}}),
+            serde_json::json!({"amd_gpu":[{"family":"gfx1151"}]}),
+            serde_json::json!({"amd_gpu":[{"available":true}]}),
+            serde_json::json!({"amd_gpu":[{"available":true,"family":"gfx1200","vram_gb":16.0}]}),
+            serde_json::json!({"amd_gpu":[{"available":true,"family":"gfx1201","vram_gb":8.0}]}),
+        ] {
+            catalog.amd_devices =
+                AmdDevices::from_system_info(&serde_json::json!({"devices":devices}));
+            auto.refresh_catalog(&catalog);
+            assert_eq!(id(&auto), "existing");
+        }
+        catalog.amd_devices = AmdDevices::from_system_info(&serde_json::json!({"devices":{
+            "amd_gpu":[{"available":true,"family":"gfx1201","vram_gb":16.0}]
+        }}));
+        auto.refresh_catalog(&catalog);
+        assert_eq!(id(&auto), "gemma-4-E4B-it-Loom");
     }
 
     #[test]
@@ -1597,15 +1805,13 @@ mod tests {
         let panel = SetupPanel::new(
             LemonadeOwnership::Embedded,
             &catalog,
-            None,
+            &ChatConfig::default(),
             false,
             false,
-            ChatDevice::Auto,
-            ReasoningControl::Request,
         );
 
         assert!(panel.show_advanced_models);
-        assert_eq!(panel.chat_models[panel.selected_chat].id, "plain");
+        assert_eq!(panel.selected_model().unwrap().id, "plain");
     }
 
     #[test]
@@ -1690,6 +1896,49 @@ mod tests {
     }
 
     #[test]
+    fn blocked_rows_offer_host_specific_guidance_not_server_commands() {
+        let catalog = LemonadeServerCatalog {
+            backends: vec![u_forge_core::lemonade::InstalledBackend {
+                recipe: "gufo".into(),
+                backend: "rocm".into(),
+                format: "container".into(),
+                state: "action_required".into(),
+                message: "Account cannot open the GPU devices".into(),
+                action: "arbitrary command".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let row = backend_rows(&catalog).pop().unwrap();
+        assert!(!row.can_install());
+        assert!(row.message.contains("cannot open"));
+        let steps = row.operator_steps(LemonadeOwnership::Embedded).unwrap();
+        assert!(steps.contains("crun") && steps.contains("id -nG"));
+        assert!(!steps.contains("arbitrary command"));
+        let remote = row.operator_steps(LemonadeOwnership::External).unwrap();
+        assert!(remote.contains("server operator") && !remote.contains("podman info"));
+    }
+
+    #[test]
+    fn external_confirmation_is_single_use_and_specific_to_the_requested_job() {
+        let mut panel = SetupPanel::new(
+            LemonadeOwnership::External,
+            &Default::default(),
+            &ChatConfig::default(),
+            false,
+            false,
+        );
+        let install = || ExternalAction::Install("gufo".into(), "rocm".into());
+        assert!(!panel.confirm_action(install()));
+        assert!(!panel.confirm_action(ExternalAction::Provision));
+        assert!(!panel.confirm_action(install()));
+        assert!(panel.confirm_action(install()));
+        assert!(!panel.confirm_action(install()));
+        panel.refresh_catalog(&Default::default());
+        assert!(!panel.confirm_action(install()));
+    }
+
+    #[test]
     fn backend_groups_keep_recipe_variants_together_and_describe_targets() {
         let rows = vec![
             BackendRow {
@@ -1697,7 +1946,7 @@ mod tests {
                 backend: "npu".to_string(),
                 state: "installed".to_string(),
                 message: String::new(),
-                action: String::new(),
+                container: false,
                 version: Some("v1".to_string()),
                 devices: vec!["amd_npu".to_string()],
             },
@@ -1706,7 +1955,7 @@ mod tests {
                 backend: "vulkan".to_string(),
                 state: "installable".to_string(),
                 message: String::new(),
-                action: String::new(),
+                container: false,
                 version: None,
                 devices: vec!["amd_igpu".to_string()],
             },
@@ -1715,7 +1964,7 @@ mod tests {
                 backend: "cpu".to_string(),
                 state: "installed".to_string(),
                 message: String::new(),
-                action: String::new(),
+                container: false,
                 version: None,
                 devices: vec!["cpu".to_string()],
             },
@@ -1747,7 +1996,7 @@ mod tests {
             backend: "cpu".to_string(),
             state: "installable".to_string(),
             message: String::new(),
-            action: String::new(),
+            container: false,
             version: None,
             devices: vec!["cpu".to_string()],
         };

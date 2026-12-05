@@ -80,7 +80,7 @@ The desktop app uses the persistent path from `[storage].db_path`.
 Lemonade Server provides all AI inference (embedding, reranking, chat, STT,
 TTS) via an OpenAI-compatible HTTP API. On x86_64 Linux with GNU libc, building
 the desktop UI downloads the checksum-pinned upstream Ubuntu x64 Embeddable
-[Lemonade 2026.48.3 release](https://github.com/lemonade-sdk/lemonade/releases/tag/v2026.48.3)
+[Lemonade 2026.50.5 release](https://github.com/lemonade-sdk/lemonade/releases/tag/v2026.50.5)
 into `target/`. `make release` packages that runtime, the desktop executable,
 and the complete defaults tree into an AppImage built on Ubuntu 26.04. The
 build adds the `reasoning` catalog label to built-in Gemma 4 GGUF models and
@@ -96,6 +96,19 @@ for an external server. Use `lemonade backends` to inspect available runtimes,
 server and its loaded models. Install FLM with `lemonade backends install flm:npu`
 on supported hardware before selecting its dynamically discovered models.
 
+- On compatible AMD hardware, inspect `/v1/system-info` for `loom:hrx` and
+  `gufo:rocm`. A fresh `/v1/models?show_all=true` catalog can include Loom but
+  omit `Qwen4-35B-A3B-Gufo`: Lemonade hides models served only by a
+  [guest backend](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.5/docs/api/lemonade.md)
+  until that backend is installed. Rediscover after install; backend installation
+  and model download are separate operations.
+- For a container backend marked `action_required`, Setup shows Lemonade's
+  reason and offers copyable operator guidance. Embedded `lemond` runs as the
+  desktop user: check rootless Podman, crun, and effective render-group access
+  in that session. For an external server, contact its operator instead.
+  **Recheck** reads discovery and download state; it neither executes commands
+  nor installs anything. Installing the backend alone does not pull a chat model.
+  Retry only a stopped download; active jobs can still be paused or cancelled.
 - Owned launches retain their existing private cache and config in Lemonade's
   portable mode. A fresh install writes only u-forge's config overrides.
   Upgrading an external system service is separate; see the
@@ -108,6 +121,9 @@ on supported hardware before selecting its dynamically discovered models.
 - For an authenticated external server, supply its inference key in
   `LEMONADE_API_KEY`. An empty admin key no longer bypasses authentication as of
   [2026.47.1](https://github.com/lemonade-sdk/lemonade/releases/tag/v2026.47.1).
+  On servers with split keys, loading with explicit `llamacpp_args` (including
+  generated batch-size arguments) requires `LEMONADE_ADMIN_API_KEY` on
+  2026.50.5. Loads without these arguments still use the inference key.
 
 ### Lemonade connection selection
 

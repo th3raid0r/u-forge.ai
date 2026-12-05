@@ -4,8 +4,8 @@
 //! config to produce ordered lists of [`SelectedModel`] values, ready for
 //! `ProviderFactory::build_with_connection`.
 //!
-//! No hardcoded model IDs appear here — all defaults live in `ModelConfig` as
-//! configurable preference lists.  Selection methods filter to **downloaded**
+//! Preference lists come from `ModelConfig`; chat hardware recommendations
+//! live in `chat_selection`. Selection methods filter to **downloaded**
 //! models only; models that exist on the server but are not yet downloaded are
 //! ignored.
 
@@ -115,11 +115,20 @@ pub fn is_gpu_backend(backend: Option<&str>) -> bool {
 }
 
 fn model_device_slot(sel: &SelectedModel) -> String {
-    match sel.recipe.as_str() {
-        "flm" => "npu".to_string(),
-        "llamacpp" if is_gpu_backend(sel.backend.as_deref()) => "gpu".to_string(),
-        "llamacpp" => "cpu".to_string(),
-        recipe => recipe.to_string(),
+    chat_device_slot(&sel.recipe, sel.backend.as_deref())
+        .unwrap_or(&sel.recipe)
+        .to_owned()
+}
+
+/// Canonical runtime device for a chat recipe. Loom and Gufo execute on the
+/// GPU; the XDNA condition for recommending Gufo does not make it an NPU load.
+pub fn chat_device_slot(recipe: &str, backend: Option<&str>) -> Option<&'static str> {
+    match recipe {
+        "flm" => Some("npu"),
+        "loom" | "gufo" => Some("gpu"),
+        "llamacpp" if is_gpu_backend(backend) => Some("gpu"),
+        "llamacpp" => Some("cpu"),
+        _ => None,
     }
 }
 
@@ -304,6 +313,21 @@ impl<'a> ModelSelector<'a> {
         self.materialize_llm_candidates()
     }
 
+    /// Bind GGUF chat profiles to CPU when the user explicitly chose it and
+    /// the server reports that engine installed. Do not alter other lanes.
+    pub fn chat_picker_models(&self, device: &crate::ChatDevice) -> Vec<SelectedModel> {
+        let mut models = self.select_all_llm_models();
+        if *device == crate::ChatDevice::Cpu
+            && self.catalog.has_installed_backend("llamacpp", "cpu")
+        {
+            for model in models.iter_mut().filter(|m| m.recipe == "llamacpp") {
+                model.backend = Some("cpu".into());
+                model.diagnostics.clear();
+            }
+        }
+        models
+    }
+
     /// Returns the TTS model (recipe `"kokoro"` or label `"tts"`).
     ///
     /// TTS has no backend parameter — the kokoro recipe is always CPU.
@@ -365,16 +389,14 @@ impl<'a> ModelSelector<'a> {
             .catalog
             .models
             .iter()
-            .filter(|model| Self::is_llm_candidate(model))
+            .filter(|model| {
+                super::chat_selection::ChatPhase::Activation.allows(self.catalog, model)
+            })
             .collect::<Vec<_>>();
         self.apply_preference_order(&candidates, &self.config.llm_model_preferences)
             .into_iter()
             .map(|model| self.materialize_with_resolved_backend(model, QualityTier::NotApplicable))
             .collect()
-    }
-
-    fn is_llm_candidate(model: &CatalogModel) -> bool {
-        model.downloaded && model.labels.contains("chat")
     }
 
     /// Resolve configured load options without asking Lemonade to exceed the

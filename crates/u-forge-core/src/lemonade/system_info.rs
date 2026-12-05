@@ -21,7 +21,43 @@ pub struct SystemDeviceInfo {
     #[serde(default)]
     pub family: String,
     #[serde(default)]
+    pub vram_gb: Option<f64>,
+    #[serde(default)]
     pub name: String,
+}
+
+/// Device identity reported by Lemonade, independently of engine installation.
+#[derive(Debug, Clone, Default)]
+pub struct AmdDevices {
+    pub npu: Option<SystemDeviceInfo>,
+    pub gpus: Vec<SystemDeviceInfo>,
+}
+
+impl AmdDevices {
+    pub fn from_system_info(raw: &serde_json::Value) -> Self {
+        let parse = |v: &serde_json::Value| serde_json::from_value(v.clone()).ok();
+        Self {
+            npu: raw.pointer("/devices/amd_npu").and_then(parse),
+            gpus: match raw.pointer("/devices/amd_gpu").and_then(|v| v.as_array()) {
+                Some(devices) => devices.iter().filter_map(parse).collect(),
+                None => raw
+                    .pointer("/devices/amd_igpu")
+                    .and_then(parse)
+                    .into_iter()
+                    .collect(),
+            },
+        }
+    }
+
+    pub fn has_xdna(&self) -> bool {
+        self.npu.as_ref().is_some_and(|n| {
+            n.available
+                && matches!(
+                    n.family.to_ascii_lowercase().as_str(),
+                    "xdna" | "xdna1" | "xdna2"
+                )
+        })
+    }
 }
 
 /// Info for a single recipe backend (e.g. `llamacpp.rocm`).
@@ -92,13 +128,12 @@ impl SystemInfo {
             .unwrap_or("")
             .to_string();
 
-        let npu = raw
-            .pointer("/devices/amd_npu")
-            .and_then(|v| serde_json::from_value(v.clone()).ok());
+        let amd = AmdDevices::from_system_info(&raw);
+        let npu = amd.npu;
         let igpu = raw
             .pointer("/devices/amd_igpu")
             .and_then(|v| serde_json::from_value(v.clone()).ok());
-        let gpus = raw
+        let mut gpus: Vec<SystemDeviceInfo> = raw
             .get("gpus")
             .or_else(|| raw.pointer("/devices/gpus"))
             .and_then(|v| v.as_array())
@@ -109,6 +144,10 @@ impl SystemInfo {
                     .collect()
             })
             .unwrap_or_default();
+
+        if raw.pointer("/devices/amd_gpu").is_some() {
+            gpus.extend(amd.gpus);
+        }
 
         let info = Self {
             processor,

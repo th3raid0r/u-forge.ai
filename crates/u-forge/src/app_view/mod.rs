@@ -56,7 +56,7 @@ use crate::selection_model::SelectionModel;
 use crate::settings_view::{SettingsRebuildRequested, SettingsSaveRequested, SettingsView};
 use crate::setup_panel::{
     SetupBackendInstallRequested, SetupClosed, SetupDownloadOperation, SetupDownloadRequested,
-    SetupPanel, SetupRequested,
+    SetupPanel, SetupRecheck, SetupRequested,
 };
 use crate::startup::{LEMONADE_METADATA_READY_MESSAGE, StartupMilestone, StartupTimeline};
 use crate::ui::theme::UiTheme;
@@ -1036,11 +1036,9 @@ impl AppView {
             SetupPanel::new(
                 LemonadeOwnership::External,
                 &LemonadeServerCatalog::default(),
-                app_config.chat.active_device_config().model.as_deref(),
+                &app_config.chat,
                 setup_hq_default,
                 app_config.embedding.standard.npu_enabled,
-                app_config.chat.preferred_device.clone(),
-                app_config.chat.reasoning_control,
             )
             .with_schema_loaded(schema_loaded)
             .with_startup_timeline(setup_timeline)
@@ -1049,6 +1047,12 @@ impl AppView {
             &setup_panel,
             |this: &mut Self, _panel, request: &SetupRequested, cx| {
                 this.do_provision_lemonade(request.clone(), cx);
+            },
+        );
+        let setup_recheck = cx.subscribe(
+            &setup_panel,
+            |this: &mut Self, _panel, _: &SetupRecheck, cx| {
+                this.do_refresh_lemonade_setup(false, cx)
             },
         );
         let setup_backend_install = cx.subscribe(
@@ -1159,6 +1163,7 @@ impl AppView {
                 connect_sub,
                 assistant_zoom_sub,
                 setup_requested,
+                setup_recheck,
                 setup_backend_install,
                 setup_download,
                 setup_closed,

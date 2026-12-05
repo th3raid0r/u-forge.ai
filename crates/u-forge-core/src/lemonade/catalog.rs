@@ -15,6 +15,7 @@ use anyhow::Result;
 use tracing::info;
 
 use super::client::{LemonadeConnection, LemonadeHttpClient};
+use super::system_info::AmdDevices;
 
 // ── Wire-format helpers ───────────────────────────────────────────────────────
 
@@ -128,6 +129,7 @@ pub struct InstalledBackend {
     pub state: String,
     pub message: String,
     pub action: String,
+    pub format: String,
     pub version: Option<String>,
 }
 
@@ -171,6 +173,8 @@ pub struct LemonadeServerCatalog {
     pub models: Vec<CatalogModel>,
     /// All recipe/backend combinations reported by `/system-info`.
     pub backends: Vec<InstalledBackend>,
+    /// Physical device evidence; not derived from installed backend targets.
+    pub amd_devices: AmdDevices,
     /// Models currently loaded and serving requests, from `/health`.
     pub loaded: Vec<LoadedModel>,
     /// Processor description string from `/system-info`.
@@ -282,7 +286,7 @@ impl LemonadeServerCatalog {
             .collect();
 
         let system_info_error = sysinfo_result.as_ref().err().map(ToString::to_string);
-        let (backends, processor, memory_gb) = sysinfo_result.unwrap_or_default();
+        let (backends, processor, memory_gb, amd_devices) = sysinfo_result.unwrap_or_default();
         let server_version = health_resp
             .as_ref()
             .and_then(|health| health.version.clone());
@@ -306,6 +310,7 @@ impl LemonadeServerCatalog {
 
         Ok(Self {
             base_url: base,
+            amd_devices,
             models,
             backends,
             loaded,
@@ -378,11 +383,10 @@ impl LemonadeServerCatalog {
 
     // ── Private helpers ───────────────────────────────────────────────────────
 
-    /// Fetch `/system-info` and parse into `(backends, processor, memory_gb)`.
-    ///
+    /// Read hardware identity and backend availability from the same snapshot.
     async fn fetch_system_info(
         client: &LemonadeHttpClient,
-    ) -> Result<(Vec<InstalledBackend>, String, f64)> {
+    ) -> Result<(Vec<InstalledBackend>, String, f64, AmdDevices)> {
         let raw: serde_json::Value = client.get_json("/system-info").await?;
 
         let processor = raw
@@ -441,6 +445,11 @@ impl LemonadeServerCatalog {
                             state,
                             message,
                             action,
+                            format: bval
+                                .get("format")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or_default()
+                                .to_owned(),
                             version,
                         });
                     }
@@ -448,7 +457,12 @@ impl LemonadeServerCatalog {
             }
         }
 
-        Ok((backends, processor, memory_gb))
+        Ok((
+            backends,
+            processor,
+            memory_gb,
+            AmdDevices::from_system_info(&raw),
+        ))
     }
 }
 
@@ -641,7 +655,7 @@ mod tests {
                     ),
                     "/v1/system-info" => (
                         "200 OK",
-                        r#"{"cpu":{"name":"Test CPU"},"gpus":[],"recipes":{},"future_field":true}"#,
+                        r#"{"cpu":{"name":"Test CPU"},"devices":{"amd_gpu":[{"available":true,"family":"gfx1151"}],"amd_npu":{"available":true,"family":"XDNA2"}},"recipes":{},"future_field":true}"#,
                     ),
                     "/v1/health" => ("503 Service Unavailable", r#"{"error":"warming"}"#),
                     _ => panic!("unexpected path {path}"),
@@ -673,6 +687,13 @@ mod tests {
         assert!(catalog.models[0].supports_tool_calling());
         assert_eq!(catalog.models[0].max_context_window, Some(8192));
         assert_eq!(catalog.processor, "Test CPU");
+        assert!(catalog.amd_devices.has_xdna());
+        assert!(catalog.amd_devices.gpus[0].available);
+        assert_eq!(catalog.amd_devices.gpus[0].family, "gfx1151");
+        assert!(
+            !catalog.has_npu() && !catalog.has_gpu(),
+            "no engines are installed"
+        );
         assert!(
             catalog
                 .diagnostics

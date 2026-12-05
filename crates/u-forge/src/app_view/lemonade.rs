@@ -4,6 +4,9 @@
 
 use super::*;
 
+mod provisioning;
+use provisioning::SetupSession;
+
 #[derive(Clone)]
 struct LemonadeMetadata {
     connection: Arc<LemonadeConnection>,
@@ -142,47 +145,15 @@ async fn provision_managed_baseline(
     if connection.ownership() != LemonadeOwnership::Embedded {
         return Ok(false);
     }
-    let _guard = management_lock.lock().await;
-    let catalog = LemonadeServerCatalog::discover_with_connection(connection.clone()).await?;
-    let manager = LemonadeManagement::new(connection);
-    let mut changed = false;
-    let cpu = catalog
-        .backends
-        .iter()
-        .find(|backend| backend.recipe == "llamacpp" && backend.backend == "cpu")
-        .ok_or_else(|| {
-            anyhow::anyhow!("Lemonade did not report an installable llama.cpp CPU backend")
-        })?;
-    if cpu.state != "installed" {
-        let receiver = manager
-            .install_backend_stream("llamacpp", "cpu", true)
-            .await?;
-        forward_management_events(receiver, &events).await?;
-        changed = true;
-    }
-
+    let mut session = SetupSession::start(connection, events, management_lock, true).await?;
+    let mut changed = session
+        .ensure_backend("llamacpp", &["cpu".into()], false)
+        .await?;
     for component in initial_setup_components()
         .into_iter()
-        .filter(|component| component.role == SetupRole::StandardEmbedding)
+        .filter(|c| c.role == SetupRole::StandardEmbedding)
     {
-        let state = component_state(&catalog, &component);
-        if let u_forge_core::lemonade::SetupComponentState::Conflict(message) = state {
-            anyhow::bail!(message);
-        }
-        if state.needs_pull() {
-            let pull = component.pull_spec();
-            let receiver = manager
-                .pull_stream(
-                    pull.model_name,
-                    pull.checkpoint,
-                    pull.recipe,
-                    pull.embedding,
-                    true,
-                )
-                .await?;
-            forward_management_events(receiver, &events).await?;
-            changed = true;
-        }
+        changed |= session.pull_component(&component, false).await?;
     }
     Ok(changed)
 }
@@ -196,13 +167,8 @@ fn prepare_lemonade_chat(
     app_config: &AppConfig,
 ) -> LemonadeChatActivation {
     let selector = ModelSelector::new(catalog, &app_config.models, &app_config.embedding);
-    let all_llm = selector.select_all_llm_models();
-    let preferred_model_id = app_config.chat.active_device_config().model.clone();
-    let (preferred_idx, selection_diagnostic) = select_preferred_llm_index(
-        &all_llm,
-        app_config.chat.preferred_device.clone(),
-        preferred_model_id.as_deref(),
-    );
+    let all_llm = selector.chat_picker_models(&app_config.chat.preferred_device);
+    let (preferred_idx, selection_diagnostic) = preferred_chat(&all_llm, catalog, &app_config.chat);
     let models = all_llm
         .iter()
         .enumerate()
@@ -354,13 +320,9 @@ async fn activate_lemonade_capabilities(
         None
     };
 
-    let all_llm = selector.select_all_llm_models();
-    let preferred_model_id = app_config.chat.active_device_config().model.clone();
-    let (preferred_idx, selection_diagnostic) = select_preferred_llm_index(
-        &all_llm,
-        app_config.chat.preferred_device.clone(),
-        preferred_model_id.as_deref(),
-    );
+    let all_llm = selector.chat_picker_models(&app_config.chat.preferred_device);
+    let (preferred_idx, selection_diagnostic) =
+        preferred_chat(&all_llm, &catalog, &app_config.chat);
     let llm_models = all_llm
         .iter()
         .enumerate()
@@ -454,7 +416,11 @@ fn standard_embedding_models(
 impl AppView {
     /// Asynchronously discover Lemonade Server and build the InferenceQueue + ChatProvider.
     /// FTS5 search works immediately even if this fails.
-    pub(crate) fn do_refresh_lemonade_setup(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn do_refresh_lemonade_setup(
+        &mut self,
+        activate_if_complete: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(connection) = self.state.lemonade_connection.clone() else {
             self.setup_panel.update(cx, |panel, cx| {
                 panel.set_busy(
@@ -475,10 +441,9 @@ impl AppView {
                 .background_executor()
                 .spawn(async move {
                     tokio_rt.block_on(async move {
-                        let catalog = LemonadeServerCatalog::discover_with_connection(
-                            connection.clone(),
-                        )
-                        .await?;
+                        let catalog =
+                            LemonadeServerCatalog::discover_with_connection(connection.clone())
+                                .await?;
                         let downloads = LemonadeManagement::new(connection).downloads().await;
                         Ok::<_, anyhow::Error>((catalog, downloads))
                     })
@@ -490,24 +455,27 @@ impl AppView {
                     let mut complete = false;
                     view.setup_panel.update(cx, |panel, cx| {
                         panel.refresh_catalog(&catalog);
-                        match downloads {
-                            Ok(value) => panel.set_downloads(&value),
-                            Err(error) => panel.set_busy(
-                                false,
-                                format!(
-                                    "Catalog refreshed, but durable downloads are unavailable: {error}"
-                                ),
-                            ),
-                        }
                         complete = panel.is_complete();
-                        if complete {
-                            panel.set_busy(false, "Setup is complete. AI providers are ready.");
-                        } else {
-                            panel.set_busy(false, "Setup still has components to provision.");
-                        }
+                        let status = match downloads {
+                            Ok(value) => {
+                                panel.set_downloads(&value);
+                                if let Some(error) = &catalog.diagnostics.system_info {
+                                    format!("Cannot recheck backend prerequisites: {error}")
+                                } else if complete {
+                                    "Setup is complete.".to_owned()
+                                } else {
+                                    "Rechecked. Review the current backend and model states."
+                                        .to_owned()
+                                }
+                            }
+                            Err(error) => format!(
+                                "Catalog refreshed, but durable downloads are unavailable: {error}"
+                            ),
+                        };
+                        panel.set_busy(false, status);
                         cx.notify();
                     });
-                    if complete {
+                    if activate_if_complete && complete {
                         view.do_init_lemonade(cx);
                     }
                 }
@@ -538,6 +506,7 @@ impl AppView {
         };
         let tokio_rt = self.state.tokio_rt.clone();
         let events = self.state.management_events.clone();
+        let management_lock = self.state.management_lock.clone();
         let label = format!("{}:{}", request.recipe, request.backend);
         self.setup_panel.update(cx, |panel, cx| {
             panel.set_busy(true, format!("Installing backend {label}…"));
@@ -548,20 +517,10 @@ impl AppView {
                 .background_executor()
                 .spawn(async move {
                     tokio_rt.block_on(async move {
-                        let manager = LemonadeManagement::new(connection.clone());
-                        let receiver = manager
-                            .install_backend_stream(
-                                &request.recipe,
-                                &request.backend,
-                                request.confirmed_external,
-                            )
-                            .await?;
-                        forward_management_events(receiver, &events).await?;
-                        let catalog = LemonadeServerCatalog::discover_with_connection(
-                            connection.clone(),
-                        )
-                        .await?;
-                        let downloads = manager.downloads().await;
+                        let mut session = SetupSession::start(connection, events, management_lock, request.confirmed_external).await?;
+                        session.ensure_backend(&request.recipe, &[request.backend], false).await?;
+                        let downloads = session.manager.downloads().await;
+                        let catalog = session.catalog;
                         Ok::<_, anyhow::Error>((catalog, downloads))
                     })
                 })
@@ -578,7 +537,7 @@ impl AppView {
                             panel.set_busy(
                                 false,
                                 format!(
-                                    "Backend {label} installation completed. Review its refreshed state below."
+                                    "Backend {label} is installed. Review its refreshed state below."
                                 ),
                             );
                         }
@@ -605,6 +564,7 @@ impl AppView {
         };
         let tokio_rt = self.state.tokio_rt.clone();
         let events = self.state.management_events.clone();
+        let management_lock = self.state.management_lock.clone();
         self.setup_panel.update(cx, |panel, cx| {
             panel.set_busy(
                 true,
@@ -617,7 +577,7 @@ impl AppView {
                 .background_executor()
                 .spawn(async move {
                     tokio_rt.block_on(async move {
-                        let manager = LemonadeManagement::new(connection);
+                        let manager = LemonadeManagement::new(connection.clone());
                         match request.operation {
                             SetupDownloadOperation::Control(action) => {
                                 manager
@@ -629,43 +589,14 @@ impl AppView {
                                     .await?;
                             }
                             SetupDownloadOperation::Retry => {
-                                // Current Lemonade exposes pause/cancel/remove
-                                // controls. Retry/resume is a stopped-job remove
-                                // followed by the same durable pull; partial files
-                                // are reused by the server downloader.
-                                manager
-                                    .control_download(
-                                        &request.job_id,
-                                        u_forge_core::lemonade::DownloadAction::Remove,
-                                        request.confirmed_external,
-                                    )
-                                    .await?;
-                                let component =
-                                    initial_setup_components().into_iter().find(|component| {
-                                        component.matches_model_id(&request.model_name)
-                                    });
-                                let (model_name, checkpoint, recipe, embedding) = component
-                                    .as_ref()
-                                    .map(|component| {
-                                        let pull = component.pull_spec();
-                                        (
-                                            pull.model_name,
-                                            pull.checkpoint,
-                                            pull.recipe,
-                                            pull.embedding,
-                                        )
-                                    })
-                                    .unwrap_or((request.model_name.as_str(), None, None, None));
-                                let receiver = manager
-                                    .pull_stream(
-                                        model_name,
-                                        checkpoint,
-                                        recipe,
-                                        embedding,
-                                        request.confirmed_external,
-                                    )
-                                    .await?;
-                                forward_management_events(receiver, &events).await?;
+                                let mut session = SetupSession::start(
+                                    connection,
+                                    events,
+                                    management_lock,
+                                    request.confirmed_external,
+                                )
+                                .await?;
+                                session.retry(&request.job_id).await?;
                             }
                         }
                         manager.downloads().await
@@ -710,12 +641,19 @@ impl AppView {
             return;
         };
 
+        if connection.ownership() == LemonadeOwnership::External && !request.confirmed_external {
+            self.setup_panel.update(cx, |panel, cx| {
+                panel.set_busy(false, "External provisioning was not confirmed.");
+                cx.notify();
+            });
+            return;
+        }
         let continue_to_world_setup = !self.state.schema_loaded;
         let mut next_config = (*self.state.app_config).clone();
         if let Err(error) = next_config.persist_lemonade_setup(
             request.high_quality_embedding,
             request.preferred_device.clone(),
-            &request.chat_model,
+            request.chat_pin.as_deref(),
             request.reasoning_control,
         ) {
             self.setup_panel.update(cx, |panel, cx| {
@@ -727,16 +665,8 @@ impl AppView {
         next_config.embedding.high_quality_embedding = request.high_quality_embedding;
         next_config.chat.preferred_device = request.preferred_device.clone();
         next_config.chat.reasoning_control = request.reasoning_control;
-        match request.preferred_device {
-            u_forge_core::ChatDevice::Auto | u_forge_core::ChatDevice::Gpu => {
-                next_config.chat.gpu.model = Some(request.chat_model.clone())
-            }
-            u_forge_core::ChatDevice::Npu => {
-                next_config.chat.npu.model = Some(request.chat_model.clone())
-            }
-            u_forge_core::ChatDevice::Cpu => {
-                next_config.chat.cpu.model = Some(request.chat_model.clone())
-            }
+        if let Some(pin) = &request.chat_pin {
+            next_config.chat.active_device_config_mut().model = Some(pin.clone());
         }
         self.state.app_config = Arc::new(next_config.clone());
 
@@ -1090,16 +1020,9 @@ impl AppView {
         let mut setup = SetupPanel::new(
             metadata.connection.ownership(),
             &metadata.catalog,
-            self.state
-                .app_config
-                .chat
-                .active_device_config()
-                .model
-                .as_deref(),
+            &self.state.app_config.chat,
             setup_hq_default,
             self.state.app_config.embedding.standard.npu_enabled,
-            self.state.app_config.chat.preferred_device.clone(),
-            self.state.app_config.chat.reasoning_control,
         )
         .with_schema_loaded(self.state.schema_loaded)
         .with_startup_timeline(self.startup.clone());
@@ -1219,38 +1142,65 @@ impl AppView {
     }
 }
 
+fn preferred_chat(
+    models: &[u_forge_core::lemonade::SelectedModel],
+    catalog: &LemonadeServerCatalog,
+    chat: &u_forge_core::ChatConfig,
+) -> (usize, Option<String>) {
+    use u_forge_core::lemonade::chat_selection::{ChatPhase, recommend_chat};
+    let pin = chat.active_device_config().model.as_deref();
+    let recommendation =
+        recommend_chat(catalog, ChatPhase::Activation, &chat.preferred_device, pin);
+    let (index, fallback) = select_preferred_llm_index(
+        models,
+        chat.preferred_device.clone(),
+        pin.or(recommendation.model),
+    );
+    (index, recommendation.diagnostic.or(fallback))
+}
+
 fn select_preferred_llm_index(
     models: &[u_forge_core::lemonade::SelectedModel],
     preferred_device: u_forge_core::ChatDevice,
     explicit_model: Option<&str>,
 ) -> (usize, Option<String>) {
-    if let Some(explicit_model) = explicit_model
-        && let Some(index) = models
-            .iter()
-            .position(|model| model.model_id == explicit_model)
-    {
-        return (index, None);
-    }
-
     let requested = match preferred_device {
         u_forge_core::ChatDevice::Auto => None,
         u_forge_core::ChatDevice::Gpu => Some("gpu"),
         u_forge_core::ChatDevice::Npu => Some("npu"),
         u_forge_core::ChatDevice::Cpu => Some("cpu"),
     };
+    let first_on_device = |device| {
+        models
+            .iter()
+            .enumerate()
+            .filter(|(_, model)| selected_model_device(model) == device)
+            .min_by_key(|(_, model)| matches!(model.recipe.as_str(), "loom" | "gufo"))
+            .map(|(index, _)| index)
+    };
+    if let Some(pin) = explicit_model
+        && let Some(index) = models.iter().position(|model| model.model_id == pin)
+    {
+        let actual = selected_model_device(&models[index]);
+        if let Some(device) = requested.filter(|&device| device != actual) {
+            // Keep the saved pin intact. Prefer a runnable profile on the
+            // requested device; use the pin there only if its device matches.
+            let fallback = first_on_device(device).unwrap_or(index);
+            let model = &models[fallback];
+            return (
+                fallback,
+                Some(format!(
+                    "configured model {pin} runs on {actual}, not the preferred device {device}; using {} on {}",
+                    model.model_id,
+                    selected_model_device(model)
+                )),
+            );
+        }
+        return (index, None);
+    }
     let index = requested
-        .and_then(|device| {
-            models
-                .iter()
-                .position(|model| selected_model_device(model) == device)
-        })
-        .or_else(|| {
-            ["gpu", "npu", "cpu"].into_iter().find_map(|device| {
-                models
-                    .iter()
-                    .position(|model| selected_model_device(model) == device)
-            })
-        })
+        .and_then(first_on_device)
+        .or_else(|| ["gpu", "npu", "cpu"].into_iter().find_map(first_on_device))
         .unwrap_or(0);
     let selected_device = models.get(index).map(selected_model_device);
     let diagnostic = if let Some(explicit) = explicit_model {
@@ -1271,15 +1221,8 @@ fn select_preferred_llm_index(
 }
 
 fn selected_model_device(model: &u_forge_core::lemonade::SelectedModel) -> &'static str {
-    match model.recipe.as_str() {
-        "flm" => "npu",
-        "llamacpp"
-            if u_forge_core::lemonade::selector::is_gpu_backend(model.backend.as_deref()) =>
-        {
-            "gpu"
-        }
-        _ => "cpu",
-    }
+    u_forge_core::lemonade::selector::chat_device_slot(&model.recipe, model.backend.as_deref())
+        .unwrap_or("cpu")
 }
 
 fn chat_device_config_for_model<'a>(
@@ -1301,20 +1244,16 @@ async fn provision_lemonade(
     management_lock: Arc<tokio::sync::Mutex<()>>,
     embedding_ready: tokio::sync::oneshot::Sender<()>,
 ) -> anyhow::Result<(LemonadeServerCatalog, serde_json::Value, String)> {
-    let _guard = management_lock.lock().await;
-    let catalog = LemonadeServerCatalog::discover_with_connection(connection.clone()).await?;
-    let manager = LemonadeManagement::new(connection.clone());
-    // Verify that the management plane is available before mutating an
-    // external or embedded runtime. Each mutation below remains subscribed to
-    // its SSE stream until a terminal event arrives.
-    manager.downloads().await?;
-    if let Some(error) = &catalog.diagnostics.system_info {
-        anyhow::bail!(
-            "backend discovery is unavailable, so managed setup cannot safely install a compatible backend: {error}"
-        );
-    }
-
-    let mut installed = HashSet::new();
+    let mut session = SetupSession::start(
+        connection,
+        events,
+        management_lock,
+        request.confirmed_external,
+    )
+    .await?;
+    // A stale choice (including a newly blocked container backend) should
+    // not start unrelated jobs before the operator sees the prerequisite.
+    session.chat_backend(&request.chat_model, &request.preferred_device, &config)?;
     let mut jobs_started = 0usize;
     let mut components = initial_setup_components()
         .into_iter()
@@ -1355,18 +1294,22 @@ async fn provision_lemonade(
         .ok_or_else(|| anyhow::anyhow!("standard embedding setup component is missing"))?;
     let mut embedding_ready = Some(embedding_ready);
     for (index, component) in components.iter().enumerate() {
-        let state = component_state(&catalog, component);
+        let state = component_state(&session.catalog, component);
         if let u_forge_core::lemonade::SetupComponentState::Conflict(message) = &state {
             anyhow::bail!(message.clone());
         }
         let recipe = component.recipe.or_else(|| {
-            catalog
+            session
+                .catalog
                 .models
                 .iter()
                 .find(|model| component.matches_model_id(&model.id))
                 .map(|model| model.recipe.as_str())
         });
-        if let Some(recipe) = recipe.filter(|recipe| !recipe.is_empty()) {
+        if let Some(recipe) = recipe
+            .filter(|recipe| !recipe.is_empty())
+            .map(str::to_owned)
+        {
             let lane_device = match component.role {
                 SetupRole::StandardEmbedding => Some(config.embedding.standard.llamacpp_device),
                 SetupRole::HighQualityEmbedding => {
@@ -1378,44 +1321,16 @@ async fn provision_lemonade(
             let preference = match lane_device {
                 Some(u_forge_core::LlamaCppDevice::Cpu) => vec!["cpu".to_string()],
                 Some(u_forge_core::LlamaCppDevice::Gpu) => {
-                    let mut preference = config.models.gpu_backend_preference(&catalog);
+                    let mut preference = config.models.gpu_backend_preference(&session.catalog);
                     preference.push("cpu".to_string());
                     preference
                 }
                 Some(u_forge_core::LlamaCppDevice::Disabled) => Vec::new(),
                 None => Vec::new(),
             };
-            let choice = select_setup_backend(&catalog, recipe, &preference).ok_or_else(|| {
-                anyhow::anyhow!(
-                    "no installed or installable {recipe} backend was reported for {}",
-                    component.model_id
-                )
-            })?;
-            if choice.needs_install()
-                && installed.insert((choice.recipe.clone(), choice.backend.clone()))
-            {
-                let receiver = manager
-                    .install_backend_stream(
-                        &choice.recipe,
-                        &choice.backend,
-                        request.confirmed_external,
-                    )
-                    .await?;
-                forward_management_events(receiver, &events).await?;
-            }
+            session.ensure_backend(&recipe, &preference, false).await?;
         }
-        if state.needs_pull() {
-            let pull = component.pull_spec();
-            let receiver = manager
-                .pull_stream(
-                    pull.model_name,
-                    pull.checkpoint,
-                    pull.recipe,
-                    pull.embedding,
-                    request.confirmed_external,
-                )
-                .await?;
-            forward_management_events(receiver, &events).await?;
+        if session.pull_component(component, false).await? {
             jobs_started += 1;
         }
         if index == readiness_index
@@ -1425,58 +1340,14 @@ async fn provision_lemonade(
         }
     }
 
-    let chat_state = chat_component_state(&catalog, &request.chat_model);
-    if let u_forge_core::lemonade::SetupComponentState::Conflict(message) = &chat_state {
-        anyhow::bail!(message.clone());
-    }
-    let chat_model = catalog
-        .models
-        .iter()
-        .find(|model| model.id == request.chat_model)
-        .ok_or_else(|| anyhow::anyhow!("selected chat model is no longer in the live catalog"))?;
-    let chat_preference = if chat_model.recipe != "llamacpp" {
-        Vec::new()
-    } else {
-        match config.chat.preferred_device {
-            u_forge_core::ChatDevice::Cpu => vec!["cpu".to_string()],
-            u_forge_core::ChatDevice::Gpu | u_forge_core::ChatDevice::Auto => {
-                let mut preference = config.models.gpu_backend_preference(&catalog);
-                preference.push("cpu".to_string());
-                preference
-            }
-            u_forge_core::ChatDevice::Npu => Vec::new(),
-        }
-    };
-    let choice =
-        select_setup_backend(&catalog, &chat_model.recipe, &chat_preference).ok_or_else(|| {
-            anyhow::anyhow!(
-                "no installed or installable {} backend was reported for {}",
-                chat_model.recipe,
-                request.chat_model
-            )
-        })?;
-    if choice.needs_install() && installed.insert((choice.recipe.clone(), choice.backend.clone())) {
-        let receiver = manager
-            .install_backend_stream(&choice.recipe, &choice.backend, request.confirmed_external)
-            .await?;
-        forward_management_events(receiver, &events).await?;
-    }
-    if chat_state.needs_pull() {
-        let receiver = manager
-            .pull_stream(
-                &request.chat_model,
-                None,
-                None,
-                None,
-                request.confirmed_external,
-            )
-            .await?;
-        forward_management_events(receiver, &events).await?;
+    if session
+        .prepare_chat(&request.chat_model, &request.preferred_device, &config)
+        .await?
+    {
         jobs_started += 1;
     }
-
-    let downloads = manager.downloads().await?;
-    let refreshed = LemonadeServerCatalog::discover_with_connection(connection).await?;
+    let downloads = session.manager.downloads().await?;
+    let refreshed = session.catalog;
     let message = if jobs_started == 0 {
         "Selections saved; all selected models are already downloaded.".to_string()
     } else {
@@ -1505,6 +1376,126 @@ mod tests {
             tool_capable: true,
             reasoning_capable: false,
             diagnostics: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn activation_uses_only_runnable_amd_chat_models_with_gpu_sampling() {
+        use u_forge_core::lemonade::{CatalogModel, InstalledBackend, system_info::AmdDevices};
+        let mut config = AppConfig::default();
+        config.chat.gpu.temperature = Some(0.25);
+        config.chat.cpu.temperature = Some(0.8);
+        let mut catalog = LemonadeServerCatalog {
+            amd_devices: AmdDevices::from_system_info(&serde_json::json!({"devices":{
+                "amd_npu":{"available":true,"family":"XDNA2"},
+                "amd_gpu":[{"available":true,"family":"gfx1151"}]
+            }})),
+            ..Default::default()
+        };
+        for (recipe, backend, id) in [
+            ("llamacpp", "cpu", "old-pin"),
+            ("loom", "hrx", "gemma-4-E4B-it-Loom"),
+            ("gufo", "rocm", "Qwen4-35B-A3B-Gufo"),
+        ] {
+            catalog.models.push(CatalogModel {
+                id: id.into(),
+                recipe: recipe.into(),
+                downloaded: true,
+                labels: ["chat".into()].into_iter().collect(),
+                ..Default::default()
+            });
+            catalog.backends.push(InstalledBackend {
+                recipe: recipe.into(),
+                backend: backend.into(),
+                state: "installed".into(),
+                ..Default::default()
+            });
+        }
+        let activation = |catalog: &LemonadeServerCatalog, config: &AppConfig| {
+            let connection =
+                Arc::new(LemonadeConnection::external("http://127.0.0.1:1/v1").unwrap());
+            let chat = prepare_lemonade_chat(connection, catalog, config);
+            chat.models[chat.preferred_idx].clone()
+        };
+        // Installed AMD software is not evidence of usable AMD hardware.
+        for (devices, backend, temperature) in [
+            (
+                serde_json::json!({"nvidia_gpu":[{"available":true}]}),
+                "cuda",
+                0.25,
+            ),
+            (
+                serde_json::json!({"amd_gpu":[{"available":true}]}),
+                "cpu",
+                0.8,
+            ),
+            (serde_json::json!({"cpu":{"available":true}}), "cpu", 0.8),
+        ] {
+            let mut other = catalog.clone();
+            other.amd_devices =
+                AmdDevices::from_system_info(&serde_json::json!({"devices":devices}));
+            other.backends[0].backend = backend.into();
+            let profile = activation(&other, &config);
+            assert_eq!(profile.recipe, "llamacpp");
+            assert_eq!(profile.backend.as_deref(), Some(backend));
+            assert_eq!(profile.sampling.temperature, Some(temperature));
+        }
+        config.lemonade.hardware_profile_initialized = false;
+        catalog.backends[1].state = "action_required".into();
+        catalog.backends[2].state = "action_required".into();
+        assert!(config.initialize_hardware_profile(&catalog));
+        assert_eq!(activation(&catalog, &config).model_id, "old-pin");
+        catalog.backends[1].state = "installed".into();
+        catalog.backends[2].state = "installed".into();
+        let selected = activation(&catalog, &config);
+        assert_eq!(selected.model_id, "Qwen4-35B-A3B-Gufo");
+        assert_eq!(selected.recipe, "gufo");
+        assert_eq!(selected.backend, None);
+        assert_eq!(selected.sampling.temperature, Some(0.25));
+        catalog.models[2].downloaded = false;
+        let selected = activation(&catalog, &config);
+        assert_eq!(selected.recipe, "loom");
+        assert_eq!(selected.sampling.temperature, Some(0.25));
+        assert!(
+            selected
+                .effective_limits
+                .unwrap()
+                .diagnostics
+                .iter()
+                .any(|d| d.contains("not downloaded"))
+        );
+        catalog.backends[1].state = "installable".into();
+        assert_eq!(activation(&catalog, &config).model_id, "old-pin");
+        catalog.models[2].downloaded = true;
+        config.chat.gpu.model = Some("old-pin".into());
+        assert_eq!(activation(&catalog, &config).model_id, "old-pin");
+        config.chat.preferred_device = u_forge_core::ChatDevice::Cpu;
+        let selected = activation(&catalog, &config);
+        assert_eq!(selected.model_id, "old-pin");
+        assert_eq!(selected.sampling.temperature, Some(0.8));
+
+        // A legacy conflicting pin must not silently move CPU chat to GPU.
+        config.chat.cpu.model = Some("Qwen4-35B-A3B-Gufo".into());
+        for cpu_available in [true, false] {
+            catalog.models[0].downloaded = cpu_available;
+            let profile = activation(&catalog, &config);
+            let (id, temp) = if cpu_available {
+                ("old-pin", 0.8)
+            } else {
+                ("Qwen4-35B-A3B-Gufo", 0.25)
+            };
+            assert_eq!(profile.model_id, id);
+            assert_eq!(profile.sampling.temperature, Some(temp));
+            assert!(
+                profile
+                    .effective_limits
+                    .unwrap()
+                    .diagnostics
+                    .iter()
+                    .any(|d| d
+                        .contains("Qwen4-35B-A3B-Gufo runs on gpu, not the preferred device cpu")
+                        && d.contains(&format!("using {id} on ")))
+            );
         }
     }
 

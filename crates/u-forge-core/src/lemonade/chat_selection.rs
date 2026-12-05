@@ -1,0 +1,122 @@
+//! AMD chat defaults. Discovery and recommendation never install or load anything.
+
+use super::catalog::{CatalogModel, LemonadeServerCatalog};
+use crate::ChatDevice;
+
+const GUFO: &str = "Qwen4-35B-A3B-Gufo";
+const LOOM: &str = "gemma-4-E4B-it-Loom";
+
+/// Recipe-level compatibility before Setup resolves a specific backend.
+pub fn recipe_supports_device(recipe: &str, device: &ChatDevice) -> bool {
+    match device {
+        ChatDevice::Auto => true,
+        ChatDevice::Cpu => recipe == "llamacpp",
+        ChatDevice::Gpu => matches!(recipe, "llamacpp" | "gufo" | "loom"),
+        ChatDevice::Npu => recipe == "flm",
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ChatPhase {
+    Setup,
+    Activation,
+}
+
+impl ChatPhase {
+    fn backend_ready(self, state: &str) -> bool {
+        state == "installed"
+            || (self == Self::Setup && matches!(state, "installable" | "update_required"))
+    }
+
+    /// Keep other recipes on their existing selection paths. For these two
+    /// engines the actual GPU family and exact backend must both match.
+    pub fn amd_recipe_ready(self, catalog: &LemonadeServerCatalog, recipe: &str) -> bool {
+        let backend = match recipe {
+            "gufo" => "rocm",
+            "loom" => "hrx",
+            _ => return true,
+        };
+        catalog.amd_devices.gpus.iter().any(|gpu| {
+            // The backend support table groups Navi 48 under gfx120X;
+            // the tagged Loom loader has no bundle for gfx1200 or <14 GiB.
+            let navi48 = gpu.family == "gfx1201"
+                || (gpu.family.eq_ignore_ascii_case("gfx120x")
+                    && ["9070", "R9700"]
+                        .iter()
+                        .any(|part| gpu.name.to_ascii_uppercase().contains(part)));
+            gpu.available
+                && (gpu.family == "gfx1151"
+                    || (recipe == "loom" && navi48 && gpu.vram_gb.is_some_and(|gb| gb >= 14.0)))
+        }) && catalog
+            .backends
+            .iter()
+            .any(|b| b.recipe == recipe && b.backend == backend && self.backend_ready(&b.state))
+    }
+
+    pub fn allows(self, catalog: &LemonadeServerCatalog, model: &CatalogModel) -> bool {
+        model.labels.contains("chat")
+            && (self == Self::Setup || model.downloaded)
+            && self.amd_recipe_ready(catalog, &model.recipe)
+    }
+}
+
+#[derive(Default)]
+pub struct ChatRecommendation {
+    pub model: Option<&'static str>,
+    pub diagnostic: Option<String>,
+}
+
+pub fn recommend_chat(
+    catalog: &LemonadeServerCatalog,
+    phase: ChatPhase,
+    device: &ChatDevice,
+    explicit: Option<&str>,
+) -> ChatRecommendation {
+    let mut result = ChatRecommendation::default();
+    if explicit.is_some()
+        || !matches!(device, ChatDevice::Auto | ChatDevice::Gpu)
+        || !catalog.amd_devices.gpus.iter().any(|g| g.available)
+    {
+        return result;
+    }
+    let mut missing = Vec::new();
+    for (recipe, id) in [("gufo", GUFO), ("loom", LOOM)] {
+        if recipe == "gufo" && !catalog.amd_devices.has_xdna() {
+            continue;
+        }
+        if !phase.amd_recipe_ready(catalog, recipe) {
+            missing.push(format!("{recipe} backend unavailable for this GPU"));
+        } else if let Some(model) = catalog
+            .models
+            .iter()
+            .find(|m| m.id == id && m.recipe == recipe && m.labels.contains("chat"))
+        {
+            if phase == ChatPhase::Setup || model.downloaded {
+                result.model = Some(id);
+                break;
+            }
+            missing.push(format!("{id} is not downloaded"));
+        } else {
+            let install_hint = if phase == ChatPhase::Setup
+                && recipe == "gufo"
+                && catalog
+                    .backends
+                    .iter()
+                    .any(|b| b.recipe == "gufo" && b.backend == "rocm" && b.state == "installable")
+            {
+                ". Install gufo:rocm on the Backends page to expose its guest catalog (model download is separate)"
+            } else {
+                ""
+            };
+            missing.push(format!("{id} is not in the chat catalog{install_hint}"));
+        }
+    }
+    if !missing.is_empty() {
+        result.diagnostic = Some(format!(
+            "{}; falling back to {}",
+            missing.join("; "),
+            result.model.unwrap_or("available chat choices")
+        ));
+    }
+    result
+}

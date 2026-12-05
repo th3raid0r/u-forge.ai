@@ -385,6 +385,26 @@ impl LemonadeHttpClient {
             .await
     }
 
+    /// Lemonade 2026.50 requires admin authorization for request-supplied
+    /// backend arguments (even an empty string). Keep plain loads on the
+    /// regular key; do not retry rejected requests or discard profile options.
+    pub async fn post_model_load<Req: Serialize, Resp: DeserializeOwned>(
+        &self,
+        body: &Req,
+    ) -> Result<Resp> {
+        let body = serde_json::to_value(body)?;
+        if body.get("llamacpp_args").is_none() || !self.connection.has_admin_api_key() {
+            return self.post_json_load("/load", &body).await;
+        }
+        let url = self.connection.api_url("/load");
+        let response = self
+            .admin_request(self.connection.clients.load.post(&url).json(&body))
+            .send()
+            .await
+            .with_context(|| format!("POST {url} failed"))?;
+        parse_json_response(response, "POST", &url).await
+    }
+
     pub async fn post_json_load<Req: Serialize, Resp: DeserializeOwned>(
         &self,
         path: &str,
@@ -644,7 +664,7 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             let mut requests = Vec::new();
-            for _ in 0..2 {
+            for _ in 0..4 {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut bytes = Vec::new();
                 let mut buffer = [0_u8; 1024];
@@ -675,7 +695,19 @@ mod tests {
         let client = LemonadeHttpClient::from_connection(connection);
         let _: serde_json::Value = client.get_json("/models").await.unwrap();
         let _: serde_json::Value = client.get_admin_json("/config").await.unwrap();
+        for body in [
+            serde_json::json!({"model_name":"plain","ctx_size":4096}),
+            serde_json::json!({"model_name":"override","llamacpp_args":""}),
+        ] {
+            let _: serde_json::Value = client.post_model_load(&body).await.unwrap();
+        }
         let requests = server.await.unwrap();
+        assert!(requests[2].starts_with("POST /v1/load "));
+        assert!(requests[2].contains("regular-key"));
+        assert!(!requests[2].contains("admin-key"));
+        assert!(requests[3].starts_with("POST /v1/load "));
+        assert!(requests[3].contains("admin-key"));
+        assert!(!requests[3].contains("regular-key"));
         let api = requests
             .iter()
             .find(|request| request.contains("/v1/models"))
