@@ -320,7 +320,7 @@ fn is_setup_chat_model(catalog: &LemonadeServerCatalog, model: &CatalogModel) ->
         && super::chat_selection::ChatPhase::Setup.allows(catalog, model)
 }
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DownloadAction {
     Pause,
@@ -509,6 +509,7 @@ impl LemonadeManagement {
                     "recipe": recipe,
                     "backend": backend,
                     "stream": true,
+                    "subscribe": true,
                 }),
             )
             .await?;
@@ -618,10 +619,21 @@ fn decode_management_event(
     let payload = serde_json::from_str::<serde_json::Value>(&payload_text)
         .unwrap_or_else(|_| serde_json::Value::String(payload_text.clone()));
     let normalized_name = event_name.unwrap_or("progress").to_ascii_lowercase();
-    let kind = if matches!(normalized_name.as_str(), "complete" | "completed" | "done") {
-        ManagementEventKind::Complete
-    } else if matches!(normalized_name.as_str(), "error" | "failed" | "failure") {
+    let failed = |s| {
+        matches!(
+            s,
+            "error" | "failed" | "failure" | "paused" | "cancelled" | "canceled"
+        )
+    };
+    let kind = if failed(normalized_name.as_str())
+        || payload
+            .get("status")
+            .and_then(|v| v.as_str())
+            .is_some_and(failed)
+    {
         ManagementEventKind::Failed
+    } else if matches!(normalized_name.as_str(), "complete" | "completed" | "done") {
+        ManagementEventKind::Complete
     } else {
         ManagementEventKind::Progress
     };

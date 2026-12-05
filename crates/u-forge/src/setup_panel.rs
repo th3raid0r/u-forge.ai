@@ -32,7 +32,6 @@ pub(crate) struct SetupRequested {
 #[derive(Debug, Clone)]
 pub(crate) struct SetupDownloadRequested {
     pub(crate) job_id: String,
-    pub(crate) model_name: String,
     pub(crate) operation: SetupDownloadOperation,
     pub(crate) confirmed_external: bool,
 }
@@ -44,13 +43,21 @@ pub(crate) struct SetupBackendInstallRequested {
     pub(crate) confirmed_external: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SetupDownloadOperation {
     Control(DownloadAction),
     Retry,
 }
 
 pub(crate) struct SetupClosed;
+pub(crate) struct SetupRecheck;
+
+#[derive(Debug, PartialEq, Eq)]
+enum ExternalAction {
+    Provision,
+    Install(String, String),
+    Download(String, SetupDownloadOperation),
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SetupPage {
@@ -64,12 +71,29 @@ struct BackendRow {
     backend: String,
     state: String,
     message: String,
-    action: String,
+    container: bool,
     version: Option<String>,
     devices: Vec<String>,
 }
 
 impl BackendRow {
+    fn operator_steps(&self, ownership: LemonadeOwnership) -> Option<&'static str> {
+        if self.state != "action_required" {
+            return None;
+        }
+        Some(match ownership {
+            LemonadeOwnership::External => {
+                "Ask the Lemonade server operator to resolve the reported prerequisite on the server host, then choose Recheck. Do not change this workstation."
+            }
+            LemonadeOwnership::Embedded if self.container => {
+                "For the account running u-forge: install Podman and crun with your distribution's package manager. Run `podman info` as that user and verify rootless mode and the crun OCI runtime. Run `id -nG` to check effective render group membership. If missing, ask the administrator to grant this account render access, then log out, log back in, and restart u-forge. Choose Recheck before installing."
+            }
+            LemonadeOwnership::Embedded => {
+                "Resolve the reported prerequisite for the account running u-forge, then choose Recheck. No host changes are made by u-forge."
+            }
+        })
+    }
+
     fn can_install(&self) -> bool {
         matches!(self.state.as_str(), "installable" | "update_required")
     }
@@ -203,13 +227,14 @@ pub(crate) struct SetupPanel {
     status: String,
     busy: bool,
     has_schema: bool,
-    external_confirmation_armed: bool,
+    pending_confirmation: Option<ExternalAction>,
     startup: Option<StartupTimeline>,
 }
 
 impl EventEmitter<SetupRequested> for SetupPanel {}
 impl EventEmitter<SetupBackendInstallRequested> for SetupPanel {}
 impl EventEmitter<SetupDownloadRequested> for SetupPanel {}
+impl EventEmitter<SetupRecheck> for SetupPanel {}
 impl EventEmitter<SetupClosed> for SetupPanel {}
 
 impl SetupPanel {
@@ -246,7 +271,7 @@ impl SetupPanel {
                 .to_string(),
             busy: false,
             has_schema: false,
-            external_confirmation_armed: false,
+            pending_confirmation: None,
             startup: None,
         };
         panel.refresh_chat_choice();
@@ -285,7 +310,7 @@ impl SetupPanel {
         self.backend_rows = backend_rows(catalog);
         self.chat_models = ChatChoice::from_catalog(catalog);
         self.refresh_chat_choice();
-        self.external_confirmation_armed = false;
+        self.pending_confirmation = None;
         self.component_rows = component_rows(
             catalog,
             self.high_quality_embedding,
@@ -388,32 +413,44 @@ impl SetupPanel {
         };
         self.chat_pin = None;
         self.refresh_chat_choice();
-        self.external_confirmation_armed = false;
+        self.pending_confirmation = None;
         cx.notify();
+    }
+
+    fn confirm_action(&mut self, action: ExternalAction) -> bool {
+        if self.ownership == LemonadeOwnership::Embedded
+            || self.pending_confirmation.take().as_ref() == Some(&action)
+        {
+            return true;
+        }
+        self.pending_confirmation = Some(action);
+        false
     }
 
     fn request_setup(&mut self, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
-        let Some(model) = self.chat_models.get(self.selected_chat) else {
+        let Some(model) = self
+            .chat_models
+            .get(self.selected_chat)
+            .map(|m| m.id.clone())
+        else {
             self.status = "No compatible chat models were reported by Lemonade.".to_string();
             cx.notify();
             return;
         };
-        if self.ownership == LemonadeOwnership::External && !self.external_confirmation_armed {
-            self.external_confirmation_armed = true;
+        if !self.confirm_action(ExternalAction::Provision) {
             self.status = "External management will install backends and download models. Click again to confirm this action.".to_string();
             cx.notify();
             return;
         }
         cx.emit(SetupRequested {
-            chat_model: model.id.clone(),
+            chat_model: model,
             high_quality_embedding: self.high_quality_embedding,
             preferred_device: self.preferred_device.clone(),
             reasoning_control: self.reasoning_control,
-            confirmed_external: self.ownership == LemonadeOwnership::Embedded
-                || self.external_confirmation_armed,
+            confirmed_external: true,
         });
     }
 
@@ -421,8 +458,10 @@ impl SetupPanel {
         if self.busy || !row.can_install() {
             return;
         }
-        if self.ownership == LemonadeOwnership::External && !self.external_confirmation_armed {
-            self.external_confirmation_armed = true;
+        if !self.confirm_action(ExternalAction::Install(
+            row.recipe.clone(),
+            row.backend.clone(),
+        )) {
             self.status = format!(
                 "Installing {}:{} changes an external Lemonade server. Click Install again to confirm.",
                 row.recipe, row.backend
@@ -433,20 +472,17 @@ impl SetupPanel {
         cx.emit(SetupBackendInstallRequested {
             recipe: row.recipe,
             backend: row.backend,
-            confirmed_external: self.ownership == LemonadeOwnership::Embedded
-                || self.external_confirmation_armed,
+            confirmed_external: true,
         });
     }
 
     fn request_download_operation(
         &mut self,
         job_id: String,
-        model_name: String,
         operation: SetupDownloadOperation,
         cx: &mut Context<Self>,
     ) {
-        if self.ownership == LemonadeOwnership::External && !self.external_confirmation_armed {
-            self.external_confirmation_armed = true;
+        if !self.confirm_action(ExternalAction::Download(job_id.clone(), operation)) {
             self.status = format!(
                 "This will apply {operation:?} to a job on an external server. Click the control again to confirm."
             );
@@ -455,10 +491,8 @@ impl SetupPanel {
         }
         cx.emit(SetupDownloadRequested {
             job_id,
-            model_name,
             operation,
-            confirmed_external: self.ownership == LemonadeOwnership::Embedded
-                || self.external_confirmation_armed,
+            confirmed_external: true,
         });
     }
 }
@@ -473,7 +507,7 @@ fn backend_rows(catalog: &LemonadeServerCatalog) -> Vec<BackendRow> {
             backend: backend.backend.clone(),
             state: backend.state.clone(),
             message: backend.message.clone(),
-            action: backend.action.clone(),
+            container: backend.format == "container",
             version: backend.version.clone(),
             devices: backend.devices.clone(),
         })
@@ -862,22 +896,14 @@ impl Render for SetupPanel {
             let mut group_rows = div().flex().flex_col().gap(px(6.0));
             for (row_index, row) in group.rows.into_iter().enumerate() {
                 let can_install = row.can_install();
-                let action = if row.action.is_empty() {
-                    if row.state == "update_required" {
-                        "Update".to_string()
-                    } else {
-                        "Install".to_string()
-                    }
-                } else {
-                    row.action.clone()
+                let control_label = match row.state.as_str() {
+                    "update_required" => "Update",
+                    "installable" => "Install",
+                    "installed" => "Installed",
+                    "action_required" => "Setup required",
+                    _ => "Unavailable",
                 };
-                let control_label = if can_install {
-                    action
-                } else if row.state == "installed" {
-                    "Installed".to_string()
-                } else {
-                    "Unavailable".to_string()
-                };
+                let steps = row.operator_steps(self.ownership);
                 let mut tags = div().flex().flex_row().flex_wrap().gap(px(4.0));
                 for tag in backend_tags(&row) {
                     let (background, foreground) = match tag.tone {
@@ -920,6 +946,22 @@ impl Render for SetupPanel {
                                 .gap(px(5.0))
                                 .child(backend_display_name(&row.backend))
                                 .child(tags)
+                                .when_some(steps, |details, steps| {
+                                    details.child(div().text_xs().child(steps)).child(
+                                        div()
+                                            .id(format!("copy-steps-{group_index}-{row_index}"))
+                                            .text_xs()
+                                            .cursor_pointer()
+                                            .child("Copy operator steps")
+                                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                                cx.write_to_clipboard(
+                                                    gpui::ClipboardItem::new_string(
+                                                        steps.to_owned(),
+                                                    ),
+                                                );
+                                            }),
+                                    )
+                                })
                                 .when(!row.message.is_empty(), |details| {
                                     details.child(
                                         div()
@@ -1028,7 +1070,7 @@ impl Render for SetupPanel {
                             this.chat_pin = Some(this.chat_models[index].id.clone());
                             this.chat_diagnostic = None;
                             this.chat_dropdown_open = false;
-                            this.external_confirmation_armed = false;
+                            this.pending_confirmation = None;
                             cx.notify();
                         }),
                     )
@@ -1050,7 +1092,6 @@ impl Render for SetupPanel {
                 SetupDownloadOperation::Control(DownloadAction::Pause)
             };
             let active = matches!(job.status.as_str(), "downloading" | "active");
-            let model_name = job.label.clone();
             let label = match job.progress {
                 Some(progress) => format!("{} — {} ({progress:.1}%)", job.label, job.status),
                 None => format!("{} — {}", job.label, job.status),
@@ -1074,7 +1115,6 @@ impl Render for SetupPanel {
                     .unwrap_or_default()
             );
             let primary_job_id = job_id.clone();
-            let primary_model_name = model_name.clone();
             let operation_content = match operation {
                 SetupDownloadOperation::Retry => {
                     Icon::new(IconName::Refresh, IconSize::Medium, rgba(0xcdd6f4ff))
@@ -1107,19 +1147,13 @@ impl Render for SetupPanel {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
-                            this.request_download_operation(
-                                primary_job_id.clone(),
-                                primary_model_name.clone(),
-                                operation,
-                                cx,
-                            );
+                            this.request_download_operation(primary_job_id.clone(), operation, cx);
                         }),
                     )
                     .child(operation_content),
             );
             if active {
                 let cancel_job_id = job_id;
-                let cancel_model_name = model_name;
                 controls = controls.child(
                     div()
                         .id(format!("setup-download-cancel-{index}"))
@@ -1134,7 +1168,6 @@ impl Render for SetupPanel {
                             cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
                                 this.request_download_operation(
                                     cancel_job_id.clone(),
-                                    cancel_model_name.clone(),
                                     SetupDownloadOperation::Control(DownloadAction::Cancel),
                                     cx,
                                 );
@@ -1159,8 +1192,7 @@ impl Render for SetupPanel {
             "Working…"
         } else if self.page == SetupPage::Backends {
             "Next"
-        } else if self.ownership == LemonadeOwnership::External && self.external_confirmation_armed
-        {
+        } else if self.pending_confirmation == Some(ExternalAction::Provision) {
             "Confirm external provisioning"
         } else if self.has_schema {
             "Save"
@@ -1178,6 +1210,11 @@ impl Render for SetupPanel {
             .min_h_0()
             .gap(px(12.0))
             .child("1 of 2 · Lemonade backends")
+            .child(div().id("recheck-lemonade-backends").child("Recheck")
+                .when(!self.busy, |button| button.cursor_pointer().on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                    this.pending_confirmation = None;
+                    cx.emit(SetupRecheck);
+                }))))
             .child(
                 div()
                     .text_xs()
@@ -1198,7 +1235,7 @@ impl Render for SetupPanel {
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
                             this.show_all_backends = !this.show_all_backends;
-                            this.external_confirmation_armed = false;
+                            this.pending_confirmation = None;
                             cx.notify();
                         }),
                     )
@@ -1332,7 +1369,7 @@ impl Render for SetupPanel {
                                 this.chat_diagnostic = None;
                             }
                             this.chat_dropdown_open = false;
-                            this.external_confirmation_armed = false;
+                            this.pending_confirmation = None;
                             cx.notify();
                         }),
                     )
@@ -1362,7 +1399,7 @@ impl Render for SetupPanel {
                                         this.high_quality_embedding,
                                         this.npu_embedding_enabled,
                                     );
-                                    this.external_confirmation_armed = false;
+                                    this.pending_confirmation = None;
                                     cx.notify();
                                 }),
                             )
@@ -1407,7 +1444,7 @@ impl Render for SetupPanel {
                                         ReasoningControl::Request => ReasoningControl::Reload,
                                         ReasoningControl::Reload => ReasoningControl::Request,
                                     };
-                                    this.external_confirmation_armed = false;
+                                    this.pending_confirmation = None;
                                     cx.notify();
                                 }),
                             )
@@ -1512,7 +1549,7 @@ impl Render for SetupPanel {
                                                 MouseButton::Left,
                                                 cx.listener(|this, _, _, cx| {
                                                     this.page = SetupPage::Backends;
-                                                    this.external_confirmation_armed = false;
+                                                    this.pending_confirmation = None;
                                                     this.status = "Review or install Lemonade backends."
                                                         .to_string();
                                                     cx.notify();
@@ -1539,7 +1576,7 @@ impl Render for SetupPanel {
                                                 }
                                                 if this.page == SetupPage::Backends {
                                                     this.page = SetupPage::Configuration;
-                                                    this.external_confirmation_armed = false;
+                                                    this.pending_confirmation = None;
                                                     this.status = "Choose models and runtime preferences, then continue."
                                                         .to_string();
                                                     cx.notify();
@@ -1813,6 +1850,51 @@ mod tests {
     }
 
     #[test]
+    fn blocked_rows_offer_host_specific_guidance_not_server_commands() {
+        let catalog = LemonadeServerCatalog {
+            backends: vec![u_forge_core::lemonade::InstalledBackend {
+                recipe: "gufo".into(),
+                backend: "rocm".into(),
+                format: "container".into(),
+                state: "action_required".into(),
+                message: "Account cannot open the GPU devices".into(),
+                action: "arbitrary command".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let row = backend_rows(&catalog).pop().unwrap();
+        assert!(!row.can_install());
+        assert!(row.message.contains("cannot open"));
+        let steps = row.operator_steps(LemonadeOwnership::Embedded).unwrap();
+        assert!(steps.contains("crun") && steps.contains("id -nG"));
+        assert!(!steps.contains("arbitrary command"));
+        let remote = row.operator_steps(LemonadeOwnership::External).unwrap();
+        assert!(remote.contains("server operator") && !remote.contains("podman info"));
+    }
+
+    #[test]
+    fn external_confirmation_is_single_use_and_specific_to_the_requested_job() {
+        let mut panel = SetupPanel::new(
+            LemonadeOwnership::External,
+            &Default::default(),
+            None,
+            false,
+            false,
+            ChatDevice::Auto,
+            ReasoningControl::Request,
+        );
+        let install = || ExternalAction::Install("gufo".into(), "rocm".into());
+        assert!(!panel.confirm_action(install()));
+        assert!(!panel.confirm_action(ExternalAction::Provision));
+        assert!(!panel.confirm_action(install()));
+        assert!(panel.confirm_action(install()));
+        assert!(!panel.confirm_action(install()));
+        panel.refresh_catalog(&Default::default());
+        assert!(!panel.confirm_action(install()));
+    }
+
+    #[test]
     fn backend_groups_keep_recipe_variants_together_and_describe_targets() {
         let rows = vec![
             BackendRow {
@@ -1820,7 +1902,7 @@ mod tests {
                 backend: "npu".to_string(),
                 state: "installed".to_string(),
                 message: String::new(),
-                action: String::new(),
+                container: false,
                 version: Some("v1".to_string()),
                 devices: vec!["amd_npu".to_string()],
             },
@@ -1829,7 +1911,7 @@ mod tests {
                 backend: "vulkan".to_string(),
                 state: "installable".to_string(),
                 message: String::new(),
-                action: String::new(),
+                container: false,
                 version: None,
                 devices: vec!["amd_igpu".to_string()],
             },
@@ -1838,7 +1920,7 @@ mod tests {
                 backend: "cpu".to_string(),
                 state: "installed".to_string(),
                 message: String::new(),
-                action: String::new(),
+                container: false,
                 version: None,
                 devices: vec!["cpu".to_string()],
             },
@@ -1870,7 +1952,7 @@ mod tests {
             backend: "cpu".to_string(),
             state: "installable".to_string(),
             message: String::new(),
-            action: String::new(),
+            container: false,
             version: None,
             devices: vec!["cpu".to_string()],
         };

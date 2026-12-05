@@ -56,7 +56,7 @@ use crate::selection_model::SelectionModel;
 use crate::settings_view::{SettingsRebuildRequested, SettingsSaveRequested, SettingsView};
 use crate::setup_panel::{
     SetupBackendInstallRequested, SetupClosed, SetupDownloadOperation, SetupDownloadRequested,
-    SetupPanel, SetupRequested,
+    SetupPanel, SetupRecheck, SetupRequested,
 };
 use crate::startup::{LEMONADE_METADATA_READY_MESSAGE, StartupMilestone, StartupTimeline};
 use crate::ui::theme::UiTheme;
@@ -1051,6 +1051,12 @@ impl AppView {
                 this.do_provision_lemonade(request.clone(), cx);
             },
         );
+        let setup_recheck = cx.subscribe(
+            &setup_panel,
+            |this: &mut Self, _panel, _: &SetupRecheck, cx| {
+                this.do_refresh_lemonade_setup(false, cx)
+            },
+        );
         let setup_backend_install = cx.subscribe(
             &setup_panel,
             |this: &mut Self, _panel, request: &SetupBackendInstallRequested, cx| {
@@ -1159,6 +1165,7 @@ impl AppView {
                 connect_sub,
                 assistant_zoom_sub,
                 setup_requested,
+                setup_recheck,
                 setup_backend_install,
                 setup_download,
                 setup_closed,

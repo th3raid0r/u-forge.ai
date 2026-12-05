@@ -129,6 +129,7 @@ pub struct InstalledBackend {
     pub state: String,
     pub message: String,
     pub action: String,
+    pub format: String,
     pub version: Option<String>,
 }
 
@@ -444,6 +445,11 @@ impl LemonadeServerCatalog {
                             state,
                             message,
                             action,
+                            format: bval
+                                .get("format")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or_default()
+                                .to_owned(),
                             version,
                         });
                     }

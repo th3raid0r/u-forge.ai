@@ -102,6 +102,13 @@ on supported hardware before selecting its dynamically discovered models.
   [guest backend](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.5/docs/api/lemonade.md)
   until that backend is installed. Rediscover after install; backend installation
   and model download are separate operations.
+- For a container backend marked `action_required`, Setup shows Lemonade's
+  reason and offers copyable operator guidance. Embedded `lemond` runs as the
+  desktop user: check rootless Podman, crun, and effective render-group access
+  in that session. For an external server, contact its operator instead.
+  **Recheck** reads discovery and download state; it neither executes commands
+  nor installs anything. Installing the backend alone does not pull a chat model.
+  Retry only a stopped download; active jobs can still be paused or cancelled.
 - Owned launches retain their existing private cache and config in Lemonade's
   portable mode. A fresh install writes only u-forge's config overrides.
   Upgrading an external system service is separate; see the

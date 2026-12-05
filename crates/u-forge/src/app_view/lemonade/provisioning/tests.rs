@@ -1,0 +1,279 @@
+use super::*;
+use parking_lot::Mutex;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+const MODEL: &str = "Qwen4-35B-A3B-Gufo";
+const JOB: &str = "backend:gufo:rocm";
+
+struct ServerState {
+    backend: &'static str,
+    downloaded: bool,
+    cached_after_install: bool,
+    hide_guest: bool,
+    install_event: &'static str,
+    job: Option<Value>,
+    posts: Vec<(String, Value)>,
+}
+
+impl ServerState {
+    fn response(&mut self, path: &str, body: Option<Value>) -> String {
+        if let Some(body) = body {
+            self.posts.push((path.to_owned(), body.clone()));
+            match path {
+                "/v1/install" => {
+                    assert_eq!(
+                        body,
+                        json!({"recipe":"gufo","backend":"rocm","stream":true,"subscribe":true})
+                    );
+                    if self.install_event == "complete" {
+                        self.backend = "installed";
+                        self.downloaded = self.cached_after_install;
+                    }
+                    return format!(
+                        "event: progress\ndata: {{\"percent\":20}}\n\nevent: {}\ndata: {{}}\n\n",
+                        self.install_event
+                    );
+                }
+                "/v1/pull" => {
+                    assert_eq!(self.backend, "installed");
+                    assert!(!self.downloaded);
+                    assert_eq!(
+                        body,
+                        json!({"model_name":MODEL,"stream":true,"subscribe":true})
+                    );
+                    self.downloaded = true;
+                    return "event: complete\ndata: {}\n\n".into();
+                }
+                "/v1/downloads/control" => {
+                    assert_eq!(body["action"], "remove");
+                    let job = self.job.take().unwrap();
+                    assert_eq!(body["id"], job["id"]);
+                    assert_eq!(job["running"], false);
+                    return json!({"status":"ok"}).to_string();
+                }
+                _ => panic!("unexpected mutation {path}"),
+            }
+        }
+        match path {
+            "/v1/models?show_all=true" if self.hide_guest && self.backend != "installed" => json!({"data":[]}),
+            "/v1/models?show_all=true" => json!({"data":[{"id":MODEL,"labels":["chat"],"recipe":"gufo","downloaded":self.downloaded}]}),
+            "/v1/health" => json!({"status":"ok"}),
+            "/v1/system-info" => json!({"devices":{"amd_gpu":[{"available":true,"family":"gfx1151"}]},"recipes":{"gufo":{"backends":{"rocm":{"state":self.backend,"format":"container","message":"Account cannot open GPU devices","action":"untrusted server text"}}}}}),
+            "/v1/downloads" => json!(self.job.iter().collect::<Vec<_>>()),
+            _ => panic!("unexpected read {path}"),
+        }.to_string()
+    }
+}
+
+struct Fixture {
+    state: Arc<Mutex<ServerState>>,
+    connection: Arc<LemonadeConnection>,
+    lock: Arc<tokio::sync::Mutex<()>>,
+    server: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+impl Fixture {
+    async fn new(ownership: LemonadeOwnership) -> Self {
+        let state = Arc::new(Mutex::new(ServerState {
+            backend: "action_required",
+            downloaded: false,
+            cached_after_install: false,
+            hide_guest: false,
+            install_event: "complete",
+            job: None,
+            posts: vec![],
+        }));
+        let shared = state.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let connection = Arc::new(
+            LemonadeConnection::with_credentials(
+                &format!("http://{}", listener.local_addr().unwrap()),
+                ownership,
+                Some("api".into()),
+                Some("admin".into()),
+                Default::default(),
+            )
+            .unwrap(),
+        );
+        let server = tokio::spawn(async move {
+            loop {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut socket = BufReader::new(socket);
+                let mut line = String::new();
+                socket.read_line(&mut line).await.unwrap();
+                let path = line.split_whitespace().nth(1).unwrap().to_owned();
+                let mut length = 0;
+                loop {
+                    line.clear();
+                    let n = socket.read_line(&mut line).await.unwrap();
+                    if line == "\r\n" || n == 0 {
+                        break;
+                    }
+                    if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap();
+                    }
+                }
+                let mut data = vec![0; length];
+                socket.read_exact(&mut data).await.unwrap();
+                let body = shared.lock().response(
+                    &path,
+                    (!data.is_empty()).then(|| serde_json::from_slice(&data).unwrap()),
+                );
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        Self {
+            state,
+            connection,
+            lock: Default::default(),
+            server,
+        }
+    }
+    async fn session(&self) -> Result<SetupSession> {
+        SetupSession::start(
+            self.connection.clone(),
+            tokio::sync::broadcast::channel(16).0,
+            self.lock.clone(),
+            false,
+        )
+        .await
+    }
+    async fn provision(&self) -> Result<bool> {
+        self.session()
+            .await?
+            .prepare_chat(MODEL, &u_forge_core::ChatDevice::Gpu, &AppConfig::default())
+            .await
+    }
+    fn paths(&self) -> Vec<String> {
+        self.state
+            .lock()
+            .posts
+            .iter()
+            .map(|(p, _)| p.clone())
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn recheck_install_and_pull_only_when_still_missing() {
+    for cached in [false, true] {
+        let f = Fixture::new(LemonadeOwnership::Embedded).await;
+        let err = f
+            .session()
+            .await
+            .unwrap()
+            .ensure_backend("gufo", &["rocm".into()], false)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("Account cannot open GPU devices"));
+        assert!(f.paths().is_empty());
+        {
+            let mut s = f.state.lock();
+            s.backend = "installable";
+            s.cached_after_install = cached;
+        }
+        // Merely rediscovering an installable engine must not enqueue anything.
+        let snapshot = SetupSession::discover(&f.connection).await.unwrap();
+        assert_eq!(snapshot.backends[0].state, "installable");
+        assert!(f.paths().is_empty());
+        let (a, b) = tokio::join!(f.provision(), f.provision());
+        assert_eq!(
+            usize::from(a.unwrap()) + usize::from(b.unwrap()),
+            usize::from(!cached)
+        );
+        assert_eq!(
+            f.paths(),
+            if cached {
+                vec!["/v1/install"]
+            } else {
+                vec!["/v1/install", "/v1/pull"]
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn installing_guest_exposes_model_without_implicitly_pulling_it() {
+    let f = Fixture::new(LemonadeOwnership::Embedded).await;
+    {
+        let mut s = f.state.lock();
+        s.hide_guest = true;
+        s.backend = "installable";
+    }
+    let mut session = f.session().await.unwrap();
+    assert!(session.catalog.models.is_empty());
+    session
+        .ensure_backend("gufo", &["rocm".into()], false)
+        .await
+        .unwrap();
+    assert_eq!(session.catalog.models[0].id, MODEL);
+    assert!(!session.catalog.models[0].downloaded);
+    assert_eq!(f.paths(), ["/v1/install"]);
+}
+
+#[tokio::test]
+async fn failed_or_cancelled_backend_never_starts_model_download() {
+    for event in ["error", "cancelled"] {
+        let f = Fixture::new(LemonadeOwnership::Embedded).await;
+        {
+            let mut s = f.state.lock();
+            s.backend = "installable";
+            s.install_event = event;
+        }
+        assert!(f.provision().await.is_err());
+        assert_eq!(f.paths(), ["/v1/install"]);
+        {
+            let mut s = f.state.lock();
+            s.job = Some(json!({"id":JOB,"status":"cancelled","running":true}));
+            s.install_event = "complete";
+        }
+        assert!(f.provision().await.is_err());
+        assert!(f.session().await.unwrap().retry(JOB).await.is_err());
+        assert_eq!(f.paths(), ["/v1/install"]);
+        f.state.lock().job.as_mut().unwrap()["running"] = false.into();
+        f.session().await.unwrap().retry(JOB).await.unwrap();
+        // A repeated retry observes the installed engine; a backend retry never pulls a model.
+        f.session().await.unwrap().retry(JOB).await.unwrap();
+        assert_eq!(
+            f.paths(),
+            ["/v1/install", "/v1/downloads/control", "/v1/install"]
+        );
+    }
+}
+
+#[tokio::test]
+async fn retry_stopped_model_only_if_needed_and_backend_still_ready() {
+    let f = Fixture::new(LemonadeOwnership::Embedded).await;
+    let id = format!("model:{MODEL}");
+    f.state.lock().job = Some(json!({"id":id,"status":"error","running":false}));
+    assert!(f.session().await.unwrap().retry(&id).await.is_err());
+    assert!(f.paths().is_empty());
+    f.state.lock().backend = "installed";
+    f.session().await.unwrap().retry(&id).await.unwrap();
+    f.session().await.unwrap().retry(&id).await.unwrap();
+    assert_eq!(f.paths(), ["/v1/downloads/control", "/v1/pull"]);
+}
+
+#[tokio::test]
+async fn external_without_confirmation_starts_no_management_operation() {
+    let f = Fixture::new(LemonadeOwnership::External).await;
+    assert!(
+        f.provision()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("not confirmed")
+    );
+    assert!(f.paths().is_empty());
+}

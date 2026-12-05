@@ -228,7 +228,7 @@ impl Render for AppView {
                 this.world_setup = None;
                 this._world_setup_subs.clear();
                 this.setup_open = true;
-                this.do_refresh_lemonade_setup(cx);
+                this.do_refresh_lemonade_setup(true, cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {

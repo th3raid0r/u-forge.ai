@@ -4,6 +4,9 @@
 
 use super::*;
 
+mod provisioning;
+use provisioning::SetupSession;
+
 #[derive(Clone)]
 struct LemonadeMetadata {
     connection: Arc<LemonadeConnection>,
@@ -142,47 +145,15 @@ async fn provision_managed_baseline(
     if connection.ownership() != LemonadeOwnership::Embedded {
         return Ok(false);
     }
-    let _guard = management_lock.lock().await;
-    let catalog = LemonadeServerCatalog::discover_with_connection(connection.clone()).await?;
-    let manager = LemonadeManagement::new(connection);
-    let mut changed = false;
-    let cpu = catalog
-        .backends
-        .iter()
-        .find(|backend| backend.recipe == "llamacpp" && backend.backend == "cpu")
-        .ok_or_else(|| {
-            anyhow::anyhow!("Lemonade did not report an installable llama.cpp CPU backend")
-        })?;
-    if cpu.state != "installed" {
-        let receiver = manager
-            .install_backend_stream("llamacpp", "cpu", true)
-            .await?;
-        forward_management_events(receiver, &events).await?;
-        changed = true;
-    }
-
+    let mut session = SetupSession::start(connection, events, management_lock, true).await?;
+    let mut changed = session
+        .ensure_backend("llamacpp", &["cpu".into()], false)
+        .await?;
     for component in initial_setup_components()
         .into_iter()
-        .filter(|component| component.role == SetupRole::StandardEmbedding)
+        .filter(|c| c.role == SetupRole::StandardEmbedding)
     {
-        let state = component_state(&catalog, &component);
-        if let u_forge_core::lemonade::SetupComponentState::Conflict(message) = state {
-            anyhow::bail!(message);
-        }
-        if state.needs_pull() {
-            let pull = component.pull_spec();
-            let receiver = manager
-                .pull_stream(
-                    pull.model_name,
-                    pull.checkpoint,
-                    pull.recipe,
-                    pull.embedding,
-                    true,
-                )
-                .await?;
-            forward_management_events(receiver, &events).await?;
-            changed = true;
-        }
+        changed |= session.pull_component(&component, false).await?;
     }
     Ok(changed)
 }
@@ -445,7 +416,11 @@ fn standard_embedding_models(
 impl AppView {
     /// Asynchronously discover Lemonade Server and build the InferenceQueue + ChatProvider.
     /// FTS5 search works immediately even if this fails.
-    pub(crate) fn do_refresh_lemonade_setup(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn do_refresh_lemonade_setup(
+        &mut self,
+        activate_if_complete: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(connection) = self.state.lemonade_connection.clone() else {
             self.setup_panel.update(cx, |panel, cx| {
                 panel.set_busy(
@@ -466,10 +441,9 @@ impl AppView {
                 .background_executor()
                 .spawn(async move {
                     tokio_rt.block_on(async move {
-                        let catalog = LemonadeServerCatalog::discover_with_connection(
-                            connection.clone(),
-                        )
-                        .await?;
+                        let catalog =
+                            LemonadeServerCatalog::discover_with_connection(connection.clone())
+                                .await?;
                         let downloads = LemonadeManagement::new(connection).downloads().await;
                         Ok::<_, anyhow::Error>((catalog, downloads))
                     })
@@ -481,24 +455,27 @@ impl AppView {
                     let mut complete = false;
                     view.setup_panel.update(cx, |panel, cx| {
                         panel.refresh_catalog(&catalog);
-                        match downloads {
-                            Ok(value) => panel.set_downloads(&value),
-                            Err(error) => panel.set_busy(
-                                false,
-                                format!(
-                                    "Catalog refreshed, but durable downloads are unavailable: {error}"
-                                ),
-                            ),
-                        }
                         complete = panel.is_complete();
-                        if complete {
-                            panel.set_busy(false, "Setup is complete. AI providers are ready.");
-                        } else {
-                            panel.set_busy(false, "Setup still has components to provision.");
-                        }
+                        let status = match downloads {
+                            Ok(value) => {
+                                panel.set_downloads(&value);
+                                if let Some(error) = &catalog.diagnostics.system_info {
+                                    format!("Cannot recheck backend prerequisites: {error}")
+                                } else if complete {
+                                    "Setup is complete.".to_owned()
+                                } else {
+                                    "Rechecked. Review the current backend and model states."
+                                        .to_owned()
+                                }
+                            }
+                            Err(error) => format!(
+                                "Catalog refreshed, but durable downloads are unavailable: {error}"
+                            ),
+                        };
+                        panel.set_busy(false, status);
                         cx.notify();
                     });
-                    if complete {
+                    if activate_if_complete && complete {
                         view.do_init_lemonade(cx);
                     }
                 }
@@ -529,6 +506,7 @@ impl AppView {
         };
         let tokio_rt = self.state.tokio_rt.clone();
         let events = self.state.management_events.clone();
+        let management_lock = self.state.management_lock.clone();
         let label = format!("{}:{}", request.recipe, request.backend);
         self.setup_panel.update(cx, |panel, cx| {
             panel.set_busy(true, format!("Installing backend {label}…"));
@@ -539,20 +517,10 @@ impl AppView {
                 .background_executor()
                 .spawn(async move {
                     tokio_rt.block_on(async move {
-                        let manager = LemonadeManagement::new(connection.clone());
-                        let receiver = manager
-                            .install_backend_stream(
-                                &request.recipe,
-                                &request.backend,
-                                request.confirmed_external,
-                            )
-                            .await?;
-                        forward_management_events(receiver, &events).await?;
-                        let catalog = LemonadeServerCatalog::discover_with_connection(
-                            connection.clone(),
-                        )
-                        .await?;
-                        let downloads = manager.downloads().await;
+                        let mut session = SetupSession::start(connection, events, management_lock, request.confirmed_external).await?;
+                        session.ensure_backend(&request.recipe, &[request.backend], false).await?;
+                        let downloads = session.manager.downloads().await;
+                        let catalog = session.catalog;
                         Ok::<_, anyhow::Error>((catalog, downloads))
                     })
                 })
@@ -569,7 +537,7 @@ impl AppView {
                             panel.set_busy(
                                 false,
                                 format!(
-                                    "Backend {label} installation completed. Review its refreshed state below."
+                                    "Backend {label} is installed. Review its refreshed state below."
                                 ),
                             );
                         }
@@ -596,6 +564,7 @@ impl AppView {
         };
         let tokio_rt = self.state.tokio_rt.clone();
         let events = self.state.management_events.clone();
+        let management_lock = self.state.management_lock.clone();
         self.setup_panel.update(cx, |panel, cx| {
             panel.set_busy(
                 true,
@@ -608,7 +577,7 @@ impl AppView {
                 .background_executor()
                 .spawn(async move {
                     tokio_rt.block_on(async move {
-                        let manager = LemonadeManagement::new(connection);
+                        let manager = LemonadeManagement::new(connection.clone());
                         match request.operation {
                             SetupDownloadOperation::Control(action) => {
                                 manager
@@ -620,43 +589,14 @@ impl AppView {
                                     .await?;
                             }
                             SetupDownloadOperation::Retry => {
-                                // Current Lemonade exposes pause/cancel/remove
-                                // controls. Retry/resume is a stopped-job remove
-                                // followed by the same durable pull; partial files
-                                // are reused by the server downloader.
-                                manager
-                                    .control_download(
-                                        &request.job_id,
-                                        u_forge_core::lemonade::DownloadAction::Remove,
-                                        request.confirmed_external,
-                                    )
-                                    .await?;
-                                let component =
-                                    initial_setup_components().into_iter().find(|component| {
-                                        component.matches_model_id(&request.model_name)
-                                    });
-                                let (model_name, checkpoint, recipe, embedding) = component
-                                    .as_ref()
-                                    .map(|component| {
-                                        let pull = component.pull_spec();
-                                        (
-                                            pull.model_name,
-                                            pull.checkpoint,
-                                            pull.recipe,
-                                            pull.embedding,
-                                        )
-                                    })
-                                    .unwrap_or((request.model_name.as_str(), None, None, None));
-                                let receiver = manager
-                                    .pull_stream(
-                                        model_name,
-                                        checkpoint,
-                                        recipe,
-                                        embedding,
-                                        request.confirmed_external,
-                                    )
-                                    .await?;
-                                forward_management_events(receiver, &events).await?;
+                                let mut session = SetupSession::start(
+                                    connection,
+                                    events,
+                                    management_lock,
+                                    request.confirmed_external,
+                                )
+                                .await?;
+                                session.retry(&request.job_id).await?;
                             }
                         }
                         manager.downloads().await
@@ -701,6 +641,13 @@ impl AppView {
             return;
         };
 
+        if connection.ownership() == LemonadeOwnership::External && !request.confirmed_external {
+            self.setup_panel.update(cx, |panel, cx| {
+                panel.set_busy(false, "External provisioning was not confirmed.");
+                cx.notify();
+            });
+            return;
+        }
         let continue_to_world_setup = !self.state.schema_loaded;
         let mut next_config = (*self.state.app_config).clone();
         if let Err(error) = next_config.persist_lemonade_setup(
@@ -1300,20 +1247,16 @@ async fn provision_lemonade(
     management_lock: Arc<tokio::sync::Mutex<()>>,
     embedding_ready: tokio::sync::oneshot::Sender<()>,
 ) -> anyhow::Result<(LemonadeServerCatalog, serde_json::Value, String)> {
-    let _guard = management_lock.lock().await;
-    let catalog = LemonadeServerCatalog::discover_with_connection(connection.clone()).await?;
-    let manager = LemonadeManagement::new(connection.clone());
-    // Verify that the management plane is available before mutating an
-    // external or embedded runtime. Each mutation below remains subscribed to
-    // its SSE stream until a terminal event arrives.
-    manager.downloads().await?;
-    if let Some(error) = &catalog.diagnostics.system_info {
-        anyhow::bail!(
-            "backend discovery is unavailable, so managed setup cannot safely install a compatible backend: {error}"
-        );
-    }
-
-    let mut installed = HashSet::new();
+    let mut session = SetupSession::start(
+        connection,
+        events,
+        management_lock,
+        request.confirmed_external,
+    )
+    .await?;
+    // A stale choice (including a newly blocked container backend) should
+    // not start unrelated jobs before the operator sees the prerequisite.
+    session.chat_backend(&request.chat_model, &request.preferred_device, &config)?;
     let mut jobs_started = 0usize;
     let mut components = initial_setup_components()
         .into_iter()
@@ -1354,18 +1297,22 @@ async fn provision_lemonade(
         .ok_or_else(|| anyhow::anyhow!("standard embedding setup component is missing"))?;
     let mut embedding_ready = Some(embedding_ready);
     for (index, component) in components.iter().enumerate() {
-        let state = component_state(&catalog, component);
+        let state = component_state(&session.catalog, component);
         if let u_forge_core::lemonade::SetupComponentState::Conflict(message) = &state {
             anyhow::bail!(message.clone());
         }
         let recipe = component.recipe.or_else(|| {
-            catalog
+            session
+                .catalog
                 .models
                 .iter()
                 .find(|model| component.matches_model_id(&model.id))
                 .map(|model| model.recipe.as_str())
         });
-        if let Some(recipe) = recipe.filter(|recipe| !recipe.is_empty()) {
+        if let Some(recipe) = recipe
+            .filter(|recipe| !recipe.is_empty())
+            .map(str::to_owned)
+        {
             let lane_device = match component.role {
                 SetupRole::StandardEmbedding => Some(config.embedding.standard.llamacpp_device),
                 SetupRole::HighQualityEmbedding => {
@@ -1377,44 +1324,16 @@ async fn provision_lemonade(
             let preference = match lane_device {
                 Some(u_forge_core::LlamaCppDevice::Cpu) => vec!["cpu".to_string()],
                 Some(u_forge_core::LlamaCppDevice::Gpu) => {
-                    let mut preference = config.models.gpu_backend_preference(&catalog);
+                    let mut preference = config.models.gpu_backend_preference(&session.catalog);
                     preference.push("cpu".to_string());
                     preference
                 }
                 Some(u_forge_core::LlamaCppDevice::Disabled) => Vec::new(),
                 None => Vec::new(),
             };
-            let choice = select_setup_backend(&catalog, recipe, &preference).ok_or_else(|| {
-                anyhow::anyhow!(
-                    "no installed or installable {recipe} backend was reported for {}",
-                    component.model_id
-                )
-            })?;
-            if choice.needs_install()
-                && installed.insert((choice.recipe.clone(), choice.backend.clone()))
-            {
-                let receiver = manager
-                    .install_backend_stream(
-                        &choice.recipe,
-                        &choice.backend,
-                        request.confirmed_external,
-                    )
-                    .await?;
-                forward_management_events(receiver, &events).await?;
-            }
+            session.ensure_backend(&recipe, &preference, false).await?;
         }
-        if state.needs_pull() {
-            let pull = component.pull_spec();
-            let receiver = manager
-                .pull_stream(
-                    pull.model_name,
-                    pull.checkpoint,
-                    pull.recipe,
-                    pull.embedding,
-                    request.confirmed_external,
-                )
-                .await?;
-            forward_management_events(receiver, &events).await?;
+        if session.pull_component(component, false).await? {
             jobs_started += 1;
         }
         if index == readiness_index
@@ -1424,59 +1343,14 @@ async fn provision_lemonade(
         }
     }
 
-    let chat_state = chat_component_state(&catalog, &request.chat_model);
-    if let u_forge_core::lemonade::SetupComponentState::Conflict(message) = &chat_state {
-        anyhow::bail!(message.clone());
-    }
-    let chat_model = catalog
-        .models
-        .iter()
-        .find(|model| model.id == request.chat_model)
-        .ok_or_else(|| anyhow::anyhow!("selected chat model is no longer in the live catalog"))?;
-    let chat_preference = match chat_model.recipe.as_str() {
-        "gufo" => vec!["rocm".to_owned()],
-        "loom" => vec!["hrx".to_owned()],
-        "llamacpp" => match request.preferred_device {
-            u_forge_core::ChatDevice::Cpu => vec!["cpu".to_string()],
-            u_forge_core::ChatDevice::Gpu | u_forge_core::ChatDevice::Auto => {
-                let mut preference = config.models.gpu_backend_preference(&catalog);
-                preference.push("cpu".to_string());
-                preference
-            }
-            u_forge_core::ChatDevice::Npu => Vec::new(),
-        },
-        _ => Vec::new(),
-    };
-    let choice =
-        select_setup_backend(&catalog, &chat_model.recipe, &chat_preference).ok_or_else(|| {
-            anyhow::anyhow!(
-                "no installed or installable {} backend was reported for {}",
-                chat_model.recipe,
-                request.chat_model
-            )
-        })?;
-    if choice.needs_install() && installed.insert((choice.recipe.clone(), choice.backend.clone())) {
-        let receiver = manager
-            .install_backend_stream(&choice.recipe, &choice.backend, request.confirmed_external)
-            .await?;
-        forward_management_events(receiver, &events).await?;
-    }
-    if chat_state.needs_pull() {
-        let receiver = manager
-            .pull_stream(
-                &request.chat_model,
-                None,
-                None,
-                None,
-                request.confirmed_external,
-            )
-            .await?;
-        forward_management_events(receiver, &events).await?;
+    if session
+        .prepare_chat(&request.chat_model, &request.preferred_device, &config)
+        .await?
+    {
         jobs_started += 1;
     }
-
-    let downloads = manager.downloads().await?;
-    let refreshed = LemonadeServerCatalog::discover_with_connection(connection).await?;
+    let downloads = session.manager.downloads().await?;
+    let refreshed = session.catalog;
     let message = if jobs_started == 0 {
         "Selections saved; all selected models are already downloaded.".to_string()
     } else {
