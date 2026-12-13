@@ -50,19 +50,23 @@ deferred result leaves vector identity and stored coverage alone; it is not
 an indexing failure and does not request a rebuild or model substitution.
 Ordinary compatible CPU work must continue when no eligible NPU exists.
 
-## Configuration and rollback boundary
+## Prospective configuration and rollback fixtures
 
-The staged code and fixtures model a single optional top-level
-`manual_routing_preference` value (`performance` or `power_saver`). No value is
-seeded or inferred, and even a present value is not consumed by existing
-routing. An absent key is Legacy for fresh and migrated profiles. The dedicated
-edit targets only an already existing regular config file; clearing it removes
-only that key. It does not edit weights, lane flags, or pins, create an
-unseeded profile, or update an owned or external Lemonade server. Existing
-Settings and first-run saves leave the staged key alone. Unknown keys remain
-preserved by the document editor but are still rejected by the strict runtime
-loader. Older binaries with strict TOML parsing require the staged key to be
-removed before downgrade if it was written during staging.
+The proposed top-level `manual_routing_preference` value (`performance` or
+`power_saver`) is exercised only in disposable migration fixtures. It is not a
+supported profile key: the strict `AppConfig` loader rejects it, and first-run
+setup and Settings do not seed or expose it. Leave real profiles unchanged.
+Existing routing remains Legacy; at future cutover, absence must still mean
+Legacy, without inferring a preference from older settings.
+
+The fixture editor works on existing regular files. Rollback removes the
+proposed key while retaining the **values** of unrelated fields, including
+pins, lane restrictions, and weights. It is not a byte-for-byte restore:
+`toml_edit` can normalize CRLF to LF, add a missing final newline, and drop
+comments attached to the removed key (both preceding and inline). Unknown
+fields remain in the document but are still rejected by the live loader.
+Any future release that persists the key must remove it before returning the
+profile to a binary whose strict loader does not recognize it.
 
 ## Integration and release gates
 
