@@ -13,6 +13,7 @@ struct ServerState {
     cached_after_install: bool,
     hide_guest: bool,
     install_event: &'static str,
+    state_after_install: &'static str,
     job: Option<Value>,
     posts: Vec<(String, Value)>,
 }
@@ -28,7 +29,7 @@ impl ServerState {
                         json!({"recipe":"gufo","backend":"rocm","stream":true,"subscribe":true})
                     );
                     if self.install_event == "complete" {
-                        self.backend = "installed";
+                        self.backend = self.state_after_install;
                         self.downloaded = self.cached_after_install;
                     }
                     return format!(
@@ -37,7 +38,7 @@ impl ServerState {
                     );
                 }
                 "/v1/pull" => {
-                    assert_eq!(self.backend, "installed");
+                    assert!(matches!(self.backend, "installed" | "update_available"));
                     assert!(!self.downloaded);
                     assert_eq!(
                         body,
@@ -89,6 +90,7 @@ impl Fixture {
             cached_after_install: false,
             hide_guest: false,
             install_event: "complete",
+            state_after_install: "installed",
             job: None,
             posts: vec![],
         }));
@@ -203,6 +205,71 @@ async fn recheck_install_and_pull_only_when_still_missing() {
             }
         );
     }
+}
+
+fn startup_lists_gufo(catalog: &LemonadeServerCatalog) -> bool {
+    let config = AppConfig::default();
+    u_forge_core::lemonade::ModelSelector::new(catalog, &config.models, &config.embedding)
+        .select_all_llm_models()
+        .iter()
+        .any(|model| model.model_id == MODEL)
+}
+
+#[tokio::test]
+async fn optional_backend_update_does_not_install_or_block_chat_provisioning() {
+    use u_forge_core::{
+        ChatDevice,
+        lemonade::chat_selection::{ChatPhase, recommend_chat},
+    };
+
+    let f = Fixture::new(LemonadeOwnership::Embedded).await;
+    f.state.lock().backend = "update_available";
+    let snapshot = SetupSession::discover(&f.connection).await.unwrap();
+    assert_eq!(
+        recommend_chat(&snapshot, ChatPhase::Setup, &ChatDevice::Auto, None).model,
+        Some(MODEL)
+    );
+    assert!(f.paths().is_empty());
+
+    // A user can download missing weights without updating the engine.
+    assert!(f.provision().await.unwrap());
+    let snapshot = SetupSession::discover(&f.connection).await.unwrap();
+    assert_eq!(
+        recommend_chat(&snapshot, ChatPhase::Activation, &ChatDevice::Auto, None).model,
+        Some(MODEL)
+    );
+    assert!(startup_lists_gufo(&snapshot));
+    assert!(!f.provision().await.unwrap());
+    assert_eq!(f.paths(), ["/v1/pull"]);
+}
+
+#[tokio::test]
+async fn required_backend_update_blocks_activation_until_explicitly_provisioned() {
+    use u_forge_core::{
+        ChatDevice,
+        lemonade::chat_selection::{ChatPhase, recommend_chat},
+    };
+
+    let f = Fixture::new(LemonadeOwnership::Embedded).await;
+    {
+        let mut s = f.state.lock();
+        s.backend = "update_required";
+        s.downloaded = true;
+        s.cached_after_install = true;
+        s.state_after_install = "update_available";
+    }
+    let snapshot = SetupSession::discover(&f.connection).await.unwrap();
+    assert_eq!(
+        recommend_chat(&snapshot, ChatPhase::Setup, &ChatDevice::Auto, None).model,
+        Some(MODEL)
+    );
+    assert!(!startup_lists_gufo(&snapshot));
+    assert!(f.paths().is_empty());
+
+    assert!(!f.provision().await.unwrap());
+    let snapshot = SetupSession::discover(&f.connection).await.unwrap();
+    assert!(startup_lists_gufo(&snapshot));
+    assert_eq!(f.paths(), ["/v1/install"]);
 }
 
 #[tokio::test]

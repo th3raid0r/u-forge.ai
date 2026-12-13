@@ -9,9 +9,9 @@ use gpui::{
 use u_forge_core::{
     ChatConfig, ChatDevice, ReasoningControl,
     lemonade::{
-        DownloadAction, LemonadeOwnership, LemonadeServerCatalog, ManagementEventKind,
-        ManagementProgressEvent, SetupComponentState, component_state, initial_setup_components,
-        setup_chat_models,
+        BackendState, DownloadAction, LemonadeOwnership, LemonadeServerCatalog,
+        ManagementEventKind, ManagementProgressEvent, SetupComponentState, component_state,
+        initial_setup_components, setup_chat_models,
     },
 };
 
@@ -78,8 +78,12 @@ struct BackendRow {
 }
 
 impl BackendRow {
+    fn lifecycle_state(&self) -> BackendState {
+        BackendState::from_reported(&self.state)
+    }
+
     fn operator_steps(&self, ownership: LemonadeOwnership) -> Option<&'static str> {
-        if self.state != "action_required" {
+        if self.lifecycle_state() != BackendState::ActionRequired {
             return None;
         }
         Some(match ownership {
@@ -96,7 +100,17 @@ impl BackendRow {
     }
 
     fn can_install(&self) -> bool {
-        matches!(self.state.as_str(), "installable" | "update_required")
+        self.lifecycle_state().needs_provisioning()
+    }
+
+    fn control_label(&self) -> &'static str {
+        match self.lifecycle_state() {
+            BackendState::Installable => "Install",
+            BackendState::UpdateRequired => "Update",
+            BackendState::Installed | BackendState::UpdateAvailable => "Installed",
+            BackendState::ActionRequired => "Setup required",
+            _ => "Unavailable",
+        }
     }
 }
 
@@ -294,7 +308,7 @@ impl SetupPanel {
 
     pub(crate) fn is_complete(&self) -> bool {
         self.selected_model().is_some_and(|model| {
-            model.downloaded && recipe_has_installed_backend(&self.catalog, &model.recipe)
+            model.downloaded && recipe_has_ready_backend(&self.catalog, &model.recipe)
         }) && self
             .component_rows
             .iter()
@@ -464,8 +478,10 @@ impl SetupPanel {
             row.backend.clone(),
         )) {
             self.status = format!(
-                "Installing {}:{} changes an external Lemonade server. Click Install again to confirm.",
-                row.recipe, row.backend
+                "Changing {}:{} modifies an external Lemonade server. Click {} again to confirm.",
+                row.recipe,
+                row.backend,
+                row.control_label()
             );
             cx.notify();
             return;
@@ -646,17 +662,18 @@ fn backend_display_name(backend: &str) -> String {
 
 fn backend_tags(backend: &BackendRow) -> Vec<BackendTag> {
     let mut tags = vec![BackendTag {
-        label: match backend.state.as_str() {
-            "installed" => "Installed".to_string(),
-            "installable" => "Available".to_string(),
-            "update_required" => "Update required".to_string(),
-            "" => "State unavailable".to_string(),
-            state => state.replace('_', " "),
+        label: match backend.lifecycle_state() {
+            BackendState::Installed => "Installed".to_string(),
+            BackendState::Installable => "Available".to_string(),
+            BackendState::UpdateAvailable => "Update available".to_string(),
+            BackendState::UpdateRequired => "Update required".to_string(),
+            _ if backend.state.is_empty() => "State unavailable".to_string(),
+            _ => backend.state.replace('_', " "),
         },
-        tone: match backend.state.as_str() {
-            "installed" => BackendTagTone::Success,
-            "update_required" => BackendTagTone::Warning,
-            "installable" => BackendTagTone::Info,
+        tone: match backend.lifecycle_state() {
+            BackendState::Installed => BackendTagTone::Success,
+            BackendState::UpdateRequired => BackendTagTone::Warning,
+            BackendState::Installable | BackendState::UpdateAvailable => BackendTagTone::Info,
             _ => BackendTagTone::Neutral,
         },
     }];
@@ -714,7 +731,7 @@ fn component_rows(
                     .map(|model| model.recipe.as_str())
             });
             let backend_ready = recipe.is_none_or(|recipe| {
-                recipe.is_empty() || recipe_has_installed_backend(catalog, recipe)
+                recipe.is_empty() || recipe_has_ready_backend(catalog, recipe)
             });
             let status = if !backend_ready {
                 recipe
@@ -733,30 +750,33 @@ fn component_rows(
         .collect()
 }
 
-fn recipe_has_installed_backend(catalog: &LemonadeServerCatalog, recipe: &str) -> bool {
+fn recipe_has_ready_backend(catalog: &LemonadeServerCatalog, recipe: &str) -> bool {
     use u_forge_core::lemonade::chat_selection::ChatPhase;
     ChatPhase::Activation.amd_recipe_ready(catalog, recipe)
         && catalog
             .backends
             .iter()
-            .any(|backend| backend.recipe == recipe && backend.state == "installed")
+            .any(|backend| backend.recipe == recipe && backend.lifecycle_state().is_ready())
 }
 
 fn backend_requirement_text(catalog: &LemonadeServerCatalog, recipe: &str) -> String {
-    if catalog.backends.iter().any(|backend| {
-        backend.recipe == recipe
-            && matches!(backend.state.as_str(), "installable" | "update_required")
-    }) {
-        format!("{recipe} backend install required")
-    } else if catalog
+    let mut states = catalog
         .backends
         .iter()
-        .any(|backend| backend.recipe == recipe)
-    {
-        format!("{recipe} backend unavailable")
+        .filter(|backend| backend.recipe == recipe)
+        .map(|backend| backend.lifecycle_state())
+        .peekable();
+    let requirement = if states.peek().is_none() {
+        "not reported"
+    } else if let Some(state) = states.find(|state| state.needs_provisioning()) {
+        match state {
+            BackendState::UpdateRequired => "update required",
+            _ => "install required",
+        }
     } else {
-        format!("{recipe} backend not reported")
-    }
+        "unavailable"
+    };
+    format!("{recipe} backend {requirement}")
 }
 
 fn parse_download_jobs(value: &serde_json::Value) -> Vec<DownloadJob> {
@@ -897,13 +917,7 @@ impl Render for SetupPanel {
             let mut group_rows = div().flex().flex_col().gap(px(6.0));
             for (row_index, row) in group.rows.into_iter().enumerate() {
                 let can_install = row.can_install();
-                let control_label = match row.state.as_str() {
-                    "update_required" => "Update",
-                    "installable" => "Install",
-                    "installed" => "Installed",
-                    "action_required" => "Setup required",
-                    _ => "Unavailable",
-                };
+                let control_label = row.control_label();
                 let steps = row.operator_steps(self.ownership);
                 let mut tags = div().flex().flex_row().flex_wrap().gap(px(4.0));
                 for tag in backend_tags(&row) {
@@ -1794,6 +1808,97 @@ mod tests {
         }}));
         auto.refresh_catalog(&catalog);
         assert_eq!(id(&auto), "gemma-4-E4B-it-Loom");
+    }
+
+    #[test]
+    fn setup_distinguishes_optional_and_required_updates_for_downloaded_loom() {
+        use u_forge_core::lemonade::{CatalogModel, InstalledBackend, system_info::AmdDevices};
+
+        let mut loom = chat_model("gemma-4-E4B-it-Loom", &[], true);
+        loom.recipe = "loom".into();
+        let mut catalog = LemonadeServerCatalog {
+            amd_devices: AmdDevices::from_system_info(&serde_json::json!({"devices":{
+                "amd_gpu":[{"available":true,"family":"gfx1151"}]
+            }})),
+            backends: vec![
+                InstalledBackend {
+                    recipe: "loom".into(),
+                    backend: "hrx".into(),
+                    state: "update_available".into(),
+                    ..Default::default()
+                },
+                InstalledBackend {
+                    recipe: "llamacpp".into(),
+                    backend: "cpu".into(),
+                    state: "update_available".into(),
+                    ..Default::default()
+                },
+            ],
+            models: vec![loom],
+            ..Default::default()
+        };
+        catalog.models.extend(
+            initial_setup_components()
+                .into_iter()
+                .filter(|component| component.required)
+                .map(|component| CatalogModel {
+                    id: component.model_id.into(),
+                    recipe: "llamacpp".into(),
+                    checkpoint: component.checkpoint.unwrap_or_default().into(),
+                    labels: component
+                        .required_label
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect(),
+                    downloaded: true,
+                    ..Default::default()
+                }),
+        );
+        let mut panel = SetupPanel::new(
+            LemonadeOwnership::Embedded,
+            &catalog,
+            &ChatConfig::default(),
+            false,
+            false,
+        );
+        assert_eq!(
+            panel.setup_request().unwrap().chat_model,
+            "gemma-4-E4B-it-Loom"
+        );
+        assert!(panel.is_complete());
+        let row = panel
+            .backend_rows
+            .iter()
+            .find(|row| row.recipe == "loom")
+            .unwrap();
+        assert_eq!(backend_tags(row)[0].label, "Update available");
+        assert_eq!(row.control_label(), "Installed");
+        assert!(!row.can_install());
+
+        catalog.backends[0].state = "update_required".into();
+        panel.refresh_catalog(&catalog);
+        assert_eq!(
+            panel.setup_request().unwrap().chat_model,
+            "gemma-4-E4B-it-Loom"
+        );
+        assert!(!panel.is_complete());
+        let row = panel
+            .backend_rows
+            .iter()
+            .find(|row| row.recipe == "loom")
+            .unwrap();
+        assert_eq!(backend_tags(row)[0].label, "Update required");
+        assert_eq!(row.control_label(), "Update");
+        assert!(row.can_install());
+
+        catalog.backends[1].state = "update_required".into();
+        panel.refresh_catalog(&catalog);
+        assert!(
+            panel
+                .component_rows
+                .iter()
+                .all(|row| !row.backend_ready && row.status == "llamacpp backend update required")
+        );
     }
 
     #[test]

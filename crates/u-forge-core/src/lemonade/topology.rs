@@ -19,6 +19,8 @@ use super::{
     system_info::{AmdDevices, SystemDeviceInfo},
 };
 
+pub use super::catalog::BackendState;
+
 const MAX_SNAPSHOT_AGE: Duration = Duration::from_secs(30);
 
 #[cfg(test)]
@@ -213,21 +215,6 @@ impl SystemDeviceInfo {
             }),
         })
     }
-}
-
-/// `devices` in `/system-info` says which classes a backend supports, not
-/// which devices a request uses. `Installed` alone is not route eligibility.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BackendState {
-    Missing,
-    Stale,
-    Installed,
-    UpdateAvailable,
-    Installable,
-    UpdateRequired,
-    ActionRequired,
-    Unsupported,
-    Unrecognized,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -430,19 +417,10 @@ impl<'a> LemonadeTopology<'a> {
             .backends
             .iter()
             .find(|entry| entry.recipe == model.recipe && entry.backend == backend);
-        let state = match (
-            self.catalog.topology_observation.is_stale(),
-            advertised.map(|entry| entry.state.as_str()),
-        ) {
-            (_, None) => BackendState::Missing,
-            (true, _) => BackendState::Stale,
-            (_, Some("installed")) => BackendState::Installed,
-            (_, Some("update_available")) => BackendState::UpdateAvailable,
-            (_, Some("installable")) => BackendState::Installable,
-            (_, Some("update_required")) => BackendState::UpdateRequired,
-            (_, Some("action_required")) => BackendState::ActionRequired,
-            (_, Some("unsupported")) => BackendState::Unsupported,
-            _ => BackendState::Unrecognized,
+        let state = match advertised {
+            None => BackendState::Missing,
+            Some(_) if self.catalog.topology_observation.is_stale() => BackendState::Stale,
+            Some(backend) => backend.lifecycle_state(),
         };
         let mut reasons = Vec::new();
         if !supports(model, capability) {
@@ -451,10 +429,7 @@ impl<'a> LemonadeTopology<'a> {
         if !model.downloaded {
             reasons.push(Ineligibility::WeightsNotDownloaded);
         }
-        if !matches!(
-            state,
-            BackendState::Installed | BackendState::UpdateAvailable
-        ) {
+        if !state.is_ready() {
             reasons.push(Ineligibility::BackendNotInstalled);
         }
 

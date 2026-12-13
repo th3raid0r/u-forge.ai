@@ -1,7 +1,7 @@
 //! AMD chat defaults. Discovery and recommendation never install or load anything.
 
 use super::{
-    catalog::{CatalogModel, LemonadeServerCatalog},
+    catalog::{BackendState, CatalogModel, LemonadeServerCatalog},
     system_info::SystemDeviceInfo,
 };
 use crate::ChatDevice;
@@ -46,9 +46,11 @@ pub(super) fn amd_chat_gpu_supported(recipe: &str, gpu: &SystemDeviceInfo) -> bo
 }
 
 impl ChatPhase {
-    fn backend_ready(self, state: &str) -> bool {
-        matches!(state, "installed" | "update_available")
-            || (self == Self::Setup && matches!(state, "installable" | "update_required"))
+    fn accepts_backend(self, state: BackendState) -> bool {
+        match self {
+            Self::Setup => state.is_setup_candidate(),
+            Self::Activation => state.is_ready(),
+        }
     }
 
     /// Keep other recipes on their existing selection paths. For these two
@@ -66,10 +68,11 @@ impl ChatPhase {
             .gpus
             .iter()
             .any(|gpu| amd_chat_gpu_supported(recipe, gpu))
-            && catalog
-                .backends
-                .iter()
-                .any(|b| b.recipe == recipe && b.backend == backend && self.backend_ready(&b.state))
+            && catalog.backends.iter().any(|b| {
+                b.recipe == recipe
+                    && b.backend == backend
+                    && self.accepts_backend(b.lifecycle_state())
+            })
     }
 
     pub fn allows(self, catalog: &LemonadeServerCatalog, model: &CatalogModel) -> bool {
@@ -118,11 +121,11 @@ pub fn recommend_chat(
         } else {
             let install_hint = if phase == ChatPhase::Setup
                 && recipe == "gufo"
-                && catalog
-                    .backends
-                    .iter()
-                    .any(|b| b.recipe == "gufo" && b.backend == "rocm" && b.state == "installable")
-            {
+                && catalog.backends.iter().any(|b| {
+                    b.recipe == "gufo"
+                        && b.backend == "rocm"
+                        && b.lifecycle_state() == BackendState::Installable
+                }) {
                 ". Install gufo:rocm on the Backends page to expose its guest catalog (model download is separate)"
             } else {
                 ""

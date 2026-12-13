@@ -117,7 +117,7 @@ impl CatalogModel {
     }
 }
 
-/// An installed recipe/backend combination from `GET /api/v1/system-info`.
+/// A recipe/backend combination reported by `GET /api/v1/system-info`.
 #[derive(Debug, Clone, Default)]
 pub struct InstalledBackend {
     /// Recipe name, e.g. `"llamacpp"`, `"flm"`, `"whispercpp"`, `"kokoro"`.
@@ -132,6 +132,55 @@ pub struct InstalledBackend {
     pub action: String,
     pub format: String,
     pub version: Option<String>,
+}
+
+impl InstalledBackend {
+    pub fn lifecycle_state(&self) -> BackendState {
+        BackendState::from_reported(&self.state)
+    }
+}
+
+/// Backend lifecycle state, including missing or stale catalog evidence.
+/// Readiness does not establish model or hardware eligibility on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackendState {
+    Missing,
+    Stale,
+    Installed,
+    UpdateAvailable,
+    Installable,
+    UpdateRequired,
+    ActionRequired,
+    Unsupported,
+    Unrecognized,
+}
+
+impl BackendState {
+    pub fn from_reported(state: &str) -> Self {
+        match state {
+            "installed" => Self::Installed,
+            "update_available" => Self::UpdateAvailable,
+            "installable" => Self::Installable,
+            "update_required" => Self::UpdateRequired,
+            "action_required" => Self::ActionRequired,
+            "unsupported" => Self::Unsupported,
+            _ => Self::Unrecognized,
+        }
+    }
+
+    /// An optional update leaves the current installation usable.
+    pub fn is_ready(self) -> bool {
+        matches!(self, Self::Installed | Self::UpdateAvailable)
+    }
+
+    /// Setup must explicitly install or update this backend before use.
+    pub fn needs_provisioning(self) -> bool {
+        matches!(self, Self::Installable | Self::UpdateRequired)
+    }
+
+    pub fn is_setup_candidate(self) -> bool {
+        self.is_ready() || self.needs_provisioning()
+    }
 }
 
 /// A model that is currently loaded and serving requests, from `GET /api/v1/health`.
@@ -339,27 +388,26 @@ impl LemonadeServerCatalog {
         LemonadeTopology::new(self)
     }
 
-    /// Returns `true` if the given recipe/backend is installed
-    /// (state = `"installed"`).
+    /// Returns `true` if the given recipe/backend is installed and usable
+    /// without an update.
     pub fn has_installed_backend(&self, recipe: &str, backend: &str) -> bool {
         self.backends
             .iter()
-            .any(|b| b.recipe == recipe && b.backend == backend && b.state == "installed")
+            .any(|b| b.recipe == recipe && b.backend == backend && b.lifecycle_state().is_ready())
     }
 
-    /// Returns `true` if any installed backend targets an NPU device
-    /// (`"amd_npu"`).
+    /// Returns `true` if any ready backend targets an NPU device (`"amd_npu"`).
     pub fn has_npu(&self) -> bool {
         self.backends
             .iter()
-            .any(|b| b.state == "installed" && b.devices.iter().any(|d| d == "amd_npu"))
+            .any(|b| b.lifecycle_state().is_ready() && b.devices.iter().any(|d| d == "amd_npu"))
     }
 
-    /// Returns `true` if any installed backend targets an integrated GPU
+    /// Returns `true` if any ready backend targets a GPU device
     /// (`"amd_igpu"` or a string containing `"gpu"`).
     pub fn has_gpu(&self) -> bool {
         self.backends.iter().any(|b| {
-            b.state == "installed"
+            b.lifecycle_state().is_ready()
                 && b.devices
                     .iter()
                     .any(|d| d == "amd_igpu" || d.contains("gpu"))

@@ -4,7 +4,7 @@
 use super::*;
 use anyhow::{Result, anyhow, bail, ensure};
 use u_forge_core::lemonade::{
-    DownloadAction, SetupBackendChoice, SetupComponent, SetupComponentState,
+    BackendState, DownloadAction, SetupBackendChoice, SetupComponent, SetupComponentState,
 };
 
 pub(super) struct SetupSession {
@@ -116,7 +116,7 @@ impl SetupSession {
                 .find(|b| {
                     b.recipe == recipe
                         && (preference.is_empty() || preference.contains(&b.backend))
-                        && b.state == "action_required"
+                        && b.lifecycle_state() == BackendState::ActionRequired
                 })
                 .map(|b| b.message.as_str())
                 .unwrap_or("no compatible backend reported");
@@ -139,7 +139,7 @@ impl SetupSession {
         self.catalog = Self::discover(&self.connection).await?;
         ensure!(
             self.catalog.has_installed_backend(recipe, &choice.backend),
-            "Install finished but {recipe}:{} is not installed; Recheck before continuing",
+            "Install finished but {recipe}:{} is not ready; Recheck before continuing",
             choice.backend
         );
         Ok(true)

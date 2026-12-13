@@ -49,7 +49,9 @@ pub mod unload;
 
 // ── Re-exports ────────────────────────────────────────────────────────────────
 
-pub use catalog::{CatalogModel, InstalledBackend, LemonadeServerCatalog, LoadedModel};
+pub use catalog::{
+    BackendState, CatalogModel, InstalledBackend, LemonadeServerCatalog, LoadedModel,
+};
 pub use chat::{
     AgentBudgetDiagnostics, ChatChoice, ChatCompletionResponse, ChatEvent, ChatMessage,
     ChatRequest, ChatUsage, LemonadeChatProvider, StreamToken,
