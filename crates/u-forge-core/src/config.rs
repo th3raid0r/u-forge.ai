@@ -1517,6 +1517,32 @@ impl AppConfig {
         } else {
             existing.parse::<DocumentMut>()?
         };
+        // A full Settings save must not restore an old pin over a newer Setup
+        // choice. Compare while holding the same lock as the atomic write.
+        for (device, previous, next) in [
+            ("gpu", &self.chat.gpu, &settings.chat.gpu),
+            ("npu", &self.chat.npu, &settings.chat.npu),
+            ("cpu", &self.chat.cpu, &settings.chat.cpu),
+        ] {
+            let table = document
+                .get_mut("chat")
+                .and_then(|chat| chat.get_mut(device))
+                .and_then(Item::as_table_like_mut);
+            let model = table
+                .as_ref()
+                .and_then(|table| table.get("model"))
+                .and_then(Item::as_str);
+            if !existing.trim().is_empty() && model != previous.model.as_deref() {
+                bail!("The {device} chat pin changed on disk. Reload the profile before saving.");
+            }
+            // Serde omits None, so merging the serialized tables alone can't
+            // clear a pin (notably the GPU pin used by Auto).
+            if next.model.is_none()
+                && let Some(table) = table
+            {
+                table.remove("model");
+            }
+        }
         let serialized = toml::to_string(settings)?;
         let desired = serialized.parse::<DocumentMut>()?;
         for section in [
@@ -1900,6 +1926,49 @@ mod tests {
         assert_eq!(reloaded.chat.fts_limit, 35);
         assert_eq!(reloaded.chat.semantic_limit, 45);
         assert!(!reloaded.chat.rerank);
+    }
+
+    #[test]
+    fn settings_clear_only_the_auto_pin_and_reject_concurrent_pin_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.toml");
+        std::fs::write(
+            &path,
+            r#"[chat]
+preferred_device = "npu"
+[chat.gpu]
+model = "old"
+temperature = 0.2
+[chat.npu]
+model = "keep"
+[chat.cpu]
+model = "also-keep"
+"#,
+        )
+        .unwrap();
+        let current = AppConfig::load(&path).unwrap();
+        let mut desired = current.clone();
+        desired.chat.preferred_device = ChatDevice::Auto;
+        desired.chat.active_device_config_mut().model = None;
+        current.persist_settings(&desired).unwrap();
+        let restarted = AppConfig::load(&path).unwrap();
+        assert_eq!(restarted.chat.preferred_device, ChatDevice::Auto);
+        assert_eq!(restarted.chat.gpu.model, None);
+        assert_eq!(restarted.chat.gpu.temperature, Some(0.2));
+        assert_eq!(restarted.chat.npu.model.as_deref(), Some("keep"));
+        assert_eq!(restarted.chat.cpu.model.as_deref(), Some("also-keep"));
+
+        restarted
+            .persist_lemonade_setup(
+                false,
+                ChatDevice::Auto,
+                Some("new"),
+                ReasoningControl::Request,
+            )
+            .unwrap();
+        let before = std::fs::read_to_string(&path).unwrap();
+        assert!(restarted.persist_settings(&desired).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
     }
 
     #[test]
