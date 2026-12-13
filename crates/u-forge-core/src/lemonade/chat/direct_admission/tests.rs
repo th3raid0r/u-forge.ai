@@ -23,6 +23,20 @@ const USAGE: &str = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":2,\"comp
 const DONE: &str = "data: [DONE]\n\n";
 const WATCHDOG: Duration = Duration::from_secs(12);
 
+fn fixture_route(
+    provider: LemonadeChatProvider,
+    runtime: Arc<LemonadeRuntime>,
+    profile: &LemonadeRuntimeProfile,
+) -> StagedDirectChat {
+    StagedDirectChat::with_trust(
+        provider,
+        runtime,
+        DirectProfile::new(profile).unwrap(),
+        DirectTrust::Fixture,
+    )
+    .unwrap()
+}
+
 struct Http {
     listener: TcpListener,
     owner: FabricAdmission,
@@ -74,7 +88,7 @@ impl Http {
             .with_backend_profile("llamacpp", Some("cpu".into()), Some("cpu".into()))
             .with_checkpoint("fixture/weights.gguf");
         let serving = ServingAdmission::fixture(runtime.connection(), self.owner.clone());
-        let mut route = StagedDirectChat::new(provider, runtime, &profile).unwrap();
+        let mut route = fixture_route(provider, runtime, &profile);
         route.serving = serving;
         route
     }
@@ -220,7 +234,7 @@ async fn startup_activation_warms_once_and_picker_waits_for_framed_terminal() {
         None,
     );
     let runtime = root.runtime.clone();
-    let mut route = root.staged_direct().unwrap();
+    let mut route = fixture_route(root.provider, root.runtime, &root.profile);
     route.serving = ServingAdmission::fixture(runtime.connection(), http.owner.clone());
     let startup = activation(&route, CancellationToken::new());
     http.health(None).await;
@@ -760,6 +774,61 @@ async fn ambiguous_http_response_framing_never_releases_the_claim() {
         ));
         assert!(poll!(Box::pin(http.listener.accept())).is_pending());
     }
+}
+
+#[tokio::test]
+async fn failed_first_output_proof_fences_without_publishing() {
+    let http = Http::new().await;
+    let runtime = http.runtime();
+    let client = LemonadeHttpClient::from_connection(runtime.connection().clone());
+    let serving = ServingAdmission::fixture(runtime.connection(), http.owner.clone());
+    let cancellation = CancellationToken::new();
+    let token = cancellation.clone();
+    let mut run = ChatRunContext {
+        gpu: None,
+        profile: None,
+        cancellation,
+    }
+    .start(move |sink, _| async move {
+        serving
+            .run_owned_exclusive(&token, move |session| {
+                Box::pin(async move {
+                    session
+                        .exchange(|wire| async move {
+                            stream_exchange(
+                                &client,
+                                json!({}),
+                                sink.downgrade(),
+                                wire.discard_output,
+                                || anyhow::bail!("executing child changed before output"),
+                            )
+                            .await
+                        })
+                        .await
+                })
+            })
+            .await
+            .map_err(|e| ChatRunError::Provider(e.to_string()))?;
+        Ok(None)
+    });
+    let mut stream = http.next("POST /v1/chat/completions HTTP/1.1").await;
+    stream.start_sse().await;
+    let events = format!("{DELTA}{FINISH}{DONE}");
+    stream
+        .stream
+        .write_all(format!("{:x}\r\n{events}\r\n0\r\n\r\n", events.len()).as_bytes())
+        .await
+        .unwrap();
+    assert!(
+        matches!(run.completion.await, Err(ChatRunError::Provider(message)) if message.contains("executing child changed before output"))
+    );
+    assert!(run.events.recv().await.is_none());
+    assert!(matches!(
+        http.route(runtime, "one")
+            .activate(&CancellationToken::new())
+            .await,
+        Err(InferenceError::FabricUncertain)
+    ));
 }
 
 #[tokio::test]

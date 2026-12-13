@@ -558,6 +558,16 @@ pub(crate) struct AttemptRecovery {
 }
 
 impl AttemptRecovery {
+    pub(crate) fn is_fenced(&self) -> bool {
+        self.owner
+            .0
+            .state
+            .lock()
+            .active
+            .get(&self.lease_id)
+            .is_some_and(|entry| entry.activity == Activity::Fenced(self.attempt_id))
+    }
+
     /// Clear only this attempt's installed fence, after correlated backend
     /// completion, validated idle or proven teardown of its serving tree.
     /// A call before fencing (or after the fence is gone) has no effect.

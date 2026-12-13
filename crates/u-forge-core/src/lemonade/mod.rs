@@ -36,8 +36,14 @@ pub mod embedding;
 mod embedding_identity;
 pub mod gpu_manager;
 pub mod health;
+#[cfg(target_os = "linux")]
+mod listener;
 pub mod load;
 pub mod management;
+#[cfg(target_os = "linux")]
+mod owned_chat;
+#[cfg(target_os = "linux")]
+mod process_artifact;
 pub mod provider_factory;
 pub mod rerank;
 pub mod runtime;

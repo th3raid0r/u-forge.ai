@@ -23,7 +23,8 @@ use u_forge_core::{
 
 use super::metrics::{Call, Kind, Metered, Span, Spread, Trace, added_stall, ms};
 use super::{
-    Connection, Model, QUERY, corpus, embedding, emit, residency, snapshot, stable_residency,
+    Connection, Model, QUERY, corpus, embedding_preflight, emit, residency, snapshot,
+    stable_residency,
 };
 
 const PROMPT: &str = "Print the sentence 'Lantern maps mark the river crossing.' on 128 consecutive lines. Repeat the exact same sentence on every line. Do not number the lines or add any other text.";
@@ -309,13 +310,15 @@ pub async fn run(
     catalog: &LemonadeServerCatalog,
 ) -> Result<()> {
     let embed = &parent.embeddings[&config.embedding_route];
-    if let Some(reason) = [
-        (&config.chat, "chat"),
-        (embed, "embeddings"),
-        (&config.rerank, "reranking"),
-    ]
-    .iter()
-    .find_map(|(model, label)| model.availability(catalog, label))
+    if let Some(reason) = embed.availability(catalog, "embeddings") {
+        emit(
+            json!({"kind": "chat_search", "status": "skipped", "stage": "preflight", "route": config.embedding_route, "reason": reason}),
+        );
+        return Ok(());
+    }
+    if let Some(reason) = [(&config.chat, "chat"), (&config.rerank, "reranking")]
+        .iter()
+        .find_map(|(model, label)| model.availability(catalog, label))
     {
         emit(json!({"kind": "chat_search", "status": "skipped", "reason": reason}));
         return Ok(());
@@ -326,17 +329,17 @@ pub async fn run(
         unload_all_models_with_connection(connection.clone()).await?;
         let cold_temp = parent.condition().await?;
         let trace = Trace::default();
+        let prepared =
+            embedding_preflight(connection, embed, &config.embedding_route, 0, &trace).await?;
         let chat_load = config.chat.load(connection).await?;
         let before_chat = snapshot(connection, &[&config.chat]).await?;
         let chat_cold = chat.sample(watch::channel(0).0).await?;
         let cold_chat_residency =
             residency(&before_chat, snapshot(connection, &[&config.chat]).await);
-        let embed_load = embed.load(connection).await?;
-        let before_embed = snapshot(connection, &[embed]).await?;
-        let (provider, dims, probe) = embedding(connection, embed, 0, &trace).await?;
-        let cold_embed_residency = residency(&before_embed, snapshot(connection, &[embed]).await);
         let rerank_load = config.rerank.load(connection).await?;
         let before_search = snapshot(connection, &profiles).await?;
+        let cold_embed_residency =
+            residency(&prepared.resident, snapshot(connection, &[embed]).await);
         let rerank = BuiltProvider {
             name: config.rerank.id.clone(),
             capability: Capability::Reranking,
@@ -351,9 +354,9 @@ pub async fn run(
             weight: 1,
         };
         let queue = InferenceQueueBuilder::new()
-            .with_providers(vec![provider, rerank])
+            .with_providers(vec![prepared.provider, rerank])
             .build();
-        let (_tmp, graph) = corpus(0..64, dims)?;
+        let (_tmp, graph) = corpus(0..64, prepared.dimensions)?;
         ensure!(
             embed_all_chunks(&graph, &queue, EmbeddingTarget::Standard)
                 .await?
@@ -383,7 +386,7 @@ pub async fn run(
             && stable_residency(&cold_search_residency)
             && !chat_cold.profile_reload;
         emit(
-            json!({"kind": "chat_search_cold", "repeat": repeat + 1, "start_c": cold_temp, "chat_load_ms": chat_load, "chat_first_request_delta_ms": ms(chat_cold.start, chat_cold.delivery[0]), "chat_profile_reload_performed": chat_cold.profile_reload, "pins_confirmed": cold_pins_confirmed, "first_search_shape_valid": cold.valid(), "embedding_load_ms": embed_load, "dimension_probe_ms": probe, "rerank_load_ms": rerank_load, "first_search_wall_ms": cold.window.ms()}),
+            json!({"kind": "chat_search_cold", "repeat": repeat + 1, "start_c": cold_temp, "chat_load_ms": chat_load, "chat_first_request_delta_ms": ms(chat_cold.start, chat_cold.delivery[0]), "chat_profile_reload_performed": chat_cold.profile_reload, "pins_confirmed": cold_pins_confirmed, "first_search_shape_valid": cold.valid(), "embedding_load_ms": prepared.load_ms, "dimension_probe_ms": prepared.probe_ms, "rerank_load_ms": rerank_load, "first_search_wall_ms": cold.window.ms()}),
         );
         for count in [1, config.repeated_searches] {
             let (chat, search) = (&chat, &search);

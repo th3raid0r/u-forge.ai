@@ -8,7 +8,8 @@ use serde::Deserialize;
 use super::{LemonadeRuntime, LemonadeRuntimeProfile, LoadedProfileKey, health_matches};
 use crate::{
     lemonade::{
-        LemonadeOwnership, LoadedModelEntry, ModelLoadOptions,
+        LoadedModelEntry, ModelLoadOptions,
+        chat::direct_admission::DirectTrust,
         client::LemonadeHttpClient,
         load::{build_llamacpp_args, load_chat_acknowledged},
         serving_admission::transport::{OnWire, OwnedTransport, WireOutcome},
@@ -17,8 +18,6 @@ use crate::{
     queue::{CancellationToken, InferenceError, InferenceResult, TimeoutClass},
 };
 
-// This is a source-verified protocol slice, not runtime attestation. The
-// embedded launch site must supply provenance for router + backend at cutover.
 const ROUTER_VERSION: &str = "2026.50.10";
 
 pub(in crate::lemonade) struct DirectProfile {
@@ -28,21 +27,7 @@ pub(in crate::lemonade) struct DirectProfile {
 }
 
 impl DirectProfile {
-    pub(in crate::lemonade) fn new(
-        runtime: &LemonadeRuntime,
-        profile: &LemonadeRuntimeProfile,
-    ) -> anyhow::Result<Self> {
-        let conn = runtime.connection();
-        let origin = reqwest::Url::parse(conn.origin())?;
-        let loopback = origin.host_str().is_some_and(|host| {
-            host.trim_matches(['[', ']'])
-                .parse::<std::net::IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback())
-        });
-        ensure!(
-            conn.ownership() == LemonadeOwnership::Embedded && loopback,
-            "staged chat requires an owned direct loopback route"
-        );
+    pub(in crate::lemonade) fn new(profile: &LemonadeRuntimeProfile) -> anyhow::Result<Self> {
         let (mut key, mut options) = profile.loaded_key_and_options()?;
         ensure!(
             key.recipe == "llamacpp" && key.backend.as_deref() == Some("cpu"),
@@ -78,10 +63,12 @@ impl DirectProfile {
         &self,
         runtime: &LemonadeRuntime,
         session: &mut OwnedTransport<T>,
+        trust: &DirectTrust,
+        client: &LemonadeHttpClient,
     ) -> InferenceResult<bool> {
         let started = Instant::now();
-        let client = LemonadeHttpClient::from_connection(runtime.connection.clone());
-        let health = session.prepare(checked_health(&client)).await?;
+        let health = session.prepare(checked_health(client, trust)).await?;
+        session.prepare(trust.preflight(client, &self.key)).await?;
         let previous = runtime
             .staged_model
             .lock()
@@ -98,11 +85,11 @@ impl DirectProfile {
             } else if previous != self.key.model_id {
                 session
                     .exchange(|wire| {
-                        activation_exchange(wire, async {
+                        activation_exchange(wire, trust, async {
                             runtime.set_direct_profile(None);
-                            unload_chat_acknowledged(&client, &previous).await?;
+                            unload_chat_acknowledged(client, &previous).await?;
                             runtime.set_direct_model(None);
-                            Ok(())
+                            trust.check_router()
                         })
                     })
                     .await?;
@@ -119,15 +106,16 @@ impl DirectProfile {
         if loaded {
             session
                 .exchange(|wire| {
-                    activation_exchange(wire, async {
+                    activation_exchange(wire, trust, async {
                         runtime.set_direct_profile(None);
                         load_chat_acknowledged(
-                            &client,
+                            client,
                             &self.key.model_id,
                             &self.checkpoint,
                             &self.options,
                         )
                         .await?;
+                        trust.check_router()?;
                         // Preserve acknowledged ownership even if cancellation
                         // prevents the follow-up health check from running.
                         runtime.set_direct_model(Some(&self.key.model_id));
@@ -140,7 +128,7 @@ impl DirectProfile {
             // For omitted options, reconciliation is the declarative load ack,
             // not a wildcard health match. Verify residency, route identity and
             // all explicit options before publishing a key or sending chat.
-            let health = session.prepare(checked_health(&client)).await?;
+            let health = session.prepare(checked_health(client, trust)).await?;
             if !health.is_resident(&self.key.model_id) {
                 runtime.set_direct_model(None);
             }
@@ -151,7 +139,6 @@ impl DirectProfile {
             }
         }
         runtime.set_direct_model(Some(&self.key.model_id));
-        runtime.set_direct_profile(Some(self.key.clone()));
         tracing::debug!(
             role = "direct_chat",
             loaded,
@@ -162,8 +149,14 @@ impl DirectProfile {
     }
 }
 
+impl DirectProfile {
+    pub(in crate::lemonade) fn key(&self) -> &LoadedProfileKey {
+        &self.key
+    }
+}
+
 impl LemonadeRuntime {
-    fn set_direct_profile(&self, verified: Option<LoadedProfileKey>) {
+    pub(in crate::lemonade) fn set_direct_profile(&self, verified: Option<LoadedProfileKey>) {
         *self.active.lock().expect("runtime state mutex poisoned") = verified;
     }
 
@@ -202,7 +195,11 @@ impl DirectHealth {
     }
 }
 
-async fn checked_health(client: &LemonadeHttpClient) -> InferenceResult<DirectHealth> {
+async fn checked_health(
+    client: &LemonadeHttpClient,
+    trust: &DirectTrust,
+) -> InferenceResult<DirectHealth> {
+    trust.check_router().map_err(InferenceError::provider)?;
     let health: DirectHealth = client
         .get_json("/health")
         .await
@@ -212,13 +209,19 @@ async fn checked_health(client: &LemonadeHttpClient) -> InferenceResult<DirectHe
             "unsupported Lemonade router version for staged chat",
         ));
     }
+    trust.check_router().map_err(InferenceError::provider)?;
     Ok(health)
 }
 
 async fn activation_exchange(
     wire: OnWire,
+    trust: &DirectTrust,
     request: impl Future<Output = anyhow::Result<()>>,
 ) -> WireOutcome<()> {
+    if let Err(error) = trust.check_router() {
+        // Do not poll the request or fence an operation that was never sent.
+        return WireOutcome::TrustedCompletion(Err(InferenceError::provider(error)));
+    }
     // The pinned HTTP route has no late proof/recovery channel. Keep this
     // handle with this exchange; do not fabricate a replacement on failure.
     let _recovery = wire.recovery;

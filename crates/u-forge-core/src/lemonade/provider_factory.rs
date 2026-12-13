@@ -82,12 +82,18 @@ impl CoordinatedChatProvider {
     /// Candidate for the root provider cutover. Construct from the resolved
     /// profile before issuing any legacy/eager activation.
     #[allow(dead_code)]
-    pub(super) fn staged_direct(&self) -> Result<super::chat::direct_admission::StagedDirectChat> {
+    #[cfg(target_os = "linux")]
+    pub(super) async fn staged_direct(
+        &self,
+        launcher: Arc<super::EmbeddedLemonade>,
+    ) -> Result<super::chat::direct_admission::StagedDirectChat> {
         super::chat::direct_admission::StagedDirectChat::new(
             self.provider.clone(),
             self.runtime.clone(),
             &self.profile,
+            launcher,
         )
+        .await
     }
 }
 
