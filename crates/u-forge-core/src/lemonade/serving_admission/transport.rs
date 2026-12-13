@@ -1,7 +1,11 @@
 //! Own a possibly-sent operation through completion or bounded cleanup.
 //! This boundary does not infer quiescence from HTTP status, EOF, or health.
 
-use std::{future::Future, task::Poll, time::Duration};
+use std::{
+    future::Future,
+    task::Poll,
+    time::{Duration, Instant},
+};
 
 use futures::future::BoxFuture;
 use tokio::sync::oneshot;
@@ -11,7 +15,7 @@ use tracing::Instrument;
 use super::ServingAdmission;
 use crate::queue::{
     CancellationToken, InferenceError, InferenceResult,
-    admission::{AttemptRecovery, ExclusiveAttempt},
+    admission::{AttemptRecovery, EmbeddingOrigin, ExclusiveAttempt},
 };
 
 // A cleanup bound, not a request deadline or an overlap allowance.
@@ -75,6 +79,31 @@ impl ServingAdmission {
         + Send
         + 'static,
     ) -> InferenceResult<T> {
+        self.run_owned_transport(None, cancellation, drive).await
+    }
+
+    /// Use the same transport lifetime and per-exchange handoff, but acquire
+    /// the policy selected by the typed embedding producer.
+    pub(crate) async fn run_embedding_sequence<T: Send + 'static>(
+        &self,
+        origin: EmbeddingOrigin,
+        cancellation: &CancellationToken,
+        drive: impl for<'a> FnOnce(&'a mut OwnedTransport<T>) -> BoxFuture<'a, InferenceResult<T>>
+        + Send
+        + 'static,
+    ) -> InferenceResult<T> {
+        self.run_owned_transport(Some(origin), cancellation, drive)
+            .await
+    }
+
+    async fn run_owned_transport<T: Send + 'static>(
+        &self,
+        embedding: Option<EmbeddingOrigin>,
+        cancellation: &CancellationToken,
+        drive: impl for<'a> FnOnce(&'a mut OwnedTransport<T>) -> BoxFuture<'a, InferenceResult<T>>
+        + Send
+        + 'static,
+    ) -> InferenceResult<T> {
         cancellation.check_cancelled()?;
         let serving = self.clone();
         let driver_token = cancellation.clone();
@@ -82,11 +111,22 @@ impl ServingAdmission {
         // The transport task (and its claim), not the result future or worker
         // generation, owns physical execution. Receiver drop must not abort it.
         tokio::spawn(async move {
+            let started = Instant::now();
             let admission = tokio::select! {
                 biased;
                 _ = finished.closed() => return,
-                admission = serving.owner().admit_exclusive(serving.claim(), &driver_token) => admission,
+                admission = async {
+                    match embedding {
+                        Some(origin) => serving.owner().admit_embedding(serving.claim(), origin, &driver_token).await,
+                        None => serving.owner().admit_exclusive(serving.claim(), &driver_token).await,
+                    }
+                } => admission,
             };
+            if let Some(origin) = embedding {
+                tracing::debug!(?origin, fabric = "lemonade_exclusive", target = serving.claim().server().api_base(),
+                    active_on_grant = u8::from(admission.is_ok()), wait_us = started.elapsed().as_micros() as u64,
+                    "Lemonade embedding admission");
+            }
             let attempt = match admission {
                 Ok(attempt) => attempt,
                 Err(error) => {

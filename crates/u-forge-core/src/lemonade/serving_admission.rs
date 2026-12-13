@@ -14,6 +14,9 @@ pub(crate) mod transport;
 // fresh credentials nor a different URL establishes a new admission domain.
 static LEMONADE_ADMISSION: LazyLock<FabricAdmission> = LazyLock::new(FabricAdmission::default);
 
+#[cfg(test)]
+pub(crate) static SHARED_OWNER_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[derive(Clone)]
 pub(crate) struct ServingAdmission {
     owner: FabricAdmission,
@@ -72,6 +75,7 @@ mod tests {
 
     #[tokio::test]
     async fn replacement_connections_conflict_and_cannot_forget_a_fence() {
+        let _isolated = SHARED_OWNER_TEST.lock().await;
         let old = connect("http://localhost:8080/").serving_admission();
         assert_eq!(old.claim().server().api_base(), "http://localhost:8080/v1");
         let (sent, seen) = oneshot::channel();

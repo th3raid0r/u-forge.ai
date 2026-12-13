@@ -14,8 +14,8 @@ use anyhow::Result;
 use tracing::{debug, info, warn};
 
 use super::{
-    ConnectedNode, HybridSearchConfig, MatchedChunk, NodeSearchResult, SearchResponse,
-    SearchSources, SearchStageOutcome, SearchStageOutcomes, fts5_sanitize,
+    ConnectedNode, HybridSearchConfig, MatchedChunk, NodeSearchResult, SearchCaller,
+    SearchResponse, SearchSources, SearchStageOutcome, SearchStageOutcomes, fts5_sanitize,
 };
 use crate::KnowledgeGraph;
 use crate::error::{EmbeddingLaneChanged, EmbeddingSpaceMismatch, UnidentifiedEmbeddingSpace};
@@ -34,6 +34,7 @@ pub(super) struct SearchRequest<'a> {
     query: &'a str,
     config: NormalizedSearchConfig,
     cancellation: CancellationToken,
+    caller: SearchCaller,
 }
 
 impl<'a> SearchRequest<'a> {
@@ -44,6 +45,7 @@ impl<'a> SearchRequest<'a> {
         query: &'a str,
         config: &HybridSearchConfig,
         cancellation: CancellationToken,
+        caller: SearchCaller,
     ) -> Self {
         Self {
             graph,
@@ -52,6 +54,7 @@ impl<'a> SearchRequest<'a> {
             query,
             config: NormalizedSearchConfig::from(config),
             cancellation,
+            caller,
         }
     }
 
@@ -380,7 +383,7 @@ async fn retrieve_semantic(
         "Embedding query for semantic ANN search"
     );
     let query_embedding = match queue
-        .submit_embed_with_cancellation(request.query, request.cancellation.clone())
+        .submit_search_embedding(request.query, request.cancellation.clone(), request.caller)
         .await
     {
         Ok(embedding) => embedding,

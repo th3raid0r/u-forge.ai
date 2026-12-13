@@ -3,7 +3,6 @@
 use std::{
     fs,
     io::Write,
-    os::fd::{AsRawFd, FromRawFd, OwnedFd},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -19,7 +18,7 @@ use super::*;
 use crate::lemonade::{
     ChatEvent, ChatMessage, LemonadeConnection, LemonadeOwnership, LemonadeTimeouts,
     ModelLoadOptions, ProviderFactory, QualityTier, SelectedModel, load::load_chat_acknowledged,
-    unload::unload_chat_acknowledged,
+    owned_native::test_fixture::Paused, unload::unload_chat_acknowledged,
 };
 
 const MODEL: &str = "owned-chat-fixture";
@@ -146,37 +145,6 @@ async fn cancel(run: ChatRunHandle) {
     ));
 }
 
-struct Paused(OwnedFd);
-impl Paused {
-    fn new(pid: u32, router: u32) -> Self {
-        // A pidfd keeps signals tied to this exact private Linux process, not
-        // a pathname, the occupant of a recycled PID, or a host server.
-        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0_u32) };
-        assert!(fd >= 0, "cannot open private backend pidfd");
-        let pause = Self(unsafe { OwnedFd::from_raw_fd(fd as i32) });
-        assert_eq!(unsafe { libc::getpgid(pid as i32) }, router as i32);
-        assert!(pause.signal(libc::SIGSTOP), "cannot pause private backend");
-        pause
-    }
-
-    fn signal(&self, signal: i32) -> bool {
-        unsafe {
-            libc::syscall(
-                libc::SYS_pidfd_send_signal,
-                self.0.as_raw_fd(),
-                signal,
-                std::ptr::null::<libc::siginfo_t>(),
-                0_u32,
-            ) == 0
-        }
-    }
-}
-impl Drop for Paused {
-    fn drop(&mut self) {
-        self.signal(libc::SIGCONT);
-    }
-}
-
 async fn backend_health(client: &LemonadeHttpClient) -> Value {
     let live = client.get_json::<Value>("/health").await.unwrap();
     live["all_models_loaded"]
@@ -200,48 +168,12 @@ async fn clean_cancel_before_terminal(stage: &StagedDirectChat, launcher: &Embed
         .port()
         .unwrap();
     let pause = Paused::new(pid, launcher.owned_router_pid().unwrap());
-    timeout(Duration::from_secs(3), async {
-        loop {
-            let stopped = fs::read_dir(format!("/proc/{pid}/task"))
-                .unwrap()
-                .all(|entry| {
-                    fs::read_to_string(entry.unwrap().path().join("status"))
-                        .unwrap()
-                        .lines()
-                        .any(|line| line.starts_with("State:\tT"))
-                });
-            if stopped {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("the private CPU child never stopped");
+    pause.wait_stopped(pid).await;
 
-    // Warm profile, no concurrent traffic and the fixture watchdog disabled:
-    // new bytes queued to the stopped native server are its chat request.
-    // Observe them before cancellation; no backend thread could have already
-    // generated a terminal for this request.
+    // Warm profile, no competing traffic and the watchdog disabled: wait for
+    // the actual forwarded request before logically cancelling it.
     let run = chat(stage, 20);
-    let queued_request = async {
-        let local = format!("0100007F:{port:04X}");
-        loop {
-            let tcp = fs::read_to_string(format!("/proc/{pid}/net/tcp")).unwrap();
-            if tcp.lines().skip(1).any(|line| {
-                let mut fields = line.split_whitespace().skip(1);
-                let address = fields.next();
-                fields.next(); // remote address
-                address == Some(&local)
-                    && fields.next() == Some("01") // ESTABLISHED
-                    && fields.next().and_then(|queues| queues.split_once(':'))
-                        .is_some_and(|(_, rx)| u32::from_str_radix(rx, 16).unwrap() > 0)
-            }) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    };
+    let queued_request = pause.wait_for_queued_request(pid, port);
     tokio::select! {
         result = run.completion.clone() => panic!("chat ended before the terminal barrier: {result:?}"),
         observed = timeout(Duration::from_secs(10), queued_request) => {

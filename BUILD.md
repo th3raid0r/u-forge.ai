@@ -105,6 +105,25 @@ disables the backend watchdog so it cannot send probe traffic during the
 drain observation, and pauses only its private llama-server child via a Linux
 pidfd. This is an opt-in staged-route proof, not a replacement for `make test`.
 
+### Private owned CPU embedding proof
+
+`make test-owned-embedding` checks staged embedding admission with the same
+cached router and CPU archives as the chat proof. Set:
+
+- `UFORGE_EMBEDDING_PROOF_ROUTER_ARCHIVE`: Lemonade 2026.50.10 Ubuntu x64 archive
+- `UFORGE_EMBEDDING_PROOF_CPU_ARCHIVE`: llama.cpp b12973 Ubuntu x64 CPU archive
+- `UFORGE_EMBEDDING_PROOF_GGUF`: `embeddinggemma-300M-Q8_0.gguf`, revision
+  `0f741b5a6585bd53aeb15cd1372c56f2a0f65e12`
+
+The target verifies the cached inputs and runs an offline, disposable
+loopback runtime. It checks load/probe, a cold user-search miss followed by
+bulk reactivation and a 32+1 batch, and a superseded sweep that drains before
+a replacement queue is served without writing vectors. It also tests listener,
+credential, proxy and executing-artifact rejection. Set
+`UFORGE_EMBEDDING_PROOF_TMPDIR` to choose the scratch filesystem, and
+`CARGO_BUILD_JOBS=8` (or fewer) to bound the offline build. This proof does not
+enable staged routing or replace `make test`.
+
 ### Live inference fabric baseline
 
 `make inference-fabric-test` checks the measurement logic offline.

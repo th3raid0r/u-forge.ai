@@ -80,6 +80,7 @@ help:
 	@printf '%s\n' '  make startup-profile-configured  Profile configured metadata readiness'
 	@printf '%s\n' '  make inference-fabric            Run live inference baseline (see BUILD.md)'
 	@printf '%s\n' '  make inference-fabric-test       Test baseline measurement logic offline'
+	@printf '%s\n' '  make test-owned-embedding        Run private cached CPU embedding proof (see BUILD.md)'
 
 build:
 	$(call run_silent,workspace build,$(CARGO) build --workspace)
@@ -130,6 +131,10 @@ inference-fabric-test:
 .PHONY: test-owned-chat
 test-owned-chat:
 	$(call run_silent,private owned CPU chat proof,bash scripts/test-owned-chat.sh $(CARGO) test --offline --locked -p u-forge-core --lib private_pinned_owned_chat_proof -- --ignored --nocapture --test-threads=1)
+
+.PHONY: test-owned-embedding
+test-owned-embedding:
+	$(call run_silent,private owned CPU embedding proof,bash scripts/test-owned-embedding.sh $(CARGO) test --offline --locked -p u-forge-core --lib)
 
 startup-profile-fresh:
 	bash ./scripts/profile-startup.sh fresh

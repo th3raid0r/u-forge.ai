@@ -57,6 +57,14 @@ enum Work {
     UserSearch,
 }
 
+/// The typed embedding producer determines policy before a worker sees inputs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EmbeddingOrigin {
+    AdHoc,
+    UserSearch,
+    Bulk,
+}
+
 struct Waiter {
     claims: Claims,
     work: Work,
@@ -294,6 +302,24 @@ impl FabricAdmission {
         cancellation: &CancellationToken,
     ) -> InferenceResult<ExclusiveAttempt> {
         self.acquire(Claims::Lemonade(claim), Work::Exclusive, cancellation)
+            .await
+            .map(ExclusiveAttempt)
+    }
+
+    /// A sequence retains one claim for activation and its dependent requests;
+    /// each on-wire exchange is armed separately within that claim.
+    pub(crate) async fn admit_embedding(
+        &self,
+        claim: FabricClaim,
+        origin: EmbeddingOrigin,
+        cancellation: &CancellationToken,
+    ) -> InferenceResult<ExclusiveAttempt> {
+        let work = match origin {
+            EmbeddingOrigin::AdHoc => Work::Exclusive,
+            EmbeddingOrigin::UserSearch => Work::UserSearch,
+            EmbeddingOrigin::Bulk => Work::BulkEmbedding,
+        };
+        self.acquire(Claims::Lemonade(claim), work, cancellation)
             .await
             .map(ExclusiveAttempt)
     }

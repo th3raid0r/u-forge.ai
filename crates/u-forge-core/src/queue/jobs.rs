@@ -14,6 +14,7 @@ use crate::lemonade::{
     ChatCompletionResponse, ChatRequest, KokoroVoice, RerankDocument, StreamToken,
 };
 
+use super::admission::EmbeddingOrigin;
 use super::lifecycle::{CancellationToken, InferenceError, InferenceResult, OneShotReporter};
 use super::telemetry::QueueMetrics;
 
@@ -68,6 +69,7 @@ pub(super) enum EmbedJob {
     Single {
         context: JobContext,
         text: String,
+        origin: EmbeddingOrigin,
         response: oneshot::Sender<InferenceResult<Vec<f32>>>,
     },
     Batch {

@@ -41,7 +41,9 @@ mod listener;
 pub mod load;
 pub mod management;
 #[cfg(target_os = "linux")]
-mod owned_chat;
+mod owned_http;
+#[cfg(target_os = "linux")]
+mod owned_native;
 #[cfg(target_os = "linux")]
 mod process_artifact;
 pub mod provider_factory;
