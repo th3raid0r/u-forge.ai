@@ -33,6 +33,10 @@ impl RechunkAccess {
     pub(crate) fn text(&self) -> &str {
         &self.source.text
     }
+
+    pub(crate) fn has_hq_writer(&self) -> bool {
+        self.hq.is_some()
+    }
 }
 
 impl VectorLaneDescriptor {
@@ -174,9 +178,21 @@ impl KnowledgeGraphStorage {
         let standard = self.embedding_access(&tx, VectorLane::Standard, standard)?;
         let hq_descriptor = self.vector_lane(VectorLane::HighQuality);
         let hq_generation = hq_descriptor.metadata(&tx, hq_descriptor.generation_key)?;
-        let hq = hq
-            .map(|space| self.embedding_access(&tx, VectorLane::HighQuality, space))
-            .transpose()?;
+        let hq = match hq.map(|space| self.embedding_access(&tx, VectorLane::HighQuality, space)) {
+            Some(Ok(access)) => Some(access),
+            Some(Err(error))
+                if error.is::<EmbeddingSpaceMismatch>()
+                    || error.is::<UnidentifiedEmbeddingSpace>()
+                    || error.is::<EmbeddingDimensionMismatch>() =>
+            {
+                // Quarantine the writer, not the whole rechunk. This is safe only if
+                // the target has no HQ rows, which we recheck in the write transaction.
+                tracing::debug!(%error, "Skipping incompatible optional HQ embedding writer");
+                None
+            }
+            Some(Err(error)) => return Err(error),
+            None => None,
+        };
         if hq.is_none() {
             self.require_node_without_hq_vectors(&tx, node)?;
         }

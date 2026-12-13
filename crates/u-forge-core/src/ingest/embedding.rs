@@ -351,7 +351,7 @@ pub async fn rechunk_and_embed_with_cancellation(
         .collect();
 
     let standard_vectors = embed_rechunked(queue, &chunks, &cancellation).await?;
-    let hq_vectors = if let Some((hq_queue, _)) = hq {
+    let hq_vectors = if let Some(hq_queue) = hq_queue.filter(|_| access.has_hq_writer()) {
         match embed_rechunked(hq_queue, &chunks, &cancellation).await {
             Ok(vectors) => Some(vectors),
             Err(error) => {
@@ -1280,6 +1280,92 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn quarantined_hq_allows_standard_rechunk_only_on_nodes_without_hq_rows() {
+        for legacy in [false, true] {
+            let (graph, tmp) = make_graph();
+            let protected = ObjectBuilder::location("Protected".into())
+                .add_to_graph(&graph)
+                .unwrap();
+            let unrelated = ObjectBuilder::location("Newbeacon".into())
+                .add_to_graph(&graph)
+                .unwrap();
+            let protected_chunk = graph
+                .add_text_chunk(protected, "Originalreef".into(), ChunkType::Description)
+                .unwrap()[0];
+            let unrelated_chunk = graph
+                .add_text_chunk(unrelated, "Oldcairn".into(), ChunkType::Description)
+                .unwrap()[0];
+            let queue = make_embed_queue();
+            let hq = make_embed_queue_with_dimensions(HIGH_QUALITY_EMBEDDING_DIMENSIONS);
+            let standard_space = queue.embedding_space().unwrap();
+            let old_hq =
+                crate::EmbeddingSpace::fixture("previous HQ", HIGH_QUALITY_EMBEDDING_DIMENSIONS);
+            let standard_vector = vec![1.0; EMBEDDING_DIMENSIONS];
+            let hq_vector = vec![1.0; HIGH_QUALITY_EMBEDDING_DIMENSIONS];
+            for id in [protected_chunk, unrelated_chunk] {
+                graph
+                    .upsert_chunk_embedding(standard_space, id, &standard_vector)
+                    .unwrap();
+            }
+            graph
+                .storage
+                .upsert_chunk_embedding_hq(&old_hq, protected_chunk, &hq_vector)
+                .unwrap();
+            if legacy {
+                rusqlite::Connection::open(tmp.path().join("knowledge.db"))
+                    .unwrap()
+                    .execute(
+                        "DELETE FROM schema_metadata WHERE key = 'chunks_vec_hq_space_v1'",
+                        [],
+                    )
+                    .unwrap();
+                assert!(
+                    graph
+                        .check_embedding_space(EmbeddingTarget::HighQuality, &old_hq)
+                        .unwrap_err()
+                        .is::<crate::error::UnidentifiedEmbeddingSpace>()
+                );
+            }
+
+            rechunk_and_embed(&graph, &queue, Some(&hq), unrelated)
+                .await
+                .unwrap();
+            let new = graph.get_text_chunks(unrelated).unwrap()[0].id;
+            assert_ne!(new, unrelated_chunk);
+            assert!(graph.search_chunks_fts("oldcairn", 5).unwrap().is_empty());
+            assert_eq!(graph.search_chunks_fts("newbeacon", 5).unwrap()[0].0, new);
+            assert!(
+                graph
+                    .search_chunks_semantic(standard_space, &standard_vector, 5)
+                    .unwrap()
+                    .iter()
+                    .any(|hit| hit.0 == new)
+            );
+            assert!(
+                rechunk_and_embed(&graph, &queue, Some(&hq), protected)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(
+                graph.search_chunks_fts("originalreef", 5).unwrap()[0].0,
+                protected_chunk
+            );
+            assert_eq!(graph.get_stats().unwrap().embedded_hq_count, 1);
+            assert_eq!(hq.stats().counters.submitted, 0);
+            if !legacy {
+                assert_eq!(
+                    graph
+                        .storage
+                        .search_chunks_semantic_hq(&old_hq, &hq_vector, 5)
+                        .unwrap()[0]
+                        .0,
+                    protected_chunk
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn stale_rechunk_cannot_replace_changed_source_or_chunks() {
         for change in ["node", "edge", "endpoint", "chunks", "node and chunks"] {
             let (graph, tmp) = make_graph();
@@ -1377,6 +1463,7 @@ mod tests {
         CompetingStandardClaim,
         HqReset,
         HqClaimWithoutProvider,
+        HqFillWithQuarantinedProvider,
     }
 
     #[tokio::test]
@@ -1386,6 +1473,7 @@ mod tests {
             RechunkRace::CompetingStandardClaim,
             RechunkRace::HqReset,
             RechunkRace::HqClaimWithoutProvider,
+            RechunkRace::HqFillWithQuarantinedProvider,
         ] {
             let (graph, tmp) = make_graph();
             let other = KnowledgeGraph::new(tmp.path()).unwrap();
@@ -1426,6 +1514,21 @@ mod tests {
                 crate::EmbeddingSpace::fixture("replacement standard", EMBEDDING_DIMENSIONS);
             let replacement_hq =
                 crate::EmbeddingSpace::fixture("replacement HQ", HIGH_QUALITY_EMBEDDING_DIMENSIONS);
+            if matches!(race, RechunkRace::HqFillWithQuarantinedProvider) {
+                let neighbor = ObjectBuilder::location("Independent node".into())
+                    .add_to_graph(&graph)
+                    .unwrap();
+                let neighbor_chunk = graph
+                    .add_text_chunk(neighbor, "Independent chunk".into(), ChunkType::Description)
+                    .unwrap()[0];
+                graph
+                    .upsert_chunk_embedding(standard, neighbor_chunk, &std_vector)
+                    .unwrap();
+                graph
+                    .storage
+                    .upsert_chunk_embedding_hq(&replacement_hq, neighbor_chunk, &hq_vector)
+                    .unwrap();
+            }
             let mutate_database = async {
                 tokio::time::timeout(std::time::Duration::from_secs(2), started.acquire())
                     .await
@@ -1455,7 +1558,9 @@ mod tests {
                             .upsert_chunk_embedding(&replacement_standard, chunk, &other_vector)
                             .unwrap();
                     }
-                    RechunkRace::HqReset | RechunkRace::HqClaimWithoutProvider => {
+                    RechunkRace::HqReset
+                    | RechunkRace::HqClaimWithoutProvider
+                    | RechunkRace::HqFillWithQuarantinedProvider => {
                         if matches!(race, RechunkRace::HqReset) {
                             other
                                 .reset_embedding_space(
@@ -1486,18 +1591,18 @@ mod tests {
                 _ => (standard, &std_vector),
             };
             let hits = graph.search_chunks_semantic(standard, vector, 5).unwrap();
-            assert_eq!(hits[0].0, chunk);
-            assert!(hits[0].3.abs() < 1e-6);
+            assert!(hits.iter().any(|hit| hit.0 == chunk && hit.3.abs() < 1e-6));
             if matches!(
                 race,
-                RechunkRace::HqReset | RechunkRace::HqClaimWithoutProvider
+                RechunkRace::HqReset
+                    | RechunkRace::HqClaimWithoutProvider
+                    | RechunkRace::HqFillWithQuarantinedProvider
             ) {
                 let hits = graph
                     .storage
                     .search_chunks_semantic_hq(&replacement_hq, &hq_vector, 5)
                     .unwrap();
-                assert_eq!(hits[0].0, chunk);
-                assert!(hits[0].3.abs() < 1e-6);
+                assert!(hits.iter().any(|hit| hit.0 == chunk && hit.3.abs() < 1e-6));
             }
         }
     }
