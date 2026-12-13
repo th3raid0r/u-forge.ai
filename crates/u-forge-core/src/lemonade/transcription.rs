@@ -1,11 +1,11 @@
-//! Lemonade-backed transcription provider (no GPU lock).
+//! Lemonade transcription with waiting service admission.
 //!
 //! This module contains the [`LemonadeTranscriptionProvider`] implementation of
 //! [`TranscriptionProvider`].  The trait definitions live in
 //! [`crate::ai::transcription`] and are dependency-free; this module handles
 //! all Lemonade-specific HTTP logic.
 //!
-//! For GPU-locked STT with resource contention management, see
+//! For fail-fast transcription, see
 //! [`LemonadeSttProvider`](super::stt::LemonadeSttProvider).
 
 use std::sync::Arc;
@@ -28,12 +28,7 @@ use crate::ai::transcription::{TranscriptionProvider, mime_for_filename};
 /// This provider is fully async — no Tokio threads are ever blocked.
 ///
 /// Unlike [`LemonadeSttProvider`](crate::lemonade::LemonadeSttProvider), this
-/// provider has **no** [`GpuResourceManager`](crate::lemonade::GpuResourceManager)
-/// attached — it is intentionally simple and stateless.  Use it when:
-///
-/// * The model runs on the **NPU** (dedicated silicon, no GPU contention), or
-/// * You are managing resource exclusion at a higher level (e.g. the
-///   [`InferenceQueue`](crate::queue::InferenceQueue)).
+/// provider waits for service admission instead of returning busy.
 pub struct LemonadeTranscriptionProvider {
     pub(crate) client: LemonadeHttpClient,
     /// Whisper model identifier, e.g. `"whisper-v3-turbo-FLM"`.

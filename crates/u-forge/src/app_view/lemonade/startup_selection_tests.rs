@@ -5,8 +5,8 @@ use u_forge_core::{
     AppConfig, ChatDevice, ModelLoadOptions,
     config::ModelLoadParams,
     lemonade::{
-        CatalogModel, GpuResourceManager, InstalledBackend, LemonadeConnection,
-        LemonadeServerCatalog, system_info::AmdDevices,
+        CatalogModel, InstalledBackend, LemonadeConnection, LemonadeServerCatalog,
+        system_info::AmdDevices,
     },
 };
 
@@ -56,11 +56,7 @@ async fn startup_pickers(
     listener.set_nonblocking(true).unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
     let connection = Arc::new(LemonadeConnection::external(&url).unwrap());
-    let manager = GpuResourceManager::new();
-    let early = prepare_lemonade_chat(connection.clone(), &catalog, config, manager.clone());
-    if let Some(provider) = &early.provider {
-        assert!(Arc::ptr_eq(provider.gpu.as_ref().unwrap(), &manager));
-    }
+    let early = prepare_lemonade_chat(connection.clone(), &catalog, config);
     let tmp = tempfile::tempdir().unwrap();
     let graph = u_forge_core::KnowledgeGraph::new(tmp.path()).unwrap();
     let activation = activate_lemonade_capabilities(
@@ -148,7 +144,7 @@ fn retrieval_delay_keeps_queued_chat_unless_newer_discovery_revokes_it(
             view.apply_lemonade_metadata(metadata, cx)
         });
         let provider = early.provider.as_ref().unwrap();
-        let gpu = provider.gpu.clone().unwrap();
+        let initial_model = provider.model.clone();
         if replaced {
             let mut newer = rt
                 .block_on(LemonadeServerCatalog::discover_with_connection(
@@ -197,7 +193,7 @@ fn retrieval_delay_keeps_queued_chat_unless_newer_discovery_revokes_it(
             }
         });
         assert!(
-            prepare_lemonade_chat(connection.clone(), &catalog, &config, gpu.clone())
+            prepare_lemonade_chat(connection.clone(), &catalog, &config)
                 .provider
                 .is_none()
         );
@@ -223,7 +219,7 @@ fn retrieval_delay_keeps_queued_chat_unless_newer_discovery_revokes_it(
             .provider
             .as_ref()
             .expect("lost the metadata-ready picker");
-        assert!(Arc::ptr_eq(provider.gpu.as_ref().unwrap(), &gpu));
+        assert_eq!(provider.model, initial_model);
         view.update(cx, |view, cx| {
             view.apply_lemonade_activation(activation, cx);
             view.chat_panel.update(cx, |panel, cx| {
@@ -360,12 +356,7 @@ async fn retrieval_probes_only_the_attestable_standard_and_rejects_missing_live_
     for mode in [Performance, PowerSaver] {
         config.chat.routing_preference = Some(mode);
         let startup = StartupTimeline::default();
-        let chat = prepare_lemonade_chat(
-            connection.clone(),
-            &catalog,
-            &config,
-            GpuResourceManager::new(),
-        );
+        let chat = prepare_lemonade_chat(connection.clone(), &catalog, &config);
         let before = server.request_count("/v1/embeddings");
         let activation = activate_lemonade_capabilities(
             chat,
@@ -485,7 +476,7 @@ async fn missing_pin_preserves_per_device_limits_and_sampling_in_both_pickers() 
         config.chat.preferred_device = device;
         for chat in startup_pickers(catalog.clone(), &config).await {
             assert_eq!(chat.preferred_idx, 0);
-            assert!(chat.provider.unwrap().gpu.is_some());
+            assert!(chat.provider.is_some());
             assert_eq!(chat.models.len(), 1);
             let model = &chat.models[0];
             assert_eq!(model.model_id, id);
@@ -518,7 +509,10 @@ async fn degraded_discovery_keeps_downloaded_chat_or_leaves_graph_only_startup()
     let config = AppConfig::default();
     for chat in startup_pickers(catalog.clone(), &config).await {
         assert!(chat.models.is_empty() && chat.provider.is_none());
-        assert!(chat.unavailable.contains("No confirmed route"));
+        assert!(
+            chat.unavailable
+                .contains("system-info failed. Reconnect to refresh inventory.")
+        );
     }
     catalog.models[0].downloaded = false;
     for chat in startup_pickers(catalog, &config).await {

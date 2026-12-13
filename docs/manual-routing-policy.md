@@ -35,6 +35,11 @@ is a separate isolated CPU pilot and still takes precedence.
   model does not prove it can run. A slow retrieval startup does not expire
   the Assistant selection made at discovery, but a newer catalog can revoke
   it. Lemonade checks the load profile on actual use.
+- **FLM chat fallback.** Check the reason in Backend Settings. On the serving
+  Lemonade instance, confirm XDNA in system-info, install or update the FLM
+  backend if needed, and download the requested **chat** model. An FLM
+  embedding download does not satisfy a chat pin. Refresh choices afterward.
+  A runnable CPU fallback does not mark a missing NPU pin ready.
 - **Restart boundary.** Finish or stop active chat before Save. Conflicting
   saves leave the draft open. Backend Settings and its service page share
   one draft. The application Settings tab saves independently. Provisioning
@@ -63,7 +68,9 @@ explicit disables remain in effect. A mode change does not reset vectors.
   llama.cpp profile](embedding-attestation.md) currently has a live identity
   proof. Check that `[embedding.standard].llamacpp_device` is `"cpu"` if you
   intend to use that device. FLM, GPU and external embeddings cannot replace
-  an eligible CPU lane. For a bound lane the existing registration must
+  an eligible CPU lane. Setup preserves the NPU embedding preference but
+  does not require that download or count it as an active standard lane.
+  For a bound lane the existing registration must
   still be in the right tier; for a fresh lane model preferences order the
   candidates. At most one standard profile is probed. Before exposing it to
   indexing or search, check the complete attested space (including revision,
@@ -251,7 +258,7 @@ with the saved chat preference, or Performance if omitted.
 ### First possibly-sent boundary for the staged adapter
 
 - Map the tentative exact route to the concrete adapter/profile. In staged
-  direct chat, wait for the [profile and GPU guards and actual exclusive
+  direct chat, wait for the [profile guard and actual exclusive
   admission][staged direct chat] in that order. In the owned driver, finish
   read-only eligibility/profile/space checks and wait for any known local
   first-send barrier. Read-only evidence probes such as health are not
@@ -265,8 +272,8 @@ with the saved chat preference, or Performance if omitted.
   profile generation, then arms and marks possibly sent. No `.await`, runtime
   state write, or dispatch factory under this lock. The lock order at the seam
   is cancellation permit → policy gate → fabric arm, never the reverse.
-- If the check or arm fails, release the unused reservation and any profile/GPU
-  guards before retrying or waiting on policy. Do not call the factory, poll
+- If the check or arm fails, release the unused reservation and any profile
+  guard before retrying or waiting on policy. Do not call the factory, poll
   an opaque send, mutate the runtime, or switch profiles under that old claim.
   If it succeeds, the first mutation may be `/unload` or `/load`, not just
   `/chat/completions`. Place the seam before any of them and before publishing

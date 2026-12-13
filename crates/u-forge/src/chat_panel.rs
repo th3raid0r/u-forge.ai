@@ -262,10 +262,6 @@ impl AvailableModel {
         }
     }
 
-    fn uses_gpu(&self) -> bool {
-        self.device_slot() == Some("gpu")
-    }
-
     fn device_slot(&self) -> Option<&'static str> {
         u_forge_core::lemonade::selector::chat_device_slot(&self.recipe, self.backend.as_deref())
     }
@@ -940,11 +936,6 @@ impl ChatPanel {
         let selected = self.available_models.get(self.selected_model_idx);
         let context = ChatRunContext {
             profile: self.runtime.clone().zip(self.selected_runtime_profile()),
-            gpu: self
-                .chat_provider
-                .as_ref()
-                .and_then(|p| p.gpu.clone())
-                .filter(|_| selected.is_none_or(AvailableModel::uses_gpu)),
             cancellation,
         };
         let runtime = self.tokio_rt.clone();
@@ -1238,7 +1229,6 @@ mod tests {
             panel.chat_provider = Some(LemonadeChatProvider::new(
                 "http://127.0.0.1:1/v1",
                 "Gemma-4-E4B-it-GGUF",
-                None,
             ));
             panel
         });
@@ -1313,7 +1303,6 @@ mod tests {
             panel.chat_provider = Some(LemonadeChatProvider::new(
                 "http://127.0.0.1:1/v1",
                 "old-GGUF",
-                None,
             ));
             panel
         });
@@ -1436,11 +1425,10 @@ mod tests {
             let _entered = rt.enter();
             let observe_pending = |panel: &mut ChatPanel, cx: &mut Context<ChatPanel>| {
                 let run = ChatRunContext {
-                    gpu: None,
                     cancellation: panel.stream_cancellation.clone().unwrap(),
                     profile: None,
                 }
-                .start(|_, _| std::future::pending());
+                .start(|_| std::future::pending());
                 let completion = run.completion.clone();
                 panel.observe_run(run, cx);
                 completion
@@ -1618,7 +1606,7 @@ mod tests {
         assert!((params.repetition_penalty.unwrap() - 1.1).abs() < 1e-6);
         assert_eq!(params.max_tool_turns, 7);
         assert_eq!(params.budget.context_tokens, 4096);
-        assert!(model.uses_gpu());
+        assert_eq!(model.device_slot(), Some("gpu"));
     }
 
     #[test]

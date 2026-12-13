@@ -88,14 +88,14 @@ fn selected(cache: &Path) -> SelectedModel {
 }
 
 async fn route(launcher: &Arc<EmbeddedLemonade>, model: &SelectedModel) -> StagedDirectChat {
-    ProviderFactory::prepare_llm(&launcher.connection(), model, None)
+    ProviderFactory::prepare_llm(&launcher.connection(), model)
         .staged_direct(launcher.clone())
         .await
         .unwrap_or_else(|e| panic!("owned route: {e:#}"))
 }
 
 fn chat(route: &StagedDirectChat, tokens: u32) -> ChatRunHandle {
-    route.start_run(chat_request(tokens), None, CancellationToken::new())
+    route.start_run(chat_request(tokens), CancellationToken::new())
 }
 
 fn chat_request(tokens: u32) -> ChatRequest {
@@ -335,7 +335,7 @@ async fn reject_counterfeit(launcher: &Arc<EmbeddedLemonade>, model: &SelectedMo
     assert_eq!(reply.unwrap()["status"], "ok");
     for ownership in [LemonadeOwnership::External, LemonadeOwnership::Embedded] {
         let counterfeit = claim(ownership);
-        let rejection = ProviderFactory::prepare_llm(&counterfeit, model, None)
+        let rejection = ProviderFactory::prepare_llm(&counterfeit, model)
             .staged_direct(launcher.clone())
             .await
             .err()
@@ -365,7 +365,7 @@ async fn private_pinned_owned_chat_proof() {
     let mut unsupported = selected(&cache);
     unsupported.recipe = "gufo".into();
     assert!(
-        ProviderFactory::prepare_llm(&launcher.connection(), &unsupported, None)
+        ProviderFactory::prepare_llm(&launcher.connection(), &unsupported)
             .staged_direct(launcher.clone())
             .await
             .is_err()
@@ -374,7 +374,7 @@ async fn private_pinned_owned_chat_proof() {
     // Even an exact copy of endpoint, credentials and PID is not the
     // connection capability issued by the launcher.
     let copied = Arc::new(launcher.connection().as_ref().clone());
-    let rejection = ProviderFactory::prepare_llm(&copied, &model, None)
+    let rejection = ProviderFactory::prepare_llm(&copied, &model)
         .staged_direct(launcher.clone())
         .await
         .err()
@@ -388,7 +388,7 @@ async fn private_pinned_owned_chat_proof() {
         wrong.get_json::<Value>("/health").await.unwrap()["version"],
         "2026.50.10"
     );
-    let rejection = ProviderFactory::prepare_llm(&other.connection(), &model, None)
+    let rejection = ProviderFactory::prepare_llm(&other.connection(), &model)
         .staged_direct(other.clone())
         .await
         .err()

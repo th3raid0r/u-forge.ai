@@ -89,7 +89,7 @@ impl StagedNativeSearch {
             launcher.is_isolated(),
             "staged Rig requires a private isolated launch"
         );
-        let route = ProviderFactory::prepare_llm(&launcher.connection(), selected, None)
+        let route = ProviderFactory::prepare_llm(&launcher.connection(), selected)
             .staged_direct(launcher)
             .await?;
         ensure!(
@@ -140,11 +140,10 @@ impl StagedNativeSearch {
         let token = cancellation.clone();
         let retirement = self.owned.as_ref().map(|(_, token)| token.clone());
         ChatRunContext {
-            gpu: None,
             profile: None,
             cancellation,
         }
-        .start(move |sink, _| async move {
+        .start(move |sink| async move {
             let (tx, rx) = mpsc::channel(1);
             let run = Arc::new(());
             let logical = logical(

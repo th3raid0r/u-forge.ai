@@ -2180,6 +2180,56 @@ mod tests {
     }
 
     #[test]
+    fn setup_explains_cpu_fallback_until_flm_chat_weights_are_ready() {
+        use u_forge_core::lemonade::InstalledBackend;
+        let mut flm = chat_model("gemma4-it-e4b-FLM", &[], false);
+        flm.recipe = "flm".into();
+        let mut catalog = LemonadeServerCatalog {
+            models: vec![chat_model("cpu-chat", &[], true), flm],
+            ..Default::default()
+        };
+        catalog.set_devices_for_test(serde_json::json!({
+            "cpu": {"available": true}, "amd_npu": {"available": true, "family": "XDNA2"}
+        }));
+        for (recipe, backend, device) in [("llamacpp", "cpu", "cpu"), ("flm", "npu", "amd_npu")] {
+            catalog.backends.push(InstalledBackend {
+                recipe: recipe.into(),
+                backend: backend.into(),
+                devices: vec![device.into()],
+                state: "installed".into(),
+                ..Default::default()
+            });
+        }
+        let mut config = AppConfig::default();
+        config.chat.preferred_device = ChatDevice::Npu;
+        config.chat.npu.model = Some("gemma4-it-e4b-FLM".into());
+        config.chat.rerank = false;
+        config.embedding.high_quality_embedding = false;
+        config.embedding.standard.llamacpp_device = LlamaCppDevice::Disabled;
+        config.embedding.standard.npu_enabled = false;
+        let mut panel = SetupPanel::new(LemonadeOwnership::Embedded, &catalog, &config);
+        assert!(!panel.is_complete());
+        assert_eq!(
+            panel.resolved_chat.as_ref().unwrap().device(),
+            ChatDevice::Cpu
+        );
+        assert!(
+            panel
+                .chat_diagnostic
+                .as_deref()
+                .unwrap()
+                .contains("Download the model on this server")
+        );
+        catalog.models[1].downloaded = true;
+        panel.refresh_catalog(&catalog);
+        assert_eq!(
+            panel.resolved_chat.as_ref().unwrap().device(),
+            ChatDevice::Npu
+        );
+        assert!(panel.is_complete());
+    }
+
+    #[test]
     fn setup_prefers_runnable_profiles_until_explicit_install_and_respects_pins() {
         use u_forge_core::lemonade::{InstalledBackend, system_info::AmdDevices};
         let mut catalog = LemonadeServerCatalog {
