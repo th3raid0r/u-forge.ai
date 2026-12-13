@@ -255,14 +255,13 @@ async fn flm_chat_verifies_activation_before_inference_and_reports_the_failing_s
 
     timeout(WAIT, async {
         let (listener, runtime) = fixture().await;
-        let provider = LemonadeChatProvider::from_connection(runtime.connection.clone(), "model", None);
+        let provider = LemonadeChatProvider::from_connection(runtime.connection.clone(), "model");
         let mut profile = profile("model").with_backend_profile("flm", None, Some("npu".into()));
         profile.load_options.ctx_size = Some(2048);
         let start = || provider.start_run(
             ChatRequest::new(vec![ChatMessage::user("fixture")]),
             ChatRunContext {
                 profile: Some((runtime.clone(), profile.clone())),
-                gpu: None,
                 cancellation: Default::default(),
             },
         );
@@ -566,7 +565,7 @@ fn picker_profile(runtime: &LemonadeRuntime, name: &str, public: &str) -> Lemona
     let selected = ModelSelector::new(&catalog, &Default::default(), &Default::default())
         .model_by_id(name, QualityTier::Standard)
         .unwrap();
-    ProviderFactory::prepare_llm(runtime.connection(), &selected, None).profile
+    ProviderFactory::prepare_llm(runtime.connection(), &selected).profile
 }
 
 #[tokio::test]

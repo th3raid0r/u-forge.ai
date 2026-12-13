@@ -124,7 +124,7 @@ impl Chat {
     fn new(connection: &Connection, config: &Config) -> Self {
         let model = &config.chat;
         Self {
-            provider: LemonadeChatProvider::from_connection(connection.clone(), &model.id, None),
+            provider: LemonadeChatProvider::from_connection(connection.clone(), &model.id),
             runtime: Arc::new(LemonadeRuntime::from_connection(connection.clone())),
             profile: LemonadeRuntimeProfile::new(&model.id, false, model.options())
                 .with_backend_profile(
@@ -150,7 +150,6 @@ impl Chat {
         let mut run = self.provider.start_run(
             request,
             ChatRunContext {
-                gpu: None,
                 profile: None,
                 cancellation: CancellationToken::new(),
             },

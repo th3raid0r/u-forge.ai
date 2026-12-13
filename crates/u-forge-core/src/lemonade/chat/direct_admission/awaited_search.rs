@@ -156,11 +156,10 @@ impl StagedDirectChat {
         let cancellation = CancellationToken::new();
         let token = cancellation.clone();
         let run = ChatRunContext {
-            gpu: None,
             profile: None,
             cancellation,
         }
-        .start(move |sink, _| async move {
+        .start(move |sink| async move {
             let guard = route
                 .runtime
                 .lock_direct_profile(&token)

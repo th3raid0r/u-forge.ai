@@ -26,8 +26,8 @@ desktop example. Follow the same discovery and activation boundaries:
 3. Build a `ModelSelector` from the snapshot and app configuration to select
    downloaded models per capability and device slot.
 4. Implement the capability trait and construct providers through
-   `ProviderFactory::build_with_connection`. The factory handles GPU
-   contention and coordinated chat runtime profiles. Catalog-loaded model
+   `ProviderFactory::build_with_connection`. The factory selects speech admission
+   policy and coordinated chat runtime profiles. Catalog-loaded model
    IDs are warm-start hints; reuse requires a live profile check at lease
    acquisition. Do not add a separate device worker layer.
 5. Register the built provider with `InferenceQueueBuilder::with_provider`.

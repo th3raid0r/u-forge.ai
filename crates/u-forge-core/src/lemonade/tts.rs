@@ -58,9 +58,6 @@ impl std::fmt::Display for KokoroVoice {
 /// Calls `POST /api/v1/audio/speech` and returns the raw audio bytes.
 /// The response content type is typically `audio/wav`, but inspect the
 /// `Content-Type` header of the raw HTTP response if you need to be certain.
-///
-/// This provider does **not** interact with [`GpuResourceManager`](super::GpuResourceManager)
-/// because kokoro runs entirely on the CPU.
 #[derive(Debug, Clone)]
 pub struct LemonadeTtsProvider {
     client: Client<OpenAIConfig>,

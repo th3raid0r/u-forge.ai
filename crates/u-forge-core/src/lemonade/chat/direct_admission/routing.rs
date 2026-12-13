@@ -195,7 +195,7 @@ impl OwnedChatRouting {
         let prepared = self.policy.try_prepare(None).map_err(blocked)?;
         Ok(self
             .route
-            .start_routed_run(request, None, cancellation, Some(prepared)))
+            .start_routed_run(request, cancellation, Some(prepared)))
     }
 }
 

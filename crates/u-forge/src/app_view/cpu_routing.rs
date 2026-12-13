@@ -113,7 +113,6 @@ impl AppView {
                 reasoning: ReasoningPolicy::Disabled,
                 params,
                 context: ChatRunContext {
-                    gpu: None,
                     profile: None,
                     cancellation,
                 },

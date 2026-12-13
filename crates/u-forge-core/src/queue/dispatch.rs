@@ -1920,7 +1920,6 @@ mod tests {
             crate::lemonade::Capability::Embedding,
             &url,
             100,
-            None,
             &already_loaded,
         )
         .await
@@ -1971,7 +1970,6 @@ mod tests {
                 crate::lemonade::Capability::Transcription,
                 url,
                 100,
-                None,
                 &already_loaded,
             )
             .await

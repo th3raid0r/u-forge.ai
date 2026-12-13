@@ -75,7 +75,7 @@ impl NativeSearchFixture {
         let owner = FabricAdmission::default();
         let child = Arc::new(AtomicU64::new(1));
         let mut route = StagedDirectChat::with_trust(
-            LemonadeChatProvider::from_connection(connection.clone(), "chat", None),
+            LemonadeChatProvider::from_connection(connection.clone(), "chat"),
             Arc::new(LemonadeRuntime::from_connection(connection.clone())),
             DirectProfile::new(&profile)?,
             DirectTrust::RigFixture(child.clone()),
