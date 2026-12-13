@@ -556,6 +556,10 @@ impl ChatPanel {
                 .is_some_and(|model| model.reasoning_capable)
     }
 
+    pub(crate) fn has_active_run(&self) -> bool {
+        self.streaming || self.retired_runs.iter().any(|run| run.peek().is_none())
+    }
+
     fn controls_locked(&self) -> bool {
         assistant_controls_locked(self.streaming, self.connecting, &self.profile_reload_state)
     }

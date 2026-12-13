@@ -55,7 +55,9 @@ use crate::path_picker::{
 };
 use crate::search_panel::SearchPanel;
 use crate::selection_model::SelectionModel;
-use crate::settings_view::{SettingsRebuildRequested, SettingsSaveRequested, SettingsView};
+use crate::settings_view::{
+    RefreshChatProfiles, SettingsRebuildRequested, SettingsSaveRequested, SettingsView,
+};
 use crate::setup_panel::{
     SetupBackendInstallRequested, SetupClosed, SetupDownloadOperation, SetupDownloadRequested,
     SetupPanel, SetupRecheck, SetupRequested,
@@ -212,7 +214,6 @@ pub struct AppView {
     _world_setup_subs: Vec<Subscription>,
     pub(crate) active_world_canvas_view: WorldCanvasViewId,
     pub(crate) settings_view: Option<Entity<SettingsView>>,
-    settings_close_after_save: bool,
     _settings_subs: Vec<Subscription>,
     pub(crate) ui_font_size: f32,
     pub(crate) ui_interface_size: f32,
@@ -487,19 +488,34 @@ impl AppView {
         }
     }
 
+    fn chat_catalog(&self) -> Option<&LemonadeServerCatalog> {
+        self.state.lemonade_catalog.as_ref().filter(|catalog| {
+            self.state
+                .lemonade_connection
+                .as_ref()
+                .is_some_and(|c| c.api_base() == catalog.base_url)
+                && !matches!(
+                    self.lemonade_init_state,
+                    LemonadeInitState::Discovering | LemonadeInitState::Failed
+                )
+        })
+    }
+
     pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_view.is_none() {
             let settings = cx.new(|cx| {
                 let mut settings = SettingsView::new((*self.state.app_config).clone(), None, cx);
                 if self.uses_cpu_routing() {
                     settings.set_cpu_routing(self.cpu_chat.clone(), self.cpu_status.clone(), cx);
+                } else {
+                    settings.set_chat_catalog(self.chat_catalog().cloned(), cx);
                 }
                 settings
             });
             let saved = cx.subscribe(
                 &settings,
-                |this, _settings, event: &SettingsSaveRequested, cx| {
-                    this.apply_settings(event.0.clone(), false, cx);
+                |this, _settings, _: &SettingsSaveRequested, cx| {
+                    this.apply_settings(false, cx);
                 },
             );
             let rebuild = cx.subscribe(
@@ -508,8 +524,11 @@ impl AppView {
                     this.request_rebuild_embedding_index(event.0, cx);
                 },
             );
+            let refresh = cx.subscribe(&settings, |this, settings, _: &RefreshChatProfiles, cx| {
+                this.refresh_chat_profiles(settings, cx);
+            });
             self.settings_view = Some(settings);
-            self._settings_subs = vec![saved, rebuild];
+            self._settings_subs = vec![saved, rebuild, refresh];
         }
         self.remember_current_region_focus(window, cx);
         self.active_world_canvas_view = WorldCanvasViewId::Settings;
@@ -535,7 +554,6 @@ impl AppView {
     fn close_settings_now(&mut self, cx: &mut Context<Self>) {
         self.settings_view = None;
         self._settings_subs.clear();
-        self.settings_close_after_save = false;
         self.active_world_canvas_view = WorldCanvasViewId::Connections;
         cx.notify();
     }
@@ -568,12 +586,8 @@ impl AppView {
         let accepted = cx.subscribe(&modal, |this, _modal, _event: &ConfirmationAccepted, cx| {
             this.confirmation = None;
             this._confirmation_subs.clear();
-            let Some(settings) = this.settings_view.as_ref() else {
-                return;
-            };
-            this.settings_close_after_save = true;
-            let draft = settings.read(cx).draft();
-            this.apply_settings(draft, true, cx);
+            this.apply_settings(true, cx);
+            cx.notify();
         });
         let discarded = cx.subscribe(
             &modal,
@@ -596,25 +610,91 @@ impl AppView {
         cx.notify();
     }
 
-    fn apply_settings(
-        &mut self,
-        mut next_config: AppConfig,
-        close_after_save: bool,
-        cx: &mut Context<Self>,
-    ) {
+    // Read-only discovery, on request. Do not run Setup, change capacity or
+    // activate providers merely to refresh an expired topology observation.
+    fn refresh_chat_profiles(&mut self, settings: Entity<SettingsView>, cx: &mut Context<Self>) {
+        let Some(connection) = self
+            .state
+            .lemonade_connection
+            .clone()
+            .filter(|_| !self.uses_cpu_routing())
+        else {
+            settings.update(cx, |view, cx| {
+                view.set_chat_catalog(None, cx);
+                view.set_error(
+                    "Connect to Lemonade before refreshing chat choices.".into(),
+                    cx,
+                );
+            });
+            return;
+        };
+        let generation = self.lemonade_init_generation;
+        let runtime = self.state.tokio_rt.clone();
+        let client = connection.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    runtime.block_on(LemonadeServerCatalog::discover_with_connection(client))
+                })
+                .await;
+            this.update(cx, |app, cx| {
+                if app.settings_view.as_ref() != Some(&settings) {
+                    return;
+                }
+                let current = generation == app.lemonade_init_generation
+                    && app
+                        .state
+                        .lemonade_connection
+                        .as_ref()
+                        .is_some_and(|c| Arc::ptr_eq(c, &connection));
+                settings.update(cx, |view, cx| {
+                    if let Ok(catalog) = result
+                        && current
+                    {
+                        app.state.lemonade_catalog = Some(catalog.clone());
+                        view.set_chat_catalog(Some(catalog), cx);
+                    } else {
+                        view.set_chat_catalog(None, cx);
+                        view.set_error(
+                            "Could not refresh chat choices. Check Lemonade and retry.".into(),
+                            cx,
+                        );
+                    }
+                });
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn apply_settings(&mut self, close_after_save: bool, cx: &mut Context<Self>) {
         if self.uses_cpu_routing() {
             return; // No competing writer or mutable profiles inside this launch.
         }
+        let Some(settings) = self.settings_view.clone() else {
+            return;
+        };
+        let validation = if self.chat_panel.read(cx).has_active_run() {
+            Err("Wait for the active chat to finish before saving Settings.")
+        } else {
+            settings
+                .read(cx)
+                .validate_chat_profiles(&self.state.app_config, self.chat_catalog())
+        };
+        if let Err(error) = validation {
+            settings.update(cx, |view, cx| view.set_error(error.into(), cx));
+            return;
+        }
+        let mut next_config = settings.read(cx).draft();
         next_config.source_path = self.state.app_config.source_path.clone();
         if next_config.lemonade.max_loaded_models == 0 {
-            if let Some(settings) = &self.settings_view {
-                settings.update(cx, |settings, cx| {
-                    settings.set_error(
-                        "Lemonade max_loaded_models must be at least 1.".to_string(),
-                        cx,
-                    )
-                });
-            }
+            settings.update(cx, |settings, cx| {
+                settings.set_error(
+                    "Lemonade max_loaded_models must be at least 1.".to_string(),
+                    cx,
+                )
+            });
             return;
         }
         let restart_required = next_config.storage.db_path != self.state.app_config.storage.db_path
@@ -669,12 +749,10 @@ impl AppView {
                     format!("Settings saved to {}", path.display())
                 };
                 self.state.data_status = Some(message.clone());
-                if let Some(settings) = &self.settings_view {
-                    settings.update(cx, |settings, cx| {
-                        settings.mark_saved((*next_config).clone(), message, cx)
-                    });
-                }
-                if close_after_save || self.settings_close_after_save {
+                settings.update(cx, |settings, cx| {
+                    settings.mark_saved((*next_config).clone(), message, cx)
+                });
+                if close_after_save {
                     self.close_settings_now(cx);
                 }
                 self.reconfigure_lemonade(cx);
@@ -682,9 +760,7 @@ impl AppView {
             Err(error) => {
                 let message = format!("Could not save settings: {error}");
                 self.state.data_status = Some(message.clone());
-                if let Some(settings) = &self.settings_view {
-                    settings.update(cx, |settings, cx| settings.set_error(message, cx));
-                }
+                settings.update(cx, |settings, cx| settings.set_error(message, cx));
             }
         }
         cx.notify();
@@ -1178,7 +1254,6 @@ impl AppView {
             _world_setup_subs: vec![],
             active_world_canvas_view: WorldCanvasViewId::Connections,
             settings_view: None,
-            settings_close_after_save: false,
             _settings_subs: vec![],
             ui_font_size,
             ui_interface_size,

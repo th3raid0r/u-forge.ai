@@ -99,7 +99,7 @@ fn operation_label(operation: RoutingOperation) -> &'static str {
     }
 }
 
-fn route_label(class: RouteClass) -> &'static str {
+pub(super) fn route_label(class: RouteClass) -> &'static str {
     match class {
         RouteClass::Cpu => "CPU",
         RouteClass::Npu => "NPU",

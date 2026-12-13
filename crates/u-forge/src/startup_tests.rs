@@ -251,6 +251,7 @@ fn response_body(configured: bool, method: &str, path: &str) -> String {
         };
         return serde_json::json!({
             "Processor": "test cpu",
+            "devices": {"cpu": {"available": true, "family": "x86_64"}},
             "Physical Memory": "16 GB",
             "recipes": recipes
         })
