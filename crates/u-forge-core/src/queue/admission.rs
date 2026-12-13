@@ -5,7 +5,7 @@
 //! exclusion. Keep the policy-selecting owner, turn driver and attempt outcomes
 //! inside core; never hand them to application submitters.
 
-use std::{collections::BTreeMap, future::Future, sync::Arc, time::Duration};
+use std::{borrow::Borrow, collections::BTreeMap, future::Future, sync::Arc, time::Duration};
 
 use parking_lot::Mutex;
 use tokio::{sync::Notify, time::Instant};
@@ -281,6 +281,18 @@ impl FabricAdmission {
         .await
     }
 
+    /// Acquire an exclusive claim for a transport driver that owns logical
+    /// cancellation and must settle physical execution separately.
+    pub(crate) async fn admit_exclusive(
+        &self,
+        claim: FabricClaim,
+        cancellation: &CancellationToken,
+    ) -> InferenceResult<ExclusiveAttempt> {
+        self.acquire(Claims::Lemonade(claim), Work::Exclusive, cancellation)
+            .await
+            .map(ExclusiveAttempt)
+    }
+
     /// Run an application-owned user-search stage, without speculative overlap.
     /// Queue wait expiry can be mapped to explicit search-stage degradation.
     pub(crate) async fn run_user_search<T, Fut>(
@@ -408,6 +420,29 @@ impl<T> AttemptOutcome<T> {
                 Err(error)
             }
         }
+    }
+}
+
+/// Single-use claim for a driver that owns the transport until disposition.
+/// Dropping before dispatch releases it; dropping during dispatch still fences.
+pub(crate) struct ExclusiveAttempt(Lease);
+
+impl ExclusiveAttempt {
+    /// Mark the single exchange possibly sent. The caller must already have
+    /// won dispatch eligibility against cancellation and receiver closure.
+    pub(crate) fn begin_dispatch(self) -> (DispatchedExclusive, AttemptRecovery) {
+        let (execution, recovery) = Execution::begin(self.0);
+        (DispatchedExclusive(execution), recovery)
+    }
+}
+
+/// Unless the driver establishes correlated completion, drop fences this
+/// attempt before the reservation can be released.
+pub(crate) struct DispatchedExclusive(Execution<Lease>);
+
+impl DispatchedExclusive {
+    pub(crate) fn confirm_quiescent(mut self) {
+        self.0.settle(Activity::Paused);
     }
 }
 
@@ -541,6 +576,23 @@ impl Lease {
     where
         Fut: Future<Output = AttemptOutcome<T>>,
     {
+        let outcome = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return Err(cancellation.error()),
+            result = self.run_to_disposition(cancellation, attempt) => result?,
+        };
+        cancellation.check_cancelled()?;
+        Ok(outcome)
+    }
+
+    async fn run_to_disposition<T, Fut>(
+        &mut self,
+        cancellation: &CancellationToken,
+        attempt: impl FnOnce(AttemptRecovery) -> Fut,
+    ) -> InferenceResult<AttemptOutcome<T>>
+    where
+        Fut: Future<Output = AttemptOutcome<T>>,
+    {
         cancellation.check_cancelled()?;
         let previous = {
             let state = self.owner.0.state.lock();
@@ -553,34 +605,17 @@ impl Lease {
             }
             entry.activity
         };
-        let mut guard = Execution {
-            lease: self,
-            attempt_id: None,
-        };
-        let outcome = tokio::select! {
-            biased;
-            _ = cancellation.cancelled() => return Err(cancellation.error()),
-            result = async {
-                cancellation.check_cancelled()?;
-                // Arm before invoking even the synchronous part of an adapter.
-                let recovery = guard.begin_attempt();
-                Ok::<_, InferenceError>(attempt(recovery).await)
-            } => result?,
-        };
-        // These transitions retain the same claim and do not change waiter
-        // eligibility. Notify only on fencing or removing the lease.
+        cancellation.check_cancelled()?;
+        // This opaque adapter may dispatch even in its synchronous factory.
+        let (mut guard, recovery) = Execution::begin(&*self);
+        let outcome = attempt(recovery).await;
         match &outcome {
             AttemptOutcome::Quiescent(_) | AttemptOutcome::RetryableQuiescent(_) => {
-                guard.lease.change(Activity::Paused);
-                guard.attempt_id = None;
+                guard.settle(Activity::Paused);
             }
-            AttemptOutcome::NotSent(_) => {
-                guard.lease.change(previous);
-                guard.attempt_id = None;
-            }
+            AttemptOutcome::NotSent(_) => guard.settle(previous),
             AttemptOutcome::Uncertain(_) => {}
         }
-        cancellation.check_cancelled()?;
         Ok(outcome)
     }
 }
@@ -600,38 +635,52 @@ impl Drop for Lease {
     }
 }
 
-struct Execution<'a> {
-    lease: &'a mut Lease,
+struct Execution<L: Borrow<Lease>> {
+    // Exclusive dispatch owns its lease; a generation turn borrows it.
+    lease: L,
     attempt_id: Option<Ticket>,
 }
 
-impl Execution<'_> {
-    fn begin_attempt(&mut self) -> AttemptRecovery {
-        let owner = self.lease.owner.clone();
+impl<L: Borrow<Lease>> Execution<L> {
+    fn begin(lease: L) -> (Self, AttemptRecovery) {
+        let owner = lease.borrow().owner.clone();
+        let lease_id = lease.borrow().id;
         let mut state = owner.0.state.lock();
         let attempt_id = state.ticket();
-        let lease_id = self.lease.id;
         state
             .active
             .get_mut(&lease_id)
             .expect("live lease")
             .activity = Activity::Running;
-        self.attempt_id = Some(attempt_id);
         drop(state);
-        AttemptRecovery {
-            owner,
-            lease_id,
-            attempt_id,
-        }
+        (
+            Self {
+                lease,
+                attempt_id: Some(attempt_id),
+            },
+            AttemptRecovery {
+                owner,
+                lease_id,
+                attempt_id,
+            },
+        )
+    }
+
+    fn settle(&mut self, activity: Activity) {
+        // Retain the claim. Waiter eligibility changes only when the lease
+        // is removed or fenced, not when execution is settled in place.
+        self.lease.borrow().change(activity);
+        self.attempt_id = None;
     }
 }
 
-impl Drop for Execution<'_> {
+impl<L: Borrow<Lease>> Drop for Execution<L> {
     fn drop(&mut self) {
         if let Some(attempt_id) = self.attempt_id {
             // Replace the busy reservation with a fence before waking peers.
-            self.lease.change(Activity::Fenced(attempt_id));
-            self.lease.owner.0.changed.notify_waiters();
+            let lease = self.lease.borrow();
+            lease.change(Activity::Fenced(attempt_id));
+            lease.owner.0.changed.notify_waiters();
         }
     }
 }
