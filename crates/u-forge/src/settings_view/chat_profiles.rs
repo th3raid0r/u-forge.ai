@@ -6,6 +6,7 @@ use u_forge_core::{
     lemonade::{
         LemonadeServerCatalog,
         chat_selection::{ChatProfile, ChatProfiles},
+        topology::InventoryStatus,
     },
     routing_policy::ManualRoutingPreference::{Performance, PowerSaver},
 };
@@ -16,6 +17,7 @@ impl EventEmitter<RefreshChatProfiles> for SettingsView {}
 pub(super) struct Chooser {
     saved: ChatConfig,
     catalog: Option<LemonadeServerCatalog>,
+    profiles: ChatProfiles,
     refreshing: bool,
     expanded: bool,
     // An applied pin stays in the draft even after selecting another device.
@@ -28,6 +30,7 @@ impl Chooser {
         Self {
             saved: saved.clone(),
             catalog: None,
+            profiles: ChatProfiles::default(),
             refreshing: false,
             expanded: false,
             applied: Vec::new(),
@@ -84,6 +87,7 @@ impl SettingsView {
             self.status = None;
         }
         self.chooser.catalog = catalog;
+        self.rebuild_chat_choices();
         self.chooser.refreshing = false;
         cx.notify();
     }
@@ -138,12 +142,21 @@ impl SettingsView {
         }
     }
 
-    fn chat_choices(&self) -> ChatProfiles {
-        self.chooser
+    // The picker uses the catalog and model policy. Device and pin edits
+    // only affect ranking; Save independently reassesses the current catalog.
+    pub(super) fn rebuild_chat_choices(&mut self) {
+        self.chooser.profiles = self
+            .chooser
             .catalog
             .as_ref()
             .map(|catalog| ChatProfiles::from_catalog(catalog, &self.draft))
             .unwrap_or_default()
+    }
+
+    fn chat_choices(&self) -> Option<&ChatProfiles> {
+        let catalog = self.chooser.catalog.as_ref()?;
+        (catalog.topology().inventory_status() == InventoryStatus::Reported)
+            .then_some(&self.chooser.profiles)
     }
 
     fn choice_row(
@@ -178,14 +191,21 @@ impl SettingsView {
         let button =
             Button::new(id.clone(), action).on_click(cx.listener(move |view, _, _, cx| {
                 if pin(&view.draft.chat, &device) != previous.as_deref()
-                    || profile
-                        .as_ref()
-                        .is_some_and(|p| !view.chat_choices().choices().contains(p))
+                    || profile.as_ref().is_some_and(|p| {
+                        view.chat_choices()
+                            .is_none_or(|choices| !choices.choices().contains(p))
+                    })
                 {
                     view.set_error(
                         "Chat choices changed. Refresh and review before applying.".into(),
                         cx,
                     );
+                    return;
+                }
+                if view.chooser.matches_saved(&view.draft.chat)
+                    && view.draft.chat.preferred_device == device
+                    && previous.as_deref() == profile.as_ref().map(|p| p.model.as_str())
+                {
                     return;
                 }
                 view.draft.chat.preferred_device = device.clone();
@@ -196,7 +216,9 @@ impl SettingsView {
                 } else {
                     device.clone()
                 });
-                if let Some(profile) = &profile {
+                if view.chooser.matches_saved(&view.draft.chat) {
+                    view.chooser.applied.clear();
+                } else if let Some(profile) = &profile {
                     view.chooser.applied.push(profile.clone());
                 }
                 view.sync_pin_fields(cx);
@@ -221,7 +243,8 @@ impl SettingsView {
         theme: &UiTheme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let profiles = self.chat_choices();
+        let empty = ChatProfiles::default();
+        let profiles = self.chat_choices().unwrap_or(&empty);
         let chat = &self.draft.chat;
         let refresh = Button::new(
             "refresh-chat-profiles",
@@ -301,7 +324,7 @@ impl SettingsView {
             None,
             cx,
         ));
-        if !self.chooser.matches_saved(chat) {
+        if !self.chooser.matches_saved(chat) || !self.chooser.applied.is_empty() {
             section = section.child(
                 Button::new("undo-chat", "Undo device and pin changes").on_click(cx.listener(
                     |view, _, _, cx| {

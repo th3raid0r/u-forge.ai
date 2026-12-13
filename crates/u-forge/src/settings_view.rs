@@ -462,7 +462,8 @@ impl Render for SettingsView {
                             match v.draft.models.default_gpu_runtime {
                                 GpuRuntimePreference::Vendor => GpuRuntimePreference::Vulkan,
                                 GpuRuntimePreference::Vulkan => GpuRuntimePreference::Vendor,
-                            }
+                            };
+                        v.rebuild_chat_choices();
                     }),
                 ),
             ))

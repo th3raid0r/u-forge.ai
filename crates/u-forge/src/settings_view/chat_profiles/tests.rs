@@ -135,6 +135,36 @@ fn preview_apply_and_save_reopen_the_exact_preference(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn reapplying_the_saved_choice_cannot_block_unrelated_edits(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = FakeLemonade::configured();
+    let (app, settings, cx) = open(cx, &server, &path);
+    click(cx, "chat-saver");
+    click(cx, "settings-save");
+    app.update(cx, |app, cx| {
+        app.world_setup = None;
+        app.setup_open = false;
+        cx.notify();
+    });
+    settings.update(cx, |view, cx| {
+        view.draft.ui.font_size = 21.0;
+        view.mark_dirty(cx);
+    });
+    cx.run_until_parked();
+    click(cx, "chat-saver");
+    assert!(settings.read_with(cx, |s, _| s.chooser.applied.is_empty()));
+    app.update(cx, |app, _| app.state.lemonade_catalog = None);
+    settings.update(cx, |view, cx| view.set_chat_catalog(None, cx));
+    click(cx, "settings-save");
+    assert!(!settings.read_with(cx, |s, _| s.is_dirty()));
+    let saved = AppConfig::load(&path).unwrap();
+    assert_eq!(saved.ui.font_size, 21.0);
+    assert_eq!(saved.chat.preferred_device, ChatDevice::Cpu);
+    assert_eq!(saved.chat.cpu.model.as_deref(), Some("Gemma-4-E4B-it-GGUF"));
+}
+
+#[gpui::test]
 fn stale_save_and_close_save_leave_draft_open_until_refresh(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("u-forge.toml");
