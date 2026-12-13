@@ -270,6 +270,16 @@ Per-job spans record worker choice, steals, retries, cancellation point,
 timeout class, and outcome. Lemonade remains authoritative for server metrics
 through its Prometheus/OTLP surfaces.
 
+**Embedding route ownership.** A list of concrete Lemonade candidates is not
+independent capacity. Device selection happens at recipe load. After checking
+cohort identity, the first eligible service handles singles and batches directly;
+its one registered route is not a background worker. The staged Linux adapter
+instead uses one worker for ad-hoc and bulk requests and its admitted provider
+for search and publication checks. Only opaque providers need a multi-worker
+queue. The [matched CPU baseline](https://github.com/th3raid0r/u-forge.ai/issues/112)
+compares one service with one generic worker, not competing devices. It cannot
+justify predicting device availability from worker timings.
+
 **Weighted embedding dispatch** (`src/queue/weighted.rs`):
 - Each worker tracks an EWMA (α=0.5) of job duration in microseconds.
 - Routing cost per worker: `(pending_jobs + 1) × ewma_duration_us`.
