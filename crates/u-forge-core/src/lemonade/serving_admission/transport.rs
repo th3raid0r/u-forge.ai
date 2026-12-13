@@ -280,7 +280,7 @@ impl ServiceSession {
         .await
     }
 
-    async fn exchange<T, F, W>(
+    pub(in crate::lemonade) async fn exchange<T, F, W>(
         &self,
         cancellation: &CancellationToken,
         dispatch: F,

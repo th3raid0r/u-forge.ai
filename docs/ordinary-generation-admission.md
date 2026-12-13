@@ -11,9 +11,11 @@ placement, user-search overlap or a performance improvement. The stricter
 1. For coordinated chat, wait for the profile gate **before** requesting the
    generation grant. Under that grant, consult live health and, if necessary,
    change the profile through the service. Same-model changes use `/load`;
-   changing the model can release the previous owned slot. A scheduling
-   handoff alone never requests an unload. Startup and picker activation end
-   here; replacing the picker operation supersedes its wait.
+   changing the model can release the previous owned slot. A live snapshot
+   that no longer lists the old model skips unload. If eviction races the
+   request, only the exact model-specific not-loaded reply counts as a no-op.
+   A scheduling handoff alone never requests an unload. Startup and picker
+   activation end here; replacing the picker operation supersedes its wait.
 2. Pass the grant along with the profile lease into queued generation or the
    typed direct/Rig run. An unprofiled provider takes its own grant. Do not
    wrap these providers in another worker-level acquire. Each POST has a
@@ -26,7 +28,10 @@ placement, user-search overlap or a performance improvement. The stricter
    work. There is no ordinary automatic fence reset: a fresh connection,
    health response or elapsed time cannot establish recovery.
 
-A synchronous service response must be complete and decoded. Streaming requires
+A synchronous service response must be complete and decoded. The pinned
+`/load` route's exact pre-load `403 admin_required` denial of backend arguments
+fails activation without claiming the slot or fencing later work. A status,
+error code or partial body alone is not evidence of refusal. Streaming requires
 an ordered final choice, `[DONE]` and clean response-body end. The pinned proxy
 can append one duplicate canonical marker when the original was split. Neither
 Rig's final logical delta nor dropping a stream is settlement. The compatibility

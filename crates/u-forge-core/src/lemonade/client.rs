@@ -12,7 +12,7 @@ use futures::StreamExt;
 use reqwest::{RequestBuilder, multipart};
 use serde::{Serialize, de::DeserializeOwned};
 
-const MAX_ERROR_BODY_BYTES: usize = 16 * 1024;
+pub(super) const MAX_ERROR_BODY_BYTES: usize = 16 * 1024;
 const KEYLESS_SDK_PLACEHOLDER: &str = "lemonade";
 
 /// Independent timeout classes for the Lemonade protocol phases.
@@ -475,9 +475,19 @@ impl LemonadeHttpClient {
         &self,
         body: &Req,
     ) -> Result<Resp> {
+        let (response, url) = self.post_model_load_response(body).await?;
+        parse_json_response(response, "POST", &url).await
+    }
+
+    /// Preserve status and the complete response stream for admission adapters
+    /// without duplicating the backend-argument authorization policy.
+    pub(super) async fn post_model_load_response<Req: Serialize>(
+        &self,
+        body: &Req,
+    ) -> Result<(reqwest::Response, String)> {
         let body = serde_json::to_value(body)?;
         if body.get("llamacpp_args").is_none() || !self.connection.has_admin_api_key() {
-            return self.post_json_load("/load", &body).await;
+            return self.post_load_response("/load", &body).await;
         }
         let url = self.connection.api_url("/load");
         let response = self
@@ -485,7 +495,7 @@ impl LemonadeHttpClient {
             .send()
             .await
             .with_context(|| format!("POST {url} failed"))?;
-        parse_json_response(response, "POST", &url).await
+        Ok((response, url))
     }
 
     pub async fn post_json_load<Req: Serialize, Resp: DeserializeOwned>(

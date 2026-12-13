@@ -5,12 +5,19 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result, anyhow};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
-use crate::{config::ReasoningControl, queue::CancellationToken};
+use crate::{
+    config::ReasoningControl,
+    queue::{CancellationToken, InferenceError},
+};
 
 use super::{
     LemonadeConnection, LemonadeHealth, LemonadeHttpClient, LoadedModelEntry, ModelLoadOptions,
-    load::LoadRequest,
-    serving_admission::{ServingAdmission, transport::ServiceSession},
+    load::{LoadRequest, OrdinaryLoad},
+    serving_admission::{
+        ServingAdmission,
+        transport::{ServiceSession, WireOutcome},
+    },
+    unload::unload_chat_acknowledged,
 };
 
 #[allow(dead_code)] // Private until all live entrants participate in admission.
@@ -240,7 +247,18 @@ impl LemonadeRuntime {
 
         let (live_matches, degraded_authority) =
             match LemonadeHealth::fetch_with_connection(self.connection.clone()).await {
-                Ok(health) => (health_matches(&health.all_models_loaded, &key), None),
+                Ok(health) => {
+                    // Another client may already have evicted the slot.
+                    // Missing health, unlike observed absence, cannot retire it.
+                    let mut active = self.active.lock().expect("runtime state mutex poisoned");
+                    if active
+                        .as_ref()
+                        .is_some_and(|slot| !health.is_model_loaded(&slot.model_id))
+                    {
+                        *active = None;
+                    }
+                    (health_matches(&health.all_models_loaded, &key), None)
+                }
                 Err(error) => (
                     false,
                     Some(format!(
@@ -267,9 +285,7 @@ impl LemonadeRuntime {
             let runtime = self.clone();
             session
                 .request(cancellation, move |_| async move {
-                    let body = serde_json::json!({"model_name": model});
-                    let ack = client.post_json_load("/unload", &body).await?;
-                    check_ack(&ack, &model)?;
+                    unload_chat_acknowledged(&client, &model).await?;
                     // A cancelled caller no longer publishes or dispatches,
                     // but an acknowledged unload still retired our slot.
                     *runtime.active.lock().expect("runtime state mutex poisoned") = None;
@@ -292,14 +308,19 @@ impl LemonadeRuntime {
             let recipe = profile.recipe.clone();
             let runtime = self.clone();
             session
-                .request(cancellation, move |_| async move {
+                .exchange(cancellation, move |_| async move {
                     let body = LoadRequest::for_recipe(&model, &recipe, &load_options);
-                    let ack = client.post_model_load(&body).await?;
-                    check_ack(&ack, &model)?;
-                    // Remember the physical slot even when the reply arrived
-                    // during drain. This never substitutes for live health.
-                    *runtime.active.lock().expect("runtime state mutex poisoned") = Some(key);
-                    Ok(())
+                    match body.post_ordinary(&client).await {
+                        Ok(OrdinaryLoad::Acknowledged) => {
+                            // Acknowledgement during drain still owns the slot.
+                            *runtime.active.lock().expect("runtime state mutex poisoned") = Some(key);
+                            WireOutcome::TrustedCompletion(Ok(()))
+                        }
+                        Ok(OrdinaryLoad::AdminRequired) => WireOutcome::TrustedCompletion(Err(
+                            InferenceError::provider("Lemonade load refused (403 admin_required): backend arguments require admin authorization"),
+                        )),
+                        Err(error) => WireOutcome::Uncertain(InferenceError::provider(error)),
+                    }
                 })
                 .await
                 .with_context(|| {
@@ -345,16 +366,6 @@ impl LemonadeRuntime {
             .expect("runtime state mutex poisoned")
             .clone()
     }
-}
-
-fn check_ack(ack: &serde_json::Value, model: &str) -> Result<()> {
-    anyhow::ensure!(
-        ack["status"] == "success"
-            && ack.get("error").is_none()
-            && ack.get("model_name").is_none_or(|name| name == model),
-        "Lemonade did not acknowledge the requested profile change"
-    );
-    Ok(())
 }
 
 pub(super) fn health_matches(models: &[LoadedModelEntry], key: &LoadedProfileKey) -> bool {
@@ -410,6 +421,9 @@ fn string_option_matches(
         .find_map(|name| object.get(name).and_then(serde_json::Value::as_str))
         == Some(expected)
 }
+
+#[cfg(test)]
+mod profile_tests;
 
 #[cfg(test)]
 mod tests {
@@ -543,7 +557,7 @@ mod tests {
                         let model_name = request_body["model_name"].as_str().unwrap();
                         lifecycle.lock().await.push(format!("unload:{model_name}"));
                         *loaded.lock().await = None;
-                        serde_json::json!({"status":"success"})
+                        serde_json::json!({"status":"success","model_name":model_name})
                     } else {
                         panic!("unexpected {path}")
                     };
