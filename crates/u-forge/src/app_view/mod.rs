@@ -674,21 +674,16 @@ impl AppView {
                         .lemonade_connection
                         .as_ref()
                         .is_some_and(|c| Arc::ptr_eq(c, &connection));
-                if let Ok(catalog) = result
-                    && current
-                {
+                if !current {
+                    settings.update(cx, |view, cx| {
+                        view.set_chat_catalog(app.chat_catalog().cloned(), cx)
+                    });
+                } else if let Ok(catalog) = result {
                     let catalog = app.publish_catalog(catalog, cx);
                     settings.update(cx, |view, cx| view.set_chat_catalog(Some(catalog), cx));
                 } else {
                     settings.update(cx, |view, cx| {
-                        view.set_chat_catalog(
-                            if current {
-                                None
-                            } else {
-                                app.chat_catalog().cloned()
-                            },
-                            cx,
-                        );
+                        view.set_chat_catalog(None, cx);
                         view.set_error(
                             "Could not refresh chat choices. Check Lemonade and retry.".into(),
                             cx,

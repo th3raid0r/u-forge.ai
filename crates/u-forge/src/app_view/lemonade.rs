@@ -1059,7 +1059,7 @@ impl AppView {
             &self.state.app_config,
         );
         if let Some(provider) = chat.provider {
-            self.chat_panel.update(cx, |panel, _cx| {
+            self.chat_panel.update(cx, |panel, cx| {
                 panel.set_provider(
                     provider,
                     chat.models,
@@ -1068,10 +1068,12 @@ impl AppView {
                     self.state.app_config.chat.reasoning_control,
                 );
                 panel.begin_capability_initialization();
+                cx.notify();
             });
         } else {
-            self.chat_panel.update(cx, |panel, _cx| {
+            self.chat_panel.update(cx, |panel, cx| {
                 panel.set_connect_failed("No downloaded LLM models available");
+                cx.notify();
             });
         }
         let mut setup = SetupPanel::new(

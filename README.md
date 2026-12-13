@@ -136,7 +136,10 @@ existing pin will change. **Auto** clears the GPU pin
 that Auto would otherwise use and keeps CPU and NPU pins. Finish any active
 chat, then choose **Save Settings**. This saves a device and model preference,
 not a power mode or a guarantee of which hardware will run. Startup still
-checks availability and may fall back. Graph editing needs no chat model.
+checks availability and may fall back. While Lemonade reconnects, sending and
+retrying are disabled and your unsent text stays in the input. If discovery
+fails, use **Connect** to retry. Refreshing choices alone does not reconnect
+chat. Graph editing needs no chat model.
 
 ## Support u-forge
 

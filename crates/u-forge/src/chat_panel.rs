@@ -626,6 +626,7 @@ impl ChatPanel {
 
     pub(crate) fn finish_capability_initialization(&mut self, cx: &mut Context<Self>) {
         self.capabilities_loading = false;
+        cx.notify();
         let Some(queued) = self.queued_send.take() else {
             return;
         };
