@@ -61,6 +61,8 @@ pub struct EmbeddedLemonade {
     shutting_down: Arc<AtomicBool>,
     shutdown_complete: AtomicBool,
     shutdown_lock: tokio::sync::Mutex<()>,
+    #[cfg(target_os = "linux")]
+    direct_chat_recovery: Mutex<Option<crate::queue::admission::AttemptRecovery>>,
 }
 
 impl EmbeddedLemonade {
@@ -177,6 +179,8 @@ impl EmbeddedLemonade {
                         shutting_down,
                         shutdown_complete: AtomicBool::new(false),
                         shutdown_lock: tokio::sync::Mutex::new(()),
+                        #[cfg(target_os = "linux")]
+                        direct_chat_recovery: Mutex::new(None),
                     }));
                 }
                 Err(error) => {
@@ -216,6 +220,82 @@ impl EmbeddedLemonade {
 
     pub fn diagnostics(&self) -> Vec<String> {
         self.diagnostics.lock().iter().cloned().collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::Acquire)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn retain_direct_chat_recovery(
+        &self,
+        recovery: crate::queue::admission::AttemptRecovery,
+    ) {
+        *self.direct_chat_recovery.lock() = Some(recovery);
+    }
+
+    /// Staged direct chat only. The caller has attested the native child as a
+    /// member of this exact launch's private group before giving us a receipt.
+    /// Do not use the legacy best-effort shutdown or an HTTP endpoint as proof.
+    #[cfg(target_os = "linux")]
+    pub(super) async fn teardown_direct_chat(&self) -> Result<bool> {
+        let _shutdown = self.shutdown_lock.lock().await;
+        // The profile guard is held by the owned transport even after logical
+        // cancellation. The matching fence must be installed before recovery.
+        let gate = self.connection.llm_runtime_gate();
+        let _profile = gate.lock().await;
+        if self.is_shutting_down()
+            || !self
+                .direct_chat_recovery
+                .lock()
+                .as_ref()
+                .is_some_and(|r| r.is_fenced())
+        {
+            return Ok(false);
+        }
+        self.shutting_down.store(true, Ordering::Release);
+        let group = self
+            .process_group_id
+            .and_then(|id| i32::try_from(id).ok())
+            .context("missing owned chat process group")?;
+        let mut child = self.child.lock().await;
+        let process = child.as_mut().context("missing owned chat child")?;
+        if process.id().is_some() {
+            // While holding the unreaped Child, this PID (and PGID) cannot be
+            // recycled. Let the router reap the pinned native backend first.
+            let _ = unsafe { libc::kill(group, TERMINATE_SIGNAL) };
+            if tokio::time::timeout(Duration::from_secs(5), process.wait())
+                .await
+                .is_err()
+            {
+                let _ = unsafe { libc::kill(-group, KILL_SIGNAL) };
+            }
+        }
+        tokio::time::timeout(Duration::from_secs(5), process.wait()).await??;
+        // A direct-child exit, successful signal, zombie, or EPERM is not a
+        // certificate. ESRCH for the group is the positive absence check;
+        // a bounded wait may only cause us to *leave* the fence in place.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if unsafe { libc::kill(-group, 0) } == -1 {
+                    let error = std::io::Error::last_os_error();
+                    if error.raw_os_error() == Some(libc::ESRCH) {
+                        return Ok::<_, std::io::Error>(());
+                    }
+                    return Err(error);
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .context("owned chat serving group did not exit")??;
+        self.shutdown_complete.store(true, Ordering::Release);
+        Ok(self
+            .direct_chat_recovery
+            .lock()
+            .take()
+            .is_some_and(|receipt| receipt.confirm_quiescent()))
     }
 
     pub async fn shutdown(&self) {

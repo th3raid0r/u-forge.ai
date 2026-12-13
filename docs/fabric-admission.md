@@ -153,13 +153,11 @@ after arming installs the exact-attempt fence before competing work can enter.
 Transport adapters must correlate completion with the exact on-wire exchange
 and retain its recovery handle at dispatch. A fully torn-down **owned**
 serving tree can be evidence for the attempts known to belong to that tree;
-it is not authority to reset the conflict table. The existing embedded
-shutdown is best-effort and does not certify the tree, so this slice does not
-clear on shutdown, a PID change, or the `Embedded` ownership flag. There is
-no live recovery adapter. Without proof, cutover callers must fail
-closed/degrade, not use an external health or residency snapshot, proxy EOF,
-disconnect, or elapsed time as a substitute. The core transport barriers use
-mock exchanges; the staged direct route below uses real HTTP/SSE over loopback.
+it is not authority to reset the conflict table. Ordinary embedded shutdown
+remains best-effort and does not certify the tree. The staged native CPU chat
+route has an explicit teardown handoff, described below. Without proof,
+callers must fail closed/degrade, not use an external health or residency
+snapshot, a PID change, proxy EOF, disconnect, or elapsed time as a substitute.
 
 ## Staged direct-chat adapter (#113)
 
@@ -177,9 +175,9 @@ wire driver cannot keep the logical event channel alive while it drains.
 
 **Source-verified scope:** the pinned [Lemonade 2026.50.10 router at `25e9884`](https://github.com/lemonade-sdk/lemonade/tree/25e9884683b17591bf9c3c55cecde5b3dab16adc)
 and the [manifest's CPU llama.cpp `b12973`](https://github.com/lemonade-sdk/lemonade/blob/25e9884683b17591bf9c3c55cecde5b3dab16adc/src/cpp/resources/backend_versions.json#L494-L503),
-not an arbitrary OpenAI-compatible endpoint. The constructor only accepts an
-embedded numeric loopback connection and a concrete CPU llama.cpp profile;
-version and residency checks do **not** attest either running executable.
+not an arbitrary OpenAI-compatible endpoint. The owned route below additionally
+checks the actual Linux launcher and executing artifacts; version and
+residency never substitute for that evidence.
 
 - [`/load`](https://github.com/lemonade-sdk/lemonade/blob/25e9884683b17591bf9c3c55cecde5b3dab16adc/src/cpp/server/routes/lemonade/load/load.cpp#L292-L308)
   returns concrete model/recipe/checkpoint success JSON after a synchronous
@@ -208,13 +206,12 @@ version and residency checks do **not** attest either running executable.
   evidence of completed generation, not proof that router bookkeeping or
   watchdog maintenance has stopped, and not a general SSE rule.
 - Missing/mismatched acks, SSE errors, unfinished framing and timeouts are
-  uncertain. The adapter has no late backend acknowledgement endpoint and
-  deliberately installs no fence-clear path (including for embedded shutdown
-  or healthy-looking replacements). Cleanup expiry fences instead of admitting
-  the next operation. Loopback barriers cover pre-send cancellation, held load
+  uncertain. Cleanup expiry fences instead of admitting the next operation.
+  There is no late backend acknowledgement endpoint. The owned teardown below
+  can clear a native chat stream's fence; an uncertain load or unload still has
+  no recovery handoff. Loopback barriers cover pre-send cancellation, held load
   and stream drains, bounded-sink cancellation, HTTP truncation, the duplicate
-  marker, eviction races, and override removal. They do not certify a live
-  engine.
+  marker, eviction races, and override removal.
 
 **Cutover still required:** replace `ChatPanel` direct `start_run` and picker
 `runtime.activate`, wire desktop startup/queue construction through prepared
@@ -223,20 +220,38 @@ that still bypasses the owner (old/rebuilt queues, Rig including tool turns,
 embedding probes and work, rerank, speech and standalone load/unload). Queued
 streaming currently shares SSE serialization, not the chat run/queue terminal
 contracts; queued non-streaming generation uses a different response format.
-Neither queued route is switched by this patch. Establish the packaged router
-and actual backend identity and validate success, truncation and owned teardown
-on the chosen live route before enabling it. No application-wide exclusion or
-interactive overlap is claimed.
+Neither queued route is switched by this patch. The native CPU proof does not
+qualify another route or authorize mixing admitted and legacy callers. No
+application-wide exclusion or interactive overlap is claimed.
 
 ### Owned runtime proof boundary
 
-Exercise the staged CPU route on a private `EmbeddedLemonade` launch before
-cutover. A launcher identity, a verified executing router, and evidence of
-the actual CPU child are separate requirements. An `Embedded` connection
-flag, a version string, and a loopback address do not establish any of them.
-Embedding forwarding equivalence does not establish chat terminal semantics.
-An ambiguous exchange must retain its exact fence through any owned teardown;
-no process replacement or readiness check can clear it by scope.
+The staged Linux adapter requires the exact connection created by an
+`EmbeddedLemonade` launch. It matches the spawned router and loopback listener
+in `/proc`, checks the executing `lemond` against the checksum-pinned
+2026.50.10 package, and keeps a process/artifact snapshot. A CPU cache preflight
+checks executable/library members of the archived b12973 build before a load.
+After activation the router's live model record is corroborated against its
+native child in the same process group: argv, mapped GGUF, actual socket owner,
+executing binary and mapped libraries. The same live child must still be
+present when accepting the chat terminal. Host loader/system libraries are
+part of the host trust base. This borrows Linux artifact primitives from
+[#110](embedding-attestation.md), not its embedding forwarding equivalence.
+
+On dispatch the launcher retains that chat exchange's opaque recovery handle.
+Explicit recovery first waits for the transport's profile guard so the fence
+has settled. It then retires only that launch and requires both a reaped router
+and kernel-confirmed absence of its private process group before consuming the
+handle. A failed teardown, live descendants, ordinary shutdown, external idle,
+or a different launch are not recovery evidence. This group proof is scoped to
+the pinned *native* router/child path; it does not cover containerized or
+external backends. No GPU/Gufo fallback semantics or live truncation behavior
+outside this route were verified.
+
+`make test-owned-chat` exercises the real staged stream, cancellation with
+terminal drain and replacement, then cancellation with a briefly suspended
+private CPU child, quarantine, exact teardown and a fresh completed stream.
+See [BUILD.md](../BUILD.md#private-owned-cpu-chat-proof) for the offline fixture.
 
 ## Added-stream-stall policy
 

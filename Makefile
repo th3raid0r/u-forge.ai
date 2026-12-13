@@ -127,6 +127,10 @@ inference-fabric-test:
 	$(call run_tests,inference fabric fixture,$(CARGO) test --locked -p u-forge-core --example inference_fabric)
 	$(call run_silent,inference fabric lint,$(CARGO) clippy --locked -p u-forge-core --example inference_fabric -- -D warnings)
 
+.PHONY: test-owned-chat
+test-owned-chat:
+	$(call run_silent,private owned CPU chat proof,bash scripts/test-owned-chat.sh $(CARGO) test --offline --locked -p u-forge-core --lib private_pinned_owned_chat_proof -- --ignored --nocapture --test-threads=1)
+
 startup-profile-fresh:
 	bash ./scripts/profile-startup.sh fresh
 

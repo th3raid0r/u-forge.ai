@@ -13,6 +13,7 @@ use super::{
 };
 
 #[allow(dead_code)] // Private until all live entrants participate in admission.
+#[cfg(target_os = "linux")]
 pub(super) mod direct_admission;
 
 /// Three-state reasoning policy used by both direct and agent requests.
@@ -168,6 +169,7 @@ pub struct LemonadeRuntime {
     active: Mutex<Option<LoadedProfileKey>>,
     // Only the staged adapter uses this: a trusted load acknowledgement can
     // establish slot ownership before the requested profile is verified.
+    #[cfg(target_os = "linux")]
     staged_model: Mutex<Option<String>>,
 }
 
@@ -186,6 +188,7 @@ impl LemonadeRuntime {
             connection,
             gate,
             active: Mutex::new(None),
+            #[cfg(target_os = "linux")]
             staged_model: Mutex::new(None),
         }
     }
@@ -294,7 +297,7 @@ impl LemonadeRuntime {
     }
 }
 
-fn health_matches(models: &[LoadedModelEntry], key: &LoadedProfileKey) -> bool {
+pub(super) fn health_matches(models: &[LoadedModelEntry], key: &LoadedProfileKey) -> bool {
     models.iter().any(|loaded| {
         loaded.model_name == key.model_id
             && key

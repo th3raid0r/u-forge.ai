@@ -23,6 +23,20 @@ const USAGE: &str = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":2,\"comp
 const DONE: &str = "data: [DONE]\n\n";
 const WATCHDOG: Duration = Duration::from_secs(12);
 
+fn fixture_route(
+    provider: LemonadeChatProvider,
+    runtime: Arc<LemonadeRuntime>,
+    profile: &LemonadeRuntimeProfile,
+) -> StagedDirectChat {
+    StagedDirectChat::with_trust(
+        provider,
+        runtime,
+        DirectProfile::new(profile).unwrap(),
+        DirectTrust::Fixture,
+    )
+    .unwrap()
+}
+
 struct Http {
     listener: TcpListener,
     owner: FabricAdmission,
@@ -74,7 +88,7 @@ impl Http {
             .with_backend_profile("llamacpp", Some("cpu".into()), Some("cpu".into()))
             .with_checkpoint("fixture/weights.gguf");
         let serving = ServingAdmission::fixture(runtime.connection(), self.owner.clone());
-        let mut route = StagedDirectChat::new(provider, runtime, &profile).unwrap();
+        let mut route = fixture_route(provider, runtime, &profile);
         route.serving = serving;
         route
     }
@@ -220,7 +234,7 @@ async fn startup_activation_warms_once_and_picker_waits_for_framed_terminal() {
         None,
     );
     let runtime = root.runtime.clone();
-    let mut route = root.staged_direct().unwrap();
+    let mut route = fixture_route(root.provider, root.runtime, &root.profile);
     route.serving = ServingAdmission::fixture(runtime.connection(), http.owner.clone());
     let startup = activation(&route, CancellationToken::new());
     http.health(None).await;

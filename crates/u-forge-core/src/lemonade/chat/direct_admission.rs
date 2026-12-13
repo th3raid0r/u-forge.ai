@@ -11,9 +11,11 @@ use super::{
 };
 use crate::{
     lemonade::{
-        GpuResourceManager, LemonadeRuntime, LemonadeRuntimeProfile,
+        EmbeddedLemonade, GpuResourceManager, LemonadeRuntime, LemonadeRuntimeProfile,
+        LoadedProfileKey,
         chat_run::WeakChatEventSink,
         client::LemonadeHttpClient,
+        owned_chat::{BackendProof, OwnedChat},
         runtime::direct_admission::DirectProfile,
         serving_admission::{
             ServingAdmission,
@@ -32,26 +34,54 @@ pub(in crate::lemonade) struct StagedDirectChat {
     runtime: Arc<LemonadeRuntime>,
     profile: Arc<DirectProfile>,
     serving: ServingAdmission,
+    trust: DirectTrust,
 }
 
 impl StagedDirectChat {
-    pub(in crate::lemonade) fn new(
+    pub(in crate::lemonade) async fn new(
         provider: LemonadeChatProvider,
         runtime: Arc<LemonadeRuntime>,
         profile: &LemonadeRuntimeProfile,
+        launcher: Arc<EmbeddedLemonade>,
+    ) -> anyhow::Result<Self> {
+        ensure!(
+            Arc::ptr_eq(runtime.connection(), &launcher.connection()),
+            "staged chat requires the launcher's exact connection"
+        );
+        // Reject unsupported routes without touching any runtime endpoints.
+        let profile = DirectProfile::new(profile)?;
+        let trust = DirectTrust::Owned(Arc::new(OwnedChat::attest(launcher).await?));
+        Self::with_trust(provider, runtime, profile, trust)
+    }
+
+    fn with_trust(
+        provider: LemonadeChatProvider,
+        runtime: Arc<LemonadeRuntime>,
+        profile: DirectProfile,
+        trust: DirectTrust,
     ) -> anyhow::Result<Self> {
         ensure!(
             Arc::ptr_eq(provider.client.connection(), runtime.connection()),
             "staged chat provider and profile must use the same connection"
         );
         let serving = runtime.connection().serving_admission();
-        let profile = Arc::new(DirectProfile::new(&runtime, profile)?);
         Ok(Self {
             provider,
             runtime,
-            profile,
+            profile: Arc::new(profile),
             serving,
+            trust,
         })
+    }
+
+    /// Retire the affected native serving tree and discharge only the fence
+    /// that the exact chat exchange handed to its launcher.
+    pub(in crate::lemonade) async fn teardown_and_recover(&self) -> anyhow::Result<bool> {
+        match &self.trust {
+            DirectTrust::Owned(owned) => owned.launcher.teardown_direct_chat().await,
+            #[cfg(test)]
+            DirectTrust::Fixture => Ok(false),
+        }
     }
 
     /// Candidate for picker/startup/root provider activation. No generation is
@@ -118,6 +148,7 @@ impl StagedDirectChat {
         };
         let runtime = self.runtime.clone();
         let profile = self.profile.clone();
+        let trust = self.trust.clone();
         let client = self.provider.client.clone();
         let waiting = Instant::now();
         self.serving
@@ -131,11 +162,36 @@ impl StagedDirectChat {
                         elapsed_us = waiting.elapsed().as_micros() as u64,
                         "Lemonade admission granted"
                     );
-                    let loaded = profile.activate(&runtime, session).await?;
+                    let loaded = profile.activate(&runtime, session, &trust).await?;
+                    let proof = session
+                        .prepare(trust.bind_backend(&client, profile.key()))
+                        .await
+                        .inspect_err(|_| runtime.set_direct_profile(None))?;
+                    runtime.set_direct_profile(Some(profile.key().clone()));
                     if let Some((body, sink)) = body {
                         let service = Instant::now();
                         let result = session
-                            .exchange(|wire| stream_exchange(client, body, sink, wire))
+                            .exchange(|wire| async {
+                                let OnWire {
+                                    discard_output,
+                                    recovery,
+                                } = wire;
+                                trust.retain_recovery(recovery);
+                                let outcome =
+                                    stream_exchange(&client, body, sink, discard_output).await;
+                                if matches!(outcome, WireOutcome::TrustedCompletion(_)) {
+                                    // The SSE protocol is only terminal for this same
+                                    // route. A crash/reload or differing child is not
+                                    // a release, even after a well-formed SSE body.
+                                    if let Err(error) =
+                                        trust.confirm_backend(&client, profile.key(), proof).await
+                                    {
+                                        runtime.set_direct_profile(None);
+                                        return WireOutcome::Uncertain(error);
+                                    }
+                                }
+                                outcome
+                            })
                             .await;
                         tracing::debug!(
                             role = "direct_chat",
@@ -152,17 +208,11 @@ impl StagedDirectChat {
 }
 
 async fn stream_exchange(
-    client: LemonadeHttpClient,
+    client: &LemonadeHttpClient,
     body: serde_json::Value,
     sink: WeakChatEventSink,
-    wire: OnWire,
+    discard_output: tokio_util::sync::CancellationToken,
 ) -> WireOutcome<()> {
-    // No late recovery protocol for this exchange. Hold its handle only here;
-    // neither subsequent health nor a new runtime can clear its fence.
-    let OnWire {
-        discard_output,
-        recovery: _recovery,
-    } = wire;
     let result = async {
         let timeouts = client.connection().timeouts();
         let deadline = tokio::time::Instant::now() + timeouts.first_token;
@@ -277,5 +327,10 @@ async fn stream_exchange(
     }
 }
 
+mod trust;
+pub(in crate::lemonade) use trust::DirectTrust;
+
+#[cfg(test)]
+mod live_tests;
 #[cfg(test)]
 mod tests;
