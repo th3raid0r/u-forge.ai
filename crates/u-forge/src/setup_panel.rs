@@ -10,9 +10,9 @@ use u_forge_core::{
     AppConfig, ChatDevice, LlamaCppDevice, ReasoningControl,
     lemonade::{
         BackendState, DownloadAction, LemonadeOwnership, LemonadeServerCatalog,
-        ManagementEventKind, ManagementProgressEvent, SetupComponentState, SetupRole,
-        component_state, initial_setup_components, selector::retrieval::embedding_preflight,
-        setup_chat_models,
+        ManagementEventKind, ManagementProgressEvent, SetupBackendChoice, SetupComponent,
+        SetupComponentState, SetupRole, component_state, initial_setup_components,
+        select_setup_backend, selector::retrieval::embedding_preflight, setup_chat_models,
     },
 };
 
@@ -221,6 +221,13 @@ struct ComponentRow {
     state: SetupComponentState,
     status: String,
     backend_ready: bool,
+    skipped: bool,
+}
+
+impl ComponentRow {
+    fn ready(&self) -> bool {
+        self.state == SetupComponentState::Ready && self.backend_ready
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -338,6 +345,39 @@ impl SetupRoles {
     }
 }
 
+pub(crate) enum ComponentBackend<'a> {
+    Recipe(Option<&'a str>),
+    Gpu(SetupBackendChoice),
+    UnavailableGpu,
+}
+
+/// Re-evaluate against each fresh catalog. A CPU backend for the same recipe
+/// neither satisfies a GPU restriction nor makes a GPU install possible.
+pub(crate) fn component_backend<'a>(
+    component: &SetupComponent,
+    config: &AppConfig,
+    catalog: &'a LemonadeServerCatalog,
+) -> ComponentBackend<'a> {
+    let recipe = component.recipe.or_else(|| {
+        catalog
+            .models
+            .iter()
+            .find(|model| component.matches_model_id(&model.id))
+            .map(|model| model.recipe.as_str())
+    });
+    if component.role == SetupRole::Reranking
+        && config.chat.retrieval_preference().is_some()
+        && config.reranking.llamacpp_device == LlamaCppDevice::Gpu
+    {
+        let preference = config.models.gpu_backend_preference(catalog);
+        return recipe
+            .filter(|recipe| *recipe == "llamacpp")
+            .and_then(|recipe| select_setup_backend(catalog, recipe, &preference))
+            .map_or(ComponentBackend::UnavailableGpu, ComponentBackend::Gpu);
+    }
+    ComponentBackend::Recipe(recipe)
+}
+
 /// Use the same evidence for provisioning as for startup. A model that
 /// isn't runnable yet can only be provisioned by explicit pin, never as a
 /// speculative automatic fallback. This returns a backend, not a load.
@@ -440,7 +480,7 @@ impl SetupPanel {
             .is_some_and(|path| path.exists());
         let high_quality_embedding = config.embedding.high_quality_embedding
             || (!has_saved_profile && roles.validate_hq_request(true).is_ok());
-        let component_rows = component_rows(catalog, roles, high_quality_embedding);
+        let component_rows = component_rows(catalog, config, roles, high_quality_embedding);
         let mut panel = Self {
             ownership,
             catalog: catalog.clone(),
@@ -508,7 +548,7 @@ impl SetupPanel {
             && self
                 .component_rows
                 .iter()
-                .all(|row| row.state == SetupComponentState::Ready && row.backend_ready)
+                .all(|row| row.skipped || row.ready())
     }
 
     fn selected_model(&self) -> Option<&ChatChoice> {
@@ -520,7 +560,12 @@ impl SetupPanel {
         self.backend_rows = backend_rows(catalog);
         self.refresh_chat_choice();
         self.pending_confirmation = None;
-        self.component_rows = component_rows(catalog, self.roles, self.high_quality_embedding);
+        self.component_rows = component_rows(
+            catalog,
+            &self.config,
+            self.roles,
+            self.high_quality_embedding,
+        );
     }
 
     fn refresh_chat_choice(&mut self) {
@@ -963,6 +1008,7 @@ fn backend_tags(backend: &BackendRow) -> Vec<BackendTag> {
 
 fn component_rows(
     catalog: &LemonadeServerCatalog,
+    config: &AppConfig,
     roles: SetupRoles,
     high_quality_embedding: bool,
 ) -> Vec<ComponentRow> {
@@ -971,28 +1017,30 @@ fn component_rows(
         .filter(|component| roles.includes(component.role, high_quality_embedding))
         .map(|component| {
             let state = component_state(catalog, &component);
-            let recipe = component.recipe.or_else(|| {
-                catalog
-                    .models
-                    .iter()
-                    .find(|model| component.matches_model_id(&model.id))
-                    .map(|model| model.recipe.as_str())
-            });
-            let backend_ready = recipe.is_none_or(|recipe| {
-                recipe.is_empty() || recipe_has_ready_backend(catalog, recipe)
-            });
-            let status = if !backend_ready {
-                recipe
-                    .map(|recipe| backend_requirement_text(catalog, recipe))
-                    .unwrap_or_else(|| state_text(&state))
-            } else {
-                state_text(&state)
+            let backend = component_backend(&component, config, catalog);
+            let requirement = match &backend {
+                ComponentBackend::UnavailableGpu => {
+                    Some("GPU reranking unavailable · skipped".to_string())
+                }
+                ComponentBackend::Gpu(choice) if choice.needs_install() => Some(format!(
+                    "{}:{} install or update required",
+                    choice.recipe, choice.backend
+                )),
+                ComponentBackend::Recipe(Some(recipe))
+                    if !recipe.is_empty() && !recipe_has_ready_backend(catalog, recipe) =>
+                {
+                    Some(backend_requirement_text(catalog, recipe))
+                }
+                _ => None,
             };
+            let backend_ready = requirement.is_none();
+            let status = requirement.unwrap_or_else(|| state_text(&state));
             ComponentRow {
                 label: format!("{:?}: {}", component.role, component.model_id),
                 state,
                 status,
                 backend_ready,
+                skipped: matches!(backend, ComponentBackend::UnavailableGpu),
             }
         })
         .collect()
@@ -1124,7 +1172,7 @@ impl Render for SetupPanel {
         let startup = self.startup.clone();
         let mut components = div().flex().flex_col().gap(px(3.0));
         for (index, row) in self.component_rows.iter().enumerate() {
-            let ready = row.state == SetupComponentState::Ready && row.backend_ready;
+            let ready = row.ready();
             components = components.child(
                 div()
                     .id(format!("setup-component-{index}"))
@@ -1662,6 +1710,7 @@ impl Render for SetupPanel {
                                     this.high_quality_embedding = !this.high_quality_embedding;
                                     this.component_rows = component_rows(
                                         &this.catalog,
+                                        &this.config,
                                         this.roles,
                                         this.high_quality_embedding,
                                     );
@@ -2480,7 +2529,7 @@ mod tests {
         let mut config = AppConfig::default();
         config.embedding.standard.npu_enabled = true;
         let roles = SetupRoles::from_config(&config, LemonadeOwnership::Embedded);
-        let rows = component_rows(&catalog, roles, false);
+        let rows = component_rows(&catalog, &config, roles, false);
         let flm = rows
             .iter()
             .find(|row| row.label.contains("embed-gemma-300m-FLM"))
@@ -2489,7 +2538,7 @@ mod tests {
         assert!(!flm.backend_ready);
 
         catalog.backends[0].state = "installed".to_string();
-        let rows = component_rows(&catalog, roles, false);
+        let rows = component_rows(&catalog, &config, roles, false);
         let flm = rows
             .iter()
             .find(|row| row.label.contains("embed-gemma-300m-FLM"))

@@ -3,7 +3,7 @@
 //! and every GPUI task; this module only makes that existing boundary visible.
 
 use super::*;
-use crate::setup_panel::SetupRoles;
+use crate::setup_panel::{ComponentBackend, SetupRoles, component_backend};
 
 mod provisioning;
 use provisioning::SetupSession;
@@ -1487,46 +1487,47 @@ async fn provision_lemonade(
         .iter()
         .rposition(|component| component.is_embedding());
     let mut embedding_ready = Some(embedding_ready);
+    let mut skipped_reranker = false;
     for (index, component) in components.iter().enumerate() {
+        let backend = component_backend(component, &config, &session.catalog);
+        if matches!(backend, ComponentBackend::UnavailableGpu) {
+            skipped_reranker = true;
+            continue;
+        }
         let state = component_state(&session.catalog, component);
         if let u_forge_core::lemonade::SetupComponentState::Conflict(message) = &state {
             anyhow::bail!(message.clone());
         }
-        let recipe = component.recipe.or_else(|| {
-            session
-                .catalog
-                .models
-                .iter()
-                .find(|model| component.matches_model_id(&model.id))
-                .map(|model| model.recipe.as_str())
-        });
-        if let Some(recipe) = recipe
-            .filter(|recipe| !recipe.is_empty())
-            .map(str::to_owned)
-        {
-            let lane_device = match component.role {
-                SetupRole::StandardEmbedding => Some(config.embedding.standard.llamacpp_device),
-                SetupRole::HighQualityEmbedding => {
-                    Some(config.embedding.high_quality.llamacpp_device)
-                }
-                SetupRole::Reranking => Some(config.reranking.llamacpp_device),
-                SetupRole::NpuEmbedding | SetupRole::Chat => None,
-            };
-            let preference = match lane_device {
-                Some(u_forge_core::LlamaCppDevice::Cpu) => vec!["cpu".to_string()],
-                Some(u_forge_core::LlamaCppDevice::Gpu) => {
-                    let mut preference = config.models.gpu_backend_preference(&session.catalog);
-                    if config.chat.retrieval_preference().is_none() {
-                        preference.push("cpu".to_string());
+        let installed = match backend {
+            ComponentBackend::Gpu(choice) => session.install_choice(choice, false).await?,
+            ComponentBackend::Recipe(Some(recipe)) if !recipe.is_empty() => {
+                let recipe = recipe.to_owned();
+                let lane_device = match component.role {
+                    SetupRole::StandardEmbedding => Some(config.embedding.standard.llamacpp_device),
+                    SetupRole::HighQualityEmbedding => {
+                        Some(config.embedding.high_quality.llamacpp_device)
                     }
-                    preference
-                }
-                Some(u_forge_core::LlamaCppDevice::Disabled) => Vec::new(),
-                None => Vec::new(),
-            };
-            if session.ensure_backend(&recipe, &preference, false).await? {
-                request.chat_model.validate(&session.catalog)?;
+                    SetupRole::Reranking => Some(config.reranking.llamacpp_device),
+                    SetupRole::NpuEmbedding | SetupRole::Chat => None,
+                };
+                let preference = match lane_device {
+                    Some(u_forge_core::LlamaCppDevice::Cpu) => vec!["cpu".to_string()],
+                    Some(u_forge_core::LlamaCppDevice::Gpu) => {
+                        let mut preference = config.models.gpu_backend_preference(&session.catalog);
+                        if config.chat.retrieval_preference().is_none() {
+                            preference.push("cpu".to_string());
+                        }
+                        preference
+                    }
+                    Some(u_forge_core::LlamaCppDevice::Disabled) => Vec::new(),
+                    None => Vec::new(),
+                };
+                session.ensure_backend(&recipe, &preference, false).await?
             }
+            _ => false,
+        };
+        if installed {
+            request.chat_model.validate(&session.catalog)?;
         }
         if session.pull_component(component, false).await? {
             request.chat_model.validate(&session.catalog)?;
@@ -1547,7 +1548,9 @@ async fn provision_lemonade(
     }
     let downloads = session.manager.downloads().await?;
     let refreshed = session.catalog;
-    let message = if jobs_started == 0 {
+    let message = if skipped_reranker {
+        format!("Completed {jobs_started} model download(s). GPU reranking unavailable; skipped.")
+    } else if jobs_started == 0 {
         "Selections saved; all selected models are already downloaded.".to_string()
     } else {
         format!("Completed {jobs_started} model download(s). The setup catalog is current.")
