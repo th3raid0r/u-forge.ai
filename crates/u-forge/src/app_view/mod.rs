@@ -192,6 +192,9 @@ pub struct AppView {
     /// Rejects late UI writes from superseded discovery attempts.
     lemonade_init_generation: u64,
     lemonade_init_started: std::time::Instant,
+    /// Last committed draft while inference stays on the launch configuration.
+    /// Never feed this to provider activation (including reconnect and Setup).
+    saved_for_restart: Option<AppConfig>,
     cpu_launch: Option<cpu_routing::CpuLaunch>,
     cpu_chat: Option<Arc<u_forge_core::lemonade::cpu_chat::CpuChat>>,
     cpu_status: String,
@@ -527,13 +530,25 @@ impl AppView {
         catalog
     }
 
+    fn saved_settings(&self) -> &AppConfig {
+        self.saved_for_restart
+            .as_ref()
+            .unwrap_or(&self.state.app_config)
+    }
+
     pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_view.is_none() {
             let settings = cx.new(|cx| {
-                let mut settings = SettingsView::new((*self.state.app_config).clone(), None, cx);
+                let mut settings = SettingsView::new(self.saved_settings().clone(), None, cx);
                 if self.uses_cpu_routing() {
                     settings.set_cpu_routing(self.cpu_chat.clone(), self.cpu_status.clone(), cx);
                 } else {
+                    settings.track_chat_session(
+                        &self.chat_panel,
+                        self.state.app_config.chat.routing_preference,
+                        self.saved_for_restart.is_some(),
+                        cx,
+                    );
                     settings.set_chat_catalog(self.chat_catalog().cloned(), cx);
                 }
                 settings
@@ -708,7 +723,7 @@ impl AppView {
         } else {
             settings
                 .read(cx)
-                .validate_chat_profiles(&self.state.app_config, self.chat_catalog())
+                .validate_chat_profiles(self.saved_settings(), self.chat_catalog())
         };
         if let Err(error) = validation {
             settings.update(cx, |view, cx| view.set_error(error.into(), cx));
@@ -741,7 +756,13 @@ impl AppView {
                 .lemonade_connection
                 .as_ref()
                 .is_some_and(|connection| connection.ownership() == LemonadeOwnership::External);
-        match self.state.app_config.persist_settings(&next_config) {
+        // Until ordinary admission owns the entire live transition, never
+        // mix a manual preference (or its rollback) with an older generation.
+        // Keep the *whole* inference draft together, even on a second Save.
+        let defer_inference = self.saved_for_restart.is_some()
+            || self.state.app_config.chat.routing_preference.is_some()
+            || next_config.chat.routing_preference.is_some();
+        match self.saved_settings().persist_settings(&next_config) {
             Ok(path) => {
                 self.ui_font_size = next_config.ui.font_size.clamp(10.0, 28.0);
                 self.ui_interface_size = next_config.ui.interface_size.clamp(14.0, 32.0);
@@ -757,13 +778,20 @@ impl AppView {
                 self.window_controls_left = next_config.ui.window_controls_left;
                 self.state.data_file = next_config.data.import_file.clone();
                 self.state.schema_dir = next_config.data.schema_dir.clone();
-                let next_config = Arc::new(next_config);
-                self.state.apply_inference_config(next_config.clone());
-                self.sync_world_setup_readiness(cx);
-                self.search_panel
-                    .update(cx, |panel, _cx| panel.set_app_config(next_config.clone()));
+                if defer_inference {
+                    self.saved_for_restart = Some(next_config.clone());
+                    let active = Arc::make_mut(&mut self.state.app_config);
+                    active.data = next_config.data.clone();
+                    active.ui = next_config.ui.clone();
+                } else {
+                    let active = Arc::new(next_config.clone());
+                    self.state.apply_inference_config(active.clone());
+                    self.sync_world_setup_readiness(cx);
+                    self.search_panel
+                        .update(cx, |panel, _cx| panel.set_app_config(active));
+                }
                 self.refresh_native_menus(cx);
-                let message = if external_lemonade_limit_changed {
+                let mut message = if external_lemonade_limit_changed {
                     format!(
                         "Settings saved to {}. The external Lemonade server was not changed; manage its max_loaded_models setting on that server.",
                         path.display()
@@ -776,14 +804,25 @@ impl AppView {
                 } else {
                     format!("Settings saved to {}", path.display())
                 };
+                if defer_inference {
+                    if !message.ends_with('.') {
+                        message.push('.');
+                    }
+                    message.push_str(
+                        " Restart to apply inference settings. This session is unchanged.",
+                    );
+                }
                 self.state.data_status = Some(message.clone());
                 settings.update(cx, |settings, cx| {
-                    settings.mark_saved((*next_config).clone(), message, cx)
+                    settings.mark_saved(next_config, message, cx);
+                    settings.set_restart_pending(defer_inference, cx);
                 });
                 if close_after_save {
                     self.close_settings_now(cx);
                 }
-                self.reconfigure_lemonade(cx);
+                if !defer_inference {
+                    self.reconfigure_lemonade(cx);
+                }
             }
             Err(error) => {
                 let message = format!("Could not save settings: {error}");
@@ -1256,6 +1295,7 @@ impl AppView {
             setup_panel,
             lemonade_init_state: LemonadeInitState::Offline,
             lemonade_init_generation: 0,
+            saved_for_restart: None,
             lemonade_init_started: std::time::Instant::now(),
             cpu_launch: None,
             cpu_chat: None,
@@ -1882,13 +1922,13 @@ impl AppView {
             return;
         };
 
-        let mut next_config = (*self.state.app_config).clone();
+        let mut next_config = self.saved_settings().clone();
         next_config.data.schema_dir = request.schema_dir.clone();
         if let Some(data_file) = &request.data_file {
             next_config.data.import_file = data_file.clone();
         }
         if !self.uses_cpu_routing()
-            && let Err(error) = self.state.app_config.persist_settings(&next_config)
+            && let Err(error) = self.saved_settings().persist_settings(&next_config)
         {
             modal.update(cx, |modal, cx| {
                 modal.set_busy(false, format!("Could not save world paths: {error}"), cx)
@@ -1899,7 +1939,10 @@ impl AppView {
         if let Some(data_file) = &request.data_file {
             self.state.data_file = data_file.clone();
         }
-        self.state.app_config = Arc::new(next_config);
+        Arc::make_mut(&mut self.state.app_config).data = next_config.data.clone();
+        if self.saved_for_restart.is_some() {
+            self.saved_for_restart = Some(next_config);
+        }
 
         if let Some(previous) = self.import_cancellation.take() {
             previous.supersede();

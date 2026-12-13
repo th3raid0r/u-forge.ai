@@ -599,6 +599,18 @@ impl AppView {
         request: SetupRequested,
         cx: &mut Context<Self>,
     ) {
+        if self.saved_for_restart.is_some() || self.chat_panel.read(cx).has_active_run() {
+            let message = if self.saved_for_restart.is_some() {
+                "Restart to apply saved settings before changing Setup."
+            } else {
+                "Wait for the active chat to finish before saving Setup."
+            };
+            self.setup_panel.update(cx, |panel, cx| {
+                panel.set_busy(false, message);
+                cx.notify();
+            });
+            return;
+        }
         let (Some(connection), Some(_catalog)) = (
             self.state.lemonade_connection.clone(),
             self.state.lemonade_catalog.clone(),
@@ -802,19 +814,25 @@ impl AppView {
             // A Settings refresh or Setup recheck may have observed a newer
             // catalog while the downloads request was still pending. Use it
             // for both early chat and final activation, not just the UI.
-            let Ok(Some(catalog)) = this.update(cx, |view, cx| {
+            let Ok(Some((catalog, app_config, pending))) = this.update(cx, |view, cx| {
                 if view.lemonade_init_generation != generation {
                     return None;
                 }
                 view.state.lemonade_connection = Some(metadata.connection.clone());
-                Some(view.publish_catalog(metadata.catalog, cx))
+                Some((
+                    view.publish_catalog(metadata.catalog, cx),
+                    view.state.app_config.clone(),
+                    view.saved_for_restart.is_some(),
+                ))
             }) else {
                 return;
             };
             metadata.catalog = catalog;
             let mut effective_config = (*app_config).clone();
             let profile_changed = effective_config.initialize_hardware_profile(&metadata.catalog);
-            if profile_changed {
+            // A late reconnect may initialize live defaults, never overwrite a
+            // newer saved draft. The next launch will initialize it independently.
+            if profile_changed && !pending {
                 if let Err(error) = app_config.persist_settings(&effective_config) {
                     tracing::warn!(%error, "Detected hardware profile could not be persisted");
                 } else {
@@ -836,7 +854,7 @@ impl AppView {
                     }
                     if profile_changed {
                         view.state.apply_inference_config(config_for_ui.clone());
-                        if let Some(settings) = &view.settings_view {
+                        if !pending && let Some(settings) = &view.settings_view {
                             settings.update(cx, |settings, cx| {
                                 settings.sync_hardware_profile(
                                     &config_for_ui.chat,

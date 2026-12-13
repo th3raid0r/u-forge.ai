@@ -1037,6 +1037,17 @@ impl ChatPanel {
     }
 
     /// Label for the currently selected model (or a placeholder).
+    /// The profile installed in the Assistant, not a claim of residency.
+    pub(crate) fn selected_chat_route(&self) -> Option<String> {
+        let model = self.available_models.get(self.selected_model_idx)?;
+        let device = if model.recipe == "gufo" {
+            "GPU + XDNA NPU"
+        } else {
+            model.device_label()
+        };
+        Some(format!("{device} · {}", model.model_id))
+    }
+
     fn selected_model_label(&self) -> String {
         if self.available_models.is_empty() {
             return "No models".to_string();
