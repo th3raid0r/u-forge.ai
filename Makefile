@@ -74,6 +74,8 @@ help:
 	@printf '%s\n' '  make test-ci    Test serially without provisioning or Lemonade tests'
 	@printf '%s\n' '  make check-lemonade-routes       Check the owned runtime pin (see BUILD.md)'
 	@printf '%s\n' '  make test-route-contract         Test pin comparison offline'
+	@printf '%s\n' '  make graph-checkpoint            ACTION=backup|restore SOURCE_DIR=... DEST_DIR=... (see BUILD.md)'
+	@printf '%s\n' '  make test-graph-checkpoint       Drill offline recovery in disposable directories'
 	@printf '%s\n' '  make fmt        Format the workspace'
 	@printf '%s\n' '  make fmt-check  Verify workspace formatting'
 	@printf '%s\n' '  make clippy     Run strict workspace clippy'
@@ -114,6 +116,14 @@ test:
 
 test-ci:
 	$(call run_tests,workspace,$(CI_OFFLINE_ENV) $(CARGO) test --workspace -- --test-threads=$(TEST_THREADS) $(CI_LEMONADE_TEST_FILTERS))
+
+.PHONY: graph-checkpoint test-graph-checkpoint
+graph-checkpoint:
+	@$(CI_OFFLINE_ENV) $(CARGO) run --offline --locked --quiet -p u-forge-core --example graph_checkpoint -- "$${ACTION:?set ACTION=backup or restore}" "$${SOURCE_DIR:?set SOURCE_DIR}" "$${DEST_DIR:?set DEST_DIR}"
+
+test-graph-checkpoint:
+	$(call run_tests,offline graph checkpoint,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --example graph_checkpoint)
+	$(call run_silent,graph checkpoint lint,$(CI_OFFLINE_ENV) $(CARGO) clippy --offline --locked -p u-forge-core --example graph_checkpoint -- -D warnings)
 
 .PHONY: check-lemonade-routes test-route-contract
 test-route-contract:
