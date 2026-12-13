@@ -12,8 +12,6 @@ use crate::KnowledgeGraph;
 use crate::ingest::DataIngestion;
 use crate::queue::CancellationToken;
 use crate::schema::SchemaIngestion;
-use crate::text::split_text_with_counts;
-use crate::types::{ChunkType, TextChunk};
 
 /// Outcome of a [`setup_and_index`] call.
 #[derive(Debug)]
@@ -134,7 +132,7 @@ async fn import_loaded_data<P: AsRef<Path>>(
         "Data imported"
     );
 
-    let chunks_indexed = index_committed_imports(graph, cancellation)?;
+    let chunks_indexed = graph.storage.project_pending_chunks(cancellation)?;
 
     Ok(SetupResult {
         fresh_import: true,
@@ -148,35 +146,6 @@ async fn import_loaded_data<P: AsRef<Path>>(
         diagnostics_path,
         chunks_indexed,
     })
-}
-
-/// Finish only work journaled by committed imports, including interrupted ones.
-fn index_committed_imports(
-    graph: &KnowledgeGraph,
-    cancellation: &CancellationToken,
-) -> Result<usize> {
-    cancellation.check_cancelled()?;
-    let pending = graph.storage.pending_import_index()?;
-    let mut replacements = Vec::with_capacity(pending.len());
-    for ticket in pending {
-        cancellation.check_cancelled()?;
-        let id = ticket.object;
-        let Some(object) = graph.get_object(id)? else {
-            continue; // Node deletion cascades to the ticket.
-        };
-        let text = object.flatten_for_embedding(&graph.storage.import_edge_lines(id)?);
-        let chunks = split_text_with_counts(&text)
-            .into_iter()
-            .map(|(piece, count)| {
-                TextChunk::with_token_count(id, piece, ChunkType::Imported, count)
-            })
-            .collect();
-        replacements.push((ticket, chunks));
-    }
-    cancellation.check_cancelled()?;
-    graph
-        .storage
-        .replace_imported_chunks(replacements, cancellation)
 }
 
 /// Load schemas, import data, and index all objects for FTS5 full-text search.
@@ -222,7 +191,7 @@ pub async fn setup_and_index_with_cancellation(
             dropped_properties: 0,
             validation_errors: 0,
             diagnostics_path: None,
-            chunks_indexed: index_committed_imports(graph, &cancellation)?,
+            chunks_indexed: graph.storage.project_pending_chunks(&cancellation)?,
         });
     }
 

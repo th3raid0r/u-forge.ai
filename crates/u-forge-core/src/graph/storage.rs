@@ -257,15 +257,16 @@ impl RawNodeRow {
     }
 }
 
-/// Raw values in the canonical six-column chunk projection.
+/// Raw values in the canonical chunk projection.
 #[derive(PartialEq, Eq)]
 pub(super) struct RawChunkRow {
-    id: String,
+    pub(super) id: String,
     object_id: String,
     chunk_type: String,
-    content: String,
-    token_count: i64,
+    pub(super) content: String,
+    pub(super) token_count: i64,
     created_at: String,
+    pub(super) projection_slot: Option<i64>,
 }
 
 impl RawChunkRow {
@@ -277,6 +278,7 @@ impl RawChunkRow {
             content: row.get(3)?,
             token_count: row.get(4)?,
             created_at: row.get(5)?,
+            projection_slot: row.get(6)?,
         })
     }
 

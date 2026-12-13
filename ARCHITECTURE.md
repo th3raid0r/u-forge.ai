@@ -464,7 +464,25 @@ writes.
 - `clear_schemas()` — iterates `SchemaManager::list_schemas()` and calls `delete_schema` for each; node data intact. Used by "Clear Schema".
 - `clear_all()` — still exists; wipes everything. Not exposed in the UI.
 
-**Per-node re-chunking** (`embedding.rs`): `rechunk_and_embed(graph, queue, hq_queue, object_id)` snapshots the source text (including resolved incident edges) and current chunks, then embeds replacements outside SQLite. The write transaction rechecks the source, chunk snapshot, and lane access before atomically replacing chunks, FTS, and vectors. An unavailable or incompatible HQ writer does not block a node with no HQ rows to delete. Agent writes and desktop saves share this commit fence even when their cancellation tokens are independent.
+**Search projection** (`graph/projection.rs`): only the projector sets a
+non-null `projection_slot` (the piece ordinal within one object's document).
+Public upserts clear ownership. All legacy chunks, including `Imported` and
+`Description`, remain independent text even if they look generated. This can
+retain stale legacy terms; guessing which prose to delete would risk data loss.
+
+Indexed imports record fresh random tickets in `pending_import_index` within
+the node/edge transaction. On import or populated setup, the offline projector
+replays pending work without a provider. Both replay and per-node enrichment
+snapshot the existing flattened text, chunks, ownership and ticket. Publication
+rechecks that snapshot, retires only changed/removed owned slots, and consumes
+only the matching ticket in one transaction. FTS and vector cleanup run via
+the existing triggers. Unchanged slots retain their UUID, rowid and vectors.
+No other mutations start journaling work here.
+
+**Per-node enrichment** (`embedding.rs`): `rechunk_and_embed` uses the same
+projection and stages only missing standard and eligible HQ vectors outside
+SQLite. The transaction also rechecks both lane guards and coverage. Agent
+writes and desktop saves share this fence even with independent cancellation.
 
 `EmbeddingPlan` is the declarative UI entry point:
 `EmbeddingPlan::rechunk(ids)` performs per-node re-chunk + embed and

@@ -299,15 +299,11 @@ impl EmbeddingPlan {
     }
 }
 
-/// Re-chunk a single object and embed all its chunks, waiting until complete.
+/// Refresh a single object's generated document and fill missing vectors.
+/// Inference runs outside the transaction. Publication revalidates source,
+/// ticket, chunks and both lanes, then retires only changed projection slots.
 ///
-/// This is the per-node analogue of the bulk [`embed_all_chunks`] pipeline:
-/// 1. Snapshot the node's embedding text (including resolved relationships) and old chunks.
-/// 2. Embed the replacement chunks at standard quality and optionally at HQ.
-/// 3. Revalidate the source, chunks and lane access, then replace the old chunks,
-///    FTS and vectors in one transaction.
-///
-/// Returns the number of chunks created (and embedded).
+/// Returns the number of standard vectors newly stored.
 ///
 /// # Errors
 /// - Node not found.
@@ -347,14 +343,20 @@ pub async fn rechunk_and_embed_with_cancellation(
         .prepare_rechunk(object_id, standard, hq.map(|(_, space)| space))?;
 
     let _mode = queue.begin_bulk_publication()?;
-    let chunks = prepare_rechunk_chunks(object_id, access.text());
     let standard_vectors = queue
-        .embed_bulk_with_cancellation(chunks.iter().map(clone_chunk_content), cancellation.clone())
+        .embed_bulk_with_cancellation(
+            access
+                .missing(EmbeddingTarget::Standard)
+                .map(clone_chunk_content),
+            cancellation.clone(),
+        )
         .await?;
     let hq_vectors = if let Some(hq_queue) = hq_queue.filter(|_| access.has_hq_writer()) {
         match hq_queue
             .embed_bulk_with_cancellation(
-                chunks.iter().map(clone_chunk_content),
+                access
+                    .missing(EmbeddingTarget::HighQuality)
+                    .map(clone_chunk_content),
                 cancellation.clone(),
             )
             .await
@@ -371,7 +373,6 @@ pub async fn rechunk_and_embed_with_cancellation(
     };
     graph.storage.replace_rechunked_node(
         &access,
-        &chunks,
         &standard_vectors,
         hq_vectors.as_deref(),
         &cancellation,
@@ -379,13 +380,13 @@ pub async fn rechunk_and_embed_with_cancellation(
 
     tracing::info!(
         object_id = %object_id,
-        chunks = chunks.len(),
+        chunks = standard_vectors.len(),
         standard = true,
         hq = hq_vectors.is_some(),
         "Rechunked and embedded node"
     );
 
-    Ok(chunks.len())
+    Ok(standard_vectors.len())
 }
 
 fn prepare_lane(
@@ -405,20 +406,6 @@ fn verified_space(
     queue.embedding_space().ok_or_else(|| anyhow::anyhow!(
         "{target:?} embedding lane has no shared verified identity. Select a verified compatible model or use keyword search."
     ))
-}
-
-fn prepare_rechunk_chunks(object_id: crate::types::ObjectId, text: &str) -> Vec<crate::TextChunk> {
-    crate::text::split_text_with_counts(text)
-        .into_iter()
-        .map(|(piece, token_count)| {
-            crate::TextChunk::with_token_count(
-                object_id,
-                piece,
-                crate::types::ChunkType::Description,
-                token_count,
-            )
-        })
-        .collect()
 }
 
 fn clone_chunk_content(chunk: &crate::TextChunk) -> String {
@@ -847,6 +834,28 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let graph = KnowledgeGraph::new(tmp.path()).unwrap();
         (graph, tmp)
+    }
+
+    // Deletion tests must exercise a genuinely owned previous projection,
+    // not misclassify a public Description as disposable.
+    fn previous_projection(
+        graph: &KnowledgeGraph,
+        node: crate::ObjectId,
+        old_name: &str,
+    ) -> crate::ChunkId {
+        let current = graph.get_object(node).unwrap().unwrap();
+        let mut previous = current.clone();
+        previous.name = old_name.into();
+        graph.storage.write_import_nodes(&[previous], true).unwrap();
+        assert_eq!(
+            graph
+                .storage
+                .project_pending_chunks(&CancellationToken::new())
+                .unwrap(),
+            1
+        );
+        graph.storage.upsert_node(current).unwrap();
+        graph.get_text_chunks(node).unwrap()[0].id
     }
 
     fn counting_queue(provider: &Arc<CountingEmbeddingProvider>) -> InferenceQueue {
@@ -1399,9 +1408,7 @@ mod tests {
             let protected_chunk = graph
                 .add_text_chunk(protected, "Originalreef".into(), ChunkType::Description)
                 .unwrap()[0];
-            let unrelated_chunk = graph
-                .add_text_chunk(unrelated, "Oldcairn".into(), ChunkType::Description)
-                .unwrap()[0];
+            let unrelated_chunk = previous_projection(&graph, unrelated, "Oldcairn");
             let queue = make_embed_queue();
             let hq = make_embed_queue_with_dimensions(HIGH_QUALITY_EMBEDDING_DIMENSIONS);
             let standard_space = queue.embedding_space().unwrap();
@@ -1486,9 +1493,7 @@ mod tests {
             graph
                 .connect_objects_str(neighbor, node, "overlooks")
                 .unwrap();
-            let old = graph
-                .add_text_chunk(node, "Original reef".into(), ChunkType::Description)
-                .unwrap()[0];
+            let old = previous_projection(&graph, node, "Original reef");
             let started = Arc::new(Semaphore::new(0));
             let release = Arc::new(Semaphore::new(0));
             let make_queue = |started, release| {
@@ -1533,17 +1538,11 @@ mod tests {
                     // An independent SQLite writer with precomputed fixture vectors can
                     // publish while inference is paused, without inventing another pool.
                     let access = other.storage.prepare_rechunk(node, space, None).unwrap();
-                    let chunks = prepare_rechunk_chunks(node, access.text());
-                    let vectors = vec![vector.clone(); chunks.len()];
+                    let vectors =
+                        vec![vector.clone(); access.missing(EmbeddingTarget::Standard).count()];
                     other
                         .storage
-                        .replace_rechunked_node(
-                            &access,
-                            &chunks,
-                            &vectors,
-                            None,
-                            &CancellationToken::new(),
-                        )
+                        .replace_rechunked_node(&access, &vectors, None, &CancellationToken::new())
                         .unwrap();
                     let new = other.get_text_chunks(node).unwrap()[0].id;
                     assert_ne!(new, old);
@@ -1731,9 +1730,7 @@ mod tests {
         let node = ObjectBuilder::location("Current harbor".into())
             .add_to_graph(&graph)
             .unwrap();
-        let old = graph
-            .add_text_chunk(node, "Original reef".into(), ChunkType::Description)
-            .unwrap()[0];
+        let old = previous_projection(&graph, node, "Original reef");
         let queue = make_embed_queue();
         let hq = make_embed_queue_with_dimensions(HIGH_QUALITY_EMBEDDING_DIMENSIONS);
         graph

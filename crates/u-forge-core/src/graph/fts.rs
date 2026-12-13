@@ -5,35 +5,11 @@ mod tests;
 
 use super::storage::*;
 use anyhow::{Context, Result, anyhow};
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 use super::vector_space::{EmbeddingLaneAccess, RechunkAccess};
 use crate::queue::CancellationToken;
-use crate::{ChunkId, EmbeddingSpace, EmbeddingTarget, ObjectId, TextChunk};
-
-/// Plan-local snapshot of the source and of the exact chunk rows to be replaced.
-#[derive(PartialEq, Eq)]
-pub(super) struct RechunkSource {
-    pub(super) text: String,
-    created_at: chrono::DateTime<chrono::Utc>,
-    updated_at: chrono::DateTime<chrono::Utc>,
-    chunks: Vec<RawChunkRow>,
-}
-
-impl RechunkSource {
-    pub(super) fn read(conn: &Connection, node: ObjectId) -> Result<Option<Self>> {
-        let Some(meta) = KnowledgeGraphStorage::get_node_on(conn, node)? else {
-            return Ok(None);
-        };
-        let edges = KnowledgeGraphStorage::edge_lines_on(conn, node)?;
-        Ok(Some(Self {
-            text: meta.flatten_for_embedding(&edges),
-            created_at: meta.created_at,
-            updated_at: meta.updated_at,
-            chunks: KnowledgeGraphStorage::chunk_rows_for_node_on(conn, node)?,
-        }))
-    }
-}
+use crate::{ChunkId, EmbeddingSpace, EmbeddingTarget, ObjectId};
 
 impl KnowledgeGraphStorage {
     /// Full-text search over chunk content using the FTS5 index.
@@ -164,19 +140,18 @@ impl KnowledgeGraphStorage {
     pub(crate) fn replace_rechunked_node(
         &self,
         access: &RechunkAccess,
-        chunks: &[TextChunk],
         standard: &[Vec<f32>],
         hq: Option<&[Vec<f32>]>,
         cancellation: &CancellationToken,
     ) -> Result<()> {
         anyhow::ensure!(
-            standard.len() == chunks.len(),
+            standard.len() == access.missing(EmbeddingTarget::Standard).count(),
             "Incomplete standard rechunk embeddings"
         );
         let hq = hq
             .map(|vectors| -> Result<_> {
                 anyhow::ensure!(
-                    vectors.len() == chunks.len(),
+                    vectors.len() == access.missing(EmbeddingTarget::HighQuality).count(),
                     "Incomplete HQ rechunk embeddings"
                 );
                 Ok((
@@ -190,31 +165,29 @@ impl KnowledgeGraphStorage {
         cancellation.check_cancelled()?;
         self.validate_rechunk_access(&tx, access, hq.is_some())?;
         anyhow::ensure!(
-            RechunkSource::read(&tx, access.node)?.as_ref() == Some(&access.source),
-            "Node {} source or chunks changed during rechunking",
+            access.projection.publish(&tx, cancellation)?.is_some(),
+            "Node {} source, chunks or ticket changed during rechunking",
             access.node
         );
-        tx.execute(
-            "DELETE FROM chunks WHERE object_id = ?1",
-            [access.node.to_string()],
-        )?;
-        for chunk in chunks {
-            cancellation.check_cancelled()?;
-            anyhow::ensure!(
-                chunk.object_id == access.node,
-                "Chunk belongs to a different node"
-            );
-            Self::upsert_chunk_on(&tx, chunk)?;
-        }
-        let rows = |vectors| {
-            chunks
-                .iter()
+        let rows = |target, vectors| {
+            access
+                .missing(target)
                 .zip(vectors)
                 .map(|(chunk, vector): (_, &Vec<f32>)| (chunk.id, vector.as_slice()))
         };
-        self.write_embedding_rows(&tx, &access.standard, rows(standard), Some(cancellation))?;
+        self.write_embedding_rows(
+            &tx,
+            &access.standard,
+            rows(EmbeddingTarget::Standard, standard),
+            Some(cancellation),
+        )?;
         if let Some((hq_access, vectors)) = hq {
-            self.write_embedding_rows(&tx, hq_access, rows(vectors), Some(cancellation))?;
+            self.write_embedding_rows(
+                &tx,
+                hq_access,
+                rows(EmbeddingTarget::HighQuality, vectors),
+                Some(cancellation),
+            )?;
         }
         let _permit = cancellation.publication_permit()?;
         tx.commit()?;

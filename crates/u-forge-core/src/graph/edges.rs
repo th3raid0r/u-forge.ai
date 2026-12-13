@@ -7,11 +7,6 @@ use rusqlite::params;
 use crate::types::{Edge, ObjectId};
 
 impl KnowledgeGraphStorage {
-    /// Fetch complete relationship lines for one object's import index.
-    pub(crate) fn import_edge_lines(&self, id: ObjectId) -> Result<Vec<String>> {
-        Self::edge_lines_on(&self.conn.lock(), id)
-    }
-
     pub(super) fn edge_lines_on(conn: &rusqlite::Connection, id: ObjectId) -> Result<Vec<String>> {
         let mut stmt = conn.prepare_cached(
             "SELECT src.name, e.edge_type, dst.name FROM edges e

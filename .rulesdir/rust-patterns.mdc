@@ -99,7 +99,7 @@ Always use `params![]` for parameterised inserts.
   replacement. That delete activates the foreign-key cascades on chunks and
   edges even though they reference the node by UUID (`TEXT`), not by rowid.
 - **`ON CONFLICT DO UPDATE` on `chunks`** — required, not stylistic. The
-  implicit SQLite `rowid` is what `chunks_fts` and `chunks_vec` reference. Using
+  explicit SQLite `rowid` is what `chunks_fts` and `chunks_vec` reference. Using
   `INSERT OR REPLACE` here would change the rowid and silently break FTS and
   vector index lookups.
 - **`schema_metadata` dimension guard** — opening storage records the
@@ -127,9 +127,11 @@ Always use `params![]` for parameterised inserts.
 ## FTS5 invariants
 
 `chunks_fts` is a virtual table mirroring `chunks(content)`. Kept in sync by
-three DML triggers defined in `SQL_SCHEMA` (storage.rs).
+three DML triggers defined in `graph/storage/migrations/002.sql`.
 
-**Never manually `INSERT` into `chunks_fts`.** Always go through `upsert_chunk`.
+**Never manually `INSERT` into `chunks_fts`.** Use `upsert_chunk` for authored
+text. Only `graph/projection.rs` assigns generated slots. Never infer ownership
+from chunk kind or content.
 The triggers handle insert/update/delete — bypassing them leaves the FTS index
 out of sync with the chunks table, producing phantom or missing search hits.
 
@@ -154,7 +156,7 @@ triggers remove vectors when chunks are deleted, including cascaded deletes.
 
 A chunk must be explicitly indexed before it becomes searchable via ANN.
 `EmbeddingPlan::embed_all()` performs the bulk missing-embedding sweep;
-`EmbeddingPlan::rechunk(ids)` replaces one or more nodes' chunks. Both standard
+`EmbeddingPlan::rechunk(ids)` refreshes only proven-owned slots. Both standard
 and available HQ lanes are filled. Vector writes bind or check an evidenced
 space under the same transaction as publication; ANN rechecks before reading
 vectors. HQ is additive: never create an HQ vector for a chunk that lacks its
