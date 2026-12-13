@@ -168,7 +168,8 @@ impl BackendState {
         }
     }
 
-    /// An optional update leaves the current installation usable.
+    /// Setup can use the current installation without a provisioning step.
+    /// This does not guarantee that a subsequent model load won't upgrade it.
     pub fn is_ready(self) -> bool {
         matches!(self, Self::Installed | Self::UpdateAvailable)
     }
@@ -388,9 +389,19 @@ impl LemonadeServerCatalog {
         LemonadeTopology::new(self)
     }
 
-    /// Returns `true` if the given recipe/backend is installed and usable
-    /// without an update.
+    /// The exact `installed` state used by automatic llama.cpp selection.
+    /// Loading a backend with a pending optional update can upgrade it, even
+    /// when the app does not request installation separately.
     pub fn has_installed_backend(&self, recipe: &str, backend: &str) -> bool {
+        self.backends.iter().any(|b| {
+            b.recipe == recipe
+                && b.backend == backend
+                && b.lifecycle_state() == BackendState::Installed
+        })
+    }
+
+    /// Setup sees an existing installation, including an optional update.
+    pub fn has_ready_backend(&self, recipe: &str, backend: &str) -> bool {
         self.backends
             .iter()
             .any(|b| b.recipe == recipe && b.backend == backend && b.lifecycle_state().is_ready())

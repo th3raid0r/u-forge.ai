@@ -138,7 +138,7 @@ impl SetupSession {
         forward_management_events(stream, &self.events).await?;
         self.catalog = Self::discover(&self.connection).await?;
         ensure!(
-            self.catalog.has_installed_backend(recipe, &choice.backend),
+            self.catalog.has_ready_backend(recipe, &choice.backend),
             "Install finished but {recipe}:{} is not ready; Recheck before continuing",
             choice.backend
         );
