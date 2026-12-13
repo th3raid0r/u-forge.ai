@@ -81,8 +81,6 @@ help:
 	@printf '%s\n' '  make inference-fabric            Run live inference baseline (see BUILD.md)'
 	@printf '%s\n' '  make inference-fabric-test       Test baseline measurement logic offline'
 	@printf '%s\n' '  make test-owned-embedding        Run private cached CPU embedding proof (see BUILD.md)'
-	@printf '%s\n' '  make test-owned-vulkan-chat      Run cached Strix Halo Vulkan chat proof (see BUILD.md)'
-	@printf '%s\n' '  make test-owned-vulkan-fixtures  Test Vulkan evidence rejection offline'
 	@printf '%s\n' '  make test-desktop-cpu-search     Run the private staged desktop Rig search proof'
 	@printf '%s\n' '  make test-desktop-cpu-chat       Run private cached desktop CPU routing proof (see BUILD.md)'
 	@printf '%s\n' '  make test-desktop-cpu-embedding  Run the combined private cached desktop CPU proof'
@@ -157,7 +155,7 @@ test-desktop-cpu-embedding: test-isolated-retirement
 .PHONY: test-native-cpu-turn-seam
 test-native-cpu-turn-seam:
 	$(call run_tests,native CPU chat and awaited tool search,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --lib lemonade::chat::direct_admission::tests -- --test-threads=$(TEST_THREADS))
-	$(call run_tests,owned admission,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --lib queue::admission -- --test-threads=$(TEST_THREADS))
+	$(call run_tests,owned admission,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --lib -- queue::admission lemonade::serving_admission::transport --test-threads=$(TEST_THREADS))
 
 .PHONY: test-native-rig-search test-owned-rig-search
 test-native-rig-search:
@@ -173,13 +171,6 @@ test-isolated-retirement:
 .PHONY: test-owned-chat
 test-owned-chat:
 	$(call run_silent,private owned CPU chat proof,bash scripts/test-owned-chat.sh $(CARGO) test --offline --locked -p u-forge-core --lib private_pinned_owned_chat_proof -- --ignored --nocapture --test-threads=1)
-
-.PHONY: test-owned-vulkan-fixtures test-owned-vulkan-chat
-test-owned-vulkan-fixtures:
-	$(call run_tests,owned Vulkan evidence fixtures,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --lib -- lemonade::vulkan_ vulkan_ingress)
-
-test-owned-vulkan-chat:
-	$(call run_silent,private owned Vulkan chat proof,bash scripts/test-owned-vulkan-chat.sh $(CARGO) test --offline --locked -p u-forge-core --lib lemonade::vulkan_chat::live::private_pinned_owned_vulkan_chat_proof -- --exact --ignored --nocapture --test-threads=1)
 
 .PHONY: test-owned-embedding
 test-owned-embedding:

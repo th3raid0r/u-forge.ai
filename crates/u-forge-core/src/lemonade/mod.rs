@@ -60,11 +60,6 @@ pub mod topology;
 pub mod transcription;
 pub mod tts;
 pub mod unload;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-#[cfg_attr(not(test), allow(dead_code))] // Staged; no application caller.
-mod vulkan_chat;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-mod vulkan_trust;
 
 // ── Re-exports ────────────────────────────────────────────────────────────────
 
