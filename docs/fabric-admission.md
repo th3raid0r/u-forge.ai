@@ -31,7 +31,8 @@ until the queue worker retires the job locally.
 **This is an enqueue bound, not a fabric lease.** It does not guarantee backend
 idle on cancellation, timeout, error or receiver drop. It does not admit
 work against ongoing chat/search, activate providers differently, or enable
-app-wide exclusion.
+app-wide exclusion. The integration below concerns that physical routing and
+transport boundary, not the local producer limit.
 
 ### Handoff to transport and activation
 
@@ -133,7 +134,7 @@ interrupt other streams. See the [paired baseline](inference-fabric.md#calibrate
 
 ## Deferred integration
 
-Physical dispatch, worker selection, startup activation, direct chat and
+The existing dispatch, worker selection, batching, startup, direct chat and
 Rig paths are unchanged. Integrate the #110/#138 worker set, attach the owner
 above queue generations, and move real adapters to it before claiming
 app-wide exclusion. #112/#113 own the caller and chat/profile wiring,
