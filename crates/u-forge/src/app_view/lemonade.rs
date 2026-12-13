@@ -752,7 +752,7 @@ impl AppView {
         }
         let continue_to_world_setup = !self.state.schema_loaded;
         let next_config = self.state.app_config.clone();
-        if let Err(message) = SetupRoles::from_config(&next_config)
+        if let Err(message) = SetupRoles::from_config(&next_config, connection.ownership())
             .validate_hq_request(request.high_quality_embedding)
         {
             self.setup_panel.update(cx, |panel, cx| {
@@ -1150,7 +1150,10 @@ impl AppView {
         connection: Arc<LemonadeConnection>,
         cx: &mut Context<Self>,
     ) {
-        if connection.ownership() != LemonadeOwnership::Embedded {
+        if connection.ownership() != LemonadeOwnership::Embedded
+            || !SetupRoles::from_config(&self.state.app_config, connection.ownership())
+                .includes(SetupRole::StandardEmbedding, false)
+        {
             return;
         }
         let standard_device = self.state.app_config.embedding.standard.llamacpp_device;
@@ -1454,6 +1457,7 @@ async fn provision_lemonade(
     management_lock: Arc<tokio::sync::Mutex<()>>,
     embedding_ready: tokio::sync::oneshot::Sender<()>,
 ) -> anyhow::Result<(LemonadeServerCatalog, serde_json::Value, String)> {
+    let roles = SetupRoles::from_config(&config, connection.ownership());
     let mut session = SetupSession::start(
         connection,
         events,
@@ -1464,7 +1468,6 @@ async fn provision_lemonade(
     // A stale choice (including a newly blocked container backend) should
     // not start unrelated jobs before the operator sees the prerequisite.
     session.chat_backend(&request.chat_model, &request.preferred_device, &config)?;
-    let roles = SetupRoles::from_config(&config);
     roles
         .validate_hq_request(request.high_quality_embedding)
         .map_err(anyhow::Error::msg)?;
@@ -1513,7 +1516,9 @@ async fn provision_lemonade(
                 Some(u_forge_core::LlamaCppDevice::Cpu) => vec!["cpu".to_string()],
                 Some(u_forge_core::LlamaCppDevice::Gpu) => {
                     let mut preference = config.models.gpu_backend_preference(&session.catalog);
-                    preference.push("cpu".to_string());
+                    if config.chat.retrieval_preference().is_none() {
+                        preference.push("cpu".to_string());
+                    }
                     preference
                 }
                 Some(u_forge_core::LlamaCppDevice::Disabled) => Vec::new(),

@@ -11,7 +11,8 @@ use u_forge_core::{
     lemonade::{
         BackendState, DownloadAction, LemonadeOwnership, LemonadeServerCatalog,
         ManagementEventKind, ManagementProgressEvent, SetupComponentState, SetupRole,
-        component_state, initial_setup_components, setup_chat_models,
+        component_state, initial_setup_components, selector::retrieval::embedding_preflight,
+        setup_chat_models,
     },
 };
 
@@ -275,6 +276,8 @@ struct DownloadJob {
 /// must remain visible and provisionable when their components are missing.
 #[derive(Clone, Copy)]
 pub(crate) struct SetupRoles {
+    configured_standard: bool,
+    configured_hq: bool,
     standard_llamacpp: bool,
     standard_npu: bool,
     hq_llamacpp: bool,
@@ -282,15 +285,32 @@ pub(crate) struct SetupRoles {
 }
 
 impl SetupRoles {
-    pub(crate) fn from_config(config: &AppConfig) -> Self {
-        Self {
-            standard_llamacpp: config.embedding.standard.llamacpp_device
-                != LlamaCppDevice::Disabled,
-            standard_npu: config.embedding.standard.npu_enabled,
-            hq_llamacpp: config.embedding.high_quality.llamacpp_device != LlamaCppDevice::Disabled,
+    pub(crate) fn from_config(config: &AppConfig, ownership: LemonadeOwnership) -> Self {
+        let standard = &config.embedding.standard;
+        let hq = &config.embedding.high_quality;
+        let standard_llamacpp = standard.llamacpp_device != LlamaCppDevice::Disabled;
+        let hq_llamacpp = hq.llamacpp_device != LlamaCppDevice::Disabled;
+        // Validate user intent independently of current participation. A
+        // deferred lane stays enabled but is not a download prerequisite.
+        let mut roles = Self {
+            configured_standard: standard_llamacpp || standard.npu_enabled,
+            configured_hq: hq_llamacpp,
+            standard_llamacpp,
+            standard_npu: standard.npu_enabled,
+            hq_llamacpp,
             reranking: config.chat.rerank
                 && config.reranking.llamacpp_device != LlamaCppDevice::Disabled,
+        };
+        if let Some(mode) = config.chat.retrieval_preference() {
+            roles.standard_llamacpp = embedding_preflight(mode, standard, Some(ownership)).is_ok();
+            roles.standard_npu = false;
+            roles.hq_llamacpp =
+                roles.standard_llamacpp && embedding_preflight(mode, hq, Some(ownership)).is_ok();
+            if mode.defers_gpu() && config.reranking.llamacpp_device == LlamaCppDevice::Gpu {
+                roles.reranking = false;
+            }
         }
+        roles
     }
 
     pub(crate) fn includes(self, role: SetupRole, high_quality_embedding: bool) -> bool {
@@ -304,12 +324,12 @@ impl SetupRoles {
     }
 
     pub(crate) fn validate_hq_request(self, requested: bool) -> Result<(), &'static str> {
-        if requested && !self.hq_llamacpp {
+        if requested && !self.configured_hq {
             return Err(
                 "The high-quality embedding device is disabled. Turn off high-quality embedding in Setup or enable its device in Settings.",
             );
         }
-        if requested && !self.standard_llamacpp && !self.standard_npu {
+        if requested && !self.configured_standard {
             return Err(
                 "High-quality embedding requires a standard embedding lane. Enable standard llama.cpp or NPU embedding in Settings, or turn off high-quality embedding in Setup.",
             );
@@ -413,7 +433,7 @@ impl SetupPanel {
         catalog: &LemonadeServerCatalog,
         config: &AppConfig,
     ) -> Self {
-        let roles = SetupRoles::from_config(config);
+        let roles = SetupRoles::from_config(config, ownership);
         let has_saved_profile = config
             .source_path
             .as_ref()
@@ -1556,6 +1576,13 @@ impl Render for SetupPanel {
             .when(self.config.chat.routing_preference.is_some(), |panel| {
                 panel.child("Manual chat policy · Setup provisions downloads, not a live switch. Restart to apply. Change modes in Settings.")
             })
+            .when_some(self.config.chat.retrieval_preference(), |panel, mode| {
+                panel.child(if mode.defers_gpu() {
+                    "Power saver: GPU-only retrieval is deferred. Only compatible owned CPU embeddings are supported. Keep HQ enabled to resume later."
+                } else {
+                    "Performance: only compatible owned CPU embeddings are supported. See Settings for active routes."
+                })
+            })
             .child(components)
             .child(div().h(px(1.0)).bg(rgb(0x45475a)))
             .child(
@@ -2353,6 +2380,43 @@ mod tests {
     }
 
     #[test]
+    fn opted_in_setup_does_not_require_deferred_downloads_or_clear_hq() {
+        use u_forge_core::routing_policy::ManualRoutingPreference::{Performance, PowerSaver};
+        let mut config = AppConfig::default();
+        config.chat.routing_preference = Some(PowerSaver);
+        config.embedding.standard.npu_enabled = true;
+        config.embedding.high_quality_embedding = true;
+        config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Gpu;
+        config.reranking.llamacpp_device = LlamaCppDevice::Gpu;
+        let roles = |cfg: &AppConfig| SetupRoles::from_config(cfg, LemonadeOwnership::Embedded);
+        assert!(roles(&config).includes(SetupRole::NpuEmbedding, true));
+        assert!(roles(&config).includes(SetupRole::HighQualityEmbedding, true));
+        config.chat.route_retrieval = true;
+        let saver = roles(&config);
+        assert_eq!(
+            saver.includes(SetupRole::StandardEmbedding, true),
+            cfg!(target_os = "linux")
+        );
+        for role in [
+            SetupRole::NpuEmbedding,
+            SetupRole::HighQualityEmbedding,
+            SetupRole::Reranking,
+        ] {
+            assert!(!saver.includes(role, true));
+        }
+        assert!(saver.validate_hq_request(true).is_ok());
+        let panel = SetupPanel::new(LemonadeOwnership::External, &Default::default(), &config);
+        assert!(panel.high_quality_embedding && panel.component_rows.is_empty());
+        config.chat.routing_preference = Some(Performance);
+        assert!(roles(&config).includes(SetupRole::Reranking, true));
+        config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Cpu;
+        assert_eq!(
+            roles(&config).includes(SetupRole::HighQualityEmbedding, true),
+            cfg!(target_os = "linux")
+        );
+    }
+
+    #[test]
     fn enabled_roles_stay_visible_when_their_models_are_missing() {
         let catalog = LemonadeServerCatalog {
             models: vec![chat_model("chat", &[], true)],
@@ -2415,7 +2479,7 @@ mod tests {
         };
         let mut config = AppConfig::default();
         config.embedding.standard.npu_enabled = true;
-        let roles = SetupRoles::from_config(&config);
+        let roles = SetupRoles::from_config(&config, LemonadeOwnership::Embedded);
         let rows = component_rows(&catalog, roles, false);
         let flm = rows
             .iter()

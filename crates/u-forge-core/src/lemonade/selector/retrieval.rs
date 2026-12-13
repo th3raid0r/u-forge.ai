@@ -3,7 +3,7 @@
 
 use super::{LlamaCppDevice, ModelSelector, QualityTier, SelectedModel, is_gpu_backend};
 use crate::{
-    AppConfig, EmbeddingSpace, EmbeddingTarget, KnowledgeGraph,
+    AppConfig, EmbeddingLaneConfig, EmbeddingSpace, EmbeddingTarget, KnowledgeGraph,
     lemonade::{Capability, LemonadeOwnership, LemonadeServerCatalog},
     routing_policy::{
         EligibleRoute, ManualRoutingPreference, RouteClass, RouteDecision, RoutePreferences,
@@ -98,6 +98,28 @@ impl RetrievalPlan {
     }
 }
 
+/// Static opt-in restrictions shared with Setup. A missing download may be
+/// provisionable; a device with no supported identity proof is not.
+pub fn embedding_preflight(
+    mode: ManualRoutingPreference,
+    lane: &EmbeddingLaneConfig,
+    ownership: Option<LemonadeOwnership>,
+) -> Result<(), Skip> {
+    // embedding_identity::matching_backend currently proves only this
+    // class. FLM and GPU are not alternative implementations of its space.
+    // Expand this preflight when the adapter can attest another profile.
+    match lane.llamacpp_device {
+        LlamaCppDevice::Disabled if !lane.npu_enabled => Err(Skip::Disabled),
+        LlamaCppDevice::Gpu if mode.defers_gpu() => Err(Skip::DeferredGpu),
+        LlamaCppDevice::Cpu
+            if cfg!(target_os = "linux") && ownership == Some(LemonadeOwnership::Embedded) =>
+        {
+            Ok(())
+        }
+        _ => Err(Skip::NoAttestation),
+    }
+}
+
 impl ModelSelector<'_> {
     fn embedding_probe(
         &self,
@@ -109,18 +131,7 @@ impl ModelSelector<'_> {
             EmbeddingTarget::Standard => (&self.embedding.standard, QualityTier::Standard),
             EmbeddingTarget::HighQuality => (&self.embedding.high_quality, QualityTier::High),
         };
-        match lane.llamacpp_device {
-            LlamaCppDevice::Disabled if !lane.npu_enabled => return Err(Skip::Disabled),
-            LlamaCppDevice::Gpu if mode.defers_gpu() => return Err(Skip::DeferredGpu),
-            LlamaCppDevice::Cpu => (),
-            _ => return Err(Skip::NoAttestation),
-        }
-        // embedding_identity::matching_backend currently proves only this
-        // class. FLM and GPU are not alternative implementations of its space.
-        // Expand this preflight when the adapter can attest another profile.
-        if self.catalog.topology().ownership() != Some(LemonadeOwnership::Embedded) {
-            return Err(Skip::NoAttestation);
-        }
+        embedding_preflight(mode, lane, self.catalog.topology().ownership())?;
         let stored = stored_space(graph, target)?;
         self.embedding_candidates()
             .find(|model| {

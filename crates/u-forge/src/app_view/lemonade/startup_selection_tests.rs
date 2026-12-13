@@ -225,6 +225,46 @@ fn retrieval_delay_keeps_queued_chat_unless_newer_discovery_revokes_it(
     }
 }
 
+#[gpui::test]
+fn deferred_retrieval_does_not_gate_world_import_or_start_a_gpu_load(
+    cx: &mut gpui::TestAppContext,
+) {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("u-forge.toml");
+    std::fs::write(
+        &path,
+        r#"
+[chat]
+routing_preference = "power_saver"
+route_retrieval = true
+[embedding]
+high_quality_embedding = true
+[embedding.standard]
+llamacpp_device = "gpu"
+[embedding.high_quality]
+llamacpp_device = "gpu"
+[reranking]
+llamacpp_device = "gpu"
+"#,
+    )
+    .unwrap();
+    cx.update(crate::UiTheme::init);
+    let server = crate::startup_tests::FakeLemonade::configured();
+    let view = server.desktop(&path, cx);
+    view.read_with(cx, |view, _| {
+        assert!(view.world_import_ready());
+        let queue = view.state.inference_queue.as_ref().unwrap();
+        assert!(!queue.has_embedding() && !queue.has_reranking());
+        assert!(view.state.hq_queue.is_none());
+        let status = view.state.retrieval_status.as_deref().unwrap();
+        assert!(status.contains("Standard: GPU deferred"));
+        assert!(status.contains("HQ indexing and search: GPU deferred"));
+    });
+    for path in ["/v1/load", "/v1/embeddings", "/v1/rerank", "/v1/pull"] {
+        assert_eq!(server.request_count(path), 0, "{path}");
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn retrieval_probes_only_the_attestable_standard_and_rejects_missing_live_proof() {
