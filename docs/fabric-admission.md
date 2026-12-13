@@ -463,6 +463,16 @@ infer quiescence from Rig future/end hooks, tool-call text, socket close, or
 `/health`. Qualify that integration before opt-in. The existing desktop CPU
 pilot, default Rig, Gufo and external paths are unchanged.
 
+The staged adapter must keep two owners distinct: the application owns Rig's
+logical runner, and the native transport owns the profile guard and fabric
+reservation. Rig 0.41.0 provides a custom `CompletionModel` and a typed
+`Tool`; use those to rendezvous with the same transport, not to infer a pause
+from `StreamResponseFinish`. A rejected tool must not enter the borrowing
+path; a detached or cancelled runner must not acquire another wire exchange.
+Only the admitted driver may consume the validated call and resume from its
+correlated result. This is a one-search scope, not permission for additional
+turns or arbitrary tools.
+
 ## Added-stream-stall policy
 
 The 25 ms per-operation and 50 ms semantic-plus-rerank limits are estimates
