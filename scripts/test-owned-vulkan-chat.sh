@@ -2,6 +2,10 @@
 # Offline-only proof. Never inspect or contact an operator's Lemonade endpoint.
 set -euo pipefail
 umask 077
+if [[ $(uname -s -m) != 'Linux x86_64' ]]; then
+    echo 'The pinned Vulkan chat proof requires x86-64 Linux.' >&2
+    exit 1
+fi
 : "${UFORGE_VULKAN_PROOF_ROUTER_ARCHIVE:?set the cached Lemonade 2026.50.10 archive}"
 : "${UFORGE_VULKAN_PROOF_BACKEND_ARCHIVE:?set the cached llama-b12973-bin-ubuntu-vulkan-x64.tar.gz}"
 : "${UFORGE_VULKAN_PROOF_GGUF:?set the cached Gemma-4-E4B-it Q4_K_M GGUF}"
@@ -39,4 +43,11 @@ env -u LEMONADE_URL -u LEMONADE_API_KEY -u LEMONADE_ADMIN_API_KEY \
     UFORGE_SKIP_EMBEDDED_LEMONADE=1 UFORGE_INTEGRATION_TESTS=skip \
     UFORGE_VULKAN_PROOF_ROOT="$root" UFORGE_VULKAN_OUTER_NETNS="$(readlink /proc/self/ns/net)" \
     unshare --user --map-root-user --net --pid --fork --mount-proc --kill-child \
-    bash -ec 'ip link set lo up; exec "$@"' bash "$@"
+    bash -ec 'ip link set lo up; exec "$@"' bash "$@" 2>&1 | tee "$root/live.log"
+
+# Cargo accepts a filter matching zero tests, e.g. for a different build target.
+if ! grep -Fxq 'running 1 test' "$root/live.log" ||
+    ! grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$root/live.log"; then
+    echo 'Expected exactly one executed and passing Vulkan chat proof.' >&2
+    exit 1
+fi

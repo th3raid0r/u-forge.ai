@@ -462,7 +462,7 @@ async fn exchange(
     http: &OwnedHttp,
     child: &Child,
     paused: tokio::sync::oneshot::Sender<Paused>,
-    resume: tokio::sync::oneshot::Receiver<()>,
+    resume: impl std::future::Future<Output = Result<()>>,
 ) -> Result<()> {
     use http_body_util::BodyExt;
     let response = stream.sender.send_request(stream.request).await?;
@@ -488,9 +488,7 @@ async fn exchange(
             paused
                 .send(pause)
                 .map_err(|_| anyhow::anyhow!("proof coordinator disappeared"))?;
-            resume
-                .await
-                .context("proof coordinator did not resume the child")?;
+            resume.await?;
         }
     }
     let (prompt, generated) = frames.complete()?;
@@ -518,8 +516,10 @@ async fn chat(http: Arc<OwnedHttp>, child: Arc<Child>, cancel: bool) -> Result<(
     let token = CancellationToken::new();
     let warm = http.clone();
     let (paused_tx, paused_rx) = tokio::sync::oneshot::channel();
+    let (discard_tx, discard_rx) = tokio::sync::oneshot::channel();
     let (resume_tx, resume_rx) = tokio::sync::oneshot::channel();
-    let (drained_tx, drained_rx) = tokio::sync::oneshot::channel();
+    let (terminal_tx, terminal_rx) = tokio::sync::oneshot::channel();
+    let (settle_tx, settle_rx) = tokio::sync::oneshot::channel();
     let run = owner.run_owned_exclusive(&token, move |session| {
         Box::pin(async move {
             let request = session
@@ -535,16 +535,34 @@ async fn chat(http: Arc<OwnedHttp>, child: Arc<Child>, cancel: bool) -> Result<(
                     warm.router
                         .launcher
                         .retain_direct_chat_recovery(wire.recovery);
-                    match timeout(
-                        REQUEST,
-                        exchange(request, &warm, &child, paused_tx, resume_rx),
-                    )
-                    .await
+                    let resume = async {
+                        if cancel {
+                            // Acknowledge discard inside the armed exchange, while
+                            // the coordinator still holds the backend stopped.
+                            wire.discard_output.cancelled().await;
+                            discard_tx
+                                .send(())
+                                .map_err(|_| anyhow::anyhow!("discard observer dropped"))?;
+                        }
+                        resume_rx
+                            .await
+                            .context("proof coordinator did not resume the child")
+                    };
+                    match timeout(REQUEST, exchange(request, &warm, &child, paused_tx, resume))
+                        .await
                     {
                         Ok(Ok(())) => {
-                            // No application sink exists in this probe. Observe the
-                            // transport's discard signal on the same armed exchange.
-                            let _ = drained_tx.send(wire.discard_output.is_cancelled());
+                            // Hold the validated terminal before reporting it to the
+                            // owner; the contender must not acquire during this wait.
+                            if terminal_tx
+                                .send(wire.discard_output.is_cancelled())
+                                .is_err()
+                                || !matches!(timeout(IO, settle_rx).await, Ok(Ok(())))
+                            {
+                                return WireOutcome::Uncertain(InferenceError::provider(
+                                    "proof coordinator did not release the terminal barrier",
+                                ));
+                            }
                             WireOutcome::TrustedCompletion(Ok(()))
                         }
                         Ok(Err(error)) => {
@@ -575,25 +593,40 @@ async fn chat(http: Arc<OwnedHttp>, child: Arc<Child>, cancel: bool) -> Result<(
             matches!(logical, Err(InferenceError::Cancelled)),
             "expected prompt logical cancellation: {logical:?}"
         );
+        tokio::select! {
+            biased;
+            _ = &mut contender => anyhow::bail!("admission unblocked before transport observed discard"),
+            discard = timeout(IO, discard_rx) => discard??,
+        }
         ensure!(
             futures::poll!(&mut contender).is_pending() && owner.owner().pending_count() == 1,
-            "logical cancellation released the active Vulkan request before drain"
+            "discard released the active Vulkan request while the child was still stopped"
         );
     }
     drop(pause);
     resume_tx
         .send(())
         .map_err(|_| anyhow::anyhow!("stream no longer owns the armed request"))?;
+    let discarded = tokio::select! {
+        biased;
+        _ = &mut contender => anyhow::bail!("admission unblocked before the trusted terminal handoff"),
+        terminal = timeout(REQUEST, terminal_rx) => terminal??,
+    };
+    ensure!(
+        discarded == cancel,
+        "discard signal did not match the request outcome"
+    );
+    ensure!(
+        futures::poll!(&mut contender).is_pending() && owner.owner().pending_count() == 1,
+        "admission unblocked while the terminal was held before settlement"
+    );
+    settle_tx
+        .send(())
+        .map_err(|_| anyhow::anyhow!("terminal barrier lost its owner"))?;
     if !cancel {
         timeout(REQUEST, &mut run).await??;
     }
-    let drained = timeout(REQUEST, drained_rx).await??;
-    ensure!(
-        drained == cancel,
-        "discard signal did not match the request outcome"
-    );
-    // The claim can only become available after the same exchange proves its
-    // body terminal, process and compute delta. No timeout/refence fallback.
+    // The same exchange must settle its terminal before the contender enters.
     let _lease = timeout(REQUEST, contender).await??;
     ensure!(!http.router.launcher.has_fenced_native_attempt());
     Ok(())
