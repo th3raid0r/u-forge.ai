@@ -568,6 +568,84 @@ fn policy_save_keeps_launch_route_across_cancel_second_save_reopen_and_rollback(
 }
 
 #[gpui::test]
+fn saved_policy_changes_the_ordinary_assistant_only_on_fresh_launch(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = FakeLemonade::configured();
+    server.respond(
+        "/v1/models",
+        Some(serde_json::json!({"data": [{
+            "id": "Chat-GGUF", "recipe": "llamacpp", "labels": ["chat", "tool-calling"],
+            "downloaded": true, "checkpoint": "same-gguf"
+        }]})),
+    );
+    server.respond(
+        "/v1/system-info",
+        Some(serde_json::json!({
+            "devices": {"cpu": {"available": true}, "nvidia_gpu": [{"available": true}]},
+            "recipes": {"llamacpp": {"backends": {
+                "cpu": {"state": "installed", "devices": ["cpu"]},
+                "cuda": {"state": "installed", "devices": ["nvidia_gpu"]}
+            }}}
+        })),
+    );
+    std::fs::write(&path, "[lemonade]\nhardware_profile_initialized = false\n[chat]\nrouting_preference = 'performance'\n").unwrap();
+    {
+        let (app, settings, cx) = open_existing(cx, &server, &path);
+        let route = |cx: &mut VisualTestContext| {
+            app.read_with(cx, |app, cx| {
+                app.chat_panel.read(cx).selected_chat_route().unwrap()
+            })
+        };
+        assert_eq!(route(cx), "GPU · Chat-GGUF");
+        click(cx, "policy-saver");
+        settings.read_with(cx, |view, _| {
+            let chat = &view.draft.chat;
+            let preview = view.chat_choices().unwrap().resolve(PowerSaver, chat);
+            assert_eq!(preview.profile.unwrap().device(), ChatDevice::Cpu);
+            assert!(chat.gpu.model.is_none() && chat.cpu.model.is_none());
+        });
+        click(cx, "settings-save");
+        assert_eq!(route(cx), "GPU · Chat-GGUF");
+        let saved = AppConfig::load(&path).unwrap();
+        assert_eq!(saved.chat.routing_preference, Some(PowerSaver));
+        assert!(saved.lemonade.hardware_profile_initialized);
+        assert_eq!(
+            saved.models.default_gpu_runtime,
+            GpuRuntimePreference::Vendor
+        );
+    }
+    // Use the same saved profile with a separate disposable graph.
+    let restart = temp.path().join("restarted.toml");
+    std::fs::copy(&path, &restart).unwrap();
+    let (app, settings, cx) = open_existing(cx, &server, &restart);
+    settings.read_with(cx, |view, _| {
+        assert_eq!(view.chooser.session_mode, Some(PowerSaver));
+        assert!(!view.chooser.restart_pending);
+        assert_eq!(
+            view.chooser.session_route.as_deref(),
+            Some("CPU · Chat-GGUF")
+        );
+    });
+    click(cx, "policy-legacy");
+    click(cx, "settings-save");
+    assert_eq!(
+        AppConfig::load(&restart).unwrap().chat.routing_preference,
+        None
+    );
+    app.read_with(cx, |app, cx| {
+        assert_eq!(
+            app.state.app_config.chat.routing_preference,
+            Some(PowerSaver)
+        );
+        assert_eq!(
+            app.chat_panel.read(cx).selected_chat_route().as_deref(),
+            Some("CPU · Chat-GGUF")
+        );
+    });
+}
+
+#[gpui::test]
 fn policy_rejects_stale_catalog_and_external_mode_change(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("u-forge.toml");

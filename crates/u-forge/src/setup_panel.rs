@@ -410,18 +410,27 @@ impl SetupPanel {
     }
 
     pub(crate) fn is_complete(&self) -> bool {
-        self.roles
-            .validate_hq_request(self.high_quality_embedding)
-            .is_ok()
-            && self.selected_model().is_some_and(|model| {
-                if self.config.chat.routing_preference.is_some() {
-                    self.resolved_chat
-                        .as_ref()
-                        .is_some_and(|profile| profile.model == model.id)
-                } else {
-                    model.downloaded && recipe_has_ready_backend(&self.catalog, &model.recipe)
-                }
+        let chat_ready = if self.config.chat.routing_preference.is_some() {
+            // A runnable automatic fallback need not be provisionable on the
+            // unavailable preferred device. A missing explicit pin still needs review.
+            self.resolved_chat.as_ref().is_some_and(|profile| {
+                self.config
+                    .chat
+                    .active_device_config()
+                    .model
+                    .as_ref()
+                    .is_none_or(|pin| pin == &profile.model)
             })
+        } else {
+            self.selected_model().is_some_and(|model| {
+                model.downloaded && recipe_has_ready_backend(&self.catalog, &model.recipe)
+            })
+        };
+        chat_ready
+            && self
+                .roles
+                .validate_hq_request(self.high_quality_embedding)
+                .is_ok()
             && self
                 .component_rows
                 .iter()
@@ -477,6 +486,9 @@ impl SetupPanel {
                 );
             } else if self.selected_chat.is_none() {
                 diagnostic.push_str(" Choose a model to provision, or change modes in Settings.");
+                if !self.chat_models.iter().any(ChatChoice::is_recommended) {
+                    self.show_advanced_models = true;
+                }
             }
             self.chat_diagnostic = Some(diagnostic);
         } else {

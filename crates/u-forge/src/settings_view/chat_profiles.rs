@@ -377,7 +377,7 @@ impl SettingsView {
                     ),
             )
             .child(format!(
-                "This session: {} · {}",
+                "Assistant selection: {} · {}",
                 mode_name(self.chooser.session_mode),
                 self.chooser
                     .session_route
@@ -416,7 +416,7 @@ impl SettingsView {
                     }),
             )
             .child(div().text_color(theme.colors.text_muted).child(
-                "Modes keep pins. Save and restart to change modes. Loading is checked on send.",
+                "Chat only · Modes keep pins. Save and restart to switch. Loading is checked on send.",
             ));
         if let Some(mode) = chat.routing_preference {
             let selection = profiles.resolve(mode, chat);

@@ -962,7 +962,7 @@ impl AppView {
     /// Supersede any activation based on old settings and immediately discover
     /// capabilities again with the newly persisted configuration.
     pub(super) fn reconfigure_lemonade(&mut self, cx: &mut Context<Self>) {
-        if self.uses_cpu_routing() {
+        if self.uses_cpu_routing() || self.saved_for_restart.is_some() {
             return; // Profile change/removal takes effect on a fresh startup only.
         }
         self.invalidate_lemonade_initialization();
@@ -998,7 +998,7 @@ impl AppView {
                 })
                 .await;
             this.update(cx, |view, cx| {
-                if view.lemonade_init_generation != generation {
+                if view.lemonade_init_generation != generation || view.saved_for_restart.is_some() {
                     return;
                 }
                 match result {

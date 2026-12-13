@@ -641,15 +641,15 @@ impl Default for ModelConfig {
 pub enum ChatDevice {
     /// Let u-forge choose based on available hardware.
     ///
-    /// Currently resolves to `gpu`; automatic selection does not score latency,
-    /// model quality, or task complexity.
+    /// Uses the GPU pin when present. Manual routing ranks eligible profiles;
+    /// automatic selection does not measure latency or power.
     #[default]
     Auto,
     /// AMD/Nvidia GPU — llamacpp GGUF models via ROCm / Vulkan / CUDA.
     Gpu,
     /// AMD NPU — FLM models via the Ryzen AI stack.
     Npu,
-    /// Host CPU — llamacpp GGUF models, lowest power.
+    /// Host CPU — llama.cpp GGUF models.
     Cpu,
 }
 
@@ -924,8 +924,8 @@ pub struct ChatConfig {
 impl ChatConfig {
     /// Return the device config that matches the current `preferred_device`.
     ///
-    /// `Auto` currently resolves to `Gpu`.  When a smarter selection policy
-    /// lands, this method is the single place to update.
+    /// Auto reads the GPU pin for compatibility. The effective route may
+    /// select a different device; use its own sampling settings at activation.
     pub fn active_device_config(&self) -> &ChatDeviceConfig {
         match self.preferred_device {
             ChatDevice::Auto | ChatDevice::Gpu => &self.gpu,
@@ -1191,7 +1191,7 @@ pub struct AppConfig {
     #[serde(skip)]
     pub source_path: Option<PathBuf>,
 
-    /// Explicit opt-in to isolated native CPU desktop chat. Absence is Legacy.
+    /// Explicit opt-in to isolated native CPU chat. Absence uses ordinary chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manual_routing_preference: Option<crate::routing_policy::ManualRoutingPreference>,
 

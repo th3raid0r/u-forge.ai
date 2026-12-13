@@ -1,4 +1,4 @@
-//! Profile compatibility and rollback fixtures for the typed CPU pilot opt-in.
+//! Profile compatibility and rollback fixtures for independent routing opt-ins.
 
 use std::io::Write as _;
 
@@ -73,6 +73,37 @@ fn edit_fixture(path: &Path, preference: Option<ManualRoutingPreference>) -> Res
     temp.persist(path)
         .context("persisting staged routing fixture")?;
     Ok(())
+}
+
+#[test]
+fn ordinary_chat_modes_preserve_effective_profiles_and_are_independent_of_the_pilot() {
+    for source in [LEGACY, CUSTOM, PACKAGED] {
+        let (_dir, path) = profile(source);
+        let mut saved = AppConfig::load(&path).unwrap();
+        let original = toml::Value::try_from(&saved).unwrap();
+        assert!(saved.chat.routing_preference.is_none());
+        for mode in [Some(PowerSaver), Some(Performance), None] {
+            let mut desired = saved.clone();
+            desired.chat.routing_preference = mode;
+            saved.persist_settings(&desired).unwrap();
+            saved = AppConfig::load(&path).unwrap();
+            assert_eq!(saved.chat.routing_preference, mode);
+            assert!(saved.manual_routing_preference.is_none());
+            let mut restored = saved.clone();
+            restored.chat.routing_preference = None;
+            assert_eq!(toml::Value::try_from(restored).unwrap(), original);
+        }
+    }
+    let (_dir, path) = profile(
+        "manual_routing_preference = 'performance'\n[chat]\nrouting_preference = 'power_saver'\n",
+    );
+    let both = AppConfig::load(&path).unwrap();
+    assert_eq!(both.chat.routing_preference, Some(PowerSaver));
+    assert_eq!(both.manual_routing_preference, Some(Performance));
+    for invalid in ["'follow_system'", "'legacy'", "false"] {
+        std::fs::write(&path, format!("[chat]\nrouting_preference = {invalid}")).unwrap();
+        assert!(AppConfig::load(&path).is_err());
+    }
 }
 
 #[test]

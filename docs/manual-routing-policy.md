@@ -1,20 +1,56 @@
-# Manual inference routing — native CPU desktop pilot
+# Manual inference routing
 
-Ordinary [Settings → Chat profile](../README.md#choose-a-chat-model) uses the
-[#114] resolver to compare downloaded chat choices, not dispatch work. It
-prefers an eligible pin within each device and compares devices independently
-of the current preference. The chooser saves only ordinary chat preferences,
-never a routing mode. Performance and Power saver are not measurements.
+## Ordinary chat
 
-The first-send gate serves one explicitly opted-in desktop cohort: private
-native CPU direct chat. Without the opt-in, startup uses existing routing,
-including configured Gufo/GPU/XDNA, Rig and external Lemonade. There is no
-broad cutover, Setup control, or OS integration.
+[Settings → Chat profile](../README.md#choose-a-chat-model) uses the [#114]
+resolver for ordinary Assistant startup, including tool-capable models.
+No opt-in is needed for the original **Legacy** behavior. To opt in outside
+Settings, close the desktop and edit the existing section of
+`$XDG_CONFIG_HOME/u-forge/u-forge.toml` (default `~/.config/u-forge/u-forge.toml`):
+
+```toml
+[chat]
+routing_preference = "power_saver" # or "performance"
+preferred_device = "auto"
+```
+
+**Rollback:** choose Legacy and save, or remove only `chat.routing_preference`
+with the app closed. Restart. Do not set the **top-level**
+`manual_routing_preference`: that opts into the separate private CPU pilot
+below and takes precedence over ordinary startup.
+
+- **Mode vs pin.** A mode ranks eligible profiles again at startup, not on
+  every turn. The two suggestions compare devices independently; pinning one
+  sets a specific device and model, not the mode. The next-launch preview
+  includes your constraints. Auto uses the GPU model pin if present. The
+  **Auto** action explicitly clears it; CPU/NPU pins still influence model
+  choice on their respective devices. Vendor/Vulkan remains independent.
+- **Availability vs readiness.** Only downloaded models with confirmed device
+  and backend evidence qualify. Refresh expired inventory before saving a
+  new selection. With no eligible route, existing manual profiles leave chat
+  unavailable, without falling through to an unrestricted picker. Choose a
+  compatible model, use Setup, or roll back. Setup distinguishes the current
+  catalog choice from the model you consent to provision. It won't provision
+  a substitute for a missing pin. Choosing a missing model for download does
+  not prove it can run. Lemonade checks the load profile on actual use.
+- **Restart boundary.** Finish or stop active chat before Save. Conflicting
+  saves leave the draft open. While a manual mode is active or staged,
+  inference settings are saved together for the next process, including
+  device/pin edits, Setup changes and rollback. The current Assistant,
+  queues and reconnects retain the launch policy. Further Settings saves
+  replace the pending draft; restart before changing Setup again. There
+  is no hot cutover or speculative warm load. Legacy-only Settings saves
+  retain the original rediscovery path.
+- **Scope.** This selects one ordinary chat profile for both direct and Rig
+  use. Tool use still requires the model's advertised capability. Embedding
+  lanes, their dispatch weights, HQ participation, reranking and speech do
+  not follow this chat preference and may still use a GPU. No reindex,
+  measured energy benefit, independent placement or overlap is implied.
 
 ## Resolver boundary
 
 `u_forge_core::routing_policy::resolve_route` receives eligible targets for
-one operation, not a list of available devices. The future caller must apply
+one operation, not a list of available devices. The caller must apply
 configuration disables and check the model, runtime eligibility, and, for
 embedding, the lane's evidenced space before passing candidates. Present but
 ineligible hardware is indistinguishable from absent hardware at this boundary;
@@ -30,7 +66,7 @@ of admission, per-device binding, or permission to load a model.
 | CPU, NPU | NPU | NPU |
 | CPU | CPU | CPU |
 
-For explicit device/model choices, the staged resolver follows chat startup:
+For explicit device/model choices, the resolver follows chat startup:
 use the pin on the preferred device if eligible; if they conflict, prefer an
 eligible route on the requested device, else keep an eligible pin. With neither
 eligible, rank the remaining eligible candidates and report the fallback. Keep
@@ -56,6 +92,9 @@ an indexing failure and does not request a rebuild or model substitution.
 Ordinary compatible CPU work must continue when no eligible NPU exists.
 
 ## Desktop opt-in and rollback
+
+**Separate native CPU pilot only.** The first-send gate below does not
+switch ordinary chat profiles.
 
 The supported profile is x86-64 Linux, with a regular XDG `u-forge.toml` and
 one exact local chat model. Close the app first. Add the top-level mode before
@@ -127,13 +166,13 @@ admitted CPU route still serving this launch. If qualification failed, close
 the app and remove the key from TOML before restarting. Remove it before
 downgrading to a binary that does not recognize it. Removal preserves unrelated values (including
 pins, lane policies and weights) but can normalize formatting and remove
-comments attached to the key. No opt-in means Legacy, not Performance.
+comments attached to the key. Without either opt-in, startup uses Legacy.
 
 ### Handoff to the admitted consumer
 
 1. Keep one [`RoutingActivation`][desktop gate] above the serving generations
    for the operation. Establish #112/#113 admission for the operation and its
-   competing paths before exposing a control. The policy gate does not acquire
+   competing paths before exposing a live switch. The policy gate does not acquire
    a fabric claim or certify drain. Do not create a second controller to bypass
    a blocked gate, or attach controls based on catalog or runtime presence.
 2. Initialize Legacy with `settle`. When `RoutingControl::changes()` reports
@@ -260,8 +299,8 @@ app-wide routing evidence.
 - Open decisions: permitted GPU-only foreground work and pin-vs-Saver
   conflicts, optional background HQ deferral/resumption and foreground HQ
   participation, AC warmth bounds, and any future change to the Legacy
-  default. Keep UI controls and runtime activation off until integration and
-  the matched current-pin [cutover checks] pass. Retain graph-only and owned
+  default. Keep live switching and any default change off until integration
+  and the matched current-pin [cutover checks] pass. Retain graph-only and owned
   live verification at cutover; offline policy fixtures are not that evidence.
 
 [#114]: https://github.com/th3raid0r/u-forge.ai/issues/114

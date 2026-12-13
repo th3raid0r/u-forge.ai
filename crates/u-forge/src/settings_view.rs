@@ -536,7 +536,7 @@ impl Render for SettingsView {
                 ),
             ))
             .child(row(
-                "NPU dispatch weight",
+                "NPU embedding weight (legacy tie-breaker)",
                 stepper(
                     "settings-npu-weight",
                     self.draft.embedding.npu_weight.to_string(),
@@ -551,7 +551,7 @@ impl Render for SettingsView {
                 ),
             ))
             .child(row(
-                "GPU dispatch weight",
+                "GPU embedding weight (legacy tie-breaker)",
                 stepper(
                     "settings-gpu-weight",
                     self.draft.embedding.gpu_weight.to_string(),
@@ -566,7 +566,7 @@ impl Render for SettingsView {
                 ),
             ))
             .child(row(
-                "CPU dispatch weight",
+                "CPU embedding weight (legacy tie-breaker)",
                 stepper(
                     "settings-cpu-weight",
                     self.draft.embedding.cpu_weight.to_string(),
