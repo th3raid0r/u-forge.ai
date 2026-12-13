@@ -319,11 +319,13 @@ impl ServiceSession {
             }
             .instrument(tracing::debug_span!("lemonade_service_exchange")),
         );
-        tokio::select! {
+        let outcome = tokio::select! {
             biased;
-            _ = cancellation.cancelled() => Err(cancellation.error()),
+            _ = cancellation.cancelled() => return Err(cancellation.error()),
             outcome = result => outcome.unwrap_or(Err(InferenceError::WorkerDropped)),
-        }
+        };
+        cancellation.check_cancelled()?;
+        outcome
     }
 }
 

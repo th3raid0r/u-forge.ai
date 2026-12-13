@@ -21,7 +21,11 @@ const WAIT: Duration = Duration::from_secs(10);
 const WARM: &str = r#"{"all_models_loaded":[{"model_name":"model","recipe":"llamacpp","device":"gpu","recipe_options":{"llamacpp_backend":"vulkan"}}]}"#;
 
 fn profile() -> LemonadeRuntimeProfile {
-    LemonadeRuntimeProfile::new("model", false, Default::default()).with_backend_profile(
+    let options = u_forge_core::lemonade::ModelLoadOptions {
+        llamacpp_backend: Some("vulkan".into()),
+        ..Default::default()
+    };
+    LemonadeRuntimeProfile::new("model", false, options).with_backend_profile(
         "llamacpp",
         Some("vulkan".into()),
         Some("gpu".into()),
@@ -110,6 +114,7 @@ async fn rig_retains_the_slot_across_tools_and_revalidates_before_resuming() {
         let mut run = start(&url, graph.clone(), queue);
         health(&listener, WARM).await;
         let (mut socket, first) = receive(&listener, "/v1/chat/completions").await;
+        graph.add_text_chunk(guardian, "Guardian keeps the bell.".into(), u_forge_core::ChunkType::Description).unwrap();
         assert_eq!(first["tools"].as_array().unwrap().len(), 5);
         assert_eq!(first["top_k"], 13);
         assert_eq!(first["enable_thinking"], true);
@@ -136,6 +141,7 @@ async fn rig_retains_the_slot_across_tools_and_revalidates_before_resuming() {
             }
         }
         assert_eq!(results.iter().filter(|s| s.contains("keyword-only fallback")).count(), 2, "{results:?}");
+        assert!(results.iter().any(|s| s.contains("Guardian keeps the bell.") && s.contains(&guardian.to_string())));
         assert!(results.iter().any(|s| s.contains("Indexing deferred")));
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         assert_eq!(graph.get_relationships(guardian).unwrap().len(), 1);
@@ -144,9 +150,12 @@ async fn rig_retains_the_slot_across_tools_and_revalidates_before_resuming() {
         let stt = LemonadeSttProvider::new(&url, "whisper", GpuResourceManager::new());
         let error = stt.transcribe(vec![1], "test.wav").await.unwrap_err();
         assert!(matches!(error.downcast_ref::<InferenceError>(), Some(InferenceError::FabricBusy)));
-        health(&listener, r#"{"all_models_loaded":[]}"#).await;
+        // Same name, wrong device: the next call must reload, not send a
+        // per-request device override or reuse catalog identity.
+        health(&listener, &WARM.replace("vulkan", "cpu").replace("gpu", "cpu")).await;
         let (mut load, body) = receive(&listener, "/v1/load").await;
         assert_eq!(body["model_name"], "model");
+        assert_eq!(body["llamacpp_backend"], "vulkan");
         reply(&mut load,"application/json",r#"{"status":"success","model_name":"model"}"#,0).await;
         let (mut answer, request) = receive(&listener, "/v1/chat/completions").await;
         assert!(request["messages"].to_string().contains("keyword-only fallback"));

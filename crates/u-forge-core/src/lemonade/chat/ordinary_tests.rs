@@ -137,17 +137,58 @@ async fn stopped_direct_run_drains_before_replacement_activation_or_bulk() {
     .unwrap();
 }
 
+fn queue(listener: &TcpListener) -> crate::queue::InferenceQueue {
+    InferenceQueueBuilder::new()
+        .with_provider(BuiltProvider {
+            provider: ProviderSlot::Chat(Box::new(provider(listener))),
+            name: "chat".into(),
+            capability: Capability::TextGeneration,
+            weight: 1,
+        })
+        .build()
+}
+
+#[tokio::test]
+async fn cancelled_queued_first_token_wait_does_not_release_to_a_new_queue() {
+    let _serial = SHARED_OWNER_TEST.lock().await;
+    timeout(WAIT, async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let old = queue(&listener);
+        let mut job = old.submit_generate_stream(prompt()).unwrap();
+        let mut socket = streaming(&listener, "", FINAL).await;
+        job.cancel();
+        assert!(matches!(
+            job.completion.await,
+            Err(InferenceError::Cancelled)
+        ));
+        assert!(job.stream.recv().await.is_none());
+        drop(old);
+
+        let new = queue(&listener);
+        let mut next = new.submit_generate_stream(prompt()).unwrap();
+        let serving = provider(&listener).runtime.connection().serving_admission();
+        while serving.owner().pending_count() == 0 {
+            tokio::task::yield_now().await;
+        }
+        assert!(poll!(Box::pin(listener.accept())).is_pending());
+        socket.write_all(FINAL.as_bytes()).await.unwrap();
+        let _second = streaming(&listener, FINAL, "").await;
+        assert_eq!(
+            next.stream.recv().await.unwrap().unwrap(),
+            StreamToken::FinishReason("stop".into())
+        );
+        next.completion.await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn queued_stream_holds_through_http_end_then_allows_queued_completion() {
     let _serial = SHARED_OWNER_TEST.lock().await;
     timeout(WAIT, async {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let queue = InferenceQueueBuilder::new().with_provider(BuiltProvider {
-            provider: ProviderSlot::Chat(Box::new(provider(&listener))),
-            name: "chat".into(),
-            capability: Capability::TextGeneration,
-            weight: 1,
-        }).build();
+        let queue = queue(&listener);
         let mut job = queue.submit_generate_stream(prompt()).unwrap();
         let mut socket = streaming(&listener, &format!("{DELTA}{FINAL}"), "\n").await;
         assert_eq!(job.stream.recv().await.unwrap().unwrap(), StreamToken::Content("first".into()));
@@ -282,6 +323,36 @@ async fn abandoned_gpu_transcription_holds_off_speech_and_generation_until_body_
         let (loaded, ()) = tokio::join!(activate, json(&listener, "/v1/health", WARM));
         assert!(!loaded.unwrap());
     }).await.unwrap();
+}
+
+#[tokio::test]
+async fn ordinary_terminal_accepts_one_split_proxy_duplicate_but_no_late_tool_data() {
+    const FIRST: &[u8] = b"data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\ndata: [DO";
+    for (tail, valid) in [
+        ("NE]\n\ndata: [DONE]\n\n", true),
+        ("NE]\n\ndata: [DONE]\n\ndata: [DONE]\n\n", false),
+        (
+            "NE]\n\ndata: {\"choices\":[{\"delta\":{\"tool_calls\":[]}}]}\n\n",
+            false,
+        ),
+    ] {
+        let (provider, server) = super::tests::mock_stream_provider(
+            vec![(Duration::ZERO, FIRST), (Duration::ZERO, tail.as_bytes())],
+            Default::default(),
+            None,
+        )
+        .await;
+        let mut stream = provider.complete_stream(prompt());
+        assert!(matches!(
+            stream.recv().await,
+            Some(Ok(StreamToken::FinishReason(_)))
+        ));
+        match (valid, stream.recv().await) {
+            (true, None) | (false, Some(Err(_))) => {}
+            (_, other) => panic!("unexpected stream disposition: {other:?}"),
+        }
+        server.await.unwrap();
+    }
 }
 
 #[tokio::test]

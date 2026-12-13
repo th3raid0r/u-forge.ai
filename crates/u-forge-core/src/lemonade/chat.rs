@@ -518,8 +518,12 @@ impl LemonadeChatProvider {
                 _ = cancellation.cancelled() => (),
                 _ = tx.closed() => (),
                 _ = async {
-                    if let Err(error) = provider.drive_stream(req, lease.as_ref().map(|lease| &lease.session), &cancellation, publisher).await {
-                        let _ = tx.send(Err(error)).await;
+                    let session = lease.as_ref().map(|lease| &lease.session);
+                    if let Err(error) = provider.drive_stream(req, session, &cancellation, publisher).await
+                        && let Ok(slot) = tx.reserve().await
+                        && let Ok(_publish) = cancellation.dispatch_permit()
+                    {
+                        slot.send(Err(error));
                     }
                 } => (),
             }
@@ -689,27 +693,52 @@ async fn stream_response(
     .await
     .context("Timed out waiting for chat response headers")?
     .context("Stream init failed")?;
+    // Rig's HTTP adapter exposes a bounded event stream, not the socket.
+    // Preserve the provider's status and SSE media-type checks here.
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|header| header.to_str().ok())
+        .and_then(|value| value.parse::<mime_guess::Mime>().ok());
+    anyhow::ensure!(
+        response.status() == reqwest::StatusCode::OK
+            && content_type.is_some_and(|mime| mime.essence_str() == "text/event-stream"),
+        "Unexpected Lemonade chat response status or content type"
+    );
     let mut decoder = SseDecoder::default();
     let mut bytes = response.bytes_stream();
     let mut semantic_seen = false;
     let mut finished = false;
     let mut done = false;
+    let mut allow_duplicate = false;
     let mut publish = true;
     // The service contract is a final choice, [DONE] and complete HTTP body.
     // Delivery stops independently; never drop a live body on a blocked send.
     while let Some(chunk) =
         read_stream_chunk(&mut bytes, &timeouts, first_token_deadline, semantic_seen).await?
     {
-        for mut event in decoder.push(&chunk) {
+        for event in decoder.push(&chunk) {
+            const CANONICAL_DONE: &[u8] = b"data: [DONE]\n\n";
+            if done {
+                // The pinned proxy can append a second canonical marker if
+                // its upstream callback split the first one. Nothing else
+                // (including tokenless tool deltas) may follow a terminal.
+                anyhow::ensure!(
+                    allow_duplicate && event == CANONICAL_DONE,
+                    "Chat data after stream terminator"
+                );
+                allow_duplicate = false;
+                continue;
+            }
             match decode_sse_event(&event)? {
                 SseEvent::Done => {
-                    anyhow::ensure!(finished && !done, "Unexpected chat stream terminator");
+                    anyhow::ensure!(finished, "Unexpected chat stream terminator");
                     done = true;
+                    allow_duplicate = event == CANONICAL_DONE;
                 }
                 SseEvent::Tokens(tokens) => {
                     semantic_seen |= !tokens.is_empty();
                     for token in tokens {
-                        anyhow::ensure!(!done, "Chat data after stream terminator");
                         match &token {
                             StreamToken::FinishReason(reason) => {
                                 anyhow::ensure!(
@@ -735,7 +764,6 @@ async fn stream_response(
                 // Rig correlates and executes tools. Don't turn its logical
                 // finish into physical completion: its body stays open until
                 // the transport has consumed and validated the entire response.
-                event.extend_from_slice(b"\n\n");
                 publish = tokio::select! {
                     biased;
                     _ = wire.discard_output.cancelled() => false,
@@ -761,8 +789,9 @@ impl SseDecoder {
         self.buffer.extend_from_slice(bytes);
         let mut events = Vec::new();
         while let Some((start, length)) = event_boundary(&self.buffer) {
-            events.push(self.buffer[..start].to_vec());
-            self.buffer.drain(..start + length);
+            // Preserve original framing for Rig and the proxy's exact
+            // duplicate-marker exception.
+            events.push(self.buffer.drain(..start + length).collect());
         }
         events
     }

@@ -1,0 +1,53 @@
+# Ordinary Lemonade generation and speech
+
+`LemonadeConnection::serving_admission()` is the execution owner. A fresh URL,
+client, provider, queue, model or device preference is **not** an independent
+fabric. This is an application ordering guarantee, not proof of engine idle,
+placement, user-search overlap or a performance improvement. The stricter
+[owned routes and recovery checks](fabric-admission.md) remain separate.
+
+## Request order
+
+1. For coordinated chat, wait for the profile gate **before** requesting the
+   generation grant. Under that grant, consult live health and, if necessary,
+   change the profile through the service. Same-model changes use `/load`;
+   changing the model can release the previous owned slot. A scheduling
+   handoff alone never requests an unload. Startup and picker activation end
+   here; replacing the picker operation supersedes its wait.
+2. Pass the grant along with the profile lease into queued generation or the
+   typed direct/Rig run. An unprofiled provider takes its own grant. Do not
+   wrap these providers in another worker-level acquire. Each POST has a
+   separate handoff to the existing bounded transport driver. Speech uses
+   the same table; GPU STT tries once instead of waiting behind generation.
+3. Logical cancellation or receiver loss stops publication. The transport
+   retains the claim while draining the **same** exchange. Acknowledged slot
+   changes still count during drain, but do not authorize another request.
+   Missing or ambiguous completion, including drain expiry, fences conflicting
+   work. There is no ordinary automatic fence reset: a fresh connection,
+   health response or elapsed time cannot establish recovery.
+
+A synchronous service response must be complete and decoded. Streaming requires
+an ordered final choice, `[DONE]` and clean response-body end. The pinned proxy
+can append one duplicate canonical marker when the original was split. Neither
+Rig's final logical delta nor dropping a stream is settlement. The compatibility
+GPU guards still model the existing device-facing behavior; they are not
+quiescence evidence. Retire them only after all integrated callers demonstrate
+equivalent speech rejection, generation lifetime and tool cancellation.
+
+## Tools
+
+Rig builds the OpenAI request, runs hooks and correlates the full tool set.
+Its HTTP adapter keeps the service body under core ownership while forwarding
+bounded SSE events. Replace this adapter when the upstream run API exposes
+cancellable, backpressured delivery **and** independent transport settlement.
+
+The ordinary route cannot yet prove an eligible resident child on a paused
+reservation. Hybrid and semantic tools therefore use the existing FTS-only
+pipeline, say so in their results, and never start a cold load or wait on
+that reservation. Resume checks live profile authority again. Replace this
+fallback only with a qualified, explicitly lent child, not an independent
+user search. Mutations commit through their normal validated tools and report
+indexing as deferred. Changed IDs are coalesced for cancellable reindexing
+after Rig releases its grant, before the joined run ends. Cancellation or a
+failed index can leave committed edits awaiting indexing; this is not a
+persistent job queue.
