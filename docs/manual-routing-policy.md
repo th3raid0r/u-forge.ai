@@ -68,6 +68,21 @@ fields remain in the document but are still rejected by the live loader.
 Any future release that persists the key must remove it before returning the
 profile to a binary whose strict loader does not recognize it.
 
+## Desktop staging boundary
+
+The desktop slice targets a session-only Settings control, separate from saving
+`AppConfig`. Do not pass Settings a control until the serving consumer can
+honor every choice, including Legacy, through shared admission for the shown
+operation. Existing setup/discovery, catalog presence and the current queue
+handles do not establish that contract.
+
+The handoff has two distinct steps: drain active work at the actual serving
+boundary, then revalidate and install the latest requested route before
+reopening dispatch. A selection alone is not a running model. If no eligible
+route survives, the consumer must withhold that capability (or stage), rather
+than dispatching an old route under the new mode. A failed transition is not
+a successful application or a signal to clear an admission fence.
+
 ## Integration and release gates
 
 - [#112] and [#113] must wire the eligible-operation/activation boundary and
