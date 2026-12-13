@@ -331,8 +331,6 @@ pub async fn rechunk_and_embed_with_cancellation(
     object_id: crate::types::ObjectId,
     cancellation: CancellationToken,
 ) -> Result<usize> {
-    use crate::types::ChunkType;
-
     if cancellation.is_cancelled() {
         return Err(cancellation.error().into());
     }
@@ -348,21 +346,18 @@ pub async fn rechunk_and_embed_with_cancellation(
         .storage
         .prepare_rechunk(object_id, standard, hq.map(|(_, space)| space))?;
 
-    let chunks: Vec<_> = crate::text::split_text_with_counts(access.text())
-        .into_iter()
-        .map(|(piece, token_count)| {
-            crate::TextChunk::with_token_count(
-                object_id,
-                piece,
-                ChunkType::Description,
-                token_count,
-            )
-        })
-        .collect();
-
-    let standard_vectors = embed_rechunked(queue, &chunks, &cancellation).await?;
+    let chunks = prepare_rechunk_chunks(object_id, access.text());
+    let standard_vectors = queue
+        .embed_bulk_with_cancellation(chunks.iter().map(clone_chunk_content), cancellation.clone())
+        .await?;
     let hq_vectors = if let Some(hq_queue) = hq_queue.filter(|_| access.has_hq_writer()) {
-        match embed_rechunked(hq_queue, &chunks, &cancellation).await {
+        match hq_queue
+            .embed_bulk_with_cancellation(
+                chunks.iter().map(clone_chunk_content),
+                cancellation.clone(),
+            )
+            .await
+        {
             Ok(vectors) => Some(vectors),
             Err(error) => {
                 cancellation.check_cancelled()?;
@@ -411,21 +406,22 @@ fn verified_space(
     ))
 }
 
-async fn embed_rechunked(
-    queue: &InferenceQueue,
-    chunks: &[crate::TextChunk],
-    cancellation: &CancellationToken,
-) -> Result<Vec<Vec<f32>>> {
-    let mut embeddings = Vec::with_capacity(chunks.len());
-    for chunk in chunks {
-        embeddings.push(
-            queue
-                .submit_embed_with_cancellation(&chunk.content, cancellation.clone())
-                .await?,
-        );
-    }
-    cancellation.check_cancelled()?;
-    Ok(embeddings)
+fn prepare_rechunk_chunks(object_id: crate::types::ObjectId, text: &str) -> Vec<crate::TextChunk> {
+    crate::text::split_text_with_counts(text)
+        .into_iter()
+        .map(|(piece, token_count)| {
+            crate::TextChunk::with_token_count(
+                object_id,
+                piece,
+                crate::types::ChunkType::Description,
+                token_count,
+            )
+        })
+        .collect()
+}
+
+fn clone_chunk_content(chunk: &crate::TextChunk) -> String {
+    chunk.content.clone()
 }
 
 /// Embed all un-embedded chunks in `graph` using `queue`.
@@ -499,10 +495,10 @@ pub async fn embed_all_chunks_with_cancellation(
     };
 
     let total = chunks_to_embed.len();
-    let texts: Vec<String> = chunks_to_embed.iter().map(|c| c.content.clone()).collect();
+    let texts = chunks_to_embed.iter().map(clone_chunk_content);
 
     match queue
-        .embed_backfill_with_cancellation(texts, cancellation.clone())
+        .embed_bulk_with_cancellation(texts, cancellation.clone())
         .await
     {
         Err(_) if cancellation.is_cancelled() => Err(cancellation.error().into()),
@@ -851,12 +847,17 @@ mod tests {
 
     fn counting_queue(provider: &Arc<CountingEmbeddingProvider>) -> InferenceQueue {
         InferenceQueueBuilder::new()
-            .with_provider(BuiltProvider {
-                name: "counting-embed".into(),
-                capability: Capability::Embedding,
-                provider: ProviderSlot::Embedding(provider.clone()),
-                weight: 100,
-            })
+            .with_providers(
+                ["primary", "compatible alternative"]
+                    .into_iter()
+                    .map(|name| BuiltProvider {
+                        name: name.into(),
+                        capability: Capability::Embedding,
+                        provider: ProviderSlot::Embedding(provider.clone()),
+                        weight: 100,
+                    })
+                    .collect(),
+            )
             .build()
     }
 
@@ -1114,6 +1115,63 @@ mod tests {
             (1, 0, 1)
         );
         assert_eq!(graph.get_stats().unwrap().embedded_count, 0);
+    }
+
+    #[tokio::test]
+    async fn rechunk_batches_the_hq_tail_without_publishing_standard_on_supersession() {
+        let (graph, _tmp) = make_graph();
+        let node = ObjectBuilder::location("New harbor".into())
+            .add_to_graph(&graph)
+            .unwrap();
+        let old = graph
+            .add_text_chunk(node, "Original reef".into(), ChunkType::Description)
+            .unwrap()[0];
+        let standard = make_embed_queue();
+        let old_vector = vec![1.0; EMBEDDING_DIMENSIONS];
+        graph
+            .upsert_chunk_embedding(standard.embedding_space().unwrap(), old, &old_vector)
+            .unwrap();
+        let cancellation = CancellationToken::new();
+        let started = Arc::new(Semaphore::new(0));
+        let release = Arc::new(Semaphore::new(0));
+        let hq = InferenceQueueBuilder::new()
+            .with_provider(BuiltProvider {
+                name: "delayed HQ batch".into(),
+                capability: Capability::Embedding,
+                provider: ProviderSlot::Embedding(Arc::new(LateEmbeddingProvider {
+                    dimensions: HIGH_QUALITY_EMBEDDING_DIMENSIONS,
+                    started: started.clone(),
+                    release: release.clone(),
+                    cancellation: Some(cancellation.clone()),
+                })),
+                weight: 100,
+            })
+            .build();
+        let observe_hq = async {
+            tokio::time::timeout(std::time::Duration::from_secs(2), started.acquire())
+                .await
+                .expect("HQ tail must enter the batch endpoint")
+                .unwrap()
+                .forget();
+            assert_eq!(standard.stats().counters.succeeded, 1);
+            assert_eq!(graph.get_text_chunks(node).unwrap()[0].id, old);
+            assert_eq!(graph.get_stats().unwrap().embedded_hq_count, 0);
+            release.add_permits(1); // The fixture supersedes before returning a vector.
+        };
+        let (outcome, ()) = tokio::join!(
+            rechunk_and_embed_with_cancellation(&graph, &standard, Some(&hq), node, cancellation),
+            observe_hq,
+        );
+        assert!(matches!(
+            outcome
+                .unwrap_err()
+                .downcast_ref::<crate::queue::InferenceError>(),
+            Some(crate::queue::InferenceError::Superseded)
+        ));
+        assert_eq!(graph.search_chunks_fts("reef", 5).unwrap()[0].0, old);
+        let stats = graph.get_stats().unwrap();
+        assert_eq!((stats.embedded_count, stats.embedded_hq_count), (1, 0));
+        assert_eq!(hq.stats().counters.superseded, 1);
     }
 
     #[tokio::test]
@@ -1410,7 +1468,6 @@ mod tests {
                     .build()
             };
             let queue = make_queue(started.clone(), release.clone());
-            let newer_queue = make_queue(Arc::new(Semaphore::new(0)), Arc::new(Semaphore::new(4)));
             let space = queue.embedding_space().unwrap();
             let vector = vec![1.0; EMBEDDING_DIMENSIONS];
             graph.upsert_chunk_embedding(space, old, &vector).unwrap();
@@ -1434,9 +1491,20 @@ mod tests {
                         .unwrap();
                 }
                 let expected = if matches!(change, "chunks" | "node and chunks") {
-                    // A second queue and an independent parent token (as with editor/agent work).
-                    rechunk_and_embed(&other, &newer_queue, None, node)
-                        .await
+                    // An independent SQLite writer with precomputed fixture vectors can
+                    // publish while inference is paused, without inventing another pool.
+                    let access = other.storage.prepare_rechunk(node, space, None).unwrap();
+                    let chunks = prepare_rechunk_chunks(node, access.text());
+                    let vectors = vec![vector.clone(); chunks.len()];
+                    other
+                        .storage
+                        .replace_rechunked_node(
+                            &access,
+                            &chunks,
+                            &vectors,
+                            None,
+                            &CancellationToken::new(),
+                        )
                         .unwrap();
                     let new = other.get_text_chunks(node).unwrap()[0].id;
                     assert_ne!(new, old);

@@ -17,8 +17,8 @@ use super::jobs::{
 use super::telemetry::QueueMetrics;
 use super::weighted::WeightedEmbedDispatcher;
 use super::workers::{
-    run_embed_worker, run_llm_stream_worker, run_llm_worker, run_rerank_worker,
-    run_transcribe_worker, run_tts_worker,
+    run_llm_stream_worker, run_llm_worker, run_rerank_worker, run_transcribe_worker,
+    run_tts_worker, spawn_embed_worker,
 };
 
 /// Collected information for a single embedding worker, deferred until the
@@ -221,9 +221,7 @@ impl RegistrationState {
         for (spec, queue, ewma_us) in workers {
             let dispatcher = Arc::clone(&embed_dispatcher);
             debug!(name = %spec.name, "Spawning embed worker");
-            tokio::spawn(async move {
-                run_embed_worker(queue, spec.provider, spec.name, ewma_us, dispatcher).await;
-            });
+            spawn_embed_worker(queue, spec.provider, spec.name, ewma_us, dispatcher);
         }
 
         RegistrationOutput {

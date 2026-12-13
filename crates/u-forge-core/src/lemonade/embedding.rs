@@ -225,11 +225,11 @@ impl EmbeddingProvider for LemonadeProvider {
 
         let resp = self.request(req).await?;
 
-        resp.data
-            .into_iter()
-            .next()
-            .map(|e| e.embedding)
-            .ok_or_else(|| anyhow!("Lemonade Server returned no embedding in response"))
+        let [item]: [Embedding; 1] = resp.data.try_into().map_err(|_| {
+            anyhow!("Lemonade Server did not return exactly one embedding for the input")
+        })?;
+        anyhow::ensure!(item.index == 0, "Invalid singleton embedding index");
+        Ok(item.embedding)
     }
 
     async fn embed_batch(&self, texts: Vec<String>) -> Result<Vec<Vec<f32>>> {
@@ -320,5 +320,101 @@ mod tests {
         assert!(order_batch_response(vec![item(0, 10.0)], 2).is_none());
         assert!(order_batch_response(vec![item(0, 10.0), item(0, 20.0)], 2).is_none());
         assert!(order_batch_response(vec![item(0, 10.0), item(2, 20.0)], 2).is_none());
+    }
+
+    #[tokio::test]
+    async fn queued_bulk_preserves_http_batches_order_and_sequential_fallback() {
+        use crate::lemonade::{BuiltProvider, Capability, ProviderSlot};
+        use crate::queue::{CancellationToken, InferenceQueueBuilder};
+        use serde_json::{Value, json};
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+        let texts = (0..35).map(|i| i.to_string()).collect::<Vec<_>>();
+        let mut expected = vec![
+            vec!["dimension probe".to_owned()],
+            texts[..32].to_vec(),
+            texts[32..].to_vec(),
+        ];
+        expected.extend(texts[32..].iter().map(|text| vec![text.clone()]));
+        // Last request checks the error path for a malformed singleton, which
+        // is never a valid ordered fallback result.
+        expected.push(vec!["35".into()]);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = async {
+            for (call, input) in expected.into_iter().enumerate() {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut socket = BufReader::new(socket);
+                let mut line = String::new();
+                socket.read_line(&mut line).await.unwrap();
+                assert_eq!(line, "POST /v1/embeddings HTTP/1.1\r\n");
+                let mut content_length = None;
+                loop {
+                    line.clear();
+                    assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some((key, length)) = line.split_once(':')
+                        && key.eq_ignore_ascii_case("content-length")
+                    {
+                        content_length = Some(length.trim().parse().unwrap());
+                    }
+                }
+                let mut request = vec![0; content_length.unwrap()];
+                socket.read_exact(&mut request).await.unwrap();
+                let request: Value = serde_json::from_slice(&request).unwrap();
+                assert_eq!(request["model"], "mock");
+                assert_eq!(request["input"], json!(input), "request {call}");
+                let data = input
+                    .iter()
+                    .enumerate()
+                    .rev() // Backends need not send results in input order.
+                    .map(|(index, text)| {
+                        let index = match call {
+                            2 => 0, // Tail response has duplicate indexes.
+                            6 => 1, // Invalid index on a singleton.
+                            _ => index,
+                        };
+                        let value = text.parse::<f32>().unwrap_or(0.0);
+                        json!({"object": "embedding", "index": index, "embedding": [value]})
+                    })
+                    .collect::<Vec<_>>();
+                let body = json!({"object": "list", "model": "mock", "data": data,
+                    "usage": {"prompt_tokens": 0, "total_tokens": 0}});
+                let body = body.to_string();
+                socket.get_mut().write_all(format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len(),
+                ).as_bytes()).await.unwrap();
+            }
+        };
+        let client = async {
+            let provider = Arc::new(
+                LemonadeProvider::new(&format!("http://{addr}/v1"), "mock")
+                    .await
+                    .unwrap(),
+            );
+            let queue = InferenceQueueBuilder::new()
+                .with_provider(BuiltProvider {
+                    name: "HTTP fixture".into(),
+                    capability: Capability::Embedding,
+                    provider: ProviderSlot::Embedding(provider.clone()),
+                    weight: 10,
+                })
+                .build();
+            let vectors = queue
+                .embed_bulk_with_cancellation(texts.into_iter(), CancellationToken::new())
+                .await
+                .unwrap();
+            assert_eq!(vectors, (0..35).map(|i| vec![i as f32]).collect::<Vec<_>>());
+            assert_eq!(queue.stats().counters.succeeded, 2);
+            assert!(provider.embed("35").await.is_err());
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(server, client);
+        })
+        .await
+        .expect("HTTP fixture did not observe the exact request sequence");
     }
 }

@@ -367,15 +367,9 @@ impl<T> OneShotReporter<T> {
         device_name: &str,
         stolen: bool,
     ) -> Option<Self> {
-        if context.cancellation.is_cancelled() {
-            let error = context.cancellation.error();
+        if let Some(error) = pending_one_shot_cancellation(&context, &response) {
             record_pending_cancellation(&context, capability, device_name, &error);
             let _ = response.send(Err(error));
-            return None;
-        }
-        if response.is_closed() {
-            let error = context.on_receiver_drop();
-            record_pending_cancellation(&context, capability, device_name, &error);
             return None;
         }
 
@@ -387,6 +381,28 @@ impl<T> OneShotReporter<T> {
             span,
             started_at,
         })
+    }
+
+    /// Retire a job that no worker will start, without recording service.
+    pub(super) fn retire_pending(
+        context: JobContext,
+        response: oneshot::Sender<InferenceResult<T>>,
+        capability: &'static str,
+    ) {
+        let error = if let Some(error) = pending_one_shot_cancellation(&context, &response) {
+            record_pending_cancellation(&context, capability, "", &error);
+            error
+        } else {
+            context.metrics.worker_dropped();
+            tracing::info!(
+                job_id = context.id,
+                capability,
+                outcome = "worker_dropped",
+                "Inference dispatcher retired before provider invocation"
+            );
+            InferenceError::WorkerDropped
+        };
+        let _ = response.send(Err(error));
     }
 
     pub(super) fn cancellation(&self) -> &CancellationToken {
@@ -433,6 +449,17 @@ impl<T> OneShotReporter<T> {
             .finished(&result.as_ref().map(|_| ()), service_us);
         finish_queue_span(&self.span, result, service_us);
     }
+}
+
+fn pending_one_shot_cancellation<T>(
+    context: &JobContext,
+    response: &oneshot::Sender<InferenceResult<T>>,
+) -> Option<InferenceError> {
+    context
+        .cancellation
+        .check_cancelled()
+        .err()
+        .or_else(|| response.is_closed().then(|| context.on_receiver_drop()))
 }
 
 impl<T> Drop for OneShotReporter<T> {
