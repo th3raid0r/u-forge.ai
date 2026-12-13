@@ -5,8 +5,8 @@ use u_forge_core::{
     AppConfig, ChatDevice, ModelLoadOptions,
     config::ModelLoadParams,
     lemonade::{
-        CatalogModel, InstalledBackend, LemonadeConnection, LemonadeServerCatalog,
-        system_info::AmdDevices,
+        CatalogModel, GpuResourceManager, InstalledBackend, LemonadeConnection,
+        LemonadeServerCatalog, system_info::AmdDevices,
     },
 };
 
@@ -53,7 +53,11 @@ async fn startup_pickers(
     listener.set_nonblocking(true).unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
     let connection = Arc::new(LemonadeConnection::external(&url).unwrap());
-    let early = prepare_lemonade_chat(connection.clone(), &catalog, config);
+    let manager = GpuResourceManager::new();
+    let early = prepare_lemonade_chat(connection.clone(), &catalog, config, manager.clone());
+    if let Some(provider) = &early.provider {
+        assert!(Arc::ptr_eq(provider.gpu.as_ref().unwrap(), &manager));
+    }
     let activation = activate_lemonade_capabilities(
         connection.clone(),
         catalog,
@@ -68,20 +72,15 @@ async fn startup_pickers(
     );
     assert!(!activation.queue.has_embedding());
     assert!(activation.hq_queue.is_none());
-    let late = LemonadeChatActivation {
-        provider: activation.chat_provider,
-        models: activation.llm_models,
-        preferred_idx: activation.preferred_idx,
-        runtime: activation.runtime,
-    };
-    for chat in [&early, &late] {
+    let pickers = [early, activation.chat];
+    for chat in &pickers {
         assert!(Arc::ptr_eq(chat.runtime.connection(), &connection));
         assert_eq!(
             chat.provider.as_ref().map(|p| &p.model),
             chat.models.get(chat.preferred_idx).map(|m| &m.model_id)
         );
     }
-    [early, late]
+    pickers
 }
 
 async fn startup_profiles(

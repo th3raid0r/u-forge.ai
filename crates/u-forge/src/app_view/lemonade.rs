@@ -22,10 +22,7 @@ struct LemonadeMetadata {
 struct LemonadeActivation {
     queue: u_forge_core::queue::InferenceQueue,
     hq_queue: Option<u_forge_core::queue::InferenceQueue>,
-    chat_provider: Option<LemonadeChatProvider>,
-    llm_models: Vec<AvailableModel>,
-    preferred_idx: usize,
-    runtime: Arc<LemonadeRuntime>,
+    chat: LemonadeChatActivation,
 }
 
 struct LemonadeChatActivation {
@@ -173,6 +170,7 @@ fn prepare_lemonade_chat(
     connection: Arc<LemonadeConnection>,
     catalog: &LemonadeServerCatalog,
     app_config: &AppConfig,
+    gpu_manager: Arc<GpuResourceManager>,
 ) -> LemonadeChatActivation {
     let selector = ModelSelector::new(catalog, &app_config.models, &app_config.embedding);
     let all_llm = selector.chat_picker_models(&app_config.chat.preferred_device);
@@ -230,7 +228,6 @@ fn prepare_lemonade_chat(
             )
         })
         .collect::<Vec<_>>();
-    let gpu_manager = GpuResourceManager::new();
     let provider = picker_provider(&connection, all_llm.get(preferred_idx), gpu_manager);
     LemonadeChatActivation {
         provider,
@@ -328,76 +325,16 @@ async fn activate_lemonade_capabilities(
         None
     };
 
-    let all_llm = selector.chat_picker_models(&app_config.chat.preferred_device);
-    let (preferred_idx, selection_diagnostic) =
-        preferred_chat(&all_llm, &catalog, &app_config.chat);
-    let llm_models = all_llm
-        .iter()
-        .enumerate()
-        .map(|(index, selected)| {
-            let device_config = chat_device_config_for_model(&app_config.chat, selected).clone();
-            let configured_generation = device_config
-                .max_tokens
-                .map(|value| value as usize)
-                .unwrap_or(app_config.chat.response_reserve);
-            let mut effective_limits = selected
-                .reconcile_chat_limits(configured_generation, configured_generation)
-                .map_err(|error| tracing::warn!(%error, "chat context is unusable"))
-                .ok();
-            let context = effective_limits
-                .as_ref()
-                .map_or(usize::MAX, |limits| limits.context);
-            let (agent_budget, invalid_agent_budget) = match app_config
-                .chat
-                .agent
-                .reconcile(context, app_config.chat.max_tool_turns)
-            {
-                Ok(budget) => (budget, None),
-                Err(error) => {
-                    tracing::warn!(%error, "agent budget configuration is unusable");
-                    let fallback = u_forge_core::AgentBudgetConfig::default()
-                        .reconcile(context, app_config.chat.max_tool_turns)
-                        .expect("safe fallback agent budget reconciles");
-                    (
-                        fallback,
-                        Some(format!(
-                            "invalid agent budget configuration ({error}); safe defaults applied"
-                        )),
-                    )
-                }
-            };
-            if let Some(limits) = &mut effective_limits {
-                limits.diagnostics.extend(agent_budget.diagnostics.clone());
-                limits.diagnostics.extend(invalid_agent_budget);
-            }
-            if index == preferred_idx
-                && let (Some(limits), Some(diagnostic)) =
-                    (&mut effective_limits, &selection_diagnostic)
-            {
-                limits.diagnostics.push(diagnostic.clone());
-            }
-            AvailableModel::from(selected).with_chat_profile(
-                device_config,
-                effective_limits,
-                app_config.chat.max_tool_turns,
-                agent_budget,
-            )
-        })
-        .collect::<Vec<_>>();
-
-    let chat_provider = picker_provider(&connection, all_llm.get(preferred_idx), gpu_manager);
+    let chat = prepare_lemonade_chat(connection, &catalog, &app_config, gpu_manager);
     tracing::debug!(
-        llm_count = all_llm.len(),
-        preferred_idx,
+        llm_count = chat.models.len(),
+        preferred_idx = chat.preferred_idx,
         "Lemonade capability activation complete"
     );
     Ok(LemonadeActivation {
         queue,
         hq_queue,
-        chat_provider,
-        llm_models,
-        preferred_idx,
-        runtime: Arc::new(LemonadeRuntime::from_connection(connection)),
+        chat,
     })
 }
 
@@ -1040,6 +977,7 @@ impl AppView {
             metadata.connection.clone(),
             &metadata.catalog,
             &self.state.app_config,
+            GpuResourceManager::new(),
         );
         if let Some(provider) = chat.provider {
             self.chat_panel.update(cx, |panel, _cx| {
@@ -1117,14 +1055,10 @@ impl AppView {
         let LemonadeActivation {
             queue,
             hq_queue,
-            chat_provider,
-            llm_models,
-            preferred_idx,
-            runtime,
+            chat,
         } = activation;
         let has_embedding =
             queue.has_embedding() || hq_queue.as_ref().is_some_and(|queue| queue.has_embedding());
-        let has_chat = chat_provider.is_some();
         self.state
             .replace_embedding_queues(queue.clone(), hq_queue.clone());
         let hq_arc = hq_queue.clone().map(Arc::new);
@@ -1132,9 +1066,9 @@ impl AppView {
             panel.set_queues(Some(queue.clone()), hq_queue);
         });
 
-        if has_chat {
+        if let Some(provider) = chat.provider {
             match GraphAgent::new_with_connection(
-                runtime.connection().clone(),
+                chat.runtime.connection().clone(),
                 self.state.graph.clone(),
                 Arc::new(queue),
                 hq_arc,
@@ -1145,15 +1079,12 @@ impl AppView {
                     .update(cx, |panel, _cx| panel.set_agent(agent)),
                 Err(error) => eprintln!("GraphAgent init failed: {error}"),
             }
-        }
-
-        if let Some(provider) = chat_provider {
             self.chat_panel.update(cx, |panel, _cx| {
                 panel.set_provider(
                     provider,
-                    llm_models,
-                    preferred_idx,
-                    runtime,
+                    chat.models,
+                    chat.preferred_idx,
+                    chat.runtime,
                     self.state.app_config.chat.reasoning_control,
                 );
             });
@@ -1433,7 +1364,8 @@ mod tests {
         let activation = |catalog: &LemonadeServerCatalog, config: &AppConfig| {
             let connection =
                 Arc::new(LemonadeConnection::external("http://127.0.0.1:1/v1").unwrap());
-            let chat = prepare_lemonade_chat(connection, catalog, config);
+            let chat =
+                prepare_lemonade_chat(connection, catalog, config, GpuResourceManager::new());
             chat.models[chat.preferred_idx].clone()
         };
         // Installed AMD software is not evidence of usable AMD hardware.
