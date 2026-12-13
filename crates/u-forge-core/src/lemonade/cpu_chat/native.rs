@@ -80,7 +80,8 @@ impl Session {
             diagnostics: Vec::new(),
         };
         let session = Self {
-            launcher: EmbeddedLemonade::launch_isolated(router, data, port, root).await?,
+            launcher: EmbeddedLemonade::launch_isolated(router, data, port, root, &cancellation)
+                .await?,
             routing: Mutex::new(None),
             executor: tokio::runtime::Handle::current(),
         };
