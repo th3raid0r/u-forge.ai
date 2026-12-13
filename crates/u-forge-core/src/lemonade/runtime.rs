@@ -5,11 +5,19 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result, anyhow};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
-use crate::config::ReasoningControl;
+use crate::{
+    config::ReasoningControl,
+    queue::{CancellationToken, InferenceError},
+};
 
 use super::{
-    LemonadeConnection, LemonadeHealth, LoadedModelEntry, ModelLoadOptions,
-    reload_model_for_recipe_with_connection, unload_model_with_connection,
+    LemonadeConnection, LemonadeHealth, LemonadeHttpClient, LoadedModelEntry, ModelLoadOptions,
+    load::{LoadRequest, OrdinaryLoad, ordinary_alias_target, ordinary_registration},
+    serving_admission::{
+        ServingAdmission,
+        transport::{ServiceSession, WireOutcome},
+    },
+    unload::unload_chat_acknowledged,
 };
 
 #[allow(dead_code)] // Private until all live entrants participate in admission.
@@ -157,16 +165,34 @@ pub struct LoadedProfileKey {
 
 /// RAII proof that one loaded-profile conflict domain is reserved.
 pub struct LemonadeRuntimeLease {
-    _guard: OwnedMutexGuard<()>,
+    pub(super) profile_guard: OwnedMutexGuard<()>,
+    pub(super) session: ServiceSession,
     pub reload_performed: bool,
     pub degraded_authority: Option<String>,
+}
+
+/// Health reports the public spelling, but a verified registration must
+/// be released by its exact cache key.
+struct ActiveProfile {
+    key: LoadedProfileKey,
+    health_id: String,
+}
+
+impl From<LoadedProfileKey> for ActiveProfile {
+    fn from(key: LoadedProfileKey) -> Self {
+        Self {
+            health_id: key.model_id.clone(),
+            key,
+        }
+    }
 }
 
 /// Coordinates health comparison, reload, request startup, and response life.
 pub struct LemonadeRuntime {
     connection: Arc<LemonadeConnection>,
     gate: Arc<AsyncMutex<()>>,
-    active: Mutex<Option<LoadedProfileKey>>,
+    serving: ServingAdmission,
+    active: Mutex<Option<ActiveProfile>>,
     // Only the staged adapter uses this: a trusted load acknowledgement can
     // establish slot ownership before the requested profile is verified.
     #[cfg(target_os = "linux")]
@@ -185,6 +211,7 @@ impl LemonadeRuntime {
     pub fn from_connection(connection: Arc<LemonadeConnection>) -> Self {
         let gate = connection.llm_runtime_gate();
         Self {
+            serving: connection.serving_admission(),
             connection,
             gate,
             active: Mutex::new(None),
@@ -204,19 +231,95 @@ impl LemonadeRuntime {
         self: &Arc<Self>,
         profile: &LemonadeRuntimeProfile,
     ) -> Result<LemonadeRuntimeLease> {
-        let guard = self.gate.clone().lock_owned().await;
-        let (key, load_options) = profile.loaded_key_and_options()?;
+        self.acquire_inner(profile, &CancellationToken::new()).await
+    }
 
-        let (live_matches, degraded_authority) =
-            match LemonadeHealth::fetch_with_connection(self.connection.clone()).await {
-                Ok(health) => (health_matches(&health.all_models_loaded, &key), None),
-                Err(error) => (
-                    false,
-                    Some(format!(
-                        "health unavailable; profile was explicitly loaded: {error:#}"
-                    )),
-                ),
-            };
+    async fn acquire_inner(
+        self: &Arc<Self>,
+        profile: &LemonadeRuntimeProfile,
+        cancellation: &CancellationToken,
+    ) -> Result<LemonadeRuntimeLease> {
+        // Never queue for profile ownership holding a fabric needed by the
+        // current run. Carry the one grant into the provider, not a reacquire.
+        let guard = self.gate.clone().lock_owned().await;
+        let session = ServiceSession::generation(&self.serving, cancellation).await?;
+        let (reload_performed, degraded_authority) =
+            self.ensure_profile(profile, &session, cancellation).await?;
+        Ok(LemonadeRuntimeLease {
+            profile_guard: guard,
+            session,
+            reload_performed,
+            degraded_authority,
+        })
+    }
+
+    pub(super) async fn ensure_profile(
+        self: &Arc<Self>,
+        profile: &LemonadeRuntimeProfile,
+        session: &ServiceSession,
+        cancellation: &CancellationToken,
+    ) -> Result<(bool, Option<String>)> {
+        let (mut key, load_options) = profile.loaded_key_and_options()?;
+        let client = LemonadeHttpClient::from_connection(self.connection.clone());
+        let live = LemonadeHealth::fetch_with_connection(self.connection.clone()).await;
+        let mut via_alias = false;
+        let mut registration = None;
+        if let Some(checkpoint) = key.checkpoint.as_deref()
+            && !key.recipe.is_empty()
+            && !live
+                .as_ref()
+                .is_ok_and(|health| health.is_model_loaded(&key.model_id))
+        {
+            if let Some(target) = ordinary_alias_target(&client, &key.model_id, &key.recipe).await {
+                via_alias = true;
+                key.model_id = target;
+            }
+            if let Some((canonical, public)) =
+                ordinary_registration(&client, &key.model_id, &key.recipe, checkpoint).await
+            {
+                registration = Some(canonical);
+                key.model_id = public;
+            }
+        }
+        let (live_matches, degraded_authority) = match live {
+            Ok(health) => {
+                // Another client may already have evicted the slot.
+                // Missing health, unlike observed absence, cannot retire it.
+                let mut active = self.active.lock().expect("runtime state mutex poisoned");
+                if active
+                    .as_ref()
+                    .is_some_and(|old| !health.is_model_loaded(&old.health_id))
+                {
+                    *active = None;
+                }
+                let matches = health_matches(&health.all_models_loaded, &key);
+                // Selecting an already resident public row directly skips
+                // discovery. Keep its verified release name across reuse or
+                // an options-only reload, never across a changed profile.
+                if !via_alias
+                    && registration.is_none()
+                    && let Some(old) = active.as_ref()
+                    && old.health_id == key.model_id
+                    && old.key.model_id != key.model_id
+                    && old.key.checkpoint == key.checkpoint
+                    && old.key.recipe == key.recipe
+                {
+                    registration = Some(old.key.model_id.clone());
+                }
+                (matches, None)
+            }
+            Err(error) => (
+                false,
+                Some(format!(
+                    "health unavailable; profile was explicitly loaded: {error:#}"
+                )),
+            ),
+        };
+
+        let mut slot = ActiveProfile::from(key);
+        if let Some(canonical) = registration {
+            slot.key.model_id = canonical;
+        }
 
         // A runtime represents one feature's model slot. Release the model
         // previously owned by that slot before activating a different model so
@@ -228,10 +331,20 @@ impl LemonadeRuntime {
             .lock()
             .expect("runtime state mutex poisoned")
             .as_ref()
-            .filter(|active| active.model_id != key.model_id)
-            .map(|active| active.model_id.clone());
+            .filter(|active| active.health_id != slot.health_id)
+            .map(|active| active.key.model_id.clone());
         if let Some(previous_model) = previous_model {
-            unload_model_with_connection(self.connection.clone(), &previous_model)
+            let client = client.clone();
+            let model = previous_model.clone();
+            let runtime = self.clone();
+            session
+                .request(cancellation, move |_| async move {
+                    unload_chat_acknowledged(&client, &model).await?;
+                    // A cancelled caller no longer publishes or dispatches,
+                    // but an acknowledged unload still retired our slot.
+                    *runtime.active.lock().expect("runtime state mutex poisoned") = None;
+                    Ok(())
+                })
                 .await
                 .with_context(|| {
                     format!(
@@ -239,29 +352,36 @@ impl LemonadeRuntime {
                         profile.model_id
                     )
                 })?;
-            *self.active.lock().expect("runtime state mutex poisoned") = None;
         }
 
-        let reload_performed = if live_matches {
-            false
+        if live_matches {
+            *self.active.lock().expect("runtime state mutex poisoned") = Some(slot);
         } else {
-            reload_model_for_recipe_with_connection(
-                self.connection.clone(),
-                &profile.model_id,
-                &profile.recipe,
-                &load_options,
-            )
-            .await
-            .with_context(|| format!("failed to activate Lemonade profile {}", profile.model_id))?;
-            true
-        };
-
-        *self.active.lock().expect("runtime state mutex poisoned") = Some(key);
-        Ok(LemonadeRuntimeLease {
-            _guard: guard,
-            reload_performed,
-            degraded_authority,
-        })
+            let model = profile.model_id.clone();
+            let recipe = profile.recipe.clone();
+            let runtime = self.clone();
+            session
+                .exchange(cancellation, move |_| async move {
+                    let body = LoadRequest::for_recipe(&model, &recipe, &load_options);
+                    match body.post_ordinary(&client, &slot.key, via_alias).await {
+                        Ok(OrdinaryLoad::Acknowledged) => {
+                            // Acknowledgement during drain still owns the slot.
+                            *runtime.active.lock().expect("runtime state mutex poisoned") =
+                                Some(slot);
+                            WireOutcome::TrustedCompletion(Ok(()))
+                        }
+                        Ok(OrdinaryLoad::Refused(reason)) => {
+                            WireOutcome::TrustedCompletion(Err(InferenceError::provider(reason)))
+                        }
+                        Err(error) => WireOutcome::Uncertain(InferenceError::provider(error)),
+                    }
+                })
+                .await
+                .with_context(|| {
+                    format!("failed to activate Lemonade profile {}", profile.model_id)
+                })?;
+        }
+        Ok((!live_matches, degraded_authority))
     }
 
     /// Acquire or activate a profile while allowing the owning operation to
@@ -273,7 +393,12 @@ impl LemonadeRuntime {
     ) -> crate::queue::InferenceResult<LemonadeRuntimeLease> {
         tokio::select! {
             _ = cancellation.cancelled() => Err(cancellation.error()),
-            result = self.acquire(profile) => result.map_err(|error| {
+            result = self.acquire_inner(profile, cancellation) => result.map_err(|error| {
+                if let Some(cause) = error.downcast_ref::<crate::queue::InferenceError>()
+                    && !matches!(cause, crate::queue::InferenceError::ProviderFailed { .. })
+                {
+                    return cause.clone();
+                }
                 crate::queue::InferenceError::classify_timeout(
                     error,
                     crate::queue::TimeoutClass::ModelActivation,
@@ -293,7 +418,8 @@ impl LemonadeRuntime {
         self.active
             .lock()
             .expect("runtime state mutex poisoned")
-            .clone()
+            .as_ref()
+            .map(|slot| slot.key.clone())
     }
 }
 
@@ -350,6 +476,9 @@ fn string_option_matches(
         .find_map(|name| object.get(name).and_then(serde_json::Value::as_str))
         == Some(expected)
 }
+
+#[cfg(test)]
+mod profile_tests;
 
 #[cfg(test)]
 mod tests {
@@ -476,14 +605,14 @@ mod tests {
                                 "llamacpp_backend": request_body["llamacpp_backend"],
                             }
                         }));
-                        serde_json::json!({"status":"success"})
+                        serde_json::json!({"status":"success","model_name":model_name})
                     } else if path == "/v1/unload" {
                         let request_body: serde_json::Value =
                             serde_json::from_slice(&request[header_end..]).unwrap();
                         let model_name = request_body["model_name"].as_str().unwrap();
                         lifecycle.lock().await.push(format!("unload:{model_name}"));
                         *loaded.lock().await = None;
-                        serde_json::json!({"status":"success"})
+                        serde_json::json!({"status":"success","model_name":model_name})
                     } else {
                         panic!("unexpected {path}")
                     };
@@ -620,7 +749,10 @@ mod tests {
         });
         let connection =
             Arc::new(LemonadeConnection::external(&format!("http://{address}/v1")).unwrap());
-        let runtime = Arc::new(LemonadeRuntime::from_connection(connection));
+        // This mock never acknowledges /load. Isolate its intentional fence.
+        let mut runtime = LemonadeRuntime::from_connection(connection);
+        runtime.serving = ServingAdmission::fixture(&runtime.connection, Default::default());
+        let runtime = Arc::new(runtime);
         let profile = LemonadeRuntimeProfile::new("model", false, ModelLoadOptions::default())
             .with_backend_profile("llamacpp", Some("cpu".into()), Some("cpu".into()));
         let cancellation = crate::queue::CancellationToken::new();

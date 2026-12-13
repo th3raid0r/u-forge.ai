@@ -3,10 +3,11 @@ use std::sync::Arc;
 use rig::client::AgentClientExt;
 
 use rig::providers::openai::CompletionsClient;
-use u_forge_core::queue::{CancellationToken, InferenceQueue};
+use u_forge_core::queue::InferenceQueue;
 use u_forge_core::{EffectiveAgentBudget, KnowledgeGraph};
 
 use crate::budget::{self, TokenEstimate};
+use crate::stream::{AgentTools, http::AgentHttp};
 use crate::tools::{
     FtsSearchTool, HybridSearchTool, SemanticSearchTool, UpsertEdgeTool, UpsertNodeTool, validation,
 };
@@ -95,7 +96,7 @@ impl Default for AgentParams {
 /// `Clone` is cheap — the inner client and Arc handles are reference-counted.
 #[derive(Clone)]
 pub struct GraphAgent {
-    client: CompletionsClient,
+    pub(crate) connection: Arc<u_forge_core::lemonade::LemonadeConnection>,
     pub(crate) graph: Arc<KnowledgeGraph>,
     queue: Arc<InferenceQueue>,
     hq_queue: Option<Arc<InferenceQueue>>,
@@ -128,12 +129,6 @@ impl GraphAgent {
         hq_queue: Option<Arc<InferenceQueue>>,
         system_prompt: impl Into<String>,
     ) -> anyhow::Result<Self> {
-        let client = CompletionsClient::builder()
-            .api_key(connection.api_credential().unwrap_or("lemonade"))
-            .base_url(connection.api_base())
-            .http_client(connection.completion_http_client())
-            .build()
-            .map_err(|e| anyhow::anyhow!("Failed to build rig client: {e}"))?;
         let base_prompt: String = system_prompt.into();
         let schema = graph.merged_schema_definition()?;
 
@@ -152,7 +147,7 @@ impl GraphAgent {
         let tool_definitions = validation::serialized_tool_definitions()?;
 
         Ok(Self {
-            client,
+            connection,
             graph,
             queue,
             hq_queue,
@@ -257,18 +252,42 @@ impl GraphAgent {
         )
     }
 
+    pub(crate) async fn finish_indexing(&self, tools: &AgentTools) {
+        for id in tools.take_pending() {
+            if tools.cancellation.is_cancelled() {
+                break;
+            }
+            if let Err(error) = u_forge_core::ingest::rechunk_and_embed_with_cancellation(
+                &self.graph,
+                &self.queue,
+                self.hq_queue.as_deref(),
+                id,
+                tools.cancellation.clone(),
+            )
+            .await
+            {
+                tracing::warn!(%error, "Deferred agent indexing did not complete");
+            }
+        }
+    }
+
     pub(crate) fn build_agent_with_params(
         &self,
         model_id: &str,
         reasoning: u_forge_core::ReasoningPolicy,
         params: &AgentParams,
-        cancellation: CancellationToken,
+        tools: &AgentTools,
         budget: budget::BudgetController,
-    ) -> rig::agent::Agent<rig::providers::openai::CompletionModel> {
+        chat: u_forge_core::lemonade::chat::AgentChat,
+    ) -> anyhow::Result<rig::agent::Agent<rig::providers::openai::CompletionModel<AgentHttp>>> {
+        let client = CompletionsClient::builder()
+            .api_key(self.connection.api_credential().unwrap_or("lemonade"))
+            .base_url(self.connection.api_base())
+            .http_client(AgentHttp(Some(chat)))
+            .build()?;
         // The hook adds schema context after measuring the first (and every
         // subsequent) request, so don't format a provisional schema here.
-        let mut builder = self
-            .client
+        let mut builder = client
             .agent(model_id)
             .preamble(&budget.base_preamble())
             .add_hook(budget);
@@ -284,17 +303,17 @@ impl GraphAgent {
             builder = builder.additional_params(additional);
         }
 
-        builder
+        Ok(builder
             .tool(
                 HybridSearchTool::new(self.graph.clone(), self.queue.clone())
                     .with_hq_queue(self.hq_queue.clone())
-                    .with_cancellation(cancellation.clone()),
+                    .during_generation(tools.cancellation.clone()),
             )
             .tool(FtsSearchTool::new(self.graph.clone()))
             .tool(
                 SemanticSearchTool::new(self.graph.clone(), self.queue.clone())
                     .with_hq_queue(self.hq_queue.clone())
-                    .with_cancellation(cancellation.clone()),
+                    .during_generation(tools.cancellation.clone()),
             )
             .tool(
                 UpsertNodeTool::new(
@@ -302,7 +321,7 @@ impl GraphAgent {
                     self.queue.clone(),
                     self.hq_queue.clone(),
                 )
-                .with_cancellation(cancellation.clone()),
+                .during_generation(tools.clone()),
             )
             .tool(
                 UpsertEdgeTool::new(
@@ -310,8 +329,8 @@ impl GraphAgent {
                     self.queue.clone(),
                     self.hq_queue.clone(),
                 )
-                .with_cancellation(cancellation),
+                .during_generation(tools.clone()),
             )
-            .build()
+            .build())
     }
 }

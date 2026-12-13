@@ -155,6 +155,7 @@ fn wait_for(marker: &str) {
 }
 
 fn router(port: u16) {
+    const MODEL: &str = "Gemma-4-E4B-it-GGUF";
     let with_chat = std::env::var("FIXTURE_EXIT").unwrap() == "interrupt";
     let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
     for stream in listener.incoming() {
@@ -189,16 +190,27 @@ fn router(port: u16) {
         }
         let chat = path == "/v1/chat/completions";
         let body = if chat {
-            concat!(
-                "data: {\"choices\":[{\"delta\":{\"content\":\"ready\"}}]}\n\n",
-                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
-                "data: [DONE]\n\n"
+            assert_eq!(method, "POST");
+            let chunk = |content: &str, finish: Option<&str>| {
+                serde_json::json!({
+                    "id": "chatcmpl-before", "object": "chat.completion.chunk", "model": MODEL,
+                    "choices": [{"index": 0, "delta": {"content": content}, "finish_reason": finish}]
+                })
+            };
+            format!(
+                "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+                chunk("ready", None),
+                chunk("", Some("stop"))
             )
-            .to_owned()
+        } else if with_chat && path == "/v1/load" {
+            assert_eq!(method, "POST");
+            serde_json::json!({
+                "status": "success", "model_name": MODEL, "recipe": "llamacpp", "checkpoint": MODEL
+            })
+            .to_string()
         } else if with_chat && path.starts_with("/v1/models") {
             // Ordinary direct chat, without Rig tool calling.
-            let id = "Gemma-4-E4B-it-GGUF";
-            serde_json::json!({"data": [model(id, "llamacpp", &["chat"], id)]}).to_string()
+            serde_json::json!({"data": [model(MODEL, "llamacpp", &["chat"], MODEL)]}).to_string()
         } else {
             response_body(with_chat, method, path)
         };

@@ -123,6 +123,56 @@
     }
   },
   {
+    "adapter": "ordinary_registration",
+    "method": "GET",
+    "path": "models/{id}",
+    "prefixes": "Quad",
+    "request_format": "Raw",
+    "error_format": "Plain",
+    "args": {"id":{"in":"Path","required":true,"supported":"available","forwarded":false,"schema":{"type":"string","pattern":".+"}}},
+    "responses": {
+      "Json": {
+        "type": "object",
+        "required": ["id","checkpoint","recipe","downloaded"],
+        "properties": {
+          "id": {"type":"string"},
+          "checkpoint": {"type":"string"},
+          "recipe": {"type":"string"},
+          "downloaded": {"type":"boolean"}
+        }
+      }
+    }
+  },
+  {
+    "adapter": "ordinary_alias_target",
+    "method": "GET",
+    "path": "aliases",
+    "prefixes": "Internal",
+    "request_format": "Raw",
+    "error_format": "Plain",
+    "responses": {
+      "Json": {
+        "type": "object",
+        "required": ["aliases"],
+        "properties": {
+          "aliases": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["alias","target","downloaded","recipe"],
+              "properties": {
+                "alias": {"type":"string"},
+                "target": {"type":"string"},
+                "downloaded": {"type":"boolean"},
+                "recipe": {"type":"string"}
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  {
     "adapter": "LoadRequest / load_chat_acknowledged",
     "method": "POST",
     "path": "load",
@@ -147,7 +197,10 @@
       }
     },
     "errors": [
+      [400,"model_load_refused"],
       [403,"admin_required"],
+      [404,"model_not_found"],
+      [404,"model_not_supported"],
       [409,"router_residency_conflict"],
       [409,"slots_pinned_error"]
     ]

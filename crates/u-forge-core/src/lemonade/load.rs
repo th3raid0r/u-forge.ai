@@ -174,6 +174,198 @@ impl<'a> LoadRequest<'a> {
     }
 }
 
+/// /models lists aliases as copies. Check the pin's explicit mapping rather
+/// than inferring identity from a shared checkpoint or the load reply itself.
+/// Unavailable metadata leaves the exact-name contract in force.
+pub(super) async fn ordinary_alias_target(
+    client: &LemonadeHttpClient,
+    name: &str,
+    recipe: &str,
+) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Aliases {
+        aliases: Vec<Alias>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Alias {
+        alias: String,
+        target: String,
+        recipe: String,
+        downloaded: bool,
+    }
+    let listing: Aliases = client.get_admin_json("/aliases").await.ok()?;
+    let mut current = name;
+    // AliasManager allows up to ten hops. Intermediate aliases need not
+    // themselves be registry entries; only the terminal row reports the model.
+    for _ in 0..10 {
+        let mut rows = listing.aliases.iter().filter(|row| row.alias == current);
+        let row = rows.next()?;
+        if rows.next().is_some() || row.target.trim().is_empty() {
+            return None;
+        }
+        current = &row.target;
+        if !listing.aliases.iter().any(|other| other.alias == current) {
+            return (row.downloaded && row.recipe == recipe).then(|| row.target.clone());
+        }
+    }
+    None
+}
+
+/// The pin's GET /models/{id} returns the winning public name for a
+/// registry key, but echoes the queried id for an alias. Probe only the
+/// user registration namespace and require that round trip, not just a
+/// matching suffix or checkpoint.
+pub(super) async fn ordinary_registration(
+    client: &LemonadeHttpClient,
+    target: &str,
+    recipe: &str,
+    checkpoint: &str,
+) -> Option<(String, String)> {
+    #[derive(serde::Deserialize)]
+    struct Model {
+        id: String,
+        recipe: String,
+        checkpoint: String,
+        downloaded: bool,
+    }
+    let public = target.strip_prefix("user.").unwrap_or(target);
+    let canonical = format!("user.{public}");
+    let model: Model = client.get_model_json(&canonical).await.ok()?;
+    (model.downloaded
+        && !public.is_empty()
+        && model.id == public
+        && model.recipe == recipe
+        && model.checkpoint == checkpoint)
+        .then_some((canonical, model.id))
+}
+
+pub(super) enum OrdinaryLoad {
+    Acknowledged,
+    Refused(String),
+}
+
+impl LoadRequest<'_> {
+    pub(super) async fn post_ordinary(
+        &self,
+        client: &LemonadeHttpClient,
+        expected: &super::runtime::LoadedProfileKey,
+        via_alias: bool,
+    ) -> Result<OrdinaryLoad> {
+        // ModelManager::canonical_for_request rewrites only aliases. Direct
+        // public loads echo the request, even for a registered model.
+        let reply_name = if via_alias {
+            &expected.model_id
+        } else {
+            self.model_name
+        };
+        let (response, url) = client.post_model_load_response(self).await?;
+        let status = response.status();
+        if status.is_success() {
+            anyhow::ensure!(response.url() == &reqwest::Url::parse(&url)?);
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Acknowledgement {
+                status: String,
+                model_name: String,
+                recipe: Option<String>,
+                checkpoint: Option<String>,
+            }
+            let ack: Acknowledgement = response.json().await?;
+            anyhow::ensure!(
+                ack.status == "success"
+                    && ack.model_name == reply_name
+                    && (self.model_name == expected.model_id
+                        || (ack.recipe.as_deref() == Some(&expected.recipe)
+                            && expected.checkpoint.is_some()
+                            && ack.checkpoint == expected.checkpoint)),
+                "Lemonade did not acknowledge the requested profile change"
+            );
+            return Ok(OrdinaryLoad::Acknowledged);
+        }
+
+        validate_load_refusal(response, &url, reply_name, self.llamacpp_args.is_some())
+            .await
+            .map(OrdinaryLoad::Refused)
+    }
+}
+
+/// Pinned ModelLoader::write_load_error refusals can also precede inference.
+/// Pass `backend_args` only for /load requests that actually sent them. Never
+/// use a status, truncated diagnostic or generic backend failure as settlement.
+pub(super) async fn validate_load_refusal(
+    mut response: reqwest::Response,
+    url: &str,
+    model: &str,
+    backend_args: bool,
+) -> Result<String> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Envelope<T> {
+        error: T,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct AdminDenial {
+        code: String,
+        r#type: String,
+        message: String,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ModelRefusal {
+        code: String,
+        r#type: String,
+        message: String,
+        param: String,
+        requested_model: String,
+    }
+
+    let status = response.status().as_u16();
+    anyhow::ensure!(
+        (matches!(status, 400 | 404 | 409) || (status == 403 && backend_args))
+            && response.url() == &reqwest::Url::parse(url)?
+            && response
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .is_some_and(|value| value == "application/json"),
+        "Unverified Lemonade load failure ({status})"
+    );
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        anyhow::ensure!(chunk.len() <= super::client::MAX_ERROR_BODY_BYTES - bytes.len());
+        bytes.extend_from_slice(&chunk);
+    }
+    if status == 403 {
+        // A later authorization error can share the code but not this message.
+        let Envelope { error }: Envelope<AdminDenial> = serde_json::from_slice(&bytes)?;
+        anyhow::ensure!(
+            error.code == "admin_required"
+                && error.r#type == "invalid_request_error"
+                && error.message
+                    == "Admin authorization is required to change backend arguments or collection manifest sources",
+            "Unverified Lemonade load refusal"
+        );
+        return Ok("Lemonade load refused (403 admin_required): backend arguments require admin authorization".into());
+    }
+
+    let Envelope { error }: Envelope<ModelRefusal> = serde_json::from_slice(&bytes)?;
+    anyhow::ensure!(
+        error.requested_model == model
+            && error.param == "model"
+            && error.r#type == error.code
+            && !error.message.trim().is_empty()
+            && matches!(
+                (status, error.code.as_str()),
+                (404, "model_not_found" | "model_not_supported")
+                    | (409, "router_residency_conflict" | "slots_pinned_error")
+                    | (400, "model_load_refused")
+            ),
+        "Unverified Lemonade load refusal"
+    );
+    Ok(format!("Lemonade load refused ({status} {})", error.code))
+}
+
 /// Use the same load payload and admin policy as the existing root factory,
 /// but require the pinned concrete-model route's correlated success body.
 #[allow(dead_code)] // Staged direct admission; not a production entry point.

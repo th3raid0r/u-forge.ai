@@ -79,22 +79,26 @@ impl TranscriptionProvider for LemonadeTranscriptionProvider {
             .text("response_format", "json")
             .part("file", part);
 
-        let resp: serde_json::Value = self
-            .client
-            .post_multipart("/audio/transcriptions", form)
-            .await
-            .map_err(|e| anyhow!("Lemonade transcription request failed: {}", e))?;
+        let client = self.client.clone();
+        let text = super::stt::speech_request(self.client.connection(), false, async move {
+            let resp: serde_json::Value = client
+                .post_multipart("/audio/transcriptions", form)
+                .await
+                .map_err(|e| anyhow!("Lemonade transcription request failed: {}", e))?;
 
-        // Surface server-side errors as Rust errors.
-        if let Some(err) = resp.get("error") {
-            return Err(anyhow!("Lemonade transcription error: {}", err));
-        }
+            // Surface server-side errors as Rust errors.
+            if let Some(err) = resp.get("error") {
+                return Err(anyhow!("Lemonade transcription error: {}", err));
+            }
 
-        let text = resp["text"]
-            .as_str()
-            .ok_or_else(|| anyhow!("Missing 'text' field in transcription response: {}", resp))?
-            .trim()
-            .to_string();
+            let text = resp["text"]
+                .as_str()
+                .ok_or_else(|| anyhow!("Missing 'text' field in transcription response: {}", resp))?
+                .trim()
+                .to_string();
+            Ok(text)
+        })
+        .await?;
 
         debug!(
             model    = %self.model,

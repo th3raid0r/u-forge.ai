@@ -180,6 +180,10 @@ impl ChatRunReducer {
 
 impl ChatPanel {
     pub(crate) fn shutdown_run(&mut self, cx: &mut App) {
+        if let Some(reload) = self.profile_reload_task.take() {
+            reload.cancellation.cancel();
+            reload.observer.detach();
+        }
         let parent = self.stream_cancellation.take();
         if let Some(parent) = &parent {
             parent.cancel();

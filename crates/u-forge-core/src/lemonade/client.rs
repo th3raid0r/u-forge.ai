@@ -12,7 +12,7 @@ use futures::StreamExt;
 use reqwest::{RequestBuilder, multipart};
 use serde::{Serialize, de::DeserializeOwned};
 
-const MAX_ERROR_BODY_BYTES: usize = 16 * 1024;
+pub(super) const MAX_ERROR_BODY_BYTES: usize = 16 * 1024;
 const KEYLESS_SDK_PLACEHOLDER: &str = "lemonade";
 
 /// Independent timeout classes for the Lemonade protocol phases.
@@ -439,6 +439,19 @@ impl LemonadeHttpClient {
         parse_json_response(response, "GET", &url).await
     }
 
+    /// A model id is one opaque path parameter, not a relative URL. A
+    /// redirected lookup cannot establish the identity of the requested id.
+    pub(super) async fn get_model_json<Resp: DeserializeOwned>(&self, id: &str) -> Result<Resp> {
+        let mut url = reqwest::Url::parse(&self.connection.api_url("/models"))?;
+        url.path_segments_mut().expect("HTTP API base").push(id);
+        let response = self
+            .api_request(self.clients.metadata.get(url.clone()))
+            .send()
+            .await?;
+        anyhow::ensure!(response.url() == &url, "redirected Lemonade model lookup");
+        parse_json_response(response, "GET", url.as_str()).await
+    }
+
     pub async fn get_origin_json<Resp: DeserializeOwned>(&self, path: &str) -> Result<Resp> {
         let url = self.connection.origin_url(path);
         let response = self
@@ -456,6 +469,11 @@ impl LemonadeHttpClient {
             .send()
             .await
             .with_context(|| format!("GET {url} failed"))?;
+        // Internal metadata can establish the canonical owner of a loaded slot.
+        anyhow::ensure!(
+            response.url() == &reqwest::Url::parse(&url)?,
+            "redirected Lemonade management response"
+        );
         parse_json_response(response, "GET", &url).await
     }
 
@@ -475,9 +493,19 @@ impl LemonadeHttpClient {
         &self,
         body: &Req,
     ) -> Result<Resp> {
+        let (response, url) = self.post_model_load_response(body).await?;
+        parse_json_response(response, "POST", &url).await
+    }
+
+    /// Preserve status and the complete response stream for admission adapters
+    /// without duplicating the backend-argument authorization policy.
+    pub(super) async fn post_model_load_response<Req: Serialize>(
+        &self,
+        body: &Req,
+    ) -> Result<(reqwest::Response, String)> {
         let body = serde_json::to_value(body)?;
         if body.get("llamacpp_args").is_none() || !self.connection.has_admin_api_key() {
-            return self.post_json_load("/load", &body).await;
+            return self.post_load_response("/load", &body).await;
         }
         let url = self.connection.api_url("/load");
         let response = self
@@ -485,7 +513,7 @@ impl LemonadeHttpClient {
             .send()
             .await
             .with_context(|| format!("POST {url} failed"))?;
-        parse_json_response(response, "POST", &url).await
+        Ok((response, url))
     }
 
     pub async fn post_json_load<Req: Serialize, Resp: DeserializeOwned>(

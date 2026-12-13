@@ -1,0 +1,270 @@
+//! Ordinary GraphAgent through Rig's real HTTP, hooks and tools. No CPU pilot.
+use super::*;
+use crate::AgentRunRequest;
+use serde_json::Value;
+use std::time::Duration;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    time::timeout,
+};
+use u_forge_core::{
+    ReasoningPolicy,
+    lemonade::{
+        ChatEvent, ChatRunContext, ChatRunError, ChatRunHandle, GpuResourceManager,
+        LemonadeConnection, LemonadeOwnership, LemonadeRuntime, LemonadeRuntimeProfile,
+        LemonadeSttProvider, LemonadeTimeouts,
+    },
+    queue::InferenceError,
+};
+
+const WAIT: Duration = Duration::from_secs(10);
+const WARM: &str = r#"{"all_models_loaded":[{"model_name":"model","recipe":"llamacpp","device":"gpu","recipe_options":{"llamacpp_backend":"vulkan"}}]}"#;
+
+fn profile() -> LemonadeRuntimeProfile {
+    let options = u_forge_core::lemonade::ModelLoadOptions {
+        llamacpp_backend: Some("vulkan".into()),
+        ..Default::default()
+    };
+    LemonadeRuntimeProfile::new("model", false, options).with_backend_profile(
+        "llamacpp",
+        Some("vulkan".into()),
+        Some("gpu".into()),
+    )
+}
+
+async fn receive(listener: &TcpListener, path: &str) -> (TcpStream, Value) {
+    let (mut socket, _) = listener.accept().await.unwrap();
+    let mut bytes = Vec::new();
+    loop {
+        assert_ne!(socket.read_buf(&mut bytes).await.unwrap(), 0);
+        if let Some(end) = bytes.windows(4).position(|line| line == b"\r\n\r\n") {
+            let headers = String::from_utf8_lossy(&bytes[..end]).to_lowercase();
+            assert_eq!(headers.split_whitespace().nth(1).unwrap(), path);
+            let length = headers
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length: "))
+                .map(|size| size.parse::<usize>().unwrap())
+                .unwrap_or_default();
+            if length == 0 {
+                return (socket, Value::Null);
+            }
+            if bytes.len() >= end + 4 + length {
+                return (socket, serde_json::from_slice(&bytes[end + 4..]).unwrap());
+            }
+        }
+    }
+}
+
+async fn reply(socket: &mut TcpStream, kind: &str, body: &str, remaining: usize) {
+    socket.write_all(format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len() + remaining
+    ).as_bytes()).await.unwrap();
+}
+
+async fn health(listener: &TcpListener, body: &str) {
+    let (mut socket, _) = receive(listener, "/v1/health").await;
+    reply(&mut socket, "application/json", body, 0).await;
+}
+
+fn delta(content: Value, finish: Value) -> String {
+    let chunk = json!({
+        "id":"chat","object":"chat.completion.chunk","created":0,"model":"model",
+        "choices":[{"index":0,"delta":content,"finish_reason":finish}],
+    });
+    format!("data: {chunk}\n\n")
+}
+
+fn call(index: usize, tool: &str, arguments: Value) -> Value {
+    json!({"index": index,"id":format!("call-{index}"),"type":"function",
+        "function":{"name":tool,"arguments":arguments.to_string()}})
+}
+
+fn start(url: &str, graph: Arc<KnowledgeGraph>, queue: Arc<InferenceQueue>) -> ChatRunHandle {
+    start_with_connection(LemonadeConnection::external(url).unwrap(), graph, queue)
+}
+
+fn start_with_connection(
+    connection: LemonadeConnection,
+    graph: Arc<KnowledgeGraph>,
+    queue: Arc<InferenceQueue>,
+) -> ChatRunHandle {
+    let connection = Arc::new(connection);
+    let agent =
+        GraphAgent::new_with_connection(connection.clone(), graph, queue, None, "system").unwrap();
+    Arc::new(agent).start_run(AgentRunRequest {
+        model_id: "model".into(),
+        prompt: "search".into(),
+        history: vec![],
+        reasoning: ReasoningPolicy::Enabled,
+        params: AgentParams {
+            top_k: Some(13),
+            ..Default::default()
+        },
+        context: ChatRunContext {
+            profile: Some((
+                Arc::new(LemonadeRuntime::from_connection(connection)),
+                profile(),
+            )),
+            gpu: Some(GpuResourceManager::new()),
+            cancellation: Default::default(),
+        },
+    })
+}
+
+#[tokio::test]
+async fn rig_retains_the_slot_across_tools_and_revalidates_before_resuming() {
+    timeout(WAIT, async {
+        let (graph, _temp, guardian, sanctum, _) = graph_with_edge_contract();
+        let (queue, calls) = counting_embedding_queue();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let mut run = start(&url, graph.clone(), queue);
+        health(&listener, WARM).await;
+        let (mut socket, first) = receive(&listener, "/v1/chat/completions").await;
+        graph.add_text_chunk(guardian, "Guardian keeps the bell.".into(), u_forge_core::ChunkType::Description).unwrap();
+        assert_eq!(first["tools"].as_array().unwrap().len(), 5);
+        assert_eq!(first["top_k"], 13);
+        assert_eq!(first["enable_thinking"], true);
+        let text = delta(json!({"role":"assistant","content":"checking"}), Value::Null);
+        let tools = delta(json!({"tool_calls":[
+            call(0,"search_hybrid",json!({"query":"Guardian"})),
+            call(1,"search_semantic",json!({"query":"Sanctum"})),
+            call(2,"upsert_edge",json!({"source":guardian.to_string(),"target":sanctum.to_string(),"edge_type":"protects"})),
+        ]}), Value::Null) + &delta(json!({}),json!("tool_calls")) + "data: [DONE]\n\n";
+        reply(&mut socket, "text/event-stream", &text, tools.len()).await;
+        assert_eq!(run.events.recv().await, Some(ChatEvent::TextDelta("checking".into())));
+        socket.write_all(tools.as_bytes()).await.unwrap();
+
+        let mut ids = HashSet::new();
+        let mut results = Vec::new();
+        while results.len() != 3 {
+            match run.events.recv().await.unwrap() {
+                ChatEvent::ToolCallStart {internal_id,..} => { assert!(ids.insert(internal_id)); }
+                ChatEvent::ToolResult {internal_id,content} => {
+                    assert!(ids.remove(&internal_id));
+                    results.push(content);
+                }
+                other => panic!("unexpected event {other:?}"),
+            }
+        }
+        assert_eq!(results.iter().filter(|s| s.contains("keyword-only fallback")).count(), 2, "{results:?}");
+        assert!(results.iter().any(|s| s.contains("Guardian keeps the bell.") && s.contains(&guardian.to_string())));
+        assert!(results.iter().any(|s| s.contains("Indexing deferred")));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(graph.get_relationships(guardian).unwrap().len(), 1);
+
+        // No parent release or self-acquire while waiting for live health.
+        let stt = LemonadeSttProvider::new(&url, "whisper", GpuResourceManager::new());
+        let error = stt.transcribe(vec![1], "test.wav").await.unwrap_err();
+        assert!(matches!(error.downcast_ref::<InferenceError>(), Some(InferenceError::FabricBusy)));
+        // Same name, wrong device: the next call must reload, not send a
+        // per-request device override or reuse catalog identity.
+        health(&listener, &WARM.replace("vulkan", "cpu").replace("gpu", "cpu")).await;
+        let (mut load, body) = receive(&listener, "/v1/load").await;
+        assert_eq!(body["model_name"], "model");
+        assert_eq!(body["llamacpp_backend"], "vulkan");
+        reply(&mut load,"application/json",r#"{"status":"success","model_name":"model"}"#,0).await;
+        let (mut answer, request) = receive(&listener, "/v1/chat/completions").await;
+        assert!(request["messages"].to_string().contains("keyword-only fallback"));
+        let result = delta(json!({"role":"assistant","content":"ready"}), Value::Null)
+            + &delta(json!({}), json!("stop")) + "data: [DONE]\n\n";
+        reply(&mut answer,"text/event-stream",&result,0).await;
+        assert_eq!(run.events.recv().await, Some(ChatEvent::TextDelta("ready".into())));
+        assert_eq!(run.completion.await.unwrap().as_deref(), Some("ready"));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn streamed_tool_only_turn_outlives_first_token_deadline_and_resumes() {
+    timeout(WAIT, async {
+        let (graph, _temp, guardian, _, _) = graph_with_edge_contract();
+        let (queue, calls) = counting_embedding_queue();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let connection = LemonadeConnection::with_credentials(
+            &format!("http://{}/v1", listener.local_addr().unwrap()),
+            LemonadeOwnership::External, None, None,
+            LemonadeTimeouts {
+                first_token: Duration::from_millis(200),
+                stream_idle: Duration::from_secs(2),
+                ..Default::default()
+            },
+        ).unwrap();
+        let mut run = start_with_connection(connection, graph.clone(), queue);
+        health(&listener, WARM).await;
+        let (mut socket, _) = receive(&listener, "/v1/chat/completions").await;
+        let first = delta(json!({"role":"assistant","tool_calls":[{
+            "index":0,"id":"call-0","type":"function","function":{"name":"upsert_node","arguments":""}
+        }]}), Value::Null);
+        let args = json!({"node_id": guardian.to_string(), "object_type":"character","name":"Keeper"}).to_string();
+        let fragments: Vec<_> = args.as_bytes().chunks(10).map(|part| {
+            delta(json!({"tool_calls":[{"index":0,"function":{"arguments":std::str::from_utf8(part).unwrap()}}]}), Value::Null)
+        }).collect();
+        let end = delta(json!({}), json!("tool_calls")) + "data: [DONE]\n\n";
+        reply(&mut socket, "text/event-stream", &first, end.len() + fragments.iter().map(String::len).sum::<usize>()).await;
+        // The tool call alone takes longer than the absolute first-token
+        // deadline. No individual gap is anywhere near the idle timeout.
+        for fragment in fragments {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            socket.write_all(fragment.as_bytes()).await.unwrap();
+        }
+        socket.write_all(end.as_bytes()).await.unwrap();
+        let Some(ChatEvent::ToolCallStart {internal_id, name, ..}) = run.events.recv().await else {
+            panic!("expected tool start");
+        };
+        assert_eq!(name, "upsert_node");
+        assert!(matches!(run.events.recv().await, Some(ChatEvent::ToolResult {internal_id: id, content})
+            if id == internal_id && content.contains("Indexing deferred")));
+        assert_eq!(graph.get_object(guardian).unwrap().unwrap().name, "Keeper");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        health(&listener, WARM).await;
+        let (mut answer, request) = receive(&listener, "/v1/chat/completions").await;
+        let result = request["messages"].as_array().unwrap().last().unwrap();
+        assert_eq!(result["tool_call_id"], "call-0");
+        assert!(result["content"].to_string().contains("Keeper"));
+        let response = delta(json!({"role":"assistant","content":"updated"}), Value::Null)
+            + &delta(json!({}), json!("stop")) + "data: [DONE]\n\n";
+        reply(&mut answer, "text/event-stream", &response, 0).await;
+        assert_eq!(run.events.recv().await, Some(ChatEvent::TextDelta("updated".into())));
+        assert_eq!(run.completion.await.unwrap().as_deref(), Some("updated"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn stop_after_tool_delta_does_not_dispatch_mutation_or_release_the_wire() {
+    timeout(WAIT, async {
+        let (graph, _temp, guardian, sanctum, _) = graph_with_edge_contract();
+        let (queue, calls) = counting_embedding_queue();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let mut run = start(&url, graph.clone(), queue);
+        health(&listener, WARM).await;
+        let (mut socket, _) = receive(&listener, "/v1/chat/completions").await;
+        let event = delta(json!({"role":"assistant","tool_calls":[
+            call(0,"upsert_edge",json!({"source":guardian.to_string(),"target":sanctum.to_string(),"edge_type":"protects"}))
+        ]}), Value::Null) + &delta(json!({"content":"waiting"}), Value::Null)
+            + &delta(json!({}),json!("tool_calls"));
+        let end = "data: [DONE]\n\n";
+        reply(&mut socket, "text/event-stream", &event, end.len()).await;
+        // Rig buffers executable calls until turn end. Observe the text
+        // following the tool delta, not a fabricated early tool boundary.
+        assert_eq!(run.events.recv().await, Some(ChatEvent::TextDelta("waiting".into())));
+        run.cancellation.cancel();
+        assert!(matches!(run.completion.await, Err(ChatRunError::Interrupted(InferenceError::Cancelled))));
+        assert!(run.events.recv().await.is_none());
+        let runtime = Arc::new(LemonadeRuntime::new(&url));
+        let profile = profile();
+        let activate = runtime.activate(&profile);
+        tokio::pin!(activate);
+        assert!(futures::poll!(&mut activate).is_pending());
+        assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+        socket.write_all(end.as_bytes()).await.unwrap();
+        let (result, ()) = tokio::join!(activate, health(&listener, WARM));
+        assert!(!result.unwrap());
+        assert!(graph.get_relationships(guardian).unwrap().is_empty());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }).await.unwrap();
+}
