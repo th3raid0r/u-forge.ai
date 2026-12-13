@@ -261,7 +261,7 @@ impl LemonadeRuntime {
     ) -> Result<(bool, Option<String>)> {
         let (mut key, load_options) = profile.loaded_key_and_options()?;
         let client = LemonadeHttpClient::from_connection(self.connection.clone());
-        let live = LemonadeHealth::fetch_with_connection(self.connection.clone()).await;
+        let live = LemonadeHealth::fetch_with_client(&client).await;
         let mut via_alias = false;
         let mut registration = None;
         if let Some(checkpoint) = key.checkpoint.as_deref()

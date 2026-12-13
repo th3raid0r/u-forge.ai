@@ -15,6 +15,7 @@ use anyhow::Result;
 use tracing::info;
 
 use super::client::{LemonadeConnection, LemonadeHttpClient};
+use super::health::LemonadeHealth;
 use super::system_info::AmdDevices;
 use super::topology::{LemonadeTopology, TopologyObservation};
 
@@ -42,43 +43,6 @@ struct RawModelEntry {
     max_context_window: Option<usize>,
     #[serde(default)]
     recipe_options: serde_json::Value,
-}
-
-#[derive(Debug, serde::Deserialize)]
-struct RawHealthResponse {
-    #[serde(default)]
-    version: Option<String>,
-    #[serde(default)]
-    status: Option<String>,
-    #[serde(default)]
-    all_models_loaded: Vec<RawLoadedModel>,
-    #[serde(default)]
-    max_models: HashMap<String, usize>,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-struct RawLoadedModel {
-    model_name: String,
-    #[serde(default)]
-    recipe: String,
-    #[serde(default)]
-    device: String,
-    #[serde(rename = "type", default)]
-    model_type: String,
-    #[serde(default)]
-    backend_url: String,
-    #[serde(default)]
-    checkpoint: String,
-    #[serde(default)]
-    recipe_options: serde_json::Value,
-    #[serde(default)]
-    max_context_window: Option<usize>,
-    #[serde(default)]
-    pinned: bool,
-    #[serde(default)]
-    is_busy: bool,
-    #[serde(default)]
-    is_streaming: bool,
 }
 
 // ── Public catalog types ──────────────────────────────────────────────────────
@@ -184,24 +148,8 @@ impl BackendState {
     }
 }
 
-/// A model that is currently loaded and serving requests, from `GET /api/v1/health`.
-#[derive(Debug, Clone, Default)]
-pub struct LoadedModel {
-    pub model_name: String,
-    pub recipe: String,
-    /// Active compute device(s), e.g. `"gpu"`, `"npu"`, `"cpu"`, `"gpu npu"`.
-    pub device: String,
-    /// Lemonade type tag: `"llm"`, `"embedding"`, `"reranking"`, `"audio"`, `"tts"`.
-    pub model_type: String,
-    /// Backend-specific URL for direct calls, when reported by the server.
-    pub backend_url: String,
-    pub checkpoint: String,
-    pub recipe_options: serde_json::Value,
-    pub max_context_window: Option<usize>,
-    pub pinned: bool,
-    pub is_busy: bool,
-    pub is_streaming: bool,
-}
+/// Discovery hint only. Reuse requires fresh health under the serving grant.
+pub use super::health::LoadedModelEntry as LoadedModel;
 
 /// Optional discovery failures retained for degraded-mode UI diagnostics.
 #[derive(Debug, Clone, Default)]
@@ -289,7 +237,7 @@ impl LemonadeServerCatalog {
             },
             async {
                 let start = std::time::Instant::now();
-                let result = client.get_json::<RawHealthResponse>("/health").await;
+                let result = LemonadeHealth::fetch_with_client(&client).await;
                 info!(
                     endpoint = "health",
                     success = result.is_ok(),
@@ -317,42 +265,18 @@ impl LemonadeServerCatalog {
             .collect();
 
         let health_error = health_result.as_ref().err().map(ToString::to_string);
-        let health_resp = health_result.ok();
-        let loaded: Vec<LoadedModel> = health_resp
-            .as_ref()
-            .map(|health| health.all_models_loaded.as_slice())
-            .unwrap_or_default()
-            .iter()
-            .cloned()
-            .map(|m| LoadedModel {
-                model_name: m.model_name,
-                recipe: m.recipe,
-                device: m.device,
-                model_type: m.model_type,
-                backend_url: m.backend_url,
-                checkpoint: m.checkpoint,
-                recipe_options: m.recipe_options,
-                max_context_window: m.max_context_window,
-                pinned: m.pinned,
-                is_busy: m.is_busy,
-                is_streaming: m.is_streaming,
-            })
-            .collect();
+        let LemonadeHealth {
+            version: server_version,
+            status,
+            all_models_loaded: loaded,
+            max_models,
+        } = health_result.unwrap_or_default();
+        let health_status = health_error.is_none().then_some(status);
 
         let system_info_error = sysinfo_result.as_ref().err().map(ToString::to_string);
         let (backends, processor, memory_gb, amd_devices, devices) =
             sysinfo_result.unwrap_or_default();
         let topology_observation = devices.with_context(ownership, total_start);
-        let server_version = health_resp
-            .as_ref()
-            .and_then(|health| health.version.clone());
-        let health_status = health_resp
-            .as_ref()
-            .and_then(|health| health.status.clone());
-        let max_models = health_resp
-            .map(|health| health.max_models)
-            .unwrap_or_default();
-
         info!(
             model_count = models.len(),
             downloaded_count = models.iter().filter(|m| m.downloaded).count(),
@@ -698,6 +622,20 @@ mod tests {
 
     #[tokio::test]
     async fn partial_discovery_keeps_optional_failure_and_propagates_auth() {
+        for (status, body, expected) in [
+            ("503 Service Unavailable", r#"{"error":"warming"}"#, "503"),
+            ("200 OK", r#"{"status":"ok"}"#, "health"),
+            (
+                "200 OK",
+                r#"{"status":"degraded","all_models_loaded":[{"model_name":"tool-model"}],"max_models":{"llm":1}}"#,
+                "health",
+            ),
+        ] {
+            check_partial_discovery(status, body, expected).await;
+        }
+    }
+
+    async fn check_partial_discovery(status: &'static str, body: &'static str, expected: &str) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -738,7 +676,7 @@ mod tests {
                         "200 OK",
                         r#"{"cpu":{"name":"Test CPU"},"devices":{"cpu":{"available":true},"amd_gpu":[{"available":true,"family":"gfx1151","integrated":true,"pci_bus_id":"0000:c3:00.0"}],"amd_npu":{"available":true,"family":"XDNA2"}},"recipes":{},"future_field":true}"#,
                     ),
-                    "/v1/health" => ("503 Service Unavailable", r#"{"error":"warming"}"#),
+                    "/v1/health" => (status, body),
                     _ => panic!("unexpected path {path}"),
                 };
                 let response = format!(
@@ -780,8 +718,10 @@ mod tests {
                 .diagnostics
                 .health
                 .as_deref()
-                .is_some_and(|error| error.contains("503"))
+                .is_some_and(|error| error.contains(expected))
         );
+        assert!(catalog.loaded.is_empty());
+        assert!(catalog.max_models.is_empty());
         assert!(catalog.diagnostics.system_info.is_none());
         let topology = catalog.topology();
         assert_eq!(topology.server().api_base(), format!("http://{address}/v1"));

@@ -19,7 +19,7 @@ use u_forge_core::{
 };
 
 const WAIT: Duration = Duration::from_secs(10);
-const WARM: &str = r#"{"all_models_loaded":[{"model_name":"model","recipe":"llamacpp","device":"gpu","recipe_options":{"llamacpp_backend":"vulkan"}}]}"#;
+const WARM: &str = r#"{"status":"ok","all_models_loaded":[{"model_name":"model","recipe":"llamacpp","device":"gpu","recipe_options":{"llamacpp_backend":"vulkan"}}]}"#;
 
 fn profile() -> LemonadeRuntimeProfile {
     let options = u_forge_core::lemonade::ModelLoadOptions {
