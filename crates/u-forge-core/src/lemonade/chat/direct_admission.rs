@@ -170,15 +170,18 @@ async fn stream_exchange(
             tokio::time::timeout_at(deadline, client.post_stream("/chat/completions", &body))
                 .await
                 .context("Lemonade first token timeout waiting for headers")??;
+        let headers = response.headers();
+        let transfer_encodings = headers.get_all(header::TRANSFER_ENCODING);
+        let mut encodings = transfer_encodings.iter();
+        // Checking only the first field can disagree with the HTTP decoder
+        // and mistake close-delimited EOF for a complete chunked response.
         ensure!(
             response.status() == StatusCode::OK
                 && response.version() == Version::HTTP_11
-                && response
-                    .headers()
-                    .get(header::TRANSFER_ENCODING)
-                    .is_some_and(|value| value == "chunked")
-                && response
-                    .headers()
+                && encodings.next().is_some_and(|value| value == "chunked")
+                && encodings.next().is_none()
+                && !headers.contains_key(header::CONTENT_LENGTH)
+                && headers
                     .get(header::CONTENT_TYPE)
                     .and_then(|v| v.to_str().ok())
                     .is_some_and(|v| v.split(';').next() == Some("text/event-stream")),

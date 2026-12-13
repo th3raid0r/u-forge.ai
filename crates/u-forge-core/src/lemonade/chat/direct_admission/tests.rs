@@ -732,6 +732,37 @@ async fn incomplete_response_fences_replacement_even_with_finish_reason_or_done(
 }
 
 #[tokio::test]
+async fn ambiguous_http_response_framing_never_releases_the_claim() {
+    let events = format!("{FINISH}{DONE}{DONE}");
+    for (other_header, body) in [
+        ("Transfer-Encoding: identity".into(), events.clone()),
+        (
+            format!("Content-Length: {}", events.len()),
+            format!("{:x}\r\n{events}\r\n0\r\n\r\n", events.len()),
+        ),
+    ] {
+        let http = Http::new().await;
+        let route = http.route(http.runtime(), "one");
+        let run = chat(&route, None);
+        http.health(Some("one")).await;
+        let mut stream = http.next("POST /v1/chat/completions HTTP/1.1").await;
+        let replacement = activation(&http.route(http.runtime(), "one"), CancellationToken::new());
+        http.contender_waiting().await;
+        stream.stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n{other_header}\r\nConnection: close\r\n\r\n{body}").as_bytes()).await.unwrap();
+        stream.stream.shutdown().await.unwrap();
+        assert!(matches!(
+            run.completion.await,
+            Err(ChatRunError::Provider(_))
+        ));
+        assert!(matches!(
+            replacement.await.unwrap(),
+            Err(InferenceError::FabricUncertain)
+        ));
+        assert!(poll!(Box::pin(http.listener.accept())).is_pending());
+    }
+}
+
+#[tokio::test]
 async fn incorrect_load_ack_fences_before_a_health_recheck_or_chat_send() {
     let http = Http::new().await;
     let route = http.route(http.runtime(), "one");
