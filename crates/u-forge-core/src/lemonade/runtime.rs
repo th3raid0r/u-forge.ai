@@ -313,12 +313,13 @@ impl LemonadeRuntime {
                     match body.post_ordinary(&client).await {
                         Ok(OrdinaryLoad::Acknowledged) => {
                             // Acknowledgement during drain still owns the slot.
-                            *runtime.active.lock().expect("runtime state mutex poisoned") = Some(key);
+                            *runtime.active.lock().expect("runtime state mutex poisoned") =
+                                Some(key);
                             WireOutcome::TrustedCompletion(Ok(()))
                         }
-                        Ok(OrdinaryLoad::AdminRequired) => WireOutcome::TrustedCompletion(Err(
-                            InferenceError::provider("Lemonade load refused (403 admin_required): backend arguments require admin authorization"),
-                        )),
+                        Ok(OrdinaryLoad::Refused(reason)) => {
+                            WireOutcome::TrustedCompletion(Err(InferenceError::provider(reason)))
+                        }
                         Err(error) => WireOutcome::Uncertain(InferenceError::provider(error)),
                     }
                 })

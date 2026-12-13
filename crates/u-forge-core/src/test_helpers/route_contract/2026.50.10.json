@@ -147,7 +147,10 @@
       }
     },
     "errors": [
+      [400,"model_load_refused"],
       [403,"admin_required"],
+      [404,"model_not_found"],
+      [404,"model_not_supported"],
       [409,"router_residency_conflict"],
       [409,"slots_pinned_error"]
     ]

@@ -183,10 +183,92 @@ async fn complete_backend_argument_refusal_allows_a_permitted_load() {
     .unwrap();
 }
 
+const PINNED: &str = "All loaded models of type llm are pinned. Unload a model first.";
+
+fn model_refusal(model: &str, code: &str, message: &str) -> String {
+    json!({"error": {
+        "type": code, "code": code, "param": "model", "requested_model": model, "message": message
+    }})
+    .to_string()
+}
+
+#[tokio::test]
+async fn settled_model_refusals_preserve_the_warm_pinned_slot() {
+    timeout(WAIT, async {
+        let pinned = r#"{"status":"ok","all_models_loaded":[{"model_name":"A","recipe":"llamacpp","pinned":true}]}"#;
+        for (status, model, code, message) in [
+            ("409 Conflict", "B", "slots_pinned_error", PINNED),
+            ("404 Not Found", "user.gone", "model_not_found", "Model 'user.gone' was not found. Available models include: 'A'. Use 'lemonade list' or GET /api/v1/models?show_all=true to see all available models."),
+            ("404 Not Found", "B", "model_not_supported", "Model 'B' is not available on this system. No NPU."),
+            ("409 Conflict", "B", "router_residency_conflict", "Routing residency conflict: cannot evict A"),
+            ("400 Bad Request", "B", "model_load_refused", "Model load refused: unsupported GGUF type"),
+        ] {
+            let (listener, runtime) = fixture().await;
+            let target = profile(model);
+            let (refused, ()) = tokio::join!(runtime.activate(&target), async {
+                health(&listener, pinned).await;
+                let body = model_refusal(model, code, message);
+                let request = reply(&listener, "/v1/load", status, &body, 0).await;
+                assert_eq!(request, json!({"model_name":model}));
+            });
+            assert!(format!("{:#}", refused.unwrap_err()).contains(code));
+            assert!(runtime.active_profile().is_none());
+            let a = profile("A");
+            let (result, ()) = tokio::join!(runtime.activate(&a), health(&listener, pinned));
+            assert!(!result.unwrap());
+            assert_eq!(runtime.active_profile().unwrap().model_id, "A");
+        }
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn ambiguous_load_errors_still_fence() {
     timeout(WAIT, async {
+        let gone = model_refusal("A", "model_not_found", "Model 'A' was not found.");
+        let pinned = model_refusal("A", "slots_pinned_error", PINNED);
         for (status, body, missing, args) in [
+            ("404 Not Found", gone.clone(), 1, false),
+            ("409 Conflict", pinned.clone(), 1, false),
+            ("409 Conflict", pinned.replace("\"A\"", "\"B\""), 0, false),
+            ("404 Not Found", gone.replace("\"A\"", "\"B\""), 0, false),
+            ("409 Conflict", gone.clone(), 0, false),
+            ("500 Internal Server Error", pinned.clone(), 0, false),
+            (
+                "404 Not Found",
+                gone.replacen("model_not_found", "model_load_error", 1),
+                0,
+                false,
+            ),
+            (
+                "409 Conflict",
+                pinned.replace("\"model\"", "\"backend\""),
+                0,
+                false,
+            ),
+            ("409 Conflict", pinned.replace(PINNED, ""), 0, false),
+            (
+                "409 Conflict",
+                pinned.replace(
+                    PINNED,
+                    &"x".repeat(crate::lemonade::client::MAX_ERROR_BODY_BYTES),
+                ),
+                0,
+                false,
+            ),
+            (
+                "404 Not Found",
+                gone.replacen('{', r#"{"status":"success","#, 1),
+                0,
+                false,
+            ),
+            (
+                "500 Internal Server Error",
+                model_refusal("A", "model_load_error", "Failed to load model 'A'"),
+                0,
+                false,
+            ),
             ("403 Forbidden", ADMIN.to_owned(), 1, true), // valid JSON, incomplete HTTP
             ("500 Internal Server Error", ADMIN.to_owned(), 0, true),
             ("403 Forbidden", ADMIN.to_owned(), 0, false),

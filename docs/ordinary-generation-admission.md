@@ -30,8 +30,11 @@ placement, user-search overlap or a performance improvement. The stricter
 
 A synchronous service response must be complete and decoded. The pinned
 `/load` route's exact pre-load `403 admin_required` denial of backend arguments
-fails activation without claiming the slot or fencing later work. A status,
-error code or partial body alone is not evidence of refusal. Streaming requires
+and model-correlated refusals (missing or unsupported model, pinned capacity,
+residency conflict or explicit pre-start refusal) fail activation without
+claiming the slot or fencing later work. A status, error code or partial body
+alone is not evidence of refusal. Generic load failures remain uncertain.
+Streaming requires
 an ordered final choice, `[DONE]` and clean response-body end. The pinned proxy
 can append one duplicate canonical marker when the original was split. Neither
 Rig's final logical delta nor dropping a stream is settlement. The compatibility

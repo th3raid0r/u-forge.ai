@@ -176,15 +176,12 @@ impl<'a> LoadRequest<'a> {
 
 pub(super) enum OrdinaryLoad {
     Acknowledged,
-    AdminRequired,
+    Refused(String),
 }
 
 impl LoadRequest<'_> {
-    /// Only the exact pre-dispatch denial from the pinned route's
-    /// authorize_backend_args is a terminal refusal. Later errors can share
-    /// the status and even the code without proving the same thing.
     pub(super) async fn post_ordinary(&self, client: &LemonadeHttpClient) -> Result<OrdinaryLoad> {
-        let (mut response, url) = client.post_model_load_response(self).await?;
+        let (response, url) = client.post_model_load_response(self).await?;
         let status = response.status();
         if status.is_success() {
             let ack: serde_json::Value = response.json().await?;
@@ -199,36 +196,66 @@ impl LoadRequest<'_> {
             return Ok(OrdinaryLoad::Acknowledged);
         }
 
-        anyhow::ensure!(
-            self.llamacpp_args.is_some()
-                && status == reqwest::StatusCode::FORBIDDEN
-                && response.url() == &reqwest::Url::parse(&url)?
-                && response
-                    .headers()
-                    .get(reqwest::header::CONTENT_TYPE)
-                    .is_some_and(|value| value == "application/json"),
-            "Unverified Lemonade load failure ({status})"
-        );
-        #[derive(serde::Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Envelope {
-            error: Refusal,
-        }
-        #[derive(serde::Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Refusal {
-            code: String,
-            r#type: String,
-            message: String,
-        }
+        validate_load_refusal(
+            response,
+            &url,
+            self.model_name,
+            self.llamacpp_args.is_some(),
+        )
+        .await
+        .map(OrdinaryLoad::Refused)
+    }
+}
 
-        // Do not use a truncated diagnostic body as settlement evidence.
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await? {
-            anyhow::ensure!(chunk.len() <= super::client::MAX_ERROR_BODY_BYTES - bytes.len());
-            bytes.extend_from_slice(&chunk);
-        }
-        let Envelope { error } = serde_json::from_slice(&bytes)?;
+/// Pinned ModelLoader::write_load_error refusals can also precede inference.
+/// Pass `backend_args` only for /load requests that actually sent them. Never
+/// use a status, truncated diagnostic or generic backend failure as settlement.
+pub(super) async fn validate_load_refusal(
+    mut response: reqwest::Response,
+    url: &str,
+    model: &str,
+    backend_args: bool,
+) -> Result<String> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Envelope<T> {
+        error: T,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct AdminDenial {
+        code: String,
+        r#type: String,
+        message: String,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ModelRefusal {
+        code: String,
+        r#type: String,
+        message: String,
+        param: String,
+        requested_model: String,
+    }
+
+    let status = response.status().as_u16();
+    anyhow::ensure!(
+        (matches!(status, 400 | 404 | 409) || (status == 403 && backend_args))
+            && response.url() == &reqwest::Url::parse(url)?
+            && response
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .is_some_and(|value| value == "application/json"),
+        "Unverified Lemonade load failure ({status})"
+    );
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        anyhow::ensure!(chunk.len() <= super::client::MAX_ERROR_BODY_BYTES - bytes.len());
+        bytes.extend_from_slice(&chunk);
+    }
+    if status == 403 {
+        // A later authorization error can share the code but not this message.
+        let Envelope { error }: Envelope<AdminDenial> = serde_json::from_slice(&bytes)?;
         anyhow::ensure!(
             error.code == "admin_required"
                 && error.r#type == "invalid_request_error"
@@ -236,8 +263,24 @@ impl LoadRequest<'_> {
                     == "Admin authorization is required to change backend arguments or collection manifest sources",
             "Unverified Lemonade load refusal"
         );
-        Ok(OrdinaryLoad::AdminRequired)
+        return Ok("Lemonade load refused (403 admin_required): backend arguments require admin authorization".into());
     }
+
+    let Envelope { error }: Envelope<ModelRefusal> = serde_json::from_slice(&bytes)?;
+    anyhow::ensure!(
+        error.requested_model == model
+            && error.param == "model"
+            && error.r#type == error.code
+            && !error.message.trim().is_empty()
+            && matches!(
+                (status, error.code.as_str()),
+                (404, "model_not_found" | "model_not_supported")
+                    | (409, "router_residency_conflict" | "slots_pinned_error")
+                    | (400, "model_load_refused")
+            ),
+        "Unverified Lemonade load refusal"
+    );
+    Ok(format!("Lemonade load refused ({status} {})", error.code))
 }
 
 /// Use the same load payload and admin policy as the existing root factory,
