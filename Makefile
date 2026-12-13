@@ -72,6 +72,7 @@ help:
 	@printf '%s\n' '  make check      Check required targets and run workspace clippy'
 	@printf '%s\n' '  make test       Test serially with one pinned embedded Lemonade server'
 	@printf '%s\n' '  make test-ci    Test serially without provisioning or Lemonade tests'
+	@printf '%s\n' '  make check-lemonade-routes       Check the owned runtime pin (see BUILD.md)'
 	@printf '%s\n' '  make fmt        Format the workspace'
 	@printf '%s\n' '  make fmt-check  Verify workspace formatting'
 	@printf '%s\n' '  make clippy     Run strict workspace clippy'
@@ -112,6 +113,12 @@ test:
 
 test-ci:
 	$(call run_tests,workspace,$(CI_OFFLINE_ENV) $(CARGO) test --workspace -- --test-threads=$(TEST_THREADS) $(CI_LEMONADE_TEST_FILTERS))
+
+.PHONY: check-lemonade-routes
+check-lemonade-routes:
+	@test "$$(uname -sm)" = "Linux x86_64" || { echo 'Requires x86_64 Linux' >&2; exit 2; }
+	@test -d "$${UFORGE_ROUTE_RUNTIME:?set the pinned runtime directory (see BUILD.md)}"
+	@$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked --quiet -p u-forge-core --lib lemonade::management::route_contract::owned_pin -- --ignored --exact --nocapture
 
 _test-with-embedded-lemonade:
 	@test "$${UFORGE_INTEGRATION_TESTS:-}" = require || { printf '%s\n' 'internal test target requires the embedded Lemonade runner' >&2; exit 2; }

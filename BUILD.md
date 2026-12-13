@@ -83,6 +83,19 @@ That target disables embedded provisioning and skips live Lemonade tests. Use
 `make fmt` to apply Rust formatting and `make help` to list the remaining
 targets.
 
+### Lemonade pin review
+
+```bash
+UFORGE_ROUTE_RUNTIME="$PWD/target/debug/lemonade" make check-lemonade-routes
+```
+
+Use cached Cargo dependencies and a staged or extracted Ubuntu x64 Embeddable
+Lemonade directory. The opt-in test checks private copies of `lemond` and its
+two resource inputs against the review pins, starts the existing isolated
+offline fixture with empty model storage, reads `GET /internal/routes` once
+after readiness and retires the process tree. No external URL, developer
+credentials, model calls or application startup are involved.
+
 ### Desktop CPU routing pilot proof
 
 `make test-desktop-cpu-chat` runs the [desktop opt-in](docs/manual-routing-policy.md)
