@@ -239,8 +239,8 @@ impl SearchPanel {
             if !queue.has_embedding() {
                 return None;
             }
-            let fingerprint = queue.embedding_space_fingerprint()?;
-            match self.graph.ensure_embedding_space(target, fingerprint) {
+            let space = queue.embedding_space()?;
+            match self.graph.check_embedding_space(target, space) {
                 Ok(()) => Some(target),
                 Err(error) => {
                     tracing::warn!(?target, %error, "Search embedding lane is incompatible");

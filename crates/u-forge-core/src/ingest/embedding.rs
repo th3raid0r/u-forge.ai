@@ -17,6 +17,7 @@ use tracing::{info, warn};
 use crate::HIGH_QUALITY_EMBEDDING_DIMENSIONS;
 use crate::KnowledgeGraph;
 use crate::config::AppConfig;
+use crate::graph::EmbeddingLaneAccess;
 use crate::lemonade::catalog::LemonadeServerCatalog;
 use crate::lemonade::provider_factory::{BuiltProvider, Capability, ProviderFactory};
 use crate::lemonade::selector::{ModelSelector, QualityTier};
@@ -227,9 +228,11 @@ impl EmbeddingPlan {
                     cancellation.clone(),
                 )
                 .await;
-                let standard_complete = graph
-                    .get_stats()
-                    .is_ok_and(|stats| stats.embedded_count == stats.chunk_count);
+                let standard_complete = std_result.is_ok()
+                    && queue.embedding_space().is_some()
+                    && graph
+                        .get_stats()
+                        .is_ok_and(|stats| stats.embedded_count == stats.chunk_count);
                 let hq_result = if let Some(hq) =
                     hq_queue.filter(|_| !cancellation.is_cancelled() && standard_complete)
                 {
@@ -301,7 +304,7 @@ impl EmbeddingPlan {
 /// # Errors
 /// - Node not found.
 /// - Neither the standard nor high-quality queue has an embedding worker.
-/// - An active embedding lane has no stable model fingerprint.
+/// - The standard embedding lane has no verified compatible space.
 /// - Any individual embed or upsert call fails.
 pub async fn rechunk_and_embed(
     graph: &KnowledgeGraph,
@@ -326,26 +329,23 @@ pub async fn rechunk_and_embed_with_cancellation(
         return Err(cancellation.error().into());
     }
 
-    let has_standard = queue.has_embedding();
-    let hq_queue = hq_queue.filter(|queue| queue.has_embedding());
-    if !has_standard {
+    if !queue.has_embedding() {
         anyhow::bail!(
             "A standard embedding provider is required before high-quality embeddings can be added"
         );
     }
-
-    if has_standard {
-        let standard_fingerprint = queue
-            .embedding_space_fingerprint()
-            .ok_or_else(|| anyhow::anyhow!("Embedding queue has no model fingerprint"))?;
-        graph.ensure_embedding_space(EmbeddingTarget::Standard, standard_fingerprint)?;
-    }
-    if let Some(hq) = hq_queue {
-        let hq_fingerprint = hq
-            .embedding_space_fingerprint()
-            .ok_or_else(|| anyhow::anyhow!("HQ embedding queue has no model fingerprint"))?;
-        graph.ensure_embedding_space(EmbeddingTarget::HighQuality, hq_fingerprint)?;
-    }
+    let standard = prepare_lane(graph, queue, EmbeddingTarget::Standard)?;
+    let hq = hq_queue
+        .filter(|queue| queue.has_embedding())
+        .and_then(
+            |queue| match prepare_lane(graph, queue, EmbeddingTarget::HighQuality) {
+                Ok(access) => Some((queue, access)),
+                Err(error) => {
+                    warn!(%error, "Skipping incompatible HQ embedding lane");
+                    None
+                }
+            },
+        );
 
     let meta = graph
         .get_object(object_id)?
@@ -375,48 +375,62 @@ pub async fn rechunk_and_embed_with_cancellation(
     // Retrieve the newly created chunks so we have their content for embedding.
     let chunks = graph.get_text_chunks(object_id)?;
 
-    if has_standard {
-        let mut embeddings = Vec::with_capacity(chunks.len());
-        for chunk in &chunks {
-            embeddings.push((
-                chunk.id,
-                queue
-                    .submit_embed_with_cancellation(&chunk.content, cancellation.clone())
-                    .await?,
-            ));
-        }
-        if cancellation.is_cancelled() {
-            return Err(cancellation.error().into());
-        }
-        graph.upsert_chunk_embeddings(embeddings)?;
-    }
+    embed_rechunked(graph, queue, &standard, &chunks, &cancellation).await?;
 
-    // Embed with the HQ queue if available.
-    if let Some(hq) = hq_queue {
-        let mut hq_embeddings = Vec::with_capacity(chunks.len());
-        for chunk in &chunks {
-            hq_embeddings.push((
-                chunk.id,
-                hq.submit_embed_with_cancellation(&chunk.content, cancellation.clone())
-                    .await?,
-            ));
+    if let Some((queue, access)) = &hq {
+        if let Err(error) = embed_rechunked(graph, queue, access, &chunks, &cancellation).await {
+            cancellation.check_cancelled()?;
+            warn!(%error, "Could not store optional HQ vectors");
         }
-        if cancellation.is_cancelled() {
-            return Err(cancellation.error().into());
-        }
-        graph.upsert_chunk_embeddings_hq(hq_embeddings)?;
     }
 
     tracing::info!(
         object_id = %object_id,
         name = %meta.name,
         chunks = chunks.len(),
-        standard = has_standard,
-        hq = hq_queue.is_some(),
+        standard = true,
+        hq = hq.is_some(),
         "Rechunked and embedded node"
     );
 
     Ok(chunks.len())
+}
+
+fn prepare_lane(
+    graph: &KnowledgeGraph,
+    queue: &InferenceQueue,
+    target: EmbeddingTarget,
+) -> Result<EmbeddingLaneAccess> {
+    let space = queue.embedding_space().ok_or_else(|| anyhow::anyhow!(
+        "{target:?} embedding lane has no shared verified identity. Select a verified compatible model or use keyword search."
+    ))?;
+    graph.storage.prepare_embedding_lane(target, space)
+}
+
+async fn embed_rechunked(
+    graph: &KnowledgeGraph,
+    queue: &InferenceQueue,
+    access: &EmbeddingLaneAccess,
+    chunks: &[crate::TextChunk],
+    cancellation: &CancellationToken,
+) -> Result<()> {
+    let mut embeddings = Vec::with_capacity(chunks.len());
+    for chunk in chunks {
+        embeddings.push((
+            chunk.id,
+            queue
+                .submit_embed_with_cancellation(&chunk.content, cancellation.clone())
+                .await?,
+        ));
+    }
+    cancellation.check_cancelled()?;
+    graph.storage.write_embeddings(
+        access,
+        embeddings
+            .iter()
+            .map(|(id, vector)| (*id, vector.as_slice())),
+        Some(cancellation),
+    )
 }
 
 /// Embed all un-embedded chunks in `graph` using `queue`.
@@ -459,10 +473,7 @@ pub async fn embed_all_chunks_with_cancellation(
             stats.chunk_count
         );
     }
-    let fingerprint = queue
-        .embedding_space_fingerprint()
-        .ok_or_else(|| anyhow::anyhow!("Embedding queue has no model fingerprint"))?;
-    graph.ensure_embedding_space(target, fingerprint)?;
+    let access = prepare_lane(graph, queue, target)?;
 
     let needs_embedding = match target {
         EmbeddingTarget::Standard => stats.chunk_count > stats.embedded_count,
@@ -512,12 +523,16 @@ pub async fn embed_all_chunks_with_cancellation(
                 .map(|(chunk, vec)| (chunk.id, vec))
                 .collect::<Vec<_>>();
             cancellation.check_cancelled()?;
-            let result = match target {
-                EmbeddingTarget::Standard => graph.upsert_chunk_embeddings(embeddings),
-                EmbeddingTarget::HighQuality => graph.upsert_chunk_embeddings_hq(embeddings),
-            };
+            let result = graph.storage.write_embeddings(
+                &access,
+                embeddings
+                    .iter()
+                    .map(|(id, vector)| (*id, vector.as_slice())),
+                Some(&cancellation),
+            );
             let (stored, skipped) = match result {
                 Ok(()) => (total, 0),
+                Err(_) if cancellation.is_cancelled() => return Err(cancellation.error().into()),
                 Err(e) => {
                     warn!(%e, target = ?target, "Could not store embedding batch");
                     (0, total)
@@ -714,6 +729,13 @@ mod tests {
             EmbeddingProviderType::Lemonade
         }
 
+        fn embedding_space(&self) -> Option<crate::EmbeddingSpace> {
+            Some(crate::EmbeddingSpace::fixture(
+                "CountingEmbeddingProvider",
+                self.dimensions().unwrap(),
+            ))
+        }
+
         fn model_info(&self) -> Option<EmbeddingModelInfo> {
             None
         }
@@ -742,6 +764,13 @@ mod tests {
 
         fn provider_type(&self) -> EmbeddingProviderType {
             EmbeddingProviderType::Lemonade
+        }
+
+        fn embedding_space(&self) -> Option<crate::EmbeddingSpace> {
+            Some(crate::EmbeddingSpace::fixture(
+                "LateEmbeddingProvider",
+                self.dimensions().unwrap(),
+            ))
         }
 
         fn model_info(&self) -> Option<EmbeddingModelInfo> {
@@ -775,6 +804,13 @@ mod tests {
         fn provider_type(&self) -> EmbeddingProviderType {
             EmbeddingProviderType::Lemonade
         }
+        fn embedding_space(&self) -> Option<crate::EmbeddingSpace> {
+            Some(crate::EmbeddingSpace::fixture(
+                "MockEmbeddingProvider",
+                self.dimensions().unwrap(),
+            ))
+        }
+
         fn model_info(&self) -> Option<EmbeddingModelInfo> {
             None
         }

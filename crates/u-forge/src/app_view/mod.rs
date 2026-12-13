@@ -705,26 +705,18 @@ impl AppView {
             move |this, _modal, _event: &ConfirmationAccepted, cx| {
                 this.confirmation = None;
                 this._confirmation_subs.clear();
-                let provider_available = match target {
-                    u_forge_core::EmbeddingTarget::Standard => this
-                        .state
-                        .inference_queue
-                        .as_ref()
-                        .is_some_and(|queue| queue.has_embedding()),
-                    u_forge_core::EmbeddingTarget::HighQuality => this
-                        .state
-                        .hq_queue
-                        .as_ref()
-                        .is_some_and(|queue| queue.has_embedding()),
+                let queue = match target {
+                    u_forge_core::EmbeddingTarget::Standard => this.state.inference_queue.as_ref(),
+                    u_forge_core::EmbeddingTarget::HighQuality => this.state.hq_queue.as_ref(),
                 };
-                if !provider_available {
+                let Some(space) = queue.and_then(|queue| queue.embedding_space()) else {
                     this.state.embedding_status = Some(format!(
-                        "Cannot rebuild the {lane} semantic index until its embedding model is available. Check Settings and the Lemonade connection."
+                        "Cannot rebuild the {lane} semantic index without a verified compatible embedding model. Check Settings and the Lemonade connection."
                     ));
                     cx.notify();
                     return;
-                }
-                match this.state.graph.reset_embedding_space(target) {
+                };
+                match this.state.graph.reset_embedding_space(target, space) {
                     Ok(()) => this.run_embedding_plan(EmbeddingPlan::embed_all(), cx),
                     Err(error) => {
                         this.state.embedding_status =

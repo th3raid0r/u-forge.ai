@@ -13,9 +13,7 @@
 //! in the facade layer.  `parking_lot::Mutex` has no poisoning semantics, so
 //! lock guards are obtained without `.unwrap()`.
 
-use crate::error::{
-    EmbeddingDimensionMismatch, EmbeddingSpaceMismatch, UnidentifiedEmbeddingSpace,
-};
+use crate::error::EmbeddingDimensionMismatch;
 use crate::ingest::EmbeddingTarget;
 use crate::schema::SchemaDefinition;
 use crate::types::{ChunkId, ChunkType, Edge, EdgeType, ObjectId, ObjectMetadata, TextChunk};
@@ -213,14 +211,6 @@ pub(super) enum VectorLane {
 }
 
 impl VectorLane {
-    fn from_name(name: &str) -> Result<Self> {
-        match name {
-            "standard" => Ok(Self::Standard),
-            "high_quality" => Ok(Self::HighQuality),
-            other => Err(anyhow::anyhow!("Unknown embedding lane '{other}'")),
-        }
-    }
-
     fn descriptor(
         self,
         embedding_dimensions: usize,
@@ -230,13 +220,17 @@ impl VectorLane {
             Self::Standard => VectorLaneDescriptor {
                 table: "chunks_vec",
                 expected_dimensions: embedding_dimensions,
-                fingerprint_key: "chunks_vec_fingerprint",
+                legacy_key: "chunks_vec_fingerprint",
+                space_key: "chunks_vec_space_v1",
+                generation_key: "chunks_vec_generation",
                 diagnostic_label: "standard",
             },
             Self::HighQuality => VectorLaneDescriptor {
                 table: "chunks_vec_hq",
                 expected_dimensions: high_quality_embedding_dimensions,
-                fingerprint_key: "chunks_vec_hq_fingerprint",
+                legacy_key: "chunks_vec_hq_fingerprint",
+                space_key: "chunks_vec_hq_space_v1",
+                generation_key: "chunks_vec_hq_generation",
                 diagnostic_label: "high_quality",
             },
         }
@@ -278,7 +272,9 @@ impl From<EmbeddingTarget> for VectorLane {
 pub(super) struct VectorLaneDescriptor {
     pub(super) table: &'static str,
     pub(super) expected_dimensions: usize,
-    pub(super) fingerprint_key: &'static str,
+    pub(super) legacy_key: &'static str,
+    pub(super) space_key: &'static str,
+    pub(super) generation_key: &'static str,
     pub(super) diagnostic_label: &'static str,
 }
 
@@ -515,88 +511,6 @@ impl KnowledgeGraphStorage {
             self.embedding_dimensions,
             self.high_quality_embedding_dimensions,
         )
-    }
-
-    /// Verify or initialize the model fingerprint for a vector lane.
-    ///
-    /// A fingerprint may be initialized only while the lane is empty. This
-    /// prevents legacy vectors with unknown provenance from being silently
-    /// blessed as compatible with the currently selected model.
-    pub fn ensure_embedding_space(&self, lane: &str, fingerprint: &str) -> Result<()> {
-        self.ensure_vector_lane(VectorLane::from_name(lane)?, fingerprint)
-    }
-
-    pub(crate) fn ensure_embedding_target(
-        &self,
-        target: EmbeddingTarget,
-        fingerprint: &str,
-    ) -> Result<()> {
-        self.ensure_vector_lane(target.into(), fingerprint)
-    }
-
-    fn ensure_vector_lane(&self, lane: VectorLane, fingerprint: &str) -> Result<()> {
-        let descriptor = self.vector_lane(lane);
-        let conn = self.conn.lock();
-        let stored: Option<String> = conn
-            .query_row(
-                "SELECT value FROM schema_metadata WHERE key = ?1",
-                params![descriptor.fingerprint_key],
-                |row| row.get(0),
-            )
-            .optional()?;
-        match stored {
-            Some(stored) if stored == fingerprint => Ok(()),
-            Some(stored) => Err(EmbeddingSpaceMismatch {
-                lane: descriptor.diagnostic_label.to_string(),
-                stored,
-                current: fingerprint.to_string(),
-            }
-            .into()),
-            None => {
-                let vector_count: i64 = conn.query_row(
-                    &format!("SELECT COUNT(*) FROM {}", descriptor.table),
-                    [],
-                    |row| row.get(0),
-                )?;
-                if vector_count > 0 {
-                    return Err(UnidentifiedEmbeddingSpace {
-                        lane: descriptor.diagnostic_label.to_string(),
-                    }
-                    .into());
-                }
-                conn.execute(
-                    "INSERT INTO schema_metadata (key, value) VALUES (?1, ?2)",
-                    params![descriptor.fingerprint_key, fingerprint],
-                )?;
-                Ok(())
-            }
-        }
-    }
-
-    /// Clear one regenerable vector lane and its provider identity atomically.
-    ///
-    /// Text chunks and the FTS index are intentionally retained. The next
-    /// embedding sweep records the active provider fingerprint before writing
-    /// replacement vectors.
-    pub fn reset_embedding_space(&self, lane: &str) -> Result<()> {
-        self.reset_vector_lane(VectorLane::from_name(lane)?)
-    }
-
-    pub(crate) fn reset_embedding_target(&self, target: EmbeddingTarget) -> Result<()> {
-        self.reset_vector_lane(target.into())
-    }
-
-    fn reset_vector_lane(&self, lane: VectorLane) -> Result<()> {
-        let descriptor = self.vector_lane(lane);
-        let mut conn = self.conn.lock();
-        let transaction = conn.transaction()?;
-        transaction.execute(&format!("DELETE FROM {}", descriptor.table), [])?;
-        transaction.execute(
-            "DELETE FROM schema_metadata WHERE key = ?1",
-            params![descriptor.fingerprint_key],
-        )?;
-        transaction.commit()?;
-        Ok(())
     }
 
     // ── Construction ──────────────────────────────────────────────────────────
@@ -1412,15 +1326,25 @@ mod tests {
         storage.vector_lane(lane).expected_dimensions
     }
 
+    fn lane_space(storage: &KnowledgeGraphStorage, lane: VectorLane) -> crate::EmbeddingSpace {
+        crate::EmbeddingSpace::fixture(
+            storage.vector_lane(lane).diagnostic_label,
+            lane_dimensions(storage, lane),
+        )
+    }
+
     fn upsert_lane(
         storage: &KnowledgeGraphStorage,
         lane: VectorLane,
         chunk_id: ChunkId,
         embedding: &[f32],
     ) -> Result<()> {
+        let space = lane_space(storage, lane);
         match lane {
-            VectorLane::Standard => storage.upsert_chunk_embedding(chunk_id, embedding),
-            VectorLane::HighQuality => storage.upsert_chunk_embedding_hq(chunk_id, embedding),
+            VectorLane::Standard => storage.upsert_chunk_embedding(&space, chunk_id, embedding),
+            VectorLane::HighQuality => {
+                storage.upsert_chunk_embedding_hq(&space, chunk_id, embedding)
+            }
         }
     }
 
@@ -1430,9 +1354,10 @@ mod tests {
         embedding: &[f32],
         limit: usize,
     ) -> Result<Vec<(ChunkId, ObjectId, String, f32)>> {
+        let space = lane_space(storage, lane);
         match lane {
-            VectorLane::Standard => storage.search_chunks_semantic(embedding, limit),
-            VectorLane::HighQuality => storage.search_chunks_semantic_hq(embedding, limit),
+            VectorLane::Standard => storage.search_chunks_semantic(&space, embedding, limit),
+            VectorLane::HighQuality => storage.search_chunks_semantic_hq(&space, embedding, limit),
         }
     }
 
@@ -1493,9 +1418,25 @@ mod tests {
                 upsert_lane(&storage, lane, ChunkId::new_v4(), &first)
                     .unwrap_err()
                     .to_string()
-                    .contains("not found")
+                    .contains(if lane == VectorLane::Standard {
+                        "not found"
+                    } else {
+                        "standard index"
+                    })
             );
 
+            if lane == VectorLane::HighQuality {
+                assert!(upsert_lane(&storage, lane, id_a, &first).is_err());
+                for chunk in [id_a, id_b] {
+                    upsert_lane(
+                        &storage,
+                        VectorLane::Standard,
+                        chunk,
+                        &one_hot(0, EMBEDDING_DIMENSIONS),
+                    )
+                    .unwrap();
+                }
+            }
             upsert_lane(&storage, lane, id_a, &first).unwrap();
             upsert_lane(&storage, lane, id_b, &second).unwrap();
             assert!(unembedded_lane(&storage, lane).unwrap().is_empty());
@@ -1520,88 +1461,9 @@ mod tests {
     }
 
     #[test]
-    fn vector_lane_fingerprints_and_resets_are_isolated() {
-        for lane in [VectorLane::Standard, VectorLane::HighQuality] {
-            let other = other_lane(lane);
-            let (storage, _dir) = create_test_storage();
-            let node = ObjectMetadata::new("location".to_string(), "Trantor".to_string());
-            storage.upsert_node(node.clone()).unwrap();
-            let chunk = TextChunk::new(
-                node.id,
-                "The capital of the Galactic Empire.".to_string(),
-                ChunkType::Description,
-            );
-            let chunk_id = chunk.id;
-            storage.upsert_chunk(chunk).unwrap();
-
-            for (candidate, fingerprint) in [(lane, "selected-v1"), (other, "other-v1")] {
-                let descriptor = storage.vector_lane(candidate);
-                storage
-                    .ensure_embedding_space(descriptor.diagnostic_label, fingerprint)
-                    .unwrap();
-                upsert_lane(
-                    &storage,
-                    candidate,
-                    chunk_id,
-                    &one_hot(0, descriptor.expected_dimensions),
-                )
-                .unwrap();
-            }
-            let selected = storage.vector_lane(lane);
-            assert!(
-                storage
-                    .ensure_embedding_space(selected.diagnostic_label, "selected-v2")
-                    .is_err()
-            );
-
-            storage
-                .reset_embedding_space(selected.diagnostic_label)
-                .unwrap();
-            let stats = storage.get_stats().unwrap();
-            assert_eq!(embedded_lane_count(&stats, lane), 0);
-            assert_eq!(embedded_lane_count(&stats, other), 1);
-            assert_eq!(stats.chunk_count, 1);
-            assert_eq!(storage.search_chunks_fts("Empire", 5).unwrap().len(), 1);
-            assert_eq!(unembedded_lane(&storage, lane).unwrap().len(), 1);
-            assert!(unembedded_lane(&storage, other).unwrap().is_empty());
-            storage
-                .ensure_embedding_space(selected.diagnostic_label, "selected-v2")
-                .unwrap();
-            let untouched = storage.vector_lane(other);
-            assert!(
-                storage
-                    .ensure_embedding_space(untouched.diagnostic_label, "other-v2")
-                    .is_err()
-            );
-
-            let (legacy, _legacy_dir) = create_test_storage();
-            let legacy_node = ObjectMetadata::new("location".to_string(), "Legacy".to_string());
-            legacy.upsert_node(legacy_node.clone()).unwrap();
-            let legacy_chunk = TextChunk::new(
-                legacy_node.id,
-                "Unknown model provenance.".to_string(),
-                ChunkType::Description,
-            );
-            let legacy_chunk_id = legacy_chunk.id;
-            legacy.upsert_chunk(legacy_chunk).unwrap();
-            let legacy_lane = legacy.vector_lane(lane);
-            upsert_lane(
-                &legacy,
-                lane,
-                legacy_chunk_id,
-                &one_hot(0, legacy_lane.expected_dimensions),
-            )
-            .unwrap();
-            let error = legacy
-                .ensure_embedding_space(legacy_lane.diagnostic_label, "current")
-                .unwrap_err();
-            assert!(error.to_string().contains("unidentified"));
-        }
-    }
-
-    #[test]
     fn test_upsert_and_search_chunk_embedding() {
         let (storage, _dir) = create_test_storage();
+        let standard_space = lane_space(&storage, VectorLane::Standard);
 
         let node = ObjectMetadata::new("character".to_string(), "Hari Seldon".to_string());
         storage.upsert_node(node.clone()).unwrap();
@@ -1616,11 +1478,13 @@ mod tests {
 
         let embedding = one_hot(0, EMBEDDING_DIMENSIONS);
         storage
-            .upsert_chunk_embedding(chunk_id, &embedding)
+            .upsert_chunk_embedding(&standard_space, chunk_id, &embedding)
             .unwrap();
 
         // Querying with the exact same vector → distance should be ~0.
-        let results = storage.search_chunks_semantic(&embedding, 5).unwrap();
+        let results = storage
+            .search_chunks_semantic(&standard_space, &embedding, 5)
+            .unwrap();
         assert_eq!(results.len(), 1, "expected exactly one semantic result");
         assert_eq!(results[0].0, chunk_id, "chunk_id mismatch");
         assert_eq!(results[0].1, node.id, "object_id mismatch");
@@ -1638,6 +1502,7 @@ mod tests {
     #[test]
     fn test_semantic_search_ranking() {
         let (storage, _dir) = create_test_storage();
+        let standard_space = lane_space(&storage, VectorLane::Standard);
 
         // Three orthogonal one-hot vectors → pairwise cosine distance = 1.0.
         // Query on dim 1 → chunk_b (dim 1) is closest, others are equidistant.
@@ -1660,18 +1525,20 @@ mod tests {
         storage.upsert_chunk(chunk_c).unwrap();
 
         storage
-            .upsert_chunk_embedding(id_a, &one_hot(0, EMBEDDING_DIMENSIONS))
+            .upsert_chunk_embedding(&standard_space, id_a, &one_hot(0, EMBEDDING_DIMENSIONS))
             .unwrap();
         storage
-            .upsert_chunk_embedding(id_b, &one_hot(1, EMBEDDING_DIMENSIONS))
+            .upsert_chunk_embedding(&standard_space, id_b, &one_hot(1, EMBEDDING_DIMENSIONS))
             .unwrap();
         storage
-            .upsert_chunk_embedding(id_c, &one_hot(2, EMBEDDING_DIMENSIONS))
+            .upsert_chunk_embedding(&standard_space, id_c, &one_hot(2, EMBEDDING_DIMENSIONS))
             .unwrap();
 
         // Query closest to dim 1 → chunk_b must be first.
         let query = one_hot(1, EMBEDDING_DIMENSIONS);
-        let results = storage.search_chunks_semantic(&query, 3).unwrap();
+        let results = storage
+            .search_chunks_semantic(&standard_space, &query, 3)
+            .unwrap();
         assert_eq!(results.len(), 3, "all three chunks should be returned");
         assert_eq!(results[0].0, id_b, "chunk_b (dim 1) should rank first");
         // The two more-distant chunks can be in either order; just check they
@@ -1693,6 +1560,7 @@ mod tests {
     #[test]
     fn test_semantic_search_limit_respected() {
         let (storage, _dir) = create_test_storage();
+        let standard_space = lane_space(&storage, VectorLane::Standard);
 
         let node = ObjectMetadata::new("faction".to_string(), "Second Foundation".to_string());
         storage.upsert_node(node.clone()).unwrap();
@@ -1706,18 +1574,21 @@ mod tests {
             let id = chunk.id;
             storage.upsert_chunk(chunk).unwrap();
             storage
-                .upsert_chunk_embedding(id, &one_hot(i, EMBEDDING_DIMENSIONS))
+                .upsert_chunk_embedding(&standard_space, id, &one_hot(i, EMBEDDING_DIMENSIONS))
                 .unwrap();
         }
 
         let query = one_hot(0, EMBEDDING_DIMENSIONS);
-        let limited = storage.search_chunks_semantic(&query, 2).unwrap();
+        let limited = storage
+            .search_chunks_semantic(&standard_space, &query, 2)
+            .unwrap();
         assert_eq!(limited.len(), 2, "limit=2 must be respected");
     }
 
     #[test]
     fn test_upsert_embedding_twice_replaces() {
         let (storage, _dir) = create_test_storage();
+        let standard_space = lane_space(&storage, VectorLane::Standard);
 
         let node = ObjectMetadata::new("item".to_string(), "The Mule".to_string());
         storage.upsert_node(node.clone()).unwrap();
@@ -1732,15 +1603,15 @@ mod tests {
 
         // Insert embedding pointing at dim 0, then overwrite pointing at dim 1.
         storage
-            .upsert_chunk_embedding(chunk_id, &one_hot(0, EMBEDDING_DIMENSIONS))
+            .upsert_chunk_embedding(&standard_space, chunk_id, &one_hot(0, EMBEDDING_DIMENSIONS))
             .unwrap();
         storage
-            .upsert_chunk_embedding(chunk_id, &one_hot(1, EMBEDDING_DIMENSIONS))
+            .upsert_chunk_embedding(&standard_space, chunk_id, &one_hot(1, EMBEDDING_DIMENSIONS))
             .unwrap();
 
         // Querying with dim 1 should find the chunk (updated embedding).
         let results = storage
-            .search_chunks_semantic(&one_hot(1, EMBEDDING_DIMENSIONS), 5)
+            .search_chunks_semantic(&standard_space, &one_hot(1, EMBEDDING_DIMENSIONS), 5)
             .unwrap();
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].0, chunk_id);
@@ -1748,7 +1619,7 @@ mod tests {
 
         // Querying with dim 0 should now show a larger distance (not ~0).
         let results_old = storage
-            .search_chunks_semantic(&one_hot(0, EMBEDDING_DIMENSIONS), 5)
+            .search_chunks_semantic(&standard_space, &one_hot(0, EMBEDDING_DIMENSIONS), 5)
             .unwrap();
         assert_eq!(results_old.len(), 1);
         assert!(
@@ -1759,50 +1630,54 @@ mod tests {
 
     #[test]
     fn reset_embedding_space_clears_only_the_selected_regenerable_lane() {
-        let (storage, _dir) = create_test_storage();
-        let node = ObjectMetadata::new("location".to_string(), "Terminus".to_string());
-        storage.upsert_node(node.clone()).unwrap();
-        let chunk = TextChunk::new(
-            node.id,
-            "The home of the Foundation.".to_string(),
-            ChunkType::Description,
-        );
-        let chunk_id = chunk.id;
-        storage.upsert_chunk(chunk).unwrap();
-        storage
-            .ensure_embedding_space("standard", "standard-v1")
-            .unwrap();
-        storage
-            .ensure_embedding_space("high_quality", "hq-v1")
-            .unwrap();
-        storage
-            .upsert_chunk_embedding(chunk_id, &one_hot(0, EMBEDDING_DIMENSIONS))
-            .unwrap();
-        storage
-            .upsert_chunk_embedding_hq(chunk_id, &one_hot(0, HIGH_QUALITY_EMBEDDING_DIMENSIONS))
-            .unwrap();
-
-        storage.reset_embedding_space("standard").unwrap();
-
-        let stats = storage.get_stats().unwrap();
-        assert_eq!(stats.chunk_count, 1, "source chunks must be retained");
-        assert_eq!(stats.embedded_count, 0);
-        assert_eq!(stats.embedded_hq_count, 1, "the HQ lane must be retained");
-        assert_eq!(storage.search_chunks_fts("Foundation", 5).unwrap().len(), 1);
-        storage
-            .ensure_embedding_space("standard", "standard-v2")
-            .expect("a cleared lane accepts the replacement provider identity");
-        assert!(
-            storage
-                .ensure_embedding_space("high_quality", "hq-v2")
-                .is_err(),
-            "the untouched HQ provider identity must remain authoritative"
-        );
+        for (lane, target) in [
+            (VectorLane::Standard, EmbeddingTarget::Standard),
+            (VectorLane::HighQuality, EmbeddingTarget::HighQuality),
+        ] {
+            let (storage, _dir) = create_test_storage();
+            let node = ObjectMetadata::new("location".into(), "Trantor".into());
+            storage.upsert_node(node.clone()).unwrap();
+            let chunk = TextChunk::new(
+                node.id,
+                "The capital of the Galactic Empire.".into(),
+                ChunkType::Description,
+            );
+            let id = chunk.id;
+            storage.upsert_chunk(chunk).unwrap();
+            for candidate in [VectorLane::Standard, VectorLane::HighQuality] {
+                upsert_lane(
+                    &storage,
+                    candidate,
+                    id,
+                    &one_hot(0, lane_dimensions(&storage, candidate)),
+                )
+                .unwrap();
+            }
+            let old = lane_space(&storage, lane);
+            let mut replacement = old.clone();
+            replacement.checkpoint_revision = "replacement".into();
+            assert!(storage.check_embedding_space(target, &replacement).is_err());
+            storage.reset_embedding_space(target, &replacement).unwrap();
+            assert!(storage.check_embedding_space(target, &old).is_err());
+            storage.check_embedding_space(target, &replacement).unwrap();
+            let stats = storage.get_stats().unwrap();
+            assert_eq!(embedded_lane_count(&stats, lane), 0);
+            assert_eq!(embedded_lane_count(&stats, other_lane(lane)), 1);
+            assert_eq!(stats.chunk_count, 1);
+            assert_eq!(storage.search_chunks_fts("Empire", 5).unwrap().len(), 1);
+            assert_eq!(unembedded_lane(&storage, lane).unwrap().len(), 1);
+            assert!(
+                unembedded_lane(&storage, other_lane(lane))
+                    .unwrap()
+                    .is_empty()
+            );
+        }
     }
 
     #[test]
     fn test_cascade_delete_removes_vec_entry() {
         let (storage, _dir) = create_test_storage();
+        let standard_space = lane_space(&storage, VectorLane::Standard);
 
         let node = ObjectMetadata::new("location".to_string(), "Trantor".to_string());
         storage.upsert_node(node.clone()).unwrap();
@@ -1817,11 +1692,13 @@ mod tests {
 
         let embedding = one_hot(0, EMBEDDING_DIMENSIONS);
         storage
-            .upsert_chunk_embedding(chunk_id, &embedding)
+            .upsert_chunk_embedding(&standard_space, chunk_id, &embedding)
             .unwrap();
 
         // Verify the chunk is findable before deletion.
-        let before = storage.search_chunks_semantic(&embedding, 5).unwrap();
+        let before = storage
+            .search_chunks_semantic(&standard_space, &embedding, 5)
+            .unwrap();
         assert_eq!(
             before.len(),
             1,
@@ -1833,7 +1710,9 @@ mod tests {
         storage.delete_node(node.id).unwrap();
 
         // The vec index must now be empty.
-        let after = storage.search_chunks_semantic(&embedding, 5).unwrap();
+        let after = storage
+            .search_chunks_semantic(&standard_space, &embedding, 5)
+            .unwrap();
         assert!(
             after.is_empty(),
             "vec entry should be removed after cascade delete"
@@ -1843,11 +1722,12 @@ mod tests {
     #[test]
     fn test_upsert_embedding_nonexistent_chunk_errors() {
         let (storage, _dir) = create_test_storage();
+        let standard_space = lane_space(&storage, VectorLane::Standard);
 
         let phantom_id = ChunkId::new_v4();
         let embedding = one_hot(0, EMBEDDING_DIMENSIONS);
         let err = storage
-            .upsert_chunk_embedding(phantom_id, &embedding)
+            .upsert_chunk_embedding(&standard_space, phantom_id, &embedding)
             .unwrap_err();
         assert!(
             err.to_string().contains("not found"),
@@ -1858,6 +1738,7 @@ mod tests {
     #[test]
     fn test_upsert_embedding_dimension_mismatch_errors() {
         let (storage, _dir) = create_test_storage();
+        let standard_space = lane_space(&storage, VectorLane::Standard);
 
         let node = ObjectMetadata::new("character".to_string(), "R. Daneel".to_string());
         storage.upsert_node(node.clone()).unwrap();
@@ -1868,7 +1749,7 @@ mod tests {
         // Wrong number of dimensions.
         let bad_embedding = vec![0.5f32; 128];
         let err = storage
-            .upsert_chunk_embedding(chunk_id, &bad_embedding)
+            .upsert_chunk_embedding(&standard_space, chunk_id, &bad_embedding)
             .unwrap_err();
         assert!(
             err.to_string().contains("dimension mismatch"),
@@ -1879,10 +1760,13 @@ mod tests {
     #[test]
     fn test_semantic_search_empty_table_returns_empty() {
         let (storage, _dir) = create_test_storage();
+        let standard_space = lane_space(&storage, VectorLane::Standard);
 
         // No embeddings stored at all — must return Ok([]), not an error.
         let query = one_hot(0, EMBEDDING_DIMENSIONS);
-        let results = storage.search_chunks_semantic(&query, 10).unwrap();
+        let results = storage
+            .search_chunks_semantic(&standard_space, &query, 10)
+            .unwrap();
         assert!(
             results.is_empty(),
             "empty vec table should return empty results"

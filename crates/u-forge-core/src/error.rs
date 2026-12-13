@@ -27,10 +27,10 @@ pub struct EmbeddingDimensionMismatch {
 }
 
 /// Returned when vectors already stored in a lane were produced by a
-/// different embedding provider set than the current queue.
+/// different embedding function than the current queue.
 #[derive(Debug, thiserror::Error)]
 #[error(
-    "embedding space mismatch for lane '{lane}': database fingerprint is '{stored}', current fingerprint is '{current}'. Re-index this lane before semantic search."
+    "embedding space mismatch for lane '{lane}' (stored model: '{stored}', active model: '{current}'). Restore the original compatible model, revision and settings, or explicitly rebuild this semantic index."
 )]
 pub struct EmbeddingSpaceMismatch {
     pub lane: String,
@@ -38,13 +38,20 @@ pub struct EmbeddingSpaceMismatch {
     pub current: String,
 }
 
-/// Returned for a legacy populated vector lane that has no recorded identity.
+/// Returned for a populated lane without a provable recorded identity, or for invalid identity metadata.
 #[derive(Debug, thiserror::Error)]
 #[error(
-    "embedding space for lane '{lane}' is unidentified but already contains vectors. Re-index this lane once to record its model fingerprint."
+    "embedding identity for lane '{lane}' is missing or unverified. Existing vectors are preserved. Use keyword search or explicitly rebuild this semantic index with a verified model."
 )]
 pub struct UnidentifiedEmbeddingSpace {
     pub lane: String,
+}
+
+/// Inference began before an explicit reset replaced the lane generation.
+#[derive(Debug, thiserror::Error)]
+#[error("the {lane} embedding index changed during inference. Retry with its active model.")]
+pub(crate) struct EmbeddingLaneChanged {
+    pub lane: &'static str,
 }
 
 /// Generic application-level error categories.

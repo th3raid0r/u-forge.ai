@@ -59,6 +59,18 @@ pub struct EmbeddingSpace {
 }
 
 impl EmbeddingSpace {
+    #[cfg(test)]
+    pub(crate) fn fixture(model: &str, dimensions: usize) -> Self {
+        Self {
+            model: model.into(),
+            checkpoint_revision: "test-fixture:v1".into(),
+            preprocessing: "literal:v1".into(),
+            output_transform: "test-f32:v1".into(),
+            implementation: "deterministic-fixture:v1".into(),
+            dimensions,
+        }
+    }
+
     /// Check that every required identity field is present. This validates
     /// the representation, not the evidence supplied by a provider.
     pub fn is_valid(&self) -> bool {

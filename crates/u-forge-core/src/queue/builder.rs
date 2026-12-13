@@ -4,7 +4,7 @@ use std::sync::{Arc, atomic::AtomicU64};
 
 use tracing::{debug, warn};
 
-use crate::ai::embeddings::EmbeddingProvider;
+use crate::ai::embeddings::{EmbeddingProvider, EmbeddingSpace};
 use crate::ai::transcription::TranscriptionProvider;
 use crate::config::AppConfig;
 use crate::lemonade::provider_factory::{BuiltProvider, Capability, ProviderSlot};
@@ -62,13 +62,12 @@ struct ProviderCounts {
 struct RegistrationState {
     embed_dispatcher: WeightedEmbedDispatcher,
     embed_specs: Vec<EmbedWorkerSpec>,
-    embedding_models: Vec<String>,
     counts: ProviderCounts,
 }
 
 struct RegistrationOutput {
     embed_dispatcher: Arc<WeightedEmbedDispatcher>,
-    embedding_space_fingerprint: Option<Arc<str>>,
+    embedding_space: Option<Arc<EmbeddingSpace>>,
     counts: ProviderCounts,
 }
 
@@ -77,7 +76,6 @@ impl RegistrationState {
         Self {
             embed_dispatcher: WeightedEmbedDispatcher::new(),
             embed_specs: Vec::new(),
-            embedding_models: Vec::new(),
             counts: ProviderCounts::default(),
         }
     }
@@ -117,13 +115,8 @@ impl RegistrationState {
         weight: u32,
         provider: Arc<dyn EmbeddingProvider>,
     ) {
-        let model = provider
-            .model_info()
-            .map(|info| format!("{}@{}", info.name, info.dimensions))
-            .unwrap_or_else(|| format!("{name}@unknown"));
         let (queue, ewma_us) = self.embed_dispatcher.add_worker(weight, &name);
         debug!(%name, weight, "Registered embedding worker");
-        self.embedding_models.push(model);
         self.embed_specs.push(EmbedWorkerSpec {
             queue,
             ewma_us,
@@ -190,14 +183,20 @@ impl RegistrationState {
         self.counts.reranking += 1;
     }
 
-    fn finish(mut self) -> RegistrationOutput {
-        self.embedding_models.sort();
-        self.embedding_models.dedup();
-        let embedding_space_fingerprint = if self.embedding_models.is_empty() {
-            None
-        } else {
-            Some(Arc::<str>::from(self.embedding_models.join("|")))
-        };
+    fn finish(self) -> RegistrationOutput {
+        // Dispatch (including steals and retries) may execute on any registered
+        // worker. An unverified or different worker invalidates lane eligibility,
+        // not the ability to use this queue for ad-hoc inference.
+        let mut spaces = self.embed_specs.iter().map(|spec| {
+            spec.provider.embedding_space().filter(|space| {
+                space.is_valid() && spec.provider.dimensions().ok() == Some(space.dimensions)
+            })
+        });
+        let embedding_space = spaces
+            .next()
+            .flatten()
+            .filter(|first| spaces.all(|candidate| candidate.as_ref() == Some(first)))
+            .map(Arc::new);
         let embed_dispatcher = Arc::new(self.embed_dispatcher);
 
         for spec in self.embed_specs {
@@ -217,7 +216,7 @@ impl RegistrationState {
 
         RegistrationOutput {
             embed_dispatcher,
-            embedding_space_fingerprint,
+            embedding_space,
             counts: self.counts,
         }
     }
@@ -339,7 +338,7 @@ impl InferenceQueueBuilder {
             generate_stream_queue: queues.generate_stream,
             rerank_queue: queues.rerank,
             metrics,
-            embedding_space_fingerprint: registration.embedding_space_fingerprint,
+            embedding_space: registration.embedding_space,
             embedding_workers: counts.embedding,
             transcription_workers: counts.transcription,
             tts_workers: counts.tts,

@@ -1,0 +1,418 @@
+//! Identity and generation checks shared by vector reads and writes.
+
+use anyhow::Result;
+use rusqlite::{Connection, OptionalExtension, params};
+
+use super::storage::{KnowledgeGraphStorage, VectorLane, VectorLaneDescriptor};
+use crate::error::{
+    EmbeddingDimensionMismatch, EmbeddingLaneChanged, EmbeddingSpaceMismatch,
+    UnidentifiedEmbeddingSpace,
+};
+use crate::{EmbeddingSpace, EmbeddingTarget};
+
+/// Preflight for operations that await inference. The checks are repeated in the
+/// same SQLite transaction as ANN or publication; no lock spans inference.
+#[derive(Clone)]
+pub(crate) struct EmbeddingLaneAccess {
+    pub(super) lane: VectorLane,
+    pub(super) space: EmbeddingSpace,
+    generation: Option<String>,
+}
+
+impl VectorLaneDescriptor {
+    fn metadata(self, conn: &Connection, key: &str) -> Result<Option<String>> {
+        Ok(conn
+            .query_row(
+                "SELECT value FROM schema_metadata WHERE key = ?1",
+                [key],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    fn unidentified(self) -> UnidentifiedEmbeddingSpace {
+        UnidentifiedEmbeddingSpace {
+            lane: self.diagnostic_label.to_owned(),
+        }
+    }
+
+    pub(super) fn check_width(self, space: &EmbeddingSpace) -> Result<()> {
+        if !space.is_valid() {
+            return Err(self.unidentified().into());
+        }
+        if space.dimensions != self.expected_dimensions {
+            return Err(EmbeddingDimensionMismatch {
+                table: self.table.to_owned(),
+                stored: self.expected_dimensions,
+                expected: space.dimensions,
+            }
+            .into());
+        }
+        Ok(())
+    }
+
+    /// Populated lanes must have a recognized identity. The old model-name and
+    /// width fingerprints do not prove an immutable checkpoint or execution
+    /// variant, including a single-provider fingerprint. No legacy mapping is
+    /// approved. A dual-marked populated lane is ambiguous (e.g. after downgrade).
+    pub(super) fn stored_space(self, conn: &Connection) -> Result<Option<EmbeddingSpace>> {
+        let stored = self.metadata(conn, self.space_key)?;
+        let legacy = self.metadata(conn, self.legacy_key)?;
+        if stored.is_some() && legacy.is_some() {
+            return Err(self.unidentified().into());
+        }
+        if stored.is_none() {
+            let has_vectors: bool = conn.query_row(
+                &format!("SELECT EXISTS (SELECT 1 FROM {})", self.table),
+                [],
+                |row| row.get(0),
+            )?;
+            if has_vectors {
+                return Err(self.unidentified().into());
+            }
+        }
+        stored
+            .map(|value| {
+                let space: EmbeddingSpace =
+                    serde_json::from_str(&value).map_err(|_| self.unidentified())?;
+                if !space.is_valid() || space.dimensions != self.expected_dimensions {
+                    return Err(self.unidentified().into());
+                }
+                Ok(space)
+            })
+            .transpose()
+    }
+
+    pub(super) fn check_space(self, conn: &Connection, space: &EmbeddingSpace) -> Result<bool> {
+        self.check_width(space)?;
+        match self.stored_space(conn)? {
+            Some(stored) if stored == *space => Ok(true),
+            Some(stored) => Err(EmbeddingSpaceMismatch {
+                lane: self.diagnostic_label.to_owned(),
+                stored: stored.model,
+                current: space.model.clone(),
+            }
+            .into()),
+            None => Ok(false),
+        }
+    }
+
+    pub(super) fn bind(self, conn: &Connection, space: &EmbeddingSpace) -> Result<()> {
+        conn.execute(
+            "DELETE FROM schema_metadata WHERE key = ?1",
+            [self.legacy_key],
+        )?;
+        conn.execute(
+            "INSERT INTO schema_metadata (key, value) VALUES (?1, ?2)",
+            params![self.space_key, serde_json::to_string(space)?],
+        )?;
+        Ok(())
+    }
+}
+
+impl KnowledgeGraphStorage {
+    /// Read-only feasibility check. An empty lane can accept the proposed
+    /// space, but only its first successful write establishes a binding.
+    pub fn check_embedding_space(
+        &self,
+        target: EmbeddingTarget,
+        space: &EmbeddingSpace,
+    ) -> Result<()> {
+        self.prepare_embedding_lane(target, space).map(drop)
+    }
+
+    pub(crate) fn prepare_embedding_lane(
+        &self,
+        target: EmbeddingTarget,
+        space: &EmbeddingSpace,
+    ) -> Result<EmbeddingLaneAccess> {
+        let lane = target.into();
+        let descriptor = self.vector_lane(lane);
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        descriptor.check_space(&tx, space)?;
+        let generation = descriptor.metadata(&tx, descriptor.generation_key)?;
+        Ok(EmbeddingLaneAccess {
+            lane,
+            space: space.clone(),
+            generation,
+        })
+    }
+
+    pub(super) fn validate_embedding_access(
+        &self,
+        conn: &Connection,
+        access: &EmbeddingLaneAccess,
+    ) -> Result<bool> {
+        let descriptor = self.vector_lane(access.lane);
+        if descriptor.metadata(conn, descriptor.generation_key)? != access.generation {
+            return Err(EmbeddingLaneChanged {
+                lane: descriptor.diagnostic_label,
+            }
+            .into());
+        }
+        descriptor.check_space(conn, &access.space)
+    }
+
+    /// The existing explicit same-width reset flow. Reserve the replacement
+    /// identity and fence off in-flight work, including work for the same space.
+    /// This does not rebuild the index or change its width.
+    pub fn reset_embedding_space(
+        &self,
+        target: EmbeddingTarget,
+        replacement: &EmbeddingSpace,
+    ) -> Result<()> {
+        let descriptor = self.vector_lane(target.into());
+        descriptor.check_width(replacement)?;
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(&format!("DELETE FROM {}", descriptor.table), [])?;
+        tx.execute(
+            "DELETE FROM schema_metadata WHERE key = ?1",
+            [descriptor.space_key],
+        )?;
+        descriptor.bind(&tx, replacement)?;
+        tx.execute(
+            "INSERT INTO schema_metadata (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![descriptor.generation_key, uuid::Uuid::new_v4().to_string()],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ChunkId, ChunkType, ObjectMetadata, TextChunk, queue::CancellationToken};
+
+    const TARGET: EmbeddingTarget = EmbeddingTarget::Standard;
+    const VECTOR: &[f32] = &[1.0, 0.0];
+    const OTHER_VECTOR: &[f32] = &[0.0, 1.0];
+
+    fn open(path: &std::path::Path) -> KnowledgeGraphStorage {
+        KnowledgeGraphStorage::new_with_embedding_dimensions(path, 2, 2).unwrap()
+    }
+
+    fn insert_chunk(storage: &KnowledgeGraphStorage) -> ChunkId {
+        let node = ObjectMetadata::new("location".into(), "Harbor".into());
+        let chunk = TextChunk::new(
+            node.id,
+            "Harbor beside a reef".into(),
+            ChunkType::Description,
+        );
+        let id = chunk.id;
+        storage.upsert_node(node).unwrap();
+        storage.upsert_chunk(chunk).unwrap();
+        id
+    }
+
+    #[test]
+    fn competing_first_writes_and_queries_revalidate_on_separate_connections() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = open(dir.path());
+        let b = open(dir.path());
+        let chunk = insert_chunk(&a);
+        let original = EmbeddingSpace::fixture("same alias", 2);
+        let changed = EmbeddingSpace {
+            checkpoint_revision: "different quantization".into(),
+            ..original.clone()
+        };
+        // Both callers pass preflight against an empty lane. A read alone
+        // does not reserve it. The first committed writer establishes the space.
+        let pending_a = a.prepare_embedding_lane(TARGET, &original).unwrap();
+        assert!(
+            a.search_embedding_lane(&pending_a, VECTOR, 5)
+                .unwrap()
+                .is_empty()
+        );
+        let pending_b = b.prepare_embedding_lane(TARGET, &changed).unwrap();
+        a.write_embeddings(&pending_a, [(chunk, VECTOR)], None)
+            .unwrap();
+        assert!(
+            b.write_embeddings(&pending_b, [(chunk, OTHER_VECTOR)], None)
+                .unwrap_err()
+                .is::<EmbeddingSpaceMismatch>()
+        );
+        assert!(
+            b.search_embedding_lane(&pending_b, OTHER_VECTOR, 5)
+                .unwrap_err()
+                .is::<EmbeddingSpaceMismatch>()
+        );
+        drop((a, b));
+
+        let reopened = open(dir.path());
+        let hits = reopened
+            .search_chunks_semantic(&original, VECTOR, 5)
+            .unwrap();
+        assert_eq!(hits[0].0, chunk);
+        assert!(hits[0].3 < 1e-6);
+        assert!(
+            reopened
+                .search_chunks_semantic(&changed, VECTOR, 5)
+                .is_err()
+        );
+        assert_eq!(reopened.search_chunks_fts("reef", 5).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn reset_fences_inflight_even_for_the_same_space_and_cancellation_keeps_fts() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = open(dir.path());
+        let chunk = insert_chunk(&storage);
+        let space = EmbeddingSpace::fixture("model", 2);
+        storage
+            .upsert_chunk_embedding(&space, chunk, VECTOR)
+            .unwrap();
+        let stale = storage.prepare_embedding_lane(TARGET, &space).unwrap();
+        let reset = open(dir.path());
+        reset.reset_embedding_space(TARGET, &space).unwrap();
+        let current = storage.prepare_embedding_lane(TARGET, &space).unwrap();
+        let cancellation = CancellationToken::new();
+        cancellation.cancel();
+        assert!(
+            storage
+                .write_embeddings(&current, [(chunk, VECTOR)], Some(&cancellation))
+                .is_err()
+        );
+        assert_eq!(storage.get_stats().unwrap().embedded_count, 0);
+        assert_eq!(storage.search_chunks_fts("reef", 5).unwrap().len(), 1);
+        reset
+            .upsert_chunk_embedding(&space, chunk, OTHER_VECTOR)
+            .unwrap();
+        assert!(
+            storage
+                .search_embedding_lane(&stale, VECTOR, 5)
+                .unwrap_err()
+                .is::<EmbeddingLaneChanged>()
+        );
+        assert!(
+            storage
+                .write_embeddings(&stale, [(chunk, VECTOR)], None)
+                .unwrap_err()
+                .is::<EmbeddingLaneChanged>()
+        );
+        assert!(
+            storage
+                .search_embedding_lane(&current, OTHER_VECTOR, 5)
+                .unwrap()[0]
+                .3
+                < 1e-6
+        );
+    }
+
+    #[test]
+    fn failed_batch_cannot_bind_or_partially_replace_vectors() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = open(dir.path());
+        let chunk = insert_chunk(&storage);
+        let space = EmbeddingSpace::fixture("first", 2);
+        let different = EmbeddingSpace::fixture("second", 2);
+        let missing_chunk = ChunkId::new_v4();
+        let access = storage.prepare_embedding_lane(TARGET, &space).unwrap();
+        assert!(
+            storage
+                .write_embeddings(&access, [(chunk, VECTOR), (missing_chunk, VECTOR)], None)
+                .is_err()
+        );
+        assert_eq!(storage.get_stats().unwrap().embedded_count, 0);
+        storage
+            .upsert_chunk_embedding(&different, chunk, OTHER_VECTOR)
+            .unwrap();
+        let access = storage.prepare_embedding_lane(TARGET, &different).unwrap();
+        assert!(
+            storage
+                .write_embeddings(&access, [(chunk, VECTOR), (missing_chunk, VECTOR)], None)
+                .is_err()
+        );
+        assert!(
+            storage
+                .search_embedding_lane(&access, OTHER_VECTOR, 5)
+                .unwrap()[0]
+                .3
+                < 1e-6
+        );
+    }
+
+    #[test]
+    fn unknown_populated_lanes_are_not_read_written_or_relabelled() {
+        for (legacy, typed) in [
+            (None, None),
+            (Some("same alias@2"), None),
+            (Some("same alias@2|other alias@2"), None),
+            (None, Some(r#"{"format":"unknown"}"#)),
+            (Some("same alias@2"), Some("valid")),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let storage = open(dir.path());
+            let chunk = insert_chunk(&storage);
+            let space = EmbeddingSpace::fixture("same alias", 2);
+            let descriptor = storage.vector_lane(VectorLane::Standard);
+            let bytes: Vec<u8> = VECTOR.iter().flat_map(|x| x.to_le_bytes()).collect();
+            {
+                let conn = storage.conn.lock();
+                conn.execute(
+                    "INSERT INTO chunks_vec(rowid, embedding) SELECT rowid, ?1 FROM chunks",
+                    [&bytes],
+                )
+                .unwrap();
+                if let Some(value) = legacy {
+                    conn.execute(
+                        "INSERT INTO schema_metadata(key, value) VALUES (?1, ?2)",
+                        [descriptor.legacy_key, value],
+                    )
+                    .unwrap();
+                }
+                if let Some(value) = typed {
+                    let value = if value == "valid" {
+                        serde_json::to_string(&space).unwrap()
+                    } else {
+                        value.to_owned()
+                    };
+                    conn.execute(
+                        "INSERT INTO schema_metadata(key, value) VALUES (?1, ?2)",
+                        [descriptor.space_key, &value],
+                    )
+                    .unwrap();
+                }
+            }
+            assert!(
+                storage
+                    .search_chunks_semantic(&space, VECTOR, 5)
+                    .unwrap_err()
+                    .is::<UnidentifiedEmbeddingSpace>()
+            );
+            assert!(
+                storage
+                    .upsert_chunk_embedding(&space, chunk, OTHER_VECTOR)
+                    .unwrap_err()
+                    .is::<UnidentifiedEmbeddingSpace>()
+            );
+            assert_eq!(storage.search_chunks_fts("reef", 5).unwrap().len(), 1);
+            let conn = storage.conn.lock();
+            let stored: Vec<u8> = conn
+                .query_row("SELECT embedding FROM chunks_vec", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(stored, bytes);
+            assert_eq!(
+                descriptor
+                    .metadata(&conn, descriptor.legacy_key)
+                    .unwrap()
+                    .as_deref(),
+                legacy
+            );
+            let expected = typed.map(|value| {
+                if value == "valid" {
+                    serde_json::to_string(&space).unwrap()
+                } else {
+                    value.to_owned()
+                }
+            });
+            assert_eq!(
+                descriptor.metadata(&conn, descriptor.space_key).unwrap(),
+                expected
+            );
+        }
+    }
+}
