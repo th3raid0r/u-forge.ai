@@ -372,11 +372,14 @@ fn incident(conn: &Connection, id: ObjectId) -> Result<HashMap<EdgeKey, Edge>, E
         .collect())
 }
 
-fn endpoint(conn: &Connection, id: ObjectId) -> Result<ObjectMetadata, EditError> {
+pub(super) fn endpoint(conn: &Connection, id: ObjectId) -> Result<ObjectMetadata, EditError> {
     Storage::get_node_on(conn, id)?.ok_or(EditError::MissingEndpoint(id))
 }
 
-fn check_ontology(conn: &Connection, ontology: &EffectiveOntology) -> Result<(), EditError> {
+pub(super) fn check_ontology(
+    conn: &Connection,
+    ontology: &EffectiveOntology,
+) -> Result<(), EditError> {
     if !ontology.matches_definitions(&Storage::load_schemas_on(conn)?) {
         return Err(EditError::OntologyChanged);
     }

@@ -402,3 +402,90 @@ fn legacy_violation_can_be_deferred_then_repaired_without_erasing_edge_evidence(
     assert_eq!(graph.get_object(from)?.unwrap().object_type, "Service");
     Ok(())
 }
+
+#[test]
+fn stale_standalone_writes_cannot_undo_the_ontology_guard() -> anyhow::Result<()> {
+    let (dir, graph) = world()?;
+    let old = ownership(&graph)?;
+    let mut events = graph.subscribe_changes();
+    let other = KnowledgeGraph::new(dir.path())?;
+    let mut changed = schema();
+    changed.edge_types.remove("depends_on");
+    other.get_schema_manager().save_schema(&changed)?;
+    assert!(
+        graph
+            .connect_objects_str(old.from, old.from, "depends_on")
+            .is_err()
+    );
+    assert!(
+        graph
+            .import_edges(vec![edge(old.from, "depends_on", old.from)], true)
+            .is_err()
+    );
+    assert_eq!(other.get_all_edges()?, [old]);
+    quiet(&mut events);
+    Ok(())
+}
+
+#[test]
+fn new_target_is_validated_against_current_type_not_the_draft_view() -> anyhow::Result<()> {
+    let (dir, graph) = world()?;
+    let old = ownership(&graph)?;
+    let team = graph.add_object(node("Team", "New owner"))?;
+    let mut edit = graph.begin_patch(old.from)?;
+    edit.edges = vec![
+        EdgeEdit::Remove((&old).into()),
+        EdgeEdit::Put(edge(old.from, "owned_by", team)),
+    ];
+    let other = KnowledgeGraph::new(dir.path())?;
+    let mut target = other.get_object(team)?.unwrap();
+    target.object_type = "Project".into();
+    other.update_object(target)?;
+    let mut events = graph.subscribe_changes();
+    assert!(matches!(
+        commit(&graph, &edit),
+        Err(EditError::InvalidEdge { .. })
+    ));
+    assert_eq!(graph.get_all_edges()?, [old]);
+    quiet(&mut events);
+    Ok(())
+}
+
+#[test]
+fn edge_only_write_cannot_escape_the_subject_or_report_a_node_update() -> anyhow::Result<()> {
+    let (_dir, graph) = world()?;
+    let old = ownership(&graph)?;
+    let mut events = graph.subscribe_changes();
+    let mut patch = graph.begin_patch(old.to)?;
+    patch.node.id = old.from;
+    assert!(matches!(
+        commit(&graph, &patch),
+        Err(EditError::WrongSubject)
+    ));
+    patch.node.id = old.to;
+    patch.edges = vec![EdgeEdit::Put(edge(old.from, "depends_on", old.from))];
+    assert!(matches!(
+        commit(&graph, &patch),
+        Err(EditError::InvalidOperation(_))
+    ));
+    let changed = old.clone().with_weight(0.25);
+    patch.edges = vec![
+        EdgeEdit::Put(changed.clone()),
+        EdgeEdit::Remove((&old).into()),
+    ];
+    assert!(matches!(
+        commit(&graph, &patch),
+        Err(EditError::InvalidOperation(_))
+    ));
+    quiet(&mut events);
+    patch.edges.pop();
+    let receipt = commit(&graph, &patch)?;
+    assert_eq!(receipt.committed.node(), &patch.node);
+    assert_eq!(receipt.affected_ids, HashSet::from([old.from, old.to]));
+    let expected = GraphChange::EdgeUpserted(changed.clone());
+    assert_eq!(receipt.changes, [expected.clone()]);
+    assert_eq!(events.try_recv()?, expected);
+    quiet(&mut events);
+    assert_eq!(graph.get_all_edges()?, [changed]);
+    Ok(())
+}

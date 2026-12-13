@@ -1,10 +1,34 @@
 //! Edge CRUD methods for KnowledgeGraphStorage.
 
+use super::edit::{check_ontology, endpoint};
 use super::storage::*;
 use anyhow::{Context, Result};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, TransactionBehavior, params};
 
-use crate::types::{Edge, ObjectId};
+use crate::{Edge, KnowledgeGraph, ObjectId};
+
+impl KnowledgeGraph {
+    /// Standalone edges and the import edge phase must not race a retype or
+    /// validate against an old cache after a second connection changed rules.
+    pub(crate) fn write_validated_edges(&self, edges: &[Edge], index: bool) -> Result<()> {
+        let ontology = self.ontology();
+        let mut conn = self.storage.conn.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        check_ontology(&tx, &ontology)?;
+        for edge in edges {
+            let source = endpoint(&tx, edge.from)?;
+            let target = endpoint(&tx, edge.to)?;
+            self.schema_manager
+                .validate_edge_strict(&ontology, edge, &source, &target)?;
+            KnowledgeGraphStorage::upsert_edge_on(&tx, edge)?;
+            if index {
+                mark_import_index(&tx, edge.from)?;
+                mark_import_index(&tx, edge.to)?;
+            }
+        }
+        tx.commit().context("Failed to commit validated edges")
+    }
+}
 
 impl KnowledgeGraphStorage {
     pub(super) fn edge_lines_on(conn: &rusqlite::Connection, id: ObjectId) -> Result<Vec<String>> {
@@ -26,18 +50,10 @@ impl KnowledgeGraphStorage {
 
     /// Atomically insert or update a batch of edges.
     pub fn upsert_edges(&self, edges: &[Edge]) -> Result<()> {
-        self.write_import_edges(edges, false)
-    }
-
-    pub(crate) fn write_import_edges(&self, edges: &[Edge], index: bool) -> Result<()> {
         let mut conn = self.conn.lock();
         let tx = conn.transaction().context("Failed to begin edge batch")?;
         for edge in edges {
             Self::upsert_edge_on(&tx, edge)?;
-            if index {
-                mark_import_index(&tx, edge.from)?;
-                mark_import_index(&tx, edge.to)?;
-            }
         }
         tx.commit().context("Failed to commit edge batch")?;
         Ok(())

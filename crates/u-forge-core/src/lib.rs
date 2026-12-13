@@ -299,10 +299,7 @@ impl KnowledgeGraph {
     }
 
     fn import_edges(&self, edges: Vec<Edge>, index: bool) -> Result<()> {
-        for edge in &edges {
-            self.validate_edge_for_mutation(edge)?;
-        }
-        self.storage.write_import_edges(&edges, index)?;
+        self.write_validated_edges(&edges, index)?;
         for edge in edges {
             self.emit_change(GraphChange::EdgeUpserted(edge));
         }
@@ -333,22 +330,8 @@ impl KnowledgeGraph {
         )
     }
 
-    fn validate_edge_for_mutation(&self, edge: &Edge) -> Result<()> {
-        let source = self
-            .storage
-            .get_node(edge.from)?
-            .ok_or_else(|| anyhow::anyhow!("Edge source node '{}' does not exist", edge.from))?;
-        let target = self
-            .storage
-            .get_node(edge.to)?
-            .ok_or_else(|| anyhow::anyhow!("Edge target node '{}' does not exist", edge.to))?;
-        self.schema_manager
-            .validate_edge_cached_strict(edge, &source, &target)
-    }
-
     fn upsert_edge_validated(&self, edge: Edge) -> Result<()> {
-        self.validate_edge_for_mutation(&edge)?;
-        self.storage.upsert_edge(edge.clone())?;
+        self.write_validated_edges(std::slice::from_ref(&edge), false)?;
         self.emit_change(GraphChange::EdgeUpserted(edge));
         Ok(())
     }
