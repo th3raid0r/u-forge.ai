@@ -635,7 +635,8 @@ impl AppView {
                 self.state.data_file = next_config.data.import_file.clone();
                 self.state.schema_dir = next_config.data.schema_dir.clone();
                 let next_config = Arc::new(next_config);
-                self.state.app_config = next_config.clone();
+                self.state.apply_inference_config(next_config.clone());
+                self.sync_world_setup_readiness(cx);
                 self.search_panel
                     .update(cx, |panel, _cx| panel.set_app_config(next_config.clone()));
                 self.refresh_native_menus(cx);
@@ -705,27 +706,35 @@ impl AppView {
             move |this, _modal, _event: &ConfirmationAccepted, cx| {
                 this.confirmation = None;
                 this._confirmation_subs.clear();
-                let provider_available = match target {
-                    u_forge_core::EmbeddingTarget::Standard => this
-                        .state
-                        .inference_queue
-                        .as_ref()
-                        .is_some_and(|queue| queue.has_embedding()),
-                    u_forge_core::EmbeddingTarget::HighQuality => this
-                        .state
-                        .hq_queue
-                        .as_ref()
-                        .is_some_and(|queue| queue.has_embedding()),
+                let queue = match target {
+                    u_forge_core::EmbeddingTarget::Standard => this.state.inference_queue.as_ref(),
+                    u_forge_core::EmbeddingTarget::HighQuality => this.state.hq_queue.as_ref(),
                 };
-                if !provider_available {
+                let Some(space) = queue.and_then(|queue| queue.embedding_space()) else {
                     this.state.embedding_status = Some(format!(
-                        "Cannot rebuild the {lane} semantic index until its embedding model is available. Check Settings and the Lemonade connection."
+                        "Cannot rebuild the {lane} semantic index without a verified compatible embedding model. Check Settings and the Lemonade connection."
                     ));
                     cx.notify();
                     return;
+                };
+                if target == u_forge_core::EmbeddingTarget::HighQuality
+                    && !this.state.inference_queue.as_ref().and_then(|queue| queue.embedding_space())
+                        .is_some_and(|standard| this.state.graph.check_embedding_space(
+                            u_forge_core::EmbeddingTarget::Standard, standard
+                        ).is_ok())
+                {
+                    this.state.embedding_status = Some("Restore a compatible standard embedding model before rebuilding the high-quality index.".into());
+                    cx.notify();
+                    return;
                 }
-                match this.state.graph.reset_embedding_space(target) {
-                    Ok(()) => this.run_embedding_plan(EmbeddingPlan::embed_all(), cx),
+                match this.state.graph.reset_embedding_space(target, space) {
+                    Ok(()) => {
+                        this.search_panel.update(cx, |panel, cx| {
+                            panel.refresh_semantic_lane();
+                            cx.notify();
+                        });
+                        this.run_embedding_plan(true, cx);
+                    }
                     Err(error) => {
                         this.state.embedding_status =
                             Some(format!("Could not reset {lane} semantic index: {error:#}"));
@@ -1028,15 +1037,6 @@ impl AppView {
             },
         );
 
-        let setup_hq_default = if app_config
-            .source_path
-            .as_ref()
-            .is_some_and(|path| path.exists())
-        {
-            app_config.embedding.high_quality_embedding
-        } else {
-            true
-        };
         let schema_loaded = graph
             .get_schema_manager()
             .list_schemas()
@@ -1047,9 +1047,7 @@ impl AppView {
             SetupPanel::new(
                 LemonadeOwnership::External,
                 &LemonadeServerCatalog::default(),
-                &app_config.chat,
-                setup_hq_default,
-                app_config.embedding.standard.npu_enabled,
+                &app_config,
             )
             .with_schema_loaded(schema_loaded)
             .with_startup_timeline(setup_timeline)
@@ -1673,7 +1671,7 @@ impl AppView {
                             "UI action phase finished"
                         );
                         // Trigger embedding after successful import.
-                        view.run_embedding_plan(EmbeddingPlan::embed_all(), cx);
+                        view.run_embedding_plan(true, cx);
                     }
                     Err(_) if cancellation.is_cancelled() => {
                         view.state.data_status = Some("Import cancelled.".to_string());
@@ -1828,7 +1826,7 @@ impl AppView {
                             None => "World created with an empty schema-backed graph".to_string(),
                         });
                         if imported_data {
-                            view.run_embedding_plan(EmbeddingPlan::embed_all(), cx);
+                            view.run_embedding_plan(true, cx);
                         }
                     }
                     Err(error) => {
@@ -2141,7 +2139,8 @@ impl AppView {
 
             // Re-chunk and embed every saved node so semantic search stays current.
             if !result.saved_ids.is_empty() {
-                self.run_embedding_plan(EmbeddingPlan::rechunk(result.saved_ids), cx);
+                self.state.embedding_plan.enqueue_rechunks(result.saved_ids);
+                self.run_embedding_plan(false, cx);
             }
         }
 
@@ -2209,14 +2208,9 @@ impl AppView {
         }
     }
 
-    /// Run an [`EmbeddingPlan`] asynchronously, updating `embedding_status`
-    /// from progress events as work proceeds.
-    ///
-    /// Replaces the former `do_rechunk_and_embed` / `do_embed_all` /
-    /// `spawn_embedding_sampler` / `stop_embedding_sampler` quartet.
-    /// A newer plan supersedes older UI progress and cancels queued/active child
-    /// work through the previous plan's parent token.
-    pub(crate) fn run_embedding_plan(&mut self, plan: EmbeddingPlan, cx: &mut Context<Self>) {
+    /// Run pending rechunks and, if requested, a bulk backfill. Supersession
+    /// fences old writes but keeps uncommitted rechunk IDs for the successor.
+    fn run_embedding_plan(&mut self, sweep_requested: bool, cx: &mut Context<Self>) {
         let queue = match self.state.inference_queue.clone() {
             Some(q) => q,
             None => {
@@ -2239,51 +2233,61 @@ impl AppView {
         }
         let graph = self.state.graph.clone();
         let tokio_rt = self.state.tokio_rt.clone();
-
-        let plan_kind = plan.kind();
-        match plan.has_pending_work(
-            &graph,
-            queue.has_embedding(),
-            hq_queue.as_ref().is_some_and(|q| q.has_embedding()),
-        ) {
-            Ok(true) => {}
-            Ok(false) => {
-                self.state.embedding_status = None;
-                tracing::info!(
-                    ui_action = "embedding",
-                    phase = "skipped_no_work",
-                    plan_kind,
-                    "UI action skipped"
-                );
-                cx.notify();
-                return;
-            }
-            Err(e) => {
-                self.state.embedding_status = Some(format!("Embedding check failed: {e}"));
-                tracing::info!(
-                    ui_action = "embedding",
-                    phase = "check_failed",
-                    plan_kind,
-                    error = %e,
-                    "UI action failed"
-                );
-                cx.notify();
-                return;
-            }
+        let Some(space) = queue.embedding_space() else {
+            self.state.embedding_status = Some(
+                "Semantic indexing requires a verified standard model. Select a compatible owned CPU GGUF profile or use keyword search.".into()
+            );
+            cx.notify();
+            return;
+        };
+        if let Err(error) =
+            graph.check_embedding_space(u_forge_core::EmbeddingTarget::Standard, space)
+        {
+            self.state.embedding_status = Some(format!("Semantic indexing unavailable: {error}"));
+            cx.notify();
+            return;
         }
 
-        tracing::info!(
-            ui_action = "embedding",
-            phase = "scheduled",
-            plan_kind,
-            hq_enabled = hq_queue.as_ref().is_some_and(|q| q.has_embedding()),
-            "UI action scheduled"
-        );
-        let (generation, superseded, cancellation) = self.state.embedding_plan.start();
-        self.state.embedding_status = Some(if superseded {
-            format!("{} (previous work cancelled)", plan.label())
+        let sweep = if sweep_requested {
+            match EmbeddingPlan::embed_all().has_pending_work(
+                &graph,
+                queue.has_embedding(),
+                hq_queue.as_ref().is_some_and(|q| q.has_embedding()),
+            ) {
+                Ok(pending) => pending,
+                Err(e) => {
+                    self.state.embedding_status = Some(format!("Embedding check failed: {e}"));
+                    cx.notify();
+                    return;
+                }
+            }
         } else {
-            plan.label()
+            false
+        };
+        if !sweep && !self.state.embedding_plan.has_waiting_rechunks() {
+            if !self.state.embedding_plan.is_active() {
+                self.state.embedding_status = None;
+                cx.notify();
+            }
+            return;
+        }
+
+        let started = self.state.embedding_plan.start();
+        let generation = started.generation;
+        let superseded = started.superseded;
+        let count = started.rechunk_count();
+        let (plan_kind, label) = match (count, sweep) {
+            (0, _) => ("embed_all", EmbeddingPlan::embed_all().label()),
+            (_, false) => ("rechunk", format!("Re-embedding {count} node(s)…")),
+            (_, true) => (
+                "rechunk_and_embed_all",
+                format!("Re-embedding {count} node(s)…"),
+            ),
+        };
+        self.state.embedding_status = Some(if superseded {
+            format!("{label} (previous work cancelled)")
+        } else {
+            label
         });
         if superseded {
             tracing::info!(
@@ -2312,7 +2316,7 @@ impl AppView {
                         if !view.state.embedding_plan.is_current(generation) {
                             return false;
                         }
-                        if let Some(EmbeddingProgress::Rechunking { done, total }) = snap {
+                        if let Some(EmbeddingProgress::Rechunking { done, total, .. }) = snap {
                             view.state.embedding_status =
                                 Some(format!("Re-embedding… ({done}/{total})"));
                             cx.notify();
@@ -2342,14 +2346,11 @@ impl AppView {
                             "UI action started"
                         );
                         let outcome = tokio_rt.block_on(async move {
-                            plan.execute_with_cancellation(
-                                &graph,
-                                &queue,
-                                hq_queue.as_ref(),
-                                cancellation,
-                                move |p| *progress_write.lock() = Some(p),
-                            )
-                            .await
+                            started
+                                .execute(&graph, &queue, hq_queue.as_ref(), sweep, move |p| {
+                                    *progress_write.lock() = Some(p);
+                                })
+                                .await
                         });
                         tracing::info!(
                             ui_action = "embedding",

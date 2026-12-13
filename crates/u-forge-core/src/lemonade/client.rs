@@ -81,9 +81,16 @@ impl fmt::Debug for LemonadeClients {
 }
 
 impl LemonadeClients {
-    fn build(timeouts: LemonadeTimeouts) -> Result<Self> {
+    fn build(timeouts: LemonadeTimeouts, ownership: LemonadeOwnership) -> Result<Self> {
         let client = |timeout: Option<Duration>| -> Result<reqwest::Client> {
             let mut builder = reqwest::Client::builder().connect_timeout(timeouts.connect);
+            if ownership == LemonadeOwnership::Embedded {
+                // Owned loopback requests must not traverse a proxy or be
+                // redirected to an operator-controlled service.
+                builder = builder
+                    .no_proxy()
+                    .redirect(reqwest::redirect::Policy::none());
+            }
             if let Some(timeout) = timeout {
                 builder = builder.timeout(timeout);
             }
@@ -109,6 +116,8 @@ pub struct LemonadeConnection {
     origin: String,
     api_base: String,
     ownership: LemonadeOwnership,
+    #[cfg(target_os = "linux")]
+    owned_router_pid: Option<u32>,
     api_key: Option<LemonadeSecret>,
     admin_api_key: Option<LemonadeSecret>,
     timeouts: LemonadeTimeouts,
@@ -165,10 +174,12 @@ impl LemonadeConnection {
             origin,
             api_base,
             ownership,
+            #[cfg(target_os = "linux")]
+            owned_router_pid: None,
             api_key: nonempty_secret(api_key),
             admin_api_key: nonempty_secret(admin_api_key),
             timeouts,
-            clients: LemonadeClients::build(timeouts)?,
+            clients: LemonadeClients::build(timeouts, ownership)?,
             llm_runtime_gate: Arc::new(tokio::sync::Mutex::new(())),
         })
     }
@@ -183,6 +194,18 @@ impl LemonadeConnection {
 
     pub fn ownership(&self) -> LemonadeOwnership {
         self.ownership
+    }
+
+    /// Set only by our launcher (or the private Make fixture bridge).
+    #[cfg(target_os = "linux")]
+    pub(super) fn with_owned_router_pid(mut self, pid: Option<u32>) -> Self {
+        self.owned_router_pid = pid;
+        self
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn owned_router_pid(&self) -> Option<u32> {
+        self.owned_router_pid
     }
 
     pub fn timeouts(&self) -> LemonadeTimeouts {

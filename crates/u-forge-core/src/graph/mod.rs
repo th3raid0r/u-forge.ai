@@ -6,6 +6,9 @@ mod nodes;
 mod positions;
 mod storage;
 mod traversal;
+mod vector_space;
+
+pub(crate) use vector_space::EmbeddingLaneAccess;
 
 pub use storage::{
     DEFAULT_EMBEDDING_CONTEXT_TOKENS, EMBEDDING_DIMENSIONS, GraphStats,

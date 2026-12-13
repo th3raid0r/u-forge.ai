@@ -77,7 +77,7 @@ impl EmbeddedLemonade {
         .await
     }
 
-    async fn launch_from(
+    pub(super) async fn launch_from(
         binary: PathBuf,
         data_root: PathBuf,
         ports: impl IntoIterator<Item = u16>,
@@ -111,13 +111,13 @@ impl EmbeddedLemonade {
                 continue;
             }
             port_probe_duration_us += port_start.elapsed().as_micros() as u64;
-            let connection = Arc::new(LemonadeConnection::with_credentials(
+            let connection = LemonadeConnection::with_credentials(
                 &format!("http://127.0.0.1:{port}/v1"),
                 LemonadeOwnership::Embedded,
                 Some(api_key.clone()),
                 Some(admin_key.clone()),
                 timeouts,
-            )?);
+            )?;
             let mut command = embedded_command(
                 &binary,
                 &data_root,
@@ -130,6 +130,9 @@ impl EmbeddedLemonade {
             let mut child = command
                 .spawn()
                 .with_context(|| format!("failed to launch {}", binary.display()))?;
+            #[cfg(target_os = "linux")]
+            let connection = connection.with_owned_router_pid(child.id());
+            let connection = Arc::new(connection);
             let process_group_id = owned_process_group_id(&child);
             let spawn_duration_us = spawn_start.elapsed().as_micros() as u64;
             if let Some(stdout) = child.stdout.take() {
@@ -199,6 +202,12 @@ impl EmbeddedLemonade {
 
     pub fn connection(&self) -> Arc<LemonadeConnection> {
         self.connection.clone()
+    }
+
+    /// Actual spawned router PID for the private Make test runner bridge.
+    #[cfg(target_os = "linux")]
+    pub fn owned_router_pid(&self) -> Option<u32> {
+        self.connection.owned_router_pid()
     }
 
     pub fn data_root(&self) -> &Path {

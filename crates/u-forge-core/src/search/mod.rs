@@ -483,16 +483,16 @@ mod tests {
     };
     use crate::queue::InferenceQueueBuilder;
     use crate::types::ChunkType;
-    use crate::{KnowledgeGraph, ObjectBuilder};
+    use crate::{EmbeddingSpace, KnowledgeGraph, ObjectBuilder};
 
     // ── Mock embedding provider ───────────────────────────────────────────────
     //
     // Produces a deterministic 768-dim vector that varies by text content.
     // No Lemonade Server required.
 
-    struct MockEmbeddingProvider;
+    struct MockEmbeddingProvider(&'static str);
 
-    struct MockHqEmbeddingProvider;
+    struct MockHqEmbeddingProvider(&'static str);
 
     struct RecordingEmbeddingProvider {
         queries: Arc<Mutex<Vec<String>>>,
@@ -528,6 +528,10 @@ mod tests {
         fn provider_type(&self) -> EmbeddingProviderType {
             EmbeddingProviderType::Lemonade
         }
+        fn embedding_space(&self) -> Option<EmbeddingSpace> {
+            Some(EmbeddingSpace::fixture(self.0, self.dimensions().unwrap()))
+        }
+
         fn model_info(&self) -> Option<EmbeddingModelInfo> {
             None
         }
@@ -558,6 +562,10 @@ mod tests {
             EmbeddingProviderType::Lemonade
         }
 
+        fn embedding_space(&self) -> Option<EmbeddingSpace> {
+            Some(EmbeddingSpace::fixture(self.0, self.dimensions().unwrap()))
+        }
+
         fn model_info(&self) -> Option<EmbeddingModelInfo> {
             None
         }
@@ -584,6 +592,13 @@ mod tests {
 
         fn provider_type(&self) -> EmbeddingProviderType {
             EmbeddingProviderType::Lemonade
+        }
+
+        fn embedding_space(&self) -> Option<EmbeddingSpace> {
+            Some(EmbeddingSpace::fixture(
+                "mock-embed",
+                self.dimensions().unwrap(),
+            ))
         }
 
         fn model_info(&self) -> Option<EmbeddingModelInfo> {
@@ -621,6 +636,13 @@ mod tests {
             EmbeddingProviderType::Lemonade
         }
 
+        fn embedding_space(&self) -> Option<EmbeddingSpace> {
+            Some(EmbeddingSpace::fixture(
+                "mock-embed",
+                self.dimensions().unwrap(),
+            ))
+        }
+
         fn model_info(&self) -> Option<EmbeddingModelInfo> {
             None
         }
@@ -655,6 +677,13 @@ mod tests {
             EmbeddingProviderType::Lemonade
         }
 
+        fn embedding_space(&self) -> Option<EmbeddingSpace> {
+            Some(EmbeddingSpace::fixture(
+                "mock-embed",
+                self.dimensions().unwrap(),
+            ))
+        }
+
         fn model_info(&self) -> Option<EmbeddingModelInfo> {
             None
         }
@@ -682,6 +711,13 @@ mod tests {
             EmbeddingProviderType::Lemonade
         }
 
+        fn embedding_space(&self) -> Option<EmbeddingSpace> {
+            Some(EmbeddingSpace::fixture(
+                "mock-hq",
+                self.dimensions().unwrap(),
+            ))
+        }
+
         fn model_info(&self) -> Option<EmbeddingModelInfo> {
             None
         }
@@ -707,6 +743,13 @@ mod tests {
 
         fn provider_type(&self) -> EmbeddingProviderType {
             EmbeddingProviderType::Lemonade
+        }
+
+        fn embedding_space(&self) -> Option<EmbeddingSpace> {
+            Some(EmbeddingSpace::fixture(
+                "mock-embed",
+                self.dimensions().unwrap(),
+            ))
         }
 
         fn model_info(&self) -> Option<EmbeddingModelInfo> {
@@ -952,16 +995,16 @@ mod tests {
 
         // Populate the vec index with deterministic mock embeddings so that the
         // semantic ANN path has data to query against.
-        graph
-            .ensure_embedding_space(
-                crate::ingest::EmbeddingTarget::Standard,
-                "mock-embed@unknown",
-            )
-            .unwrap();
         for oid in [wizard_id, hobbit_id, shire_id, city_id] {
             for chunk in graph.get_text_chunks(oid).unwrap() {
                 let embedding = mock_embedding(&chunk.content, 768);
-                graph.upsert_chunk_embedding(chunk.id, &embedding).unwrap();
+                graph
+                    .upsert_chunk_embedding(
+                        &EmbeddingSpace::fixture("mock-embed", 768),
+                        chunk.id,
+                        &embedding,
+                    )
+                    .unwrap();
             }
         }
 
@@ -969,17 +1012,15 @@ mod tests {
     }
 
     fn populate_hq_embeddings(graph: &KnowledgeGraph) {
-        graph
-            .ensure_embedding_space(
-                crate::ingest::EmbeddingTarget::HighQuality,
-                "mock-hq@unknown",
-            )
-            .unwrap();
         for object in graph.get_all_objects().unwrap() {
             for chunk in graph.get_text_chunks(object.id).unwrap() {
                 let embedding = mock_embedding(&chunk.content, 4096);
                 graph
-                    .upsert_chunk_embedding_hq(chunk.id, &embedding)
+                    .upsert_chunk_embedding_hq(
+                        &EmbeddingSpace::fixture("mock-hq", 4096),
+                        chunk.id,
+                        &embedding,
+                    )
                     .unwrap();
             }
         }
@@ -989,7 +1030,7 @@ mod tests {
         let built = BuiltProvider {
             name: "mock-embed".to_string(),
             capability: Capability::Embedding,
-            provider: ProviderSlot::Embedding(Arc::new(MockEmbeddingProvider)),
+            provider: ProviderSlot::Embedding(Arc::new(MockEmbeddingProvider("mock-embed"))),
             weight: 100,
         };
         InferenceQueueBuilder::new().with_provider(built).build()
@@ -1005,8 +1046,6 @@ mod tests {
 
     fn make_named_embed_queue(name: &str, provider: Arc<dyn EmbeddingProvider>) -> InferenceQueue {
         let built = BuiltProvider {
-            // `mock-embed` keeps the fixture's persisted embedding-space
-            // fingerprint compatible; other names exercise mismatch handling.
             name: name.to_string(),
             capability: Capability::Embedding,
             provider: ProviderSlot::Embedding(provider),
@@ -1271,7 +1310,8 @@ mod tests {
         let (graph, _tmp) = make_graph_with_data();
         populate_hq_embeddings(&graph);
         let standard_queue = make_embed_queue();
-        let hq_queue = make_named_embed_queue("mock-hq", Arc::new(MockHqEmbeddingProvider));
+        let hq_queue =
+            make_named_embed_queue("mock-hq", Arc::new(MockHqEmbeddingProvider("mock-hq")));
 
         let response = search_hybrid_response(
             &graph,
@@ -1311,7 +1351,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn semantic_fingerprint_mismatch_disables_only_the_affected_lane() {
+    async fn semantic_space_mismatch_disables_only_the_affected_lane() {
         let (graph, _tmp) = make_graph_with_data();
         populate_hq_embeddings(&graph);
 
@@ -1326,9 +1366,12 @@ mod tests {
             } else {
                 "other-hq"
             };
-            let standard_queue =
-                make_named_embed_queue(standard_name, Arc::new(MockEmbeddingProvider));
-            let hq_queue = make_named_embed_queue(hq_name, Arc::new(MockHqEmbeddingProvider));
+            let standard_queue = make_named_embed_queue(
+                standard_name,
+                Arc::new(MockEmbeddingProvider(standard_name)),
+            );
+            let hq_queue =
+                make_named_embed_queue(hq_name, Arc::new(MockHqEmbeddingProvider(hq_name)));
 
             let response = search_hybrid_response(
                 &graph,
@@ -1369,10 +1412,10 @@ mod tests {
             let standard_provider: Arc<dyn EmbeddingProvider> = if failing_standard {
                 Arc::new(FailingEmbeddingProvider)
             } else {
-                Arc::new(MockEmbeddingProvider)
+                Arc::new(MockEmbeddingProvider("mock-embed"))
             };
             let hq_provider: Arc<dyn EmbeddingProvider> = if failing_standard {
-                Arc::new(MockHqEmbeddingProvider)
+                Arc::new(MockHqEmbeddingProvider("mock-hq"))
             } else {
                 Arc::new(FailingHqEmbeddingProvider)
             };
@@ -1777,9 +1820,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fingerprint_mismatch_retains_fts_results_and_reports_unavailable_lane() {
+    async fn space_mismatch_retains_fts_results_and_reports_unavailable_lane() {
         let (graph, _tmp) = make_graph_with_data();
-        let queue = make_named_embed_queue("other-embed", Arc::new(MockEmbeddingProvider));
+        let queue = make_named_embed_queue(
+            "other-embed",
+            Arc::new(MockEmbeddingProvider("other-embed")),
+        );
         let config = HybridSearchConfig {
             rerank: false,
             ..Default::default()

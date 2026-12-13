@@ -3,6 +3,7 @@
 //! and every GPUI task; this module only makes that existing boundary visible.
 
 use super::*;
+use crate::setup_panel::SetupRoles;
 
 mod provisioning;
 use provisioning::SetupSession;
@@ -135,14 +136,18 @@ async fn forward_management_events(
     anyhow::bail!("Lemonade management stream closed without completion")
 }
 
-/// Ensure the small CPU retrieval baseline for the runtime owned by u-forge.
-/// Optional accelerators and chat models remain explicit setup choices.
+/// Ensure the small CPU retrieval baseline for the runtime owned by u-forge,
+/// unless the standard llama.cpp embedding lane is disabled. Optional
+/// accelerators and chat models remain explicit setup choices.
 async fn provision_managed_baseline(
     connection: Arc<LemonadeConnection>,
+    standard_device: u_forge_core::LlamaCppDevice,
     events: tokio::sync::broadcast::Sender<ManagementProgressEvent>,
     management_lock: Arc<tokio::sync::Mutex<()>>,
 ) -> anyhow::Result<bool> {
-    if connection.ownership() != LemonadeOwnership::Embedded {
+    if connection.ownership() != LemonadeOwnership::Embedded
+        || standard_device == u_forge_core::LlamaCppDevice::Disabled
+    {
         return Ok(false);
     }
     let mut session = SetupSession::start(connection, events, management_lock, true).await?;
@@ -649,7 +654,16 @@ impl AppView {
             return;
         }
         let continue_to_world_setup = !self.state.schema_loaded;
-        let mut next_config = (*self.state.app_config).clone();
+        let next_config = self.state.app_config.clone();
+        if let Err(message) = SetupRoles::from_config(&next_config)
+            .validate_hq_request(request.high_quality_embedding)
+        {
+            self.setup_panel.update(cx, |panel, cx| {
+                panel.set_busy(false, message);
+                cx.notify();
+            });
+            return;
+        }
         if let Err(error) = next_config.persist_lemonade_setup(
             request.high_quality_embedding,
             request.preferred_device.clone(),
@@ -662,14 +676,24 @@ impl AppView {
             });
             return;
         }
-        next_config.embedding.high_quality_embedding = request.high_quality_embedding;
-        next_config.chat.preferred_device = request.preferred_device.clone();
-        next_config.chat.reasoning_control = request.reasoning_control;
-        if let Some(pin) = &request.chat_pin {
-            next_config.chat.active_device_config_mut().model = Some(pin.clone());
+        if self.state.apply_lemonade_setup_choices(
+            request.high_quality_embedding,
+            request.preferred_device.clone(),
+            request.chat_pin.as_deref(),
+            request.reasoning_control,
+        ) {
+            self.invalidate_lemonade_initialization();
+            self.sync_world_setup_readiness(cx);
+            // Provisioning may never signal readiness. Pending standard-only
+            // rechunks need not wait for an optional HQ download to finish.
+            if self.state.inference_queue.is_some()
+                && self.state.embedding_plan.has_waiting_rechunks()
+            {
+                self.run_embedding_plan(false, cx);
+            }
         }
-        self.state.app_config = Arc::new(next_config.clone());
 
+        let next_config = (*self.state.app_config).clone();
         let tokio_rt = self.state.tokio_rt.clone();
         let events = self.state.management_events.clone();
         let management_lock = self.state.management_lock.clone();
@@ -799,7 +823,8 @@ impl AppView {
             };
 
             let mut effective_config = (*app_config).clone();
-            if effective_config.initialize_hardware_profile(&metadata.catalog) {
+            let profile_changed = effective_config.initialize_hardware_profile(&metadata.catalog);
+            if profile_changed {
                 if let Err(error) = app_config.persist_settings(&effective_config) {
                     tracing::warn!(%error, "Detected hardware profile could not be persisted");
                 } else {
@@ -819,7 +844,11 @@ impl AppView {
                     if view.lemonade_init_generation != generation {
                         return;
                     }
-                    view.state.app_config = config_for_ui.clone();
+                    if profile_changed {
+                        view.state.apply_inference_config(config_for_ui.clone());
+                    } else {
+                        view.state.app_config = config_for_ui.clone();
+                    }
                     view.search_panel
                         .update(cx, |panel, _cx| panel.set_app_config(config_for_ui.clone()));
                     view.apply_lemonade_metadata(metadata_for_ui, cx);
@@ -883,9 +912,13 @@ impl AppView {
     /// Supersede any activation based on old settings and immediately discover
     /// capabilities again with the newly persisted configuration.
     pub(super) fn reconfigure_lemonade(&mut self, cx: &mut Context<Self>) {
+        self.invalidate_lemonade_initialization();
+        self.do_init_lemonade(cx);
+    }
+
+    fn invalidate_lemonade_initialization(&mut self) {
         self.lemonade_init_generation = self.lemonade_init_generation.wrapping_add(1);
         self.lemonade_init_state = LemonadeInitState::Offline;
-        self.do_init_lemonade(cx);
     }
 
     /// Activate newly downloaded embedding models without reopening setup while
@@ -897,6 +930,7 @@ impl AppView {
         let app_config = self.state.app_config.clone();
         let tokio_rt = self.state.tokio_rt.clone();
         let startup = self.startup.clone();
+        let generation = self.lemonade_init_generation;
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
@@ -910,12 +944,17 @@ impl AppView {
                     })
                 })
                 .await;
-            this.update(cx, |view, cx| match result {
-                Ok(activation) => view.apply_lemonade_activation(activation, cx),
-                Err(error) => {
-                    view.state.management_status =
-                        Some(format!("Embedding activation failed: {error}"));
-                    cx.notify();
+            this.update(cx, |view, cx| {
+                if view.lemonade_init_generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(activation) => view.apply_lemonade_activation(activation, cx),
+                    Err(error) => {
+                        view.state.management_status =
+                            Some(format!("Embedding activation failed: {error}"));
+                        cx.notify();
+                    }
                 }
             })
             .ok();
@@ -931,6 +970,7 @@ impl AppView {
         if connection.ownership() != LemonadeOwnership::Embedded {
             return;
         }
+        let standard_device = self.state.app_config.embedding.standard.llamacpp_device;
         let tokio_rt = self.state.tokio_rt.clone();
         let events = self.state.management_events.clone();
         let management_lock = self.state.management_lock.clone();
@@ -940,6 +980,7 @@ impl AppView {
                 .spawn(async move {
                     tokio_rt.block_on(provision_managed_baseline(
                         connection,
+                        standard_device,
                         events,
                         management_lock,
                     ))
@@ -1006,23 +1047,10 @@ impl AppView {
                 panel.set_connect_failed("No downloaded LLM models available");
             });
         }
-        let setup_hq_default = if self
-            .state
-            .app_config
-            .source_path
-            .as_ref()
-            .is_some_and(|path| path.exists())
-        {
-            self.state.app_config.embedding.high_quality_embedding
-        } else {
-            true
-        };
         let mut setup = SetupPanel::new(
             metadata.connection.ownership(),
             &metadata.catalog,
-            &self.state.app_config.chat,
-            setup_hq_default,
-            self.state.app_config.embedding.standard.npu_enabled,
+            &self.state.app_config,
         )
         .with_schema_loaded(self.state.schema_loaded)
         .with_startup_timeline(self.startup.clone());
@@ -1087,8 +1115,8 @@ impl AppView {
         let has_embedding =
             queue.has_embedding() || hq_queue.as_ref().is_some_and(|queue| queue.has_embedding());
         let has_chat = chat_provider.is_some();
-        self.state.inference_queue = Some(queue.clone());
-        self.state.hq_queue = hq_queue.clone();
+        self.state
+            .replace_embedding_queues(queue.clone(), hq_queue.clone());
         let hq_arc = hq_queue.clone().map(Arc::new);
         self.search_panel.update(cx, |panel, _cx| {
             panel.set_queues(Some(queue.clone()), hq_queue);
@@ -1128,7 +1156,7 @@ impl AppView {
             panel.finish_capability_initialization(cx);
         });
         if has_embedding {
-            self.run_embedding_plan(EmbeddingPlan::embed_all(), cx);
+            self.run_embedding_plan(true, cx);
         }
         self.sync_world_setup_readiness(cx);
         self.startup.milestone(StartupMilestone::StartupReady);
@@ -1254,25 +1282,14 @@ async fn provision_lemonade(
     // A stale choice (including a newly blocked container backend) should
     // not start unrelated jobs before the operator sees the prerequisite.
     session.chat_backend(&request.chat_model, &request.preferred_device, &config)?;
+    let roles = SetupRoles::from_config(&config);
+    roles
+        .validate_hq_request(request.high_quality_embedding)
+        .map_err(anyhow::Error::msg)?;
     let mut jobs_started = 0usize;
     let mut components = initial_setup_components()
         .into_iter()
-        .filter(|component| match component.role {
-            SetupRole::StandardEmbedding => {
-                config.embedding.standard.llamacpp_device != u_forge_core::LlamaCppDevice::Disabled
-            }
-            SetupRole::NpuEmbedding => config.embedding.standard.npu_enabled,
-            SetupRole::Reranking => {
-                config.chat.rerank
-                    && config.reranking.llamacpp_device != u_forge_core::LlamaCppDevice::Disabled
-            }
-            SetupRole::HighQualityEmbedding => {
-                request.high_quality_embedding
-                    && config.embedding.high_quality.llamacpp_device
-                        != u_forge_core::LlamaCppDevice::Disabled
-            }
-            SetupRole::Chat => false,
-        })
+        .filter(|component| roles.includes(component.role, request.high_quality_embedding))
         .collect::<Vec<_>>();
     components.sort_by_key(|component| match component.role {
         SetupRole::StandardEmbedding => 0,
@@ -1283,15 +1300,7 @@ async fn provision_lemonade(
     });
     let readiness_index = components
         .iter()
-        .rposition(|component| {
-            matches!(
-                component.role,
-                SetupRole::StandardEmbedding
-                    | SetupRole::NpuEmbedding
-                    | SetupRole::HighQualityEmbedding
-            )
-        })
-        .ok_or_else(|| anyhow::anyhow!("standard embedding setup component is missing"))?;
+        .rposition(|component| component.is_embedding());
     let mut embedding_ready = Some(embedding_ready);
     for (index, component) in components.iter().enumerate() {
         let state = component_state(&session.catalog, component);
@@ -1333,7 +1342,7 @@ async fn provision_lemonade(
         if session.pull_component(component, false).await? {
             jobs_started += 1;
         }
-        if index == readiness_index
+        if Some(index) == readiness_index
             && let Some(sender) = embedding_ready.take()
         {
             let _ = sender.send(());

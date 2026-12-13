@@ -33,7 +33,7 @@ pub mod types;
 // ── Re-exports ────────────────────────────────────────────────────────────────
 
 pub use ai::embeddings::{
-    EmbeddingModelInfo, EmbeddingProvider, EmbeddingProviderType, LemonadeProvider,
+    EmbeddingModelInfo, EmbeddingProvider, EmbeddingProviderType, EmbeddingSpace, LemonadeProvider,
 };
 pub use builder::ObjectBuilder;
 pub use config::{
@@ -484,69 +484,34 @@ impl KnowledgeGraph {
         Ok(ids)
     }
 
-    /// Attach a pre-embedded text chunk to an object in one call.
-    ///
-    /// Because the caller supplies a single pre-computed embedding vector, the
-    /// content must fit within a single chunk (≤ [`MAX_CHUNK_TOKENS`] tokens).
-    /// Use [`add_text_chunk`](Self::add_text_chunk) followed by
-    /// [`upsert_chunk_embedding`](Self::upsert_chunk_embedding) for content that
-    /// may need splitting.
-    ///
-    /// Returns an error if `content` would be split into more than one chunk or
-    /// if `embedding.len() != EMBEDDING_DIMENSIONS`.
-    pub fn add_text_chunk_with_embedding(
+    /// Store a vector for an existing chunk using its proven standard space.
+    pub fn upsert_chunk_embedding(
         &self,
-        object_id: ObjectId,
-        content: String,
-        chunk_type: ChunkType,
+        space: &EmbeddingSpace,
+        chunk_id: ChunkId,
         embedding: &[f32],
-    ) -> Result<ChunkId> {
-        let pieces = split_text_with_counts(&content);
-        if pieces.len() > 1 {
-            return Err(anyhow::anyhow!(
-                "add_text_chunk_with_embedding: content splits into {} chunks \
-                 (max tokens per chunk: {}). Use add_text_chunk + upsert_chunk_embedding \
-                 for long content.",
-                pieces.len(),
-                MAX_CHUNK_TOKENS,
-            ));
-        }
-        let (text, token_count) = pieces.into_iter().next().unwrap_or_default();
-        let chunk = TextChunk::with_token_count(object_id, text, chunk_type, token_count);
-        let chunk_id = chunk.id;
-        self.storage.upsert_chunk(chunk)?;
-        self.storage.upsert_chunk_embedding(chunk_id, embedding)?;
-        Ok(chunk_id)
-    }
-
-    /// Store or update the embedding vector for an existing chunk.
-    ///
-    /// The chunk must already exist (created via [`add_text_chunk`](Self::add_text_chunk)
-    /// or [`add_text_chunk_with_embedding`](Self::add_text_chunk_with_embedding)).
-    /// `embedding.len()` must equal [`EMBEDDING_DIMENSIONS`] (currently 256).
-    pub fn upsert_chunk_embedding(&self, chunk_id: ChunkId, embedding: &[f32]) -> Result<()> {
-        self.storage.upsert_chunk_embedding(chunk_id, embedding)
-    }
-
-    /// Verify or initialize the provider identity for one embedding lane.
-    pub fn ensure_embedding_space(&self, target: EmbeddingTarget, fingerprint: &str) -> Result<()> {
-        self.storage.ensure_embedding_target(target, fingerprint)
-    }
-
-    /// Clear one regenerable embedding lane so it can be rebuilt with the
-    /// currently selected provider. Nodes, chunks, and FTS content are kept.
-    pub fn reset_embedding_space(&self, target: EmbeddingTarget) -> Result<()> {
-        self.storage.reset_embedding_target(target)
-    }
-
-    pub(crate) fn upsert_chunk_embeddings(
-        &self,
-        embeddings: Vec<(ChunkId, Vec<f32>)>,
     ) -> Result<()> {
-        for (chunk_id, embedding) in embeddings {
-            self.storage.upsert_chunk_embedding(chunk_id, &embedding)?;
-        }
-        Ok(())
+        self.storage
+            .upsert_chunk_embedding(space, chunk_id, embedding)
+    }
+
+    /// Check vector lane compatibility without claiming an empty index.
+    pub fn check_embedding_space(
+        &self,
+        target: EmbeddingTarget,
+        space: &EmbeddingSpace,
+    ) -> Result<()> {
+        self.storage.check_embedding_space(target, space)
+    }
+
+    /// Explicitly clear one regenerable lane and reserve its replacement identity.
+    /// Nodes, chunks, and FTS content are kept. Dimensions cannot be changed here.
+    pub fn reset_embedding_space(
+        &self,
+        target: EmbeddingTarget,
+        space: &EmbeddingSpace,
+    ) -> Result<()> {
+        self.storage.reset_embedding_space(target, space)
     }
 
     /// All text chunks belonging to `object_id`.
@@ -604,59 +569,37 @@ impl KnowledgeGraph {
         self.storage.search_chunks_fts(query, limit)
     }
 
-    /// Approximate nearest-neighbour search over stored chunk embeddings.
-    ///
-    /// Queries the `chunks_vec` sqlite-vec virtual table for the `limit` closest
-    /// chunks to `query_embedding` by cosine distance.  Only chunks that have
-    /// been indexed via [`upsert_chunk_embedding`](Self::upsert_chunk_embedding)
-    /// or [`add_text_chunk_with_embedding`](Self::add_text_chunk_with_embedding)
-    /// are candidates — unembedded chunks are invisible to this method.
-    ///
-    /// Returns `(chunk_id, object_id, content, distance)` tuples ordered by
-    /// ascending cosine distance (`0.0` = identical, `2.0` = maximally
-    /// dissimilar).  Returns an empty `Vec` (not an error) when no embeddings
-    /// are stored yet.
-    ///
-    /// `query_embedding.len()` must equal [`EMBEDDING_DIMENSIONS`] (currently 768).
+    /// Approximate nearest-neighbour search of the compatible standard index.
     pub fn search_chunks_semantic(
         &self,
-        query_embedding: &[f32],
-        limit: usize,
-    ) -> Result<Vec<(ChunkId, ObjectId, String, f32)>> {
-        self.storage.search_chunks_semantic(query_embedding, limit)
-    }
-
-    // ── High-quality (4096-dim) embedding methods ────────────────────────────
-
-    /// Store or update the high-quality embedding vector for an existing chunk.
-    ///
-    /// Writes to the `chunks_vec_hq` (4096-dim) index.
-    /// `embedding.len()` must equal [`HIGH_QUALITY_EMBEDDING_DIMENSIONS`].
-    pub fn upsert_chunk_embedding_hq(&self, chunk_id: ChunkId, embedding: &[f32]) -> Result<()> {
-        self.storage.upsert_chunk_embedding_hq(chunk_id, embedding)
-    }
-
-    pub(crate) fn upsert_chunk_embeddings_hq(
-        &self,
-        embeddings: Vec<(ChunkId, Vec<f32>)>,
-    ) -> Result<()> {
-        for (chunk_id, embedding) in embeddings {
-            self.storage
-                .upsert_chunk_embedding_hq(chunk_id, &embedding)?;
-        }
-        Ok(())
-    }
-
-    /// Approximate nearest-neighbour search over the high-quality embedding index.
-    ///
-    /// Queries `chunks_vec_hq` (4096-dim) instead of `chunks_vec` (768-dim).
-    pub fn search_chunks_semantic_hq(
-        &self,
+        space: &EmbeddingSpace,
         query_embedding: &[f32],
         limit: usize,
     ) -> Result<Vec<(ChunkId, ObjectId, String, f32)>> {
         self.storage
-            .search_chunks_semantic_hq(query_embedding, limit)
+            .search_chunks_semantic(space, query_embedding, limit)
+    }
+
+    /// Store an HQ vector for a chunk with a standard vector.
+    pub fn upsert_chunk_embedding_hq(
+        &self,
+        space: &EmbeddingSpace,
+        chunk_id: ChunkId,
+        embedding: &[f32],
+    ) -> Result<()> {
+        self.storage
+            .upsert_chunk_embedding_hq(space, chunk_id, embedding)
+    }
+
+    /// Approximate nearest-neighbour search of the compatible HQ index.
+    pub fn search_chunks_semantic_hq(
+        &self,
+        space: &EmbeddingSpace,
+        query_embedding: &[f32],
+        limit: usize,
+    ) -> Result<Vec<(ChunkId, ObjectId, String, f32)>> {
+        self.storage
+            .search_chunks_semantic_hq(space, query_embedding, limit)
     }
 
     // ── Graph traversal ───────────────────────────────────────────────────────

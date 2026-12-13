@@ -10003,6 +10003,7 @@ name = "u-forge"
 version = "0.1.1"
 dependencies = [
  "anyhow",
+ "async-trait",
  "chrono",
  "futures",
  "glam",
@@ -10061,6 +10062,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "sqlite-vec",
  "tempfile",
  "thiserror 2.0.20",
