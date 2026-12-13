@@ -15,10 +15,22 @@ In particular, one omitted target does not override other declarations' targets.
 
 Both [direct validation](../crates/u-forge-core/src/schema/manager.rs) and
 [strict import](../crates/u-forge-core/src/ingest/data.rs) use these lists.
-For a label declared on A targeting B and on C targeting D, the lists are
-[A, C] and [B, D]. They also admit A → D and C → B. Sorting or zipping the
-lists cannot recover the author's pairings. Selecting the same definition in
-both paths does not change that.
+The [compatibility tests](../crates/u-forge-core/tests/legacy_relationships.rs)
+load string annotations declaring A → B and C → D under `links`, persist
+and reopen the schema, then check the stored edges in separate worlds:
+
+| `links` | Direct write | Strict JSONL import | If only the two declared pairs were allowed |
+| --- | --- | --- | --- |
+| A → B | stored | stored | allowed |
+| C → D | stored | stored | allowed |
+| A → D | stored | stored | rejected |
+| C → B | stored | stored | rejected |
+| B → D | rejected | skipped: source | rejected |
+| A → C | rejected | skipped: target | rejected |
+
+The lists are `[A, C]` and `[B, D]`. Sorting or zipping the lists cannot
+recover the author's pairings. Selecting the same definition in both paths
+does not change that.
 
 ## Before any change
 
