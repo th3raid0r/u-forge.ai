@@ -127,6 +127,92 @@ async fn cancellation_cannot_send_after_local_readiness_opens() {
     );
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+async fn close_at_ready_boundary(after_load: bool) {
+    let serving = serving();
+    let gate = AdmissionGate::default();
+    let result: InferenceResult<()> = serving
+        .run_owned_exclusive_on(
+            &tokio::runtime::Handle::current(),
+            gate.clone(),
+            &CancellationToken::new(),
+            move |session| {
+                Box::pin(async move {
+                    if after_load {
+                        session
+                            .exchange(|_| async { WireOutcome::TrustedCompletion(Ok(())) })
+                            .await?;
+                    }
+                    session.prepare(std::future::ready(Ok(()))).await?;
+                    // Close on another thread after readiness and the last
+                    // open observation, but before the POST arm.
+                    gate.check_open()?;
+                    std::thread::spawn(move || gate.close()).join().unwrap();
+                    session
+                        .exchange(|_| -> std::future::Ready<WireOutcome<()>> {
+                            panic!("closure must keep this POST's factory uncalled")
+                        })
+                        .await
+                })
+            },
+        )
+        .await;
+    assert!(matches!(result, Err(InferenceError::FabricUncertain)));
+    assert!(
+        probe(&serving).await.is_ok(),
+        "an unarmed POST cannot fence"
+    );
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[tokio::test]
+async fn vulkan_ingress_close_before_load_arm() {
+    close_at_ready_boundary(false).await;
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[tokio::test]
+async fn vulkan_ingress_close_before_chat_arm_after_a_settled_load() {
+    close_at_ready_boundary(true).await;
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[tokio::test]
+async fn vulkan_ingress_close_after_arm_preserves_the_exchange() {
+    let serving = serving();
+    let gate = AdmissionGate::default();
+    let (armed, on_wire) = oneshot::channel();
+    let (release, terminal) = oneshot::channel();
+    let token = CancellationToken::new();
+    let executor = tokio::runtime::Handle::current();
+    let mut job =
+        Box::pin(
+            serving.run_owned_exclusive_on(&executor, gate.clone(), &token, |session| {
+                Box::pin(async move {
+                    session
+                        .exchange(|wire| async move {
+                            armed.send(()).unwrap();
+                            terminal.await.unwrap();
+                            assert!(
+                                !wire.discard_output.is_cancelled(),
+                                "close is not caller cancellation"
+                            );
+                            WireOutcome::TrustedCompletion(Ok(()))
+                        })
+                        .await
+                })
+            }),
+        );
+    assert!(poll!(&mut job).is_pending());
+    on_wire.await.unwrap();
+    gate.close();
+    let mut contender = Box::pin(probe(&serving));
+    assert!(poll!(&mut contender).is_pending());
+    release.send(()).unwrap();
+    job.await.unwrap();
+    assert!(contender.await.is_ok());
+}
+
 #[tokio::test]
 async fn preparation_panic_releases_a_reserved_claim() {
     let serving = serving();

@@ -207,13 +207,17 @@ native child listener).
   transport and exact retirement independently of the caller's executor.
   Cancellation or loss of the reply waiter discards text, but the owned task
   retains the profile guard and admission through the same bounded drain.
-  Retirement closes ingress and waits for the guard; new and still-unarmed
-  calls cannot send after closure wins. Missing work/terminal or identity
-  after possible dispatch is conservatively uncertain. No retry, healthy
-  replacement, socket close or unconfirmed retirement clears the fence. The
-  private launcher retains only the exact attempt's recovery handle and can
-  settle it after confirmed retirement of its owned serving tree. A new
-  launch must qualify itself.
+  Retirement closes ingress at the same gate used to grant a Vulkan fabric
+  reservation and arm each load or chat POST. If close wins, queued calls
+  leave without a reservation, and even a previously granted call cannot arm
+  another POST. If arm wins, the exchange stays owned through completion or
+  bounded drain; closure is not request cancellation. Retirement waits for
+  the profile guard. The ingress gate protects only synchronous transitions,
+  never I/O. Missing work/terminal or identity after possible dispatch is
+  conservatively uncertain. No retry, healthy replacement, socket close or
+  unconfirmed retirement clears the fence. The private launcher retains only
+  the exact attempt's recovery handle and can settle it after confirmed
+  retirement of its owned serving tree. A new launch must qualify itself.
 
 Before an application opt-in, establish equivalent caller exclusion on the
 real serving environment, verify attribution without relying on a dedicated

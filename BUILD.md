@@ -197,15 +197,17 @@ observations and terminal in one armed attempt. The test runs successful
 exchanges without pausing and verifies that a replacement cannot inherit
 old readiness. It shuts down the launch executor and, in a separate armed
 call, the caller executor while explicit retirement is pending. A test-only
-first-text barrier checks that the exact retirement waits for the same
-transport and contenders cannot send. The fixture also tests logical
-cancellation with a clean drain and with the terminal withheld until drain
-expires. Competing admission stays fenced after expiry until exact tree
+first-text barrier holds terminal observation so the test can verify that
+retirement waits for the same transport while a queued call is rejected
+before the active exchange releases its reservation. The fixture also tests
+logical cancellation with a clean drain and with the terminal withheld until
+drain expires. Competing admission stays fenced after expiry until exact tree
 retirement, which closes both listeners and reaps the router. No test
 barrier can supply socket, GPU or terminal evidence.
 `make test-owned-vulkan-fixtures` checks rejection paths without hardware,
-including an unrelated accepted socket, work after abandonment, unframed
-termination, and the total response budget.
+including closure before fabric grant or load/chat arm, an unrelated
+accepted socket, work after abandonment, unframed termination, and the total
+response budget.
 These proofs do not replace `make test`.
 
 ### Private owned CPU embedding proof

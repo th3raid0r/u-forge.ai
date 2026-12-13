@@ -149,21 +149,26 @@ async fn retire_with_caller_loss(owner: &Arc<OwnedVulkanChat>) -> Result<()> {
         Err(InferenceError::FabricUncertain)
     ));
 
+    // The incumbent still owns the exclusive claim and has not started its
+    // discard deadline. A rejection now cannot have come after a late grant.
+    ensure!(matches!(
+        timeout(IO, contender)
+            .await
+            .context("close did not cancel the queued call before the incumbent released")?,
+        Err(InferenceError::FabricUncertain)
+    ));
+    ensure!(serving.owner().pending_count() == 0 && !launcher.has_fenced_native_attempt());
+
     drop(shutdown);
     tokio::task::spawn_blocking(move || caller.join().expect("caller thread panicked")).await??;
     timeout(IO, saw_discard).await??;
     ensure!(futures::poll!(&mut retirement).is_pending() && !launcher.is_shutting_down());
-    ensure!(futures::poll!(&mut contender).is_pending() && serving.owner().pending_count() == 1);
     // The barrier only withholds observation of the terminal; first text is
     // not evidence that the backend had not generated its terminal already.
     drop(pause);
     resume
         .send(())
         .map_err(|_| anyhow::anyhow!("lost the same-exchange drain"))?;
-    ensure!(matches!(
-        timeout(IO, contender).await?,
-        Err(InferenceError::FabricUncertain)
-    ));
     timeout(IO, retirement).await?
 }
 
@@ -262,7 +267,7 @@ async fn private_pinned_owned_vulkan_chat_proof() -> Result<()> {
         .await
         .context("retirement concurrent with a possibly-sent exchange and caller executor loss")?;
     eprintln!(
-        "Vulkan: armed caller runtime gone; retirement waited through drain, queued and new calls rejected, exact tree retired"
+        "Vulkan: armed caller runtime gone; retirement waited through drain, queued call rejected before release and new calls refused, exact tree retired"
     );
 
     let replacement = OwnedVulkanChat::launch(&root, &token).await?;

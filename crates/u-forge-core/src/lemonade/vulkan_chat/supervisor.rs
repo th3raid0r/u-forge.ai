@@ -8,15 +8,14 @@ use tokio::{
     runtime,
     sync::{oneshot, watch},
 };
-use tokio_util::sync::CancellationToken as Stop;
 
-use crate::queue::{CancellationToken, InferenceError, InferenceResult};
+use crate::queue::{CancellationToken, InferenceError, admission::AdmissionGate};
 
 type Retirement = Result<(), Arc<anyhow::Error>>;
 
 pub(super) struct Supervisor {
     pub(super) executor: runtime::Handle,
-    pub(super) stopping: Stop,
+    pub(super) ingress: AdmissionGate,
     retired: watch::Receiver<Option<Retirement>>,
     #[cfg(test)]
     pub(super) retirement_polled: Arc<tokio::sync::Notify>,
@@ -84,7 +83,7 @@ impl Supervisor {
                         }
                     };
 
-                    let stopping = Stop::new();
+                    let ingress = AdmissionGate::default();
                     let (report, retired) = watch::channel(None);
                     #[cfg(test)]
                     let retirement_polled = Arc::new(tokio::sync::Notify::new());
@@ -93,14 +92,14 @@ impl Supervisor {
                     let _ = publish.send(Ok((
                         Self {
                             executor: runtime::Handle::current(),
-                            stopping: stopping.clone(),
+                            ingress: ingress.clone(),
                             retired,
                             #[cfg(test)]
                             retirement_polled: retirement_polled.clone(),
                         },
                         session.clone(),
                     )));
-                    stopping.cancelled().await;
+                    ingress.closed().await;
                     let retire = retire(session);
                     #[cfg(test)]
                     let retire = async {
@@ -132,7 +131,7 @@ impl Supervisor {
     }
 
     pub(super) async fn retire(&self) -> Result<()> {
-        self.stopping.cancel();
+        self.ingress.close();
         let mut retired = self.retired.clone();
         retired
             .wait_for(Option::is_some)
@@ -146,15 +145,8 @@ impl Supervisor {
 
 impl Drop for Supervisor {
     fn drop(&mut self) {
-        self.stopping.cancel();
+        self.ingress.close();
     }
-}
-
-pub(super) fn check_open(stopping: &Stop) -> InferenceResult<()> {
-    if stopping.is_cancelled() {
-        return Err(InferenceError::FabricUncertain);
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -220,7 +212,7 @@ mod tests {
             let result = timeout(WAIT, supervisor.retire()).await.unwrap();
             assert_eq!(result.unwrap_err().to_string(), "unconfirmed exact tree");
             assert!(matches!(
-                check_open(&supervisor.stopping),
+                supervisor.ingress.check_open(),
                 Err(InferenceError::FabricUncertain)
             ));
         }

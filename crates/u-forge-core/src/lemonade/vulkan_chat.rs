@@ -33,7 +33,7 @@ mod frames;
 mod live;
 mod supervisor;
 
-use supervisor::{Supervisor, check_open};
+use supervisor::Supervisor;
 
 const MODEL: &str = "owned-vulkan-fixture";
 const MAX_TOKENS: u64 = 96;
@@ -139,21 +139,21 @@ impl OwnedVulkanChat {
         #[cfg(test)] barrier: Option<live::FirstTextBarrier>,
     ) -> InferenceResult<String> {
         cancellation.check_cancelled()?;
-        check_open(&self.supervisor.stopping)?;
+        self.supervisor.ingress.check_open()?;
         let body = chat_body(prompt).map_err(InferenceError::provider)?;
         let state = self.session.clone();
-        let stopping = self.supervisor.stopping.clone();
         let connection = state.http.router.launcher.connection();
+        let executor = &self.supervisor.executor;
+        let ingress = self.supervisor.ingress.clone();
         let result = connection
             .serving_admission()
-            .run_owned_exclusive_on(&self.supervisor.executor, cancellation, move |session| {
+            .run_owned_exclusive_on(executor, ingress, cancellation, move |session| {
                 Box::pin(async move {
                     // Retirement waits on this guard through the detached drain. No
                     // replacement or second route can reuse the resident allocation.
                     let _profile = session
                         .prepare(async { Ok(connection.llm_runtime_gate().lock_owned().await) })
                         .await?;
-                    check_open(&stopping)?;
                     let Session {
                         http,
                         model,
@@ -168,10 +168,6 @@ impl OwnedVulkanChat {
                                     .map_err(InferenceError::provider)
                             })
                             .await?;
-                        // No yield between observing open and arming. Once
-                        // armed, the same executor drives the exchange to
-                        // terminal or fence before retirement takes the gate.
-                        check_open(&stopping)?;
                         session
                             .exchange(|wire| async {
                                 http.router
@@ -190,7 +186,6 @@ impl OwnedVulkanChat {
                             })
                             .await?;
                     }
-                    check_open(&stopping)?;
                     let child = resident
                         .as_ref()
                         .expect("a settled load binds the resident child");
@@ -212,7 +207,6 @@ impl OwnedVulkanChat {
                             .map_err(InferenceError::provider)
                         })
                         .await?;
-                    check_open(&stopping)?;
                     session
                         .exchange(|wire| async move {
                             http.router
@@ -232,10 +226,9 @@ impl OwnedVulkanChat {
                 })
             })
             .await;
-        // Shutdown may finish while an unarmed contender is still queued.
-        // Such a task cannot send again on the stopped supervisor.
+        // The executor may have shut down before it could report rejection.
         if matches!(result, Err(InferenceError::WorkerDropped)) {
-            check_open(&self.supervisor.stopping)?;
+            self.supervisor.ingress.check_open()?;
         }
         result
     }
