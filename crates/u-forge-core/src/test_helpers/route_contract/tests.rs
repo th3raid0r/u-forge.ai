@@ -75,6 +75,25 @@ fn additive_unknowns_are_compatible_but_loss_of_catalog_identity_is_not() {
 }
 
 #[test]
+fn health_capacity_map_consumes_named_values_too() {
+    let mut routes = fixture();
+    response(&mut routes, "health", "Json")["properties"]["max_models"]["properties"] = json!({
+        "llm": {"type": "integer"},
+        "PRIVATE_CANARY": {"type": "integer"}
+    });
+    check(&routes).unwrap();
+
+    for key in ["llm", "PRIVATE_CANARY"] {
+        let mut changed = routes.clone();
+        response(&mut changed, "health", "Json")["properties"]["max_models"]["properties"][key] =
+            json!({"type": "string"});
+        let report = check(&changed).unwrap_err().to_string();
+        assert!(report.contains("max_models") && report.contains("changed type"));
+        assert!(!report.contains("PRIVATE_CANARY"));
+    }
+}
+
+#[test]
 fn request_drift_is_actionable_without_echoing_candidate_values() {
     let mut routes = fixture();
     let models = route(&mut routes, "models");

@@ -195,6 +195,15 @@ fn schema(expected: &Value, actual: &Value) -> Result<()> {
             schema(child, &actual[key]).context(key)?;
         }
     }
+    // Our map decoders consume every value. JSON Schema's additionalProperties
+    // does not constrain entries explicitly named by the candidate schema.
+    if let Some(value) = expected.get("additionalProperties")
+        && let Some(entries) = actual["properties"].as_object()
+    {
+        for entry in entries.values() {
+            schema(value, entry).context("named map value")?;
+        }
+    }
     if let Some(fields) = expected["properties"].as_object() {
         for (name, child) in fields {
             let field = actual["properties"].get(name);
