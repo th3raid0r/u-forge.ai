@@ -168,7 +168,8 @@ Its possible placements are evidence, not verified binding: the current adapter
 supplies only server-exclusive claims and does not change queue admission.
 The [staged fabric admission boundary](docs/fabric-admission.md) provides a
 shared owner for future queue and runtime adapters. Existing workers do not
-use it yet.
+use it yet. The [staged manual routing policy](docs/manual-routing-policy.md)
+ranks eligible targets without activating new desktop or runtime routing.
 
 **`already_loaded`:** catalog IDs are only a warm-start optimization. LLM requests acquire a runtime lease, compare their effective loaded profile against live health, and reload when live state differs. The lease remains held through direct stream completion or the complete Rig tool loop.
 
