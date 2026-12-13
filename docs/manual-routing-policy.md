@@ -97,8 +97,10 @@ policy, unavailable or unconfirmed state, and save errors. Both modes select
 the same exact CPU profile in this cohort. A change revokes a preparation that
 has not sent; after first send it waits for trusted drain and coalesces to the
 latest request. The owner verifies current router evidence and replaces only
-this TOML key atomically before allowing new-policy work. A failed save does
-not replace the profile and leaves the incumbent in use.
+this TOML key atomically before allowing new-policy work. Failed runtime
+revalidation leaves the file alone and blocks new chat work until evidence can
+be revalidated. A file-save rejection does not replace the profile and keeps
+the incumbent policy if the router evidence is still valid.
 
 u-forge profile writers take an advisory lock on the same `u-forge.toml.lock`
 sidecar before reading and replacing `u-forge.toml`; the lock file stays in
@@ -109,10 +111,10 @@ write between the final comparison and rename. Close the app before manually
 editing the profile; do not delete the sidecar while writers might be using it.
 
 **Remove opt-in on restart** atomically removes the key after the boundary.
-The current launch still uses the admitted CPU route; only a fresh process can
-select ordinary routing. If qualification failed, close the app and remove the
-key from TOML before restarting. Remove it before downgrading to a binary
-that does not recognize it. Removal preserves unrelated values (including
+Settings confirms ordinary routing for the next restart separately from the
+admitted CPU route still serving this launch. If qualification failed, close
+the app and remove the key from TOML before restarting. Remove it before
+downgrading to a binary that does not recognize it. Removal preserves unrelated values (including
 pins, lane policies and weights) but can normalize formatting and remove
 comments attached to the key. No opt-in means Legacy, not Performance.
 

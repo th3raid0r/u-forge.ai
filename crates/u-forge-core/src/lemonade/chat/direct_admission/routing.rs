@@ -6,8 +6,8 @@ use super::*;
 use crate::{
     ChatDevice,
     routing_activation::{
-        BoundaryRoutes, DispatchBlocked, LegacySelection, RoutingActivation, RoutingControl,
-        RoutingMode, RoutingOperation, RoutingPhase,
+        BoundaryRoutes, DispatchBlocked, EvidenceUnavailable, LegacySelection, RoutingActivation,
+        RoutingControl, RoutingMode, RoutingOperation, RoutingPhase,
     },
 };
 
@@ -48,9 +48,14 @@ impl OwnedChatRouting {
         commit: Option<ModeCommit>,
     ) -> InferenceResult<Arc<Self>> {
         let (target, generation) = route.identity();
-        let policy = RoutingActivation::for_admitted_operation(RoutingOperation::Chat);
-        policy.control().request(initial);
-        settle(&policy, &target, generation);
+        let policy = if commit.is_some() {
+            RoutingActivation::for_persistent_chat(initial)
+        } else {
+            let policy = RoutingActivation::for_admitted_operation(RoutingOperation::Chat);
+            policy.control().request(initial);
+            policy
+        };
+        policy.settle(|| Ok(evidence(&target, generation)));
         route
             .activate_routed(cancellation, policy.try_prepare(None).map_err(blocked)?)
             .await?;
@@ -86,21 +91,30 @@ impl OwnedChatRouting {
         if status.phase != RoutingPhase::Pending {
             return;
         }
-        if let Some(commit) = commit.as_mut() {
-            let result = self
-                .route
-                .trust
-                .check_router()
-                .and_then(|()| commit(status.requested));
-            if let Err(error) = result {
-                self.policy.reject_save(
-                    status.requested,
-                    format!("Could not save routing mode: {error}"),
-                );
-                return;
+        let router_is_current = || match self.route.trust.check_router() {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!(%error, "Could not revalidate the owned chat router");
+                self.policy.settle(|| Err(EvidenceUnavailable));
+                false
             }
+        };
+        if !router_is_current() {
+            return;
         }
-        settle(&self.policy, &self.target, self.generation);
+        let current = evidence(&self.target, self.generation);
+        if let Some(commit) = commit.as_mut() {
+            let save = commit(status.requested)
+                .map_err(|error| format!("Could not save routing mode: {error}"));
+            // A failed save may have waited on another profile writer. Only
+            // restore dispatch after confirming evidence is still current.
+            if save.is_ok() || router_is_current() {
+                self.policy
+                    .settle_persistent_change(status.requested, current, save);
+            }
+        } else {
+            self.policy.settle(|| Ok(current));
+        }
     }
 
     pub(in crate::lemonade) fn request_mode(&self, mode: RoutingMode) {
@@ -129,16 +143,14 @@ impl OwnedChatRouting {
     }
 }
 
-fn settle(policy: &RoutingActivation, target: &RouteTarget, generation: ProfileGeneration) {
-    policy.settle(|| {
-        Ok(BoundaryRoutes {
-            profile_generation: generation,
-            device: Some(ChatDevice::Cpu),
-            model_pin: Some(target.model.clone()),
-            legacy: LegacySelection::Fixed(target.id.clone()),
-            eligible: vec![target.clone()],
-        })
-    });
+fn evidence(target: &RouteTarget, generation: ProfileGeneration) -> BoundaryRoutes {
+    BoundaryRoutes {
+        profile_generation: generation,
+        device: Some(ChatDevice::Cpu),
+        model_pin: Some(target.model.clone()),
+        legacy: LegacySelection::Fixed(target.id.clone()),
+        eligible: vec![target.clone()],
+    }
 }
 
 fn blocked(reason: DispatchBlocked) -> InferenceError {

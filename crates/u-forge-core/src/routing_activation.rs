@@ -97,12 +97,19 @@ pub struct RoutingStatus {
     pub operation: RoutingOperation,
     pub requested: RoutingMode,
     incumbent: Option<EffectiveRouting>,
+    saved_mode: Option<RoutingMode>,
     pub phase: RoutingPhase,
     /// A rejected persistent change leaves the incumbent dispatchable.
     pub save_error: Option<String>,
 }
 
 impl RoutingStatus {
+    /// Last mode read or successfully saved by a persistent owner, separate
+    /// from current serving evidence. `Legacy` means the opt-in is absent.
+    pub fn saved_mode(&self) -> Option<RoutingMode> {
+        self.saved_mode
+    }
+
     pub fn effective(&self) -> Option<&EffectiveRouting> {
         if self.phase == RoutingPhase::Effective {
             self.incumbent.as_ref()
@@ -211,6 +218,31 @@ impl State {
             RoutingPhase::Pending
         };
     }
+
+    fn install_evidence(&mut self, evidence: Result<BoundaryRoutes, EvidenceUnavailable>) {
+        let resolution = evidence.and_then(|snapshot| {
+            let selection = select(
+                self.status.requested,
+                self.status.operation.role(),
+                &snapshot,
+            )?;
+            Ok((snapshot, selection))
+        });
+        match resolution {
+            Ok((snapshot, selection)) => {
+                self.profile_generation = Some(snapshot.profile_generation);
+                self.eligible = snapshot.eligible;
+                self.status.incumbent = Some(selection);
+                self.status.phase = RoutingPhase::Effective;
+            }
+            Err(EvidenceUnavailable) => {
+                self.profile_generation = None;
+                self.eligible.clear();
+                self.status.incumbent = None;
+                self.status.phase = RoutingPhase::RevalidationFailed;
+            }
+        }
+    }
 }
 
 /// Fresh evidence for this operation. Include only enabled, admitted-capable
@@ -285,10 +317,23 @@ pub struct RoutingActivation {
 )]
 impl RoutingActivation {
     pub fn for_admitted_operation(operation: RoutingOperation) -> Self {
+        Self::new(operation, RoutingMode::Legacy, None)
+    }
+
+    pub(crate) fn for_persistent_chat(initial: RoutingMode) -> Self {
+        Self::new(RoutingOperation::Chat, initial, Some(initial))
+    }
+
+    fn new(
+        operation: RoutingOperation,
+        requested: RoutingMode,
+        saved_mode: Option<RoutingMode>,
+    ) -> Self {
         let status = RoutingStatus {
             operation,
-            requested: RoutingMode::Legacy,
+            requested,
             incumbent: None,
+            saved_mode,
             phase: RoutingPhase::Pending,
             save_error: None,
         };
@@ -310,21 +355,27 @@ impl RoutingActivation {
         RoutingControl(self.gate.clone())
     }
 
-    /// The single persistent controller serializes requests with commits
-    /// outside the policy lock. On commit failure, the incumbent evidence is
-    /// still current, but any old preparation remains revoked.
-    pub(crate) fn reject_save(&self, attempted: RoutingMode, message: String) {
+    /// The persistent controller serializes requests with commits outside
+    /// the gate. Only with current evidence can a rejected save restore the
+    /// last saved policy, including on retry after failed revalidation.
+    pub(crate) fn settle_persistent_change(
+        &self,
+        attempted: RoutingMode,
+        evidence: BoundaryRoutes,
+        save_result: Result<(), String>,
+    ) {
         let mut state = self.gate.state.lock();
         debug_assert_eq!(state.status.phase, RoutingPhase::Pending);
         debug_assert_eq!(state.status.requested, attempted);
-        let incumbent = state
-            .status
-            .incumbent
-            .as_ref()
-            .expect("qualified persistent route");
-        state.status.requested = incumbent.mode;
-        state.status.phase = RoutingPhase::Effective;
-        state.status.save_error = Some(message);
+        let saved = state.status.saved_mode.expect("persistent policy owner");
+        match save_result {
+            Ok(()) => state.status.saved_mode = Some(attempted),
+            Err(message) => {
+                state.status.requested = saved;
+                state.status.save_error = Some(message);
+            }
+        }
+        state.install_evidence(Ok(evidence));
         self.gate.publish(&state);
     }
 
@@ -358,28 +409,7 @@ impl RoutingActivation {
         if state.status.phase != RoutingPhase::Pending {
             return;
         }
-        let resolution = revalidate().and_then(|snapshot| {
-            let selection = select(
-                state.status.requested,
-                state.status.operation.role(),
-                &snapshot,
-            )?;
-            Ok((snapshot, selection))
-        });
-        match resolution {
-            Ok((snapshot, selection)) => {
-                state.profile_generation = Some(snapshot.profile_generation);
-                state.eligible = snapshot.eligible;
-                state.status.incumbent = Some(selection);
-                state.status.phase = RoutingPhase::Effective;
-            }
-            Err(EvidenceUnavailable) => {
-                state.profile_generation = None;
-                state.eligible.clear();
-                state.status.incumbent = None;
-                state.status.phase = RoutingPhase::RevalidationFailed;
-            }
-        }
+        state.install_evidence(revalidate());
         self.gate.publish(&state);
     }
 

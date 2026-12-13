@@ -242,11 +242,9 @@ impl Render for SettingsView {
             let section = self.cpu_routing.as_ref().and_then(|(session, changes)| {
                 let session = session.clone();
                 let current = changes.borrow().clone();
-                routing::section_for(current, &theme, true, move |mode| {
-                    session.request_mode(mode)
-                })
+                routing::section_for(current, &theme, move |mode| session.request_mode(mode))
             });
-            let waiting_for_qualification = self.cpu_routing.is_none();
+            let no_session = self.cpu_routing.is_none();
             let requested = self.draft.manual_routing_preference.map(|mode| match mode {
                 u_forge_core::routing_policy::ManualRoutingPreference::Performance => {
                     "Requested: Performance"
@@ -262,8 +260,7 @@ impl Render for SettingsView {
                 .overflow_y_scroll().bg(theme.colors.app_surface)
                 .text_size(theme.typography.label).text_color(theme.colors.text)
                 .child(div().text_size(theme.typography.body).child("Native CPU routing pilot"))
-                .child(status.clone())
-                .when(waiting_for_qualification, |el| el.children(requested).child("Effective: no qualified route"))
+                .when(no_session, |el| el.child(status.clone()).children(requested).child("Effective: no qualified route"))
                 .child(crate::app_view::CPU_ROUTING_LIMITATIONS)
                 .child("Ordinary Settings and index rebuild are disabled in this launch. Close the app before editing the profile.")
                 .when_some(section, |el, section| el.child(section))
