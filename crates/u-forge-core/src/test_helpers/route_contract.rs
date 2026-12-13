@@ -198,14 +198,16 @@ fn schema(expected: &Value, actual: &Value) -> Result<()> {
     if let Some(fields) = expected["properties"].as_object() {
         for (name, child) in fields {
             let field = actual["properties"].get(name);
-            if contains(&expected["required"], name) {
+            let field = if contains(&expected["required"], name) {
+                let field = field.with_context(|| format!("missing required field {name}"))?;
                 ensure!(
-                    field.is_some() && contains(&actual["required"], name),
-                    "missing required field {name} or relaxed guarantee"
+                    contains(&actual["required"], name),
+                    "{name} no longer required"
                 );
-            }
-            let field =
-                field.with_context(|| format!("missing optional field {name}; check fallback"))?;
+                field
+            } else {
+                field.with_context(|| format!("missing optional field {name}; check fallback"))?
+            };
             schema(child, field).with_context(|| name.clone())?;
         }
     }

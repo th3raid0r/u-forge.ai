@@ -90,6 +90,21 @@ fn request_drift_is_actionable_without_echoing_candidate_values() {
 }
 
 #[test]
+fn review_weaker_guarantees_and_newly_documented_exceptions() {
+    let mut routes = fixture();
+    let downloads = response(&mut routes, "downloads", "Json");
+    downloads["items"]["required"] = json!(["id", "model_name", "status"]);
+    let rerank = route(&mut routes, "rerank");
+    rerank["args"][0] = json!({"name":"top_n","required":false});
+    let load = response(&mut routes, "load", "Json");
+    load["oneOf"][0]["properties"]["status"]["const"] = json!("PRIVATE_CANARY");
+    let report = check(&routes).unwrap_err().to_string();
+    assert!(report.contains("running no longer required"));
+    assert!(report.contains("previously undocumented argument top_n"));
+    assert!(report.contains("status: changed const") && !report.contains("PRIVATE_CANARY"));
+}
+
+#[test]
 fn wire_formats_options_and_stream_variants_are_consumed_contracts() {
     let mut routes = fixture();
     route(&mut routes, "audio/transcriptions")["request_format"] = json!("Json");
