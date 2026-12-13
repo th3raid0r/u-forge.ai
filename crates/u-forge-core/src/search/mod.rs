@@ -392,8 +392,8 @@ impl SearchSources {
 /// Never returns an error due to a missing AI capability — always degrades
 /// gracefully to the next available path.
 #[instrument(
-    skip(graph, queue, hq_queue, config),
-    fields(query, alpha = config.alpha, limit = config.limit)
+    skip_all,
+    fields(query_bytes = query.len(), alpha = config.alpha, limit = config.limit)
 )]
 pub async fn search_hybrid_response(
     graph: &KnowledgeGraph,
@@ -429,7 +429,11 @@ pub async fn search_user_hybrid_response_with_cancellation(
     config: &HybridSearchConfig,
     cancellation: CancellationToken,
 ) -> Result<SearchResponse> {
-    tracing::Span::current().record("query", query);
+    tracing::debug!(
+        query_bytes = query.len(),
+        caller = "user",
+        "Starting hybrid search"
+    );
     pipeline::execute(pipeline::SearchRequest::new(
         graph,
         queue,
@@ -452,7 +456,11 @@ pub async fn search_hybrid_response_with_cancellation(
     config: &HybridSearchConfig,
     cancellation: CancellationToken,
 ) -> Result<SearchResponse> {
-    tracing::Span::current().record("query", query);
+    tracing::debug!(
+        query_bytes = query.len(),
+        caller = "unbound",
+        "Starting hybrid search"
+    );
     pipeline::execute(pipeline::SearchRequest::new(
         graph,
         queue,

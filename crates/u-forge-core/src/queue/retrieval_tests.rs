@@ -157,6 +157,136 @@ impl Request {
 }
 
 #[tokio::test]
+async fn retained_claim_degrades_both_search_callers_once_without_losing_fts() {
+    use crate::{
+        ChunkType, EmbeddingSpace, KnowledgeGraph, ObjectBuilder,
+        config::StorageConfig,
+        lemonade::{BuiltProvider, LemonadeRerankProvider, ProviderSlot},
+        search::{
+            HybridSearchConfig, SearchStageStatus, search_hybrid_response_with_cancellation,
+            search_user_hybrid_response_with_cancellation,
+        },
+    };
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    let service = Service::new().await;
+    let mut queue = InferenceQueueBuilder::new()
+        .with_provider(service.embedding("standard").await)
+        .with_provider(BuiltProvider {
+            capability: Capability::Reranking,
+            name: "rank".into(),
+            weight: 1,
+            provider: ProviderSlot::Rerank(Arc::new(LemonadeRerankProvider::from_connection(
+                service.connection(),
+                "rank",
+            ))),
+        })
+        .build();
+    // Only the storage side needs a fixture space to reach submission. No
+    // provider attestation is implied; neither inference nor ANN may run.
+    assert!(queue.embedding_space().is_none());
+    queue.embedding_space = Some(Arc::new(EmbeddingSpace::fixture("standard", 1)));
+    let dir = tempfile::tempdir().unwrap();
+    let graph = KnowledgeGraph::with_storage_config(&StorageConfig {
+        db_path: dir.path().to_owned(),
+        embedding_dimensions: 1,
+        ..Default::default()
+    })
+    .unwrap();
+    let id = ObjectBuilder::location("Vault".into())
+        .add_to_graph(&graph)
+        .unwrap();
+    graph
+        .add_text_chunk(id, "Vault".into(), ChunkType::Description)
+        .unwrap();
+    let serving = service.connection().serving_admission();
+    let _chat = serving
+        .owner()
+        .admit_exclusive(serving.claim(), &CancellationToken::new())
+        .await
+        .unwrap();
+    tokio::time::pause();
+    for (index, alpha) in [0.5, 0.5, 0.0].into_iter().enumerate() {
+        let config = HybridSearchConfig {
+            alpha,
+            ..Default::default()
+        };
+        let response = if index == 0 {
+            search_user_hybrid_response_with_cancellation(
+                &graph,
+                &queue,
+                Some(&queue),
+                "Vault",
+                &config,
+                CancellationToken::new(),
+            )
+            .await
+        } else {
+            search_hybrid_response_with_cancellation(
+                &graph,
+                &queue,
+                Some(&queue),
+                "Vault",
+                &config,
+                CancellationToken::new(),
+            )
+            .await
+        }
+        .unwrap();
+        assert_eq!(response.results[0].node.name, "Vault");
+        assert_eq!(response.outcomes.fts.status, SearchStageStatus::Applied);
+        if alpha > 0.0 {
+            assert_eq!(
+                response.outcomes.standard_semantic.status,
+                SearchStageStatus::Unavailable
+            );
+            assert_eq!(
+                response.outcomes.high_quality_semantic.status,
+                SearchStageStatus::Unavailable
+            );
+        }
+        assert_eq!(
+            response.outcomes.reranking.status,
+            SearchStageStatus::Unavailable
+        );
+        assert_eq!(queue.stats().counters.timed_out, (index + 1) as u64);
+        assert_eq!(queue.stats().counters.submitted, (index + 1) as u64);
+        assert!(futures::poll!(Box::pin(service.0.accept())).is_pending());
+    }
+}
+
+#[tokio::test]
+async fn pending_rerank_cancellation_and_input_limits_do_not_reach_service() {
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    let service = Service::new().await;
+    let queue = service
+        .queue(Capability::Reranking, "rank", "llamacpp")
+        .await;
+    let serving = service.connection().serving_admission();
+    let chat = serving
+        .owner()
+        .admit_exclusive(serving.claim(), &CancellationToken::new())
+        .await
+        .unwrap();
+    let job = queue.submit_rerank("term", vec!["doc".into()], None);
+    service.waiting().await;
+    job.cancel();
+    assert!(matches!(job.await, Err(InferenceError::Cancelled)));
+    drop(chat);
+    assert!(matches!(
+        queue.rerank("term", vec!["x".into(); 129], None).await,
+        Err(InferenceError::CapabilityUnavailable { .. })
+    ));
+    assert!(matches!(
+        queue
+            .rerank("x".repeat(65537), vec!["doc".into()], None)
+            .await,
+        Err(InferenceError::CapabilityUnavailable { .. })
+    ));
+    tokio::task::yield_now().await;
+    assert!(futures::poll!(Box::pin(service.0.accept())).is_pending());
+}
+
+#[tokio::test]
 async fn query_waits_at_owner_not_behind_bulk_and_burst_demand_is_shared() {
     use crate::search::SearchCaller;
     let _guard = SHARED_OWNER_TEST.lock().await;
