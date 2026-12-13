@@ -2,6 +2,7 @@
 //! terminal progress and rediscovery, including retries from the downloads UI.
 
 use super::*;
+use crate::setup_panel::SetupChatTarget;
 use anyhow::{Result, anyhow, bail, ensure};
 use u_forge_core::lemonade::{
     BackendState, DownloadAction, SetupBackendChoice, SetupComponent, SetupComponentState,
@@ -181,6 +182,16 @@ impl SetupSession {
         retry: bool,
     ) -> Result<()> {
         self.prepare_job(&format!("model:{model}"), retry).await?;
+        self.start_pull(model, checkpoint, recipe, embedding).await
+    }
+
+    async fn start_pull(
+        &mut self,
+        model: &str,
+        checkpoint: Option<&str>,
+        recipe: Option<&str>,
+        embedding: Option<bool>,
+    ) -> Result<()> {
         let stream = self
             .manager
             .pull_stream(model, checkpoint, recipe, embedding, self.confirmed)
@@ -192,63 +203,63 @@ impl SetupSession {
 
     pub(super) fn chat_backend(
         &self,
-        id: &str,
+        target: &SetupChatTarget,
         device: &u_forge_core::ChatDevice,
         config: &AppConfig,
     ) -> Result<SetupBackendChoice> {
-        let recipe = self
-            .catalog
-            .models
-            .iter()
-            .find(|m| m.id == id)
-            .ok_or_else(|| anyhow!("Selected chat model {id} is not in the current catalog"))?
-            .recipe
-            .clone();
+        let id = &target.id;
+        let recipe = &target.recipe;
+        target.validate(&self.catalog)?;
+        let manual_backend = crate::setup_panel::manual_setup_backend(config, &self.catalog, id)?;
         ensure!(
-            u_forge_core::lemonade::chat_selection::recipe_supports_device(&recipe, device),
+            u_forge_core::lemonade::chat_selection::recipe_supports_device(recipe, device),
             "Selected model {id} ({recipe}) cannot run on {device:?}; recheck the model and device"
         );
-        let preference = match recipe.as_str() {
-            "gufo" => vec!["rocm".into()],
-            "loom" => vec!["hrx".into()],
-            "llamacpp" => match device {
-                u_forge_core::ChatDevice::Cpu => vec!["cpu".into()],
-                u_forge_core::ChatDevice::Gpu | u_forge_core::ChatDevice::Auto => {
-                    let mut p = config.models.gpu_backend_preference(&self.catalog);
-                    p.push("cpu".into());
-                    p
-                }
+        let preference = if let Some(backend) = manual_backend {
+            vec![backend]
+        } else {
+            match recipe.as_str() {
+                "gufo" => vec!["rocm".into()],
+                "loom" => vec!["hrx".into()],
+                "llamacpp" => match device {
+                    u_forge_core::ChatDevice::Cpu => vec!["cpu".into()],
+                    u_forge_core::ChatDevice::Gpu | u_forge_core::ChatDevice::Auto => {
+                        let mut p = config.models.gpu_backend_preference(&self.catalog);
+                        p.push("cpu".into());
+                        p
+                    }
+                    _ => Vec::new(),
+                },
                 _ => Vec::new(),
-            },
-            _ => Vec::new(),
+            }
         };
-        let choice = self.choose_backend(&recipe, &preference)?;
-        if let SetupComponentState::Conflict(reason) = chat_component_state(&self.catalog, id) {
-            bail!(reason);
-        }
-        Ok(choice)
+        self.choose_backend(recipe, &preference)
     }
 
     pub(super) async fn prepare_chat(
         &mut self,
-        id: &str,
+        target: &SetupChatTarget,
         device: &u_forge_core::ChatDevice,
         config: &AppConfig,
     ) -> Result<bool> {
-        let choice = self.chat_backend(id, device, config)?;
-        let recipe = choice.recipe.clone();
+        let id = &target.id;
+        let choice = self.chat_backend(target, device, config)?;
         self.install_choice(choice, false).await?;
-        ensure!(
-            self.catalog
-                .models
-                .iter()
-                .any(|m| m.id == id && m.recipe == recipe),
-            "Selected model {id} changed during installation; Recheck"
-        );
+        target.validate(&self.catalog)?;
         match chat_component_state(&self.catalog, id) {
             SetupComponentState::Ready => Ok(false),
             SetupComponentState::NeedsDownload => {
-                self.pull(id, None, None, None, false).await?;
+                // Built-ins are pulled by name, not re-registered. Recheck
+                // after waiting for jobs and before sending that name.
+                self.prepare_job(&format!("model:{id}"), false).await?;
+                self.catalog = Self::discover(&self.connection).await?;
+                let backend = self.chat_backend(target, device, config)?;
+                ensure!(!backend.needs_install(), "Backend changed. Recheck Setup.");
+                if chat_component_state(&self.catalog, id) == SetupComponentState::Ready {
+                    return Ok(false);
+                }
+                self.start_pull(id, None, None, None).await?;
+                target.validate(&self.catalog)?;
                 ensure!(
                     chat_component_state(&self.catalog, id) == SetupComponentState::Ready,
                     "Pull finished but {id} is not ready; Recheck"

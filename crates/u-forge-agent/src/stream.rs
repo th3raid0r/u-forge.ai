@@ -1,3 +1,4 @@
+pub(crate) mod http;
 #[cfg(test)]
 mod tests;
 
@@ -17,6 +18,28 @@ use u_forge_core::lemonade::{
 use crate::agent::{AgentParams, GraphAgent, HistoryMessage};
 use crate::budget::{BudgetController, BudgetTermination};
 
+/// Mutations commit through the normal tools. Their optional embedding work
+/// cannot recursively queue behind its own chat, so coalesce changed IDs and
+/// run it after Rig releases the grant, under the same parent cancellation.
+#[derive(Clone, Default)]
+pub(crate) struct AgentTools {
+    pub(crate) cancellation: u_forge_core::queue::CancellationToken,
+    pending: Arc<std::sync::Mutex<HashSet<u_forge_core::ObjectId>>>,
+}
+
+impl AgentTools {
+    pub(crate) fn defer(&self, id: u_forge_core::ObjectId) {
+        self.pending
+            .lock()
+            .expect("pending indexing poisoned")
+            .insert(id);
+    }
+
+    pub(crate) fn take_pending(&self) -> HashSet<u_forge_core::ObjectId> {
+        std::mem::take(&mut *self.pending.lock().expect("pending indexing poisoned"))
+    }
+}
+
 pub struct AgentRunRequest {
     pub model_id: String,
     pub prompt: String,
@@ -30,16 +53,27 @@ impl GraphAgent {
     /// Start the whole Rig operation, including profile acquisition, on Tokio.
     pub fn start_run(self: Arc<Self>, request: AgentRunRequest) -> ChatRunHandle {
         let parent = request.context.cancellation.clone();
-        request.context.start(move |sink, gpu| async move {
+        request.context.start(move |mut sink, gpu| async move {
+            let tools = AgentTools {
+                cancellation: parent,
+                ..Default::default()
+            };
+            let chat = sink
+                .agent_chat(self.connection.clone(), &request.model_id)
+                .await
+                .map_err(|e| ChatRunError::Runtime(format!("{e:#}")))?;
             let (budget, history) =
                 self.prepare_budget(&request.prompt, &request.history, &request.params);
-            let agent = self.build_agent_with_params(
-                &request.model_id,
-                request.reasoning,
-                &request.params,
-                parent,
-                budget.clone(),
-            );
+            let agent = self
+                .build_agent_with_params(
+                    &request.model_id,
+                    request.reasoning,
+                    &request.params,
+                    &tools,
+                    budget.clone(),
+                    chat,
+                )
+                .map_err(|e| ChatRunError::Agent(format!("{e:#}")))?;
             let rig_history = rig_history(&history);
             let gpu = gpu.as_ref();
             let guard = acquire_gpu(gpu).await;
@@ -48,7 +82,10 @@ impl GraphAgent {
                 .history(rig_history)
                 .max_turns(request.params.max_tool_turns)
                 .await;
-            drive_turns(stream, &sink, &budget, gpu, guard).await
+            let outcome = drive_turns(stream, &sink, &budget, gpu, guard).await;
+            drop(agent);
+            self.finish_indexing(&tools).await;
+            outcome
         })
     }
 }

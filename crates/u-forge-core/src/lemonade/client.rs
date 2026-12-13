@@ -439,6 +439,19 @@ impl LemonadeHttpClient {
         parse_json_response(response, "GET", &url).await
     }
 
+    /// A model id is one opaque path parameter, not a relative URL. A
+    /// redirected lookup cannot establish the identity of the requested id.
+    pub(super) async fn get_model_json<Resp: DeserializeOwned>(&self, id: &str) -> Result<Resp> {
+        let mut url = reqwest::Url::parse(&self.connection.api_url("/models"))?;
+        url.path_segments_mut().expect("HTTP API base").push(id);
+        let response = self
+            .api_request(self.clients.metadata.get(url.clone()))
+            .send()
+            .await?;
+        anyhow::ensure!(response.url() == &url, "redirected Lemonade model lookup");
+        parse_json_response(response, "GET", url.as_str()).await
+    }
+
     pub async fn get_origin_json<Resp: DeserializeOwned>(&self, path: &str) -> Result<Resp> {
         let url = self.connection.origin_url(path);
         let response = self
@@ -456,6 +469,11 @@ impl LemonadeHttpClient {
             .send()
             .await
             .with_context(|| format!("GET {url} failed"))?;
+        // Internal metadata can establish the canonical owner of a loaded slot.
+        anyhow::ensure!(
+            response.url() == &reqwest::Url::parse(&url)?,
+            "redirected Lemonade management response"
+        );
         parse_json_response(response, "GET", &url).await
     }
 

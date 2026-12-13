@@ -31,7 +31,7 @@ fn main() {
         let _phase = startup.phase("tokio_runtime_create");
         Arc::new(tokio::runtime::Runtime::new().expect("failed to create tokio runtime"))
     };
-    let prepared = prepare_app(&cfg, &rt, &startup).expect("failed to prepare application state");
+    let prepared = prepare_app(&cfg, &startup).expect("failed to prepare application state");
     let snapshot = prepared.snapshot;
     let graph = prepared.graph;
     let schema_mgr = prepared.schema_manager;

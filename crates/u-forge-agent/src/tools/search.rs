@@ -195,6 +195,7 @@ struct RankedSearchContext {
     queue: Arc<InferenceQueue>,
     hq_queue: Option<Arc<InferenceQueue>>,
     cancellation: CancellationToken,
+    generation_reserved: bool,
 }
 
 impl RankedSearchContext {
@@ -204,6 +205,7 @@ impl RankedSearchContext {
             queue,
             hq_queue: None,
             cancellation: CancellationToken::new(),
+            generation_reserved: false,
         }
     }
 
@@ -212,7 +214,8 @@ impl RankedSearchContext {
         self
     }
 
-    fn with_cancellation(mut self, cancellation: CancellationToken) -> Self {
+    fn during_generation(mut self, cancellation: CancellationToken) -> Self {
+        self.generation_reserved = true;
         self.cancellation = cancellation;
         self
     }
@@ -278,7 +281,17 @@ impl RankedSearchRequest<'_> {
     async fn execute(self) -> Result<String, ToolError> {
         let label = self.mode.label();
         let tool_name = self.mode.tool_name();
-        let config = self.mode.config();
+        let mut config = self.mode.config();
+        let label = if self.context.generation_reserved {
+            // Use the pipeline's bounded FTS-only retrieval and hydration.
+            // Ordinary routes cannot prove a resident, lendable child: never
+            // wait on our own grant or force a model load from a tool.
+            config.alpha = 0.0;
+            config.rerank = false;
+            "FTS (keyword-only fallback: chat holds the serving slot; semantic and rerank not run)"
+        } else {
+            label
+        };
         let response = search_hybrid_response_with_cancellation(
             &self.context.graph,
             &self.context.queue,
@@ -331,8 +344,8 @@ impl SemanticSearchTool {
         self
     }
 
-    pub(crate) fn with_cancellation(mut self, cancellation: CancellationToken) -> Self {
-        self.context = self.context.with_cancellation(cancellation);
+    pub(crate) fn during_generation(mut self, cancellation: CancellationToken) -> Self {
+        self.context = self.context.during_generation(cancellation);
         self
     }
 }
@@ -415,8 +428,8 @@ impl HybridSearchTool {
         self
     }
 
-    pub(crate) fn with_cancellation(mut self, cancellation: CancellationToken) -> Self {
-        self.context = self.context.with_cancellation(cancellation);
+    pub(crate) fn during_generation(mut self, cancellation: CancellationToken) -> Self {
+        self.context = self.context.during_generation(cancellation);
         self
     }
 }

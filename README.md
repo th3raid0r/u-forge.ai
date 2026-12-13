@@ -124,22 +124,29 @@ change when it is ready.
 
 ### Choose a chat model
 
-In **Settings → Chat profile**, compare downloaded models with a confirmed
-device and installed backend. **Performance** prefers GPU, then NPU, then
-CPU. **Power saver** suggests NPU or CPU only. Use **Refresh choices** if
-the list is empty or has expired. Refresh checks Lemonade without installing
-or loading anything.
+In **Settings → Chat profile**, compare the Assistant’s current selection with
+the saved preference and your draft. Choose a **chat mode**:
 
-Review a suggestion or open **Choose a specific model**. **Apply** pins
-the displayed model in the draft. **Replace pin** shows which device's
-existing pin will change. **Auto** clears the GPU pin
-that Auto would otherwise use and keeps CPU and NPU pins. Finish any active
-chat, then choose **Save Settings**. This saves a device and model preference,
-not a power mode or a guarantee of which hardware will run. Startup still
-checks availability and may fall back. While Lemonade reconnects, sending and
-retrying are disabled and your unsent text stays in the input. If discovery
-fails, use **Connect** to retry. Refreshing choices alone does not reconnect
-chat. Graph editing needs no chat model.
+- **Legacy** (default) keeps the existing model picker and startup rules.
+- **Performance** prefers an eligible GPU, then NPU, then CPU.
+- **Power saver** prefers an eligible NPU, then CPU. It won't silently use
+  a GPU-only chat profile. These are preferences, not power measurements.
+
+Modes keep your pins. **Pin model** sets the displayed device and model;
+**Replace pin** names the pin it replaces. **Auto** clears the GPU pin but
+keeps CPU and NPU pins. Use **Refresh choices** if the catalog has expired.
+Refresh doesn't install, load or switch models.
+
+Finish or stop active chat, choose **Save Settings**, then **restart** to
+apply a manual mode, change its profile or return to Legacy. The last Save
+wins. The next launch checks downloaded models and installed backends again.
+The selection is not proof of a successful load. [Routing and rollback](docs/manual-routing-policy.md#ordinary-chat)
+covers pins, fallback and TOML. Chat mode doesn't change indexing, search
+or speech. Graph editing still works without a model.
+
+Legacy-only saves still reconnect the Assistant. Sending and retrying stay
+disabled during rediscovery; unsent text remains in the input. If connection
+fails, use **Connect** to retry.
 
 Switching a GGUF between CPU and GPU requires unloading and reloading it.
 See [recipes and device selection](docs/lemonade-topology.md#recipes-and-device-selection)

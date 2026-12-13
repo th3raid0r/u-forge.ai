@@ -1,0 +1,78 @@
+# Ordinary Lemonade generation and speech
+
+`LemonadeConnection::serving_admission()` is the execution owner. A fresh URL,
+client, provider, queue, model or device preference is **not** an independent
+fabric. This is an application ordering guarantee, not proof of engine idle,
+placement, user-search overlap or a performance improvement. The stricter
+[owned routes and recovery checks](fabric-admission.md) remain separate.
+
+## Request order
+
+1. For coordinated chat, wait for the profile gate **before** requesting the
+   generation grant. Under that grant, consult live health and, if necessary,
+   change the profile through the service. Same-model changes use `/load`;
+   changing the model can release the previous owned slot. A live snapshot
+   that no longer lists the old model skips unload. If eviction races the
+   request, only the exact model-specific not-loaded reply counts as a no-op.
+   A scheduling handoff alone never requests an unload. Startup and picker
+   activation end here; replacing the picker operation supersedes its wait.
+2. Pass the grant along with the profile lease into queued generation or the
+   typed direct/Rig run. An unprofiled provider takes its own grant. Do not
+   wrap these providers in another worker-level acquire. Each POST has a
+   separate handoff to the existing bounded transport driver. Speech uses
+   the same table; GPU STT tries once instead of waiting behind generation.
+3. Logical cancellation or receiver loss stops publication. The transport
+   retains the claim while draining the **same** exchange. Acknowledged slot
+   changes still count during drain, but do not authorize another request.
+   Missing or ambiguous completion, including drain expiry, fences conflicting
+   work. There is no ordinary automatic fence reset: a fresh connection,
+   health response or elapsed time cannot establish recovery.
+
+A synchronous service response must be complete and decoded. The pinned
+`/load` route's exact pre-load `403 admin_required` denial of backend arguments
+and model-correlated refusals (missing or unsupported model, pinned capacity,
+residency conflict or explicit pre-start refusal) fail activation without
+claiming the slot or fencing later work. A status, error code or partial body
+alone is not evidence of refusal. Generic load failures remain uncertain.
+
+For a concrete picker profile not listed by name in health, read the pin's
+`GET /internal/aliases` mapping with the management client. Keep the selected
+ID on the request. The pin [rewrites only aliases](https://github.com/lemonade-sdk/lemonade/blob/25e9884683b17591bf9c3c55cecde5b3dab16adc/src/cpp/server/model_manager.cpp#L767-L770):
+for `story → Writer`, a winning `user.Writer` registration makes both the load
+acknowledgement and a typed refusal name `user.Writer`. Direct `Writer` loads
+still echo `Writer`. Verify the registration with the inference credential:
+[`GET /v1/models/user.Writer`](https://github.com/lemonade-sdk/lemonade/blob/25e9884683b17591bf9c3c55cecde5b3dab16adc/src/cpp/server/routes/openai/models/models_id.cpp#L40-L49)
+must return the downloaded public `Writer` row with the selected recipe and
+checkpoint. Require those fields on the corresponding successful load too.
+[Health](https://github.com/lemonade-sdk/lemonade/blob/25e9884683b17591bf9c3c55cecde5b3dab16adc/src/cpp/server/router.cpp#L1603-L1616)
+reports `Writer`; reuse that profile but retain `user.Writer` for release.
+Missing alias or registration evidence cannot authorize a name change.
+Neither matching weights nor a prefix alone proves identity.
+
+Streaming requires an ordered final choice, `[DONE]` and clean response-body
+end. The pinned proxy can append one duplicate canonical marker when the
+original was split. Neither
+Rig's final logical delta nor dropping a stream is settlement. The compatibility
+GPU guards still model the existing device-facing behavior; they are not
+quiescence evidence. Retire them only after all integrated callers demonstrate
+equivalent speech rejection, generation lifetime and tool cancellation.
+
+## Tools
+
+Rig builds the OpenAI request, runs hooks and correlates the full tool set.
+Its HTTP adapter keeps the service body under core ownership while forwarding
+bounded SSE events. Nonempty tool names or argument fragments switch Rig from
+the first-token deadline to the stream idle timeout. Role, ID and keepalive
+events do not. Replace this adapter when the upstream run API exposes
+cancellable, backpressured delivery **and** independent transport settlement.
+
+The ordinary route cannot yet prove an eligible resident child on a paused
+reservation. Hybrid and semantic tools therefore use the existing FTS-only
+pipeline, say so in their results, and never start a cold load or wait on
+that reservation. Resume checks live profile authority again. Replace this
+fallback only with a qualified, explicitly lent child, not an independent
+user search. Mutations commit through their normal validated tools and report
+indexing as deferred. Changed IDs are coalesced for cancellable reindexing
+after Rig releases its grant, before the joined run ends. Cancellation or a
+failed index can leave committed edits awaiting indexing; this is not a
+persistent job queue.

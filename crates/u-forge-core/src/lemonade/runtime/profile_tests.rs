@@ -1,0 +1,652 @@
+//! Ordinary management requests under a real generation grant. Isolate each
+//! owner so intentional uncertainty cannot fence other tests.
+use super::*;
+use crate::{lemonade::LemonadeOwnership, queue::InferenceError};
+use serde_json::{Value, json};
+use std::time::Duration;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+    time::timeout,
+};
+
+const WAIT: Duration = Duration::from_secs(5);
+const A: &str = r#"{"status":"ok","all_models_loaded":[{"model_name":"A","recipe":"llamacpp"}]}"#;
+const B: &str = r#"{"status":"ok","all_models_loaded":[{"model_name":"B","recipe":"llamacpp"}]}"#;
+const COLD: &str = r#"{"status":"ok","all_models_loaded":[]}"#;
+const ADMIN: &str = r#"{"error":{"message":"Admin authorization is required to change backend arguments or collection manifest sources","type":"invalid_request_error","code":"admin_required"}}"#;
+
+fn profile(model: &str) -> LemonadeRuntimeProfile {
+    LemonadeRuntimeProfile::new(model, false, Default::default())
+        .with_backend_profile("llamacpp", None, None)
+}
+
+async fn fixture() -> (TcpListener, Arc<LemonadeRuntime>) {
+    fixture_with_admin(None).await
+}
+
+async fn fixture_with_admin(admin: Option<&str>) -> (TcpListener, Arc<LemonadeRuntime>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let connection = LemonadeConnection::with_credentials(
+        &format!("http://{}/v1", listener.local_addr().unwrap()),
+        LemonadeOwnership::External,
+        Some("ordinary".into()),
+        admin.map(str::to_owned),
+        Default::default(),
+    )
+    .unwrap();
+    let mut runtime = LemonadeRuntime::from_connection(Arc::new(connection));
+    runtime.serving = ServingAdmission::fixture(&runtime.connection, Default::default());
+    (listener, Arc::new(runtime))
+}
+
+async fn reply(
+    listener: &TcpListener,
+    path: &str,
+    status: &str,
+    body: &str,
+    missing: usize,
+) -> Value {
+    let (mut socket, _) = listener.accept().await.unwrap();
+    let mut bytes = Vec::new();
+    let request = loop {
+        assert_ne!(socket.read_buf(&mut bytes).await.unwrap(), 0);
+        if let Some(end) = bytes.windows(4).position(|line| line == b"\r\n\r\n") {
+            let headers = String::from_utf8_lossy(&bytes[..end]);
+            assert_eq!(headers.split_whitespace().nth(1).unwrap(), path);
+            let headers = headers.to_ascii_lowercase();
+            let credential = if path == "/internal/aliases" {
+                "authorization: bearer admin"
+            } else {
+                "authorization: bearer ordinary"
+            };
+            assert!(headers.lines().any(|h| h == credential));
+            let length = headers
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length: "))
+                .map(|size| size.parse::<usize>().unwrap())
+                .unwrap_or_default();
+            if length == 0 {
+                break Value::Null;
+            }
+            if bytes.len() >= end + 4 + length {
+                break serde_json::from_slice(&bytes[end + 4..]).unwrap();
+            }
+        }
+    };
+    socket.write_all(format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len() + missing
+    ).as_bytes()).await.unwrap();
+    request
+}
+
+async fn health(listener: &TcpListener, body: &str) {
+    reply(listener, "/v1/health", "200 OK", body, 0).await;
+}
+
+const ALIASES: &str =
+    r#"{"aliases":[{"alias":"story","target":"A","downloaded":true,"recipe":"llamacpp"}]}"#;
+const ACK: &str =
+    r#"{"status":"success","model_name":"A","recipe":"llamacpp","checkpoint":"org/story:Q4"}"#;
+const WARM: &str = r#"{"status":"ok","all_models_loaded":[{"model_name":"A","recipe":"llamacpp","checkpoint":"org/story:Q4","device":"cpu","recipe_options":{"llamacpp_backend":"cpu"}}]}"#;
+
+async fn aliases(listener: &TcpListener, body: &str) {
+    reply(listener, "/internal/aliases", "200 OK", body, 0).await;
+}
+
+fn picker_profile(runtime: &LemonadeRuntime, name: &str, public: &str) -> LemonadeRuntimeProfile {
+    use crate::lemonade::{LemonadeServerCatalog, ModelSelector, ProviderFactory, QualityTier};
+    // The pin lists the alias as a copy. An unrelated registration can
+    // share its checkpoint too, so that field alone cannot prove a name.
+    let mut catalog = LemonadeServerCatalog::default();
+    for id in ["story", public, "other"] {
+        catalog.models.push(crate::lemonade::CatalogModel {
+            id: id.into(),
+            downloaded: true,
+            recipe: "llamacpp".into(),
+            checkpoint: "org/story:Q4".into(),
+            labels: ["chat".into()].into(),
+            ..Default::default()
+        });
+    }
+    let selected = ModelSelector::new(&catalog, &Default::default(), &Default::default())
+        .model_by_id(name, QualityTier::Standard)
+        .unwrap();
+    ProviderFactory::prepare_llm(runtime.connection(), &selected, None).profile
+}
+
+#[tokio::test]
+async fn cold_picker_alias_reuses_and_releases_only_the_canonical_slot() {
+    timeout(WAIT, async {
+        let (listener, runtime) = fixture_with_admin(Some("admin")).await;
+        let alias = picker_profile(&runtime, "story", "A");
+        let (cold, ()) = tokio::join!(runtime.activate(&alias), async {
+            health(&listener, COLD).await;
+            aliases(&listener, ALIASES).await;
+            no_registration(&listener, "A").await;
+            let request = reply(&listener, "/v1/load", "200 OK", ACK, 0).await;
+            assert_eq!(request["model_name"], "story");
+        });
+        assert!(cold.unwrap());
+        assert_eq!(runtime.active_profile().unwrap().model_id, "A");
+        assert_eq!(alias.model_id, "story");
+
+        let (warm, ()) = tokio::join!(runtime.activate(&alias), async {
+            health(&listener, WARM).await;
+            aliases(&listener, ALIASES).await;
+            no_registration(&listener, "A").await;
+        });
+        assert!(!warm.unwrap());
+        let canonical = profile("A").with_checkpoint("org/story:Q4");
+        let (warm, ()) = tokio::join!(runtime.activate(&canonical), health(&listener, WARM));
+        assert!(!warm.unwrap());
+        let next = profile("B");
+        let (switched, ()) = tokio::join!(runtime.activate(&next), async {
+            health(&listener, WARM).await;
+            let request = reply(
+                &listener,
+                "/v1/unload",
+                "200 OK",
+                r#"{"status":"success","model_name":"A"}"#,
+                0,
+            )
+            .await;
+            assert_eq!(request, json!({"model_name":"A"}));
+            reply(
+                &listener,
+                "/v1/load",
+                "200 OK",
+                r#"{"status":"success","model_name":"B"}"#,
+                0,
+            )
+            .await;
+        });
+        assert!(switched.unwrap());
+        assert_eq!(runtime.active_profile().unwrap().model_id, "B");
+    })
+    .await
+    .unwrap();
+}
+
+const WRITER: &str = r#"{"id":"Writer","object":"model","owned_by":"lemonade","checkpoint":"org/story:Q4","recipe":"llamacpp","downloaded":true,"source":"huggingface"}"#;
+const STORY: &str =
+    r#"{"aliases":[{"alias":"story","target":"Writer","downloaded":true,"recipe":"llamacpp"}]}"#;
+
+async fn writer_metadata(listener: &TcpListener) {
+    aliases(listener, STORY).await;
+    reply(listener, "/v1/models/user.Writer", "200 OK", WRITER, 0).await;
+}
+
+async fn no_registration(listener: &TcpListener, name: &str) {
+    reply(
+        listener,
+        &format!("/v1/models/user.{name}"),
+        "404 Not Found",
+        "{}",
+        0,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn registered_picker_reuses_public_health_and_releases_the_canonical_slot() {
+    timeout(WAIT, async {
+        // canonical_for_request rewrites only aliases. Health always uses
+        // the winning public id, including after loading via an alias.
+        let warm = WARM.replace("\"A\"", "\"Writer\"");
+        for (selected, reply_name) in [("story", "user.Writer"), ("Writer", "Writer")] {
+            let (listener, runtime) = fixture_with_admin(Some("admin")).await;
+            let requested = picker_profile(&runtime, selected, "Writer");
+            let (cold, ()) = tokio::join!(runtime.activate(&requested), async {
+                health(&listener, COLD).await;
+                writer_metadata(&listener).await;
+                let ack = ACK.replace("\"A\"", &format!("\"{reply_name}\""));
+                let request = reply(&listener, "/v1/load", "200 OK", &ack, 0).await;
+                assert_eq!(request["model_name"], selected);
+            });
+            assert!(cold.unwrap());
+            assert_eq!(runtime.active_profile().unwrap().model_id, "user.Writer");
+
+            for name in ["story", "user.Writer", "Writer"] {
+                let target = profile(name).with_checkpoint("org/story:Q4");
+                let (reused, ()) = tokio::join!(runtime.activate(&target), async {
+                    health(&listener, &warm).await;
+                    if name != "Writer" {
+                        writer_metadata(&listener).await;
+                    }
+                });
+                assert!(!reused.unwrap(), "{name}");
+                assert_eq!(runtime.active_profile().unwrap().model_id, "user.Writer");
+            }
+            let next = profile("B");
+            let (switched, ()) = tokio::join!(runtime.activate(&next), async {
+                health(&listener, &warm).await;
+                let unload = reply(
+                    &listener,
+                    "/v1/unload",
+                    "200 OK",
+                    r#"{"status":"success","model_name":"user.Writer"}"#,
+                    0,
+                )
+                .await;
+                assert_eq!(unload, json!({"model_name":"user.Writer"}));
+                reply(
+                    &listener,
+                    "/v1/load",
+                    "200 OK",
+                    r#"{"status":"success","model_name":"B"}"#,
+                    0,
+                )
+                .await;
+            });
+            assert!(switched.unwrap());
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn registered_picker_refusal_settles_only_the_pinned_wire_name() {
+    timeout(WAIT, async {
+        let pinned = r#"{"status":"ok","all_models_loaded":[{"model_name":"B","recipe":"llamacpp","pinned":true}]}"#;
+        for (selected, refused, trusted) in [
+            ("story", "user.Writer", true),
+            ("Writer", "Writer", true),
+            ("Writer", "user.Writer", false),
+            ("story", "Writer", false),
+        ] {
+            let (listener, runtime) = fixture_with_admin(Some("admin")).await;
+            let target = picker_profile(&runtime, selected, "Writer");
+            let (result, ()) = tokio::join!(runtime.activate(&target), async {
+                health(&listener, pinned).await;
+                writer_metadata(&listener).await;
+                let body = model_refusal(refused, "slots_pinned_error", PINNED);
+                let request = reply(&listener, "/v1/load", "409 Conflict", &body, 0).await;
+                assert_eq!(request["model_name"], selected);
+            });
+            assert!(runtime.active_profile().is_none());
+            if trusted {
+                assert!(format!("{:#}", result.unwrap_err()).contains("409 slots_pinned_error"));
+                let b = profile("B");
+                let (warm, ()) = tokio::join!(runtime.activate(&b), health(&listener, pinned));
+                assert!(!warm.unwrap());
+            } else {
+                assert!(result.is_err());
+                assert_fenced(&runtime).await;
+            }
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn registered_picker_requires_verified_mapping_for_both_outcomes() {
+    timeout(WAIT, async {
+        for (row, reply_id) in [
+            (WRITER.replace("\"Writer\"", "\"other\""), "user.Writer"),
+            (
+                WRITER.replace("\"Writer\"", "\"user.Writer\""),
+                "user.Writer",
+            ),
+            (
+                WRITER.replace("org/story:Q4", "org/other:Q4"),
+                "user.Writer",
+            ),
+            (WRITER.replace("llamacpp", "flm"), "user.Writer"),
+            (WRITER.replace("true", "false"), "user.Writer"),
+            ("{}".to_owned(), "user.Writer"),
+            (WRITER.to_owned(), "user.other"),
+            (WRITER.to_owned(), "extra.Writer"),
+        ] {
+            for (status, body) in [
+                ("200 OK", ACK.replace("\"A\"", &format!("\"{reply_id}\""))),
+                (
+                    "409 Conflict",
+                    model_refusal(reply_id, "slots_pinned_error", PINNED),
+                ),
+            ] {
+                let (listener, runtime) = fixture_with_admin(Some("admin")).await;
+                let target = profile("story").with_checkpoint("org/story:Q4");
+                let (result, ()) = tokio::join!(runtime.activate(&target), async {
+                    health(&listener, COLD).await;
+                    aliases(&listener, STORY).await;
+                    reply(&listener, "/v1/models/user.Writer", "200 OK", &row, 0).await;
+                    reply(&listener, "/v1/load", status, &body, 0).await;
+                });
+                assert!(result.is_err(), "{row} / {body}");
+                assert!(runtime.active_profile().is_none());
+                assert_fenced(&runtime).await;
+            }
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn alias_chain_refusal_must_name_the_resolved_model() {
+    timeout(WAIT, async {
+        let mapping = json!({"aliases":[
+            {"alias":"story","target":"writer","downloaded":false,"recipe":"llamacpp"},
+            {"alias":"writer","target":"A","downloaded":true,"recipe":"llamacpp"}
+        ]})
+        .to_string();
+        for requested in ["A", "writer", "other"] {
+            let (listener, runtime) = fixture_with_admin(Some("admin")).await;
+            let alias = profile("story").with_checkpoint("org/story:Q4");
+            let (result, ()) = tokio::join!(runtime.activate(&alias), async {
+                health(&listener, B).await;
+                aliases(&listener, &mapping).await;
+                no_registration(&listener, "A").await;
+                let body = model_refusal(requested, "slots_pinned_error", PINNED);
+                reply(&listener, "/v1/load", "409 Conflict", &body, 0).await;
+            });
+            assert!(result.is_err());
+            assert!(runtime.active_profile().is_none());
+            if requested == "A" {
+                let b = profile("B");
+                let (warm, ()) = tokio::join!(runtime.activate(&b), health(&listener, B));
+                assert!(!warm.unwrap());
+            } else {
+                assert_fenced(&runtime).await;
+            }
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn unrelated_or_unverified_alias_acknowledgements_fence() {
+    timeout(WAIT, async {
+        for (mapping, ack) in [
+            (ALIASES.to_owned(), ACK.replace("\"A\"", "\"other\"")),
+            (
+                ALIASES.to_owned(),
+                ACK.replace(
+                    "\"model_name\":",
+                    "\"model_name\":\"other\",\"model_name\":",
+                ),
+            ),
+            (ALIASES.to_owned(), ACK.replace("org/story:Q4", "other:Q4")),
+            (ALIASES.to_owned(), ACK.replace("llamacpp", "flm")),
+            (
+                ALIASES.to_owned(),
+                r#"{"status":"success","model_name":"A"}"#.to_owned(),
+            ),
+            (r#"{"aliases":[]}"#.to_owned(), ACK.to_owned()),
+            (
+                r#"{"aliases":[]}"#.to_owned(),
+                ACK.replace("\"A\"", "\"user.Writer\""),
+            ),
+            (
+                r#"{"aliases":[]}"#.to_owned(),
+                r#"{"status":"success"}"#.to_owned(),
+            ),
+            (
+                ALIASES.replacen('{', r#"{"error":"bad","#, 1),
+                ACK.to_owned(),
+            ),
+            (ALIASES.replace("\"A\"", "\"story\""), ACK.to_owned()),
+            (ALIASES.replace("true", "false"), ACK.to_owned()),
+            (ALIASES.replace("llamacpp", "flm"), ACK.to_owned()),
+        ] {
+            let (listener, runtime) = fixture_with_admin(Some("admin")).await;
+            let alias = profile("story").with_checkpoint("org/story:Q4");
+            let (result, ()) = tokio::join!(runtime.activate(&alias), async {
+                health(&listener, COLD).await;
+                aliases(&listener, &mapping).await;
+                no_registration(&listener, if mapping == ALIASES { "A" } else { "story" }).await;
+                reply(&listener, "/v1/load", "200 OK", &ack, 0).await;
+            });
+            assert!(result.is_err(), "{mapping} / {ack}");
+            assert!(runtime.active_profile().is_none());
+            assert_fenced(&runtime).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn external_eviction_skips_unload_and_reuses_the_warm_replacement() {
+    timeout(WAIT, async {
+        let (listener, runtime) = fixture().await;
+        for (model, snapshot) in [("A", A), ("B", B)] {
+            let target = profile(model);
+            let (result, ()) = tokio::join!(runtime.activate(&target), health(&listener, snapshot));
+            assert!(!result.unwrap());
+            assert_eq!(runtime.active_profile().unwrap().model_id, model);
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn raced_eviction_only_retires_the_correlated_slot() {
+    timeout(WAIT, async {
+        for name in ["A", "unrelated"] {
+            let (listener, runtime) = fixture().await;
+            let a = profile("A");
+            let b = profile("B");
+            let (first, ()) = tokio::join!(runtime.activate(&a), health(&listener, A));
+            assert!(!first.unwrap());
+            let (result, ()) = tokio::join!(runtime.activate(&b), async {
+                health(&listener, A).await;
+                let body = json!({"error":format!("Model not loaded: {name}")});
+                let request = reply(
+                    &listener,
+                    "/v1/unload",
+                    "404 Not Found",
+                    &body.to_string(),
+                    0,
+                )
+                .await;
+                assert_eq!(request, json!({"model_name":"A"}));
+                if name == "A" {
+                    let load = reply(
+                        &listener,
+                        "/v1/load",
+                        "200 OK",
+                        r#"{"status":"success","model_name":"B"}"#,
+                        0,
+                    )
+                    .await;
+                    assert_eq!(load["model_name"], "B");
+                }
+            });
+            if name == "A" {
+                assert!(result.unwrap());
+                assert_eq!(runtime.active_profile().unwrap().model_id, "B");
+            } else {
+                assert!(result.is_err());
+                assert_eq!(runtime.active_profile().unwrap().model_id, "A");
+                assert_fenced(&runtime).await;
+            }
+        }
+    })
+    .await
+    .unwrap();
+}
+
+async fn assert_fenced(runtime: &Arc<LemonadeRuntime>) {
+    assert!(matches!(
+        runtime
+            .acquire_with_cancellation(&profile("B"), &CancellationToken::new())
+            .await,
+        Err(InferenceError::FabricUncertain)
+    ));
+}
+
+#[tokio::test]
+async fn complete_backend_argument_refusal_allows_a_permitted_load() {
+    timeout(WAIT, async {
+        let (listener, runtime) = fixture().await;
+        let mut restricted = profile("A");
+        restricted.load_options.ctx_size = Some(4096); // adds llama.cpp arguments
+        let (refused, ()) = tokio::join!(runtime.activate(&restricted), async {
+            health(&listener, COLD).await;
+            let request = reply(&listener, "/v1/load", "403 Forbidden", ADMIN, 0).await;
+            assert_eq!(request["llamacpp_args"], "--ubatch-size 4096");
+        });
+        assert!(format!("{:#}", refused.unwrap_err()).contains("admin_required"));
+        assert!(runtime.active_profile().is_none());
+        let permitted = profile("B");
+        let (result, ()) = tokio::join!(runtime.activate(&permitted), async {
+            health(&listener, COLD).await;
+            let request = reply(
+                &listener,
+                "/v1/load",
+                "200 OK",
+                r#"{"status":"success","model_name":"B"}"#,
+                0,
+            )
+            .await;
+            assert_eq!(request, json!({"model_name":"B"}));
+        });
+        assert!(result.unwrap());
+        assert_eq!(runtime.active_profile().unwrap().model_id, "B");
+    })
+    .await
+    .unwrap();
+}
+
+const PINNED: &str = "All loaded models of type llm are pinned. Unload a model first.";
+
+fn model_refusal(model: &str, code: &str, message: &str) -> String {
+    json!({"error": {
+        "type": code, "code": code, "param": "model", "requested_model": model, "message": message
+    }})
+    .to_string()
+}
+
+#[tokio::test]
+async fn settled_model_refusals_preserve_the_warm_pinned_slot() {
+    timeout(WAIT, async {
+        let pinned = r#"{"status":"ok","all_models_loaded":[{"model_name":"A","recipe":"llamacpp","pinned":true}]}"#;
+        for (status, model, code, message) in [
+            ("409 Conflict", "B", "slots_pinned_error", PINNED),
+            ("404 Not Found", "user.gone", "model_not_found", "Model 'user.gone' was not found. Available models include: 'A'. Use 'lemonade list' or GET /api/v1/models?show_all=true to see all available models."),
+            ("404 Not Found", "B", "model_not_supported", "Model 'B' is not available on this system. No NPU."),
+            ("409 Conflict", "B", "router_residency_conflict", "Routing residency conflict: cannot evict A"),
+            ("400 Bad Request", "B", "model_load_refused", "Model load refused: unsupported GGUF type"),
+        ] {
+            let (listener, runtime) = fixture().await;
+            let target = profile(model);
+            let (refused, ()) = tokio::join!(runtime.activate(&target), async {
+                health(&listener, pinned).await;
+                let body = model_refusal(model, code, message);
+                let request = reply(&listener, "/v1/load", status, &body, 0).await;
+                assert_eq!(request, json!({"model_name":model}));
+            });
+            assert!(format!("{:#}", refused.unwrap_err()).contains(code));
+            assert!(runtime.active_profile().is_none());
+            let a = profile("A");
+            let (result, ()) = tokio::join!(runtime.activate(&a), health(&listener, pinned));
+            assert!(!result.unwrap());
+            assert_eq!(runtime.active_profile().unwrap().model_id, "A");
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn ambiguous_load_errors_still_fence() {
+    timeout(WAIT, async {
+        let gone = model_refusal("A", "model_not_found", "Model 'A' was not found.");
+        let pinned = model_refusal("A", "slots_pinned_error", PINNED);
+        for (status, body, missing, args) in [
+            ("404 Not Found", gone.clone(), 1, false),
+            ("409 Conflict", pinned.clone(), 1, false),
+            ("409 Conflict", pinned.replace("\"A\"", "\"B\""), 0, false),
+            ("404 Not Found", gone.replace("\"A\"", "\"B\""), 0, false),
+            ("409 Conflict", gone.clone(), 0, false),
+            ("500 Internal Server Error", pinned.clone(), 0, false),
+            (
+                "404 Not Found",
+                gone.replacen("model_not_found", "model_load_error", 1),
+                0,
+                false,
+            ),
+            (
+                "409 Conflict",
+                pinned.replace("\"model\"", "\"backend\""),
+                0,
+                false,
+            ),
+            ("409 Conflict", pinned.replace(PINNED, ""), 0, false),
+            (
+                "409 Conflict",
+                pinned.replace(
+                    PINNED,
+                    &"x".repeat(crate::lemonade::client::MAX_ERROR_BODY_BYTES),
+                ),
+                0,
+                false,
+            ),
+            (
+                "404 Not Found",
+                gone.replacen('{', r#"{"status":"success","#, 1),
+                0,
+                false,
+            ),
+            (
+                "500 Internal Server Error",
+                model_refusal("A", "model_load_error", "Failed to load model 'A'"),
+                0,
+                false,
+            ),
+            ("403 Forbidden", ADMIN.to_owned(), 1, true), // valid JSON, incomplete HTTP
+            ("500 Internal Server Error", ADMIN.to_owned(), 0, true),
+            ("403 Forbidden", ADMIN.to_owned(), 0, false),
+            (
+                "403 Forbidden",
+                ADMIN.replace("Admin authorization", "Unexpected failure"),
+                0,
+                true,
+            ),
+            (
+                "403 Forbidden",
+                ADMIN.replace("invalid_request_error", "server_error"),
+                0,
+                true,
+            ),
+            (
+                "403 Forbidden",
+                ADMIN.replace(r#""code":"#, r#""code":"bad","code":"#),
+                0,
+                true,
+            ),
+            (
+                "403 Forbidden",
+                ADMIN.replace("admin_required", "backend_failed"),
+                0,
+                true,
+            ),
+            (
+                "403 Forbidden",
+                ADMIN.replacen('{', r#"{"status":"success","#, 1),
+                0,
+                true,
+            ),
+        ] {
+            let (listener, runtime) = fixture().await;
+            let mut requested = profile("A");
+            requested.load_options.llamacpp_args = args.then(|| "--batch-size 256".into());
+            let (result, ()) = tokio::join!(runtime.activate(&requested), async {
+                health(&listener, COLD).await;
+                reply(&listener, "/v1/load", status, &body, missing).await;
+            });
+            assert!(result.is_err());
+            assert!(runtime.active_profile().is_none());
+            assert_fenced(&runtime).await;
+        }
+    })
+    .await
+    .unwrap();
+}

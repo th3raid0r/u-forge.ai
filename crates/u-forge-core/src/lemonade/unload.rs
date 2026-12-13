@@ -21,7 +21,6 @@ struct UnloadRequest<'a> {
 
 /// Require the pinned route's synchronous, model-specific acknowledgement.
 /// A correlated not-loaded reply means the router found nothing to evict.
-#[allow(dead_code)] // Staged direct admission; not a production entry point.
 pub(super) async fn unload_chat_acknowledged(
     client: &LemonadeHttpClient,
     model: &str,

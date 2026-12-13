@@ -11,6 +11,8 @@ struct ServerState {
     xdna_available: bool,
     downloaded: bool,
     cached_after_install: bool,
+    checkpoint: &'static str,
+    replace_on_install: bool,
     hide_guest: bool,
     install_event: &'static str,
     state_after_install: &'static str,
@@ -32,6 +34,9 @@ impl ServerState {
                     if self.install_event == "complete" {
                         self.backend = self.state_after_install;
                         self.downloaded = self.cached_after_install;
+                        if self.replace_on_install {
+                            self.checkpoint = "substitute";
+                        }
                     }
                     return format!(
                         "event: progress\ndata: {{\"percent\":20}}\n\nevent: {}\ndata: {{}}\n\n",
@@ -61,7 +66,7 @@ impl ServerState {
         match path {
             "/v1/models?show_all=true" if self.hide_guest && self.backend != "installed" => json!({"data":[]}),
             "/v1/models?show_all=true" => {
-                let mut models = vec![json!({"id":MODEL,"labels":["chat"],"recipe":"gufo","downloaded":self.downloaded})];
+                let mut models = vec![json!({"id":MODEL,"labels":["chat"],"recipe":"gufo","checkpoint":self.checkpoint,"downloaded":self.downloaded})];
                 models.extend(initial_setup_components().into_iter().filter(|c| self.ready_embeddings.contains(&c.role)).map(|c| json!({
                     "id": c.model_id,
                     "labels": ["embeddings"],
@@ -108,6 +113,8 @@ impl Fixture {
             xdna_available: true,
             downloaded: false,
             cached_after_install: false,
+            checkpoint: "expected",
+            replace_on_install: false,
             hide_guest: false,
             install_event: "complete",
             state_after_install: "installed",
@@ -177,7 +184,11 @@ impl Fixture {
     async fn provision(&self) -> Result<bool> {
         self.session()
             .await?
-            .prepare_chat(MODEL, &u_forge_core::ChatDevice::Gpu, &AppConfig::default())
+            .prepare_chat(
+                &target(),
+                &u_forge_core::ChatDevice::Gpu,
+                &AppConfig::default(),
+            )
             .await
     }
     fn paths(&self) -> Vec<String> {
@@ -286,14 +297,63 @@ llamacpp_device = "disabled"
     AppConfig::load(&path).unwrap()
 }
 
+fn target() -> SetupChatTarget {
+    SetupChatTarget {
+        id: MODEL.into(),
+        recipe: "gufo".into(),
+        checkpoint: "expected".into(),
+    }
+}
+
 fn chat_setup_request(high_quality_embedding: bool) -> SetupRequested {
     SetupRequested {
-        chat_model: MODEL.into(),
+        chat_model: target(),
         chat_pin: None,
         high_quality_embedding,
         preferred_device: u_forge_core::ChatDevice::Gpu,
         reasoning_control: Default::default(),
         confirmed_external: false,
+    }
+}
+
+#[tokio::test]
+async fn manual_setup_never_pulls_a_replacement_checkpoint() {
+    use u_forge_core::routing_policy::ManualRoutingPreference::Performance;
+    for during_install in [false, true] {
+        let f = Fixture::new(LemonadeOwnership::Embedded).await;
+        f.state.lock().backend = "installable";
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = chat_only_config(dir.path());
+        config.chat.routing_preference = Some(Performance);
+        config.chat.gpu.model = Some(MODEL.into());
+        let catalog = SetupSession::discover(&f.connection).await.unwrap();
+        let mut panel = SetupPanel::new(LemonadeOwnership::Embedded, &catalog, &config);
+        let request = panel.setup_request().unwrap();
+        assert_eq!(request.chat_model, target());
+        if during_install {
+            f.state.lock().replace_on_install = true;
+        } else {
+            f.state.lock().checkpoint = "substitute";
+        }
+        let error = provision_lemonade(
+            f.connection.clone(),
+            config,
+            request,
+            tokio::sync::broadcast::channel(16).0,
+            f.lock.clone(),
+            tokio::sync::oneshot::channel().0,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("registration changed"),
+            "{error}"
+        );
+        if during_install {
+            assert_eq!(f.paths(), ["/v1/install"]);
+        } else {
+            assert!(f.paths().is_empty());
+        }
     }
 }
 
@@ -481,7 +541,7 @@ async fn cpu_or_npu_picker_never_installs_or_pulls_gufo() {
     let mut session = f.session().await.unwrap();
     for device in [ChatDevice::Cpu, ChatDevice::Npu] {
         let error = session
-            .prepare_chat(MODEL, &device, &AppConfig::default())
+            .prepare_chat(&target(), &device, &AppConfig::default())
             .await
             .unwrap_err();
         assert!(error.to_string().contains("cannot run"));

@@ -7,9 +7,7 @@ use async_openai::types::audio::{CreateSpeechRequestArgs, SpeechModel, Voice};
 use async_openai::{Client, config::OpenAIConfig};
 use serde::{Deserialize, Serialize};
 
-use super::client::{
-    LemonadeConnection, make_lemonade_openai_client, make_lemonade_openai_client_for,
-};
+use super::client::{LemonadeConnection, make_lemonade_openai_client_for};
 
 /// Built-in voices supported by kokoro-v1.
 ///
@@ -66,6 +64,7 @@ impl std::fmt::Display for KokoroVoice {
 #[derive(Debug, Clone)]
 pub struct LemonadeTtsProvider {
     client: Client<OpenAIConfig>,
+    connection: Arc<LemonadeConnection>,
     /// The model id sent to the API (e.g. `"kokoro-v1"`).
     pub model: String,
     /// Voice used when none is specified at call time.
@@ -75,16 +74,18 @@ pub struct LemonadeTtsProvider {
 impl LemonadeTtsProvider {
     /// Construct with an explicit base URL and model id.
     pub fn new(base_url: &str, model: &str) -> Self {
-        Self {
-            client: make_lemonade_openai_client(base_url),
-            model: model.to_string(),
-            default_voice: KokoroVoice::default(),
-        }
+        Self::from_connection(
+            super::client::LemonadeHttpClient::new(base_url)
+                .connection()
+                .clone(),
+            model,
+        )
     }
 
     pub fn from_connection(connection: Arc<LemonadeConnection>, model: &str) -> Self {
         Self {
             client: make_lemonade_openai_client_for(&connection),
+            connection,
             model: model.to_string(),
             default_voice: KokoroVoice::default(),
         }
@@ -111,15 +112,18 @@ impl LemonadeTtsProvider {
             .build()
             .context("Failed to build TTS request")?;
 
-        let response = self
-            .client
-            .audio()
-            .speech()
-            .create(req)
-            .await
-            .context("TTS HTTP request failed")?;
-
-        let bytes = response.bytes.to_vec();
+        let client = self.client.clone();
+        let bytes = super::stt::speech_request(&self.connection, false, async move {
+            let response = client
+                .audio()
+                .speech()
+                .create(req)
+                .await
+                .context("TTS HTTP request failed")?;
+            anyhow::ensure!(!response.bytes.is_empty(), "TTS returned no audio");
+            Ok(response.bytes.to_vec())
+        })
+        .await?;
 
         tracing::debug!(
             model        = %self.model,

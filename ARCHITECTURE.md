@@ -170,14 +170,18 @@ submission slot across lanes and queue generations; the [fabric admission
 boundary](docs/fabric-admission.md) separately stages the shared owner for
 physical execution and recovery. Existing workers do not use that owner yet.
 The [manual routing policy](docs/manual-routing-policy.md) ranks eligible
-targets. One explicit XDG profile opt-in uses it for isolated native CPU
+targets. An optional `[chat].routing_preference` selects a single eligible
+ordinary Assistant profile before activation. Settings and Setup use the same
+catalog evidence. Manual changes and rollback are saved for the next launch;
+no pending inference settings are published into running queues or reconnects.
+An independent top-level XDG opt-in uses it for isolated native CPU
 direct chat. That startup path owns an offline private runtime and never
 publishes a general connection or Rig agent. A separate explicit
 [standard embedding request](docs/native-cpu-embedding.md) can add one
 attested CPU-only lane to the same owner without changing the chat-only
 default. Settings changes share the first-send gate across both paths and
 persist at trusted drain. Keyword search stays independent of the pilot.
-Default profiles use the ordinary selection flow above.
+Profiles without either opt-in use the ordinary Legacy selection flow above.
 
 **`already_loaded`:** catalog IDs are only a warm-start optimization. LLM requests acquire a runtime lease, compare their effective loaded profile against live health, and reload when live state differs. The lease remains held through direct stream completion or the complete Rig tool loop.
 
@@ -189,7 +193,7 @@ Default profiles use the ordinary selection flow above.
 - other recipes (e.g. `whispercpp`, `kokoro`) → recipe name
 
 Fresh profiles keep the chat device on Auto across hardware discovery and leave
-the GPU chat model unpinned. For GPU/Auto, Setup and
+the GPU chat model unpinned. In Legacy, for GPU/Auto, Setup and
 startup prefer `Qwen4-35B-A3B-Gufo`, which needs both a supported AMD GPU
 and an XDNA NPU (not FLM), then `gemma-4-E4B-it-Loom` on eligible AMD GPUs. Both consult device
 availability/family, the exact backend state and the chat catalog. Setup may
@@ -349,6 +353,13 @@ and fixed vector and retrieval fixtures with explicit tolerances.
 ## Schema System (`src/schema/`)
 
 `SchemaDefinition` holds named maps of `ObjectTypeSchema` and `EdgeTypeSchema`.
+Both `KnowledgeGraph` constructors read all persisted definitions in one SQLite
+query before accepting writes. An unreadable definition or a mismatch between
+its name and the row key prevents the graph from opening. The error identifies
+which schema to repair or restore. Only an empty `schemas` table opens in
+schema-less mode.
+Desktop startup uses the same graph and never creates or removes `default` on
+open.
 
 `SchemaManager` caches schemas in `parking_lot::RwLock<HashMap>`. Validation
 helpers (`is_valid_object_type`, `all_object_type_names`, etc.) read from the
@@ -669,10 +680,19 @@ per-model-type `max_loaded_models` value with `[lemonade].max_loaded_models`
 (default `1`) through Lemonade's atomic runtime configuration API. External
 servers remain operator-owned and are not mutated by this setting.
 
-Owned shutdown first unloads models and requests `lemond` exit, then terminates
-the private Unix process group so backend grandchildren cannot survive. The
-desktop root invokes that path both on application quit and as an idempotent
-entity-drop fallback when the last window closes. The canonical `make test`
+Ordinary owned shutdown requests [`POST /internal/shutdown`](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/docs/api/internal.md#post-internalshutdown)
+once with the admin credential. Lemonade unloads the models before replying;
+`lemond` itself exits later. Cancelling a waiter does not cancel or retry the
+request. On Linux the child must own the accepted socket before credentials
+are sent. The owner waits a bounded time even after a lost reply and retains
+the unreaped leader until private process-group cleanup. An already exited
+router gets no HTTP request. This is not a transport retirement proof.
+External servers receive no shutdown or implicit unload.
+On Ctrl-C, Tokio notifies the GPUI foreground instead of shutting down
+the server itself. The same synchronous quit observer joins chat and stops
+user work before starting owned shutdown, so no new input is dispatched
+while the router responds. Closing the last window also has an idempotent
+entity-drop fallback. The canonical `make test`
 target prebuilds against the same pinned artifact, launches one owned instance
 for all test binaries, exports its private connection rather than probing or
 adopting an external server, and invokes the same awaited shutdown path.

@@ -83,6 +83,78 @@ That target disables embedded provisioning and skips live Lemonade tests. Use
 `make fmt` to apply Rust formatting and `make help` to list the remaining
 targets.
 
+### Offline graph checkpoint and recovery drill
+
+`make test-graph-checkpoint` exercises the [graph-only checkpoint](docs/graph-checkpoint.md)
+in disposable directories. To take a checkpoint and restore a separate copy,
+provide explicit paths (absolute paths recommended) and cached Cargo dependencies:
+
+```bash
+make graph-checkpoint ACTION=backup SOURCE_DIR=/path/to/world DEST_DIR=/backups/pre-change
+make graph-checkpoint ACTION=restore SOURCE_DIR=/backups/pre-change DEST_DIR=/scratch/recovered
+```
+
+Both destinations **must not exist**, and their parents must exist outside
+the source. Neither operation selects, modifies or activates a desktop profile.
+See the [recovery contract](docs/graph-checkpoint.md) before using the result:
+chat and dock state are **not** included.
+
+### Lemonade pin review
+
+```bash
+make test-route-contract  # synthetic comparisons, also run by make test-ci
+UFORGE_ROUTE_RUNTIME="$PWD/target/debug/lemonade" make check-lemonade-routes
+```
+
+Use cached Cargo dependencies and a staged or extracted Ubuntu x64 Embeddable
+Lemonade directory. The second target verifies private copies of `lemond`,
+`resources/defaults.json` and `resources/backend_versions.json`, starts the
+isolated offline fixture with empty model storage, reads
+[`GET /internal/routes`](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/docs/api/internal.md#L856-L958)
+once after readiness and retires the process tree. No external URL, developer
+credentials, model calls or application startup are involved.
+
+1. Run the owned check for the current pin. The
+   [reviewed projection](crates/u-forge-core/src/test_helpers/route_contract/2026.50.10.json)
+   doubles as an allowlist. It covers the method and prefix actually used,
+   argument location, requiredness, support, forwarding, formats, consumed
+   schema fragments and selected errors. `{}` or `null` means format only.
+   Model options here are `recipe_options` on catalog and live rows plus
+   `/load` arguments, not the unused per-model options endpoints.
+2. Verify the candidate release archive against its published SHA-256. Change
+   only the [fixture's `INPUTS`](crates/u-forge-core/src/lemonade/management/route_contract.rs)
+   to the three file digests from that archive. Point `UFORGE_ROUTE_RUNTIME`
+   at its extracted directory and repeat against the **unchanged** baseline.
+   Do not change application trust pins to make the probe run. Unknown routes,
+   optional arguments, extra response fields and ordering are not blockers.
+   A consumed optional field disappearing **from the specification** still
+   warrants review; that is different from one valid reply omitting it.
+   A new required argument or change to a consumed fact names the adapter to
+   review. Hold the upgrade until the caller is adapted or fallback verified.
+3. Read intervening [release notes](https://github.com/lemonade-sdk/lemonade/releases)
+   and the tagged API docs. Schemas do not establish effective defaults,
+   authentication, profile replacement, terminal stream events or exact
+   acknowledgement bodies. For example, [2026.50.10](https://github.com/lemonade-sdk/lemonade/releases/tag/v2026.50.10)
+   changes `vllm.rocm_bin` configuration, which this adapter does not send.
+   Run `make test` separately for integration behavior. A route match is not
+   evidence of hardware eligibility, safe reuse or a successful model call.
+4. On acceptance, update the projection by hand, rename it for the new pin and
+   update `BASELINE` and the link above. Remove retired cases rather than
+   accumulating historical snapshots. Recheck both targets; never save raw
+   manifests, examples, settings or diagnostic bodies. Keep general upstream
+   feedback separate from application changes.
+
+**2026.50.10 compatibility review.** These are limits on what the probe can
+prove, not extra permissions or runtime fallbacks:
+
+| Tagged reference / gap | Application behavior to preserve | Retire this review exception when… |
+|---|---|---|
+| [Models and chat](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/docs/api/openai.md): `min_p`, `presence_penalty`, `stream_options` absent from the argument list | Keep configured sampling and request usage; ordinary streams can omit usage. Tool choice is partial, not proof of a particular tool call. | Each name appears with compatible support and a wire test verifies the setting or usage. Move it from `undocumented_args` to `args`. |
+| [Embeddings and audio](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/docs/api/openai.md): embedding usage is optional and vectors allow strings; transcription file and speech voice support are partial | The typed embedding client needs numeric vectors and usage; reject malformed replies rather than writing vectors. Check WAV/JSON transcription and buffered speech separately. | The contract distinguishes the actual output encodings and required fields, and provider tests confirm them. |
+| [Rerank](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/docs/api/llamacpp.md): `top_n`, `return_documents` and document echo not specified | Correlate by index and score; document text is optional. Do not infer a result limit from the schema. | The argument/field is specified and a ranked fixture confirms its behavior, or the caller no longer uses it. |
+| [Health and system-info](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/docs/api/lemonade.md): opaque recipe options and device details; [config](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/docs/api/internal.md) is an open object | Catalog `data[].id` is essential. Missing context size supplies no ceiling; download defaults false. Optional discovery failures give diagnostics, no invented device or loaded state, capacity one. Verify live options before reuse and owned `max_loaded_models` separately. | Schemas expose the nested keys and live tests confirm profile, device and capacity semantics. Add only those consumed keys. |
+| [Load, unload and downloads](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/docs/api/lemonade.md): status codes alone do not prove correlation or terminal state | Check split-key load authorization and exact named unload/404 replies. Missing progress stays unknown; never infer completion from a percentage or retry a running job. | Typed errors and terminal events cover these cases and owned tests verify the replacement. Keep stronger transport and identity checks. |
+
 ### Desktop CPU routing pilot proof
 
 `make test-desktop-cpu-chat` runs the [desktop opt-in](docs/manual-routing-policy.md)

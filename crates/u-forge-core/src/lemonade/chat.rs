@@ -16,15 +16,23 @@ use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
-use super::chat_run::{ChatEventSink, ChatRunContext, ChatRunError, ChatRunHandle};
+use super::chat_run::{ChatRunContext, ChatRunError, ChatRunHandle, WeakChatEventSink};
 use super::client::{LemonadeConnection, LemonadeHttpClient};
 use super::gpu_manager::GpuResourceManager;
 use super::runtime::LemonadeRuntimeLease;
+use super::serving_admission::{
+    ServingAdmission,
+    transport::{OnWire, ServiceSession},
+};
+use crate::queue::CancellationToken;
 
 // This adapter cannot be enabled alongside other live paths that bypass fabric admission.
 #[allow(dead_code)]
 #[cfg(target_os = "linux")]
 pub(super) mod direct_admission;
+
+mod agent_turn;
+pub use agent_turn::AgentChat;
 
 // ── Wire types ────────────────────────────────────────────────────────────────
 
@@ -92,6 +100,32 @@ struct StreamDelta {
     /// Carried in `reasoning_content` per the Lemonade SSE wire format.
     #[serde(default)]
     reasoning_content: Option<String>,
+    tool_calls: Option<Vec<ToolCallDelta>>,
+}
+
+// Rig owns tool assembly and validation. Observe only generated fragments,
+// not role, index, tool IDs or empty function placeholders.
+#[derive(Deserialize)]
+struct ToolCallDelta {
+    function: Option<FunctionDelta>,
+}
+
+#[derive(Deserialize)]
+struct FunctionDelta {
+    name: Option<String>,
+    arguments: Option<String>,
+}
+
+impl ToolCallDelta {
+    fn has_output(&self) -> bool {
+        self.function.as_ref().is_some_and(|function| {
+            function.name.as_ref().is_some_and(|name| !name.is_empty())
+                || function
+                    .arguments
+                    .as_ref()
+                    .is_some_and(|args| !args.is_empty())
+        })
+    }
 }
 
 // ── Public stream token type ──────────────────────────────────────────────────
@@ -293,6 +327,7 @@ impl ChatRequest {
 #[derive(Debug, Clone)]
 pub struct LemonadeChatProvider {
     client: LemonadeHttpClient,
+    serving: ServingAdmission,
     /// The model id sent to the API (e.g. `"GLM-4.7-Flash-GGUF"`).
     pub model: String,
     /// Shared GPU resource manager — also held by [`LemonadeSttProvider`](super::LemonadeSttProvider).
@@ -324,6 +359,7 @@ impl LemonadeChatProvider {
         gpu: Option<Arc<GpuResourceManager>>,
     ) -> Self {
         Self {
+            serving: connection.serving_admission(),
             client: LemonadeHttpClient::from_connection(connection),
             model: model.to_string(),
             gpu,
@@ -351,12 +387,40 @@ impl LemonadeChatProvider {
 
     /// Send a full `ChatRequest`, queuing if the GPU is busy.
     pub async fn complete(&self, req: ChatRequest) -> Result<ChatCompletionResponse> {
-        let _guard = if let Some(gpu) = &self.gpu {
-            Some(gpu.begin_llm().await)
-        } else {
-            None
-        };
+        self.complete_admitted(req, None).await
+    }
 
+    async fn complete_admitted(
+        &self,
+        req: ChatRequest,
+        session: Option<&ServiceSession>,
+    ) -> Result<ChatCompletionResponse> {
+        let cancellation = CancellationToken::new();
+        let session = self.generation(session, &cancellation).await?;
+        let _guard = match &self.gpu {
+            Some(gpu) => Some(gpu.begin_llm().await),
+            None => None,
+        };
+        let provider = self.clone();
+        Ok(session
+            .request(&cancellation, move |_| async move {
+                provider.complete_response(req).await
+            })
+            .await?)
+    }
+
+    async fn generation(
+        &self,
+        session: Option<&ServiceSession>,
+        cancellation: &CancellationToken,
+    ) -> Result<ServiceSession> {
+        match session {
+            Some(session) => Ok(session.clone()),
+            None => Ok(ServiceSession::generation(&self.serving, cancellation).await?),
+        }
+    }
+
+    async fn complete_response(&self, req: ChatRequest) -> Result<ChatCompletionResponse> {
         let start = std::time::Instant::now();
         let max_tokens = req.max_tokens.unwrap_or(self.default_max_tokens);
         let temperature = req.temperature.unwrap_or(self.default_temperature);
@@ -395,8 +459,14 @@ impl LemonadeChatProvider {
             "Chat completion finished"
         );
 
+        anyhow::ensure!(
+            resp.choices.first().is_some_and(|choice| choice
+                .finish_reason
+                .as_deref()
+                .is_some_and(|reason| !reason.is_empty())),
+            "Lemonade returned no final chat choice"
+        );
         Ok(resp)
-        // _guard dropped here → GPU released.
     }
 
     /// Complete while retaining an acquired runtime lease through the full
@@ -404,9 +474,9 @@ impl LemonadeChatProvider {
     pub async fn complete_with_lease(
         &self,
         req: ChatRequest,
-        _lease: LemonadeRuntimeLease,
+        lease: LemonadeRuntimeLease,
     ) -> Result<ChatCompletionResponse> {
-        self.complete(req).await
+        self.complete_admitted(req, Some(&lease.session)).await
     }
 
     /// Send a streaming `ChatRequest`; returns an mpsc receiver that yields
@@ -468,14 +538,18 @@ impl LemonadeChatProvider {
         let provider = self.clone();
 
         tokio::spawn(async move {
-            let _lease = lease;
+            let publisher = StreamPublisher::Queue(tx.downgrade(), cancellation.clone());
             tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => (),
                 _ = tx.closed() => (),
                 _ = async {
-                    if let Err(error) = provider.drive_stream(req, |token| tx.send(Ok(token))).await {
-                        let _ = tx.send(Err(error)).await;
+                    let session = lease.as_ref().map(|lease| &lease.session);
+                    if let Err(error) = provider.drive_stream(req, session, &cancellation, publisher).await
+                        && let Ok(slot) = tx.reserve().await
+                        && let Ok(_publish) = cancellation.dispatch_permit()
+                    {
+                        slot.send(Err(error));
                     }
                 } => (),
             }
@@ -487,71 +561,43 @@ impl LemonadeChatProvider {
     /// without routing either producer through the other's protocol.
     pub fn start_run(&self, req: ChatRequest, context: ChatRunContext) -> ChatRunHandle {
         let mut provider = self.clone();
+        let cancellation = context.cancellation.clone();
         context.start(move |sink, gpu| async move {
             provider.gpu = gpu;
-            let finished = provider
-                .drive_stream(req, |token| send_direct_event(&sink, token))
+            let session = sink.session.clone();
+            provider
+                .drive_stream(
+                    req,
+                    session.as_ref(),
+                    &cancellation,
+                    StreamPublisher::Direct(sink.downgrade()),
+                )
                 .await
                 .map_err(|e| ChatRunError::Provider(format!("{e:#}")))?;
-            if finished {
-                Ok(None)
-            } else {
-                Err(ChatRunError::Incomplete("Direct provider"))
-            }
+            Ok(None)
         })
     }
 
-    async fn drive_stream<Fut, E>(
+    async fn drive_stream(
         &self,
         req: ChatRequest,
-        mut emit: impl FnMut(StreamToken) -> Fut,
-    ) -> Result<bool>
-    where
-        Fut: Future<Output = Result<(), E>>,
-    {
-        let mut finished = false;
+        session: Option<&ServiceSession>,
+        cancellation: &CancellationToken,
+        publisher: StreamPublisher,
+    ) -> Result<()> {
+        let session = self.generation(session, cancellation).await?;
         let _guard = match &self.gpu {
             Some(gpu) => Some(gpu.begin_llm().await),
             None => None,
         };
-        let body = self.stream_body(&req);
-        let timeouts = self.client.connection().timeouts();
-        let first_token_deadline = tokio::time::Instant::now() + timeouts.first_token;
-        let response = tokio::time::timeout(
-            timeouts.first_token,
-            self.client.post_stream("/chat/completions", &body),
-        )
-        .await
-        .context("Timed out waiting for chat response headers")?
-        .context("Stream init failed")?;
-        let mut decoder = SseDecoder::default();
-        let mut bytes = response.bytes_stream();
-        let mut semantic_seen = false;
-        loop {
-            let chunk =
-                read_stream_chunk(&mut bytes, &timeouts, first_token_deadline, semantic_seen)
-                    .await?;
-            let Some(chunk) = chunk else { break };
-            for event in decoder.push(&chunk) {
-                match decode_sse_event(&event)? {
-                    SseEvent::Done => return Ok(finished),
-                    SseEvent::Tokens(tokens) => {
-                        semantic_seen |= !tokens.is_empty();
-                        for token in tokens {
-                            finished |= matches!(token, StreamToken::FinishReason(_));
-                            emit(token)
-                                .await
-                                .map_err(|_| anyhow!("Chat event receiver closed"))?;
-                        }
-                    }
-                }
-            }
-        }
-        anyhow::ensure!(
-            !decoder.has_unfinished_event(),
-            "Lemonade SSE stream ended with an incomplete event"
-        );
-        Ok(finished)
+        let provider = self.clone();
+        session
+            .request(cancellation, move |wire| async move {
+                let body = provider.stream_body(&req);
+                stream_response(&provider.client, &body, publisher, wire).await
+            })
+            .await?;
+        Ok(())
     }
 
     fn stream_body<'a>(&'a self, req: &'a ChatRequest) -> LemonadeChatReq<'a> {
@@ -632,10 +678,137 @@ fn direct_event(token: StreamToken) -> Option<ChatEvent> {
     })
 }
 
-async fn send_direct_event(sink: &ChatEventSink, token: StreamToken) -> Result<(), ChatRunError> {
-    if let Some(event) = direct_event(token) {
-        sink.send(event).await?;
+enum StreamPublisher {
+    Direct(WeakChatEventSink),
+    Queue(mpsc::WeakSender<Result<StreamToken>>, CancellationToken),
+    Agent(mpsc::Sender<Vec<u8>>),
+}
+
+impl StreamPublisher {
+    async fn publish(&self, token: StreamToken) -> Result<(), ()> {
+        match self {
+            Self::Direct(sink) => {
+                if let Some(event) = direct_event(token) {
+                    sink.send(event).await.map_err(|_| ())?;
+                }
+            }
+            Self::Agent(_) => {} // Rig receives the original event, including tool deltas.
+            Self::Queue(tx, cancellation) => {
+                let tx = tx.upgrade().ok_or(())?;
+                let permit = tx.reserve().await.map_err(|_| ())?;
+                let _publish = cancellation.dispatch_permit().map_err(|_| ())?;
+                permit.send(Ok(token));
+            }
+        }
+        Ok(())
     }
+}
+
+async fn stream_response(
+    client: &LemonadeHttpClient,
+    body: &impl Serialize,
+    publisher: StreamPublisher,
+    wire: OnWire,
+) -> Result<()> {
+    let timeouts = client.connection().timeouts();
+    let first_token_deadline = tokio::time::Instant::now() + timeouts.first_token;
+    let response = tokio::time::timeout(
+        timeouts.first_token,
+        client.post_stream("/chat/completions", body),
+    )
+    .await
+    .context("Timed out waiting for chat response headers")?
+    .context("Stream init failed")?;
+    // Rig's HTTP adapter exposes a bounded event stream, not the socket.
+    // Preserve the provider's status and SSE media-type checks here.
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|header| header.to_str().ok())
+        .and_then(|value| value.parse::<mime_guess::Mime>().ok());
+    anyhow::ensure!(
+        response.status() == reqwest::StatusCode::OK
+            && content_type.is_some_and(|mime| mime.essence_str() == "text/event-stream"),
+        "Unexpected Lemonade chat response status or content type"
+    );
+    let mut decoder = SseDecoder::default();
+    let mut bytes = response.bytes_stream();
+    let mut semantic_seen = false;
+    let mut finished = false;
+    let mut done = false;
+    let mut allow_duplicate = false;
+    let mut publish = true;
+    // The service contract is a final choice, [DONE] and complete HTTP body.
+    // Delivery stops independently; never drop a live body on a blocked send.
+    while let Some(chunk) =
+        read_stream_chunk(&mut bytes, &timeouts, first_token_deadline, semantic_seen).await?
+    {
+        for event in decoder.push(&chunk) {
+            const CANONICAL_DONE: &[u8] = b"data: [DONE]\n\n";
+            if done {
+                // The pinned proxy can append a second canonical marker if
+                // its upstream callback split the first one. Nothing else
+                // (including tokenless tool deltas) may follow a terminal.
+                anyhow::ensure!(
+                    allow_duplicate && event == CANONICAL_DONE,
+                    "Chat data after stream terminator"
+                );
+                allow_duplicate = false;
+                continue;
+            }
+            match decode_sse_event(&event)? {
+                SseEvent::Done => {
+                    anyhow::ensure!(finished, "Unexpected chat stream terminator");
+                    done = true;
+                    allow_duplicate = event == CANONICAL_DONE;
+                }
+                SseEvent::Tokens {
+                    tokens,
+                    tool_output,
+                } => {
+                    if tool_output && matches!(publisher, StreamPublisher::Agent(_)) {
+                        anyhow::ensure!(!finished, "Tool data after final choice");
+                        semantic_seen = true;
+                    }
+                    semantic_seen |= !tokens.is_empty();
+                    for token in tokens {
+                        match &token {
+                            StreamToken::FinishReason(reason) => {
+                                anyhow::ensure!(
+                                    !finished && !reason.is_empty(),
+                                    "Invalid final chat choice"
+                                );
+                                finished = true;
+                            }
+                            StreamToken::Usage(_) => {}
+                            _ => anyhow::ensure!(!finished, "Chat data after final choice"),
+                        }
+                        if publish && !matches!(publisher, StreamPublisher::Agent(_)) {
+                            publish = tokio::select! {
+                                biased;
+                                _ = wire.discard_output.cancelled() => false,
+                                result = publisher.publish(token) => result.is_ok(),
+                            };
+                        }
+                    }
+                }
+            }
+            if publish && let StreamPublisher::Agent(tx) = &publisher {
+                // Rig correlates and executes tools. Don't turn its logical
+                // finish into physical completion: its body stays open until
+                // the transport has consumed and validated the entire response.
+                publish = tokio::select! {
+                    biased;
+                    _ = wire.discard_output.cancelled() => false,
+                    result = tx.send(event) => result.is_ok(),
+                };
+            }
+        }
+    }
+    anyhow::ensure!(
+        done && !decoder.has_unfinished_event(),
+        "Lemonade SSE stream ended without a complete terminal"
+    );
     Ok(())
 }
 
@@ -649,8 +822,9 @@ impl SseDecoder {
         self.buffer.extend_from_slice(bytes);
         let mut events = Vec::new();
         while let Some((start, length)) = event_boundary(&self.buffer) {
-            events.push(self.buffer[..start].to_vec());
-            self.buffer.drain(..start + length);
+            // Preserve original framing for Rig and the proxy's exact
+            // duplicate-marker exception.
+            events.push(self.buffer.drain(..start + length).collect());
         }
         events
     }
@@ -678,7 +852,10 @@ fn event_boundary(bytes: &[u8]) -> Option<(usize, usize)> {
 
 enum SseEvent {
     Done,
-    Tokens(Vec<StreamToken>),
+    Tokens {
+        tokens: Vec<StreamToken>,
+        tool_output: bool,
+    },
 }
 
 fn decode_sse_event(event: &[u8]) -> Result<SseEvent> {
@@ -701,7 +878,10 @@ fn decode_sse_event(event: &[u8]) -> Result<SseEvent> {
         }
     }
     if data.is_empty() {
-        return Ok(SseEvent::Tokens(Vec::new()));
+        return Ok(SseEvent::Tokens {
+            tokens: Vec::new(),
+            tool_output: false,
+        });
     }
     let data = data.join("\n");
     if event_name == Some("error") {
@@ -716,7 +896,13 @@ fn decode_sse_event(event: &[u8]) -> Result<SseEvent> {
         return Err(anyhow!("Lemonade streaming error: {error}"));
     }
     let mut tokens = Vec::new();
+    let mut tool_output = false;
     for choice in chunk.choices {
+        tool_output |= choice
+            .delta
+            .tool_calls
+            .as_ref()
+            .is_some_and(|calls| calls.iter().any(ToolCallDelta::has_output));
         if let Some(thinking) = choice
             .delta
             .reasoning_content
@@ -734,8 +920,14 @@ fn decode_sse_event(event: &[u8]) -> Result<SseEvent> {
     if let Some(usage) = chunk.usage {
         tokens.push(StreamToken::Usage(usage));
     }
-    Ok(SseEvent::Tokens(tokens))
+    Ok(SseEvent::Tokens {
+        tokens,
+        tool_output,
+    })
 }
+
+#[cfg(test)]
+mod ordinary_tests;
 
 #[cfg(test)]
 mod tests {
@@ -744,13 +936,17 @@ mod tests {
     use crate::test_helpers::{GPU_CPU_TEST_LLM_MODEL, require_integration_url};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    async fn mock_stream_provider(
-        writes: Vec<(std::time::Duration, &'static [u8])>,
+    pub(super) async fn mock_stream_provider(
+        writes: Vec<(std::time::Duration, &[u8])>,
         timeouts: LemonadeTimeouts,
         gpu: Option<Arc<GpuResourceManager>>,
     ) -> (LemonadeChatProvider, tokio::task::JoinHandle<()>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
+        let writes: Vec<_> = writes
+            .into_iter()
+            .map(|(delay, bytes)| (delay, bytes.to_vec()))
+            .collect();
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut request = Vec::new();
@@ -770,7 +966,7 @@ mod tests {
                 .unwrap();
             for (delay, bytes) in writes {
                 tokio::time::sleep(delay).await;
-                if socket.write_all(bytes).await.is_err() {
+                if socket.write_all(&bytes).await.is_err() {
                     break;
                 }
             }
@@ -785,10 +981,12 @@ mod tests {
             )
             .unwrap(),
         );
-        (
-            LemonadeChatProvider::from_connection(connection, "test-model", gpu),
-            server,
-        )
+        // Some fixtures deliberately time out or truncate responses. Keep
+        // those unrecoverable fences local to this mock server.
+        let mut provider =
+            LemonadeChatProvider::from_connection(connection.clone(), "test-model", gpu);
+        provider.serving = ServingAdmission::fixture(&connection, Default::default());
+        (provider, server)
     }
 
     fn downloaded_test_llm(
@@ -802,7 +1000,7 @@ mod tests {
 
     fn tokens(event: &[u8]) -> Vec<StreamToken> {
         match decode_sse_event(event).unwrap() {
-            SseEvent::Tokens(tokens) => tokens,
+            SseEvent::Tokens { tokens, .. } => tokens,
             SseEvent::Done => panic!("expected tokens"),
         }
     }
@@ -1009,6 +1207,63 @@ mod tests {
             }
             assert_eq!(gpu.current_workload(), super::super::GpuWorkload::Idle);
             server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn rig_switches_to_idle_timeout_only_for_generated_tool_output() {
+        use std::time::Duration;
+        for (delta, expected) in [
+            (r#"{"role":"assistant","content":""}"#, "first token"),
+            (
+                r#"{"tool_calls":[{"index":0,"id":"call","function":{"name":"","arguments":""}}]}"#,
+                "first token",
+            ),
+            (
+                r#"{"tool_calls":[{"index":0,"function":{"name":"upsert_node"}}]}"#,
+                "stream idle",
+            ),
+            (
+                r#"{"tool_calls":[{"index":0},{"index":1,"function":{"arguments":"}"}}]}"#,
+                "stream idle",
+            ),
+        ] {
+            let first = format!(": keepalive\n\ndata: {{\"choices\":[{{\"delta\":{delta}}}]}}\n\n");
+            let timeouts = LemonadeTimeouts {
+                first_token: Duration::from_millis(200),
+                stream_idle: Duration::from_millis(100),
+                ..Default::default()
+            };
+            let (provider, server) = mock_stream_provider(
+                vec![
+                    (Duration::ZERO, first.as_bytes()),
+                    (Duration::from_secs(2), b"data: [DONE]\n\n"),
+                ],
+                timeouts,
+                None,
+            )
+            .await;
+            let cancellation = CancellationToken::new();
+            let session = provider.generation(None, &cancellation).await.unwrap();
+            let (tx, rx) = mpsc::channel(2);
+            let error = session
+                .request(&cancellation, move |wire| async move {
+                    stream_response(
+                        &provider.client,
+                        &serde_json::json!({"stream":true}),
+                        StreamPublisher::Agent(tx),
+                        wire,
+                    )
+                    .await
+                })
+                .await
+                .unwrap_err();
+            assert_eq!(rx.len(), 2, "both events must reach the Rig adapter");
+            assert!(
+                error.to_string().contains(&format!("{expected} timeout")),
+                "{error}"
+            );
+            server.abort();
         }
     }
 

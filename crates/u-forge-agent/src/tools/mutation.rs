@@ -41,6 +41,7 @@ pub struct UpsertNodeTool {
     queue: Arc<InferenceQueue>,
     hq_queue: Option<Arc<InferenceQueue>>,
     cancellation: CancellationToken,
+    deferred: Option<crate::stream::AgentTools>,
 }
 
 impl UpsertNodeTool {
@@ -54,11 +55,13 @@ impl UpsertNodeTool {
             queue,
             hq_queue,
             cancellation: CancellationToken::new(),
+            deferred: None,
         }
     }
 
-    pub(crate) fn with_cancellation(mut self, cancellation: CancellationToken) -> Self {
-        self.cancellation = cancellation;
+    pub(crate) fn during_generation(mut self, tools: crate::stream::AgentTools) -> Self {
+        self.cancellation = tools.cancellation.clone();
+        self.deferred = Some(tools);
         self
     }
 }
@@ -177,6 +180,15 @@ impl Tool for UpsertNodeTool {
                 .map_err(|e| ToolError(format!("Failed to create node: {e:#}")))?;
         }
 
+        let action = if is_update { "Updated" } else { "Created" };
+        if let Some(tools) = &self.deferred {
+            tools.defer(object_id);
+            return Ok(format!(
+                "{action} node \"{}\" ({}). node_id: {object_id}. Indexing deferred until generation ends.",
+                meta.name, meta.object_type,
+            ));
+        }
+
         // Re-chunk and embed (standard + HQ). This blocks until all embeddings are stored.
         let hq_ref = self.hq_queue.as_deref();
         let chunks = rechunk_and_embed_with_cancellation(
@@ -189,7 +201,6 @@ impl Tool for UpsertNodeTool {
         .await
         .map_err(|e| ToolError(format!("Embedding failed: {e:#}")))?;
 
-        let action = if is_update { "Updated" } else { "Created" };
         let output = format!(
             "{action} node \"{name}\" ({object_type}). node_id: {object_id}. chunks_embedded: {chunks}.",
             name = meta.name,
@@ -226,6 +237,7 @@ pub struct UpsertEdgeTool {
     queue: Arc<InferenceQueue>,
     hq_queue: Option<Arc<InferenceQueue>>,
     cancellation: CancellationToken,
+    deferred: Option<crate::stream::AgentTools>,
 }
 
 impl UpsertEdgeTool {
@@ -239,12 +251,19 @@ impl UpsertEdgeTool {
             queue,
             hq_queue,
             cancellation: CancellationToken::new(),
+            deferred: None,
         }
     }
 
     pub(crate) fn with_cancellation(mut self, cancellation: CancellationToken) -> Self {
         self.cancellation = cancellation;
         self
+    }
+
+    pub(crate) fn during_generation(self, tools: crate::stream::AgentTools) -> Self {
+        let mut tool = self.with_cancellation(tools.cancellation.clone());
+        tool.deferred = Some(tools);
+        tool
     }
 }
 
@@ -371,6 +390,15 @@ impl Tool for UpsertEdgeTool {
         self.graph
             .connect_objects_weighted_str(source_id, target_id, &args.edge_type, weight)
             .map_err(|e| ToolError(format!("Failed to upsert edge: {e:#}")))?;
+
+        if let Some(tools) = &self.deferred {
+            tools.defer(source_id);
+            tools.defer(target_id);
+            return Ok(format!(
+                "Edge created: {} -[{}]-> {} (weight: {weight:.2}). Indexing deferred until generation ends.",
+                source.name, args.edge_type, target.name,
+            ));
+        }
 
         // Re-embed both endpoints so the new relationship appears in semantic search.
         // Deduplicate when source == target (self-loop) to avoid embedding the same node twice.

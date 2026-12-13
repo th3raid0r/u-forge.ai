@@ -32,6 +32,9 @@
 //! }
 //! ```
 
+// Keep the pure comparison in test-ci, separate from the opt-in owned probe.
+pub(crate) mod route_contract;
+
 /// Small GGUF model used by live GPU/CPU LLM tests.
 ///
 /// Keeping live tests pinned prevents the application preference order from

@@ -84,7 +84,7 @@ async fn run() -> Result<i32> {
     };
 
     embedded.shutdown().await;
-    eprintln!("test runtime: embedded Lemonade and its backend processes stopped");
+    eprintln!("test runtime: finished bounded embedded Lemonade shutdown");
     Ok(exit_code)
 }
 

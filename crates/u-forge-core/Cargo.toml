@@ -75,7 +75,8 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 
 [dev-dependencies]
-rusqlite = { version = "0.40.1", features = ["hooks"] }
+rusqlite = { version = "0.40.1", features = ["hooks", "backup"] }
+sha2 = "0.10.9"
 criterion = { version = "0.5.1", features = ["async_tokio"] }
 tokio = { version = "1.53.1", features = ["test-util"] }
 
@@ -92,11 +93,18 @@ name = "with_embedded_lemonade"
 path = "examples/with_embedded_lemonade.rs"
 
 [[example]]
+name = "graph_checkpoint"
+path = "examples/graph_checkpoint/main.rs"
+test = true
+
+[[example]]
 name = "inference_fabric"
 path = "examples/inference_fabric/main.rs"
 test = true
 
 [features]
 default = []
+# Deterministic expiration for cross-crate desktop discovery tests.
+catalog-fixture = []
 # Cross-crate tests of the actual GraphAgent against private loopback fixtures.
 native-search-fixture = []

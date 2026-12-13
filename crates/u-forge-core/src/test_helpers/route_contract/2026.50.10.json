@@ -1,0 +1,513 @@
+[
+  {
+    "adapter": "LemonadeServerCatalog",
+    "method": "GET",
+    "path": "models",
+    "prefixes": "Quad",
+    "request_format": "Raw",
+    "error_format": "Plain",
+    "args": {"show_all":{"in":"Query","required":false,"supported":"available","forwarded":false,"schema":{"type":"boolean"}}},
+    "responses": {
+      "Json": {
+        "type": "object",
+        "required": ["data"],
+        "properties": {
+          "data": {
+            "items": {
+              "type": "object",
+              "required": ["id","checkpoint","recipe","downloaded","source","labels","recipe_options"],
+              "properties": {
+                "id": {"type":"string"},
+                "checkpoint": {"type":"string"},
+                "recipe": {"type":"string"},
+                "downloaded": {"type":"boolean"},
+                "labels": {"items":{"type":"string"},"type":"array"},
+                "recipe_options": {"type":"object"},
+                "source": {"type":"string"},
+                "size": {"type":"number"},
+                "max_context_window": {"type":"integer"}
+              }
+            },
+            "type": "array"
+          }
+        }
+      }
+    }
+  },
+  {
+    "adapter": "LemonadeHealth / LemonadeRuntime",
+    "method": "GET",
+    "path": "health",
+    "prefixes": "Quad",
+    "request_format": "Raw",
+    "error_format": "Plain",
+    "responses": {
+      "Json": {
+        "type": "object",
+        "required": ["status","version","all_models_loaded","max_models"],
+        "properties": {
+          "status": {"const":"ok"},
+          "version": {"type":"string"},
+          "all_models_loaded": {
+            "items": {
+              "type": "object",
+              "required": ["model_name","checkpoint","type","device","recipe","recipe_options","pinned","pid","backend_url"],
+              "properties": {
+                "model_name": {"type":"string"},
+                "type": {"type":"string"},
+                "recipe": {"type":"string"},
+                "device": {"type":"string"},
+                "checkpoint": {"type":"string"},
+                "recipe_options": {"type":"object"},
+                "backend_url": {"type":"string"},
+                "pid": {"type":"integer"},
+                "pinned": {"type":"boolean"},
+                "is_busy": {"type":"boolean"},
+                "is_streaming": {"type":"boolean"},
+                "max_context_window": {"type":"integer"},
+                "launch_command": {"items":{"type":"string"},"type":"array"}
+              }
+            },
+            "type": "array"
+          },
+          "max_models": {"additionalProperties":{"type":"integer"},"type":"object"}
+        }
+      }
+    }
+  },
+  {
+    "adapter": "LemonadeServerCatalog / TopologyObservation",
+    "method": "GET",
+    "path": "system-info",
+    "prefixes": "Quad",
+    "request_format": "Raw",
+    "error_format": "Plain",
+    "responses": {
+      "Json": {
+        "type": "object",
+        "required": ["devices","recipes"],
+        "properties": {
+          "recipes": {
+            "additionalProperties": {
+              "type": "object",
+              "required": ["backends"],
+              "properties": {
+                "backends": {
+                  "additionalProperties": {
+                    "type": "object",
+                    "required": ["devices","state","format"],
+                    "properties": {
+                      "devices": {"items":{"type":"string"},"type":"array"},
+                      "state": {"enum":["installed","update_available","update_required","action_required","installable","unsupported"]},
+                      "format": {"enum":["native","python","container"]},
+                      "message": {"type":"string"},
+                      "action": {"type":"string"},
+                      "version": {"type":"string"}
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "type": "object"
+          },
+          "devices": {
+            "properties": {"amd_gpu":{"type":"array"},"amd_npu":{"type":"object"},"cpu":{"type":"object"},"nvidia_gpu":{"type":"array"}},
+            "type": "object"
+          },
+          "Processor": {"type":"string"},
+          "Physical Memory": {"type":"string"},
+          "OS Version": {"type":"string"}
+        }
+      }
+    }
+  },
+  {
+    "adapter": "ordinary_registration",
+    "method": "GET",
+    "path": "models/{id}",
+    "prefixes": "Quad",
+    "request_format": "Raw",
+    "error_format": "Plain",
+    "args": {"id":{"in":"Path","required":true,"supported":"available","forwarded":false,"schema":{"type":"string","pattern":".+"}}},
+    "responses": {
+      "Json": {
+        "type": "object",
+        "required": ["id","checkpoint","recipe","downloaded"],
+        "properties": {
+          "id": {"type":"string"},
+          "checkpoint": {"type":"string"},
+          "recipe": {"type":"string"},
+          "downloaded": {"type":"boolean"}
+        }
+      }
+    }
+  },
+  {
+    "adapter": "ordinary_alias_target",
+    "method": "GET",
+    "path": "aliases",
+    "prefixes": "Internal",
+    "request_format": "Raw",
+    "error_format": "Plain",
+    "responses": {
+      "Json": {
+        "type": "object",
+        "required": ["aliases"],
+        "properties": {
+          "aliases": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["alias","target","downloaded","recipe"],
+              "properties": {
+                "alias": {"type":"string"},
+                "target": {"type":"string"},
+                "downloaded": {"type":"boolean"},
+                "recipe": {"type":"string"}
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "adapter": "LoadRequest / load_chat_acknowledged",
+    "method": "POST",
+    "path": "load",
+    "prefixes": "Quad",
+    "request_format": "Json",
+    "error_format": "OpenAi",
+    "args": {
+      "model_name": {"in":"JsonBody","required":true,"supported":"available","forwarded":false,"schema":{"type":"string"}},
+      "ctx_size": {"in":"JsonBody","required":false,"supported":"available","forwarded":false,"schema":{"type":["integer","null"]}},
+      "llamacpp_backend": {"in":"JsonBody","required":false,"supported":"available","forwarded":false,"schema":{"type":["string","null"]}},
+      "llamacpp_args": {"in":"JsonBody","required":false,"supported":"available","forwarded":false,"schema":{"type":["string","null"]}}
+    },
+    "responses": {
+      "Json": {
+        "oneOf": [
+          {
+            "properties": {"checkpoint":{"type":"string"},"model_name":{"type":"string"},"recipe":{"type":"string"},"status":{"const":"success"}},
+            "required": ["status","model_name","checkpoint","recipe"],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "errors": [
+      [400,"model_load_refused"],
+      [403,"admin_required"],
+      [404,"model_not_found"],
+      [404,"model_not_supported"],
+      [409,"router_residency_conflict"],
+      [409,"slots_pinned_error"]
+    ]
+  },
+  {
+    "adapter": "UnloadRequest / unload_chat_acknowledged",
+    "method": "POST",
+    "path": "unload",
+    "prefixes": "Quad",
+    "request_format": "OptionalJson",
+    "error_format": "Plain",
+    "args": {"model_name":{"in":"JsonBody","required":false,"supported":"available","forwarded":false,"schema":{"type":"string"}}},
+    "responses": {"Json":{"type":"object","required":["status"],"properties":{"status":{"const":"success"},"model_name":{"type":"string"}}}},
+    "errors": [
+      [404,""]
+    ]
+  },
+  {
+    "adapter": "EmbeddedLiveness",
+    "method": "GET",
+    "path": "/live",
+    "prefixes": "Root",
+    "request_format": "Raw",
+    "error_format": "Plain",
+    "responses": {"Json":{"properties":{"status":{"const":"ok"}},"required":["status"],"type":"object"}}
+  },
+  {
+    "adapter": "LemonadeManagement",
+    "method": "GET",
+    "path": "config",
+    "prefixes": "Internal",
+    "request_format": "Raw",
+    "error_format": "Plain",
+    "responses": {"Json":{"type":"object"}}
+  },
+  {
+    "adapter": "LemonadeManagement",
+    "method": "POST",
+    "path": "set",
+    "prefixes": "Internal",
+    "request_format": "Json",
+    "error_format": "Plain",
+    "args": {"max_loaded_models":{"in":"JsonBody","required":false,"supported":"available","forwarded":false,"schema":{"type":"integer"}}},
+    "responses": {"Json":{}}
+  },
+  {
+    "adapter": "EmbeddedLemonade",
+    "method": "POST",
+    "path": "shutdown",
+    "prefixes": "Internal",
+    "request_format": "Raw",
+    "error_format": "Plain",
+    "responses": {"Json":{}}
+  },
+  {
+    "adapter": "LemonadeManagement",
+    "method": "POST",
+    "path": "install",
+    "prefixes": "Quad",
+    "request_format": "Json",
+    "error_format": "Plain",
+    "args": {
+      "recipe": {"in":"JsonBody","required":false,"supported":"available","forwarded":false,"schema":{"minLength":1,"type":"string"}},
+      "backend": {"in":"JsonBody","required":true,"supported":"available","forwarded":false,"schema":{"minLength":1,"type":"string"}},
+      "stream": {"in":"JsonBody","required":false,"supported":"available","forwarded":false,"schema":{"type":"boolean"}},
+      "subscribe": {"in":"JsonBody","required":false,"supported":"available","forwarded":false,"schema":{"type":"boolean"}}
+    },
+    "responses": {
+      "EventStream": {"type":"object","properties":{"status":{"const":"ok"},"percent":{"type":"number"},"error":{"type":"string"}}},
+      "Json": {}
+    }
+  },
+  {
+    "adapter": "LemonadeManagement",
+    "method": "POST",
+    "path": "pull",
+    "prefixes": "Quad",
+    "request_format": "Json",
+    "error_format": "Plain",
+    "args": {
+      "model_name": {"in":"JsonBody","required":true,"supported":"available","forwarded":false,"schema":{"type":"string"}},
+      "checkpoint": {"in":"JsonBody","required":false,"supported":"available","forwarded":false,"schema":{"type":"string"}},
+      "recipe": {"in":"JsonBody","required":false,"supported":"available","forwarded":false,"schema":{"type":"string"}},
+      "embedding": {"in":"JsonBody","required":false,"supported":"available","forwarded":false,"schema":{"type":"boolean"}},
+      "stream": {"in":"JsonBody","required":false,"supported":"available","forwarded":false,"schema":{"type":"boolean"}},
+      "subscribe": {"in":"JsonBody","required":false,"supported":"available","forwarded":false,"schema":{"type":"boolean"}}
+    },
+    "responses": {
+      "EventStream": {"type":"object","properties":{"status":{"const":"ok"},"percent":{"type":"number"},"error":{"type":"string"}}},
+      "Json": {}
+    }
+  },
+  {
+    "adapter": "ProvisioningSession / parse_download_jobs",
+    "method": "GET",
+    "path": "downloads",
+    "prefixes": "Quad",
+    "request_format": "Raw",
+    "error_format": "Plain",
+    "responses": {
+      "Json": {
+        "items": {
+          "type": "object",
+          "required": ["id","model_name","status","running"],
+          "properties": {
+            "id": {"type":"string"},
+            "model_name": {"type":"string"},
+            "status": {"enum":["downloading","paused","cancelled","completed","error"]},
+            "running": {"type":"boolean"},
+            "file": {"type":"string"},
+            "percent": {"type":"number"},
+            "bytes_total": {"type":"integer"},
+            "bytes_downloaded": {"type":"integer"},
+            "error": {"type":"string"}
+          }
+        },
+        "type": "array"
+      }
+    }
+  },
+  {
+    "adapter": "ProvisioningSession",
+    "method": "POST",
+    "path": "downloads/control",
+    "prefixes": "Quad",
+    "request_format": "Json",
+    "error_format": "Plain",
+    "args": {
+      "id": {"in":"JsonBody","required":true,"supported":"available","forwarded":false,"schema":{"minLength":1,"type":"string"}},
+      "action": {"in":"JsonBody","required":true,"supported":"available","forwarded":false,"schema":{"enum":["pause","cancel","remove"]}}
+    },
+    "responses": {"Json":{"oneOf":[{"properties":{"missing":{"const":true},"status":{"const":"ok"}},"required":["status"],"type":"object"}]}}
+  },
+  {
+    "adapter": "LemonadeChatProvider / GraphAgent",
+    "method": "POST",
+    "path": "chat/completions",
+    "prefixes": "Quad",
+    "request_format": "Json",
+    "error_format": "OpenAi",
+    "args": {
+      "model": {"in":"JsonBody","required":true,"supported":"available","forwarded":false,"schema":{"type":"string"}},
+      "messages": {"in":"JsonBody","required":true,"supported":"available","forwarded":false,"schema":{"type":"array"}},
+      "stream": {"in":"JsonBody","required":false,"supported":"available","forwarded":false,"schema":{"type":"boolean"}},
+      "tools": {"in":"JsonBody","required":false,"supported":"available","forwarded":false,"schema":{"type":"array"}},
+      "tool_choice": {"in":"JsonBody","required":false,"supported":"partial","forwarded":true,"schema":{"type":["string","object"]}},
+      "enable_thinking": {"in":"JsonBody","required":false,"supported":"available","forwarded":false,"schema":{"type":"boolean"}},
+      "max_completion_tokens": {"in":"JsonBody","required":false,"supported":"available","forwarded":true,"schema":{"type":"integer"}},
+      "max_tokens": {"in":"JsonBody","required":false,"supported":"available","forwarded":true,"schema":{"type":"integer"}},
+      "temperature": {"in":"JsonBody","required":false,"supported":"available","forwarded":true,"schema":{"type":"number"}},
+      "top_p": {"in":"JsonBody","required":false,"supported":"available","forwarded":true,"schema":{"type":"number"}},
+      "top_k": {"in":"JsonBody","required":false,"supported":"available","forwarded":true,"schema":{"type":"integer"}},
+      "seed": {"in":"JsonBody","required":false,"supported":"available","forwarded":true,"schema":{"type":"integer"}},
+      "stop": {"in":"JsonBody","required":false,"supported":"available","forwarded":true,"schema":{"type":["string","array"]}},
+      "repeat_penalty": {"in":"JsonBody","required":false,"supported":"available","forwarded":true,"schema":{"type":"number"}},
+      "frequency_penalty": {"in":"JsonBody","required":false,"supported":"available","forwarded":true,"schema":{"type":"number"}}
+    },
+    "responses": {
+      "Json": {
+        "type": "object",
+        "required": ["id","choices"],
+        "properties": {
+          "choices": {
+            "items": {
+              "properties": {
+                "finish_reason": {"type":"string"},
+                "message": {
+                  "properties": {"content":{"type":["string","null"]},"reasoning_content":{"type":"string"},"role":{"const":"assistant"},"tool_calls":{"type":"array"}},
+                  "required": ["role"],
+                  "type": "object"
+                }
+              },
+              "required": ["message","finish_reason"],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "usage": {
+            "type": "object",
+            "required": ["prompt_tokens","completion_tokens","total_tokens"],
+            "properties": {"prompt_tokens":{"type":"integer"},"completion_tokens":{"type":"integer"},"total_tokens":{"type":"integer"}}
+          },
+          "id": {"type":"string"}
+        }
+      },
+      "EventStream": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["id","object","created","model","choices"],
+            "properties": {
+              "choices": {
+                "items": {
+                  "properties": {
+                    "delta": {
+                      "properties": {
+                        "content": {"type":["string","null"]},
+                        "reasoning_content": {"type":["string","null"]},
+                        "role": {"const":"assistant"},
+                        "tool_calls": {"type":"array"}
+                      },
+                      "type": "object"
+                    },
+                    "finish_reason": {"type":["string","null"]},
+                    "index": {"type":"integer"}
+                  },
+                  "required": ["index","delta"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "usage": {"type":"object"},
+              "id": {"type":"string"},
+              "object": {"const":"chat.completion.chunk"},
+              "created": {"type":"integer"},
+              "model": {"type":"string"}
+            }
+          },
+          {"properties":{"error":{"type":["object","string"]}},"required":["error"],"type":"object"}
+        ]
+      }
+    },
+    "undocumented_args": ["min_p","presence_penalty","stream_options"]
+  },
+  {
+    "adapter": "LemonadeProvider",
+    "method": "POST",
+    "path": "embeddings",
+    "prefixes": "Quad",
+    "request_format": "Json",
+    "error_format": "OpenAi",
+    "args": {
+      "model": {"in":"JsonBody","required":true,"supported":"available","forwarded":false,"schema":{"type":"string"}},
+      "input": {"in":"JsonBody","required":true,"supported":"available","forwarded":true,"schema":{"type":["string","array"]}}
+    },
+    "responses": {
+      "Json": {
+        "properties": {
+          "data": {
+            "items": {
+              "properties": {"embedding":{"type":["array","string"]},"index":{"type":"integer"},"object":{"const":"embedding"}},
+              "required": ["object","index","embedding"],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "model": {"type":"string"},
+          "object": {"const":"list"},
+          "usage": {"properties":{"prompt_tokens":{"type":"integer"},"total_tokens":{"type":"integer"}},"type":"object"}
+        },
+        "required": ["object","data","model"],
+        "type": "object"
+      }
+    }
+  },
+  {
+    "adapter": "LemonadeRerankProvider",
+    "method": "POST",
+    "path": "rerank",
+    "prefixes": "Quad",
+    "request_format": "Json",
+    "error_format": "OpenAi",
+    "args": {
+      "model": {"in":"JsonBody","required":true,"supported":"available","forwarded":false,"schema":{"type":"string"}},
+      "query": {"in":"JsonBody","required":true,"supported":"available","forwarded":true,"schema":{"type":"string"}},
+      "documents": {"in":"JsonBody","required":true,"supported":"available","forwarded":true,"schema":{"items":{"type":"string"},"type":"array"}}
+    },
+    "responses": {
+      "Json": {
+        "type": "object",
+        "required": ["results"],
+        "properties": {
+          "results": {
+            "items": {"properties":{"index":{"type":"integer"},"relevance_score":{"type":"number"}},"required":["index","relevance_score"],"type":"object"},
+            "type": "array"
+          }
+        }
+      }
+    },
+    "undocumented_args": ["return_documents","top_n"]
+  },
+  {
+    "adapter": "LemonadeTranscriptionProvider / LemonadeSttProvider",
+    "method": "POST",
+    "path": "audio/transcriptions",
+    "prefixes": "Quad",
+    "request_format": "Form",
+    "error_format": "OpenAi",
+    "args": {
+      "model": {"in":"Form","required":true,"supported":"available","forwarded":false,"schema":{"type":"string"}},
+      "file": {"in":"Form","required":true,"supported":"partial","forwarded":false,"schema":{"format":"binary","type":"string"}},
+      "response_format": {"in":"Form","required":false,"supported":"available","forwarded":false,"schema":{"enum":["json"]}}
+    },
+    "responses": {"Json":{"type":"object","required":["text"],"properties":{"text":{"type":"string"}}}}
+  },
+  {
+    "adapter": "LemonadeTtsProvider",
+    "method": "POST",
+    "path": "audio/speech",
+    "prefixes": "Quad",
+    "request_format": "Json",
+    "error_format": "OpenAi",
+    "args": {
+      "model": {"in":"JsonBody","required":true,"supported":"available","forwarded":false,"schema":{"type":"string"}},
+      "input": {"in":"JsonBody","required":true,"supported":"available","forwarded":false,"schema":{"type":"string"}},
+      "voice": {"in":"JsonBody","required":false,"supported":"partial","forwarded":true,"schema":{"type":"string"}}
+    },
+    "responses": {"Binary":null}
+  }
+]

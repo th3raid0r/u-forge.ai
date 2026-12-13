@@ -7,7 +7,7 @@ use super::{
 use crate::ChatDevice;
 
 mod profiles;
-pub use profiles::{ChatProfile, ChatProfiles};
+pub use profiles::{ChatProfile, ChatProfiles, ChatSelection};
 
 pub(crate) const GUFO: &str = "Qwen4-35B-A3B-Gufo";
 const LOOM: &str = "gemma-4-E4B-it-Loom";

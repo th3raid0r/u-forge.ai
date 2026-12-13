@@ -72,6 +72,10 @@ help:
 	@printf '%s\n' '  make check      Check required targets and run workspace clippy'
 	@printf '%s\n' '  make test       Test serially with one pinned embedded Lemonade server'
 	@printf '%s\n' '  make test-ci    Test serially without provisioning or Lemonade tests'
+	@printf '%s\n' '  make check-lemonade-routes       Check the owned runtime pin (see BUILD.md)'
+	@printf '%s\n' '  make test-route-contract         Test pin comparison offline'
+	@printf '%s\n' '  make graph-checkpoint            ACTION=backup|restore SOURCE_DIR=... DEST_DIR=... (see BUILD.md)'
+	@printf '%s\n' '  make test-graph-checkpoint       Drill offline recovery in disposable directories'
 	@printf '%s\n' '  make fmt        Format the workspace'
 	@printf '%s\n' '  make fmt-check  Verify workspace formatting'
 	@printf '%s\n' '  make clippy     Run strict workspace clippy'
@@ -112,6 +116,29 @@ test:
 
 test-ci:
 	$(call run_tests,workspace,$(CI_OFFLINE_ENV) $(CARGO) test --workspace -- --test-threads=$(TEST_THREADS) $(CI_LEMONADE_TEST_FILTERS))
+
+.PHONY: graph-checkpoint test-graph-checkpoint
+# Export literal paths: recursive Make expansion would turn Campaign$2 into Campaign.
+graph-checkpoint: override export SOURCE_DIR := $(value SOURCE_DIR)
+graph-checkpoint: override export DEST_DIR := $(value DEST_DIR)
+graph-checkpoint:
+	@$(CI_OFFLINE_ENV) $(CARGO) run --offline --locked --quiet -p u-forge-core --example graph_checkpoint -- "$${ACTION:?set ACTION=backup or restore}" "$${SOURCE_DIR:?set SOURCE_DIR}" "$${DEST_DIR:?set DEST_DIR}"
+
+test-graph-checkpoint:
+	@args="$$( $(MAKE) --no-print-directory graph-checkpoint ACTION=backup \
+		SOURCE_DIR='Campaign$$2' DEST_DIR='Backup $$1' "CARGO=printf '%s\n'" )" && \
+		test "$$(tail -n 2 <<<"$$args")" = "$$(printf '%s\n' 'Campaign$$2' 'Backup $$1')"
+	$(call run_tests,offline graph checkpoint,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --example graph_checkpoint)
+	$(call run_silent,graph checkpoint lint,$(CI_OFFLINE_ENV) $(CARGO) clippy --offline --locked -p u-forge-core --example graph_checkpoint -- -D warnings)
+
+.PHONY: check-lemonade-routes test-route-contract
+test-route-contract:
+	$(call run_tests,offline route contracts,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --lib test_helpers::route_contract)
+
+check-lemonade-routes:
+	@test "$$(uname -sm)" = "Linux x86_64" || { echo 'Requires x86_64 Linux' >&2; exit 2; }
+	@test -d "$${UFORGE_ROUTE_RUNTIME:?set the pinned runtime directory (see BUILD.md)}"
+	@$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked --quiet -p u-forge-core --lib lemonade::management::route_contract::owned_pin -- --ignored --exact --nocapture
 
 _test-with-embedded-lemonade:
 	@test "$${UFORGE_INTEGRATION_TESTS:-}" = require || { printf '%s\n' 'internal test target requires the embedded Lemonade runner' >&2; exit 2; }
