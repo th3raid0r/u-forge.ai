@@ -5,7 +5,7 @@ use rusqlite::{
     Connection, OpenFlags,
     backup::{Backup, StepResult},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -29,7 +29,7 @@ const AUTHORITATIVE: &[&str] = &[
 ];
 const INDEXES: &[&str] = &["chunks_fts", "chunks_vec", "chunks_vec_hq"];
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct Widths {
     pub embedding_dimensions: usize,
     pub high_quality_embedding_dimensions: usize,
@@ -71,6 +71,28 @@ fn manifest(image: &Path, settings: &Widths) -> Result<Value> {
     }))
 }
 
+fn verify_checkpoint(directory: &Path) -> Result<Widths> {
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        ensure!(
+            entry.file_type()?.is_file()
+                && matches!(entry.file_name().to_str(), Some(IMAGE | MANIFEST)),
+            "expected only manifest.json and snapshot.sqlite"
+        );
+    }
+    let declared: Value = serde_json::from_reader(File::open(directory.join(MANIFEST))?)?;
+    ensure!(declared["version"] == 1, "unsupported checkpoint format");
+    let widths =
+        serde_json::from_value(declared["storage"].clone()).context("missing storage settings")?;
+    // Verify the sealed bytes before SQLite opens the file. In particular, do
+    // not close an independent file descriptor over a SQLite read transaction.
+    ensure!(
+        declared == manifest(&directory.join(IMAGE), &widths)?,
+        "checkpoint digest or manifest mismatch"
+    );
+    Ok(widths)
+}
+
 fn settings(db: &Connection) -> Result<Widths> {
     for table in AUTHORITATIVE
         .iter()
@@ -105,7 +127,7 @@ fn settings(db: &Connection) -> Result<Widths> {
 fn transfer(
     source: &Path,
     stage: &Path,
-    declared: Option<Value>,
+    expected: Option<Widths>,
     mut on_progress: impl FnMut() -> Result<()>,
 ) -> Result<Widths> {
     let mut input = Connection::open_with_flags(
@@ -120,10 +142,10 @@ fn transfer(
         // checkpoint the writer or restart indefinitely if another lock wins.
         let snapshot = input.transaction()?;
         widths = settings(&snapshot)?;
-        if let Some(declared) = declared {
+        if let Some(expected) = expected {
             ensure!(
-                declared == manifest(source, &widths)?,
-                "checkpoint digest or manifest mismatch"
+                expected == widths,
+                "checkpoint settings differ from graph metadata"
             );
         }
         let backup = Backup::new(&snapshot, &mut output)?;
@@ -148,13 +170,9 @@ fn transfer(
     Ok(widths)
 }
 
-pub fn run(
-    action: Action,
-    source: &Path,
-    destination: &Path,
-    on_progress: impl FnMut() -> Result<()>,
-) -> Result<Widths> {
-    let source = source.canonicalize().context("missing source directory")?;
+// Reserve a *new* directory atomically. An interrupted operation may leave
+// debris here, but never a partial manifest or a partial working graph.
+fn reserve_destination(source: &Path, destination: &Path) -> Result<()> {
     let parent = destination
         .parent()
         .context("expected a fresh destination directory")?;
@@ -164,36 +182,31 @@ pub fn run(
         parent
     };
     ensure!(
-        !parent.canonicalize()?.starts_with(&source),
+        !parent.canonicalize()?.starts_with(source),
         "destination must be outside the source"
     );
-    let (input, output) = match action {
-        Action::Backup => (GRAPH, IMAGE),
-        Action::Restore => (IMAGE, GRAPH),
-    };
-    let input = source.join(input);
-    let declared = if matches!(action, Action::Restore) {
-        ensure!(
-            fs::read_dir(&source)?.count() == 2,
-            "expected only manifest.json and snapshot.sqlite"
-        );
-        let value: Value = serde_json::from_reader(File::open(source.join(MANIFEST))?)?;
-        ensure!(value["version"] == 1, "unsupported checkpoint format");
-        Some(value)
-    } else {
-        None
-    };
-
-    // Reserve a *new* directory atomically. An interrupted operation may leave
-    // debris here, but never a partial manifest or a partial working graph.
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder
         .create(destination)
-        .context("destination must be a new directory")?;
+        .context("destination must be a new directory")
+}
+
+pub fn run(
+    action: Action,
+    source: &Path,
+    destination: &Path,
+    on_progress: impl FnMut() -> Result<()>,
+) -> Result<Widths> {
+    let source = source.canonicalize().context("missing source directory")?;
+    let (input, output, expected) = match action {
+        Action::Backup => (GRAPH, IMAGE, None),
+        Action::Restore => (IMAGE, GRAPH, Some(verify_checkpoint(&source)?)),
+    };
+    reserve_destination(&source, destination)?;
     let stage = tempfile::tempdir_in(destination.canonicalize()?)?;
-    let widths = transfer(&input, stage.path(), declared, on_progress)?;
+    let widths = transfer(&source.join(input), stage.path(), expected, on_progress)?;
     let staged = TempPath::try_from_path(stage.path().join(GRAPH))?;
     if matches!(action, Action::Restore) {
         // Only the isolated restore can go through the ordinary graph opener.

@@ -40,6 +40,10 @@ fn committed_wal_edit_restores_with_identity_and_offline_fts() -> Result<()> {
     let db = world.join(GRAPH);
     let wal = world.join("knowledge.db-wal");
     let observer = Connection::open(&db)?;
+    observer.execute(
+        "INSERT INTO pending_import_index(object_id, ticket) VALUES (?1, ?2)",
+        rusqlite::params![a.id.to_string(), &[7u8; 16]],
+    )?;
     observer.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
     assert_eq!(fs::metadata(&wal)?.len(), 0);
     let main_before = fs::read(&db)?;
@@ -67,6 +71,12 @@ fn committed_wal_edit_restores_with_identity_and_offline_fts() -> Result<()> {
     let widths = run(Action::Restore, &checkpoint, &restored, || Ok(()))?;
     assert_eq!(fs::read_dir(&restored)?.count(), 1);
     let graph = widths.open(&restored)?;
+    let ticket: Vec<u8> = Connection::open(restored.join(GRAPH))?.query_row(
+        "SELECT ticket FROM pending_import_index WHERE object_id = ?1",
+        [a.id.to_string()],
+        |row| row.get(0),
+    )?;
+    assert_eq!(ticket, [7u8; 16]);
     assert_eq!(graph.find_by_name_only("Echo")?.len(), 2);
     for node in [&a, &b] {
         assert_eq!(json!(graph.get_object(node.id)?), json!(node));
@@ -255,6 +265,10 @@ fn rejects_truncated_or_changed_manifest_and_modified_image() -> Result<()> {
         reject(name);
     }
     fs::write(&marker, bytes)?;
+    let unexpected = checkpoint.join("snapshot.sqlite-wal");
+    fs::write(&unexpected, "not part of the sealed image")?;
+    reject("unexpected sidecar");
+    fs::remove_file(unexpected)?;
     // Still valid SQLite with identical widths; only the digest distinguishes it.
     Connection::open(checkpoint.join(IMAGE))?.execute_batch("PRAGMA user_version=42")?;
     reject("modified image");
