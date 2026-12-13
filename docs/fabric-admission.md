@@ -228,6 +228,16 @@ and actual backend identity and validate success, truncation and owned teardown
 on the chosen live route before enabling it. No application-wide exclusion or
 interactive overlap is claimed.
 
+### Owned runtime proof boundary
+
+Exercise the staged CPU route on a private `EmbeddedLemonade` launch before
+cutover. A launcher identity, a verified executing router, and evidence of
+the actual CPU child are separate requirements. An `Embedded` connection
+flag, a version string, and a loopback address do not establish any of them.
+Embedding forwarding equivalence does not establish chat terminal semantics.
+An ambiguous exchange must retain its exact fence through any owned teardown;
+no process replacement or readiness check can clear it by scope.
+
 ## Added-stream-stall policy
 
 The 25 ms per-operation and 50 ms semantic-plus-rerank limits are estimates
