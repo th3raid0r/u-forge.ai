@@ -24,6 +24,20 @@ pub struct SystemDeviceInfo {
     pub vram_gb: Option<f64>,
     #[serde(default)]
     pub name: String,
+    pub integrated: Option<bool>,
+    pub pci_bus_id: Option<String>,
+    pub uuid: Option<String>,
+    pub error: Option<String>,
+}
+
+impl SystemDeviceInfo {
+    pub(super) fn is_xdna(&self) -> bool {
+        self.available
+            && self.error.as_ref().is_none_or(String::is_empty)
+            && ["xdna", "xdna1", "xdna2"]
+                .iter()
+                .any(|family| self.family.eq_ignore_ascii_case(family))
+    }
 }
 
 /// Device identity reported by Lemonade, independently of engine installation.
@@ -43,6 +57,10 @@ impl AmdDevices {
                 None => raw
                     .pointer("/devices/amd_igpu")
                     .and_then(parse)
+                    .map(|mut device: SystemDeviceInfo| {
+                        device.integrated = Some(true);
+                        device
+                    })
                     .into_iter()
                     .collect(),
             },
@@ -50,13 +68,7 @@ impl AmdDevices {
     }
 
     pub fn has_xdna(&self) -> bool {
-        self.npu.as_ref().is_some_and(|n| {
-            n.available
-                && matches!(
-                    n.family.to_ascii_lowercase().as_str(),
-                    "xdna" | "xdna1" | "xdna2"
-                )
-        })
+        self.npu.as_ref().is_some_and(SystemDeviceInfo::is_xdna)
     }
 }
 

@@ -16,6 +16,7 @@ use tracing::info;
 
 use super::client::{LemonadeConnection, LemonadeHttpClient};
 use super::system_info::AmdDevices;
+use super::topology::{LemonadeTopology, TopologyObservation};
 
 // ── Wire-format helpers ───────────────────────────────────────────────────────
 
@@ -175,6 +176,8 @@ pub struct LemonadeServerCatalog {
     pub backends: Vec<InstalledBackend>,
     /// Physical device evidence; not derived from installed backend targets.
     pub amd_devices: AmdDevices,
+    /// Serving runtime's physical inventory observation, separate from legacy slots.
+    pub topology_observation: TopologyObservation,
     /// Models currently loaded and serving requests, from `/health`.
     pub loaded: Vec<LoadedModel>,
     /// Processor description string from `/system-info`.
@@ -203,6 +206,7 @@ impl LemonadeServerCatalog {
 
     pub async fn discover_with_connection(connection: Arc<LemonadeConnection>) -> Result<Self> {
         let total_start = std::time::Instant::now();
+        let ownership = connection.ownership();
         let client = LemonadeHttpClient::from_connection(connection);
         let base = client.base_url.clone();
 
@@ -286,7 +290,9 @@ impl LemonadeServerCatalog {
             .collect();
 
         let system_info_error = sysinfo_result.as_ref().err().map(ToString::to_string);
-        let (backends, processor, memory_gb, amd_devices) = sysinfo_result.unwrap_or_default();
+        let (backends, processor, memory_gb, amd_devices, devices) =
+            sysinfo_result.unwrap_or_default();
+        let topology_observation = devices.with_context(ownership, total_start);
         let server_version = health_resp
             .as_ref()
             .and_then(|health| health.version.clone());
@@ -311,6 +317,7 @@ impl LemonadeServerCatalog {
         Ok(Self {
             base_url: base,
             amd_devices,
+            topology_observation,
             models,
             backends,
             loaded,
@@ -324,6 +331,12 @@ impl LemonadeServerCatalog {
                 system_info: system_info_error,
             },
         })
+    }
+
+    /// Inspect physical inventory and route eligibility without another request.
+    /// To recheck, discover a new catalog using the same serving connection.
+    pub fn topology(&self) -> LemonadeTopology<'_> {
+        LemonadeTopology::new(self)
     }
 
     /// Returns `true` if the given recipe/backend is installed
@@ -386,7 +399,13 @@ impl LemonadeServerCatalog {
     /// Read hardware identity and backend availability from the same snapshot.
     async fn fetch_system_info(
         client: &LemonadeHttpClient,
-    ) -> Result<(Vec<InstalledBackend>, String, f64, AmdDevices)> {
+    ) -> Result<(
+        Vec<InstalledBackend>,
+        String,
+        f64,
+        AmdDevices,
+        TopologyObservation,
+    )> {
         let raw: serde_json::Value = client.get_json("/system-info").await?;
 
         let processor = raw
@@ -457,12 +476,9 @@ impl LemonadeServerCatalog {
             }
         }
 
-        Ok((
-            backends,
-            processor,
-            memory_gb,
-            AmdDevices::from_system_info(&raw),
-        ))
+        let amd_devices = AmdDevices::from_system_info(&raw);
+        let observation = TopologyObservation::from_system_info(&raw, &amd_devices);
+        Ok((backends, processor, memory_gb, amd_devices, observation))
     }
 }
 
@@ -646,7 +662,13 @@ mod tests {
                     request.contains("authorization: Bearer test-key")
                         || request.contains("Authorization: Bearer test-key")
                 );
-                let path = request.split_whitespace().nth(1).unwrap().to_string();
+                let mut parts = request.split_whitespace();
+                assert_eq!(
+                    parts.next(),
+                    Some("GET"),
+                    "discovery never mutates the runtime"
+                );
+                let path = parts.next().unwrap().to_owned();
                 paths.push(path.clone());
                 let (status, body) = match path.as_str() {
                     "/v1/models?show_all=true" => (
@@ -655,7 +677,7 @@ mod tests {
                     ),
                     "/v1/system-info" => (
                         "200 OK",
-                        r#"{"cpu":{"name":"Test CPU"},"devices":{"amd_gpu":[{"available":true,"family":"gfx1151"}],"amd_npu":{"available":true,"family":"XDNA2"}},"recipes":{},"future_field":true}"#,
+                        r#"{"cpu":{"name":"Test CPU"},"devices":{"cpu":{"available":true},"amd_gpu":[{"available":true,"family":"gfx1151","integrated":true,"pci_bus_id":"0000:c3:00.0"}],"amd_npu":{"available":true,"family":"XDNA2"}},"recipes":{},"future_field":true}"#,
                     ),
                     "/v1/health" => ("503 Service Unavailable", r#"{"error":"warming"}"#),
                     _ => panic!("unexpected path {path}"),
@@ -702,6 +724,22 @@ mod tests {
                 .is_some_and(|error| error.contains("503"))
         );
         assert!(catalog.diagnostics.system_info.is_none());
+        let topology = catalog.topology();
+        assert_eq!(topology.server().api_base(), format!("http://{address}/v1"));
+        assert_eq!(
+            topology.ownership(),
+            Some(super::super::LemonadeOwnership::External)
+        );
+        assert_eq!(
+            topology.devices().len(),
+            3,
+            "inventory is independent of engine install or health"
+        );
+        assert!(topology.devices().into_iter().all(|device| {
+            device.fabric.is_some_and(|fabric| {
+                fabric.memory == super::super::topology::MemoryFabric::HostRam
+            })
+        }));
     }
 
     // ── Integration test (requires running Lemonade Server) ───────────────────

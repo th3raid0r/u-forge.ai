@@ -1,0 +1,577 @@
+//! Evidence from the serving Lemonade catalog, not from the client host.
+//!
+//! Physical inventory and possible placement are descriptive. Only an admission
+//! claim can authorize overlap, and this adapter issues server-exclusive claims
+//! until load, request routing, and material memory use can all be verified.
+
+use std::{
+    collections::BTreeSet,
+    time::{Duration, Instant},
+};
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use super::{
+    Capability, LemonadeOwnership, LemonadeServerCatalog,
+    catalog::CatalogModel,
+    system_info::{AmdDevices, SystemDeviceInfo},
+};
+
+const MAX_SNAPSHOT_AGE: Duration = Duration::from_secs(30);
+
+#[cfg(test)]
+#[path = "topology_tests.rs"]
+mod tests;
+
+/// The normalized serving API endpoint. Not a host fingerprint: different URLs
+/// may be aliases or may point to processes sharing the same host.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ServerScope(String);
+
+impl ServerScope {
+    pub fn api_base(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A physical memory domain as reported/inferred from serving-host inventory.
+/// IDs are scoped to the runtime; do not persist them across service restarts.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PhysicalFabricId {
+    pub server: ServerScope,
+    pub memory: MemoryFabric,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum MemoryFabric {
+    HostRam,
+    DedicatedVram(AdapterId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AdapterId {
+    PciBus(String),
+    AmdUuid(String),
+    NvidiaUuid(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DeviceKind {
+    Cpu,
+    AmdGpu,
+    NvidiaGpu,
+    MetalGpu,
+    XdnaNpu,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeviceInstance {
+    HostCpu,
+    MetalGpu,
+    XdnaNpu,
+    Adapter(AdapterId),
+    Unidentified,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InventoryDevice {
+    pub kind: DeviceKind,
+    pub instance: DeviceInstance,
+    pub family: String,
+    pub fabric: Option<PhysicalFabricId>,
+}
+
+/// Freshness of the *client's observation*. Upstream caches physical device
+/// detection without exposing a timestamp; even `Reported` isn't a live probe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InventoryStatus {
+    Missing,
+    Stale,
+    Reported,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TopologyObservation {
+    ownership: Option<LemonadeOwnership>,
+    snapshot_started_at: Option<Instant>,
+    devices: Vec<(DeviceKind, SystemDeviceInfo)>,
+}
+
+impl TopologyObservation {
+    pub(super) fn from_system_info(raw: &Value, amd: &AmdDevices) -> Self {
+        let Some(devices) = raw.get("devices").and_then(Value::as_object) else {
+            return Self::default();
+        };
+        let mut result = Self::default();
+        result.devices.extend(
+            amd.gpus
+                .iter()
+                .cloned()
+                .map(|gpu| (DeviceKind::AmdGpu, gpu)),
+        );
+        result.devices.extend(
+            amd.npu
+                .iter()
+                .cloned()
+                .map(|npu| (DeviceKind::XdnaNpu, npu)),
+        );
+        for (key, kind) in [
+            ("cpu", DeviceKind::Cpu),
+            ("nvidia_gpu", DeviceKind::NvidiaGpu),
+            ("metal", DeviceKind::MetalGpu),
+        ] {
+            if let Some(value) = devices.get(key) {
+                let rows = value
+                    .as_array()
+                    .map_or_else(|| std::slice::from_ref(value), Vec::as_slice);
+                result.devices.extend(rows.iter().filter_map(|row| {
+                    SystemDeviceInfo::deserialize(row)
+                        .ok()
+                        .map(|device| (kind, device))
+                }));
+            }
+        }
+        result
+    }
+
+    pub(super) fn with_context(
+        mut self,
+        ownership: LemonadeOwnership,
+        started_at: Instant,
+    ) -> Self {
+        self.ownership = Some(ownership);
+        self.snapshot_started_at = Some(started_at);
+        self
+    }
+
+    fn is_stale(&self) -> bool {
+        self.snapshot_started_at
+            .is_some_and(|start| start.elapsed() > MAX_SNAPSHOT_AGE)
+    }
+}
+
+fn pci_bus_id(value: &str) -> Option<AdapterId> {
+    let bytes = value.as_bytes();
+    (bytes.len() == 12
+        && bytes.iter().enumerate().all(|(index, byte)| match index {
+            4 | 7 => *byte == b':',
+            10 => *byte == b'.',
+            _ => byte.is_ascii_hexdigit(),
+        }))
+    .then(|| AdapterId::PciBus(value.to_ascii_lowercase()))
+}
+
+impl SystemDeviceInfo {
+    fn physical_device(
+        &self,
+        kind: DeviceKind,
+        server: &ServerScope,
+        apple_silicon: bool,
+    ) -> Option<InventoryDevice> {
+        if !self.available || self.error.as_ref().is_some_and(|error| !error.is_empty()) {
+            return None;
+        }
+        let assigned_uuid = || {
+            self.uuid
+                .as_ref()
+                .filter(|uuid| uuid.starts_with("GPU-") && uuid.len() > 4)
+                .cloned()
+        };
+        let bus = || self.pci_bus_id.as_deref().and_then(pci_bus_id);
+        let instance = match kind {
+            DeviceKind::Cpu => DeviceInstance::HostCpu,
+            DeviceKind::MetalGpu => DeviceInstance::MetalGpu,
+            DeviceKind::XdnaNpu if self.is_xdna() => DeviceInstance::XdnaNpu,
+            DeviceKind::XdnaNpu => return None,
+            DeviceKind::AmdGpu => bus()
+                .or_else(|| assigned_uuid().map(AdapterId::AmdUuid))
+                .map_or(DeviceInstance::Unidentified, DeviceInstance::Adapter),
+            DeviceKind::NvidiaGpu => bus()
+                .or_else(|| assigned_uuid().map(AdapterId::NvidiaUuid))
+                .map_or(DeviceInstance::Unidentified, DeviceInstance::Adapter),
+        };
+        let memory = match (kind, &instance, self.integrated) {
+            (DeviceKind::Cpu | DeviceKind::XdnaNpu, _, _)
+            | (DeviceKind::AmdGpu, _, Some(true)) => Some(MemoryFabric::HostRam),
+            (DeviceKind::MetalGpu, _, _) if apple_silicon => Some(MemoryFabric::HostRam),
+            (DeviceKind::AmdGpu, DeviceInstance::Adapter(id), Some(false))
+            // The pinned API's NVIDIA inventory reports discrete adapters.
+            | (DeviceKind::NvidiaGpu, DeviceInstance::Adapter(id), None | Some(false)) => {
+                Some(MemoryFabric::DedicatedVram(id.clone()))
+            }
+            _ => None,
+        };
+        Some(InventoryDevice {
+            kind,
+            instance,
+            family: self.family.clone(),
+            fabric: memory.map(|memory| PhysicalFabricId {
+                server: server.clone(),
+                memory,
+            }),
+        })
+    }
+}
+
+/// `devices` in `/system-info` says which classes a backend supports, not
+/// which devices a request uses. `Installed` alone is not route eligibility.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackendState {
+    Missing,
+    Stale,
+    Installed,
+    Installable,
+    UpdateRequired,
+    ActionRequired,
+    Unsupported,
+    Unrecognized,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BindingLimitation {
+    /// Device selection can affect load, but inference only addresses a model
+    /// name; the router replaces rather than adds a changed same-name instance.
+    ModelNameRouting,
+    UnverifiedServerContract,
+}
+
+/// Never a grant of concurrency. Includes host RAM for possible CPU offload,
+/// staging, or fallback even when an accelerator has dedicated memory.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EffectivePlacement {
+    pub possible_fabrics: BTreeSet<PhysicalFabricId>,
+    pub evidence: PlacementEvidence,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PlacementEvidence {
+    #[default]
+    Unknown,
+    /// Derived from compatible inventory; no effective memory trace.
+    InventoryEstimate,
+    /// Candidates include an unidentifiable device or unknown memory type.
+    IncompleteInventory,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FabricClaim {
+    /// The whole set of fabrics that may be on the serving host, including
+    /// unobserved ones. No partial-set claim is issued by this runtime adapter.
+    ServerExclusive {
+        server: ServerScope,
+        limitation: BindingLimitation,
+    },
+}
+
+impl FabricClaim {
+    pub fn server(&self) -> &ServerScope {
+        match self {
+            Self::ServerExclusive { server, .. } => server,
+        }
+    }
+    pub fn limitation(&self) -> BindingLimitation {
+        match self {
+            Self::ServerExclusive { limitation, .. } => *limitation,
+        }
+    }
+
+    /// This adapter currently only emits server-exclusive claims. Different
+    /// endpoints do not establish disjoint hosts, so do not exempt aliases.
+    pub fn conflicts_with(&self, _other: &Self) -> bool {
+        true
+    }
+
+    /// An exclusive claim also blocks any specific pool that may be on this
+    /// host; it is not a separate "unknown" fabric ID. Distinct endpoints
+    /// cannot prove the fabric is on a different host.
+    pub fn conflicts_with_fabric(&self, _other: &PhysicalFabricId) -> bool {
+        true
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecutionTarget<'a> {
+    pub recipe: &'a str,
+    pub backend: &'a str,
+    /// Simultaneous requirements beyond the backend's advertised alternatives.
+    pub required_devices: &'static [DeviceKind],
+    /// Compatible available inventory, not instances bound to this request.
+    pub candidate_devices: Vec<InventoryDevice>,
+    pub placement: EffectivePlacement,
+    /// Health's model-name-scoped, coarse device string and load selector, not
+    /// an instance handle or a report of weight/KV/scratch memory placement.
+    pub resident_profile: Option<ResidentPlacement<'a>>,
+    pub claim: FabricClaim,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResidentPlacement<'a> {
+    pub device_classes: &'a str,
+    pub requested_device_selector: Option<&'a str>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ineligibility {
+    ModelNotListed,
+    CapabilityNotAdvertised,
+    WeightsNotDownloaded,
+    BackendNotInstalled,
+    NoConfirmedBackendDevices,
+    MissingRequiredDevice(DeviceKind),
+}
+
+#[derive(Debug, Clone)]
+pub struct TargetEligibility<'a> {
+    pub target: Option<ExecutionTarget<'a>>,
+    pub downloaded: Option<bool>,
+    pub backend_state: BackendState,
+    pub reasons: Vec<Ineligibility>,
+}
+
+impl TargetEligibility<'_> {
+    /// Catalog-level eligibility for serial use, not a guarantee that load
+    /// succeeds or that an embedding matches a particular stored vector space.
+    pub fn eligible_for_serial(&self) -> bool {
+        self.reasons.is_empty()
+    }
+}
+
+/// Pure read-only view over one catalog. No OS probes and no additional HTTP.
+pub struct LemonadeTopology<'a> {
+    catalog: &'a LemonadeServerCatalog,
+}
+
+impl<'a> LemonadeTopology<'a> {
+    pub(super) fn new(catalog: &'a LemonadeServerCatalog) -> Self {
+        Self { catalog }
+    }
+
+    pub fn server(&self) -> ServerScope {
+        ServerScope(self.catalog.base_url.clone())
+    }
+
+    pub fn ownership(&self) -> Option<LemonadeOwnership> {
+        self.catalog.topology_observation.ownership
+    }
+
+    pub fn inventory_status(&self) -> InventoryStatus {
+        let observation = &self.catalog.topology_observation;
+        if observation.devices.is_empty() {
+            InventoryStatus::Missing
+        } else if observation.is_stale() {
+            InventoryStatus::Stale
+        } else {
+            InventoryStatus::Reported
+        }
+    }
+
+    pub fn devices(&self) -> Vec<InventoryDevice> {
+        if self.inventory_status() != InventoryStatus::Reported {
+            return Vec::new();
+        }
+        let server = self.server();
+        let reported = &self.catalog.topology_observation.devices;
+        let apple_silicon = reported
+            .iter()
+            .any(|(kind, cpu)| *kind == DeviceKind::Cpu && cpu.available && cpu.family == "arm64");
+        reported
+            .iter()
+            .filter_map(|(kind, device)| device.physical_device(*kind, &server, apple_silicon))
+            .collect()
+    }
+
+    pub fn exclusive_claim(&self) -> FabricClaim {
+        let limitation = if self.catalog.server_version.as_deref() == Some("2026.50.10") {
+            BindingLimitation::ModelNameRouting
+        } else {
+            BindingLimitation::UnverifiedServerContract
+        };
+        FabricClaim::ServerExclusive {
+            server: self.server(),
+            limitation,
+        }
+    }
+
+    /// Explain one exact model/capability/backend candidate. This does not
+    /// select a preferred device or load anything on the serving runtime.
+    pub fn assess(
+        &self,
+        model_id: &str,
+        capability: Capability,
+        backend: &'a str,
+    ) -> TargetEligibility<'a> {
+        let Some(model) = self
+            .catalog
+            .models
+            .iter()
+            .find(|model| model.id == model_id)
+        else {
+            return TargetEligibility {
+                target: None,
+                downloaded: None,
+                backend_state: BackendState::Missing,
+                reasons: vec![Ineligibility::ModelNotListed],
+            };
+        };
+        let advertised = self
+            .catalog
+            .backends
+            .iter()
+            .find(|entry| entry.recipe == model.recipe && entry.backend == backend);
+        let state = match (
+            self.catalog.topology_observation.is_stale(),
+            advertised.map(|entry| entry.state.as_str()),
+        ) {
+            (_, None) => BackendState::Missing,
+            (true, _) => BackendState::Stale,
+            (_, Some("installed")) => BackendState::Installed,
+            (_, Some("installable")) => BackendState::Installable,
+            (_, Some("update_required")) => BackendState::UpdateRequired,
+            (_, Some("action_required")) => BackendState::ActionRequired,
+            (_, Some("unsupported")) => BackendState::Unsupported,
+            _ => BackendState::Unrecognized,
+        };
+        let mut reasons = Vec::new();
+        if !supports(model, capability) {
+            reasons.push(Ineligibility::CapabilityNotAdvertised);
+        }
+        if !model.downloaded {
+            reasons.push(Ineligibility::WeightsNotDownloaded);
+        }
+        if state != BackendState::Installed {
+            reasons.push(Ineligibility::BackendNotInstalled);
+        }
+
+        let required_devices: &[_] = if model.recipe == "gufo" {
+            &[DeviceKind::AmdGpu, DeviceKind::XdnaNpu]
+        } else {
+            &[]
+        };
+        let allowed = |kind| {
+            advertised.is_some_and(|entry| {
+                entry.devices.iter().any(|key| {
+                    matches!(
+                        (kind, key.as_str()),
+                        (DeviceKind::Cpu, "cpu")
+                            | (DeviceKind::AmdGpu, "amd_gpu" | "amd_igpu")
+                            | (DeviceKind::NvidiaGpu, "nvidia_gpu")
+                            | (DeviceKind::MetalGpu, "metal")
+                            | (DeviceKind::XdnaNpu, "amd_npu")
+                    )
+                })
+            })
+        };
+        // Gufo advertises AMD GPU support, not its NPU requirement. On a
+        // mixed host only the supported AMD family is a Gufo candidate.
+        let devices: Vec<_> = self
+            .devices()
+            .into_iter()
+            .filter(|device| {
+                (allowed(device.kind) || required_devices.contains(&device.kind))
+                    && (model.recipe != "gufo"
+                        || device.kind != DeviceKind::AmdGpu
+                        || device.family == "gfx1151")
+            })
+            .collect();
+        if !devices.iter().any(|device| allowed(device.kind)) {
+            reasons.push(Ineligibility::NoConfirmedBackendDevices);
+        }
+        for &kind in required_devices {
+            if !devices.iter().any(|device| device.kind == kind) {
+                reasons.push(Ineligibility::MissingRequiredDevice(kind));
+            }
+        }
+
+        let claim = self.exclusive_claim();
+        let placement = if devices.is_empty() {
+            EffectivePlacement::default()
+        } else {
+            let mut fabrics: BTreeSet<_> = devices
+                .iter()
+                .filter_map(|device| device.fabric.clone())
+                .collect();
+            fabrics.insert(PhysicalFabricId {
+                server: claim.server().clone(),
+                memory: MemoryFabric::HostRam,
+            });
+            let evidence = if devices.iter().all(|device| device.fabric.is_some()) {
+                PlacementEvidence::InventoryEstimate
+            } else {
+                PlacementEvidence::IncompleteInventory
+            };
+            EffectivePlacement {
+                possible_fabrics: fabrics,
+                evidence,
+            }
+        };
+
+        TargetEligibility {
+            target: Some(ExecutionTarget {
+                recipe: &model.recipe,
+                backend,
+                required_devices,
+                candidate_devices: devices,
+                placement,
+                resident_profile: self.resident_placement(model, backend),
+                claim,
+            }),
+            downloaded: Some(model.downloaded),
+            backend_state: state,
+            reasons,
+        }
+    }
+
+    fn resident_placement(
+        &self,
+        model: &CatalogModel,
+        backend: &str,
+    ) -> Option<ResidentPlacement<'a>> {
+        if self.catalog.topology_observation.is_stale() {
+            return None;
+        }
+        let mut loaded = self
+            .catalog
+            .loaded
+            .iter()
+            .filter(|resident| resident.model_name == model.id);
+        let resident = loaded.next()?;
+        if loaded.next().is_some() || resident.recipe != model.recipe {
+            return None;
+        }
+        let backend_confirmed = match resident.recipe.as_str() {
+            "gufo" => backend == "rocm",
+            "flm" => backend == "npu",
+            "loom" => backend == "hrx",
+            recipe => {
+                resident
+                    .recipe_options
+                    .get(format!("{recipe}_backend"))
+                    .and_then(Value::as_str)
+                    == Some(backend)
+            }
+        };
+        backend_confirmed.then(|| ResidentPlacement {
+            device_classes: &resident.device,
+            requested_device_selector: resident
+                .recipe_options
+                .get(format!("{}_device", resident.recipe))
+                .and_then(Value::as_str),
+        })
+    }
+}
+
+fn supports(model: &CatalogModel, capability: Capability) -> bool {
+    let has = |label: &str| model.labels.contains(label);
+    match capability {
+        Capability::Embedding => has("embeddings"),
+        Capability::Transcription => {
+            !has("tts")
+                && model.recipe != "kokoro"
+                && (has("audio") || has("transcription") || has("realtime-transcription"))
+        }
+        Capability::TextGeneration => has("chat"),
+        Capability::TextToSpeech => has("tts") || model.recipe == "kokoro",
+        Capability::Reranking => has("reranking"),
+    }
+}

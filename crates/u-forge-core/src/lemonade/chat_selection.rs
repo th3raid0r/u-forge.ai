@@ -30,9 +30,11 @@ impl ChatPhase {
 
     /// Keep other recipes on their existing selection paths. For these two
     /// engines the actual GPU family and exact backend must both match.
+    /// Gufo also needs XDNA hardware, independently of the FLM backend.
     pub fn amd_recipe_ready(self, catalog: &LemonadeServerCatalog, recipe: &str) -> bool {
         let backend = match recipe {
-            "gufo" => "rocm",
+            "gufo" if catalog.amd_devices.has_xdna() => "rocm",
+            "gufo" => return false,
             "loom" => "hrx",
             _ => return true,
         };

@@ -42,6 +42,7 @@ pub mod runtime;
 pub mod selector;
 pub mod stt;
 pub mod system_info;
+pub mod topology;
 pub mod transcription;
 pub mod tts;
 pub mod unload;

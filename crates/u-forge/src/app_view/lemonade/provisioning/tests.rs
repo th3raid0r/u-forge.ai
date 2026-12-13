@@ -8,6 +8,7 @@ const JOB: &str = "backend:gufo:rocm";
 
 struct ServerState {
     backend: &'static str,
+    xdna_available: bool,
     downloaded: bool,
     cached_after_install: bool,
     hide_guest: bool,
@@ -59,7 +60,7 @@ impl ServerState {
             "/v1/models?show_all=true" if self.hide_guest && self.backend != "installed" => json!({"data":[]}),
             "/v1/models?show_all=true" => json!({"data":[{"id":MODEL,"labels":["chat"],"recipe":"gufo","downloaded":self.downloaded}]}),
             "/v1/health" => json!({"status":"ok"}),
-            "/v1/system-info" => json!({"devices":{"amd_gpu":[{"available":true,"family":"gfx1151"}]},"recipes":{"gufo":{"backends":{"rocm":{"state":self.backend,"format":"container","message":"Account cannot open GPU devices","action":"untrusted server text"}}}}}),
+            "/v1/system-info" => json!({"devices":{"amd_gpu":[{"available":true,"family":"gfx1151","integrated":true}],"amd_npu":{"available":self.xdna_available,"family":"XDNA2"}},"recipes":{"gufo":{"backends":{"rocm":{"state":self.backend,"format":"container","message":"Account cannot open GPU devices","action":"untrusted server text"}}}}}),
             "/v1/downloads" => json!(self.job.iter().collect::<Vec<_>>()),
             _ => panic!("unexpected read {path}"),
         }.to_string()
@@ -83,6 +84,7 @@ impl Fixture {
     async fn new(ownership: LemonadeOwnership) -> Self {
         let state = Arc::new(Mutex::new(ServerState {
             backend: "action_required",
+            xdna_available: true,
             downloaded: false,
             cached_after_install: false,
             hide_guest: false,
@@ -204,7 +206,7 @@ async fn recheck_install_and_pull_only_when_still_missing() {
 }
 
 #[tokio::test]
-async fn incompatible_device_never_installs_or_pulls_a_gpu_only_chat_model() {
+async fn cpu_or_npu_picker_never_installs_or_pulls_gufo() {
     use u_forge_core::ChatDevice;
     let f = Fixture::new(LemonadeOwnership::Embedded).await;
     f.state.lock().backend = "installable";
@@ -216,6 +218,24 @@ async fn incompatible_device_never_installs_or_pulls_a_gpu_only_chat_model() {
             .unwrap_err();
         assert!(error.to_string().contains("cannot run"));
     }
+    assert!(f.paths().is_empty());
+}
+
+#[tokio::test]
+async fn gufo_does_not_install_or_pull_without_xdna_hardware() {
+    let f = Fixture::new(LemonadeOwnership::Embedded).await;
+    {
+        let mut state = f.state.lock();
+        state.backend = "installable";
+        state.xdna_available = false;
+    }
+    assert!(
+        f.provision()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("not a supported chat model")
+    );
     assert!(f.paths().is_empty());
 }
 

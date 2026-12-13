@@ -120,8 +120,8 @@ fn model_device_slot(sel: &SelectedModel) -> String {
         .to_owned()
 }
 
-/// Canonical runtime device for a chat recipe. Loom and Gufo execute on the
-/// GPU; the XDNA condition for recommending Gufo does not make it an NPU load.
+/// Legacy chat picker/worker grouping, not the physical execution resource.
+/// Gufo is grouped under GPU but its Qwen4 route needs AMD GPU and XDNA NPU.
 pub fn chat_device_slot(recipe: &str, backend: Option<&str>) -> Option<&'static str> {
     match recipe {
         "flm" => Some("npu"),
