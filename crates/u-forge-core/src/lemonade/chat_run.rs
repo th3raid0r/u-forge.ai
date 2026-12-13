@@ -98,11 +98,17 @@ impl ChatEventSink {
     }
 
     pub async fn send(&self, event: ChatEvent) -> Result<(), ChatRunError> {
-        self.check_open()?;
-        self.tx
-            .send(event)
-            .await
-            .map_err(|_| ChatRunError::ReceiverClosed)
+        let slot = tokio::select! {
+            biased;
+            _ = self.cancellation.cancelled() => return Err(ChatRunError::Interrupted(self.cancellation.error())),
+            slot = self.tx.reserve() => slot.map_err(|_| ChatRunError::ReceiverClosed)?,
+        };
+        let _publish = self
+            .cancellation
+            .dispatch_permit()
+            .map_err(ChatRunError::Interrupted)?;
+        slot.send(event);
+        Ok(())
     }
 }
 

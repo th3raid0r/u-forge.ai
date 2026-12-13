@@ -207,7 +207,7 @@ struct Owner {
 pub(crate) struct FabricAdmission(Arc<Owner>);
 
 impl FabricAdmission {
-    #[cfg(test)]
+    #[cfg(any(test, all(target_os = "linux", feature = "native-search-fixture")))]
     pub(crate) fn pending_count(&self) -> usize {
         self.0.state.lock().waiting.len()
     }

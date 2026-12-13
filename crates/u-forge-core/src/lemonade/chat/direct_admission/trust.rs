@@ -10,12 +10,16 @@ pub(in crate::lemonade) enum DirectTrust {
     Owned(Arc<OwnedChat>),
     #[cfg(test)]
     Fixture(Arc<std::sync::atomic::AtomicBool>),
+    #[cfg(feature = "native-search-fixture")]
+    RigFixture(Arc<AtomicU64>),
 }
 
 impl DirectTrust {
     pub(in crate::lemonade) fn check_router(&self) -> Result<()> {
         match self {
             Self::Owned(owned) => owned.check_router(),
+            #[cfg(feature = "native-search-fixture")]
+            Self::RigFixture(_) => Ok(()),
             #[cfg(test)]
             Self::Fixture(alive) => {
                 ensure!(
@@ -76,6 +80,8 @@ impl DirectTrust {
             .map_err(InferenceError::provider),
             #[cfg(test)]
             Self::Fixture(_) => self.check_router().map_err(InferenceError::provider),
+            #[cfg(feature = "native-search-fixture")]
+            Self::RigFixture(_) => Ok(()),
         }
     }
 
@@ -105,6 +111,12 @@ impl DirectTrust {
             .map_err(InferenceError::provider),
             #[cfg(test)]
             Self::Fixture(_) => Ok(None),
+            #[cfg(feature = "native-search-fixture")]
+            Self::RigFixture(child) if child.load(Ordering::Acquire) == 1 => Ok(None),
+            #[cfg(feature = "native-search-fixture")]
+            Self::RigFixture(_) => Err(InferenceError::provider(
+                "fixture original child not present",
+            )),
         }
     }
 
@@ -116,6 +128,14 @@ impl DirectTrust {
                 .check(owned),
             #[cfg(test)]
             Self::Fixture(_) => Ok(()),
+            #[cfg(feature = "native-search-fixture")]
+            Self::RigFixture(child) => {
+                ensure!(
+                    child.load(Ordering::Acquire) == 1,
+                    "fixture native CPU chat child changed"
+                );
+                Ok(())
+            }
         }
     }
 
@@ -141,6 +161,10 @@ impl DirectTrust {
             .map_err(InferenceError::provider),
             #[cfg(test)]
             Self::Fixture(_) => self.check_router().map_err(InferenceError::provider),
+            #[cfg(feature = "native-search-fixture")]
+            Self::RigFixture(_) => self
+                .check_before_output(proof)
+                .map_err(InferenceError::provider),
         }
     }
 
@@ -149,6 +173,8 @@ impl DirectTrust {
             Self::Owned(owned) => owned.launcher.retain_direct_chat_recovery(receipt),
             #[cfg(test)]
             Self::Fixture(_) => {}
+            #[cfg(feature = "native-search-fixture")]
+            Self::RigFixture(_) => {}
         }
     }
 }

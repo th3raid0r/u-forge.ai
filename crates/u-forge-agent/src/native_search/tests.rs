@@ -1,0 +1,812 @@
+use std::{future::Future, time::Duration};
+
+use futures::poll;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    net::TcpStream,
+    task::JoinHandle,
+    time::timeout,
+};
+use u_forge_core::{
+    ChunkType, KnowledgeGraph, ObjectBuilder, ReasoningPolicy,
+    config::StorageConfig,
+    lemonade::{ChatEvent, ChatRunContext, NativeSearchFixture},
+    queue::{CancellationToken, InferenceError, InferenceQueueBuilder, InferenceResult},
+};
+
+use super::*;
+use crate::{AgentParams, agent::HistoryMessage};
+
+const DONE: &str = "data: [DONE]\n\n";
+const QUERY: &str = r#"{"query":"coral","limit":1,"rerank":false}"#;
+const LOCATION: &str = "Quartz Petrel Observatory";
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    agent: Arc<GraphAgent>,
+    native: NativeSearchFixture,
+}
+
+fn graph() -> (tempfile::TempDir, Arc<KnowledgeGraph>) {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(
+        KnowledgeGraph::with_storage_config(&StorageConfig {
+            db_path: dir.path().into(),
+            embedding_dimensions: 1,
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    let node = ObjectBuilder::location(LOCATION.into())
+        .add_to_graph(&graph)
+        .unwrap();
+    graph
+        .add_text_chunk(node, "Coral reef".into(), ChunkType::UserNote)
+        .unwrap();
+    (dir, graph)
+}
+
+fn graph_agent(graph: Arc<KnowledgeGraph>) -> Arc<GraphAgent> {
+    // This address is intentionally not the admitted endpoint. The fixture
+    // must observe both turns on the native wire, with no ordinary fallback.
+    Arc::new(
+        GraphAgent::new(
+            "http://127.0.0.1:1/v1",
+            graph,
+            Arc::new(InferenceQueueBuilder::new().build()),
+            None,
+            "You help explore a world graph.",
+        )
+        .unwrap(),
+    )
+}
+
+fn start(
+    agent: Arc<GraphAgent>,
+    stage: StagedNativeSearch,
+    params: AgentParams,
+    history: Vec<HistoryMessage>,
+) -> ChatRunHandle {
+    let model_id = stage.model().into();
+    agent.start_native_search(stage, AgentRunRequest {
+        model_id,
+        prompt: "Use search_hybrid with the query coral. Then answer only with the location name you found.".into(),
+        history,
+        reasoning: ReasoningPolicy::Disabled,
+        params,
+        context: ChatRunContext { cancellation: CancellationToken::new(), gpu: None, profile: None },
+    }).unwrap()
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let (_dir, graph) = graph();
+        let native = NativeSearchFixture::new(&graph).await.unwrap();
+        Self {
+            _dir,
+            agent: graph_agent(graph),
+            native,
+        }
+    }
+
+    fn start(&self, params: AgentParams) -> ChatRunHandle {
+        start(
+            self.agent.clone(),
+            self.native.stage.clone(),
+            params,
+            vec![],
+        )
+    }
+
+    async fn next(&self, expected: &str) -> Http {
+        let (stream, _) = watch(self.native.listener.accept()).await.unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+        assert_eq!(line.trim(), expected);
+        let mut size = 0;
+        loop {
+            line.clear();
+            assert!(reader.read_line(&mut line).await.unwrap() > 0);
+            if line == "\r\n" {
+                break;
+            }
+            if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                size = n.trim().parse().unwrap();
+            }
+        }
+        let mut body = vec![0; size];
+        reader.read_exact(&mut body).await.unwrap();
+        let body = if size == 0 {
+            Value::Null
+        } else {
+            serde_json::from_slice(&body).unwrap()
+        };
+        Http {
+            stream: reader.into_inner(),
+            body,
+        }
+    }
+
+    async fn health(&self, context: usize, embed: bool) {
+        let mut loaded = vec![json!({
+            "model_name":"chat", "type":"llm", "recipe":"llamacpp", "device":"cpu",
+            "checkpoint":"fixture/weights.gguf", "recipe_options":{"ctx_size": context, "llamacpp_backend":"cpu", "llamacpp_args":"--ubatch-size 4096"}
+        })];
+        if embed {
+            loaded.push(json!({"model_name":"embed","type":"embedding"}));
+        }
+        self.next("GET /v1/health HTTP/1.1")
+            .await
+            .json(json!({"status":"ok","version":"2026.50.10","all_models_loaded":loaded}))
+            .await;
+    }
+
+    async fn first(&self, run: &ChatRunHandle) -> Http {
+        let mut first = tokio::select! {
+            outcome = run.completion.clone() => panic!("Rig ended before the first turn: {outcome:?}"),
+            wire = async {
+                self.health(4096, false).await;
+                self.next("POST /v1/chat/completions HTTP/1.1").await
+            } => wire,
+        };
+        assert_eq!(first.body["tool_choice"], "required");
+        assert_eq!(
+            first.body["tools"],
+            json!([{"type":"function","function":validation::find(validation::HYBRID_NAME).unwrap().definition()}])
+        );
+        first.start_sse().await;
+        first
+    }
+
+    async fn child(&self) -> Http {
+        self.health(4096, true).await; // unchanged chat before lending
+        self.health(4096, true).await; // both profiles must be resident
+        let child = self.next("POST /v1/embeddings HTTP/1.1").await;
+        assert_eq!(child.body["input"], json!(["coral"]));
+        child
+    }
+
+    async fn answer(&self) -> Http {
+        self.answer_with_residency(true).await
+    }
+
+    async fn answer_with_residency(&self, embed: bool) -> Http {
+        self.health(4096, embed).await;
+        let answer = self.next("POST /v1/chat/completions HTTP/1.1").await;
+        assert_eq!(answer.body["tool_choice"], "none");
+        let history = answer.body["messages"].as_array().unwrap();
+        let [.., assistant, tool] = history.as_slice() else {
+            panic!("missing exact tool history")
+        };
+        let call = &assistant["tool_calls"][0];
+        assert_eq!(call["id"], "call_coral");
+        assert_eq!(call["function"]["name"], "search_hybrid");
+        assert_eq!(
+            serde_json::from_str::<Value>(call["function"]["arguments"].as_str().unwrap()).unwrap(),
+            serde_json::from_str::<Value>(QUERY).unwrap()
+        );
+        assert_eq!(tool["tool_call_id"], "call_coral");
+        assert!(tool["content"].as_str().unwrap().contains(LOCATION));
+        answer
+    }
+
+    async fn bulk(&self) -> JoinHandle<InferenceResult<Vec<Vec<f32>>>> {
+        let bulk = self.native.submit_bulk();
+        watch(async {
+            while !self.native.bulk_is_pending() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        self.no_new_wire().await;
+        bulk
+    }
+
+    async fn settle_bulk(&self, mut bulk: JoinHandle<InferenceResult<Vec<Vec<f32>>>>) {
+        let wire = tokio::select! {
+            result = &mut bulk => panic!("bulk ended before its POST: {result:?}"),
+            wire = self.next("POST /v1/embeddings HTTP/1.1") => wire,
+        };
+        assert_eq!(wire.body["input"], json!(["bulk"]));
+        wire.vector().await;
+        assert_eq!(watch(bulk).await.unwrap().unwrap(), vec![vec![1.0]]);
+    }
+
+    async fn no_new_wire(&self) {
+        assert!(poll!(Box::pin(self.native.listener.accept())).is_pending());
+    }
+}
+
+struct Http {
+    stream: TcpStream,
+    body: Value,
+}
+
+impl Http {
+    async fn json(mut self, body: Value) {
+        let body = body.to_string();
+        self.stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        self.stream.shutdown().await.unwrap();
+    }
+
+    async fn vector(self) {
+        self.json(json!({"model":"embed","object":"list","data":[{"index":0,"object":"embedding","embedding":[1.0]}],"usage":{"total_tokens":0,"prompt_tokens":0}})).await;
+    }
+
+    async fn start_sse(&mut self) {
+        self.stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n").await.unwrap();
+    }
+
+    async fn chunk(&mut self, data: &str) {
+        self.stream
+            .write_all(format!("{:x}\r\n{data}\r\n", data.len()).as_bytes())
+            .await
+            .unwrap();
+    }
+
+    async fn call(&mut self, raw: &str) {
+        let midpoint = raw.len() / 2;
+        let initial = choice(
+            json!({"tool_calls":[{"index":0,"id":"call_coral","type":"function","function":{"name":"search_hybrid","arguments":&raw[..midpoint]}}]}),
+            None,
+        );
+        self.chunk(&initial[..17]).await;
+        self.chunk(&initial[17..]).await;
+        self.chunk(&choice(
+            json!({"tool_calls":[{"index":0,"function":{"arguments":&raw[midpoint..]}}]}),
+            None,
+        ))
+        .await;
+        self.chunk(&choice(json!({}), Some("tool_calls"))).await;
+        self.chunk(DONE).await;
+    }
+
+    async fn final_text(&mut self) {
+        self.start_sse().await;
+        self.chunk(&choice(json!({"content":LOCATION}), None)).await;
+        self.chunk(&choice(json!({}), Some("stop"))).await;
+        self.chunk(DONE).await;
+    }
+
+    async fn end(mut self) {
+        self.stream.write_all(b"0\r\n\r\n").await.unwrap();
+        self.stream.shutdown().await.unwrap();
+    }
+}
+
+fn choice(delta: Value, finish: Option<&str>) -> String {
+    format!(
+        "data: {}\n\n",
+        json!({"id":"chatcmpl-fixture","object":"chat.completion.chunk","model":"chat","choices":[{"index":0,"delta":delta,"finish_reason":finish}]})
+    )
+}
+
+async fn watch<T>(f: impl Future<Output = T>) -> T {
+    timeout(Duration::from_secs(12), f)
+        .await
+        .expect("private Rig test barrier expired")
+}
+
+#[tokio::test]
+async fn actual_agent_keeps_bulk_pending_through_both_framed_turns_and_its_child() {
+    let f = Fixture::new().await;
+    let mut run = start(
+        f.agent.clone(),
+        f.native.stage.clone(),
+        AgentParams::default(),
+        vec![
+            HistoryMessage {
+                role: "user".into(),
+                content: "old context ".repeat(6000),
+            },
+            HistoryMessage {
+                role: "user".into(),
+                content: "Recent context".into(),
+            },
+        ],
+    );
+    let mut first = f.first(&run).await;
+    let history = first.body["messages"].to_string();
+    assert!(!history.contains("old context"));
+    assert!(history.contains("earlier messages were omitted"));
+    assert!(history.contains("Recent context"));
+    let bulk = f.bulk().await;
+    first.call(QUERY).await;
+    assert!(poll!(Box::pin(run.events.recv())).is_pending());
+    f.no_new_wire().await;
+    first.end().await;
+    let child = f.child().await;
+    let Some(ChatEvent::ToolCallStart {
+        internal_id, name, ..
+    }) = watch(run.events.recv()).await
+    else {
+        panic!("missing Rig tool call")
+    };
+    assert_eq!(name, "search_hybrid");
+    assert!(!internal_id.is_empty());
+    assert!(!bulk.is_finished());
+    child.vector().await;
+    let mut answer = f.answer().await;
+    let Some(ChatEvent::ToolResult {
+        internal_id: result_id,
+        content,
+    }) = watch(run.events.recv()).await
+    else {
+        panic!("missing Rig tool result")
+    };
+    assert_eq!(result_id, internal_id);
+    assert!(content.contains(LOCATION));
+    answer.final_text().await;
+    assert!(poll!(Box::pin(run.events.recv())).is_pending());
+    f.no_new_wire().await;
+    assert!(!bulk.is_finished());
+    answer.end().await;
+    assert!(matches!(watch(run.completion).await, Ok(Some(text)) if text == LOCATION));
+    assert!(
+        matches!(run.events.recv().await, Some(ChatEvent::TextDelta(text)) if text == LOCATION)
+    );
+    assert!(
+        matches!(run.events.recv().await, Some(ChatEvent::AgentDiagnostics(d)) if d.model_calls == 2 && d.tool_argument_tokens > 0 && d.tool_output_tokens > 0)
+    );
+    f.settle_bulk(bulk).await;
+}
+
+#[tokio::test]
+async fn actual_agent_cancel_drains_first_and_child_without_result_or_resume() {
+    for cancel_child in [false, true] {
+        let f = Fixture::new().await;
+        let mut run = f.start(AgentParams::default());
+        let mut first = f.first(&run).await;
+        let bulk = f.bulk().await;
+        first.call(QUERY).await;
+        let (first, child) = if cancel_child {
+            first.end().await;
+            (None, Some(f.child().await))
+        } else {
+            (Some(first), None)
+        };
+        run.cancellation.cancel();
+        assert!(matches!(
+            watch(run.completion).await,
+            Err(ChatRunError::Interrupted(InferenceError::Cancelled))
+        ));
+        while let Some(event) = run.events.recv().await {
+            assert!(
+                cancel_child && matches!(event, ChatEvent::ToolCallStart { .. }),
+                "late event: {event:?}"
+            );
+        }
+        assert!(!bulk.is_finished());
+        f.no_new_wire().await;
+        if let Some(first) = first {
+            first.end().await;
+        }
+        if let Some(child) = child {
+            child.vector().await;
+        }
+        f.settle_bulk(bulk).await;
+    }
+}
+
+#[tokio::test]
+async fn actual_agent_schema_rejection_settles_without_lending() {
+    let f = Fixture::new().await;
+    let mut run = f.start(AgentParams::default());
+    let mut first = f.first(&run).await;
+    let bulk = f.bulk().await;
+    first.call(r#"{"query":"coral","alpha":"invalid"}"#).await;
+    first.end().await;
+    assert!(
+        matches!(watch(run.completion).await, Err(ChatRunError::Provider(error)) if error.contains("Tool args invalid") && error.contains("/alpha"))
+    );
+    assert!(run.events.recv().await.is_none());
+    f.settle_bulk(bulk).await;
+}
+
+#[tokio::test]
+async fn owner_rejects_out_of_bounds_policy_before_offering_a_search() {
+    let f = Fixture::new().await;
+    let mut run = f.native.stage.clone().start(
+        f.agent.graph.clone(),
+        NativeSearchPolicy {
+            validate: |_| {
+                Ok(NativeSearchOptions {
+                    limit: 9,
+                    ..validate(&json!({"query":"coral"}))?
+                })
+            },
+            present: |_| panic!("out-of-bounds policy reached retrieval and presentation"),
+        },
+        CancellationToken::new(),
+        |run, _| async move {
+            assert!(
+                raw_first(&run).await.is_err(),
+                "out-of-bounds policy received a search offer"
+            );
+            std::future::pending().await
+        },
+    );
+    let mut first = f.first(&run).await;
+    let bulk = f.bulk().await;
+    first.call(QUERY).await;
+    first.end().await;
+    assert!(
+        matches!(watch(run.completion).await, Err(ChatRunError::Provider(error)) if error.contains("at most eight results"))
+    );
+    assert!(run.events.recv().await.is_none());
+    f.settle_bulk(bulk).await;
+    f.no_new_wire().await;
+}
+
+fn raw_first_body() -> Value {
+    json!({
+        "messages": [{"role":"user","content":"Find coral"}],
+        "tools": [{"type":"function","function":validation::find(validation::HYBRID_NAME).unwrap().definition()}]
+    })
+}
+
+async fn raw_first(run: &NativeSearchRun) -> InferenceResult<NativeCall> {
+    let body = raw_first_body();
+    let history = body["messages"].as_array().unwrap().clone();
+    Ok(run.first(body, history).await?.call.unwrap())
+}
+
+fn raw_answer_body() -> Value {
+    let mut body = raw_first_body();
+    body["messages"].as_array_mut().unwrap().extend([
+        json!({"role":"assistant", "tool_calls":[{
+            "id":"call_coral", "type":"function", "function":{"name":"search_hybrid", "arguments":QUERY}
+        }]}),
+        json!({"role":"tool", "tool_call_id":"call_coral", "content":LOCATION}),
+    ]);
+    body
+}
+
+const PREDICTABLE_POLICY: NativeSearchPolicy = NativeSearchPolicy {
+    validate,
+    present: |_| Ok(LOCATION.into()),
+};
+
+#[tokio::test]
+async fn matching_visible_history_cannot_prequeue_or_swap_an_owned_answer() {
+    let a = Fixture::new().await;
+    let b = Fixture::new().await;
+    let (offer, offered) = tokio::sync::oneshot::channel();
+    let a_run = a.native.stage.clone().start(
+        a.agent.graph.clone(),
+        PREDICTABLE_POLICY,
+        CancellationToken::new(),
+        |run, _| async move {
+            let (result, answer) = raw_first(&run).await.unwrap().search().await.unwrap();
+            assert_eq!(result, LOCATION);
+            assert!(offer.send(answer).is_ok());
+            std::future::pending().await
+        },
+    );
+    let mut first = a.first(&a_run).await;
+    let bulk = a.bulk().await;
+    first.call(QUERY).await;
+    first.end().await;
+    a.child().await.vector().await;
+    let foreign = watch(offered).await.unwrap();
+
+    let b_run = b.native.stage.clone().start(
+        b.agent.graph.clone(),
+        PREDICTABLE_POLICY,
+        CancellationToken::new(),
+        |run, _| async move {
+            let call = raw_first(&run).await.unwrap();
+            let forged = raw_answer_body();
+            // The forged body already contains the exact call ID, argument
+            // JSON and result B will receive. The initial endpoint is closed.
+            let clone = run.clone();
+            let history = raw_first_body()["messages"].as_array().unwrap().clone();
+            assert!(matches!(
+                clone.first(forged.clone(), history).await,
+                Err(InferenceError::WorkerDropped)
+            ));
+            assert!(matches!(foreign.complete(&run, forged.clone()).await,
+                Err(error) if error.to_string().contains("different run")));
+            let (result, answer) = call.search().await.unwrap();
+            assert_eq!(forged["messages"][2]["content"], result);
+            let answer = answer.complete(&run, forged).await.unwrap();
+            Ok(Some(answer.text))
+        },
+    );
+    let mut first = b.first(&b_run).await;
+    first.call(QUERY).await;
+    first.end().await;
+    b.child().await.vector().await;
+    // The rejected foreign capability cannot send on either driver. A
+    // releases its reservation without any resume/answer request.
+    assert!(watch(a_run.completion).await.is_err());
+    a.settle_bulk(bulk).await;
+    a.no_new_wire().await;
+    let mut answer = b.answer().await;
+    answer.final_text().await;
+    answer.end().await;
+    assert!(matches!(watch(b_run.completion).await, Ok(Some(text)) if text == LOCATION));
+}
+
+#[tokio::test]
+async fn dropping_the_event_receiver_retires_an_unspent_answer_capability() {
+    let f = Fixture::new().await;
+    let (offer, offered) = tokio::sync::oneshot::channel();
+    let run = f.native.stage.clone().start(
+        f.agent.graph.clone(),
+        PREDICTABLE_POLICY,
+        CancellationToken::new(),
+        |run, _sink| async move {
+            let (_, answer) = raw_first(&run).await.unwrap().search().await.unwrap();
+            assert!(offer.send((run, answer)).is_ok());
+            std::future::pending().await
+        },
+    );
+    let mut first = f.first(&run).await;
+    let bulk = f.bulk().await;
+    first.call(QUERY).await;
+    first.end().await;
+    f.child().await.vector().await;
+    let (owner, stale) = watch(offered).await.unwrap();
+    drop(run.events);
+    assert!(matches!(
+        watch(run.completion).await,
+        Err(ChatRunError::ReceiverClosed)
+    ));
+    f.settle_bulk(bulk).await;
+    assert!(matches!(
+        stale.complete(&owner, raw_answer_body()).await,
+        Err(InferenceError::WorkerDropped)
+    ));
+    f.no_new_wire().await;
+}
+
+#[tokio::test]
+async fn owned_answer_rejects_rewritten_history_before_dispatch() {
+    for (pointer, replacement) in [
+        ("/messages/0/content", json!("A different user prompt")),
+        (
+            "/messages/1/reasoning_content",
+            json!("An unmatched assistant field"),
+        ),
+        (
+            "/messages/1/tool_calls/0/function/arguments",
+            json!(r#"{"query":"wrong","query":"coral","limit":1,"rerank":false}"#),
+        ),
+        ("/messages/2/content", json!("A different result")),
+    ] {
+        let f = Fixture::new().await;
+        let run = f.native.stage.clone().start(
+            f.agent.graph.clone(),
+            PREDICTABLE_POLICY,
+            CancellationToken::new(),
+            move |run, _| async move {
+                let (_, answer) = raw_first(&run).await.unwrap().search().await.unwrap();
+                let mut body = raw_answer_body();
+                if pointer.ends_with("reasoning_content") {
+                    body["messages"][1]["reasoning_content"] = replacement;
+                } else {
+                    *body.pointer_mut(pointer).unwrap() = replacement;
+                }
+                assert!(answer.complete(&run, body).await.is_err());
+                std::future::pending().await
+            },
+        );
+        let mut first = f.first(&run).await;
+        let bulk = f.bulk().await;
+        first.call(QUERY).await;
+        first.end().await;
+        f.child().await.vector().await;
+        assert!(matches!(watch(run.completion).await,
+            Err(ChatRunError::Provider(error)) if error.contains("uncorrelated native search continuation")));
+        f.settle_bulk(bulk).await;
+        f.no_new_wire().await;
+    }
+}
+
+#[tokio::test]
+async fn actual_agent_repeated_tool_on_final_turn_fences_without_running_again() {
+    let f = Fixture::new().await;
+    let mut run = f.start(AgentParams::default());
+    let mut first = f.first(&run).await;
+    let bulk = f.bulk().await;
+    first.call(QUERY).await;
+    first.end().await;
+    f.child().await.vector().await;
+    let mut answer = f.answer().await;
+    answer.start_sse().await;
+    // The second turn is answer-only on the wire. An unexpected repeated
+    // call is not a valid terminal or another opportunity for borrowing.
+    answer.call(QUERY).await;
+    assert!(
+        matches!(watch(run.completion).await, Err(ChatRunError::Provider(error)) if error.contains("unexpected native chat tool call"))
+    );
+    assert!(matches!(
+        watch(bulk).await.unwrap(),
+        Err(InferenceError::FabricUncertain)
+    ));
+    assert!(matches!(
+        run.events.recv().await,
+        Some(ChatEvent::ToolCallStart { .. })
+    ));
+    assert!(matches!(
+        run.events.recv().await,
+        Some(ChatEvent::ToolResult { .. })
+    ));
+    assert!(run.events.recv().await.is_none());
+    f.no_new_wire().await;
+}
+
+#[tokio::test]
+async fn actual_agent_replaced_child_cannot_lend_and_stale_profile_cannot_resume() {
+    for replace in [true, false] {
+        let f = Fixture::new().await;
+        let mut run = f.start(AgentParams::default());
+        let mut first = f.first(&run).await;
+        let bulk = f.bulk().await;
+        first.call(QUERY).await;
+        if replace {
+            f.native.replace_child();
+        }
+        first.end().await;
+        if !replace {
+            f.child().await.vector().await;
+            f.health(2048, true).await; // same model, different effective profile
+        }
+        let outcome = watch(run.completion).await;
+        assert!(
+            matches!(outcome, Err(ChatRunError::Provider(error)) if if replace { error.contains("child changed") } else { error.contains("profile changed") })
+        );
+        if replace {
+            assert!(matches!(
+                watch(bulk).await.unwrap(),
+                Err(InferenceError::FabricUncertain)
+            ));
+            assert!(run.events.recv().await.is_none());
+        } else {
+            assert!(matches!(
+                run.events.recv().await,
+                Some(ChatEvent::ToolCallStart { .. })
+            ));
+            assert!(matches!(
+                run.events.recv().await,
+                Some(ChatEvent::ToolResult { .. })
+            ));
+            assert!(run.events.recv().await.is_none());
+            f.settle_bulk(bulk).await;
+        }
+        f.no_new_wire().await;
+    }
+}
+
+#[tokio::test]
+async fn actual_agent_one_slot_returns_fts_without_loading_a_companion() {
+    let f = Fixture::new().await;
+    let run = f.start(AgentParams::default());
+    let mut first = f.first(&run).await;
+    let bulk = f.bulk().await;
+    first.call(QUERY).await;
+    first.end().await;
+    f.health(4096, false).await; // retained chat only
+    f.health(4096, false).await; // companion unavailable: must not load it
+    let mut answer = f.answer_with_residency(false).await;
+    let tool_content = answer.body["messages"].as_array().unwrap().last().unwrap()["content"]
+        .as_str()
+        .unwrap();
+    assert!(tool_content.contains("standard semantic: standard semantic search requires a compatible resident embedding alongside chat"));
+    assert!(tool_content.contains("[FTS]"));
+    assert!(!bulk.is_finished());
+    answer.final_text().await;
+    answer.end().await;
+    assert!(watch(run.completion).await.is_ok());
+    f.settle_bulk(bulk).await;
+}
+
+#[tokio::test]
+async fn actual_agent_final_marker_without_http_terminal_fences_both_turns() {
+    for truncate_final in [false, true] {
+        let f = Fixture::new().await;
+        let mut run = f.start(AgentParams::default());
+        let mut first = f.first(&run).await;
+        let bulk = f.bulk().await;
+        first.call(QUERY).await;
+        if truncate_final {
+            first.end().await;
+            f.child().await.vector().await;
+            let mut answer = f.answer().await;
+            answer.final_text().await;
+            drop(answer); // no terminating HTTP chunk
+        } else {
+            drop(first); // no terminating HTTP chunk
+        }
+        assert!(matches!(
+            watch(run.completion).await,
+            Err(ChatRunError::Provider(_))
+        ));
+        assert!(matches!(
+            watch(bulk).await.unwrap(),
+            Err(InferenceError::FabricUncertain)
+        ));
+        while let Some(event) = run.events.recv().await {
+            assert!(
+                truncate_final
+                    && matches!(
+                        event,
+                        ChatEvent::ToolCallStart { .. } | ChatEvent::ToolResult { .. }
+                    ),
+                "late event: {event:?}"
+            );
+        }
+        f.no_new_wire().await;
+    }
+}
+
+#[tokio::test]
+async fn actual_agent_budget_stops_before_first_wire_request() {
+    let f = Fixture::new().await;
+    let mut params = AgentParams::default();
+    params.budget.context_tokens = 32;
+    let run = f.start(params);
+    assert!(matches!(
+        watch(run.completion).await,
+        Err(ChatRunError::ContextOverflow { .. })
+    ));
+    f.no_new_wire().await;
+}
+
+#[tokio::test]
+async fn actual_agent_turn_budget_prevents_native_continuation() {
+    let f = Fixture::new().await;
+    let run = f.start(AgentParams {
+        max_tool_turns: 1,
+        ..Default::default()
+    });
+    let mut first = f.first(&run).await;
+    let bulk = f.bulk().await;
+    first.call(QUERY).await;
+    first.end().await;
+    f.child().await.vector().await;
+    let outcome = watch(run.completion).await;
+    assert!(
+        matches!(&outcome, Err(ChatRunError::Agent(error)) if error.contains("turn")),
+        "{outcome:?}"
+    );
+    f.settle_bulk(bulk).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the private cached CPU desktop fixture"]
+async fn private_cached_native_rig_search() {
+    let (stage, launcher) = NativeSearchFixture::launch_cached().await.unwrap();
+    let (_dir, graph) = graph();
+    let params = AgentParams {
+        max_tokens: Some(96),
+        temperature: Some(0.0),
+        ..Default::default()
+    };
+    let mut run = start(graph_agent(graph), stage, params, vec![]);
+    let result = timeout(Duration::from_secs(90), async {
+        let mut tool_content = String::new();
+        let mut final_text = String::new();
+        while let Some(event) = run.events.recv().await {
+            match event {
+                ChatEvent::ToolResult { content, .. } => tool_content = content,
+                ChatEvent::TextDelta(text) => final_text.push_str(&text),
+                _ => (),
+            }
+        }
+        (run.completion.await, tool_content, final_text)
+    })
+    .await;
+    run.cancellation.cancel();
+    NativeSearchFixture::retire_cached(&launcher).await.unwrap();
+    let (outcome, tool, text) = result.unwrap();
+    assert!(
+        matches!(outcome, Ok(Some(answer)) if answer.contains(LOCATION)),
+        "expected exact graph-derived location; tool={tool:?}, answer={text:?}"
+    );
+    assert!(
+        tool.contains(LOCATION) && tool.contains("standard semantic:") && text.contains(LOCATION)
+    );
+}

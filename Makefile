@@ -86,6 +86,8 @@ help:
 	@printf '%s\n' '  make test-desktop-cpu-chat       Run private cached desktop CPU routing proof (see BUILD.md)'
 	@printf '%s\n' '  make test-desktop-cpu-embedding  Run the combined private cached desktop CPU proof'
 	@printf '%s\n' '  make test-native-cpu-turn-seam  Test staged CPU chat and tool/search framing offline'
+	@printf '%s\n' '  make test-native-rig-search    Test the staged Rig/GraphAgent and its owned transport offline'
+	@printf '%s\n' '  make test-owned-rig-search     Run the private cached CPU Rig proof (see BUILD.md)'
 	@printf '%s\n' '  make test-isolated-retirement    Test exact retirement and snapshot lifetime offline'
 
 build:
@@ -151,6 +153,13 @@ test-desktop-cpu-embedding: test-isolated-retirement
 test-native-cpu-turn-seam:
 	$(call run_tests,native CPU chat and awaited tool search,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --lib lemonade::chat::direct_admission::tests -- --test-threads=$(TEST_THREADS))
 	$(call run_tests,owned admission,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --lib queue::admission -- --test-threads=$(TEST_THREADS))
+
+.PHONY: test-native-rig-search test-owned-rig-search
+test-native-rig-search:
+	$(call run_tests,staged native Rig search,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-agent)
+
+test-owned-rig-search:
+	$(call run_tests,private owned Rig search,bash scripts/test-desktop-cpu-chat.sh $(CARGO) test --offline --locked -p u-forge-agent --lib native_search::tests::private_cached_native_rig_search -- --exact --ignored)
 
 .PHONY: test-isolated-retirement
 test-isolated-retirement:

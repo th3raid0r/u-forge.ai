@@ -484,22 +484,67 @@ location known only from the graph result. This does
 not qualify arbitrary tool selection, other models or templates, a live
 co-resident semantic tool call, or native Rig.
 
-**Remaining Rig handoff:** `GraphAgent::start_run` currently creates the normal
-Rig OpenAI-compatible agent; `drive_turns` observes its logical events. Rig
-0.41.0's OpenAI SSE decoder consumes `[DONE]` internally, and the runner's
-`StreamResponseFinish`/tool events describe logical model output rather than
-validated HTTP framing or backend lifetime. The current `RankedSearchContext`
-uses the unbound search entry. None of these can mark the native pause. Wire a
-native-only Rig completion adapter or explicit per-turn bridge that owns the
-same pinned HTTP exchange. Such an adapter must return a tool to Rig only
-from the proved boundary; correlate the Rig turn/tool identity to that run's
-single validated `search_hybrid` handoff, and own every continuation without
-a bypass. Preserve GraphAgent's context budget, validated tool registry,
-repeat controls and cancellation/error semantics. The proof's fixed query-only
-schema and bounded response are not a replacement for those contracts. Do not
-infer quiescence from Rig future/end hooks, tool-call text, socket close, or
-`/health`. Qualify that integration before opt-in. The existing desktop CPU
-pilot, default Rig, Gufo and external paths are unchanged.
+### Staged GraphAgent integration
+
+`GraphAgent::start_native_search` uses a real Rig 0.41.0 `AgentRunner`, a
+custom streaming `CompletionModel` and one registered `Tool`. It accepts
+only `StagedNativeSearch` from the qualified, private native CPU launch. The
+normal `start_run` and `RankedSearchContext` are not used, even on error. No
+desktop, routing preference, no-key Legacy, external, or Gufo path selects it.
+
+Rig is the logical runner, not the wire owner. Its OpenAI SSE decoder consumes
+`[DONE]` internally; neither its `StreamResponseFinish` nor a tool event can
+establish quiescence. The staged model submits the fitted request to one
+retained native driver, buffers that entire response, and constructs the Rig
+stream only after the pinned reader and executing child have been checked.
+The GraphAgent's registered `search_hybrid` JSON Schema and decoder run before
+allowing a terminal to lend, and the native tool validates again at dispatch.
+The existing completion, tool and repeat budget hooks still run. The route
+allows at most one tool and one answer even if the logical budget permits more;
+an unexpected second tool on the answer (which uses `tool_choice: none`) is an
+unsupported wire state and fences, not an instruction to retry or lend again.
+Before allowing a loan, the native owner validates the query, caps results at
+eight, and fixes the FTS and resident ANN budgets at 20 chunk candidates each.
+The policy can decode the tool options but cannot set candidate counts. The
+owner also bounds the wire and rendered result, failing rather than silently
+truncating arguments or output. It honors `limit` and `alpha`; no HQ or rerank
+request can be sent.
+
+Rig 0.41.0's `RawStreamingToolCall::new` generates an internal ID but leaves
+`call_id` empty. The [pinned runner](https://github.com/0xplaygrounds/rig/blob/68b4eabb8c9cf749ca73c917b9306e97fb0eda24/crates/rig-agent/src/agent/runner.rs#L696-L704)
+passes `call_id` to pre-tool hooks, so the adapter explicitly attaches the
+provider ID while retaining Rig's correlation ID for tool events. The hook
+arms only the one canonical call from this run. Only actual tool execution
+can consume the move-only offer from the owner for that call; the offer cannot
+be synthesized from a provider ID or sent to a different run. The owner
+revalidates the incumbent and uses its own retained arguments. It returns a
+move-only, run-bound answer capability with the exact rendered result. The
+initial request channel is already closed, so even byte-identical history
+cannot prequeue an answer. Rig's tool carries the capability to the real next
+completion without serializing it into tool output. The owner checks the exact
+normalized assistant call and tool result from the
+[pinned OpenAI message conversion](https://github.com/0xplaygrounds/rig/blob/68b4eabb8c9cf749ca73c917b9306e97fb0eda24/crates/rig-core/src/providers/openai/completion/mod.rs#L601-L627),
+allowing only an unchanged conversation suffix and independently fitted system
+preamble. It revalidates residency and the executing child before dispatching
+under the original reservation. Dropping the answer capability releases an
+idle reservation; cancel or close the logical runner and the transport can
+still drain (or fence) without a result or continuation.
+The answer is published only after its trusted terminal and the retained
+reservation is released. No live backend pause is inferred from a Rig event.
+
+`make test-native-rig-search` exercises the actual GraphAgent on private
+loopback with the retained native driver, admitted bulk work and SQLite.
+It covers both turns' framing, cancellation and drain, clean registered-schema
+rejection, owner-side result limits, rejected prequeue/cross-run answers with
+matching bytes, stale capabilities after receiver drop, repeated-call fencing,
+stale residency/replaced child, the agent budget hooks and one-slot FTS without
+loading an embedding model. Process
+identity and HTTP replies are fixtures. `make test-owned-rig-search` uses the
+pinned CPU child and staged GraphAgent to retrieve a graph-only location via
+FTS and replay the real Rig tool result on the same serving tree. This slice's
+private launch has no embedding companion; the co-resident semantic path is
+exercised by fixtures, not qualified live in Rig. There is no claim about
+arbitrary tool choice, other models, route/picker cutover, or app-wide exclusion.
 
 ## Added-stream-stall policy
 

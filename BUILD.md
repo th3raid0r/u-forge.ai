@@ -140,6 +140,19 @@ pidfd. It also proves one real model-emitted `search_hybrid` call, awaited FTS,
 and a result-bearing continuation on the same private CPU child. This is an
 opt-in wire proof, not native Rig or a replacement for `make test`.
 
+### Staged native Rig search proof
+
+`make test-native-rig-search` runs the agent suite offline, including real Rig
+completion and tool dispatch through the admitted native transport against
+loopback fixtures. `make test-owned-rig-search` separately runs the real
+pinned Gemma CPU checkpoint in a private offline serving tree, with the same
+`UFORGE_CPU_ROUTER_DIR`, `UFORGE_CPU_BACKEND_DIR`, `UFORGE_CPU_GGUF` and optional
+scratch directory as the desktop CPU chat proof above. Use cached inputs and
+`CARGO_BUILD_JOBS=8` or fewer; no operator endpoint is used. The live proof is
+one required read-only search with keyword retrieval, then a framed answer
+from the same serving tree. It does not qualify live semantic borrowing or
+activate the staged route in the desktop.
+
 ### Private owned Vulkan chat proof (Strix Halo)
 
 The staged core trust slice ([#160](https://github.com/th3raid0r/u-forge.ai/issues/160))

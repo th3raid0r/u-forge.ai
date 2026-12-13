@@ -74,26 +74,7 @@ impl Session {
         let http = TcpListener::bind("127.0.0.1:0").await?;
         let port = http.local_addr()?.port();
         drop((ws, http));
-        let selected = SelectedModel {
-            model_id: MODEL.into(),
-            recipe: "llamacpp".into(),
-            backend: Some("cpu".into()),
-            load_opts: ModelLoadOptions {
-                ctx_size: Some(CONTEXT),
-                ubatch_size: Some(128),
-                llamacpp_args: Some("--threads 4 --parallel 1".into()),
-                ..Default::default()
-            },
-            quality_tier: QualityTier::NotApplicable,
-            checkpoint: checkpoint
-                .to_str()
-                .context("invalid native checkpoint path")?
-                .into(),
-            max_context_window: Some(CONTEXT),
-            tool_capable: false,
-            reasoning_capable: false,
-            diagnostics: Vec::new(),
-        };
+        let selected = selected_chat(&checkpoint)?;
         let mut session = Self {
             launcher: EmbeddedLemonade::launch_isolated(router, data, port, root, &cancellation)
                 .await?,
@@ -211,6 +192,57 @@ impl Drop for Session {
                 tracing::error!(%error, "Unconfirmed native CPU chat teardown");
             }
         });
+    }
+}
+
+fn selected_chat(checkpoint: &Path) -> Result<SelectedModel> {
+    Ok(SelectedModel {
+        model_id: MODEL.into(),
+        recipe: "llamacpp".into(),
+        backend: Some("cpu".into()),
+        load_opts: ModelLoadOptions {
+            ctx_size: Some(CONTEXT),
+            ubatch_size: Some(128),
+            llamacpp_args: Some("--threads 4 --parallel 1".into()),
+            ..Default::default()
+        },
+        quality_tier: QualityTier::NotApplicable,
+        checkpoint: checkpoint
+            .to_str()
+            .context("invalid native checkpoint path")?
+            .into(),
+        max_context_window: Some(CONTEXT),
+        tool_capable: false,
+        reasoning_capable: false,
+        diagnostics: Vec::new(),
+    })
+}
+
+#[cfg(feature = "native-search-fixture")]
+pub(in crate::lemonade) async fn launch_rig_fixture()
+-> Result<(crate::lemonade::StagedNativeSearch, Arc<EmbeddedLemonade>)> {
+    ensure!(
+        cfg!(target_arch = "x86_64") && std::env::var_os("LEMONADE_URL").is_none(),
+        "Rig proof requires private x86-64 Linux inputs"
+    );
+    let inputs = private_cache_root()?.with_file_name("cpu-routing-inputs");
+    let ws = TcpListener::bind("127.0.0.1:0").await?;
+    let port = ws.local_addr()?.port();
+    let (root, router, data, checkpoint) =
+        tokio::task::spawn_blocking(move || snapshot_inputs(&inputs, port)).await??;
+    let http = TcpListener::bind("127.0.0.1:0").await?;
+    let port = http.local_addr()?.port();
+    drop((ws, http));
+    let selected = selected_chat(&checkpoint)?;
+    let launcher =
+        EmbeddedLemonade::launch_isolated(router, data, port, root, &CancellationToken::new())
+            .await?;
+    match crate::lemonade::StagedNativeSearch::prepare(launcher.clone(), &selected).await {
+        Ok(stage) => Ok((stage, launcher)),
+        Err(error) => {
+            launcher.retire_isolated().await?;
+            Err(error)
+        }
     }
 }
 

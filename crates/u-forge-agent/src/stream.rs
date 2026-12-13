@@ -40,14 +40,7 @@ impl GraphAgent {
                 parent,
                 budget.clone(),
             );
-            let rig_history: Vec<_> = history
-                .iter()
-                .map(|m| match m.role.as_str() {
-                    "assistant" => rig::completion::message::Message::assistant(&m.content),
-                    "system" => rig::completion::message::Message::system(&m.content),
-                    _ => rig::completion::message::Message::user(&m.content),
-                })
-                .collect();
+            let rig_history = rig_history(&history);
             let gpu = gpu.as_ref();
             let guard = acquire_gpu(gpu).await;
             let stream = agent
@@ -58,6 +51,18 @@ impl GraphAgent {
             drive_turns(stream, &sink, &budget, gpu, guard).await
         })
     }
+}
+
+pub(crate) fn rig_history(history: &[HistoryMessage]) -> Vec<rig::completion::message::Message> {
+    use rig::completion::message::Message;
+    history
+        .iter()
+        .map(|m| match m.role.as_str() {
+            "assistant" => Message::assistant(&m.content),
+            "system" => Message::system(&m.content),
+            _ => Message::user(&m.content),
+        })
+        .collect()
 }
 
 async fn acquire_gpu(gpu: Option<&Arc<GpuResourceManager>>) -> Option<LlmGuard> {
@@ -101,7 +106,7 @@ fn agent_error(
     }
 }
 
-async fn drive_turns<R>(
+pub(crate) async fn drive_turns<R>(
     mut stream: StreamingResult<R>,
     sink: &ChatEventSink,
     budget: &BudgetController,

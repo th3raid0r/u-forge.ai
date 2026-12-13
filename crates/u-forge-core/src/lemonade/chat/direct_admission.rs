@@ -3,11 +3,7 @@
 pub(in crate::lemonade) mod routing;
 
 #[cfg(target_os = "linux")]
-#[allow(
-    dead_code,
-    reason = "staged native chat/search seam pending a Rig wire adapter"
-)]
-mod awaited_search;
+pub(in crate::lemonade) mod awaited_search;
 
 use std::{
     sync::{
@@ -92,6 +88,8 @@ impl StagedDirectChat {
             }
             #[cfg(test)]
             DirectTrust::Fixture(_) => provider.client.clone(),
+            #[cfg(feature = "native-search-fixture")]
+            DirectTrust::RigFixture(_) => provider.client.clone(),
         };
         Ok(Self {
             provider,
@@ -117,6 +115,8 @@ impl StagedDirectChat {
             }
             #[cfg(test)]
             DirectTrust::Fixture(_) => Ok(false),
+            #[cfg(feature = "native-search-fixture")]
+            DirectTrust::RigFixture(_) => Ok(false),
         }
     }
 
@@ -284,7 +284,7 @@ async fn route_turn<T>(
         trust,
         client,
         session,
-        proof,
+        ChatTerminal { proof, lend: false },
         |discard_output| {
             stream_exchange(client, body, sink, discard_output, || {
                 trust.check_before_output(proof)
@@ -294,45 +294,56 @@ async fn route_turn<T>(
     .await
 }
 
+struct ChatTerminal<'a> {
+    proof: Option<&'a trust::BoundBackend>,
+    lend: bool,
+}
+
 async fn route_chat_exchange<T, U, F>(
     runtime: &LemonadeRuntime,
     profile: &DirectProfile,
     trust: &DirectTrust,
     client: &LemonadeHttpClient,
     session: &mut OwnedTransport<'_, T>,
-    proof: Option<&trust::BoundBackend>,
+    terminal: ChatTerminal<'_>,
     exchange: impl FnOnce(tokio_util::sync::CancellationToken) -> F,
 ) -> InferenceResult<U>
 where
     F: std::future::Future<Output = WireOutcome<U>>,
 {
     let service = Instant::now();
-    let result = session
-        .exchange_chat_turn(|wire| async {
-            let OnWire {
-                discard_output,
-                recovery,
-            } = wire;
-            if let Err(error) = trust.check_router() {
-                // The request has not been constructed or sent. This error does
-                // not create a pause that can be borrowed as a completed turn.
-                return WireOutcome::TrustedCompletion(Err(InferenceError::provider(error)));
+    let dispatch = |wire| async {
+        let OnWire {
+            discard_output,
+            recovery,
+        } = wire;
+        if let Err(error) = trust.check_router() {
+            // The request has not been constructed or sent. This error does
+            // not create a pause that can be borrowed as a completed turn.
+            return WireOutcome::TrustedCompletion(Err(InferenceError::provider(error)));
+        }
+        runtime.set_direct_model(Some(profile.model()));
+        runtime.set_direct_profile(Some(profile.key().clone()));
+        trust.retain_recovery(recovery);
+        let outcome = exchange(discard_output).await;
+        if matches!(outcome, WireOutcome::TrustedCompletion(_)) {
+            // The SSE protocol is only terminal for this same route. A
+            // crash/reload or differing child is not evidence after SSE.
+            if let Err(error) = trust
+                .confirm_backend(client, profile.key(), terminal.proof)
+                .await
+            {
+                runtime.set_direct_profile(None);
+                return WireOutcome::Uncertain(error);
             }
-            runtime.set_direct_model(Some(profile.model()));
-            runtime.set_direct_profile(Some(profile.key().clone()));
-            trust.retain_recovery(recovery);
-            let outcome = exchange(discard_output).await;
-            if matches!(outcome, WireOutcome::TrustedCompletion(_)) {
-                // The SSE protocol is only terminal for this same route. A
-                // crash/reload or differing child is not evidence after SSE.
-                if let Err(error) = trust.confirm_backend(client, profile.key(), proof).await {
-                    runtime.set_direct_profile(None);
-                    return WireOutcome::Uncertain(error);
-                }
-            }
-            outcome
-        })
-        .await;
+        }
+        outcome
+    };
+    let result = if terminal.lend {
+        session.exchange_chat_turn(dispatch).await
+    } else {
+        session.exchange(dispatch).await
+    };
     tracing::debug!(
         role = "direct_chat",
         elapsed_us = service.elapsed().as_micros() as u64,
