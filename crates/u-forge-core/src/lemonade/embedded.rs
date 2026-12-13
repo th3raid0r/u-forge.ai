@@ -533,7 +533,7 @@ impl EmbeddedLemonade {
             tokio::spawn(shutdown_parts(self.connection.clone(), self.child.clone()))
         });
         // Await by reference: a subsequent caller joins this same task even
-        // if the Ctrl-C waiter was cancelled by the desktop quit handler.
+        // if the first caller stopped waiting during the admin request.
         if let Err(error) = task.await {
             tracing::error!(%error, "Embedded Lemonade shutdown task failed");
         }

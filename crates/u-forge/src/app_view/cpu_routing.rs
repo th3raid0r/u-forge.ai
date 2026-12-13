@@ -151,23 +151,7 @@ impl AppView {
         }
         let launch = CpuLaunch::start(self);
         let result = launch.result.clone();
-        let signal_launch = CpuLaunch {
-            cancellation: launch.cancellation.clone(),
-            result: result.clone(),
-        };
-        self._lemonade_signal_task = Some(self.state.tokio_rt.spawn(async move {
-            match tokio::signal::ctrl_c().await {
-                Ok(()) => {
-                    if let Err(error) = signal_launch.shutdown().await {
-                        tracing::error!(%error, "Could not confirm CPU routing shutdown on Ctrl-C");
-                    }
-                    std::process::exit(130);
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "Could not install the Ctrl-C shutdown handler")
-                }
-            }
-        }));
+        self.watch_for_interrupt(cx);
         self.cpu_launch = Some(launch);
         self.chat_panel.update(cx, |panel, cx| {
             panel.use_cpu_chat_only();

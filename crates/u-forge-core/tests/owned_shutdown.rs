@@ -156,7 +156,7 @@ async fn check_crash(launch: &EmbeddedLemonade) {
 }
 
 async fn check_shutdown(launch: &EmbeddedLemonade, scenario: &str) {
-    // Quit can abort the Ctrl-C waiter while the admin request is in flight.
+    // Cancel the first waiter while the admin request is in flight.
     tokio::select! {
         _ = launch.shutdown() => panic!("shutdown did not wait for the router"),
         _ = wait_for_marker("requested") => {}

@@ -677,8 +677,11 @@ are sent. The owner waits a bounded time even after a lost reply and retains
 the unreaped leader until private process-group cleanup. An already exited
 router gets no HTTP request. This is not a transport retirement proof.
 External servers receive no shutdown or implicit unload.
-The desktop invokes this path on application quit and as an idempotent
-entity-drop fallback when the last window closes. The canonical `make test`
+On Ctrl-C, Tokio notifies the GPUI foreground instead of shutting down
+the server itself. The same synchronous quit observer joins chat and stops
+user work before starting owned shutdown, so no new input is dispatched
+while the router responds. Closing the last window also has an idempotent
+entity-drop fallback. The canonical `make test`
 target prebuilds against the same pinned artifact, launches one owned instance
 for all test binaries, exports its private connection rather than probing or
 adopting an external server, and invokes the same awaited shutdown path.

@@ -245,8 +245,8 @@ pub struct AppView {
     _node_subs: Vec<Subscription>,
     /// Ensures owned Lemonade cleanup is awaited on an ordinary application quit.
     _app_quit_sub: Subscription,
-    /// Waits for Ctrl-C on the Tokio runtime once an embedded server is active.
-    _lemonade_signal_task: Option<tokio::task::JoinHandle<()>>,
+    /// Only the foreground owns shutdown; Tokio just waits for the signal.
+    lemonade_signal: Option<tokio::task::AbortHandle>,
     /// Coalesces core mutation events into incremental graph refreshes.
     _graph_change_task: Option<gpui::Task<()>>,
     /// Delivers Lemonade backend/model SSE progress independently of setup UI.
@@ -941,6 +941,34 @@ impl AppView {
         }));
     }
 
+    fn watch_for_interrupt(&mut self, cx: &mut Context<Self>) {
+        if self.lemonade_signal.is_some() {
+            return;
+        }
+        let signal = self.state.tokio_rt.spawn(tokio::signal::ctrl_c());
+        self.lemonade_signal = Some(signal.abort_handle());
+        cx.spawn(async move |this, cx| {
+            match signal.await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "Could not install the Ctrl-C shutdown handler");
+                    return;
+                }
+                Err(_) => return, // Ordinary quit aborted the waiter.
+            }
+            // Quit or release can also win after Tokio delivered the signal.
+            let Ok(true) = this.read_with(cx, |view, _| view.lemonade_signal.is_some()) else {
+                return;
+            };
+            // Run the normal quit observers synchronously on GPUI, outside
+            // the entity borrow. No input can run between cleanup and exit.
+            tracing::info!("Ctrl-C received; shutting down the desktop");
+            cx.update(App::shutdown);
+            std::process::exit(130);
+        })
+        .detach();
+    }
+
     fn join_chat_for_exit(&self, cx: &mut App) {
         self.chat_panel.update(cx, |chat, cx| chat.shutdown_run(cx));
     }
@@ -956,7 +984,7 @@ impl AppView {
         if let Some(task) = self.import_task.take() {
             task.detach();
         }
-        if let Some(signal_task) = self._lemonade_signal_task.take() {
+        if let Some(signal_task) = self.lemonade_signal.take() {
             signal_task.abort();
         }
         if let Some(launch) = self.cpu_launch.take() {
@@ -1315,7 +1343,7 @@ impl AppView {
                 setup_closed,
             ],
             _app_quit_sub: app_quit_sub,
-            _lemonade_signal_task: None,
+            lemonade_signal: None,
             _graph_change_task: None,
             _management_event_task: None,
             active_management_operations: HashSet::new(),
