@@ -101,6 +101,14 @@ For a CPU-only reference, run the same profile at `chunks = 32` and `1024`
 any trial with other active workload even if the fixture reports it as
 admissible. Keep failed and excluded evidence separately from measurements.
 
+Do not use the historical schema-2 `single` timings as concrete queue
+measurements. Its `Metered` wrapper hides the Lemonade service from the queue
+builder, which selects a generic embedding worker instead. Compare dispatch
+paths only with matching CPU pins, corpus size, probe cadence and conditioning.
+Require one successful 32-input backfill call for 32 chunks, 32 such calls for
+1024, and independent confirmation of publication in the standard lane. Count
+interactive calls separately; a successful sweep alone is not that evidence.
+
 ## Comparison matrix
 
 | Case | What to compare |
