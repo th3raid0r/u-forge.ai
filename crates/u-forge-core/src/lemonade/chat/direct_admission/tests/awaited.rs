@@ -81,10 +81,77 @@ async fn start_turn(http: &Http) -> Request {
     stream
 }
 
-async fn send_terminal(stream: &mut Request) {
-    stream.chunk(FINISH).await;
+async fn start_tool_turn(http: &Http) -> Request {
+    http.health(Some("chat")).await;
+    let mut stream = http.next("POST /v1/chat/completions HTTP/1.1").await;
+    assert_eq!(stream.body["tools"][0]["function"]["name"], "search_hybrid");
+    assert_eq!(stream.body["tool_choice"], "required");
+    stream.start_sse().await;
+    stream
+}
+
+fn tool_choice(delta: Value, finish: Option<&str>) -> String {
+    format!(
+        "data: {}\n\n",
+        json!({
+            "id":"chatcmpl-fixture", "object":"chat.completion.chunk", "model":"chat",
+            "choices":[{"index":0,"delta":delta,"finish_reason":finish}]
+        })
+    )
+}
+
+fn fragment(id: &str, name: &str, arguments: &str) -> String {
+    tool_choice(
+        json!({"tool_calls":[{"index":0,"type":"function","id":id,
+        "function":{"name":name,"arguments":arguments}}]}),
+        None,
+    )
+}
+
+async fn call_and_done(stream: &mut Request) {
+    let first = fragment("call_", "search_", "{\"que");
+    // Split SSE framing independently from the JSON tool-call delta fields.
+    stream.chunk(&first[..17]).await;
+    stream.chunk(&first[17..]).await;
+    stream
+        .chunk(&fragment("reef", "hybrid", "ry\":\"coral\"}"))
+        .await;
+    stream
+        .chunk(&tool_choice(json!({}), Some("tool_calls")))
+        .await;
+    stream.chunk(DONE).await;
+}
+
+async fn send_answer(stream: &mut Request) {
+    stream.start_sse().await;
+    stream
+        .chunk(&tool_choice(json!({"content":"Port"}), None))
+        .await;
+    stream.chunk(&tool_choice(json!({}), Some("stop"))).await;
     stream.chunk(DONE).await;
     stream.end_sse().await;
+}
+
+fn assert_continuation(request: &Request, semantic: &str) {
+    assert_eq!(request.body["tool_choice"], "none");
+    let msgs = request.body["messages"].as_array().unwrap();
+    assert_eq!(msgs.len(), 3);
+    assert_eq!(msgs[0]["role"], "user");
+    assert_eq!(msgs[1]["role"], "assistant");
+    assert_eq!(
+        msgs[1]["tool_calls"],
+        json!([{
+            "id":"call_reef", "type":"function",
+            "function":{"name":"search_hybrid", "arguments":"{\"query\":\"coral\"}"}
+        }])
+    );
+    assert_eq!(msgs[2]["role"], "tool");
+    assert_eq!(msgs[2]["tool_call_id"], "call_reef");
+    let result: Value = serde_json::from_str(msgs[2]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(result["matches"][0]["name"], "Port");
+    assert_eq!(result["matches"][0]["excerpt"], "Coral reef");
+    assert_eq!(result["keyword_search"], "applied");
+    assert_eq!(result["standard_semantic"], semantic);
 }
 
 async fn residency(http: &Http, embed: bool) {
@@ -122,23 +189,28 @@ async fn acknowledged_turn_lends_to_real_search_ahead_of_its_blocked_bulk() {
     let route = http.route(http.runtime(), "chat");
     let fixture = GraphFixture::new(&route);
     let (mut run, mut search) = fixture.start(&route);
-    let mut first = start_turn(&http).await;
+    let mut first = start_tool_turn(&http).await;
     let bulk = fixture.bulk();
     http.contender_waiting().await;
-    first.chunk(FINISH).await;
-    first.chunk(DONE).await;
-    assert_eq!(
-        run.events.recv().await,
-        Some(ChatEvent::TextDelta("hi".into()))
-    );
-    http.contender_waiting().await;
-    assert!(
-        poll!(&mut search).is_pending(),
-        "a choice and [DONE] without final HTTP framing are not an acknowledgement"
-    );
+    call_and_done(&mut first).await;
+    // Lemonade may append its own marker if the upstream marker straddled
+    // write callbacks. Neither marker ends HTTP framing.
+    first.chunk("data: [DO").await;
+    first.chunk("NE]\n\n").await;
+    tokio::select! {
+        biased;
+        _ = http.listener.accept() => panic!("search touched HTTP before the final framing"),
+        result = fixture.queue.submit_search_embedding("unrelated", CancellationToken::new(), SearchCaller::User) => {
+            assert!(matches!(result, Err(InferenceError::TimedOut { class: TimeoutClass::QueueWait })));
+        }
+    }
+    assert!(poll!(&mut search).is_pending());
     first.end_sse().await;
-    residency(&http, true).await;
-    let query = embedding(&http, "reef").await;
+    tokio::select! {
+        result = &mut run.completion => panic!("tool call did not reach its awaited search: {result:?}"),
+        () = residency(&http, true) => (),
+    }
+    let query = embedding(&http, "coral").await;
     let picker_token = CancellationToken::new();
     let mut picker = Box::pin(route.runtime.lock_direct_profile(&picker_token));
     assert!(
@@ -153,17 +225,21 @@ async fn acknowledged_turn_lends_to_real_search_ahead_of_its_blocked_bulk() {
     http.contender_waiting().await;
     assert!(poll!(&mut search).is_pending());
     resume.json(health(Some("chat"))).await;
+    let mut second = http.next("POST /v1/chat/completions HTTP/1.1").await;
+    assert_continuation(&second, "applied");
+    http.contender_waiting().await;
+    send_answer(&mut second).await;
+    assert_eq!(
+        run.events.recv().await,
+        Some(ChatEvent::TextDelta("Port".into()))
+    );
+    assert!(run.completion.await.is_ok());
     let result = search.await.unwrap();
     assert_eq!(result.results[0].sources.label(), "[FTS+SEM]");
     assert_eq!(
         result.outcomes.standard_semantic.status,
         SearchStageStatus::Applied
     );
-    let mut second = http.next("POST /v1/chat/completions HTTP/1.1").await;
-    assert_eq!(second.body["messages"][0]["content"], "Port");
-    second.start_sse().await;
-    send_terminal(&mut second).await;
-    assert!(run.completion.await.is_ok());
     vector(embedding(&http, "bulk").await).await;
     assert_eq!(bulk.await.unwrap().unwrap(), vec![vec![1.0]]);
 }
@@ -176,14 +252,22 @@ async fn one_slot_degrades_to_fts_and_changed_profile_prevents_resume() {
         let route = http.route(http.runtime(), "chat");
         let fixture = GraphFixture::new(&route);
         let (run, search) = fixture.start(&route);
-        let mut turn = start_turn(&http).await;
+        let mut turn = start_tool_turn(&http).await;
         let bulk = fixture.bulk();
         http.contender_waiting().await;
-        send_terminal(&mut turn).await;
+        call_and_done(&mut turn).await;
+        turn.end_sse().await;
         residency(&http, false).await;
         // No /load, /unload, semantic POST, or waiting behind bulk when
-        // the chat model is the only resident model on this fixture.
-        http.health(Some(if changed { "different" } else { "chat" }))
+        // the chat model is the only resident model on this fixture. Even
+        // the same model with stale effective options must not resume.
+        let mut profile = health(Some("chat"));
+        if changed {
+            profile["all_models_loaded"][0]["recipe_options"]["ctx_size"] = json!(8192);
+        }
+        http.next("GET /v1/health HTTP/1.1")
+            .await
+            .json(profile)
             .await;
         if changed {
             assert!(
@@ -191,16 +275,16 @@ async fn one_slot_degrades_to_fts_and_changed_profile_prevents_resume() {
             );
             assert!(search.await.is_err());
         } else {
+            let mut second = http.next("POST /v1/chat/completions HTTP/1.1").await;
+            assert_continuation(&second, "unavailable");
+            send_answer(&mut second).await;
+            assert!(run.completion.await.is_ok());
             let result = search.await.unwrap();
             assert_eq!(result.results[0].sources.label(), "[FTS]");
             assert_eq!(
                 result.outcomes.standard_semantic.status,
                 SearchStageStatus::Unavailable
             );
-            let mut second = http.next("POST /v1/chat/completions HTTP/1.1").await;
-            second.start_sse().await;
-            send_terminal(&mut second).await;
-            assert!(run.completion.await.is_ok());
         }
         vector(embedding(&http, "bulk").await).await;
         assert!(bulk.await.unwrap().is_ok());
@@ -215,10 +299,11 @@ async fn cancel_or_drop_during_awaited_query_drains_child_before_releasing_bulk(
         let route = http.route(http.runtime(), "chat");
         let fixture = GraphFixture::new(&route);
         let (run, search) = fixture.start(&route);
-        let mut turn = start_turn(&http).await;
-        send_terminal(&mut turn).await;
+        let mut turn = start_tool_turn(&http).await;
+        call_and_done(&mut turn).await;
+        turn.end_sse().await;
         residency(&http, true).await;
-        let query = embedding(&http, "reef").await;
+        let query = embedding(&http, "coral").await;
         let bulk = fixture.bulk();
         http.contender_waiting().await;
         if disconnect {
@@ -244,10 +329,11 @@ async fn uncertain_child_cannot_resume_even_with_keyword_results() {
     let route = http.route(http.runtime(), "chat");
     let fixture = GraphFixture::new(&route);
     let (run, search) = fixture.start(&route);
-    let mut first = start_turn(&http).await;
-    send_terminal(&mut first).await;
+    let mut first = start_tool_turn(&http).await;
+    call_and_done(&mut first).await;
+    first.end_sse().await;
     residency(&http, true).await;
-    let mut query = embedding(&http, "reef").await;
+    let mut query = embedding(&http, "coral").await;
     let bulk = fixture.bulk();
     http.contender_waiting().await;
     query
@@ -263,6 +349,242 @@ async fn uncertain_child_cannot_resume_even_with_keyword_results() {
     ));
     assert_eq!(fixture.graph.get_stats().unwrap().embedded_count, 1);
     assert!(poll!(Box::pin(http.listener.accept())).is_pending());
+}
+
+#[tokio::test]
+async fn cancelled_tool_turn_drains_without_dispatching_its_search() {
+    let _isolated = SHARED_OWNER_TEST.lock().await;
+    let http = Http::new().await;
+    let route = http.route(http.runtime(), "chat");
+    let fixture = GraphFixture::new(&route);
+    let (mut run, search) = fixture.start(&route);
+    let mut first = start_tool_turn(&http).await;
+    call_and_done(&mut first).await;
+    let bulk = fixture.bulk();
+    http.contender_waiting().await;
+    run.cancellation.cancel();
+    assert!(run.completion.await.is_err());
+    assert!(run.events.recv().await.is_none());
+    http.contender_waiting().await;
+    first.end_sse().await;
+    // A clean, cancelled tool turn retires the wire attempt, not its logical
+    // result. The next request belongs to bulk; no search health or POST.
+    vector(embedding(&http, "bulk").await).await;
+    assert!(bulk.await.unwrap().is_ok());
+    assert!(search.await.is_err());
+}
+
+#[tokio::test]
+async fn unsafe_tool_turn_frames_fence_before_any_search_or_continuation() {
+    let _isolated = SHARED_OWNER_TEST.lock().await;
+    let args = r#"{"query":"coral"}"#;
+    let valid = fragment("call_valid", "search_hybrid", args);
+    let finish = tool_choice(json!({}), Some("tool_calls"));
+    let extra = tool_choice(json!({"content":"late"}), None);
+    let cases = [
+        (
+            "empty ID",
+            format!("{}{finish}{DONE}", fragment("", "search_hybrid", args)),
+            true,
+            "missing native tool call ID",
+        ),
+        (
+            "invalid ID",
+            format!(
+                "{}{finish}{DONE}",
+                fragment("bad id", "search_hybrid", args)
+            ),
+            true,
+            "invalid native tool call ID",
+        ),
+        (
+            "oversized ID",
+            format!(
+                "{}{finish}{DONE}",
+                fragment(&"a".repeat(65), "search_hybrid", args)
+            ),
+            true,
+            "wire bound",
+        ),
+        (
+            "unknown tool",
+            format!("{}{finish}{DONE}", fragment("call_other", "delete", args)),
+            true,
+            "unsupported native tool name",
+        ),
+        (
+            "truncated arguments",
+            format!(
+                "{}{finish}{DONE}",
+                fragment("call_valid", "search_hybrid", r#"{"query":"coral"#)
+            ),
+            true,
+            "invalid native search tool arguments",
+        ),
+        (
+            "duplicate argument",
+            format!(
+                "{}{finish}{DONE}",
+                fragment(
+                    "call_valid",
+                    "search_hybrid",
+                    r#"{"query":"coral","query":"reef"}"#
+                )
+            ),
+            true,
+            "invalid native search tool arguments",
+        ),
+        (
+            "positional arguments are not the declared object",
+            format!(
+                "{}{finish}{DONE}",
+                fragment("call_valid", "search_hybrid", r#"["coral"]"#)
+            ),
+            true,
+            "invalid native search tool arguments",
+        ),
+        (
+            "out-of-scope argument",
+            format!(
+                "{}{finish}{DONE}",
+                fragment(
+                    "call_valid",
+                    "search_hybrid",
+                    r#"{"query":"coral","rerank":true}"#
+                )
+            ),
+            true,
+            "invalid native search tool arguments",
+        ),
+        (
+            "unknown choice index",
+            format!(
+                "{}{finish}{DONE}",
+                valid.replacen(
+                    "\"finish_reason\":null,\"index\":0",
+                    "\"finish_reason\":null,\"index\":1",
+                    1
+                )
+            ),
+            true,
+            "choice index",
+        ),
+        (
+            "multiple calls",
+            format!(
+                "{}{finish}{DONE}",
+                tool_choice(json!({"tool_calls":[{"index":0},{"index":1}]}), None)
+            ),
+            true,
+            "tool call count",
+        ),
+        (
+            "tool index changed",
+            format!(
+                "{valid}{}{finish}{DONE}",
+                tool_choice(json!({"tool_calls":[{"index":1}]}), None)
+            ),
+            true,
+            "tool call index",
+        ),
+        (
+            "mismatched completion ID",
+            format!(
+                "{valid}{}{DONE}",
+                finish.replacen("chatcmpl-fixture", "chatcmpl-other", 1)
+            ),
+            true,
+            "completion ID changed",
+        ),
+        (
+            "token limit isn't a call terminal",
+            format!("{valid}{}{DONE}", tool_choice(json!({}), Some("length"))),
+            true,
+            "finish reason",
+        ),
+        (
+            "nonempty final delta",
+            format!(
+                "{valid}{}{DONE}",
+                tool_choice(json!({"tool_calls":null}), Some("tool_calls"))
+            ),
+            true,
+            "must have an empty delta",
+        ),
+        (
+            "non-object final delta",
+            format!(
+                "{valid}{}{DONE}",
+                tool_choice(json!([]), Some("tool_calls"))
+            ),
+            true,
+            "invalid native chat SSE envelope",
+        ),
+        (
+            "truncated HTTP body",
+            format!("{valid}{finish}{DONE}"),
+            false,
+            "Stream read error",
+        ),
+        (
+            "extra delta before DONE",
+            format!("{valid}{finish}{extra}{DONE}"),
+            true,
+            "output after final choice",
+        ),
+        (
+            "extra delta after DONE",
+            format!("{valid}{finish}{DONE}{extra}"),
+            true,
+            "bytes after [DONE]",
+        ),
+        (
+            "partial duplicate DONE",
+            format!("{valid}{finish}{DONE}data: [DON"),
+            true,
+            "complete framed terminal",
+        ),
+    ];
+    for (case, data, framed, diagnostic) in cases {
+        let http = Http::new().await;
+        let route = http.route(http.runtime(), "chat");
+        let fixture = GraphFixture::new(&route);
+        let (mut run, search) = fixture.start(&route);
+        let mut first = start_tool_turn(&http).await;
+        let bulk = fixture.bulk();
+        http.contender_waiting().await;
+        if framed {
+            // Write the body and its zero chunk together, even when parsing
+            // may fence before reaching the end of the HTTP body.
+            first
+                .stream
+                .write_all(format!("{:x}\r\n{data}\r\n0\r\n\r\n", data.len()).as_bytes())
+                .await
+                .unwrap();
+        } else {
+            first.chunk(&data).await;
+        }
+        drop(first);
+        let result = tokio::select! {
+            biased;
+            _ = http.listener.accept() => panic!("{case}: ambiguous turn admitted another wire request"),
+            result = &mut run.completion => result,
+        };
+        assert!(
+            matches!(&result, Err(ChatRunError::Provider(error)) if error.contains(diagnostic)),
+            "{case}: {result:?}"
+        );
+        assert!(run.events.recv().await.is_none(), "{case}");
+        assert!(search.await.is_err(), "{case}");
+        assert!(
+            matches!(bulk.await.unwrap(), Err(InferenceError::FabricUncertain)),
+            "{case}"
+        );
+        assert!(
+            poll!(Box::pin(http.listener.accept())).is_pending(),
+            "{case}"
+        );
+    }
 }
 
 #[tokio::test]

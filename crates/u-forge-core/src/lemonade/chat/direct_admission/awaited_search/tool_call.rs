@@ -1,0 +1,451 @@
+//! Draft native protocol proof. This is deliberately not a Rig transport or a
+//! public tool executor. The only output that can trigger graph work is the
+//! validated call returned by this reader after the framed HTTP terminal.
+
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Deserializer, de};
+use serde_json::{Value, json};
+
+use super::super::{CANONICAL_DONE, open_chat_stream};
+use super::{MAX_QUERY_BYTES, SearchResponse};
+use crate::lemonade::{
+    chat::{ChatUsage, event_boundary, read_stream_chunk},
+    client::LemonadeHttpClient,
+};
+use crate::{
+    lemonade::serving_admission::transport::WireOutcome,
+    queue::{InferenceError, TimeoutClass},
+    search::SearchStageStatus,
+};
+
+const SEARCH: &str = "search_hybrid";
+const MAX_ID_BYTES: usize = 64;
+const MAX_ARGS_BYTES: usize = 8 * 1024;
+const MAX_SSE_BYTES: usize = 128 * 1024;
+const MAX_TOOL_RESULT_BYTES: usize = 8 * 1024;
+
+#[derive(Clone, Copy)]
+pub(super) enum Turn {
+    Search,
+    Answer,
+}
+
+pub(super) fn declare_search(body: &mut Value) {
+    body["tools"] = json!([{"type":"function","function":{
+        "name": SEARCH,
+        "description":"Look up world lore by keywords and compatible resident semantic search.",
+        "parameters":{"type":"object","properties":{"query":{"type":"string"}},
+            "required":["query"],"additionalProperties":false}
+    }}]);
+    body["tool_choice"] = json!("required");
+}
+
+pub(super) struct SearchCall {
+    id: String,
+    arguments: String,
+    args: SearchArgs,
+}
+
+impl SearchCall {
+    pub(super) fn query(&self) -> &str {
+        &self.args.query
+    }
+
+    pub(super) fn continue_with(
+        self,
+        body: &mut Value,
+        text: String,
+        result: &SearchResponse,
+    ) -> Result<()> {
+        let content = json!({
+            "keyword_search": stage(result.outcomes.fts.status),
+            "standard_semantic": stage(result.outcomes.standard_semantic.status),
+            "matches": result.results.iter().map(|hit| json!({
+                "id": hit.node.id,
+                "name": hit.node.name,
+                "source": hit.sources.label(),
+                "excerpt": hit.matched_chunks.first().map(|c| &c.content),
+            })).collect::<Vec<_>>(),
+        })
+        .to_string();
+        ensure!(
+            content.len() <= MAX_TOOL_RESULT_BYTES,
+            "native proof search result exceeds its wire bound"
+        );
+        let messages = body["messages"]
+            .as_array_mut()
+            .context("missing native proof messages")?;
+        messages.push(json!({"role":"assistant","content":text,"tool_calls":[{
+            "id":self.id,"type":"function","function":{"name":SEARCH,"arguments":self.arguments}
+        }]}));
+        messages.push(json!({"role":"tool","tool_call_id":self.id,"content":content}));
+        // Keep the definition for templates that need it when replaying the
+        // tool history, but do not permit a second call on the answer turn.
+        body["tool_choice"] = json!("none");
+        Ok(())
+    }
+}
+
+fn stage(status: SearchStageStatus) -> &'static str {
+    match status {
+        SearchStageStatus::Applied => "applied",
+        SearchStageStatus::Unavailable => "unavailable",
+        SearchStageStatus::Failed => "failed",
+        SearchStageStatus::IntentionallySkipped => "skipped",
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SearchArgs {
+    query: String,
+}
+
+/// Serde's struct derives also accept positional sequences. Require the
+/// pinned JSON object shape while preserving typed duplicate-field checks.
+struct Object<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct MapOnly<T>(std::marker::PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> de::Visitor<'de> for MapOnly<T> {
+            type Value = Object<T>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON object")
+            }
+
+            fn visit_map<A: de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                T::deserialize(de::value::MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+
+        deserializer.deserialize_map(MapOnly(std::marker::PhantomData))
+    }
+}
+
+#[derive(Default)]
+struct CallFragments {
+    id: String,
+    name: String,
+    arguments: String,
+    function: bool,
+}
+
+impl CallFragments {
+    fn push(&mut self, delta: CallDelta) -> Result<()> {
+        ensure!(delta.index == 0, "unexpected native tool call index");
+        if let Some(kind) = delta.kind {
+            ensure!(kind == "function", "unexpected native tool call type");
+            self.function = true;
+        }
+        if let Some(id) = delta.id {
+            ensure!(valid_id_chars(&id), "invalid native tool call ID");
+            append(&mut self.id, &id, MAX_ID_BYTES)?;
+        }
+        if let Some(Object(function)) = delta.function {
+            if let Some(name) = function.name {
+                append(&mut self.name, &name, SEARCH.len())?;
+                ensure!(
+                    SEARCH.starts_with(&self.name),
+                    "unsupported native tool name"
+                );
+            }
+            if let Some(arguments) = function.arguments {
+                append(&mut self.arguments, &arguments, MAX_ARGS_BYTES)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn validate(self) -> Result<SearchCall> {
+        ensure!(!self.id.is_empty(), "missing native tool call ID");
+        ensure!(
+            self.function && self.name == SEARCH,
+            "incomplete native search tool identity"
+        );
+        let Object(args): Object<SearchArgs> = serde_json::from_str(&self.arguments)
+            .map_err(|_| anyhow::anyhow!("invalid native search tool arguments"))?;
+        ensure!(
+            args.query.len() <= MAX_QUERY_BYTES
+                && !args.query.trim().is_empty()
+                && !args.query.chars().any(char::is_control),
+            "invalid native search query"
+        );
+        Ok(SearchCall {
+            id: self.id,
+            arguments: self.arguments,
+            args,
+        })
+    }
+}
+
+fn valid_id_chars(id: &str) -> bool {
+    id.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+fn append(output: &mut String, fragment: &str, max: usize) -> Result<()> {
+    ensure!(
+        fragment.len() <= max - output.len(),
+        "native chat field exceeds its wire bound"
+    );
+    output.push_str(fragment);
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Chunk {
+    id: String,
+    object: String,
+    model: String,
+    choices: Vec<Object<Choice>>,
+    usage: Option<Object<ChatUsage>>,
+    #[serde(rename = "created")]
+    _created: Option<u64>,
+    #[serde(rename = "system_fingerprint")]
+    _system_fingerprint: Option<String>,
+    #[serde(rename = "timings")]
+    _timings: Option<serde::de::IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Choice {
+    index: usize,
+    finish_reason: Option<String>,
+    delta: Object<Delta>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Delta {
+    Empty(EmptyDelta),
+    Fields(DeltaFields),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmptyDelta {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeltaFields {
+    role: Option<String>,
+    content: Option<String>,
+    reasoning_content: Option<String>,
+    tool_calls: Option<Vec<Object<CallDelta>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CallDelta {
+    index: usize,
+    id: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    function: Option<Object<FunctionDelta>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FunctionDelta {
+    name: Option<String>,
+    arguments: Option<String>,
+}
+
+#[derive(Default)]
+struct ChoiceState {
+    completion_id: Option<String>,
+    role_seen: bool,
+    text: String,
+    fragments: Option<CallFragments>,
+    finished: bool,
+    usage: Option<ChatUsage>,
+}
+
+impl ChoiceState {
+    fn event(&mut self, event: &[u8], model: &str, turn: Turn) -> Result<bool> {
+        // The pinned routes emit a single data line or a comment heartbeat.
+        // Do not let a generic SSE decoder erase error/alternate event fields.
+        let event = std::str::from_utf8(event).context("invalid native chat SSE encoding")?;
+        if event.starts_with(':') && !event.contains(['\r', '\n']) {
+            return Ok(false);
+        }
+        let line = event
+            .strip_prefix("data: ")
+            .context("invalid native chat SSE field")?;
+        ensure!(
+            !line.contains(['\r', '\n']),
+            "invalid native chat SSE record"
+        );
+        let Object(chunk): Object<Chunk> = serde_json::from_str(line)
+            .map_err(|_| anyhow::anyhow!("invalid native chat SSE envelope"))?;
+        ensure!(
+            chunk.object == "chat.completion.chunk"
+                && !chunk.id.is_empty()
+                && chunk.id.len() <= MAX_ID_BYTES
+                && valid_id_chars(&chunk.id),
+            "invalid native chat SSE object or completion ID"
+        );
+        ensure!(chunk.model == model, "unexpected native chat SSE model tag");
+        ensure!(
+            self.completion_id.as_ref().is_none_or(|id| *id == chunk.id),
+            "native chat SSE completion ID changed"
+        );
+        self.completion_id.get_or_insert(chunk.id);
+        let mut choices = chunk.choices.into_iter();
+        let Some(Object(choice)) = choices.next() else {
+            ensure!(
+                self.finished && self.usage.is_none() && chunk.usage.is_some(),
+                "unexpected native chat choice or usage record"
+            );
+            self.usage = chunk.usage.map(|Object(usage)| usage);
+            return Ok(false);
+        };
+        ensure!(
+            choices.next().is_none()
+                && choice.index == 0
+                && !self.finished
+                && chunk.usage.is_none(),
+            "unexpected native chat choice index or output after final choice"
+        );
+        if let Some(reason) = choice.finish_reason {
+            ensure!(
+                matches!(choice.delta.0, Delta::Empty(_)),
+                "native chat final choice must have an empty delta"
+            );
+            ensure!(
+                match turn {
+                    Turn::Search => reason == "tool_calls" && self.fragments.is_some(),
+                    Turn::Answer => matches!(reason.as_str(), "stop" | "length"),
+                },
+                "unexpected native chat finish reason"
+            );
+            self.finished = true;
+            return Ok(true);
+        }
+        let Delta::Fields(DeltaFields {
+            role,
+            content,
+            reasoning_content,
+            tool_calls,
+        }) = choice.delta.0
+        else {
+            return Ok(false);
+        };
+        if let Some(role) = role {
+            ensure!(
+                !self.role_seen
+                    && self.text.is_empty()
+                    && self.fragments.is_none()
+                    && role == "assistant",
+                "unexpected native chat SSE role"
+            );
+            self.role_seen = true;
+        }
+        // Thinking is disabled for this proof; don't silently discard a new
+        // model dialect that may need reasoning in the tool-call history.
+        ensure!(
+            !reasoning_content.is_some_and(|s| !s.is_empty()),
+            "unexpected native chat reasoning"
+        );
+        let content = content.unwrap_or_default();
+        if !content.is_empty() {
+            ensure!(
+                self.fragments.is_none() && tool_calls.is_none(),
+                "text interleaved with native tool call"
+            );
+            append(&mut self.text, &content, MAX_SSE_BYTES)?;
+        }
+        if let Some(mut calls) = tool_calls {
+            ensure!(
+                matches!(turn, Turn::Search) && calls.len() == 1,
+                "unexpected native chat tool call count"
+            );
+            self.fragments
+                .get_or_insert_default()
+                .push(calls.pop().unwrap().0)?;
+            return Ok(true);
+        }
+        Ok(!content.is_empty())
+    }
+}
+
+pub(super) struct CompletedTurn {
+    pub(super) call: Option<SearchCall>,
+    pub(super) text: String,
+    pub(super) usage: Option<ChatUsage>,
+}
+
+pub(super) async fn read_turn(
+    client: &LemonadeHttpClient,
+    body: &Value,
+    model: &str,
+    turn: Turn,
+) -> WireOutcome<CompletedTurn> {
+    // No logical publications here: cancellation drains this same bounded
+    // reader, and only the owned driver can settle or discard its output.
+    match read_framed_turn(client, body, model, turn).await {
+        Ok(turn) => WireOutcome::TrustedCompletion(Ok(turn)),
+        Err(err) => WireOutcome::Uncertain(InferenceError::classify_timeout(
+            err,
+            TimeoutClass::Provider,
+        )),
+    }
+}
+
+async fn read_framed_turn(
+    client: &LemonadeHttpClient,
+    body: &Value,
+    model: &str,
+    turn: Turn,
+) -> Result<CompletedTurn> {
+    let timeouts = client.connection().timeouts();
+    let deadline = tokio::time::Instant::now() + timeouts.first_token;
+    let mut stream = open_chat_stream(client, body, deadline)
+        .await?
+        .bytes_stream();
+    let mut state = ChoiceState::default();
+    let mut buffer = Vec::new();
+    let mut received = 0;
+    let mut progress = false;
+    let mut done = false;
+    while let Some(chunk) = read_stream_chunk(&mut stream, &timeouts, deadline, progress).await? {
+        ensure!(
+            chunk.len() <= MAX_SSE_BYTES - received,
+            "native chat SSE exceeds its wire bound"
+        );
+        received += chunk.len();
+        buffer.extend_from_slice(&chunk);
+        let mut consumed = 0;
+        while !done && let Some((len, delim)) = event_boundary(&buffer[consumed..]) {
+            let end = consumed + len + delim;
+            if &buffer[consumed..end] == CANONICAL_DONE {
+                ensure!(state.finished, "native chat [DONE] without final choice");
+                done = true;
+            } else {
+                progress |= state.event(&buffer[consumed..consumed + len], model, turn)?;
+            }
+            consumed = end;
+        }
+        buffer.drain(..consumed);
+        // Match the pinned proxy's tolerated duplicate canonical [DONE]. No
+        // other record or trailing data may appear within the framed body.
+        ensure!(
+            !done || CANONICAL_DONE.starts_with(&buffer),
+            "native chat bytes after [DONE]"
+        );
+    }
+    ensure!(
+        done && (buffer.is_empty() || buffer == CANONICAL_DONE),
+        "native chat ended without a complete framed terminal"
+    );
+    Ok(CompletedTurn {
+        call: state.fragments.map(CallFragments::validate).transpose()?,
+        text: state.text,
+        usage: state.usage,
+    })
+}

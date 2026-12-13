@@ -243,7 +243,7 @@ async fn clean_cancel_before_terminal(
     );
 }
 
-async fn awaited_keyword_search_on_owned_route(stage: &StagedDirectChat) {
+async fn model_tool_call_on_owned_route(stage: &StagedDirectChat) {
     use crate::{ChunkType, KnowledgeGraph, ObjectBuilder, search::SearchStageStatus};
 
     let before = backend_pid(&backend_health(&stage.client).await);
@@ -255,9 +255,28 @@ async fn awaited_keyword_search_on_owned_route(stage: &StagedDirectChat) {
     graph
         .add_text_chunk(node, "Coral reef".into(), ChunkType::UserNote)
         .unwrap();
-    let (run, result) = stage.start_search_proof(graph, None);
-    completed(run).await;
-    let search = result.await.unwrap();
+    let (mut run, result) = stage.start_search_proof(graph, None);
+    let (answer, search) = timeout(WATCHDOG, async {
+        let mut answer = String::new();
+        while let Some(event) = run.events.recv().await {
+            if let ChatEvent::TextDelta(text) = event {
+                answer.push_str(&text);
+            }
+        }
+        let terminal = run.completion.await;
+        assert!(
+            matches!(terminal, Ok(None)),
+            "native model tool-call bridge did not complete: {terminal:?}"
+        );
+        (answer, result.await.unwrap())
+    })
+    .await
+    .unwrap();
+    assert!(
+        answer.contains("Port"),
+        "the result-bearing turn did not name the location"
+    );
+    assert_eq!(search.query, "reef");
     assert_eq!(search.results[0].node.id, node);
     assert_eq!(search.outcomes.fts.status, SearchStageStatus::Applied);
     assert_eq!(
@@ -266,7 +285,7 @@ async fn awaited_keyword_search_on_owned_route(stage: &StagedDirectChat) {
     );
     assert_eq!(backend_pid(&backend_health(&stage.client).await), before);
     eprintln!(
-        "acknowledged private CPU turn, awaited keyword search and resumed the same executing child"
+        "validated a private CPU model tool call, awaited FTS, replayed the result on the same executing child"
     );
 }
 
@@ -465,7 +484,7 @@ async fn private_pinned_owned_chat_proof() {
     )
     .await;
     clean_cancel_before_terminal(&stage, &launcher, &routing).await;
-    awaited_keyword_search_on_owned_route(&stage).await;
+    model_tool_call_on_owned_route(&stage).await;
     // Roll back the preference, not the admission boundary or profile.
     let before = backend_pid(&backend_health(&client).await);
     let control = routing.control();
