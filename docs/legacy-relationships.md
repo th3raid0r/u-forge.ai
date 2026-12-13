@@ -65,6 +65,24 @@ are crossed but because their declarations lack that information.
 | `sourced_from` | 22 | 442–463 |
 | `subfaction_of` | 3 | 333–335 |
 
+## Mayor Salvor Hardin: text and edge evidence
+
+Foundation line 8 says `currentLocation: "Terminus"`; line 221 separately
+asserts `located_in` → Terminus. The tests import the locations on lines 5–6
+and vary the edge or the available candidates in disposable worlds. In **all**
+cases, after reopening, the string is still `Terminus`, the role is still
+`Mayor of Terminus`, and the description is unchanged.
+
+| Evidence | Legacy result | What a future preview must distinguish |
+| --- | --- | --- |
+| Matching (as shipped) | One explicit edge to Terminus | Two agreeing sources, not consent to convert |
+| Text only (omit line 221) | No edge, even with one Terminus | Text and a possible target, not a selected ID |
+| Conflicting (edge to Seldon Vault) | One edge to the Vault; no conflict diagnostic | Both destinations; neither silently wins |
+| Ambiguous (two location IDs named Terminus) | Edge skipped; sidecar lists both candidates | Unresolved reference, not an absent assertion; show both IDs |
+
+Run `make test-ci` for these offline checks. The tests use copies of the
+example, not a user's campaign, and write diagnostics only in temporary directories.
+
 ## Before any change
 
 A possible **future** opt-in is a new candidate schema revision in which the

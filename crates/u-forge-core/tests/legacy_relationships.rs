@@ -3,7 +3,7 @@
 use std::{collections::HashMap, fs, path::Path};
 
 use anyhow::Result;
-use serde_json::json;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use u_forge_core::{DataIngestion, KnowledgeGraph, ObjectBuilder, ObjectId, SchemaIngestion};
 
@@ -167,5 +167,109 @@ async fn foundation_has_no_crossed_pairs_among_accepted_edges() -> Result<()> {
         HashMap::from([("a_part_of", 48), ("located_in", 26)])
     );
     assert_eq!(unspecified, 137);
+    Ok(())
+}
+
+#[tokio::test]
+async fn hardin_location_text_and_explicit_edges_remain_independent() -> Result<()> {
+    const HARDIN: &str = "Mayor Salvor Hardin";
+    let rows = FOUNDATION
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<serde_json::Result<Vec<Value>>>()?;
+    let node = |name: &str| {
+        rows.iter()
+            .find(|row| row["properties"]["name"] == name)
+            .unwrap()
+    };
+    let original = node(HARDIN);
+    let location = rows
+        .iter()
+        .find(|row| row["from"] == HARDIN && row["edgeType"] == "located_in")
+        .unwrap();
+    assert_eq!(original["properties"]["currentLocation"], "Terminus");
+    assert_eq!(location["to"], "Terminus");
+
+    // Each variant starts with the same real locations and NPC, never a repaired world.
+    for (edge_target, ambiguous) in [
+        (Some("Terminus"), false),     // matching
+        (None, false),                 // text only
+        (Some("Seldon Vault"), false), // conflicting
+        (Some("Terminus"), true),      // two distinct location IDs
+    ] {
+        let temp = TempDir::new()?;
+        let graph = sine_nomine(&temp)?;
+        let places = temp.path().join("places.jsonl");
+        fs::write(
+            &places,
+            format!("{}\n{}", node("Terminus"), node("Seldon Vault")),
+        )?;
+        DataIngestion::new(&graph).import_json_data(places).await?;
+        let mut terminus = graph.find_by_name("location", "Terminus")?;
+        assert_eq!(terminus.len(), 1); // Even text alone has a unique candidate here.
+        if ambiguous {
+            // Repeated JSONL nodes with the same type and name would be reused.
+            let mut second = terminus.remove(0);
+            second.id = ObjectId::new_v4();
+            graph.add_object(second)?;
+        }
+
+        let file = temp.path().join("hardin.jsonl");
+        let mut input = original.to_string();
+        if let Some(name) = edge_target {
+            let mut edge = location.clone();
+            edge["to"] = json!(name);
+            input.push('\n');
+            input.push_str(&edge.to_string());
+        }
+        fs::write(&file, input)?;
+        let mut import = DataIngestion::new(&graph);
+        import.import_json_data(file).await?;
+        let stats = import.get_stats();
+        assert_eq!(stats.objects_created, 1);
+        assert_eq!(stats.edge_records_skipped, usize::from(ambiguous));
+        if ambiguous {
+            assert_ambiguous_terminus(&graph, stats.diagnostics_path.as_ref().unwrap())?;
+        } else {
+            assert!(stats.diagnostics_path.is_none());
+        }
+
+        drop(graph);
+        let reopened = KnowledgeGraph::new(temp.path())?;
+        let hardin = reopened.find_by_name("npc", HARDIN)?.remove(0);
+        assert_eq!(hardin.properties["currentLocation"], "Terminus");
+        assert_eq!(hardin.properties["role"], "Mayor of Terminus");
+        assert_eq!(
+            hardin.properties["description"],
+            original["properties"]["description"]
+        );
+        let edges = reopened.get_all_edges()?;
+        if let Some(name) = edge_target.filter(|_| !ambiguous) {
+            let target = reopened.find_by_name("location", name)?.remove(0);
+            assert_eq!(edges.len(), 1);
+            assert_eq!(edges[0].from, hardin.id);
+            assert_eq!(edges[0].to, target.id);
+            assert_eq!(edges[0].edge_type.as_str(), "located_in");
+        } else {
+            assert!(edges.is_empty());
+        }
+    }
+    Ok(())
+}
+
+fn assert_ambiguous_terminus(graph: &KnowledgeGraph, sidecar: &Path) -> Result<()> {
+    let diag: Value = serde_json::from_str(&fs::read_to_string(sidecar)?)?;
+    assert_eq!(diag["constraint"], "edge_endpoint_resolves_uniquely");
+    let unresolved = &diag["details"]["unresolved_endpoints"][0];
+    assert_eq!(unresolved["reason"], "ambiguous");
+    assert_eq!(unresolved["role"], "to");
+    assert_eq!(unresolved["reference"], "Terminus");
+    let candidates = unresolved["candidates"].as_array().unwrap();
+    let places = graph.find_by_name("location", "Terminus")?;
+    assert_eq!(places.len(), 2);
+    assert_eq!(candidates.len(), 2);
+    for place in places {
+        assert!(candidates.iter().any(|c| c["id"] == json!(place.id)));
+    }
     Ok(())
 }
