@@ -4,7 +4,9 @@ use parking_lot::{Mutex, RwLock};
 use u_forge_core::{
     AppConfig, ChatDevice, EmbeddingOutcome, EmbeddingPlan, EmbeddingProgress, KnowledgeGraph,
     LlamaCppDevice, ReasoningControl,
-    lemonade::{EmbeddedLemonade, LemonadeConnection, LemonadeServerCatalog},
+    lemonade::{
+        EmbeddedLemonade, LemonadeConnection, LemonadeServerCatalog, chat_selection::ChatProfile,
+    },
     queue::{CancellationToken, InferenceQueue},
     types::ObjectId,
 };
@@ -32,6 +34,9 @@ pub(crate) struct AppState {
     pub(crate) lemonade_connection: Option<Arc<LemonadeConnection>>,
     /// Last live catalog snapshot used to explain setup/readiness state.
     pub(crate) lemonade_catalog: Option<LemonadeServerCatalog>,
+    /// Manual launch profile at catalog publication. For revocation only,
+    /// never for selecting a new route or validating a Settings draft.
+    pub(super) catalog_chat_profile: Option<ChatProfile>,
     /// App-level management bus. Setup can close/reopen without interrupting
     /// backend/model SSE streams owned by the root lifecycle.
     pub(crate) management_events:
@@ -315,6 +320,7 @@ impl AppState {
             embedded_lemonade: None,
             lemonade_connection: None,
             lemonade_catalog: None,
+            catalog_chat_profile: None,
             management_events,
             management_lock: Arc::new(tokio::sync::Mutex::new(())),
             data_status: None,

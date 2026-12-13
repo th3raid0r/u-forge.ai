@@ -27,8 +27,8 @@ use u_forge_core::{
         Capability, EmbeddedLemonade, GpuResourceManager, LemonadeChatProvider, LemonadeConnection,
         LemonadeManagement, LemonadeOwnership, LemonadeRuntime, LemonadeServerCatalog,
         ManagementEventKind, ManagementProgressEvent, ModelSelector, ProviderFactory, QualityTier,
-        SetupRole, chat_component_state, component_state, initial_setup_components,
-        resolve_runtime_connection, select_setup_backend,
+        SetupRole, chat_component_state, chat_selection::ChatProfiles, component_state,
+        initial_setup_components, resolve_runtime_connection, select_setup_backend,
     },
     queue::{CancellationToken, InferenceQueueBuilder},
     types::ObjectId,
@@ -525,6 +525,15 @@ impl AppView {
         {
             return current.clone();
         }
+        // Compare observations as they were published. A refresh may itself
+        // age out before retrieval finishes; that isn't a change of profile.
+        let config = &self.state.app_config;
+        self.state.catalog_chat_profile = config.chat.routing_preference.and_then(|mode| {
+            ChatProfiles::from_catalog(&catalog, config)
+                .resolve(mode, &config.chat)
+                .profile
+                .cloned()
+        });
         self.state.lemonade_catalog = Some(catalog.clone());
         self.sync_chat_catalog(cx);
         catalog

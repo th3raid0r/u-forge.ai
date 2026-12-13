@@ -7,7 +7,7 @@ use crate::setup_panel::SetupRoles;
 
 mod provisioning;
 use provisioning::SetupSession;
-use u_forge_core::lemonade::chat_selection::{ChatProfile, ChatProfiles};
+use u_forge_core::lemonade::chat_selection::ChatProfile;
 
 #[cfg(test)]
 mod startup_selection_tests;
@@ -40,18 +40,14 @@ struct LemonadeChatActivation {
 impl LemonadeChatActivation {
     // Only a newer observation can revoke the launch selection. Never
     // redirect an already queued turn to a different model or checkpoint.
-    fn superseded(&self, catalog: &LemonadeServerCatalog, config: &AppConfig) -> bool {
-        let Some(mode) = config.chat.routing_preference else {
+    fn superseded(&self, state: &AppState) -> bool {
+        let Some(catalog) = &state.lemonade_catalog else {
             return false;
         };
-        if catalog.base_url != self.runtime.connection().api_base() {
-            return true;
-        }
-        if catalog.topology().snapshot_started_at() <= self.observed_at {
-            return false;
-        }
-        let profiles = ChatProfiles::from_catalog(catalog, config);
-        profiles.resolve(mode, &config.chat).profile != self.profile.as_ref()
+        state.app_config.chat.routing_preference.is_some()
+            && (catalog.base_url != self.runtime.connection().api_base()
+                || (catalog.topology().snapshot_started_at() > self.observed_at
+                    && state.catalog_chat_profile != self.profile))
     }
 }
 
@@ -1206,9 +1202,7 @@ impl AppView {
             hq_queue,
             mut chat,
         } = activation;
-        if let Some(catalog) = &self.state.lemonade_catalog
-            && chat.superseded(catalog, &self.state.app_config)
-        {
+        if chat.superseded(&self.state) {
             chat.provider = None;
             chat.unavailable = "Chat selection changed. Reconnect to refresh the catalog.".into();
         }
