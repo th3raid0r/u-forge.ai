@@ -159,7 +159,7 @@ fn recovered_inventory_uses_first_startup_policy_for_preview_and_save(cx: &mut T
     .unwrap();
     let server = FakeLemonade::configured();
     server.respond("/v1/system-info", None);
-    let (_, settings, cx) = open_existing(cx, &server, &path);
+    let (app, settings, cx) = open_existing(cx, &server, &path);
     assert!(cx.debug_bounds("chat-exact").is_none());
     let before = std::fs::read(&path).unwrap();
     let recover = |cpu_state| {
@@ -181,7 +181,21 @@ fn recovered_inventory_uses_first_startup_policy_for_preview_and_save(cx: &mut T
     // Only exact installed CPU can force this GGUF off CUDA.
     recover("installed");
     click(cx, "refresh-chat-profiles");
+    settings.update(cx, |view, cx| {
+        let catalog = view.chooser.catalog.clone().unwrap();
+        let mut changed = view.chooser.saved.clone();
+        changed.gpu.model = Some("external".into());
+        view.sync_hardware_profile(&changed, &catalog, cx);
+        assert!(!view.draft.lemonade.hardware_profile_initialized);
+    });
     click(cx, "chat-saver");
+    settings.update(cx, |view, cx| {
+        let catalog = view.chooser.catalog.clone().unwrap();
+        let saved = view.chooser.saved.clone();
+        assert!(view.is_dirty());
+        view.sync_hardware_profile(&saved, &catalog, cx);
+        assert!(!view.draft.lemonade.hardware_profile_initialized);
+    });
     recover("update_available");
     click(cx, "refresh-chat-profiles");
     settings.read_with(cx, |view, _| {
@@ -235,6 +249,30 @@ fn recovered_inventory_uses_first_startup_policy_for_preview_and_save(cx: &mut T
     );
     assert_eq!(saved.chat.preferred_device, ChatDevice::Cpu);
     assert_eq!(saved.chat.cpu.model.as_deref(), Some("Gemma-4-E4B-it-GGUF"));
+
+    // Rediscovery initialized the saved profile; a second Save in this
+    // same tab must neither reject the edit nor restore pre-init defaults.
+    app.update(cx, |app, cx| {
+        app.world_setup = None;
+        app.setup_open = false;
+        cx.notify();
+    });
+    settings.update(cx, |view, cx| {
+        view.draft.ui.font_size = 21.0;
+        view.mark_dirty(cx);
+    });
+    cx.run_until_parked();
+    click(cx, "settings-save");
+    assert!(!settings.read_with(cx, |view, _| view.is_dirty()));
+    let edited = AppConfig::load(&path).unwrap();
+    assert_eq!(edited.ui.font_size, 21.0);
+    assert!(edited.lemonade.hardware_profile_initialized);
+    assert_eq!(
+        edited.models.default_gpu_runtime,
+        GpuRuntimePreference::Vendor
+    );
+    assert_eq!(edited.chat.preferred_device, ChatDevice::Cpu);
+    assert_eq!(edited.chat.cpu.model, saved.chat.cpu.model);
 }
 
 #[gpui::test]

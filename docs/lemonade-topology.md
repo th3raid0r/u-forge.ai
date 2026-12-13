@@ -65,10 +65,12 @@ There are two ways to get multiple instances today:
 - Run the same model or sufficiently similar models on distinct backends.
 - Duplicate an existing recipe as a custom user recipe with a distinct alias.
 
-An alias that resolves to a distinct canonical model name lets requests
-address that instance separately. It does not establish an identical
-embedding space, provide capacity to keep both instances loaded, prove
-physical independence, or guarantee parallel execution.
+On a shared server, **both approaches require distinct canonical model
+names** so requests can address each instance separately. Loading the same
+canonical name on another device replaces the resident profile. Distinct
+names do not establish an identical embedding space, provide capacity to
+keep both instances loaded, prove physical independence, or guarantee
+parallel execution.
 
 ## Verified source: pinned Lemonade 2026.50.10
 

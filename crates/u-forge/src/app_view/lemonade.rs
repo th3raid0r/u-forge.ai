@@ -809,6 +809,15 @@ impl AppView {
                     }
                     if profile_changed {
                         view.state.apply_inference_config(config_for_ui.clone());
+                        if let Some(settings) = &view.settings_view {
+                            settings.update(cx, |settings, cx| {
+                                settings.sync_hardware_profile(
+                                    &config_for_ui.chat,
+                                    &metadata_for_ui.catalog,
+                                    cx,
+                                )
+                            });
+                        }
                     } else {
                         view.state.app_config = config_for_ui.clone();
                     }

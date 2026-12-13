@@ -78,6 +78,23 @@ fn summary(chat: &ChatConfig) -> String {
 }
 
 impl SettingsView {
+    // Rediscovery can initialize hardware defaults after Save. Apply only
+    // those defaults; leave conflicting drafts for the normal Save guard.
+    pub(crate) fn sync_hardware_profile(
+        &mut self,
+        chat: &ChatConfig,
+        catalog: &LemonadeServerCatalog,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.dirty
+            && self.chooser.matches_saved(chat)
+            && self.draft.initialize_hardware_profile(catalog)
+        {
+            self.rebuild_chat_choices();
+            cx.notify();
+        }
+    }
+
     pub(crate) fn sync_chat_catalog(
         &mut self,
         catalog: Option<&LemonadeServerCatalog>,
