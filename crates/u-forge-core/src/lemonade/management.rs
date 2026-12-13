@@ -8,8 +8,8 @@ use serde::Serialize;
 use tokio::sync::mpsc;
 
 use super::{
-    CatalogModel, InstalledBackend, LemonadeConnection, LemonadeHttpClient, LemonadeOwnership,
-    LemonadeServerCatalog,
+    BackendState, CatalogModel, InstalledBackend, LemonadeConnection, LemonadeHttpClient,
+    LemonadeOwnership, LemonadeServerCatalog,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,7 +111,7 @@ pub struct SetupBackendChoice {
 
 impl SetupBackendChoice {
     pub fn needs_install(&self) -> bool {
-        self.state != "installed"
+        BackendState::from_reported(&self.state).needs_provisioning()
     }
 }
 
@@ -262,10 +262,9 @@ pub fn chat_component_state(
     }
 }
 
-/// Choose the first compatible backend in preference order. Lifecycle states
-/// that Lemonade can install or update are returned so the caller can enqueue
-/// the idempotent install task. An empty preference accepts any compatible
-/// backend, which is used for recipes whose device is implicit (such as FLM).
+/// Choose the first compatible backend in preference order. A ready backend
+/// needs no mutation even when it reports an optional update. An empty
+/// preference accepts any compatible backend, preferring an already usable one.
 pub fn select_setup_backend(
     catalog: &LemonadeServerCatalog,
     recipe: &str,
@@ -275,18 +274,14 @@ pub fn select_setup_backend(
         .backends
         .iter()
         .filter(|backend| {
-            backend.recipe == recipe
-                && matches!(
-                    backend.state.as_str(),
-                    "installed" | "installable" | "update_required"
-                )
+            backend.recipe == recipe && backend.lifecycle_state().is_setup_candidate()
         })
         .collect();
 
     let selected = if preference.is_empty() {
         candidates
             .iter()
-            .find(|backend| backend.state == "installed")
+            .find(|backend| backend.lifecycle_state().is_ready())
             .copied()
             .or_else(|| candidates.first().copied())
     } else {
@@ -987,6 +982,32 @@ mod tests {
         .unwrap();
         assert_eq!(choice.backend, "vulkan");
         assert!(choice.needs_install());
+    }
+
+    #[test]
+    fn implicit_backend_selection_prefers_ready_over_required_update() {
+        let catalog = LemonadeServerCatalog {
+            backends: [("vulkan", "update_required"), ("rocm", "update_available")]
+                .into_iter()
+                .map(|(backend, state)| InstalledBackend {
+                    recipe: "llamacpp".into(),
+                    backend: backend.into(),
+                    state: state.into(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let ready = select_setup_backend(&catalog, "llamacpp", &[]).unwrap();
+        assert_eq!(ready.backend, "rocm");
+        assert!(!ready.needs_install());
+        assert!(catalog.has_ready_backend("llamacpp", "rocm"));
+        assert!(!catalog.has_installed_backend("llamacpp", "rocm"));
+
+        let required = select_setup_backend(&catalog, "llamacpp", &["vulkan".into()]).unwrap();
+        assert!(required.needs_install());
+        assert!(!catalog.has_ready_backend("llamacpp", "vulkan"));
+        assert!(!catalog.has_installed_backend("llamacpp", "vulkan"));
     }
 
     #[test]
