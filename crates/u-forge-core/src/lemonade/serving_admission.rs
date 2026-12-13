@@ -41,7 +41,7 @@ impl ServingAdmission {
         self.claim.clone()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, all(target_os = "linux", feature = "native-search-fixture")))]
     pub(crate) fn fixture(connection: &LemonadeConnection, owner: FabricAdmission) -> Self {
         // Keep intentionally unrecoverable fixture fences off the process owner.
         Self {

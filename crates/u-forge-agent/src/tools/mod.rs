@@ -11,7 +11,9 @@ pub use search::{
 #[cfg(test)]
 pub(crate) use mutation::{preflight_edge_contract, preflight_node_properties, resolve_node};
 #[cfg(test)]
-pub(crate) use search::{first_matched_search_content, format_search_response};
+pub(crate) use search::first_matched_search_content;
+#[cfg(any(test, target_os = "linux"))]
+pub(crate) use search::format_search_response;
 
 /// Error returned by all agent tools (search and write).
 #[derive(Debug, thiserror::Error)]

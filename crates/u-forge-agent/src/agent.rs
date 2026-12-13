@@ -96,7 +96,7 @@ impl Default for AgentParams {
 #[derive(Clone)]
 pub struct GraphAgent {
     client: CompletionsClient,
-    graph: Arc<KnowledgeGraph>,
+    pub(crate) graph: Arc<KnowledgeGraph>,
     queue: Arc<InferenceQueue>,
     hq_queue: Option<Arc<InferenceQueue>>,
     base_prompt: String,
@@ -221,21 +221,40 @@ impl GraphAgent {
         history: &[HistoryMessage],
         params: &AgentParams,
     ) -> (budget::BudgetController, Vec<HistoryMessage>) {
+        (
+            self.budget_for(
+                user_message,
+                history,
+                params,
+                &self.tool_guidance,
+                self.tool_definition_tokens,
+            ),
+            history.to_vec(),
+        )
+    }
+
+    pub(crate) fn budget_for(
+        &self,
+        user_message: &str,
+        history: &[HistoryMessage],
+        params: &AgentParams,
+        guidance: &str,
+        tool_definition_tokens: TokenEstimate,
+    ) -> budget::BudgetController {
         let history_text = history
             .iter()
             .map(|message| message.content.as_str())
             .collect::<Vec<_>>()
             .join("\n");
-        let controller = budget::BudgetController::new(
+        budget::BudgetController::new(
             params.budget.clone(),
             self.schema.clone(),
             self.base_prompt.clone(),
-            self.tool_guidance.clone(),
+            guidance.to_owned(),
             user_message.to_string(),
             history_text,
-            self.tool_definition_tokens,
-        );
-        (controller, history.to_vec())
+            tool_definition_tokens,
+        )
     }
 
     pub(crate) fn build_agent_with_params(

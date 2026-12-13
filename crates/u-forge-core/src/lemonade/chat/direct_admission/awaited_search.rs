@@ -1,23 +1,72 @@
-//! Native CPU seam for a single awaited graph search. Not hooked to Rig or
-//! desktop: only the owned pinned transport can authorize the handoff.
+//! Single awaited graph search. Only the owned pinned transport can lend.
 
-#[cfg(test)]
+pub mod rig_bridge;
 mod tool_call;
 
-use super::{StagedDirectChat, trust::BoundBackend};
+use super::{
+    ChatTerminal, DirectTrust, StagedDirectChat, route_chat_exchange, trust::BoundBackend,
+};
 use crate::{
     KnowledgeGraph,
     ai::embeddings::EmbeddingProvider,
     lemonade::{
-        embedding::admitted::AdmittedEmbedding, serving_admission::transport::OwnedTransport,
+        embedding::admitted::AdmittedEmbedding,
+        serving_admission::transport::{OwnedTransport, WireOutcome},
     },
     queue::{InferenceError, InferenceResult},
-    search::{SearchResponse, execute_native_awaited},
+    search::{HybridSearchConfig, SearchResponse, execute_native_awaited},
 };
+use tool_call::{CompletedTurn, Turn, read_turn};
 
 const MAX_QUERY_BYTES: usize = 1024;
 
 impl StagedDirectChat {
+    async fn framed_native_turn<T>(
+        &self,
+        session: &mut OwnedTransport<'_, T>,
+        proof: Option<&BoundBackend>,
+        body: &serde_json::Value,
+        turn: Turn,
+    ) -> InferenceResult<CompletedTurn> {
+        let response_model = match &self.trust {
+            // Without a child --alias override, b12973 tags the stream with
+            // its executing checkpoint path, not the router's catalog ID.
+            DirectTrust::Owned(_) => {
+                self.profile.key().checkpoint.as_deref().ok_or_else(|| {
+                    InferenceError::provider("missing native chat model checkpoint")
+                })?
+            }
+            #[cfg(test)]
+            DirectTrust::Fixture(_) => self.profile.model(),
+            #[cfg(feature = "native-search-fixture")]
+            DirectTrust::RigFixture(_) => self.profile.model(),
+        };
+        route_chat_exchange(
+            &self.runtime,
+            &self.profile,
+            &self.trust,
+            &self.client,
+            session,
+            ChatTerminal {
+                proof,
+                lend: turn.permits_search(),
+            },
+            |_| async {
+                // Confirm the incumbent at the answer's first wire poll as
+                // well as during read-only resume preparation. Lost proof
+                // here means no POST, not an uncertain exchange to drain.
+                if !turn.permits_search()
+                    && let Err(error) = self.trust.check_before_output(proof)
+                {
+                    self.runtime.set_direct_profile(None);
+                    return WireOutcome::TrustedCompletion(Err(InferenceError::provider(error)));
+                }
+                read_turn(&self.client, body, response_model, turn).await
+            },
+        )
+        .await
+    }
+
     /// The caller owns the profile lock and this exact transport throughout
     /// the chat run. Only a source-verified terminal from its last exchange
     /// makes this call possible. No caller gets a detachable priority token.
@@ -27,6 +76,7 @@ impl StagedDirectChat {
         graph: &KnowledgeGraph,
         standard: Option<&AdmittedEmbedding>,
         query: &str,
+        config: &HybridSearchConfig,
     ) -> InferenceResult<SearchResponse> {
         if query.len() > MAX_QUERY_BYTES {
             return Err(InferenceError::provider(
@@ -56,7 +106,7 @@ impl StagedDirectChat {
                         .await
                 })
             });
-            execute_native_awaited(graph, query, token, stage).await
+            execute_native_awaited(graph, query, config, token, stage).await
         };
         // Do not turn uncertainty into a successful continuation just because
         // FTS produced results. A child fence blocks the very next chat send.
@@ -97,12 +147,12 @@ impl StagedDirectChat {
         super::ChatRunHandle,
         tokio::sync::oneshot::Receiver<SearchResponse>,
     ) {
-        use super::{ChatRequest, ChatRunContext, ChatRunError, route_chat_exchange};
+        use super::{ChatRequest, ChatRunContext, ChatRunError};
         use crate::{
             lemonade::{ChatEvent, ChatMessage},
             queue::CancellationToken,
         };
-        use tool_call::{CompletedTurn, Turn, declare_search, read_turn};
+        use tool_call::declare_search;
 
         let route = self.clone();
         let (report, search) = tokio::sync::oneshot::channel();
@@ -139,29 +189,19 @@ impl StagedDirectChat {
                             )]).with_max_tokens(96).with_temperature(0.0).with_thinking(false)
                         })).map_err(InferenceError::provider)?;
                         declare_search(&mut body);
-                        let response_model = match &route.trust {
-                            // With no child --alias override, the pinned b12973
-                            // child emits its executing checkpoint path rather
-                            // than the Lemonade catalog ID.
-                            super::DirectTrust::Owned(_) => route.profile.key().checkpoint.as_deref()
-                                .ok_or_else(|| InferenceError::provider("missing native chat model checkpoint"))?,
-                            super::DirectTrust::Fixture(_) => route.profile.model(),
-                        };
-                        let CompletedTurn { call, text, .. } = route_chat_exchange(
-                            &route.runtime, &route.profile, &route.trust, &route.client,
-                            session, proof.as_ref(), |_| read_turn(&route.client, &body, response_model, Turn::Search),
+                        let CompletedTurn { call, text, .. } = route.framed_native_turn(
+                            session, proof.as_ref(), &body, Turn::Search,
                         ).await?;
                         let call = call.ok_or_else(|| InferenceError::provider("missing native search tool call"))?;
                         let result = route.awaited_graph_search(
-                            session, &graph, standard.as_ref(), call.query(),
+                            session, &graph, standard.as_ref(), &call.query, &call.config,
                         ).await?;
                         call.continue_with(&mut body, text, &result).map_err(InferenceError::provider)?;
                         // Revalidate the original child on this reservation
                         // and profile guard just before the new wire handoff.
                         route.revalidate_chat_resume(session, proof.as_ref()).await?;
-                        let answer = route_chat_exchange(
-                            &route.runtime, &route.profile, &route.trust, &route.client,
-                            session, proof.as_ref(), |_| read_turn(&route.client, &body, response_model, Turn::Answer),
+                        let answer = route.framed_native_turn(
+                            session, proof.as_ref(), &body, Turn::Answer,
                         ).await?;
                         Ok((result, answer))
                     })

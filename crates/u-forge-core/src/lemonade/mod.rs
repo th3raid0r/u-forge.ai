@@ -71,6 +71,14 @@ mod vulkan_trust;
 pub use catalog::{
     BackendState, CatalogModel, InstalledBackend, LemonadeServerCatalog, LoadedModel,
 };
+#[cfg(all(target_os = "linux", feature = "native-search-fixture"))]
+#[doc(hidden)]
+pub use chat::direct_admission::awaited_search::rig_bridge::fixture::NativeSearchFixture;
+#[cfg(target_os = "linux")]
+pub use chat::direct_admission::awaited_search::rig_bridge::{
+    NativeAnswer, NativeCall, NativeSearchOptions, NativeSearchPolicy, NativeSearchRun, NativeTurn,
+    StagedNativeSearch,
+};
 pub use chat::{
     AgentBudgetDiagnostics, ChatChoice, ChatCompletionResponse, ChatEvent, ChatMessage,
     ChatRequest, ChatUsage, LemonadeChatProvider, StreamToken,

@@ -103,6 +103,31 @@ impl PreparedRequest {
         body: Vec<u8>,
         credential: Credential,
     ) -> Result<Self> {
+        Self::connect_inner(connection, router, method, path, body, credential, false).await
+    }
+
+    /// Used only for the fresh loopback listener in cross-crate agent tests.
+    /// Do not relax `connect` for owned callers that lack router evidence.
+    #[cfg(feature = "native-search-fixture")]
+    pub(super) async fn connect_search_fixture(
+        connection: &LemonadeConnection,
+        method: Method,
+        path: &str,
+        body: Vec<u8>,
+        credential: Credential,
+    ) -> Result<Self> {
+        Self::connect_inner(connection, None, method, path, body, credential, true).await
+    }
+
+    async fn connect_inner(
+        connection: &LemonadeConnection,
+        router: Option<&OwnedNative>,
+        method: Method,
+        path: &str,
+        body: Vec<u8>,
+        credential: Credential,
+        fixture: bool,
+    ) -> Result<Self> {
         let url = reqwest::Url::parse(&connection.api_url(path))?;
         ensure!(url.scheme() == "http" && url.host_str() == Some("127.0.0.1"));
         let address = SocketAddrV4::new(
@@ -122,7 +147,7 @@ impl PreparedRequest {
             router.check_router()?;
         } else {
             ensure!(
-                cfg!(test),
+                cfg!(test) || fixture,
                 "owned HTTP requires executing listener evidence"
             );
         }
