@@ -20,7 +20,6 @@ fn settle(gate: &RoutingActivation, route: &StagedDirectChat) {
 fn routed(gate: &RoutingActivation, route: &StagedDirectChat) -> ChatRunHandle {
     route.start_routed_run(
         ChatRequest::new(vec![ChatMessage::user("fixture")]),
-        None,
         CancellationToken::new(),
         Some(gate.try_prepare(None).unwrap()),
     )

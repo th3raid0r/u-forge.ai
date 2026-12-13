@@ -12,7 +12,7 @@ use rig::streaming::{StreamedAssistantContent, StreamedUserContent, StreamingPro
 use u_forge_core::ReasoningPolicy;
 use u_forge_core::lemonade::{
     ChatEvent, ChatEventSink, ChatRunContext, ChatRunError, ChatRunHandle, ChatRunOutcome,
-    ChatUsage, GpuResourceManager, LlmGuard,
+    ChatUsage,
 };
 
 use crate::agent::{AgentParams, GraphAgent, HistoryMessage};
@@ -53,7 +53,7 @@ impl GraphAgent {
     /// Start the whole Rig operation, including profile acquisition, on Tokio.
     pub fn start_run(self: Arc<Self>, request: AgentRunRequest) -> ChatRunHandle {
         let parent = request.context.cancellation.clone();
-        request.context.start(move |mut sink, gpu| async move {
+        request.context.start(move |mut sink| async move {
             let tools = AgentTools {
                 cancellation: parent,
                 ..Default::default()
@@ -75,14 +75,12 @@ impl GraphAgent {
                 )
                 .map_err(|e| ChatRunError::Agent(format!("{e:#}")))?;
             let rig_history = rig_history(&history);
-            let gpu = gpu.as_ref();
-            let guard = acquire_gpu(gpu).await;
             let stream = agent
                 .stream_prompt(&request.prompt)
                 .history(rig_history)
                 .max_turns(request.params.max_tool_turns)
                 .await;
-            let outcome = drive_turns(stream, &sink, &budget, gpu, guard).await;
+            let outcome = drive_turns(stream, &sink, &budget).await;
             drop(agent);
             self.finish_indexing(&tools).await;
             outcome
@@ -100,13 +98,6 @@ pub(crate) fn rig_history(history: &[HistoryMessage]) -> Vec<rig::completion::me
             _ => Message::user(&m.content),
         })
         .collect()
-}
-
-async fn acquire_gpu(gpu: Option<&Arc<GpuResourceManager>>) -> Option<LlmGuard> {
-    match gpu {
-        Some(gpu) => Some(gpu.begin_llm().await),
-        None => None,
-    }
 }
 
 fn agent_error(
@@ -147,10 +138,7 @@ pub(crate) async fn drive_turns<R>(
     mut stream: StreamingResult<R>,
     sink: &ChatEventSink,
     budget: &BudgetController,
-    gpu: Option<&Arc<GpuResourceManager>>,
-    mut guard: Option<LlmGuard>,
 ) -> ChatRunOutcome {
-    let mut pending_tools = HashSet::new();
     loop {
         // A ready stream may yield multiple items in one executor poll. Do not
         // poll Rig into a write tool after the consumer has gone away.
@@ -180,10 +168,6 @@ pub(crate) async fn drive_turns<R>(
                     tool_call,
                     internal_call_id,
                 } => {
-                    // Rig executes the batch on subsequent polls. No LLM guard
-                    // may be held while an embedding tool waits for the GPU.
-                    guard.take();
-                    pending_tools.insert(internal_call_id.clone());
                     let args_display = serde_json::to_string_pretty(&tool_call.function.arguments)
                         .unwrap_or_else(|_| tool_call.function.arguments.to_string());
                     sink.send(ChatEvent::ToolCallStart {
@@ -205,16 +189,11 @@ pub(crate) async fn drive_turns<R>(
                     .filter_map(ToolResultContent::as_text)
                     .collect::<Vec<_>>()
                     .join("\n");
-                let batch_done =
-                    pending_tools.remove(&internal_call_id) && pending_tools.is_empty();
                 sink.send(ChatEvent::ToolResult {
                     internal_id: internal_call_id,
                     content,
                 })
                 .await?;
-                if batch_done {
-                    guard = acquire_gpu(gpu).await;
-                }
             }
             MultiTurnStreamItem::FinalResponse(response) => {
                 let usage = response.usage();

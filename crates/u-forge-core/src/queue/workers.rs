@@ -80,10 +80,6 @@ where
 }
 
 /// LLM generation worker — services both GPU llamacpp and NPU FLM chat providers.
-///
-/// When `provider.gpu` is `Some`, the [`GpuResourceManager`] inside the provider
-/// handles GPU locking automatically inside `complete()`.  When `None` (NPU), the
-/// call goes directly to the FLM model with no locking.
 pub(super) async fn run_llm_worker(
     queue: Arc<WorkQueue<GenerateJob>>,
     provider: CoordinatedChatProvider,
@@ -692,7 +688,10 @@ pub(super) async fn run_transcribe_worker(
                     _ = cancellation.cancelled() => Err(cancellation.error()),
                     error = reporter.receiver_closed() => Err(error),
                     result = provider.transcribe(audio_bytes, &filename) => {
-                        result.map_err(|error| InferenceError::classify_timeout(error, TimeoutClass::Provider))
+                        result.map_err(|error| match error.downcast_ref::<InferenceError>() {
+                            Some(InferenceError::FabricBusy) => InferenceError::FabricBusy,
+                            _ => InferenceError::classify_timeout(error, TimeoutClass::Provider),
+                        })
                     }
                 }
             }

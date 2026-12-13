@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     lemonade::{
         BuiltProvider, Capability, CoordinatedChatProvider, LemonadeRuntime,
-        LemonadeRuntimeProfile, LemonadeSttProvider, ProviderSlot,
+        LemonadeRuntimeProfile, ProviderFactory, ProviderSlot, QualityTier, SelectedModel,
         serving_admission::SHARED_OWNER_TEST,
     },
     queue::{InferenceError, InferenceQueueBuilder, admission::EmbeddingOrigin},
@@ -28,7 +28,7 @@ fn provider(listener: &TcpListener) -> CoordinatedChatProvider {
             .unwrap(),
     );
     CoordinatedChatProvider {
-        provider: LemonadeChatProvider::from_connection(connection.clone(), "model", None),
+        provider: LemonadeChatProvider::from_connection(connection.clone(), "model"),
         runtime: Arc::new(LemonadeRuntime::from_connection(connection)),
         profile: LemonadeRuntimeProfile::new("model", false, Default::default())
             .with_backend_profile("gufo", None, None),
@@ -90,7 +90,6 @@ async fn stopped_direct_run_drains_before_replacement_activation_or_bulk() {
             prompt(),
             ChatRunContext {
                 profile: Some((old.runtime, old.profile)),
-                gpu: None,
                 cancellation: Default::default(),
             },
         );
@@ -184,6 +183,66 @@ async fn cancelled_queued_first_token_wait_does_not_release_to_a_new_queue() {
     .unwrap();
 }
 
+async fn transcription(listener: &TcpListener, recipe: &str) -> BuiltProvider {
+    let selected = SelectedModel {
+        model_id: "whisper".into(),
+        recipe: recipe.into(),
+        backend: None,
+        load_opts: Default::default(),
+        quality_tier: QualityTier::NotApplicable,
+        checkpoint: String::new(),
+        max_context_window: None,
+        tool_capable: false,
+        reasoning_capable: false,
+        diagnostics: Vec::new(),
+    };
+    ProviderFactory::build_with_connection(
+        &selected,
+        Capability::Transcription,
+        provider(listener).runtime.connection().clone(),
+        1,
+        &[],
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn raw_stream_interruption_stops_publication_but_waits_for_transport() {
+    let _serial = SHARED_OWNER_TEST.lock().await;
+    for (first, drop_receiver) in [("", false), (DELTA, false), (DELTA, true)] {
+        timeout(WAIT, async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let chat = provider(&listener).provider;
+            let token = CancellationToken::new();
+            let mut stream = chat.complete_stream_with_cancellation(prompt(), token.clone());
+            let mut socket = request(&listener, "/v1/chat/completions").await;
+            socket.write_all(format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{first}",
+                first.len() + FINAL.len()
+            ).as_bytes()).await.unwrap();
+            if !first.is_empty() {
+                assert_eq!(stream.recv().await.unwrap().unwrap(), StreamToken::Content("first".into()));
+            }
+            if drop_receiver {
+                drop(stream);
+            } else {
+                token.cancel();
+                assert!(stream.recv().await.is_none());
+            }
+            let replacement = chat.complete(prompt());
+            tokio::pin!(replacement);
+            assert!(poll!(&mut replacement).is_pending());
+            assert_eq!(chat.serving.owner().pending_count(), 1);
+            assert!(poll!(Box::pin(listener.accept())).is_pending());
+            socket.write_all(FINAL.as_bytes()).await.unwrap();
+            let (result, ()) = tokio::join!(replacement, json(&listener, "/v1/chat/completions",
+                r#"{"id":"done","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"second"}}]}"#));
+            assert_eq!(result.unwrap().first_content(), Some("second"));
+        }).await.unwrap();
+    }
+}
+
 #[tokio::test]
 async fn queued_stream_holds_through_http_end_then_allows_queued_completion() {
     let _serial = SHARED_OWNER_TEST.lock().await;
@@ -195,13 +254,24 @@ async fn queued_stream_holds_through_http_end_then_allows_queued_completion() {
         assert_eq!(job.stream.recv().await.unwrap().unwrap(), StreamToken::Content("first".into()));
         assert_eq!(job.stream.recv().await.unwrap().unwrap(), StreamToken::FinishReason("stop".into()));
         assert!(poll!(&mut job.completion).is_pending());
-        let stt = LemonadeSttProvider::new("http://127.0.0.1:1", "whisper", GpuResourceManager::new());
+        let whisper = transcription(&listener, "whispercpp").await;
+        let ProviderSlot::Transcription(stt) = &whisper.provider else { panic!("expected speech") };
         let error = stt.transcribe(vec![1], "test.wav").await.unwrap_err();
         assert!(matches!(error.downcast_ref::<InferenceError>(), Some(InferenceError::FabricBusy)));
+        let speech = InferenceQueueBuilder::new().with_provider(whisper).build();
+        assert!(matches!(speech.submit_transcribe(vec![1], "test.wav").await, Err(InferenceError::FabricBusy)));
+        let waiting = transcription(&listener, "flm").await;
+        let ProviderSlot::Transcription(flm) = waiting.provider else { panic!("expected speech") };
+        let transcription = flm.transcribe(vec![1], "test.wav");
+        tokio::pin!(transcription);
+        assert!(poll!(&mut transcription).is_pending());
+        assert!(poll!(Box::pin(listener.accept())).is_pending());
         let next = queue.submit_generate(prompt());
         socket.write_all(b"\n").await.unwrap();
         job.completion.await.unwrap();
         assert!(job.stream.recv().await.is_none());
+        let (text, ()) = tokio::join!(transcription, json(&listener, "/v1/audio/transcriptions", r#"{"text":"waiting"}"#));
+        assert_eq!(text.unwrap(), "waiting");
         json(&listener, "/v1/health", WARM).await;
         json(&listener, "/v1/chat/completions",
             r#"{"id":"done","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"second"}}]}"#).await;
@@ -261,7 +331,6 @@ async fn stopped_backpressured_direct_stream_discards_until_terminal() {
             prompt(),
             ChatRunContext {
                 profile: Some((chat.runtime, chat.profile)),
-                gpu: None,
                 cancellation: Default::default(),
             },
         );
@@ -294,13 +363,45 @@ async fn stopped_backpressured_direct_stream_discards_until_terminal() {
 }
 
 #[tokio::test]
-async fn abandoned_gpu_transcription_holds_off_speech_and_generation_until_body_end() {
+async fn queued_whisper_blocks_generation_and_rejects_other_whisper_until_body_end() {
+    let _serial = SHARED_OWNER_TEST.lock().await;
+    timeout(WAIT, async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let speech = InferenceQueueBuilder::new()
+            .with_provider(transcription(&listener, "whispercpp").await).build();
+        let job = speech.submit_transcribe(vec![1], "test.wav");
+        let mut socket = request(&listener, "/v1/audio/transcriptions").await;
+        let response = r#"{"text":"heard"}"#;
+        socket.write_all(format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            response.len()
+        ).as_bytes()).await.unwrap();
+        let ProviderSlot::Transcription(other) = transcription(&listener, "whispercpp").await.provider else { panic!("expected speech") };
+        let busy = other.transcribe(vec![2], "test.wav").await.unwrap_err();
+        assert!(matches!(busy.downcast_ref::<InferenceError>(), Some(InferenceError::FabricBusy)));
+        let generation = queue(&listener);
+        let mut next = generation.submit_generate_stream(prompt()).unwrap();
+        let serving = provider(&listener).runtime.connection().serving_admission();
+        while serving.owner().pending_count() == 0 {
+            tokio::task::yield_now().await;
+        }
+        assert!(poll!(Box::pin(listener.accept())).is_pending());
+        socket.write_all(response.as_bytes()).await.unwrap();
+        assert_eq!(job.await.unwrap(), "heard");
+        let _stream = streaming(&listener, FINAL, "").await;
+        assert_eq!(next.stream.recv().await.unwrap().unwrap(), StreamToken::FinishReason("stop".into()));
+        next.completion.await.unwrap();
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn abandoned_whisper_transcription_holds_off_speech_and_generation_until_body_end() {
     let _serial = SHARED_OWNER_TEST.lock().await;
     timeout(WAIT, async {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let chat = provider(&listener);
         let connection = chat.runtime.connection().clone();
-        let stt = LemonadeSttProvider::from_connection(connection.clone(), "whisper", GpuResourceManager::new());
+        let ProviderSlot::Transcription(stt) = transcription(&listener, "whispercpp").await.provider else { panic!("expected speech") };
         let job = tokio::spawn(async move { stt.transcribe(vec![1], "test.wav").await });
         let mut socket = request(&listener, "/v1/audio/transcriptions").await;
         job.abort();
@@ -341,7 +442,6 @@ async fn ordinary_terminal_accepts_one_split_proxy_duplicate_but_no_late_tool_da
         let (provider, server) = super::tests::mock_stream_provider(
             vec![(Duration::ZERO, FIRST), (Duration::ZERO, tail.as_bytes())],
             Default::default(),
-            None,
         )
         .await;
         let mut stream = provider.complete_stream(prompt());
@@ -362,7 +462,6 @@ async fn truncated_stream_fences_the_exact_fixture_instead_of_admitting_a_retry(
     let (provider, server) = super::tests::mock_stream_provider(
         vec![(Duration::ZERO, DELTA.as_bytes())],
         Default::default(),
-        None,
     )
     .await;
     let mut stream = provider.complete_stream(prompt());

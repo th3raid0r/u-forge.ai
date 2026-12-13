@@ -18,7 +18,6 @@ use tokio::sync::mpsc;
 
 use super::chat_run::{ChatRunContext, ChatRunError, ChatRunHandle, WeakChatEventSink};
 use super::client::{LemonadeConnection, LemonadeHttpClient};
-use super::gpu_manager::GpuResourceManager;
 use super::runtime::LemonadeRuntimeLease;
 use super::serving_admission::{
     ServingAdmission,
@@ -322,21 +321,13 @@ impl ChatRequest {
 
 /// Chat / LLM via `GLM-4.7-Flash-GGUF` (or another configured GPU model).
 ///
-/// Requests are **queued** if STT or another LLM is currently using the GPU.
-/// See [`GpuResourceManager`] for the full policy description.
+/// Generation waits for service admission, independent of the selected device.
 #[derive(Debug, Clone)]
 pub struct LemonadeChatProvider {
     client: LemonadeHttpClient,
     serving: ServingAdmission,
     /// The model id sent to the API (e.g. `"GLM-4.7-Flash-GGUF"`).
     pub model: String,
-    /// Shared GPU resource manager — also held by [`LemonadeSttProvider`](super::LemonadeSttProvider).
-    ///
-    /// `None` when the provider targets the AMD NPU (FLM models), which runs on
-    /// dedicated silicon with no GPU resource contention.  When `Some`, the GPU
-    /// lock is acquired before every inference request via
-    /// [`GpuResourceManager::begin_llm`].
-    pub gpu: Option<Arc<GpuResourceManager>>,
     /// Default token limit used when no per-request override is given.
     pub default_max_tokens: u32,
     /// Default sampling temperature used when no per-request override is given.
@@ -344,33 +335,23 @@ pub struct LemonadeChatProvider {
 }
 
 impl LemonadeChatProvider {
-    /// Construct with an explicit base URL, model id, and optional GPU manager.
-    pub fn new(base_url: &str, model: &str, gpu: Option<Arc<GpuResourceManager>>) -> Self {
+    /// Construct with an explicit base URL and model ID.
+    pub fn new(base_url: &str, model: &str) -> Self {
         let connection = Arc::new(LemonadeConnection::external(base_url).unwrap_or_else(|_| {
             LemonadeConnection::external("http://127.0.0.1:1/v1")
                 .expect("static fallback Lemonade URL is valid")
         }));
-        Self::from_connection(connection, model, gpu)
+        Self::from_connection(connection, model)
     }
 
-    pub fn from_connection(
-        connection: Arc<LemonadeConnection>,
-        model: &str,
-        gpu: Option<Arc<GpuResourceManager>>,
-    ) -> Self {
+    pub fn from_connection(connection: Arc<LemonadeConnection>, model: &str) -> Self {
         Self {
             serving: connection.serving_admission(),
             client: LemonadeHttpClient::from_connection(connection),
             model: model.to_string(),
-            gpu,
             default_max_tokens: 2048,
             default_temperature: 0.7,
         }
-    }
-
-    /// Construct for NPU use — no GPU resource manager needed.
-    pub fn new_npu(base_url: &str, model: &str) -> Self {
-        Self::new(base_url, model, None)
     }
 
     /// Override the default max tokens ceiling.
@@ -385,7 +366,7 @@ impl LemonadeChatProvider {
         self
     }
 
-    /// Send a full `ChatRequest`, queuing if the GPU is busy.
+    /// Send a full `ChatRequest`, queuing if the service is busy.
     pub async fn complete(&self, req: ChatRequest) -> Result<ChatCompletionResponse> {
         self.complete_admitted(req, None).await
     }
@@ -397,10 +378,6 @@ impl LemonadeChatProvider {
     ) -> Result<ChatCompletionResponse> {
         let cancellation = CancellationToken::new();
         let session = self.generation(session, &cancellation).await?;
-        let _guard = match &self.gpu {
-            Some(gpu) => Some(gpu.begin_llm().await),
-            None => None,
-        };
         let provider = self.clone();
         Ok(session
             .request(&cancellation, move |_| async move {
@@ -482,9 +459,8 @@ impl LemonadeChatProvider {
     /// Send a streaming `ChatRequest`; returns an mpsc receiver that yields
     /// [`StreamToken`]s as the model generates them.
     ///
-    /// Spawns an internal Tokio task that holds the GPU lock and drives the
-    /// SSE stream.  The task exits (and the lock is released) when the stream
-    /// is exhausted, the receiver is dropped, or the first error occurs.
+    /// Dropping the receiver stops publication, not transport settlement.
+    /// The service claim remains held through drain or fence recovery.
     ///
     /// # SSE parsing
     ///
@@ -517,7 +493,7 @@ impl LemonadeChatProvider {
         self.complete_stream_inner(req, Some(lease), crate::queue::CancellationToken::new())
     }
 
-    /// Stream with a queue-owned token that interrupts GPU acquisition, HTTP
+    /// Stream with a queue-owned token that interrupts admission, HTTP
     /// startup, first-token wait, and established stream reads.
     pub fn complete_stream_with_lease_and_cancellation(
         &self,
@@ -560,10 +536,9 @@ impl LemonadeChatProvider {
     /// Direct chat uses the same ordered events and joined completion as Rig,
     /// without routing either producer through the other's protocol.
     pub fn start_run(&self, req: ChatRequest, context: ChatRunContext) -> ChatRunHandle {
-        let mut provider = self.clone();
+        let provider = self.clone();
         let cancellation = context.cancellation.clone();
-        context.start(move |sink, gpu| async move {
-            provider.gpu = gpu;
+        context.start(move |sink| async move {
             let session = sink.session.clone();
             provider
                 .drive_stream(
@@ -586,10 +561,6 @@ impl LemonadeChatProvider {
         publisher: StreamPublisher,
     ) -> Result<()> {
         let session = self.generation(session, cancellation).await?;
-        let _guard = match &self.gpu {
-            Some(gpu) => Some(gpu.begin_llm().await),
-            None => None,
-        };
         let provider = self.clone();
         session
             .request(cancellation, move |wire| async move {
@@ -623,7 +594,7 @@ impl LemonadeChatProvider {
         }
     }
 
-    /// Send a list of messages with provider defaults, queuing if GPU is busy.
+    /// Send a list of messages with provider defaults, queuing if the service is busy.
     pub async fn chat(&self, messages: Vec<ChatMessage>) -> Result<ChatCompletionResponse> {
         self.complete(ChatRequest::new(messages)).await
     }
@@ -939,7 +910,6 @@ mod tests {
     pub(super) async fn mock_stream_provider(
         writes: Vec<(std::time::Duration, &[u8])>,
         timeouts: LemonadeTimeouts,
-        gpu: Option<Arc<GpuResourceManager>>,
     ) -> (LemonadeChatProvider, tokio::task::JoinHandle<()>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -983,8 +953,7 @@ mod tests {
         );
         // Some fixtures deliberately time out or truncate responses. Keep
         // those unrecoverable fences local to this mock server.
-        let mut provider =
-            LemonadeChatProvider::from_connection(connection.clone(), "test-model", gpu);
+        let mut provider = LemonadeChatProvider::from_connection(connection.clone(), "test-model");
         provider.serving = ServingAdmission::fixture(&connection, Default::default());
         (provider, server)
     }
@@ -1134,7 +1103,6 @@ mod tests {
                 .as_bytes(),
             )],
             LemonadeTimeouts::default(),
-            None,
         )
         .await;
         let mut stream =
@@ -1167,7 +1135,6 @@ mod tests {
 
     #[tokio::test]
     async fn direct_run_delivers_trailing_usage_and_observes_errors_after_finish() {
-        let gpu = GpuResourceManager::new();
         for clean in [true, false] {
             let tail = if clean {
                 "data: [DONE]\n\n"
@@ -1180,11 +1147,10 @@ mod tests {
                     "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":1,\"total_tokens\":3}}\n\n"
                 ).as_bytes()),
                 (std::time::Duration::ZERO, tail.as_bytes())
-            ], LemonadeTimeouts::default(), Some(gpu.clone())).await;
+            ], LemonadeTimeouts::default()).await;
             let mut run = provider.start_run(
                 ChatRequest::new(vec![ChatMessage::user("ping")]),
                 ChatRunContext {
-                    gpu: Some(gpu.clone()),
                     profile: None,
                     cancellation: Default::default(),
                 },
@@ -1205,7 +1171,6 @@ mod tests {
                     matches!(outcome, Err(ChatRunError::Provider(e)) if e.contains("late error"))
                 );
             }
-            assert_eq!(gpu.current_workload(), super::super::GpuWorkload::Idle);
             server.await.unwrap();
         }
     }
@@ -1240,7 +1205,6 @@ mod tests {
                     (Duration::from_secs(2), b"data: [DONE]\n\n"),
                 ],
                 timeouts,
-                None,
             )
             .await;
             let cancellation = CancellationToken::new();
@@ -1278,7 +1242,6 @@ mod tests {
                 (std::time::Duration::from_millis(80), b"data: [DONE]\n\n"),
             ],
             timeouts,
-            None,
         )
         .await;
         let mut stream = provider.complete_stream(ChatRequest::new(vec![ChatMessage::user("x")]));
@@ -1299,7 +1262,6 @@ mod tests {
                 (std::time::Duration::from_millis(80), b"data: [DONE]\n\n"),
             ],
             timeouts,
-            None,
         )
         .await;
         let mut stream = provider.complete_stream(ChatRequest::new(vec![ChatMessage::user("x")]));
@@ -1309,102 +1271,6 @@ mod tests {
         ));
         let error = stream.recv().await.unwrap().unwrap_err();
         assert!(error.to_string().contains("stream idle timeout"));
-        server.abort();
-    }
-
-    #[tokio::test]
-    async fn receiver_cancellation_releases_gpu_guard() {
-        let mut writes = Vec::new();
-        for _ in 0..20 {
-            writes.push((
-                std::time::Duration::from_millis(5),
-                b"data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n" as &'static [u8],
-            ));
-        }
-        let gpu = GpuResourceManager::new();
-        let (provider, server) =
-            mock_stream_provider(writes, LemonadeTimeouts::default(), Some(gpu.clone())).await;
-        let mut stream = provider.complete_stream(ChatRequest::new(vec![ChatMessage::user("x")]));
-        let _ = stream.recv().await;
-        assert_eq!(gpu.current_workload(), super::super::GpuWorkload::LlmActive);
-        drop(stream);
-        tokio::time::timeout(std::time::Duration::from_secs(1), async {
-            while gpu.current_workload() != super::super::GpuWorkload::Idle {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        server.abort();
-    }
-
-    #[tokio::test]
-    async fn token_cancellation_interrupts_first_token_wait_and_releases_gpu() {
-        let gpu = GpuResourceManager::new();
-        let (provider, server) = mock_stream_provider(
-            vec![(
-                std::time::Duration::from_secs(5),
-                b"data: [DONE]\n\n" as &'static [u8],
-            )],
-            LemonadeTimeouts::default(),
-            Some(gpu.clone()),
-        )
-        .await;
-        let cancellation = crate::queue::CancellationToken::new();
-        let mut stream = provider.complete_stream_with_cancellation(
-            ChatRequest::new(vec![ChatMessage::user("x")]),
-            cancellation.clone(),
-        );
-        tokio::time::timeout(std::time::Duration::from_secs(1), async {
-            while gpu.current_workload() != super::super::GpuWorkload::LlmActive {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        cancellation.cancel();
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_secs(1), stream.recv())
-                .await
-                .unwrap()
-                .is_none()
-        );
-        assert_eq!(gpu.current_workload(), super::super::GpuWorkload::Idle);
-        server.abort();
-    }
-
-    #[tokio::test]
-    async fn token_cancellation_interrupts_established_stream() {
-        let gpu = GpuResourceManager::new();
-        let (provider, server) = mock_stream_provider(
-            vec![
-                (
-                    std::time::Duration::ZERO,
-                    b"data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n",
-                ),
-                (std::time::Duration::from_secs(5), b"data: [DONE]\n\n"),
-            ],
-            LemonadeTimeouts::default(),
-            Some(gpu.clone()),
-        )
-        .await;
-        let cancellation = crate::queue::CancellationToken::new();
-        let mut stream = provider.complete_stream_with_cancellation(
-            ChatRequest::new(vec![ChatMessage::user("x")]),
-            cancellation.clone(),
-        );
-        assert!(matches!(
-            stream.recv().await.unwrap().unwrap(),
-            StreamToken::Content(_)
-        ));
-        cancellation.cancel();
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_secs(1), stream.recv())
-                .await
-                .unwrap()
-                .is_none()
-        );
-        assert_eq!(gpu.current_workload(), super::super::GpuWorkload::Idle);
         server.abort();
     }
 
@@ -1430,8 +1296,7 @@ mod tests {
             eprintln!("SKIP: {GPU_CPU_TEST_LLM_MODEL} is not downloaded");
             return;
         };
-        let gpu = GpuResourceManager::new();
-        let chat = LemonadeChatProvider::new(&url, &llm.id, Some(gpu));
+        let chat = LemonadeChatProvider::new(&url, &llm.id);
 
         let request = ChatRequest::new(vec![ChatMessage::user("Reply with: pong")])
             .with_max_tokens(4)
@@ -1454,8 +1319,7 @@ mod tests {
             eprintln!("SKIP: {GPU_CPU_TEST_LLM_MODEL} is not downloaded");
             return;
         };
-        let gpu = GpuResourceManager::new();
-        let chat = LemonadeChatProvider::new(&url, &llm.id, Some(gpu));
+        let chat = LemonadeChatProvider::new(&url, &llm.id);
 
         let req = ChatRequest::new(vec![ChatMessage::user("Count to three.")])
             .with_max_tokens(64)

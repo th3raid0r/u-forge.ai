@@ -48,9 +48,7 @@ impl GraphAgent {
         request: AgentRunRequest,
     ) -> anyhow::Result<ChatRunHandle> {
         ensure!(
-            request.model_id == route.model()
-                && request.context.gpu.is_none()
-                && request.context.profile.is_none(),
+            request.model_id == route.model() && request.context.profile.is_none(),
             "native agent requires only its exact staged profile"
         );
         ensure!(
@@ -111,7 +109,7 @@ impl GraphAgent {
                     .history(history)
                     .max_turns(params.max_tool_turns.min(2))
                     .await;
-                let outcome = drive_turns(stream, &sink, &budget, None, None).await?;
+                let outcome = drive_turns(stream, &sink, &budget).await?;
                 if !matches!(*flow.lock().expect("native search state"), Phase::Finished) {
                     return Err(ChatRunError::Incomplete("native Rig answer"));
                 }

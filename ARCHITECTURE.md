@@ -280,20 +280,13 @@ through its Prometheus/OTLP surfaces.
 
 **Race-free wakeup:** workers register `Notify::notified()` *before* checking the deque, preventing lost-wakeup when a push arrives between check and sleep.
 
-### GPU Sharing Policy (`GpuResourceManager`)
+### Speech and generation admission
 
-`LemonadeSttProvider` and `LemonadeChatProvider` share a single `Arc<GpuResourceManager>`. Enforced via RAII guards that release the GPU on drop.
-
-| Request | GPU state | Outcome |
-|---|---|---|
-| STT | Idle | Acquired — `Ok(SttGuard)` |
-| STT | LlmActive | **Error immediately** — STT is latency-sensitive, never queued |
-| STT | SttActive | Error — already in use |
-| LLM | Idle | Acquired — `LlmGuard` |
-| LLM | SttActive | **Suspends** (async) until STT releases |
-| LLM | LlmActive | Suspends — LLM requests are serialised |
-
-Implementation: `parking_lot::Mutex<GpuWorkload>` (never held across `.await`) + `tokio::sync::Notify` to wake queued LLM tasks.
+[Service admission](docs/ordinary-generation-admission.md) serializes current
+Lemonade requests across connections and devices. At provider entry, whispercpp
+tries once and reports typed `FabricBusy` directly or through the queue.
+Other transcription, TTS and generation wait. Stopping publication does not
+release a live transport: settlement or explicit fence recovery is required.
 
 ---
 
@@ -558,9 +551,9 @@ AppView
 
 **Chat owns both UI and inference lifetime.** Direct HTTP and Rig each return a
 `ChatRunHandle`: ordered non-terminal events, a parent cancellation token and
-an awaitable driver outcome. Completion witnesses release of the profile lease
-and device guard. Direct finish reasons do not truncate trailing usage. Rig
-releases the GPU for a whole tool batch and reacquires before the next turn.
+an awaitable driver outcome. Driver completion need not mean transport settlement.
+Direct finish reasons do not truncate trailing usage. Ordinary Rig retains
+service admission through tool batches and revalidates before the next turn.
 Stop or panel destruction cancels the parent (also passed to queue-backed
 tools); hiding the dock is a visibility change, not destruction. Receiver
 closure is a fallback. One GPUI observer drains events before awaiting
@@ -679,7 +672,7 @@ and server-decorated Linux; GNOME X11 is unsupported.
 | `serde` / `serde_json` | 1.0.229 / 1.0.151 | Serialization (all layers) |
 | `reqwest` | 0.13.4 | HTTP client — all Lemonade endpoints |
 | `async-openai` | 0.41.3 | OpenAI-compatible embedding, TTS, and STT client |
-| `parking_lot` | 0.12.5 | Non-async mutex (storage, queue, GPU manager) |
+| `parking_lot` | 0.12.5 | Non-async mutex (storage, queue) |
 | `uuid` | 1.24.0 | ID generation |
 | `anyhow` / `thiserror` | 1.0.104 / 2.0.19 | Error handling |
 | `async-trait` | 0.1.91 | Trait-object async methods |

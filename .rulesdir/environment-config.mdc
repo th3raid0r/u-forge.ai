@@ -148,7 +148,7 @@ startup and the [canonical test fixture](testing-debugging.mdc#canonical-suites)
 | `/api/v1/health` | GET | `LemonadeServerCatalog::discover()` + manual verification |
 | `/api/v1/load` | POST | `load_model()` — load a model before inference |
 | `/api/v1/embeddings` | POST (JSON) | `LemonadeProvider` |
-| `/api/v1/audio/transcriptions` | POST (multipart) | `LemonadeTranscriptionProvider` (no GPU lock) / `LemonadeSttProvider` (GPU-managed) |
+| `/api/v1/audio/transcriptions` | POST (multipart) | `LemonadeTranscriptionProvider` (wait) / `LemonadeSttProvider` (fail fast) |
 | `/api/v1/audio/speech` | POST (JSON) | `LemonadeTtsProvider` |
 | `/api/v1/chat/completions` | POST (JSON) | `LemonadeChatProvider` |
 | `/api/v1/rerank` | POST (JSON) | `LemonadeRerankProvider` |

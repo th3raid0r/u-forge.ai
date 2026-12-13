@@ -60,11 +60,11 @@ pub use ingest::{
     rechunk_and_embed_with_cancellation, setup_and_index, setup_and_index_with_cancellation,
 };
 pub use lemonade::{
-    ChatChoice, ChatCompletionResponse, ChatMessage, ChatRequest, ChatUsage, GpuResourceManager,
-    GpuWorkload, KokoroVoice, LemonadeChatProvider, LemonadeHealth, LemonadeRuntime,
-    LemonadeRuntimeLease, LemonadeRuntimeProfile, LemonadeSttProvider, LemonadeTtsProvider,
-    LlmGuard, LoadedModelEntry, ModelLoadOptions, ReasoningPolicy, RerankDocument, RerankProvider,
-    StreamToken, SttGuard, TranscriptionResult, load_model, reload_model,
+    ChatChoice, ChatCompletionResponse, ChatMessage, ChatRequest, ChatUsage, KokoroVoice,
+    LemonadeChatProvider, LemonadeHealth, LemonadeRuntime, LemonadeRuntimeLease,
+    LemonadeRuntimeProfile, LemonadeSttProvider, LemonadeTtsProvider, LoadedModelEntry,
+    ModelLoadOptions, ReasoningPolicy, RerankDocument, RerankProvider, StreamToken,
+    TranscriptionResult, load_model, reload_model,
 };
 pub use mutation::{GraphChange, GraphMutation};
 pub use schema::{

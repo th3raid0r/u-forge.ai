@@ -83,10 +83,9 @@ impl Session {
             standard: Ok(None),
         };
         let activation = async {
-            let route =
-                ProviderFactory::prepare_llm(&session.launcher.connection(), &selected, None)
-                    .staged_direct(session.launcher.clone())
-                    .await?;
+            let route = ProviderFactory::prepare_llm(&session.launcher.connection(), &selected)
+                .staged_direct(session.launcher.clone())
+                .await?;
             let routing = OwnedChatRouting::activate_with_commit(
                 route,
                 mode,

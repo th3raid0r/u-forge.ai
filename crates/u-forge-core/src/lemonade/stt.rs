@@ -1,4 +1,4 @@
-//! GPU-managed speech-to-text via Whisper on Lemonade Server.
+//! Fail-fast speech-to-text via Whisper on Lemonade Server.
 
 use std::sync::Arc;
 
@@ -15,7 +15,6 @@ use async_trait::async_trait;
 use crate::ai::transcription::TranscriptionProvider;
 
 use super::client::{LemonadeConnection, make_lemonade_openai_client_for};
-use super::gpu_manager::GpuResourceManager;
 use super::serving_admission::transport::ServiceSession;
 use crate::queue::{CancellationToken, InferenceError};
 use futures::FutureExt;
@@ -29,7 +28,6 @@ pub struct TranscriptionResult {
 
 /// Speech-to-text via `Whisper-Large-v3-Turbo` running on GPU.
 ///
-/// Uses a shared [`GpuResourceManager`] to enforce the GPU sharing policy.
 /// Calls to [`LemonadeSttProvider::transcribe`] will return an error immediately
 /// if LLM inference is currently active — STT must never queue behind slow inference.
 #[derive(Debug, Clone)]
@@ -38,32 +36,24 @@ pub struct LemonadeSttProvider {
     connection: Arc<LemonadeConnection>,
     /// The model id sent to the API (e.g. `"Whisper-Large-v3-Turbo"`).
     pub model: String,
-    /// Shared GPU resource manager — also held by [`LemonadeChatProvider`](super::LemonadeChatProvider).
-    pub gpu: Arc<GpuResourceManager>,
 }
 
 impl LemonadeSttProvider {
-    /// Construct with an explicit base URL, model id, and GPU manager.
-    pub fn new(base_url: &str, model: &str, gpu: Arc<GpuResourceManager>) -> Self {
+    /// Construct with an explicit base URL and model ID.
+    pub fn new(base_url: &str, model: &str) -> Self {
         Self::from_connection(
             super::client::LemonadeHttpClient::new(base_url)
                 .connection()
                 .clone(),
             model,
-            gpu,
         )
     }
 
-    pub fn from_connection(
-        connection: Arc<LemonadeConnection>,
-        model: &str,
-        gpu: Arc<GpuResourceManager>,
-    ) -> Self {
+    pub fn from_connection(connection: Arc<LemonadeConnection>, model: &str) -> Self {
         Self {
             client: make_lemonade_openai_client_for(&connection),
             connection,
             model: model.to_string(),
-            gpu,
         }
     }
 
@@ -72,17 +62,12 @@ impl LemonadeSttProvider {
     /// `audio_data` should be a valid audio file (WAV, MP3, OGG, FLAC, …).
     /// `filename` is the name hint sent to the server (e.g. `"recording.wav"`).
     ///
-    /// # GPU Policy
-    /// Returns `Err` immediately if LLM inference is currently occupying the GPU.
-    /// The caller should surface this to the user as a "GPU busy" message and retry.
+    /// Returns typed `FabricBusy` at provider entry if service admission would wait.
     pub async fn transcribe(
         &self,
         audio_data: Vec<u8>,
         filename: &str,
     ) -> Result<TranscriptionResult> {
-        // Enforce GPU policy — STT is latency-sensitive, never queue.
-        let _guard = self.gpu.begin_stt()?;
-
         let start = std::time::Instant::now();
 
         let req = build_transcription_request(&self.model, audio_data, filename)?;
@@ -113,7 +98,6 @@ impl LemonadeSttProvider {
         );
 
         Ok(TranscriptionResult { text })
-        // _guard is dropped here → GPU released, queued LLM requests are woken.
     }
 }
 
@@ -189,11 +173,7 @@ mod tests {
             .admit_exclusive(owner.claim(), &CancellationToken::new())
             .await
             .unwrap();
-        let provider = LemonadeSttProvider::new(
-            "http://127.0.0.1:17002",
-            "whisper",
-            GpuResourceManager::new(),
-        );
+        let provider = LemonadeSttProvider::new("http://127.0.0.1:17002", "whisper");
         let error = provider
             .transcribe(vec![1], "test.wav")
             .now_or_never()

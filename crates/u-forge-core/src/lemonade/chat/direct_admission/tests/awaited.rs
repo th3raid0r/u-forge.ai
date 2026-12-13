@@ -818,7 +818,7 @@ async fn unrelated_stream_excludes_search_and_truncated_terminal_cannot_lend() {
     let http = Http::new().await;
     let route = http.route(http.runtime(), "chat");
     let fixture = GraphFixture::new(&route);
-    let mut unrelated = chat(&route, None);
+    let mut unrelated = chat(&route);
     let mut live = start_turn(&http).await;
     assert_eq!(
         unrelated.events.recv().await,

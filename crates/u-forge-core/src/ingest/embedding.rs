@@ -618,7 +618,6 @@ pub async fn build_hq_embed_queue_with_connection(
         Capability::Embedding,
         connection,
         weight,
-        None,
         &[],
     )
     .await

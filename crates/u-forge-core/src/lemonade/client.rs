@@ -631,8 +631,26 @@ impl LemonadeHttpClient {
         let response = self
             .api_request(self.clients.stream.post(&url).json(body))
             .send()
-            .await
-            .with_context(|| format!("POST {url} (stream) failed"))?;
+            .await;
+        if path == "/chat/completions" {
+            // Chat run errors reach the transcript. A server/proxy can echo
+            // prompt content in its error body; keep only the failure stage
+            // and status, never the endpoint or server text.
+            let response = response.map_err(|error| {
+                if error.is_timeout() {
+                    anyhow!("Chat request timed out. Check Lemonade and retry.")
+                } else {
+                    anyhow!("Chat request failed. Check the Lemonade connection.")
+                }
+            })?;
+            anyhow::ensure!(
+                response.status().is_success(),
+                "Lemonade chat request failed (HTTP {}). Check server and model status.",
+                response.status().as_u16()
+            );
+            return Ok(response);
+        }
+        let response = response.with_context(|| format!("POST {url} (stream) failed"))?;
         ensure_success(response, "POST", &url).await
     }
 

@@ -59,7 +59,7 @@ fn start(
         history,
         reasoning: ReasoningPolicy::Disabled,
         params,
-        context: ChatRunContext { cancellation: CancellationToken::new(), gpu: None, profile: None },
+        context: ChatRunContext { cancellation: CancellationToken::new(), profile: None },
     }).unwrap()
 }
 

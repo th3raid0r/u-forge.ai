@@ -7,10 +7,7 @@ use rig::{
         message::{ToolCall, ToolFunction, ToolResult},
     },
 };
-use u_forge_core::{
-    lemonade::GpuWorkload,
-    queue::{CancellationToken, InferenceError},
-};
+use u_forge_core::queue::{CancellationToken, InferenceError};
 
 type Item = MultiTurnStreamItem<()>;
 
@@ -92,13 +89,12 @@ fn pending_repeat_observation_does_not_mask_completion_error() {
 fn context() -> ChatRunContext {
     ChatRunContext {
         profile: None,
-        gpu: None,
         cancellation: CancellationToken::new(),
     }
 }
 
-fn run(stream: StreamingResult<()>, gpu: Arc<GpuResourceManager>) -> ChatRunHandle {
-    context().start(move |sink, _| async move {
+fn run(stream: StreamingResult<()>) -> ChatRunHandle {
+    context().start(move |sink| async move {
         let budget = BudgetController::new(
             Default::default(),
             Default::default(),
@@ -108,8 +104,7 @@ fn run(stream: StreamingResult<()>, gpu: Arc<GpuResourceManager>) -> ChatRunHand
             String::new(),
             crate::estimate_tokens(""),
         );
-        let guard = acquire_gpu(Some(&gpu)).await;
-        drive_turns(stream, &sink, &budget, Some(&gpu), guard).await
+        drive_turns(stream, &sink, &budget).await
     })
 }
 
@@ -135,8 +130,7 @@ fn result(id: &str) -> Item {
 }
 
 #[tokio::test]
-async fn batch_releases_gpu_until_last_result_and_preserves_chronology() {
-    let gpu = GpuResourceManager::new();
+async fn batch_preserves_correlation_and_chronology() {
     let items = [
         Item::StreamAssistantItem(StreamedAssistantContent::ReasoningDelta {
             id: None,
@@ -152,19 +146,8 @@ async fn batch_releases_gpu_until_last_result_and_preserves_chronology() {
             Default::default(),
         ),
     ];
-    let device = gpu.clone();
-    let stream = stream::iter(items.into_iter().enumerate().map(move |(i, item)| {
-        assert_eq!(
-            device.current_workload(),
-            if (3..=5).contains(&i) {
-                GpuWorkload::Idle
-            } else {
-                GpuWorkload::LlmActive
-            }
-        );
-        Ok(item)
-    }));
-    let mut handle = run(Box::pin(stream), gpu.clone());
+    let stream = stream::iter(items.into_iter().map(Ok));
+    let mut handle = run(Box::pin(stream));
     let mut events = vec![];
     while let Some(event) = handle.events.recv().await {
         events.push(event);
@@ -176,24 +159,14 @@ async fn batch_releases_gpu_until_last_result_and_preserves_chronology() {
         handle.completion.await.unwrap().as_deref(),
         Some("fallback")
     );
-    assert_eq!(gpu.current_workload(), GpuWorkload::Idle);
 }
 
 #[tokio::test]
-async fn supersession_interrupts_reacquisition_without_polling_next_turn() {
-    let gpu = GpuResourceManager::new();
-    let device = gpu.clone();
-    let (hold, held) = tokio::sync::oneshot::channel();
+async fn supersession_interrupts_pending_turn_after_tool_result() {
     let tools = stream::once(async { Ok(call("1")) })
-        .chain(stream::once(async move {
-            hold.send(device.begin_stt().unwrap()).unwrap();
-            Ok(result("1"))
-        }))
-        .chain(stream::once(async {
-            panic!("next model turn polled during STT")
-        }));
-    let mut handle = run(Box::pin(tools), gpu.clone());
-    let stt = held.await.unwrap();
+        .chain(stream::once(async move { Ok(result("1")) }))
+        .chain(stream::once(async { std::future::pending().await }));
+    let mut handle = run(Box::pin(tools));
     assert!(matches!(
         handle.events.recv().await,
         Some(ChatEvent::ToolCallStart { .. })
@@ -207,19 +180,16 @@ async fn supersession_interrupts_reacquisition_without_polling_next_turn() {
         handle.completion.await,
         Err(ChatRunError::Interrupted(InferenceError::Superseded))
     ));
-    drop(stt);
-    assert_eq!(gpu.current_workload(), GpuWorkload::Idle);
 }
 
 #[tokio::test]
 async fn receiver_drop_interrupts_pending_tool_and_cancels_child_token() {
-    let gpu = GpuResourceManager::new();
     let (resume, waiting) = tokio::sync::oneshot::channel::<()>();
     let stream = stream::once(async { Ok(call("write")) }).chain(stream::once(async {
         let _ = waiting.await;
         panic!("unobserved tool committed")
     }));
-    let mut handle = run(Box::pin(stream), gpu.clone());
+    let mut handle = run(Box::pin(stream));
     assert!(matches!(
         handle.events.recv().await,
         Some(ChatEvent::ToolCallStart { .. })
@@ -231,5 +201,4 @@ async fn receiver_drop_interrupts_pending_tool_and_cancels_child_token() {
         Err(ChatRunError::ReceiverClosed)
     ));
     assert!(handle.cancellation.is_cancelled());
-    assert_eq!(gpu.current_workload(), GpuWorkload::Idle);
 }

@@ -51,10 +51,9 @@ concrete provider landing alongside them.
 Same shape as `EmbeddingProvider`. Two concrete impls with a deliberate design
 split:
 
-- `LemonadeTranscriptionProvider` — simple, no GPU lock. Use for NPU FLM whisper
-  and standalone cases.
-- `LemonadeSttProvider` — shares `Arc<GpuResourceManager>` with the LLM chat
-  provider. Use whenever STT may contend with LLM on the same GPU.
+- `LemonadeTranscriptionProvider` waits for service admission (e.g. FLM).
+- `LemonadeSttProvider` tries service admission once at provider entry
+  (whispercpp). Preserve typed `FabricBusy` through queue reporting.
 
 Construct directly — there is no `TranscriptionManager`. To wire into the queue,
 go through `ProviderFactory::build_with_connection` with

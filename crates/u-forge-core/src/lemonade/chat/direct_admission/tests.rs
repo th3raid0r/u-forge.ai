@@ -11,8 +11,8 @@ use tokio::{
 use super::*;
 use crate::{
     lemonade::{
-        ChatEvent, ChatMessage, ChatUsage, GpuWorkload, LemonadeConnection, LemonadeOwnership,
-        LemonadeTimeouts, ModelLoadOptions, ProviderFactory, QualityTier, SelectedModel,
+        ChatEvent, ChatMessage, ChatUsage, LemonadeConnection, LemonadeOwnership, LemonadeTimeouts,
+        ModelLoadOptions, ProviderFactory, QualityTier, SelectedModel,
     },
     queue::admission::FabricAdmission,
 };
@@ -83,11 +83,8 @@ impl Http {
         model: &str,
         options: ModelLoadOptions,
     ) -> StagedDirectChat {
-        let provider = LemonadeChatProvider::from_connection(
-            runtime.connection().clone(),
-            "picker-default",
-            None,
-        );
+        let provider =
+            LemonadeChatProvider::from_connection(runtime.connection().clone(), "picker-default");
         let profile = LemonadeRuntimeProfile::new(model, false, options)
             .with_backend_profile("llamacpp", Some("cpu".into()), Some("cpu".into()))
             .with_checkpoint("fixture/weights.gguf");
@@ -207,10 +204,9 @@ fn activation(
     tokio::spawn(async move { route.activate(&token).await })
 }
 
-fn chat(route: &StagedDirectChat, gpu: Option<Arc<GpuResourceManager>>) -> ChatRunHandle {
+fn chat(route: &StagedDirectChat) -> ChatRunHandle {
     route.start_run(
         ChatRequest::new(vec![ChatMessage::user("fixture")]),
-        gpu,
         CancellationToken::new(),
     )
 }
@@ -235,7 +231,6 @@ async fn startup_activation_warms_once_and_picker_waits_for_framed_terminal() {
             reasoning_capable: false,
             diagnostics: Vec::new(),
         },
-        None,
     );
     let runtime = root.runtime.clone();
     let mut route = fixture_route(root.provider, root.runtime, &root.profile);
@@ -255,7 +250,7 @@ async fn startup_activation_warms_once_and_picker_waits_for_framed_terminal() {
     http.health(Some("one")).await;
     assert!(startup.await.unwrap().unwrap());
 
-    let mut run = chat(&route, None);
+    let mut run = chat(&route);
     http.health(Some("one")).await;
     let mut stream = http.next("POST /v1/chat/completions HTTP/1.1").await;
     assert_eq!(stream.body["model"], "one");
@@ -327,7 +322,7 @@ async fn a_changed_load_profile_and_its_first_stream_share_one_claim() {
             ..Default::default()
         },
     );
-    let run = chat(&route, None);
+    let run = chat(&route);
     http.health(Some("one")).await; // same model and context, wrong batch size
     let mut load = http.next("POST /v1/load HTTP/1.1").await;
     assert_eq!(
@@ -366,7 +361,7 @@ async fn a_changed_load_profile_and_its_first_stream_share_one_claim() {
 async fn cancelling_read_only_preparation_never_dispatches_load_or_chat() {
     let http = Http::new().await;
     let route = http.route(http.runtime(), "one");
-    let mut run = chat(&route, None);
+    let mut run = chat(&route);
     let waiting_health = http.next("GET /v1/health HTTP/1.1").await;
     run.cancellation.cancel();
     assert!(matches!(
@@ -392,7 +387,7 @@ async fn cancelling_read_only_preparation_never_dispatches_load_or_chat() {
 async fn cancelled_load_drains_without_sending_chat_or_loading_twice() {
     let http = Http::new().await;
     let route = http.route(http.runtime(), "one");
-    let mut run = chat(&route, None);
+    let mut run = chat(&route);
     http.health(None).await;
     let mut load = http.next("POST /v1/load HTTP/1.1").await;
     run.cancellation.cancel();
@@ -566,7 +561,7 @@ async fn removing_overrides_reconciles_defaults_before_streaming() {
     assert!(startup.await.unwrap().unwrap());
 
     let defaults = http.route_with_options(runtime.clone(), "one", ModelLoadOptions::default());
-    let run = chat(&defaults, None);
+    let run = chat(&defaults);
     http.next("GET /v1/health HTTP/1.1")
         .await
         .json(explicit_health)
@@ -642,8 +637,7 @@ async fn unverified_load_is_not_published_and_still_owns_its_model() {
 async fn cancel_under_stream_backpressure_drains_without_publishing_late_output() {
     let http = Http::new().await;
     let route = http.route(http.runtime(), "one");
-    let gpu = GpuResourceManager::new();
-    let mut run = chat(&route, Some(gpu.clone()));
+    let mut run = chat(&route);
     http.health(Some("one")).await;
     let mut stream = http.next("POST /v1/chat/completions HTTP/1.1").await;
     stream.start_sse().await;
@@ -660,10 +654,6 @@ async fn cancel_under_stream_backpressure_drains_without_publishing_late_output(
         run.completion.await,
         Err(ChatRunError::Interrupted(InferenceError::Cancelled))
     ));
-    assert!(
-        gpu.begin_stt().is_err(),
-        "GPU released on logical cancellation"
-    );
     let probe_token = CancellationToken::new();
     let profile = route.runtime.lock_direct_profile(&probe_token);
     assert!(
@@ -691,7 +681,6 @@ async fn cancel_under_stream_backpressure_drains_without_publishing_late_output(
     stream.end_sse().await;
     http.health(Some("one")).await;
     assert!(!replacement.await.unwrap().unwrap());
-    assert_eq!(gpu.current_workload(), GpuWorkload::Idle);
 }
 
 #[tokio::test]
@@ -720,7 +709,7 @@ async fn incomplete_response_fences_replacement_even_with_finish_reason_or_done(
     ] {
         let http = Http::new().await;
         let route = http.route(http.runtime(), "one");
-        let run = chat(&route, None);
+        let run = chat(&route);
         http.health(Some("one")).await;
         let mut stream = http.next("POST /v1/chat/completions HTTP/1.1").await;
         stream.start_sse().await;
@@ -761,7 +750,7 @@ async fn ambiguous_http_response_framing_never_releases_the_claim() {
     ] {
         let http = Http::new().await;
         let route = http.route(http.runtime(), "one");
-        let run = chat(&route, None);
+        let run = chat(&route);
         http.health(Some("one")).await;
         let mut stream = http.next("POST /v1/chat/completions HTTP/1.1").await;
         let replacement = activation(&http.route(http.runtime(), "one"), CancellationToken::new());
@@ -789,11 +778,10 @@ async fn failed_first_output_proof_fences_without_publishing() {
     let cancellation = CancellationToken::new();
     let token = cancellation.clone();
     let mut run = ChatRunContext {
-        gpu: None,
         profile: None,
         cancellation,
     }
-    .start(move |sink, _| async move {
+    .start(move |sink| async move {
         serving
             .run_owned_exclusive(&token, move |session| {
                 Box::pin(async move {
@@ -839,7 +827,7 @@ async fn failed_first_output_proof_fences_without_publishing() {
 async fn incorrect_load_ack_fences_before_a_health_recheck_or_chat_send() {
     let http = Http::new().await;
     let route = http.route(http.runtime(), "one");
-    let run = chat(&route, None);
+    let run = chat(&route);
     http.health(None).await;
     let mut load = http.next("POST /v1/load HTTP/1.1").await;
     let replacement = activation(&http.route(http.runtime(), "one"), CancellationToken::new());
@@ -860,7 +848,7 @@ async fn incorrect_load_ack_fences_before_a_health_recheck_or_chat_send() {
 async fn dropped_sink_and_stalled_wire_fence_on_cleanup_expiry() {
     let http = Http::new().await;
     let route = http.route(http.runtime(), "one");
-    let mut run = chat(&route, None);
+    let mut run = chat(&route);
     http.health(Some("one")).await;
     let mut stream = http.next("POST /v1/chat/completions HTTP/1.1").await;
     stream.start_sse().await;

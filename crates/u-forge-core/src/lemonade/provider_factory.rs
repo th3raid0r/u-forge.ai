@@ -3,19 +3,9 @@
 //! [`ProviderFactory::build`] is the single entry point that replaces the 10
 //! functions in `device_factory.rs` and the per-device constructors in
 //! `hardware/`.  It branches on [`Capability`] and the model's recipe/backend
-//! to construct the right provider, attach the GPU resource manager where
-//! needed, and return a [`BuiltProvider`] ready for queue registration.
+//! to return a [`BuiltProvider`] ready for queue registration.
 //!
-//! # GPU resource manager attachment
-//!
-//! The factory attaches `gpu_manager` when the resolved backend targets shared
-//! GPU memory:
-//! - `llamacpp` + `rocm` / `vulkan` / `metal` → GPU
-//! - `whispercpp` with a GPU manager provided → GPU (caller decides)
-//! - `flm` (NPU) and `kokoro` (CPU) → never GPU-locked
-//!
-//! Pass `None` for `gpu_manager` when you know no GPU contention is possible
-//! (e.g. CPU-only deployments).
+//! The recipe selects speech contention policy, not a separate device lock.
 
 use std::sync::Arc;
 
@@ -28,7 +18,6 @@ use crate::ai::transcription::TranscriptionProvider;
 use super::chat::LemonadeChatProvider;
 use super::client::LemonadeConnection;
 use super::embedding::LemonadeProvider;
-use super::gpu_manager::GpuResourceManager;
 use super::load::ModelLoadOptions;
 use super::rerank::{LemonadeRerankProvider, RerankProvider};
 use super::retrieval::RetrievalProfile;
@@ -129,8 +118,6 @@ impl ProviderFactory {
     /// - `capability`     — Which inference capability to wire up.
     /// - `base_url`       — Lemonade Server API base URL (e.g. `http://localhost:13305/api/v1`).
     /// - `weight`         — Dispatch weight (relevant only for `Embedding` workers).
-    /// - `gpu_manager`    — Shared GPU lock; attach when the model will share GPU memory
-    ///   with STT or LLM workloads.
     /// - `already_loaded` — Compatibility hint only. Retrieval never uses a
     ///   catalog snapshot to authorize profile reuse.
     ///
@@ -145,19 +132,10 @@ impl ProviderFactory {
         capability: Capability,
         base_url: &str,
         weight: u32,
-        gpu_manager: Option<Arc<GpuResourceManager>>,
         already_loaded: &[String],
     ) -> Result<BuiltProvider> {
         let connection = Arc::new(LemonadeConnection::external(base_url)?);
-        Self::build_with_connection(
-            selected,
-            capability,
-            connection,
-            weight,
-            gpu_manager,
-            already_loaded,
-        )
-        .await
+        Self::build_with_connection(selected, capability, connection, weight, already_loaded).await
     }
 
     pub async fn build_with_connection(
@@ -165,8 +143,7 @@ impl ProviderFactory {
         capability: Capability,
         connection: Arc<LemonadeConnection>,
         weight: u32,
-        gpu_manager: Option<Arc<GpuResourceManager>>,
-        already_loaded: &[String],
+        _already_loaded: &[String],
     ) -> Result<BuiltProvider> {
         let model_id = &selected.model_id;
         let load_opts = Self::merge_backend(&selected.load_opts, selected.backend.as_deref());
@@ -192,20 +169,21 @@ impl ProviderFactory {
                 ProviderSlot::Rerank(Arc::new(provider))
             }
             Capability::Transcription => {
-                Self::build_stt(
-                    &connection,
-                    model_id,
-                    &load_opts,
-                    &selected.recipe,
-                    gpu_manager,
-                    already_loaded,
-                    &name,
-                )
-                .await?
+                // Fail fast at provider entry, not ahead of a queue backlog.
+                let provider: Arc<dyn TranscriptionProvider> = if selected.recipe == "whispercpp" {
+                    Arc::new(LemonadeSttProvider::from_connection(
+                        connection.clone(),
+                        model_id,
+                    ))
+                } else {
+                    Arc::new(LemonadeTranscriptionProvider::from_connection(
+                        connection.clone(),
+                        model_id,
+                    ))
+                };
+                ProviderSlot::Transcription(provider)
             }
-            Capability::TextGeneration => {
-                Self::build_llm(&connection, selected, gpu_manager, &name).await?
-            }
+            Capability::TextGeneration => Self::build_llm(&connection, selected, &name).await?,
             Capability::TextToSpeech => Self::build_tts(&connection, model_id, &name),
         };
 
@@ -219,60 +197,13 @@ impl ProviderFactory {
 
     // ── Private build helpers ─────────────────────────────────────────────────
 
-    async fn build_stt(
-        connection: &Arc<LemonadeConnection>,
-        model_id: &str,
-        _load_opts: &ModelLoadOptions,
-        recipe: &str,
-        gpu_manager: Option<Arc<GpuResourceManager>>,
-        _already_loaded: &[String],
-        name: &str,
-    ) -> Result<ProviderSlot> {
-        // whispercpp with a GPU manager → GPU-locked STT (enforces sharing policy).
-        // flm (NPU) or whispercpp without a GPU manager → simple provider, no lock.
-        let provider: Arc<dyn TranscriptionProvider> = if recipe == "whispercpp" {
-            if let Some(gpu) = gpu_manager {
-                info!(model = model_id, name, "STT provider built (GPU-locked)");
-                Arc::new(LemonadeSttProvider::from_connection(
-                    connection.clone(),
-                    model_id,
-                    gpu,
-                ))
-            } else {
-                info!(model = model_id, name, "STT provider built (no GPU lock)");
-                Arc::new(LemonadeTranscriptionProvider::from_connection(
-                    connection.clone(),
-                    model_id,
-                ))
-            }
-        } else {
-            // FLM (NPU) or any other recipe — no GPU contention.
-            info!(
-                model = model_id,
-                name, "STT provider built (NPU/CPU, no GPU lock)"
-            );
-            Arc::new(LemonadeTranscriptionProvider::from_connection(
-                connection.clone(),
-                model_id,
-            ))
-        };
-
-        Ok(ProviderSlot::Transcription(provider))
-    }
-
     pub(super) fn prepare_llm(
         connection: &Arc<LemonadeConnection>,
         selected: &SelectedModel,
-        gpu_manager: Option<Arc<GpuResourceManager>>,
     ) -> CoordinatedChatProvider {
         let model_id = &selected.model_id;
         let load_opts = Self::merge_backend(&selected.load_opts, selected.backend.as_deref());
-        let gpu = if Self::backend_uses_gpu(selected) {
-            gpu_manager
-        } else {
-            None
-        };
-        let provider = LemonadeChatProvider::from_connection(connection.clone(), model_id, gpu);
+        let provider = LemonadeChatProvider::from_connection(connection.clone(), model_id);
         let runtime = Arc::new(LemonadeRuntime::from_connection(connection.clone()));
         let device =
             chat_device_slot(&selected.recipe, selected.backend.as_deref()).map(str::to_owned);
@@ -294,19 +225,13 @@ impl ProviderFactory {
     async fn build_llm(
         connection: &Arc<LemonadeConnection>,
         selected: &SelectedModel,
-        gpu_manager: Option<Arc<GpuResourceManager>>,
         name: &str,
     ) -> Result<ProviderSlot> {
-        let chat = Self::prepare_llm(connection, selected, gpu_manager);
+        let chat = Self::prepare_llm(connection, selected);
         // Build-time activation also uses live health authority; the lease is
         // released immediately because no request has started yet.
         drop(chat.runtime.acquire(&chat.profile).await?);
-        info!(
-            model = selected.model_id,
-            name,
-            gpu_locked = chat.provider.gpu.is_some(),
-            "LLM provider built"
-        );
+        info!(model = selected.model_id, name, "LLM provider built");
         Ok(ProviderSlot::Chat(Box::new(chat)))
     }
 
@@ -332,15 +257,6 @@ impl ProviderFactory {
             llamacpp_backend: backend.map(String::from),
             llamacpp_args: opts.llamacpp_args.clone(),
         }
-    }
-
-    /// Returns `true` when the model's resolved backend occupies shared GPU memory.
-    ///
-    /// Used to decide whether to attach the `GpuResourceManager`.  Only
-    /// GPU recipes and llamacpp models with a GPU backend need the lock;
-    /// FLM (NPU) and CPU llamacpp run on dedicated or non-contended resources.
-    fn backend_uses_gpu(selected: &SelectedModel) -> bool {
-        chat_device_slot(&selected.recipe, selected.backend.as_deref()) == Some("gpu")
     }
 
     /// Build a human-readable worker name for logging.
@@ -419,72 +335,21 @@ mod tests {
         );
     }
 
-    // ── backend_uses_gpu ──────────────────────────────────────────────────────
-
     #[test]
-    fn test_gpu_llamacpp_cuda() {
-        assert!(ProviderFactory::backend_uses_gpu(&sel(
-            "m",
-            "llamacpp",
-            Some("cuda")
-        )));
-    }
-
-    #[test]
-    fn test_gpu_llamacpp_rocm() {
-        assert!(ProviderFactory::backend_uses_gpu(&sel(
-            "m",
-            "llamacpp",
-            Some("rocm")
-        )));
-    }
-
-    #[test]
-    fn test_gpu_llamacpp_vulkan() {
-        assert!(ProviderFactory::backend_uses_gpu(&sel(
-            "m",
-            "llamacpp",
-            Some("vulkan")
-        )));
-    }
-
-    #[test]
-    fn test_gpu_llamacpp_metal() {
-        assert!(ProviderFactory::backend_uses_gpu(&sel(
-            "m",
-            "llamacpp",
-            Some("metal")
-        )));
-    }
-
-    #[test]
-    fn test_no_gpu_llamacpp_cpu() {
-        assert!(!ProviderFactory::backend_uses_gpu(&sel(
-            "m",
-            "llamacpp",
-            Some("cpu")
-        )));
-    }
-
-    #[test]
-    fn test_no_gpu_flm() {
-        assert!(!ProviderFactory::backend_uses_gpu(&sel("m", "flm", None)));
-    }
-
-    #[test]
-    fn test_no_gpu_whispercpp() {
-        assert!(!ProviderFactory::backend_uses_gpu(&sel(
-            "m",
-            "whispercpp",
-            None
-        )));
-    }
-
-    #[test]
-    fn test_no_gpu_kokoro() {
-        assert!(!ProviderFactory::backend_uses_gpu(&sel(
-            "m", "kokoro", None
-        )));
+    fn prepared_chat_keeps_device_evidence_for_profile_validation() {
+        let connection = Arc::new(LemonadeConnection::external("http://127.0.0.1:1/v1").unwrap());
+        for (recipe, backend, device) in [
+            ("llamacpp", Some("cuda"), "gpu"),
+            ("llamacpp", Some("rocm"), "gpu"),
+            ("llamacpp", Some("vulkan"), "gpu"),
+            ("llamacpp", Some("metal"), "gpu"),
+            ("llamacpp", Some("cpu"), "cpu"),
+            ("flm", None, "npu"),
+        ] {
+            let chat = ProviderFactory::prepare_llm(&connection, &sel("m", recipe, backend));
+            assert_eq!(chat.profile.device.as_deref(), Some(device));
+            assert_eq!(chat.profile.backend.as_deref(), backend);
+        }
     }
 
     // ── merge_backend ─────────────────────────────────────────────────────────
@@ -559,7 +424,7 @@ mod tests {
             diagnostics: Vec::new(),
         };
 
-        let built = ProviderFactory::build(&selected, Capability::Embedding, &url, 100, None, &[])
+        let built = ProviderFactory::build(&selected, Capability::Embedding, &url, 100, &[])
             .await
             .expect("build embedding provider");
 

@@ -70,10 +70,9 @@ async fn tool_catalog_matches_validation_budget_and_rig_registration() {
     let (budget, _) = graph_agent.prepare_budget("test", &[], &params);
     let run = u_forge_core::lemonade::ChatRunContext {
         profile: None,
-        gpu: None,
         cancellation: CancellationToken::new(),
     }
-    .start(move |mut sink, _| async move {
+    .start(move |mut sink| async move {
         let chat = sink
             .agent_chat(graph_agent.connection.clone(), "test-model")
             .await
