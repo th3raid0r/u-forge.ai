@@ -1,0 +1,261 @@
+//! Staged direct chat for one source-verified Lemonade HTTP/SSE route.
+
+use std::{sync::Arc, time::Instant};
+
+use anyhow::{Context, ensure};
+use reqwest::{StatusCode, Version, header};
+
+use super::{
+    ChatRequest, ChatRunContext, ChatRunError, ChatRunHandle, LemonadeChatProvider, SseDecoder,
+    SseEvent, StreamToken, decode_sse_event, direct_event, read_stream_chunk,
+};
+use crate::{
+    lemonade::{
+        GpuResourceManager, LemonadeRuntime, LemonadeRuntimeProfile,
+        chat_run::WeakChatEventSink,
+        client::LemonadeHttpClient,
+        runtime::direct_admission::DirectProfile,
+        serving_admission::{
+            ServingAdmission,
+            transport::{OnWire, WireOutcome},
+        },
+    },
+    queue::{CancellationToken, InferenceError, InferenceResult, TimeoutClass},
+};
+
+/// Not exposed to the desktop or queue yet: they can still register competing
+/// providers that evade admission. Activation-only callers and chat must be
+/// given this same typed operation (not a separate load path) at cutover.
+#[derive(Clone)]
+pub(in crate::lemonade) struct StagedDirectChat {
+    provider: LemonadeChatProvider,
+    runtime: Arc<LemonadeRuntime>,
+    profile: Arc<DirectProfile>,
+    serving: ServingAdmission,
+}
+
+impl StagedDirectChat {
+    pub(in crate::lemonade) fn new(
+        provider: LemonadeChatProvider,
+        runtime: Arc<LemonadeRuntime>,
+        profile: &LemonadeRuntimeProfile,
+    ) -> anyhow::Result<Self> {
+        ensure!(
+            Arc::ptr_eq(provider.client.connection(), runtime.connection()),
+            "staged chat provider and profile must use the same connection"
+        );
+        let serving = runtime.connection().serving_admission();
+        let profile = Arc::new(DirectProfile::new(&runtime, profile)?);
+        Ok(Self {
+            provider,
+            runtime,
+            profile,
+            serving,
+        })
+    }
+
+    /// Candidate for picker/startup/root provider activation. No generation is
+    /// sent and warming this profile does not reserve a later stream.
+    pub(in crate::lemonade) async fn activate(
+        &self,
+        token: &CancellationToken,
+    ) -> InferenceResult<bool> {
+        self.run(token, None, None).await
+    }
+
+    pub(in crate::lemonade) fn start_run(
+        &self,
+        request: ChatRequest,
+        gpu: Option<Arc<GpuResourceManager>>,
+        cancellation: CancellationToken,
+    ) -> ChatRunHandle {
+        let route = self.clone();
+        let token = cancellation.clone();
+        // The joined caller driver handles event closure and exactly one
+        // terminal. The actual profile guard is moved into the transport task.
+        ChatRunContext {
+            gpu,
+            profile: None,
+            cancellation,
+        }
+        .start(move |sink, gpu| async move {
+            route
+                .run(&token, gpu, Some((request, sink.downgrade())))
+                .await
+                .map_err(|e| ChatRunError::Provider(e.to_string()))?;
+            Ok(None)
+        })
+    }
+
+    async fn run(
+        &self,
+        token: &CancellationToken,
+        gpu: Option<Arc<GpuResourceManager>>,
+        stream: Option<(ChatRequest, WeakChatEventSink)>,
+    ) -> InferenceResult<bool> {
+        let body = stream
+            .map(|(mut request, sink)| {
+                if request
+                    .model
+                    .as_deref()
+                    .is_some_and(|model| model != self.profile.model())
+                {
+                    return Err(InferenceError::provider(
+                        "chat request does not match the leased profile",
+                    ));
+                }
+                request.model = Some(self.profile.model().to_owned());
+                let body = serde_json::to_value(self.provider.stream_body(&request))
+                    .map_err(InferenceError::provider)?;
+                Ok((body, sink))
+            })
+            .transpose()?;
+        let guard = self.runtime.lock_direct_profile(token).await?;
+        let gpu = tokio::select! {
+            biased;
+            _ = token.cancelled() => return Err(token.error()),
+            guard = async { match gpu { Some(gpu) => Some(gpu.begin_llm().await), None => None } } => guard,
+        };
+        let runtime = self.runtime.clone();
+        let profile = self.profile.clone();
+        let client = self.provider.client.clone();
+        let waiting = Instant::now();
+        self.serving
+            .run_owned_exclusive(token, move |session| {
+                Box::pin(async move {
+                    let (_profile, _gpu) = (guard, gpu);
+                    tracing::debug!(
+                        role = "direct_chat",
+                        policy = "server_exclusive",
+                        active_count = 1,
+                        elapsed_us = waiting.elapsed().as_micros() as u64,
+                        "Lemonade admission granted"
+                    );
+                    let loaded = profile.activate(&runtime, session).await?;
+                    if let Some((body, sink)) = body {
+                        let service = Instant::now();
+                        let result = session
+                            .exchange(|wire| stream_exchange(client, body, sink, wire))
+                            .await;
+                        tracing::debug!(
+                            role = "direct_chat",
+                            elapsed_us = service.elapsed().as_micros() as u64,
+                            "Lemonade stream service ended"
+                        );
+                        result?;
+                    }
+                    Ok(loaded)
+                })
+            })
+            .await
+    }
+}
+
+async fn stream_exchange(
+    client: LemonadeHttpClient,
+    body: serde_json::Value,
+    sink: WeakChatEventSink,
+    wire: OnWire,
+) -> WireOutcome<()> {
+    // No late recovery protocol for this exchange. Hold its handle only here;
+    // neither subsequent health nor a new runtime can clear its fence.
+    let OnWire {
+        discard_output,
+        recovery: _recovery,
+    } = wire;
+    let result = async {
+        let timeouts = client.connection().timeouts();
+        let deadline = tokio::time::Instant::now() + timeouts.first_token;
+        let response =
+            tokio::time::timeout_at(deadline, client.post_stream("/chat/completions", &body))
+                .await
+                .context("Lemonade first token timeout waiting for headers")??;
+        ensure!(
+            response.status() == StatusCode::OK
+                && response.version() == Version::HTTP_11
+                && response
+                    .headers()
+                    .get(header::TRANSFER_ENCODING)
+                    .is_some_and(|value| value == "chunked")
+                && response
+                    .headers()
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|v| v.split(';').next() == Some("text/event-stream")),
+            "unverified Lemonade chat response framing"
+        );
+        let mut decoder = SseDecoder::default();
+        let mut bytes = response.bytes_stream();
+        let mut semantic_seen = false;
+        let mut finished = false;
+        let mut usage_seen = false;
+        let mut done = false;
+        let mut publish = true;
+        while let Some(chunk) =
+            read_stream_chunk(&mut bytes, &timeouts, deadline, semantic_seen).await?
+        {
+            for event in decoder.push(&chunk) {
+                ensure!(!done, "Lemonade sent an event after [DONE]");
+                match decode_sse_event(&event)? {
+                    SseEvent::Done => {
+                        ensure!(finished, "Lemonade sent [DONE] without one final choice");
+                        done = true;
+                    }
+                    SseEvent::Tokens(tokens) => {
+                        semantic_seen |= !tokens.is_empty();
+                        for token in tokens {
+                            match &token {
+                                StreamToken::FinishReason(reason) => {
+                                    ensure!(
+                                        !finished && matches!(reason.as_str(), "stop" | "length"),
+                                        "unsupported Lemonade final choice"
+                                    );
+                                    finished = true;
+                                }
+                                StreamToken::Content(_) | StreamToken::Thinking(_) => {
+                                    ensure!(
+                                        !finished,
+                                        "Lemonade sent another delta after its final choice"
+                                    );
+                                }
+                                StreamToken::Usage(_) => {
+                                    ensure!(
+                                        finished && !usage_seen,
+                                        "unexpected Lemonade usage event"
+                                    );
+                                    usage_seen = true;
+                                }
+                            }
+                            if publish && let Some(event) = direct_event(token) {
+                                publish = tokio::select! {
+                                    biased;
+                                    _ = discard_output.cancelled() => false,
+                                    sent = sink.send(event) => sent.is_ok(),
+                                };
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // HTTP framing is explicit, so clean body completion is distinct from
+        // a socket close. Even the proxy's final chunk is not sufficient alone:
+        // the pinned router can end framing for errors and append [DONE].
+        ensure!(
+            done && decoder.buffer.is_empty(),
+            "Lemonade chat ended without a complete acknowledged terminal"
+        );
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    match result {
+        Ok(()) => WireOutcome::TrustedCompletion(Ok(())),
+        Err(error) => WireOutcome::Uncertain(InferenceError::classify_timeout(
+            error,
+            TimeoutClass::Provider,
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests;

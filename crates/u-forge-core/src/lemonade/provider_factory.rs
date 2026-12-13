@@ -78,6 +78,19 @@ pub struct CoordinatedChatProvider {
     pub profile: LemonadeRuntimeProfile,
 }
 
+impl CoordinatedChatProvider {
+    /// Candidate for the root provider cutover. Construct from the resolved
+    /// profile before issuing any legacy/eager activation.
+    #[allow(dead_code)]
+    pub(super) fn staged_direct(&self) -> Result<super::chat::direct_admission::StagedDirectChat> {
+        super::chat::direct_admission::StagedDirectChat::new(
+            self.provider.clone(),
+            self.runtime.clone(),
+            &self.profile,
+        )
+    }
+}
+
 // ── BuiltProvider ─────────────────────────────────────────────────────────────
 
 /// A live provider instance ready for registration with [`InferenceQueueBuilder`].
@@ -191,16 +204,7 @@ impl ProviderFactory {
                 .await?
             }
             Capability::TextGeneration => {
-                Self::build_llm(
-                    &connection,
-                    model_id,
-                    &load_opts,
-                    selected,
-                    gpu_manager,
-                    already_loaded,
-                    &name,
-                )
-                .await?
+                Self::build_llm(&connection, selected, gpu_manager, &name).await?
             }
             Capability::TextToSpeech => Self::build_tts(&connection, model_id, &name),
         };
@@ -300,15 +304,13 @@ impl ProviderFactory {
         Ok(ProviderSlot::Transcription(provider))
     }
 
-    async fn build_llm(
+    pub(super) fn prepare_llm(
         connection: &Arc<LemonadeConnection>,
-        model_id: &str,
-        load_opts: &ModelLoadOptions,
         selected: &SelectedModel,
         gpu_manager: Option<Arc<GpuResourceManager>>,
-        _already_loaded: &[String],
-        name: &str,
-    ) -> Result<ProviderSlot> {
+    ) -> CoordinatedChatProvider {
+        let model_id = &selected.model_id;
+        let load_opts = Self::merge_backend(&selected.load_opts, selected.backend.as_deref());
         let gpu = if Self::backend_uses_gpu(selected) {
             gpu_manager
         } else {
@@ -318,7 +320,7 @@ impl ProviderFactory {
         let runtime = Arc::new(LemonadeRuntime::from_connection(connection.clone()));
         let device =
             chat_device_slot(&selected.recipe, selected.backend.as_deref()).map(str::to_owned);
-        let profile = LemonadeRuntimeProfile::new(model_id, false, load_opts.clone())
+        let profile = LemonadeRuntimeProfile::new(model_id, false, load_opts)
             .with_checkpoint(selected.checkpoint.clone())
             .with_backend_profile(selected.recipe.clone(), selected.backend.clone(), device)
             .with_reasoning(
@@ -326,20 +328,30 @@ impl ProviderFactory {
                 crate::config::ReasoningControl::Request,
                 selected.reasoning_capable,
             );
-        // Build-time activation also uses live health authority; the lease is
-        // released immediately because no request has started yet.
-        drop(runtime.acquire(&profile).await?);
-        info!(
-            model = model_id,
-            name,
-            gpu_locked = provider.gpu.is_some(),
-            "LLM provider built"
-        );
-        Ok(ProviderSlot::Chat(Box::new(CoordinatedChatProvider {
+        CoordinatedChatProvider {
             provider,
             runtime,
             profile,
-        })))
+        }
+    }
+
+    async fn build_llm(
+        connection: &Arc<LemonadeConnection>,
+        selected: &SelectedModel,
+        gpu_manager: Option<Arc<GpuResourceManager>>,
+        name: &str,
+    ) -> Result<ProviderSlot> {
+        let chat = Self::prepare_llm(connection, selected, gpu_manager);
+        // Build-time activation also uses live health authority; the lease is
+        // released immediately because no request has started yet.
+        drop(chat.runtime.acquire(&chat.profile).await?);
+        info!(
+            model = selected.model_id,
+            name,
+            gpu_locked = chat.provider.gpu.is_some(),
+            "LLM provider built"
+        );
+        Ok(ProviderSlot::Chat(Box::new(chat)))
     }
 
     fn build_tts(connection: &Arc<LemonadeConnection>, model_id: &str, name: &str) -> ProviderSlot {

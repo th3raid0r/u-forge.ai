@@ -12,6 +12,9 @@ use super::{
     unload_model_with_connection,
 };
 
+#[allow(dead_code)] // Private until all live entrants participate in admission.
+pub(super) mod direct_admission;
+
 /// Three-state reasoning policy used by both direct and agent requests.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ReasoningPolicy {

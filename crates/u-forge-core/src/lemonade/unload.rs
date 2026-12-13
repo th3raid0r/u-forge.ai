@@ -18,6 +18,28 @@ struct UnloadRequest<'a> {
     model_name: Option<&'a str>,
 }
 
+/// Require the synchronous model-specific acknowledgement, not merely 2xx.
+#[allow(dead_code)] // Staged direct admission; not a production entry point.
+pub(super) async fn unload_chat_acknowledged(
+    client: &LemonadeHttpClient,
+    model: &str,
+) -> Result<()> {
+    anyhow::ensure!(!model.is_empty(), "chat unload requires a model name");
+    let ack: serde_json::Value = client
+        .post_json_load(
+            "/unload",
+            &UnloadRequest {
+                model_name: Some(model),
+            },
+        )
+        .await?;
+    anyhow::ensure!(
+        ack["status"] == "success" && ack["model_name"] == model && ack.get("error").is_none(),
+        "Lemonade did not acknowledge the requested chat profile unload"
+    );
+    Ok(())
+}
+
 /// Unload one named model while leaving Lemonade Server running.
 pub async fn unload_model(base_url: &str, model_name: &str) -> Result<()> {
     let connection = Arc::new(LemonadeConnection::external(base_url)?);

@@ -199,6 +199,11 @@ struct Owner {
 pub(crate) struct FabricAdmission(Arc<Owner>);
 
 impl FabricAdmission {
+    #[cfg(test)]
+    pub(crate) fn pending_count(&self) -> usize {
+        self.0.state.lock().waiting.len()
+    }
+
     async fn acquire(
         &self,
         claims: Claims,
@@ -423,24 +428,36 @@ impl<T> AttemptOutcome<T> {
     }
 }
 
-/// Single-use claim for a driver that owns the transport until disposition.
-/// Dropping before dispatch releases it; dropping during dispatch still fences.
+/// Claim for an owned driver. Each sequential wire exchange has its own
+/// attempt identity, but a successful exchange need not release the claim.
 pub(crate) struct ExclusiveAttempt(Lease);
 
 impl ExclusiveAttempt {
-    /// Mark the single exchange possibly sent. The caller must already have
-    /// won dispatch eligibility against cancellation and receiver closure.
-    pub(crate) fn begin_dispatch(self) -> (DispatchedExclusive, AttemptRecovery) {
-        let (execution, recovery) = Execution::begin(self.0);
-        (DispatchedExclusive(execution), recovery)
+    /// Mark an exchange possibly sent. The caller must already have won
+    /// dispatch eligibility against cancellation and receiver closure.
+    pub(crate) fn begin_dispatch(
+        &mut self,
+    ) -> InferenceResult<(DispatchedExclusive<'_>, AttemptRecovery)> {
+        {
+            let state = self.0.owner.0.state.lock();
+            let entry = state
+                .active
+                .get(&self.0.id)
+                .ok_or(InferenceError::FabricUncertain)?;
+            if state.has_fence(&entry.claims) {
+                return Err(InferenceError::FabricUncertain);
+            }
+        }
+        let (execution, recovery) = Execution::begin(&self.0);
+        Ok((DispatchedExclusive(execution), recovery))
     }
 }
 
 /// Unless the driver establishes correlated completion, drop fences this
-/// attempt before the reservation can be released.
-pub(crate) struct DispatchedExclusive(Execution<Lease>);
+/// exchange before the reservation can be released or used again.
+pub(crate) struct DispatchedExclusive<'a>(Execution<&'a Lease>);
 
-impl DispatchedExclusive {
+impl DispatchedExclusive<'_> {
     pub(crate) fn confirm_quiescent(mut self) {
         self.0.settle(Activity::Paused);
     }
@@ -636,7 +653,6 @@ impl Drop for Lease {
 }
 
 struct Execution<L: Borrow<Lease>> {
-    // Exclusive dispatch owns its lease; a generation turn borrows it.
     lease: L,
     attempt_id: Option<Ticket>,
 }
