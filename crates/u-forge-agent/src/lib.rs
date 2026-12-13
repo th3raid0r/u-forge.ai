@@ -8,6 +8,8 @@
 
 mod agent;
 mod budget;
+#[cfg(target_os = "linux")]
+mod native_search;
 mod stream;
 mod tools;
 

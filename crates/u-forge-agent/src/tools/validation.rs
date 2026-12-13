@@ -40,7 +40,7 @@ impl ToolSpec {
         (self.validator)()
     }
 
-    fn definition(&self) -> ToolDefinition {
+    pub(crate) fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: self.name.to_string(),
             description: self.description.to_string(),

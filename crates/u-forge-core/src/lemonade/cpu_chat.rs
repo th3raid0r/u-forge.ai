@@ -189,6 +189,8 @@ fn validate(config: &AppConfig) -> Result<RoutingMode> {
 
 #[cfg(target_os = "linux")]
 mod native;
+#[cfg(all(target_os = "linux", feature = "native-search-fixture"))]
+pub(super) use native::launch_rig_fixture;
 #[cfg(target_os = "linux")]
 pub(super) mod preference;
 #[cfg(target_os = "linux")]

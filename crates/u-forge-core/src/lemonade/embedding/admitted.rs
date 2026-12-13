@@ -100,7 +100,7 @@ pub(crate) struct AdmittedEmbedding {
     identity: Option<Arc<EmbeddingIdentity>>, // None is reserved for the HTTP fixture.
     generation: ProfileGeneration,
     routing: Option<FixedCompanion>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "native-search-fixture"))]
     fixture_space: Option<EmbeddingSpace>,
 }
 
@@ -273,7 +273,7 @@ impl AdmittedEmbedding {
                             NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
                         ),
                         routing: None,
-                        #[cfg(test)]
+                        #[cfg(any(test, feature = "native-search-fixture"))]
                         fixture_space: None,
                     };
                     let pin = adapter.pin(sequence, false).await?;
@@ -403,7 +403,7 @@ impl AdmittedEmbedding {
         // companion. Do not bring staged HQ or unrelated queues into a turn.
         match &self.target.router {
             Some(http) => self.routing.is_some() && http.router.launcher.is_isolated(),
-            None => cfg!(test),
+            None => cfg!(any(test, feature = "native-search-fixture")),
         }
     }
 
@@ -422,7 +422,7 @@ impl AdmittedEmbedding {
         self.singleton(sequence, text, false).await
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "native-search-fixture"))]
     pub(in crate::lemonade) fn fixture(
         connection: Arc<LemonadeConnection>,
         serving: ServingAdmission,
@@ -508,7 +508,7 @@ impl EmbeddingProvider for AdmittedEmbedding {
         })
     }
     fn embedding_space(&self) -> Option<EmbeddingSpace> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "native-search-fixture"))]
         if let Some(space) = &self.fixture_space {
             return Some(space.clone());
         }
@@ -656,6 +656,36 @@ impl Target {
         .map_err(|_| InferenceError::provider("invalid embedding response payload"))
     }
 
+    async fn prepare_post(
+        &self,
+        kind: ExchangeRoute,
+        body: Vec<u8>,
+        credential: Credential,
+    ) -> anyhow::Result<PreparedRequest> {
+        // No production constructor leaves the router unbound. Do not let
+        // the cross-crate test feature change any owned route's proof gate.
+        #[cfg(feature = "native-search-fixture")]
+        if self.router.is_none() {
+            return PreparedRequest::connect_search_fixture(
+                &self.connection,
+                Method::POST,
+                kind.path(),
+                body,
+                credential,
+            )
+            .await;
+        }
+        PreparedRequest::connect(
+            &self.connection,
+            self.router.as_ref().map(|http| http.router.as_ref()),
+            Method::POST,
+            kind.path(),
+            body,
+            credential,
+        )
+        .await
+    }
+
     async fn exchange<T: Send, Final: Send>(
         &self,
         sequence: &mut OwnedTransport<'_, Final>,
@@ -668,16 +698,10 @@ impl Target {
         let body = serde_json::to_vec(body).map_err(InferenceError::provider)?;
         let request = sequence
             .prepare(async {
-                let request = PreparedRequest::connect(
-                    &self.connection,
-                    self.router.as_ref().map(|http| http.router.as_ref()),
-                    Method::POST,
-                    kind.path(),
-                    body,
-                    credential,
-                )
-                .await
-                .map_err(|e| InferenceError::classify_timeout(e, kind.timeout_class()))?;
+                let request = self
+                    .prepare_post(kind, body, credential)
+                    .await
+                    .map_err(|e| InferenceError::classify_timeout(e, kind.timeout_class()))?;
                 if let Some((identity, backend)) = &pin {
                     identity
                         .check_staged(backend)

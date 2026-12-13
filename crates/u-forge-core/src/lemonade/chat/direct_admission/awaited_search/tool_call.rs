@@ -1,35 +1,47 @@
-//! Draft native protocol proof. This is deliberately not a Rig transport or a
-//! public tool executor. The only output that can trigger graph work is the
-//! validated call returned by this reader after the framed HTTP terminal.
+//! Pinned turn framing. No logical tool call leaves this reader until HTTP
+//! framing and argument validation both succeed.
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Deserializer, de};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 
 use super::super::{CANONICAL_DONE, open_chat_stream};
-use super::{MAX_QUERY_BYTES, SearchResponse};
+use super::{MAX_QUERY_BYTES, rig_bridge::NativeSearchPolicy};
 use crate::lemonade::{
     chat::{ChatUsage, event_boundary, read_stream_chunk},
     client::LemonadeHttpClient,
 };
+#[cfg(test)]
+use crate::search::{SearchResponse, SearchStageStatus};
 use crate::{
     lemonade::serving_admission::transport::WireOutcome,
     queue::{InferenceError, TimeoutClass},
-    search::SearchStageStatus,
+    search::HybridSearchConfig,
 };
 
-const SEARCH: &str = "search_hybrid";
+pub const SEARCH: &str = "search_hybrid";
 const MAX_ID_BYTES: usize = 64;
 const MAX_ARGS_BYTES: usize = 8 * 1024;
 const MAX_SSE_BYTES: usize = 128 * 1024;
-const MAX_TOOL_RESULT_BYTES: usize = 8 * 1024;
+pub(super) const MAX_TOOL_RESULT_BYTES: usize = 8 * 1024;
 
 #[derive(Clone, Copy)]
 pub(super) enum Turn {
+    #[cfg(test)]
     Search,
+    RigSearch(NativeSearchPolicy),
     Answer,
 }
 
+impl Turn {
+    pub(super) fn permits_search(self) -> bool {
+        !matches!(self, Self::Answer)
+    }
+}
+
+#[cfg(test)]
 pub(super) fn declare_search(body: &mut Value) {
     body["tools"] = json!([{"type":"function","function":{
         "name": SEARCH,
@@ -41,16 +53,14 @@ pub(super) fn declare_search(body: &mut Value) {
 }
 
 pub(super) struct SearchCall {
-    id: String,
-    arguments: String,
-    args: SearchArgs,
+    pub(super) id: String,
+    pub(super) arguments: Value,
+    pub(super) query: String,
+    pub(super) config: HybridSearchConfig,
 }
 
+#[cfg(test)]
 impl SearchCall {
-    pub(super) fn query(&self) -> &str {
-        &self.args.query
-    }
-
     pub(super) fn continue_with(
         self,
         body: &mut Value,
@@ -76,7 +86,7 @@ impl SearchCall {
             .as_array_mut()
             .context("missing native proof messages")?;
         messages.push(json!({"role":"assistant","content":text,"tool_calls":[{
-            "id":self.id,"type":"function","function":{"name":SEARCH,"arguments":self.arguments}
+            "id":self.id,"type":"function","function":{"name":SEARCH,"arguments":self.arguments.to_string()}
         }]}));
         messages.push(json!({"role":"tool","tool_call_id":self.id,"content":content}));
         // Keep the definition for templates that need it when replaying the
@@ -86,6 +96,7 @@ impl SearchCall {
     }
 }
 
+#[cfg(test)]
 fn stage(status: SearchStageStatus) -> &'static str {
     match status {
         SearchStageStatus::Applied => "applied",
@@ -95,10 +106,37 @@ fn stage(status: SearchStageStatus) -> &'static str {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SearchArgs {
-    query: String,
+// Parse before converting to Value: repeated top-level keys must not be
+// silently collapsed and then pass the registered GraphAgent validator.
+struct SearchFields(serde_json::Map<String, Value>);
+
+impl<'de> Deserialize<'de> for SearchFields {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Unique;
+
+        impl<'de> de::Visitor<'de> for Unique {
+            type Value = SearchFields;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON object with unique tool argument names")
+            }
+
+            fn visit_map<A: de::MapAccess<'de>>(
+                self,
+                mut fields: A,
+            ) -> Result<SearchFields, A::Error> {
+                let mut args = serde_json::Map::new();
+                while let Some((key, value)) = fields.next_entry()? {
+                    if args.insert(key, value).is_some() {
+                        return Err(de::Error::custom("duplicate tool argument"));
+                    }
+                }
+                Ok(SearchFields(args))
+            }
+        }
+
+        deserializer.deserialize_map(Unique)
+    }
 }
 
 /// Serde's struct derives also accept positional sequences. Require the
@@ -182,23 +220,43 @@ impl CallFragments {
         Ok(())
     }
 
-    fn validate(self) -> Result<SearchCall> {
+    fn validate(self, turn: Turn) -> Result<SearchCall> {
         ensure!(
             !self.oversized,
             "native search tool arguments exceed their wire bound"
         );
-        let Object(args): Object<SearchArgs> = serde_json::from_str(&self.arguments)
+        let SearchFields(fields) = serde_json::from_str(&self.arguments)
             .map_err(|_| anyhow::anyhow!("invalid native search tool arguments"))?;
+        let arguments = Value::Object(fields);
+        let config = match turn {
+            Turn::RigSearch(policy) => (policy.validate)(&arguments)?,
+            #[cfg(test)]
+            Turn::Search => {
+                ensure!(
+                    arguments.as_object().unwrap().len() == 1,
+                    "invalid native search tool arguments"
+                );
+                HybridSearchConfig {
+                    rerank: false,
+                    ..Default::default()
+                }
+            }
+            Turn::Answer => anyhow::bail!("unexpected search on the answer turn"),
+        };
+        let query = arguments["query"]
+            .as_str()
+            .context("invalid native search tool arguments")?;
         ensure!(
-            args.query.len() <= MAX_QUERY_BYTES
-                && !args.query.trim().is_empty()
-                && !args.query.chars().any(char::is_control),
+            query.len() <= MAX_QUERY_BYTES
+                && !query.trim().is_empty()
+                && !query.chars().any(char::is_control),
             "invalid native search query"
         );
         Ok(SearchCall {
             id: self.id,
-            arguments: self.arguments,
-            args,
+            query: query.to_owned(),
+            arguments,
+            config,
         })
     }
 }
@@ -347,7 +405,9 @@ impl ChoiceState {
                 "native chat final choice must have an empty delta"
             );
             self.finish = Some(match (turn, reason.as_str()) {
-                (Turn::Search, "tool_calls") if self.fragments.is_some() => Finish::ToolCalls,
+                (_, "tool_calls") if turn.permits_search() && self.fragments.is_some() => {
+                    Finish::ToolCalls
+                }
                 (Turn::Answer, "stop") => Finish::Stop,
                 (_, "length") => Finish::Length,
                 _ => anyhow::bail!("unexpected native chat finish reason"),
@@ -389,7 +449,7 @@ impl ChoiceState {
         }
         if let Some(mut calls) = tool_calls {
             ensure!(
-                matches!(turn, Turn::Search) && calls.len() == 1,
+                turn.permits_search() && calls.len() == 1,
                 "unexpected native chat tool call count"
             );
             CallFragments::push(&mut self.fragments, calls.pop().unwrap().0)?;
@@ -398,12 +458,12 @@ impl ChoiceState {
         Ok(!content.is_empty())
     }
 
-    fn validate(self) -> Result<CompletedTurn> {
+    fn validate(self, turn: Turn) -> Result<CompletedTurn> {
         let call = match self.finish.context("missing native chat finish reason")? {
             Finish::ToolCalls => Some(
                 self.fragments
                     .context("missing native search tool identity")?
-                    .validate()?,
+                    .validate(turn)?,
             ),
             Finish::Stop => {
                 ensure!(
@@ -440,7 +500,7 @@ pub(super) async fn read_turn(
         // The enclosing exchange still has to reconfirm the original child.
         // A semantic error then settles quiescently, without a lending pause.
         Ok(state) => {
-            WireOutcome::TrustedCompletion(state.validate().map_err(InferenceError::provider))
+            WireOutcome::TrustedCompletion(state.validate(turn).map_err(InferenceError::provider))
         }
         Err(err) => WireOutcome::Uncertain(InferenceError::classify_timeout(
             err,

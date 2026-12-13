@@ -98,3 +98,5 @@ test = true
 
 [features]
 default = []
+# Cross-crate tests of the actual GraphAgent against private loopback fixtures.
+native-search-fixture = []

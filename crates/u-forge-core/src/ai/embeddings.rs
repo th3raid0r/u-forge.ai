@@ -59,7 +59,7 @@ pub struct EmbeddingSpace {
 }
 
 impl EmbeddingSpace {
-    #[cfg(test)]
+    #[cfg(any(test, all(target_os = "linux", feature = "native-search-fixture")))]
     pub(crate) fn fixture(model: &str, dimensions: usize) -> Self {
         Self {
             model: model.into(),
