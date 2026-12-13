@@ -1,5 +1,11 @@
 //! Staged direct chat for one source-verified Lemonade HTTP/SSE route.
 
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "desktop serving cohort not yet isolated")
+)]
+mod routing;
+
 use std::{
     sync::{
         Arc,
@@ -129,7 +135,19 @@ impl StagedDirectChat {
         self.start_routed_run(request, gpu, cancellation, None)
     }
 
-    pub(in crate::lemonade) fn identity(&self) -> (RouteTarget, ProfileGeneration) {
+    async fn activate_routed(
+        &self,
+        token: &CancellationToken,
+        policy: PreparedRoute,
+    ) -> InferenceResult<bool> {
+        self.run(token, None, None, Some(policy)).await
+    }
+
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "desktop serving cohort not yet isolated")
+    )]
+    fn identity(&self) -> (RouteTarget, ProfileGeneration) {
         (
             RouteTarget {
                 id: self.profile.model().to_owned(),

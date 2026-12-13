@@ -15,7 +15,9 @@ use tokio::{
     time::timeout,
 };
 
-use super::*;
+use super::{routing::OwnedChatRouting, *};
+use crate::routing_activation::{RoutingMode, RoutingPhase};
+
 use crate::lemonade::{
     ChatEvent, ChatMessage, LemonadeConnection, LemonadeOwnership, LemonadeTimeouts,
     ModelLoadOptions, ProviderFactory, QualityTier, SelectedModel, load::load_chat_acknowledged,
@@ -94,9 +96,13 @@ async fn route(launcher: &Arc<EmbeddedLemonade>, model: &SelectedModel) -> Stage
 }
 
 fn chat(route: &StagedDirectChat, tokens: u32) -> ChatRunHandle {
-    route.start_run(ChatRequest::new(vec![ChatMessage::user(
+    route.start_run(chat_request(tokens), None, CancellationToken::new())
+}
+
+fn chat_request(tokens: u32) -> ChatRequest {
+    ChatRequest::new(vec![ChatMessage::user(
         "Write a numbered list of one hundred distinct common animals. Put each animal on its own line. Start at one.",
-    )]).with_max_tokens(tokens).with_temperature(0.0).with_thinking(false), None, CancellationToken::new())
+    )]).with_max_tokens(tokens).with_temperature(0.0).with_thinking(false)
 }
 
 async fn completed(mut run: ChatRunHandle) {
@@ -192,7 +198,11 @@ fn backend_pid(row: &Value) -> u32 {
     u32::try_from(row["pid"].as_u64().unwrap()).unwrap()
 }
 
-async fn clean_cancel_before_terminal(stage: &StagedDirectChat, launcher: &EmbeddedLemonade) {
+async fn clean_cancel_before_terminal(
+    stage: &StagedDirectChat,
+    launcher: &EmbeddedLemonade,
+    routing: &OwnedChatRouting,
+) {
     let row = backend_health(&stage.client).await;
     let pid = backend_pid(&row);
     let port = reqwest::Url::parse(row["backend_url"].as_str().unwrap())
@@ -223,7 +233,9 @@ async fn clean_cancel_before_terminal(stage: &StagedDirectChat, launcher: &Embed
     // new bytes queued to the stopped native server are its chat request.
     // Observe them before cancellation; no backend thread could have already
     // generated a terminal for this request.
-    let run = chat(stage, 20);
+    let run = routing
+        .start_run(chat_request(20), CancellationToken::new())
+        .unwrap();
     let queued_request = async {
         let local = format!("0100007F:{port:04X}");
         loop {
@@ -249,6 +261,15 @@ async fn clean_cancel_before_terminal(stage: &StagedDirectChat, launcher: &Embed
         }
     }
 
+    let control = routing.control();
+    let mut statuses = control.changes();
+    control.request(RoutingMode::PowerSaver);
+    assert_eq!(control.status().phase, RoutingPhase::Draining);
+    assert!(matches!(
+        routing.start_run(chat_request(20), CancellationToken::new()),
+        Err(InferenceError::FabricBusy)
+    ));
+
     // Register the same contender before logical cancellation and keep it
     // pending through cancellation with the child still paused.
     let token = CancellationToken::new();
@@ -257,6 +278,7 @@ async fn clean_cancel_before_terminal(stage: &StagedDirectChat, launcher: &Embed
     assert!(futures::poll!(contender.as_mut()).is_pending());
     assert_eq!(owner.pending_count(), 1);
     cancel(run).await;
+    assert_eq!(control.status().phase, RoutingPhase::Draining);
     assert!(futures::poll!(contender.as_mut()).is_pending());
     assert_eq!(owner.pending_count(), 1);
     drop(pause);
@@ -265,7 +287,23 @@ async fn clean_cancel_before_terminal(stage: &StagedDirectChat, launcher: &Embed
         .expect("contender did not finish")
         .expect("resuming the real HTTP stream must drain without a fence");
     drop(admitted);
-    completed(chat(stage, 24)).await;
+    timeout(
+        WATCHDOG,
+        statuses.wait_for(|status| {
+            status
+                .effective()
+                .is_some_and(|route| route.mode == RoutingMode::PowerSaver)
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    completed(
+        routing
+            .start_run(chat_request(24), CancellationToken::new())
+            .unwrap(),
+    )
+    .await;
     assert!(!stage.teardown_and_recover().await.unwrap());
     assert_eq!(backend_pid(&backend_health(&stage.client).await), pid);
     eprintln!(
@@ -441,22 +479,39 @@ async fn private_pinned_owned_chat_proof() {
         .set_len(original_len)
         .unwrap();
 
-    let loaded = stage.activate(&CancellationToken::new()).await;
-    if !matches!(loaded, Ok(true)) {
+    let routing = OwnedChatRouting::activate(
+        stage.clone(),
+        RoutingMode::Legacy,
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap_or_else(|error| {
         let recent = launcher
             .diagnostics()
             .into_iter()
             .rev()
             .take(12)
             .collect::<Vec<_>>();
-        panic!("activation: {loaded:?}\n{}", recent.join("\n"));
-    }
-    completed(chat(&stage, 24)).await;
-    clean_cancel_before_terminal(&stage, &launcher).await;
+        panic!("routed cold activation: {error}\n{}", recent.join("\n"));
+    });
+    assert_eq!(
+        routing.control().status().effective().unwrap().mode,
+        RoutingMode::Legacy
+    );
+    assert!(stage.runtime.active_profile().is_some());
+    completed(
+        routing
+            .start_run(chat_request(24), CancellationToken::new())
+            .unwrap(),
+    )
+    .await;
+    clean_cancel_before_terminal(&stage, &launcher, &routing).await;
 
     let independent = launch(&binary, &root.join("independent")).await;
     let other_route = route(&independent, &model).await;
-    let mut long = chat(&stage, 512);
+    let mut long = routing
+        .start_run(chat_request(512), CancellationToken::new())
+        .unwrap();
     first_text(&mut long).await;
     let pid = backend_pid(&backend_health(&client).await);
     let pause = Paused::new(pid, launcher.owned_router_pid().unwrap());
@@ -490,6 +545,14 @@ async fn private_pinned_owned_chat_proof() {
         "replayed a retired receipt"
     );
     assert!(stage.runtime.active_profile().is_none());
+    assert_eq!(
+        routing.control().status().phase,
+        RoutingPhase::RecoveryRequired
+    );
+    assert!(matches!(
+        routing.start_run(chat_request(20), CancellationToken::new()),
+        Err(InferenceError::FabricUncertain)
+    ));
     let after_retire = stage.activate(&CancellationToken::new()).await.unwrap_err();
     assert!(
         after_retire
