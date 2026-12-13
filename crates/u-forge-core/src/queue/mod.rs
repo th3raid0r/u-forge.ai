@@ -75,6 +75,7 @@
 //! # Ok(()) }
 //! ```
 
+pub mod admission;
 mod builder;
 mod dispatch;
 mod jobs;
