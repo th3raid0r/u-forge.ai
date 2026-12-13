@@ -1,5 +1,6 @@
 mod lemonade;
 mod render;
+pub(crate) mod routing_activation;
 mod state;
 
 #[cfg(test)]
@@ -483,7 +484,9 @@ impl AppView {
 
     pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_view.is_none() {
-            let settings = cx.new(|cx| SettingsView::new((*self.state.app_config).clone(), cx));
+            // Legacy startup does not provide a serving consumer for the policy gate.
+            let settings =
+                cx.new(|cx| SettingsView::new((*self.state.app_config).clone(), None, cx));
             let saved = cx.subscribe(
                 &settings,
                 |this, _settings, event: &SettingsSaveRequested, cx| {
