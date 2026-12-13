@@ -35,7 +35,9 @@ impl DirectTrust {
                 )?;
                 // Exact native, downloaded catalog entry only. Health is used
                 // for residency after load, not to allow a different route.
+                owned.check_router()?;
                 let models: Models = client.get_json("/models").await?;
+                owned.check_router()?;
                 let mut matches = models.data.iter().filter(|entry| entry.id == key.model_id);
                 let m = matches
                     .next()

@@ -36,6 +36,8 @@ pub mod embedding;
 mod embedding_identity;
 pub mod gpu_manager;
 pub mod health;
+#[cfg(target_os = "linux")]
+mod listener;
 pub mod load;
 pub mod management;
 #[cfg(target_os = "linux")]

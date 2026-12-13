@@ -31,6 +31,7 @@ use crate::{
 #[derive(Clone)]
 pub(in crate::lemonade) struct StagedDirectChat {
     provider: LemonadeChatProvider,
+    client: LemonadeHttpClient,
     runtime: Arc<LemonadeRuntime>,
     profile: Arc<DirectProfile>,
     serving: ServingAdmission,
@@ -65,8 +66,16 @@ impl StagedDirectChat {
             "staged chat provider and profile must use the same connection"
         );
         let serving = runtime.connection().serving_admission();
+        let client = match &trust {
+            DirectTrust::Owned(_) => {
+                LemonadeHttpClient::fresh_direct_hop(runtime.connection().clone())?
+            }
+            #[cfg(test)]
+            DirectTrust::Fixture => provider.client.clone(),
+        };
         Ok(Self {
             provider,
+            client,
             runtime,
             profile: Arc::new(profile),
             serving,
@@ -155,7 +164,7 @@ impl StagedDirectChat {
         let runtime = self.runtime.clone();
         let profile = self.profile.clone();
         let trust = self.trust.clone();
-        let client = self.provider.client.clone();
+        let client = self.client.clone();
         let waiting = Instant::now();
         self.serving
             .run_owned_exclusive(token, move |session| {
@@ -168,7 +177,7 @@ impl StagedDirectChat {
                         elapsed_us = waiting.elapsed().as_micros() as u64,
                         "Lemonade admission granted"
                     );
-                    let loaded = profile.activate(&runtime, session, &trust).await?;
+                    let loaded = profile.activate(&runtime, session, &trust, &client).await?;
                     let proof = session
                         .prepare(trust.bind_backend(&client, profile.key()))
                         .await
@@ -182,6 +191,12 @@ impl StagedDirectChat {
                                     discard_output,
                                     recovery,
                                 } = wire;
+                                if let Err(error) = trust.check_router() {
+                                    // The request has not been constructed or sent.
+                                    return WireOutcome::TrustedCompletion(Err(
+                                        InferenceError::provider(error),
+                                    ));
+                                }
                                 trust.retain_recovery(recovery);
                                 let outcome =
                                     stream_exchange(&client, body, sink, discard_output, || {

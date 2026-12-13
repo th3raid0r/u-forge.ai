@@ -26,7 +26,7 @@ use std::os::unix::process::CommandExt;
 
 use super::{
     LemonadeConnection, LemonadeHttpClient, LemonadeOwnership, LemonadeTimeouts,
-    unload_all_models_with_connection,
+    client::EmbeddedLiveness, unload_all_models_with_connection,
 };
 
 const PORT_START: u16 = 13305;
@@ -427,7 +427,16 @@ async fn wait_until_ready(
     child: Arc<tokio::sync::Mutex<Option<Child>>>,
 ) -> Result<()> {
     let deadline = tokio::time::Instant::now() + connection.timeouts().readiness_load;
-    let client = LemonadeHttpClient::from_connection(connection);
+    let liveness = EmbeddedLiveness::new(&connection)?;
+    #[cfg(target_os = "linux")]
+    let (pid, port) = (
+        connection
+            .owned_router_pid()
+            .context("missing spawned router PID")?,
+        reqwest::Url::parse(connection.origin())?
+            .port_or_known_default()
+            .context("missing router port")?,
+    );
     loop {
         {
             let mut guard = child.lock().await;
@@ -439,11 +448,14 @@ async fn wait_until_ready(
                 return Err(anyhow!("lemond exited before readiness with {status}"));
             }
         }
-        if client
-            .get_origin_json::<serde_json::Value>("/live")
-            .await
-            .is_ok()
-        {
+        if liveness.probe().await.is_ok() {
+            // /live is only a hint: a different process can win the bind
+            // race. Never return a credentialed Linux connection to it.
+            #[cfg(target_os = "linux")]
+            if super::listener::check_loopback_listener(pid, port).is_ok() {
+                return Ok(());
+            }
+            #[cfg(not(target_os = "linux"))]
             return Ok(());
         }
         if tokio::time::Instant::now() >= deadline {
@@ -834,7 +846,7 @@ mod tests {
             return;
         };
         let ignore_shutdown = std::env::var_os("UFORGE_FAKE_IGNORE_SHUTDOWN").is_some();
-        let exit_after_live = std::env::var_os("UFORGE_FAKE_EXIT_AFTER_LIVE").is_some();
+        let exit_after_health = std::env::var_os("UFORGE_FAKE_EXIT_AFTER_HEALTH").is_some();
         let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
         for socket in listener.incoming() {
             let mut socket = socket.unwrap();
@@ -847,7 +859,7 @@ mod tests {
             if request.contains("/internal/shutdown") && !ignore_shutdown {
                 break;
             }
-            if request.contains("/live") && exit_after_live {
+            if request.contains("/v1/health") && exit_after_health {
                 break;
             }
         }
@@ -857,7 +869,7 @@ mod tests {
     fn fake_binary(
         package: &Path,
         ignore_shutdown: bool,
-        exit_after_live: bool,
+        exit_after_health: bool,
         descendant_pid_file: Option<&Path>,
     ) -> PathBuf {
         std::fs::create_dir_all(package).unwrap();
@@ -869,8 +881,8 @@ mod tests {
         } else {
             ""
         };
-        let exit = if exit_after_live {
-            "export UFORGE_FAKE_EXIT_AFTER_LIVE=1\n"
+        let exit = if exit_after_health {
+            "export UFORGE_FAKE_EXIT_AFTER_HEALTH=1\n"
         } else {
             ""
         };
@@ -1131,6 +1143,82 @@ mod tests {
         assert!(embedded.child.lock().await.is_none());
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn readiness_keepalive_cannot_follow_same_address_listener_handoff() {
+        async fn request(socket: &mut BufReader<tokio::net::TcpStream>) -> String {
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                assert_ne!(socket.read_line(&mut headers).await.unwrap(), 0);
+            }
+            headers.to_ascii_lowercase()
+        }
+
+        let counterfeit = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = counterfeit.local_addr().unwrap();
+        let connection = Arc::new(
+            LemonadeConnection::with_credentials(
+                &format!("http://{address}/v1"),
+                LemonadeOwnership::Embedded,
+                Some("test-api-key".into()),
+                Some("test-admin-key".into()),
+                LemonadeTimeouts::default(),
+            )
+            .unwrap()
+            .with_owned_router_pid(Some(std::process::id())),
+        );
+        let child = Arc::new(tokio::sync::Mutex::new(None));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let client = async {
+                wait_until_ready(connection.clone(), child).await.unwrap();
+                // The ordinary pool must also be clean, even before staged
+                // callers choose the fresh-hop policy.
+                for client in [
+                    LemonadeHttpClient::from_connection(connection.clone()),
+                    LemonadeHttpClient::fresh_direct_hop(connection.clone()).unwrap(),
+                ] {
+                    let health: serde_json::Value = client.get_json("/health").await.unwrap();
+                    assert_eq!(health, "owned");
+                }
+            };
+            let server = async {
+                let (socket, _) = counterfeit.accept().await.unwrap();
+                let mut accepted = BufReader::new(socket);
+                let live = request(&mut accepted).await;
+                assert!(live.starts_with("get /live http/1.1\r\n"));
+                // Relinquish the address, but retain the already accepted
+                // keep-alive socket as the new listener comes up.
+                drop(counterfeit);
+                let owned = TcpListener::bind(address).await.unwrap();
+                accepted.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\n{}").await.unwrap();
+                tokio::join!(
+                    async {
+                        for _ in 0..2 {
+                            let (socket, _) = owned.accept().await.unwrap();
+                            let mut socket = BufReader::new(socket);
+                            let health = request(&mut socket).await;
+                            assert!(health.starts_with("get /v1/health http/1.1\r\n"));
+                            assert!(health.contains("authorization: bearer test-api-key\r\n"));
+                            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\n\"owned\"").await.unwrap();
+                        }
+                    },
+                    async {
+                        let mut unexpected = String::new();
+                        assert_eq!(
+                            accepted.read_line(&mut unexpected).await.unwrap(),
+                            0,
+                            "the accepted readiness socket received a second request"
+                        );
+                        assert!(!live.contains("authorization:"));
+                    }
+                );
+            };
+            tokio::join!(client, server);
+        })
+        .await
+        .expect("metadata did not use the new listener and close the readiness socket");
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn shutdown_escalates_only_the_owned_child() {
@@ -1279,6 +1367,11 @@ mod tests {
             EmbeddedLemonade::launch_from(binary, data.path().to_path_buf(), [port], timeouts)
                 .await
                 .unwrap();
+        LemonadeHttpClient::from_connection(embedded.connection())
+            .get_json::<serde_json::Value>("/health")
+            .await
+            .unwrap();
+
         tokio::time::timeout(Duration::from_secs(2), async {
             loop {
                 if embedded

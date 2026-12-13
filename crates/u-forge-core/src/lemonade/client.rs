@@ -81,10 +81,16 @@ impl fmt::Debug for LemonadeClients {
 }
 
 impl LemonadeClients {
-    fn build(timeouts: LemonadeTimeouts, ownership: LemonadeOwnership) -> Result<Self> {
+    fn build(
+        timeouts: LemonadeTimeouts,
+        ownership: LemonadeOwnership,
+        fresh: bool,
+    ) -> Result<Self> {
         let client = |timeout: Option<Duration>| -> Result<reqwest::Client> {
             let mut builder = reqwest::Client::builder().connect_timeout(timeouts.connect);
-            if ownership == LemonadeOwnership::Embedded {
+            if fresh {
+                builder = fresh_direct_http(timeouts.connect);
+            } else if ownership == LemonadeOwnership::Embedded {
                 // Owned loopback requests must not traverse a proxy or be
                 // redirected to an operator-controlled service.
                 builder = builder
@@ -179,7 +185,7 @@ impl LemonadeConnection {
             api_key: nonempty_secret(api_key),
             admin_api_key: nonempty_secret(admin_api_key),
             timeouts,
-            clients: LemonadeClients::build(timeouts, ownership)?,
+            clients: LemonadeClients::build(timeouts, ownership, false)?,
             llm_runtime_gate: Arc::new(tokio::sync::Mutex::new(())),
         })
     }
@@ -322,10 +328,49 @@ fn join_url(base: &str, path: &str) -> String {
     )
 }
 
+// A listener check only describes *new* connections. Do not share sockets
+// with discovery or readiness, route through a proxy/redirect, or retry on a
+// new peer after a checked request fails.
+fn fresh_direct_http(connect: Duration) -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .connect_timeout(connect)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .http1_only()
+        .pool_max_idle_per_host(0)
+}
+
+/// Unauthenticated liveness hint; this client cannot access any API pool or
+/// credentials. Listener ownership is verified independently by the launcher.
+pub(super) struct EmbeddedLiveness {
+    url: String,
+    client: reqwest::Client,
+}
+
+impl EmbeddedLiveness {
+    pub(super) fn new(connection: &LemonadeConnection) -> Result<Self> {
+        let timeouts = connection.timeouts();
+        Ok(Self {
+            url: connection.origin_url("/live"),
+            client: fresh_direct_http(timeouts.connect)
+                .timeout(timeouts.metadata)
+                .build()?,
+        })
+    }
+
+    pub(super) async fn probe(&self) -> Result<()> {
+        let reply = self.client.get(&self.url).send().await?;
+        parse_json_response::<serde_json::Value>(reply, "GET", &self.url).await?;
+        Ok(())
+    }
+}
+
 /// Custom HTTP adapter for Lemonade management and compatibility deviations.
 #[derive(Debug, Clone)]
 pub struct LemonadeHttpClient {
     connection: Arc<LemonadeConnection>,
+    clients: LemonadeClients,
     /// Compatibility field for existing providers. New code should use
     /// [`LemonadeHttpClient::connection`].
     pub base_url: String,
@@ -353,8 +398,23 @@ impl LemonadeHttpClient {
     pub fn from_connection(connection: Arc<LemonadeConnection>) -> Self {
         Self {
             base_url: connection.api_base().to_string(),
+            clients: connection.clients.clone(),
             connection,
         }
+    }
+
+    /// For staged callers that independently attest the listener immediately
+    /// before each request. Preserves the exact connection capability and gate,
+    /// not its general-purpose socket pools.
+    #[cfg(target_os = "linux")]
+    pub(super) fn fresh_direct_hop(connection: Arc<LemonadeConnection>) -> Result<Self> {
+        anyhow::ensure!(connection.ownership() == LemonadeOwnership::Embedded);
+        let clients = LemonadeClients::build(connection.timeouts(), connection.ownership(), true)?;
+        Ok(Self {
+            base_url: connection.api_base().to_string(),
+            clients,
+            connection,
+        })
     }
 
     pub fn connection(&self) -> &Arc<LemonadeConnection> {
@@ -372,7 +432,7 @@ impl LemonadeHttpClient {
     pub async fn get_json<Resp: DeserializeOwned>(&self, path: &str) -> Result<Resp> {
         let url = self.connection.api_url(path);
         let response = self
-            .api_request(self.connection.clients.metadata.get(&url))
+            .api_request(self.clients.metadata.get(&url))
             .send()
             .await
             .with_context(|| format!("GET {url} failed"))?;
@@ -382,7 +442,7 @@ impl LemonadeHttpClient {
     pub async fn get_origin_json<Resp: DeserializeOwned>(&self, path: &str) -> Result<Resp> {
         let url = self.connection.origin_url(path);
         let response = self
-            .api_request(self.connection.clients.metadata.get(&url))
+            .api_request(self.clients.metadata.get(&url))
             .send()
             .await
             .with_context(|| format!("GET {url} failed"))?;
@@ -392,7 +452,7 @@ impl LemonadeHttpClient {
     pub async fn get_admin_json<Resp: DeserializeOwned>(&self, path: &str) -> Result<Resp> {
         let url = self.connection.internal_url(path);
         let response = self
-            .admin_request(self.connection.clients.metadata.get(&url))
+            .admin_request(self.clients.metadata.get(&url))
             .send()
             .await
             .with_context(|| format!("GET {url} failed"))?;
@@ -404,7 +464,7 @@ impl LemonadeHttpClient {
         path: &str,
         body: &Req,
     ) -> Result<Resp> {
-        self.post_json_with_client(path, body, &self.connection.clients.completion)
+        self.post_json_with_client(path, body, &self.clients.completion)
             .await
     }
 
@@ -421,7 +481,7 @@ impl LemonadeHttpClient {
         }
         let url = self.connection.api_url("/load");
         let response = self
-            .admin_request(self.connection.clients.load.post(&url).json(&body))
+            .admin_request(self.clients.load.post(&url).json(&body))
             .send()
             .await
             .with_context(|| format!("POST {url} failed"))?;
@@ -446,7 +506,7 @@ impl LemonadeHttpClient {
     ) -> Result<(reqwest::Response, String)> {
         let url = self.connection.api_url(path);
         let response = self
-            .api_request(self.connection.clients.load.post(&url).json(body))
+            .api_request(self.clients.load.post(&url).json(body))
             .send()
             .await
             .with_context(|| format!("POST {url} failed"))?;
@@ -475,7 +535,7 @@ impl LemonadeHttpClient {
     ) -> Result<Resp> {
         let url = self.connection.internal_url(path);
         let response = self
-            .admin_request(self.connection.clients.load.post(&url).json(body))
+            .admin_request(self.clients.load.post(&url).json(body))
             .send()
             .await
             .with_context(|| format!("POST {url} failed"))?;
@@ -485,7 +545,7 @@ impl LemonadeHttpClient {
     pub async fn post_admin_empty<Req: Serialize>(&self, path: &str, body: &Req) -> Result<()> {
         let url = self.connection.internal_url(path);
         let response = self
-            .admin_request(self.connection.clients.load.post(&url).json(body))
+            .admin_request(self.clients.load.post(&url).json(body))
             .send()
             .await
             .with_context(|| format!("POST {url} failed"))?;
@@ -500,13 +560,7 @@ impl LemonadeHttpClient {
     ) -> Result<Resp> {
         let url = self.connection.api_url(path);
         let response = self
-            .api_request(
-                self.connection
-                    .clients
-                    .completion
-                    .post(&url)
-                    .multipart(form),
-            )
+            .api_request(self.clients.completion.post(&url).multipart(form))
             .send()
             .await
             .with_context(|| format!("POST {url} (multipart) failed"))?;
@@ -520,7 +574,7 @@ impl LemonadeHttpClient {
     ) -> Result<reqwest::Response> {
         let url = self.connection.api_url(path);
         let response = self
-            .api_request(self.connection.clients.stream.post(&url).json(body))
+            .api_request(self.clients.stream.post(&url).json(body))
             .send()
             .await
             .with_context(|| format!("POST {url} (stream) failed"))?;
@@ -530,7 +584,7 @@ impl LemonadeHttpClient {
     pub async fn post_bytes<Req: Serialize>(&self, path: &str, body: &Req) -> Result<Vec<u8>> {
         let url = self.connection.api_url(path);
         let response = self
-            .api_request(self.connection.clients.completion.post(&url).json(body))
+            .api_request(self.clients.completion.post(&url).json(body))
             .send()
             .await
             .with_context(|| format!("POST {url} failed"))?;

@@ -10,6 +10,7 @@ use anyhow::{Context, Result, ensure};
 
 use super::{
     EmbeddedLemonade,
+    listener::check_loopback_listener,
     process_artifact::{
         FileStamp, LEMOND_2026_50_10_SHA256, ProcessSnapshot, digest_file, digest_reader,
         process_snapshot,
@@ -82,7 +83,7 @@ impl OwnedChat {
             process_snapshot(self.pid)? == self.router && in_group(self.pid, self.pid),
             "owned chat router process or its artifacts changed"
         );
-        check_listener(self.pid, self.port)
+        check_loopback_listener(self.pid, self.port)
     }
 
     /// Reject unknown cache binaries before authorizing a cold load. This
@@ -216,7 +217,7 @@ impl BackendProof {
             backend_snapshot(owned.pid, self.pid)? == self.snapshot,
             "native CPU chat child or its artifacts changed"
         );
-        check_listener(self.pid, self.port)
+        check_loopback_listener(self.pid, self.port)
     }
 }
 
@@ -339,33 +340,6 @@ fn in_group(pid: u32, group: u32) -> bool {
         .ok()
         .zip(i32::try_from(group).ok())
         .is_some_and(|(pid, group)| unsafe { libc::getpgid(pid) == group })
-}
-
-fn check_listener(pid: u32, port: u16) -> Result<()> {
-    // /proc/<pid>/net/tcp is namespace-wide; require the matching listening
-    // inode to be open in *this* process. Health cannot supply ownership.
-    let proc = PathBuf::from(format!("/proc/{pid}"));
-    let local = format!("0100007F:{port:04X}");
-    let table = fs::read_to_string(proc.join("net/tcp"))?;
-    let mut listeners = table.lines().skip(1).filter_map(|line| {
-        let fields = line.split_whitespace().collect::<Vec<_>>();
-        (fields.len() > 9 && fields[1] == local && fields[3] == "0A").then(|| fields[9])
-    });
-    let inode = listeners
-        .next()
-        .context("no owned chat loopback listener")?;
-    ensure!(
-        listeners.next().is_none(),
-        "ambiguous chat loopback listener"
-    );
-    let socket = format!("socket:[{inode}]");
-    ensure!(
-        fs::read_dir(proc.join("fd"))?
-            .filter_map(|entry| entry.ok())
-            .any(|entry| fs::read_link(entry.path()).is_ok_and(|link| link == Path::new(&socket))),
-        "chat loopback listener is not held by the executing process"
-    );
-    Ok(())
 }
 
 /// Fail closed on alternate engines, proxying, speculative/draft routes and

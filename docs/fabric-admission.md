@@ -227,9 +227,16 @@ application-wide exclusion or interactive overlap is claimed.
 ### Owned runtime proof boundary
 
 The staged Linux adapter requires the exact connection created by an
-`EmbeddedLemonade` launch. It matches the spawned router and loopback listener
-in `/proc`, checks the executing `lemond` against the checksum-pinned
-2026.50.10 package, and keeps a process/artifact snapshot. A CPU cache preflight
+`EmbeddedLemonade` launch. `/live` is an unauthenticated hint on a separate,
+non-pooling client; the launcher verifies the exact IPv4 loopback listener
+belongs to its spawned process before returning the credentialed connection.
+The staged adapter checks the executing `lemond` against the checksum-pinned
+2026.50.10 package and keeps a process/artifact snapshot. Before sending
+credentials it rechecks the process and listener and connects fresh, with no
+shared pools, proxies, redirects, or HTTP retries. This checks the listener,
+not the connected socket's peer: it assumes the verified local bind stays
+exclusive and stable through connect, with no local socket handoff or traffic
+redirection. A CPU cache preflight
 checks executable/library members of the archived b12973 build before a load.
 Only an exact, downloaded native catalog entry with a single local GGUF under
 the launcher cache is eligible. After activation the router's live model record

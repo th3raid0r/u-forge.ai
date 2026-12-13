@@ -64,11 +64,11 @@ impl DirectProfile {
         runtime: &LemonadeRuntime,
         session: &mut OwnedTransport<T>,
         trust: &DirectTrust,
+        client: &LemonadeHttpClient,
     ) -> InferenceResult<bool> {
         let started = Instant::now();
-        let client = LemonadeHttpClient::from_connection(runtime.connection.clone());
-        let health = session.prepare(checked_health(&client, trust)).await?;
-        session.prepare(trust.preflight(&client, &self.key)).await?;
+        let health = session.prepare(checked_health(client, trust)).await?;
+        session.prepare(trust.preflight(client, &self.key)).await?;
         let previous = runtime
             .staged_model
             .lock()
@@ -85,9 +85,9 @@ impl DirectProfile {
             } else if previous != self.key.model_id {
                 session
                     .exchange(|wire| {
-                        activation_exchange(wire, async {
+                        activation_exchange(wire, trust, async {
                             runtime.set_direct_profile(None);
-                            unload_chat_acknowledged(&client, &previous).await?;
+                            unload_chat_acknowledged(client, &previous).await?;
                             runtime.set_direct_model(None);
                             trust.check_router()
                         })
@@ -106,10 +106,10 @@ impl DirectProfile {
         if loaded {
             session
                 .exchange(|wire| {
-                    activation_exchange(wire, async {
+                    activation_exchange(wire, trust, async {
                         runtime.set_direct_profile(None);
                         load_chat_acknowledged(
-                            &client,
+                            client,
                             &self.key.model_id,
                             &self.checkpoint,
                             &self.options,
@@ -128,7 +128,7 @@ impl DirectProfile {
             // For omitted options, reconciliation is the declarative load ack,
             // not a wildcard health match. Verify residency, route identity and
             // all explicit options before publishing a key or sending chat.
-            let health = session.prepare(checked_health(&client, trust)).await?;
+            let health = session.prepare(checked_health(client, trust)).await?;
             if !health.is_resident(&self.key.model_id) {
                 runtime.set_direct_model(None);
             }
@@ -215,8 +215,13 @@ async fn checked_health(
 
 async fn activation_exchange(
     wire: OnWire,
+    trust: &DirectTrust,
     request: impl Future<Output = anyhow::Result<()>>,
 ) -> WireOutcome<()> {
+    if let Err(error) = trust.check_router() {
+        // Do not poll the request or fence an operation that was never sent.
+        return WireOutcome::TrustedCompletion(Err(InferenceError::provider(error)));
+    }
     // The pinned HTTP route has no late proof/recovery channel. Keep this
     // handle with this exchange; do not fabricate a replacement on failure.
     let _recovery = wire.recovery;
