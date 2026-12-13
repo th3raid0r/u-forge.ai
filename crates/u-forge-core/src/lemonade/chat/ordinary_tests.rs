@@ -129,6 +129,7 @@ async fn stopped_direct_run_drains_before_replacement_activation_or_bulk() {
                 r#"{"status":"success","model_name":"model"}"#,
             )
             .await;
+            json(&listener, "/v1/health", WARM).await;
         });
         assert!(loaded.unwrap());
         drop(bulk.await.unwrap());
@@ -243,6 +244,7 @@ async fn superseded_unload_drains_without_loading_or_unloading_twice() {
         let (loaded, ()) = tokio::join!(next, async {
             json(&listener, "/v1/health", r#"{"all_models_loaded":[]}"#).await;
             json(&listener, "/v1/load", r#"{"status":"success","model_name":"replacement"}"#).await;
+            json(&listener, "/v1/health", &WARM.replace("\"model\"", "\"replacement\"")).await;
         });
         assert!(loaded.unwrap());
     }).await.unwrap();

@@ -9,17 +9,52 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::Deserialize;
 
 use super::client::{LemonadeConnection, LemonadeHttpClient};
 
+/// Reported execution classes, not physical placement or independent workers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DeviceClasses {
+    pub cpu: bool,
+    pub gpu: bool,
+    pub npu: bool,
+}
+
+impl DeviceClasses {
+    /// Accept the pinned pipe delimiter and legacy whitespace. Do not
+    /// discard an unknown part to manufacture a qualified single device.
+    pub(super) fn parse(raw: &str) -> Option<Self> {
+        let mut classes = Self::default();
+        for part in raw.split('|') {
+            if part.trim().is_empty() {
+                return None;
+            }
+            for class in part.split_whitespace() {
+                let present = match class {
+                    "cpu" => &mut classes.cpu,
+                    "gpu" => &mut classes.gpu,
+                    "npu" => &mut classes.npu,
+                    _ => return None,
+                };
+                if *present {
+                    return None;
+                }
+                *present = true;
+            }
+        }
+        Some(classes)
+    }
+}
+
 /// A single model entry from the `all_models_loaded` array in the health response.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct LoadedModelEntry {
     pub model_name: String,
     #[serde(rename = "type", default)]
     pub model_type: String,
+    /// As reported (including combined `gpu|npu`, legacy whitespace and unknowns).
     #[serde(default)]
     pub device: String,
     #[serde(default)]
@@ -38,13 +73,38 @@ pub struct LoadedModelEntry {
     pub is_busy: bool,
     #[serde(default)]
     pub is_streaming: bool,
+    // Older snapshots omit these. Explicit contrary evidence is not a
+    // ready resident, even when the ID and options still appear in the list.
+    pub status: Option<String>,
+    pub loaded: Option<bool>,
+    pub backend_alive: Option<bool>,
+    pub backend_health: Option<String>,
+    pub watchdog_reset: Option<bool>,
+}
+
+impl LoadedModelEntry {
+    /// No class evidence for missing, `none`, malformed or unknown devices.
+    /// The original spelling remains available for discovery diagnostics.
+    pub fn device_classes(&self) -> Option<DeviceClasses> {
+        DeviceClasses::parse(&self.device)
+    }
+
+    pub(super) fn is_serving(&self) -> bool {
+        matches!(self.status.as_deref(), None | Some("ready" | "in_use"))
+            && matches!(
+                self.backend_health.as_deref(),
+                None | Some("ready" | "busy")
+            )
+            && self.loaded != Some(false)
+            && self.backend_alive != Some(false)
+            && self.watchdog_reset != Some(true)
+    }
 }
 
 /// Snapshot from `GET /api/v1/health`.
 ///
-/// Construct via [`LemonadeHealth::fetch`].  Falls back to an empty snapshot
-/// (no models considered loaded) when the endpoint is unreachable or returns
-/// an unexpected shape.
+/// Fetches reject missing residency and unhealthy responses. Discovery
+/// can still proceed without them; absence of evidence is not eviction.
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct LemonadeHealth {
     /// Overall server status (`"ok"` when healthy).
@@ -53,7 +113,6 @@ pub struct LemonadeHealth {
     #[serde(default)]
     pub version: Option<String>,
     /// All models that are currently loaded and serving requests.
-    #[serde(default)]
     pub all_models_loaded: Vec<LoadedModelEntry>,
     #[serde(default)]
     pub max_models: HashMap<String, usize>,
@@ -68,10 +127,13 @@ impl LemonadeHealth {
 
     pub async fn fetch_with_connection(connection: Arc<LemonadeConnection>) -> Result<Self> {
         let client = LemonadeHttpClient::from_connection(connection);
-        client
-            .get_json("/health")
-            .await
-            .context("Failed to fetch Lemonade health endpoint")
+        Self::fetch_with_client(&client).await
+    }
+
+    pub(super) async fn fetch_with_client(client: &LemonadeHttpClient) -> Result<Self> {
+        let health: Self = client.get_json("/health").await?;
+        anyhow::ensure!(health.status == "ok", "Lemonade health status is not ok");
+        Ok(health)
     }
 
     /// Returns `true` if `model_name` appears in the currently-loaded model list.

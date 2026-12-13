@@ -136,6 +136,14 @@ pub struct ModelLoadOptions {
     pub llamacpp_args: Option<String>,
 }
 
+impl ModelLoadOptions {
+    // Lemonade 2026.50.10: Loom's bundle fixes the context. The configured
+    // size still budgets application requests, but isn't a load option.
+    pub(super) fn ctx_size_for_recipe(&self, recipe: &str) -> Option<usize> {
+        self.ctx_size.filter(|_| recipe != "loom")
+    }
+}
+
 // ── Request body ──────────────────────────────────────────────────────────────
 
 /// Serialised request body for `POST /api/v1/load`.
@@ -159,7 +167,7 @@ impl<'a> LoadRequest<'a> {
         let llama = recipe == "llamacpp";
         Self {
             model_name,
-            ctx_size: opts.ctx_size,
+            ctx_size: opts.ctx_size_for_recipe(recipe),
             llamacpp_backend: if llama {
                 opts.llamacpp_backend.as_deref()
             } else {
@@ -468,7 +476,7 @@ pub async fn load_model_for_recipe_with_connection(
 
     tracing::info!(
         model = model_name,
-        ctx_size = ?opts.ctx_size,
+        ctx_size = ?body.ctx_size,
         recipe,
         effective_llamacpp_args = ?body.llamacpp_args,
         duration_us = start.elapsed().as_micros() as u64,
@@ -613,7 +621,7 @@ mod tests {
     }
 
     #[test]
-    fn amd_chat_recipes_never_send_llama_backend_or_arguments() {
+    fn amd_chat_recipes_send_only_supported_load_options() {
         let opts = ModelLoadOptions {
             ctx_size: Some(4096),
             llamacpp_backend: Some("rocm".into()),
@@ -621,15 +629,17 @@ mod tests {
             batch_size: Some(128),
             ..Default::default()
         };
-        for recipe in ["loom", "gufo"] {
-            let request =
-                serde_json::to_value(LoadRequest::for_recipe("selected-id", recipe, &opts))
-                    .unwrap();
-            assert_eq!(
-                request,
-                serde_json::json!({"model_name":"selected-id","ctx_size":4096})
-            );
-        }
+        let request = |recipe| {
+            serde_json::to_value(LoadRequest::for_recipe("selected-id", recipe, &opts)).unwrap()
+        };
+        assert_eq!(
+            request("loom"),
+            serde_json::json!({"model_name":"selected-id"})
+        );
+        assert_eq!(
+            request("gufo"),
+            serde_json::json!({"model_name":"selected-id","ctx_size":4096})
+        );
     }
 
     #[test]

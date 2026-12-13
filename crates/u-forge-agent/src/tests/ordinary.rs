@@ -19,7 +19,7 @@ use u_forge_core::{
 };
 
 const WAIT: Duration = Duration::from_secs(10);
-const WARM: &str = r#"{"all_models_loaded":[{"model_name":"model","recipe":"llamacpp","device":"gpu","recipe_options":{"llamacpp_backend":"vulkan"}}]}"#;
+const WARM: &str = r#"{"status":"ok","all_models_loaded":[{"model_name":"model","recipe":"llamacpp","device":"gpu","recipe_options":{"llamacpp_backend":"vulkan"}}]}"#;
 
 fn profile() -> LemonadeRuntimeProfile {
     let options = u_forge_core::lemonade::ModelLoadOptions {
@@ -166,6 +166,8 @@ async fn rig_retains_the_slot_across_tools_and_revalidates_before_resuming() {
         assert_eq!(body["model_name"], "model");
         assert_eq!(body["llamacpp_backend"], "vulkan");
         reply(&mut load,"application/json",r#"{"status":"success","model_name":"model"}"#,0).await;
+        // Acknowledgement alone is not permission to resume Rig.
+        health(&listener, WARM).await;
         let (mut answer, request) = receive(&listener, "/v1/chat/completions").await;
         assert!(request["messages"].to_string().contains("keyword-only fallback"));
         let result = delta(json!({"role":"assistant","content":"ready"}), Value::Null)
