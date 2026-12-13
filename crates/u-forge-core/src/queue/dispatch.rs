@@ -27,9 +27,8 @@ use super::weighted::WeightedEmbedDispatcher;
 const BULK_BATCH_SIZE: usize = 32;
 
 // One independently admitted user-search stage may wait or run across all
-// staged lanes. Contention degrades instead of building a predispatch queue.
-#[cfg(target_os = "linux")]
-static ADMITTED_SEARCH_DEMAND: Semaphore = Semaphore::const_new(1);
+// lanes and reranking. Contention degrades without building a predispatch queue.
+pub(super) static ADMITTED_SEARCH_DEMAND: Semaphore = Semaphore::const_new(1);
 
 // Lemonade exposes only a server-exclusive fabric claim; neither recipe slots
 // nor endpoint aliases prove independent capacity. Until routing can prove
@@ -85,6 +84,7 @@ pub struct QueueStats {
 /// as many callers as needed.
 #[derive(Clone)]
 pub struct InferenceQueue {
+    pub(super) retrieval: super::retrieval::RetrievalRoutes,
     pub(super) embed_dispatcher: Arc<WeightedEmbedDispatcher>,
     pub(super) transcribe_queue: Arc<WorkQueue<TranscribeJob>>,
     pub(super) synthesize_queue: Arc<WorkQueue<SynthesizeJob>>,
@@ -172,7 +172,13 @@ impl InferenceQueue {
                 },
             );
         }
-        self.submit_embed_with_cancellation(query, cancellation)
+        // Neither independent nor unbound tool searches may borrow another
+        // operation's claim. Both get bounded, non-overlapping admission.
+        self.submit_single(
+            query.into(),
+            cancellation,
+            super::admission::EmbeddingOrigin::UserSearch,
+        )
     }
 
     /// Submit an embedding job governed by an existing parent token.
@@ -180,6 +186,19 @@ impl InferenceQueue {
         &self,
         text: impl Into<String>,
         cancellation: CancellationToken,
+    ) -> InferenceJob<Vec<f32>> {
+        self.submit_single(
+            text.into(),
+            cancellation,
+            super::admission::EmbeddingOrigin::AdHoc,
+        )
+    }
+
+    fn submit_single(
+        &self,
+        text: String,
+        cancellation: CancellationToken,
+        origin: super::admission::EmbeddingOrigin,
     ) -> InferenceJob<Vec<f32>> {
         let span = tracing::Span::current();
         let t0 = std::time::Instant::now();
@@ -189,18 +208,20 @@ impl InferenceQueue {
             cancellation,
             Arc::clone(&self.metrics),
             |context, response| {
-                let text = text.into();
                 span.record("text_len", text.len());
                 span.record("pending_jobs", self.embed_dispatcher.pending());
                 EmbedJob::Single {
                     context,
                     text,
-                    origin: super::admission::EmbeddingOrigin::AdHoc,
+                    origin,
                     response,
                 }
             },
             |job| {
-                if let Some(worker_id) = self.embed_dispatcher.submit(job) {
+                if let Some(route) = &self.retrieval.embedding {
+                    span.record("selected_worker_id", "Lemonade");
+                    route.submit(job);
+                } else if let Some(worker_id) = self.embed_dispatcher.submit(job) {
                     span.record("selected_worker_id", worker_id);
                 }
             },
@@ -274,7 +295,11 @@ impl InferenceQueue {
                     response,
                 },
                 |job| {
-                    self.embed_dispatcher.submit(job);
+                    if let Some(route) = &self.retrieval.embedding {
+                        route.submit(job);
+                    } else {
+                        self.embed_dispatcher.submit(job);
+                    }
                 },
             )
             .await?;
@@ -570,7 +595,10 @@ impl InferenceQueue {
                     response,
                 }
             },
-            |job| self.rerank_queue.push(job),
+            |job| match &self.retrieval.rerank {
+                Some(route) => route.submit(job),
+                None => self.rerank_queue.push(job),
+            },
         )
     }
 
@@ -614,7 +642,7 @@ impl InferenceQueue {
         self.reranking_workers > 0
     }
 
-    /// Number of background worker tasks registered for embedding.
+    /// Number of registered embedding routes (including direct service routes).
     pub fn embedding_worker_count(&self) -> usize {
         self.embedding_workers
     }
@@ -634,7 +662,7 @@ impl InferenceQueue {
         self.llm_workers
     }
 
-    /// Number of background worker tasks registered for reranking.
+    /// Number of registered reranking routes (including direct service routes).
     pub fn reranking_worker_count(&self) -> usize {
         self.reranking_workers
     }
@@ -928,6 +956,7 @@ mod tests {
         }
 
         let queue = InferenceQueue {
+            retrieval: Default::default(),
             embed_dispatcher,
             transcribe_queue,
             synthesize_queue,
@@ -1645,6 +1674,7 @@ mod tests {
     async fn test_embed_errors_when_no_embedding_device() {
         // Build a queue with no embedding workers
         let q = InferenceQueue {
+            retrieval: Default::default(),
             embed_dispatcher: Arc::new(WeightedEmbedDispatcher::new()),
             transcribe_queue: Arc::new(WorkQueue::new()),
             synthesize_queue: Arc::new(WorkQueue::new()),
@@ -1671,6 +1701,7 @@ mod tests {
     #[tokio::test]
     async fn test_transcribe_errors_when_no_transcription_device() {
         let q = InferenceQueue {
+            retrieval: Default::default(),
             embed_dispatcher: Arc::new(WeightedEmbedDispatcher::new()),
             transcribe_queue: Arc::new(WorkQueue::new()),
             synthesize_queue: Arc::new(WorkQueue::new()),
@@ -1734,6 +1765,7 @@ mod tests {
         );
 
         let queue = InferenceQueue {
+            retrieval: Default::default(),
             embed_dispatcher,
             transcribe_queue: Arc::new(WorkQueue::new()),
             synthesize_queue: Arc::new(WorkQueue::new()),
@@ -1780,6 +1812,7 @@ mod tests {
     #[test]
     fn test_queue_debug_format() {
         let q = InferenceQueue {
+            retrieval: Default::default(),
             embed_dispatcher: Arc::new(WeightedEmbedDispatcher::new()),
             transcribe_queue: Arc::new(WorkQueue::new()),
             synthesize_queue: Arc::new(WorkQueue::new()),
@@ -1812,6 +1845,7 @@ mod tests {
     #[test]
     fn test_worker_count_accessors() {
         let q = InferenceQueue {
+            retrieval: Default::default(),
             embed_dispatcher: Arc::new(WeightedEmbedDispatcher::new()),
             transcribe_queue: Arc::new(WorkQueue::new()),
             synthesize_queue: Arc::new(WorkQueue::new()),
@@ -1834,6 +1868,7 @@ mod tests {
     #[test]
     fn test_capability_flags() {
         let q = InferenceQueue {
+            retrieval: Default::default(),
             embed_dispatcher: Arc::new(WeightedEmbedDispatcher::new()),
             transcribe_queue: Arc::new(WorkQueue::new()),
             synthesize_queue: Arc::new(WorkQueue::new()),

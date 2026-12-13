@@ -67,6 +67,24 @@ impl Service {
         InferenceQueueBuilder::new().with_provider(provider).build()
     }
 
+    async fn embedding(&self, model: &str) -> crate::lemonade::BuiltProvider {
+        let mut build = Box::pin(crate::LemonadeProvider::from_connection(
+            self.connection(),
+            model,
+        ));
+        assert!(futures::poll!(&mut build).is_pending());
+        self.next("POST /v1/embeddings")
+            .await
+            .vector(model, 1.0)
+            .await;
+        crate::lemonade::BuiltProvider {
+            name: model.into(),
+            capability: Capability::Embedding,
+            provider: crate::lemonade::ProviderSlot::Embedding(Arc::new(build.await.unwrap())),
+            weight: 1,
+        }
+    }
+
     async fn waiting(&self) {
         let serving = self.connection().serving_admission();
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -136,6 +154,138 @@ impl Request {
     async fn loaded(self, model: &str, recipe: &str) {
         self.reply(json!({"status":"success", "model_name":model, "recipe":recipe, "checkpoint":"weights"})).await;
     }
+}
+
+#[tokio::test]
+async fn query_waits_at_owner_not_behind_bulk_and_burst_demand_is_shared() {
+    use crate::search::SearchCaller;
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    let service = Service::new().await;
+    let mut alternate = service.embedding("alternate").await;
+    alternate.weight = 1000;
+    let queue = InferenceQueueBuilder::new()
+        .with_providers(vec![service.embedding("preferred").await, alternate])
+        .build();
+    let other = service.queue(Capability::Reranking, "rank", "flm").await;
+    assert_eq!(queue.embedding_worker_count(), 1);
+    let mut bulk = Box::pin(queue.embed_many(vec!["tail".into()]));
+    assert!(futures::poll!(&mut bulk).is_pending());
+    let held = service.next("POST /v1/embeddings").await;
+    assert_eq!(held.body["model"], "preferred");
+    assert_eq!(held.body["input"], json!(["tail"]));
+
+    let query =
+        queue.submit_search_embedding("query", CancellationToken::new(), SearchCaller::User);
+    service.waiting().await;
+    assert_eq!(queue.stats().pending_embeddings, 0);
+    for _ in 0..4 {
+        assert!(matches!(
+            other.rerank("query", vec!["text".into()], None).await,
+            Err(InferenceError::FabricBusy)
+        ));
+    }
+    assert_eq!(other.stats().counters.unavailable, 4);
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_millis(251)).await;
+    assert!(matches!(
+        query.await,
+        Err(InferenceError::TimedOut {
+            class: TimeoutClass::QueueWait
+        })
+    ));
+    tokio::time::resume();
+    let cancelled =
+        queue.submit_search_embedding("never", CancellationToken::new(), SearchCaller::Unbound);
+    service.waiting().await;
+    cancelled.supersede();
+    assert!(matches!(cancelled.await, Err(InferenceError::Superseded)));
+    held.vector("preferred", 2.0).await;
+    assert_eq!(bulk.await.unwrap(), vec![vec![2.0]]);
+    let next = queue.submit_search_embedding("next", CancellationToken::new(), SearchCaller::User);
+    let request = service.next("POST /v1/embeddings").await;
+    assert_eq!(request.body["input"], json!(["next"]));
+    request.vector("preferred", 3.0).await;
+    assert_eq!(next.await.unwrap(), vec![3.0]);
+    let stats = queue.stats().counters;
+    assert_eq!(
+        (
+            stats.submitted,
+            stats.succeeded,
+            stats.superseded,
+            stats.timed_out
+        ),
+        (4, 2, 1, 1)
+    );
+    assert_eq!((stats.retries, stats.steals), (0, 0));
+}
+
+#[tokio::test]
+async fn cancelled_fallback_drains_before_replacement_and_sends_no_later_singleton() {
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    let service = Service::new().await;
+    let queue = InferenceQueueBuilder::new()
+        .with_provider(service.embedding("old").await)
+        .build();
+    let replacement = InferenceQueueBuilder::new()
+        .with_provider(service.embedding("new").await)
+        .build();
+    let token = CancellationToken::new();
+    let mut bulk = Box::pin(
+        queue.embed_many_with_cancellation(vec!["first".into(), "never".into()], token.clone()),
+    );
+    assert!(futures::poll!(&mut bulk).is_pending());
+    let malformed = service.next("POST /v1/embeddings").await;
+    assert_eq!(malformed.body["input"], json!(["first", "never"]));
+    malformed.vector("old", 0.0).await;
+    let held = service.next("POST /v1/embeddings").await;
+    assert_eq!(held.body["input"], json!(["first"]));
+    token.cancel();
+    assert!(matches!(bulk.await, Err(InferenceError::Cancelled)));
+    drop(queue);
+    let next = replacement.submit_embed("replacement");
+    service.waiting().await;
+    held.vector("old", 1.0).await;
+    let next_request = service.next("POST /v1/embeddings").await;
+    assert_eq!(next_request.body["model"], "new");
+    assert_eq!(next_request.body["input"], json!(["replacement"]));
+    next_request.vector("new", 2.0).await;
+    assert_eq!(next.await.unwrap(), vec![2.0]);
+}
+
+#[tokio::test]
+async fn settled_retry_releases_execution_during_backoff_and_reenters_as_bulk() {
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    let service = Service::new().await;
+    let queue = InferenceQueueBuilder::new()
+        .with_provider(service.embedding("old").await)
+        .build();
+    let replacement = InferenceQueueBuilder::new()
+        .with_provider(service.embedding("new").await)
+        .build();
+    let mut bulk = Box::pin(queue.embed_many(vec!["tail".into()]));
+    assert!(futures::poll!(&mut bulk).is_pending());
+    let bad = service.next("POST /v1/embeddings").await;
+    let contender = replacement.submit_embed("between");
+    service.waiting().await;
+    bad.reply(json!({"model":"old","object":"list",
+        "data":[{"index":0, "object":"embedding","embedding":[1.0,2.0]}],
+        "usage":{"prompt_tokens":1, "total_tokens":1}}))
+        .await;
+    let held = service.next("POST /v1/embeddings").await;
+    assert_eq!(held.body["model"], "new");
+    service.waiting().await;
+    assert_eq!(queue.stats().counters.retries, 1);
+    held.vector("new", 1.0).await;
+    contender.await.unwrap();
+    let retry = service.next("POST /v1/embeddings").await;
+    assert_eq!(retry.body, json!({"model":"old", "input":["tail"]}));
+    retry.vector("old", 2.0).await;
+    assert_eq!(bulk.await.unwrap(), vec![vec![2.0]]);
+    let counts = queue.stats().counters;
+    assert_eq!(
+        (counts.submitted, counts.succeeded, counts.retries),
+        (1, 1, 1)
+    );
 }
 
 #[tokio::test]

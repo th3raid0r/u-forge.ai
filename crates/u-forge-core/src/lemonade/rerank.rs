@@ -31,6 +31,13 @@ pub struct RerankDocument {
 /// worker path.
 #[async_trait]
 pub trait RerankProvider: Send + Sync {
+    /// The queue needs the concrete adapter to pass the parent token through
+    /// admission and every send rather than cancelling only the result future.
+    #[doc(hidden)]
+    fn as_lemonade(&self) -> Option<&LemonadeRerankProvider> {
+        None
+    }
+
     /// Rank `documents` by relevance to `query`.
     async fn rerank(
         &self,
@@ -216,6 +223,10 @@ impl LemonadeRerankProvider {
 
 #[async_trait]
 impl RerankProvider for LemonadeRerankProvider {
+    fn as_lemonade(&self) -> Option<&LemonadeRerankProvider> {
+        Some(self)
+    }
+
     async fn rerank(
         &self,
         query: &str,

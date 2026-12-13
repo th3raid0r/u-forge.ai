@@ -303,6 +303,10 @@ impl LemonadeProvider {
 
 #[async_trait]
 impl EmbeddingProvider for LemonadeProvider {
+    fn as_lemonade(&self) -> Option<&LemonadeProvider> {
+        Some(self)
+    }
+
     async fn embed(&self, text: &str) -> Result<Vec<f32>> {
         let mut vectors = self
             .vectors(

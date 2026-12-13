@@ -110,10 +110,8 @@ pub struct BuiltProvider {
     pub capability: Capability,
     /// The wrapped provider instance.
     pub provider: ProviderSlot,
-    /// Dispatch weight used by [`WeightedEmbedDispatcher`] for embedding
-    /// workers.  Ignored for non-embedding capabilities (use any value).
-    ///
-    /// [`WeightedEmbedDispatcher`]: crate::queue::weighted::WeightedEmbedDispatcher
+    /// Dispatch weight for custom embedding worker cohorts. Never used
+    /// as placement evidence or for ordinary serving admission.
     pub weight: u32,
 }
 

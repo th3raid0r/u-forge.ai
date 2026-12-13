@@ -1,35 +1,14 @@
 //! Inference request queue — async job dispatch to AI providers.
 //!
-//! The [`InferenceQueue`] accepts embedding, transcription, and TTS jobs from
-//! any number of callers and dispatches each job to whichever registered device
-//! worker is both **capable** of handling it and **free** to accept new work.
+//! Ordinary Lemonade embedding and reranking go directly from bounded
+//! producers to shared serving admission. There is no per-device predispatch
+//! queue, EWMA training or stealing on these routes. The private native pilot
+//! keeps its own typed driver. Custom embedding adapters retain the worker
+//! dispatcher and its retirement guarantees.
 //!
-//! # Design
-//!
-//! Each capability type (Embedding, Transcription, TextToSpeech) has its own
-//! shared work queue — a `Mutex<VecDeque<_>>` guarded by a `Notify` semaphore.
-//! When the queue is built, one Tokio background task is spawned per
-//! (device, capability) pair.  Multiple tasks listening on the same queue
-//! implement work-stealing: whichever worker finishes first picks up the next
-//! job.
-//!
-//! ```text
-//!   caller                InferenceQueue           device workers (Tokio tasks)
-//!   ──────                ──────────────           ────────────────────────────
-//!
-//!   embed(text)  ───────► embed_queue  ──────────► flm/embed-gemma-300m-FLM
-//!                                      ──────────► rocm/embeddinggemma-300M-GGUF
-//!
-//!   transcribe() ───────► transcribe_queue ──────► flm/whisper-v3-turbo-FLM
-//!                                         ──────► whispercpp/Whisper-Large-v3-Turbo
-//!
-//!   synthesize() ───────► synthesize_queue ──────► kokoro/kokoro-v1
-//! ```
-//!
-//! The race is natural: both transcription workers receive a `notify_one()` when
-//! a job is pushed, but only one can pop the job from the `VecDeque`.  The other
-//! sees an empty queue and goes back to sleep.  If both workers are busy, the job
-//! waits in the deque until one finishes.
+//! Other capabilities use Tokio background tasks draining a shared
+//! `Mutex<VecDeque<_>>` with a `Notify` per capability. Only one worker can pop
+//! a job; other busy workers do not represent independent physical capacity.
 //!
 //! # Race-free wakeup
 //!
@@ -64,7 +43,7 @@
 //!     .with_providers(built_providers)
 //!     .build();
 //!
-//! // Embeddings go to the NPU
+//! // The selected service owns device placement.
 //! let vec = queue.embed("The kingdom fell at dawn.").await?;
 //!
 //! // Transcription goes to whichever of NPU / GPU is free first
@@ -91,6 +70,7 @@ mod builder;
 mod dispatch;
 mod jobs;
 mod lifecycle;
+mod retrieval;
 #[cfg(test)]
 mod retrieval_tests;
 mod telemetry;

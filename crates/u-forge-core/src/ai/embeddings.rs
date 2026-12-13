@@ -96,6 +96,13 @@ impl EmbeddingSpace {
 /// Implementations must be `Send + Sync` so they can be shared across async tasks.
 #[async_trait]
 pub trait EmbeddingProvider: Send + Sync {
+    /// Expose the concrete service adapter without inferring admission support
+    /// from a provider label or delegating priority to a queue submitter.
+    #[doc(hidden)]
+    fn as_lemonade(&self) -> Option<&LemonadeProvider> {
+        None
+    }
+
     /// Embed a single text string into a dense vector.
     async fn embed(&self, text: &str) -> Result<Vec<f32>>;
 
