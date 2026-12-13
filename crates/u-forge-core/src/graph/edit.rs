@@ -257,7 +257,9 @@ impl KnowledgeGraph {
                     if edges.remove(&key).is_none() {
                         continue;
                     }
-                    Storage::delete_edge_on(tx, key.from, key.to, key.edge_type.as_str())?;
+                    if Storage::delete_edge_on(tx, key.from, key.to, key.edge_type.as_str())? != 1 {
+                        return Err(anyhow::anyhow!("Edge removal was ignored").into());
+                    }
                     changes.push(GraphChange::EdgeDeleted {
                         from: key.from,
                         to: key.to,
@@ -366,10 +368,12 @@ impl GraphEdit {
 }
 
 fn incident(conn: &Connection, id: ObjectId) -> Result<HashMap<EdgeKey, Edge>, EditError> {
-    Ok(Storage::get_edges_on(conn, id)?
-        .into_iter()
-        .map(|edge| (EdgeKey::from(&edge), edge))
-        .collect())
+    Ok(
+        Storage::get_edges_on(conn, id, super::storage::RawEdgeRow::into_edit_edge)?
+            .into_iter()
+            .map(|edge| (EdgeKey::from(&edge), edge))
+            .collect(),
+    )
 }
 
 pub(super) fn endpoint(conn: &Connection, id: ObjectId) -> Result<ObjectMetadata, EditError> {
@@ -392,7 +396,7 @@ fn stage_node(
     changes: &mut Vec<GraphChange>,
 ) -> Result<ObjectMetadata, EditError> {
     let mut node = edit.node.clone();
-    if let Some(before) = edit.original() {
+    let written = if let Some(before) = edit.original() {
         node.created_at = before.node.created_at;
         node.updated_at = before.node.updated_at;
         if before.node == node {
@@ -403,14 +407,17 @@ fn stage_node(
             "UPDATE nodes SET object_type=?2, schema_name=?3, name=?4, properties=?5, updated_at=?6 WHERE id=?1",
             params![node.id.to_string(), node.object_type, node.schema_name, node.name,
                 node.properties.to_string(), node.updated_at.to_rfc3339()],
-        )?;
+        )?
     } else {
         tx.execute(
             "INSERT INTO nodes (id, object_type, schema_name, name, properties, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![node.id.to_string(), node.object_type, node.schema_name, node.name,
                 node.properties.to_string(), node.created_at.to_rfc3339(), node.updated_at.to_rfc3339()],
-        )?;
+        )?
+    };
+    if written != 1 {
+        return Err(anyhow::anyhow!("Node write was ignored").into());
     }
     changes.push(GraphChange::ObjectUpserted {
         id: node.id,

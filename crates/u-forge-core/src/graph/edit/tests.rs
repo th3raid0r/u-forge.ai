@@ -489,3 +489,48 @@ fn edge_only_write_cannot_escape_the_subject_or_report_a_node_update() -> anyhow
     assert_eq!(graph.get_all_edges()?, [changed]);
     Ok(())
 }
+
+#[test]
+fn an_ignored_write_cannot_appear_in_the_receipt() -> anyhow::Result<()> {
+    let (_dir, graph) = world()?;
+    let old = ownership(&graph)?;
+    let mut edit = graph.begin_patch(old.from)?;
+    edit.node.name = "Must roll back".into();
+    edit.edges.push(EdgeEdit::Remove((&old).into()));
+    let mut events = graph.subscribe_changes();
+    graph.storage.conn.lock().execute_batch(
+        "CREATE TEMP TRIGGER ignore_delete BEFORE DELETE ON edges BEGIN SELECT RAISE(IGNORE); END;",
+    )?;
+    assert!(commit(&graph, &edit).is_err());
+    assert_eq!(graph.get_object(old.from)?.unwrap().name, "Store");
+    assert_eq!(graph.get_all_edges()?, [old]);
+    quiet(&mut events);
+    Ok(())
+}
+
+#[test]
+fn unreadable_legacy_metadata_cannot_be_mistaken_for_an_empty_map() -> anyhow::Result<()> {
+    let (_dir, graph) = world()?;
+    let old = ownership(&graph)?;
+    let mut edit = graph.begin_patch(old.from)?;
+    edit.edges
+        .push(EdgeEdit::Put(old.clone().with_weight(0.25)));
+    let raw = r#"{"evidence":{"original":"preserve this"}} "#;
+    graph
+        .storage
+        .conn
+        .lock()
+        .execute("UPDATE edges SET metadata=?1", [raw])?;
+    let mut events = graph.subscribe_changes();
+    assert!(commit(&graph, &edit).is_err());
+    assert!(graph.begin_patch(old.from).is_err());
+    quiet(&mut events);
+    let retained: String =
+        graph
+            .storage
+            .conn
+            .lock()
+            .query_row("SELECT metadata FROM edges", [], |r| r.get(0))?;
+    assert_eq!(retained, raw);
+    Ok(())
+}

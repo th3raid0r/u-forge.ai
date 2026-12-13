@@ -335,6 +335,18 @@ impl RawEdgeRow {
             debug!("Edge metadata JSON parse failed (using empty): {error}");
             Default::default()
         });
+        self.with_metadata(metadata)
+    }
+
+    /// The tolerant display reader must never turn unreadable evidence into
+    /// an empty-map baseline that can be silently replaced by an edit.
+    pub(super) fn into_edit_edge(self) -> Result<Edge> {
+        let metadata = serde_json::from_str(&self.metadata)
+            .context("Cannot edit unreadable relationship metadata; repair or restore it first")?;
+        self.with_metadata(metadata)
+    }
+
+    fn with_metadata(self, metadata: std::collections::HashMap<String, String>) -> Result<Edge> {
         Ok(Edge {
             from: ObjectId::parse_str(&self.source_id).with_context(|| {
                 format!("Invalid source UUID in edges table: '{}'", self.source_id)

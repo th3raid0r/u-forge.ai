@@ -73,22 +73,25 @@ impl KnowledgeGraphStorage {
     }
 
     pub(super) fn upsert_edge_on(conn: &Connection, edge: &Edge) -> Result<()> {
+        anyhow::ensure!(edge.weight.is_finite(), "Edge weight must be finite");
         let meta_json =
             serde_json::to_string(&edge.metadata).context("Failed to serialise edge metadata")?;
-        conn.prepare_cached(
-            "INSERT OR REPLACE INTO edges
+        let written = conn
+            .prepare_cached(
+                "INSERT OR REPLACE INTO edges
                  (source_id, target_id, edge_type, weight, metadata, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        )?
-        .execute(params![
-            edge.from.hyphenated().to_string(),
-            edge.to.hyphenated().to_string(),
-            edge.edge_type.as_str(),
-            edge.weight as f64,
-            meta_json,
-            edge.created_at.to_rfc3339(),
-        ])
-        .context("Failed to upsert edge")?;
+            )?
+            .execute(params![
+                edge.from.hyphenated().to_string(),
+                edge.to.hyphenated().to_string(),
+                edge.edge_type.as_str(),
+                edge.weight as f64,
+                meta_json,
+                edge.created_at.to_rfc3339(),
+            ])
+            .context("Failed to upsert edge")?;
+        anyhow::ensure!(written == 1, "Edge write was ignored");
         Ok(())
     }
 
@@ -98,10 +101,14 @@ impl KnowledgeGraphStorage {
     /// direction as stored; the caller should check both fields when the
     /// direction matters.
     pub fn get_edges(&self, node_id: ObjectId) -> Result<Vec<Edge>> {
-        Self::get_edges_on(&self.conn.lock(), node_id)
+        Self::get_edges_on(&self.conn.lock(), node_id, RawEdgeRow::into_edge)
     }
 
-    pub(super) fn get_edges_on(conn: &Connection, node_id: ObjectId) -> Result<Vec<Edge>> {
+    pub(super) fn get_edges_on(
+        conn: &Connection,
+        node_id: ObjectId,
+        decode: fn(RawEdgeRow) -> Result<Edge>,
+    ) -> Result<Vec<Edge>> {
         let id_str = node_id.hyphenated().to_string();
         let mut stmt = conn.prepare(
             "SELECT source_id, target_id, edge_type, weight, metadata, created_at
@@ -112,7 +119,7 @@ impl KnowledgeGraphStorage {
 
         let mut edges = Vec::new();
         for row in rows {
-            edges.push(row?.into_edge()?);
+            edges.push(decode(row?)?);
         }
         Ok(edges)
     }
@@ -167,7 +174,8 @@ impl KnowledgeGraphStorage {
     ///
     /// Returns `Ok(())` even if the edge did not exist (idempotent delete).
     pub fn delete_edge(&self, from: ObjectId, to: ObjectId, edge_type: &str) -> Result<()> {
-        Self::delete_edge_on(&self.conn.lock(), from, to, edge_type)
+        Self::delete_edge_on(&self.conn.lock(), from, to, edge_type)?;
+        Ok(())
     }
 
     pub(super) fn delete_edge_on(
@@ -175,7 +183,7 @@ impl KnowledgeGraphStorage {
         from: ObjectId,
         to: ObjectId,
         edge_type: &str,
-    ) -> Result<()> {
+    ) -> Result<usize> {
         conn.execute(
             "DELETE FROM edges WHERE source_id = ?1 AND target_id = ?2 AND edge_type = ?3",
             params![
@@ -184,7 +192,6 @@ impl KnowledgeGraphStorage {
                 edge_type,
             ],
         )
-        .context("Failed to delete edge")?;
-        Ok(())
+        .context("Failed to delete edge")
     }
 }
