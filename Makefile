@@ -81,6 +81,8 @@ help:
 	@printf '%s\n' '  make inference-fabric            Run live inference baseline (see BUILD.md)'
 	@printf '%s\n' '  make inference-fabric-test       Test baseline measurement logic offline'
 	@printf '%s\n' '  make test-owned-embedding        Run private cached CPU embedding proof (see BUILD.md)'
+	@printf '%s\n' '  make test-owned-vulkan-chat      Run cached Strix Halo Vulkan chat proof (see BUILD.md)'
+	@printf '%s\n' '  make test-owned-vulkan-fixtures  Test Vulkan evidence rejection offline'
 	@printf '%s\n' '  make test-desktop-cpu-chat       Run private cached desktop CPU routing proof (see BUILD.md)'
 	@printf '%s\n' '  make test-desktop-cpu-embedding  Run the combined private cached desktop CPU proof'
 	@printf '%s\n' '  make test-native-cpu-turn-seam  Test the staged CPU chat/search seam offline'
@@ -158,9 +160,12 @@ test-isolated-retirement:
 test-owned-chat:
 	$(call run_silent,private owned CPU chat proof,bash scripts/test-owned-chat.sh $(CARGO) test --offline --locked -p u-forge-core --lib private_pinned_owned_chat_proof -- --ignored --nocapture --test-threads=1)
 
-.PHONY: test-owned-vulkan-fixtures
+.PHONY: test-owned-vulkan-fixtures test-owned-vulkan-chat
 test-owned-vulkan-fixtures:
 	$(call run_tests,owned Vulkan evidence fixtures,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --lib lemonade::vulkan_proof)
+
+test-owned-vulkan-chat:
+	$(call run_silent,private owned Vulkan chat proof,bash scripts/test-owned-vulkan-chat.sh $(CARGO) test --offline --locked -p u-forge-core --lib private_pinned_owned_vulkan_chat_proof -- --ignored --nocapture --test-threads=1)
 
 .PHONY: test-owned-embedding
 test-owned-embedding:

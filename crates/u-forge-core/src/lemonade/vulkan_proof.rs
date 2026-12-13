@@ -4,6 +4,8 @@
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 
+mod live;
+
 const PCI: &str = "0000:c3:00.0";
 const DEVICE: &str = "Vulkan0";
 const CONTEXT: u64 = 2048;
@@ -82,7 +84,7 @@ struct ChatFrames {
     id: Option<String>,
     text_frames: u64,
     finish: bool,
-    usage: bool,
+    usage: Option<(u64, u64)>,
     done: bool,
 }
 
@@ -108,7 +110,10 @@ impl ChatFrames {
     fn frame(&mut self, data: &[u8], checkpoint: &str) -> Result<()> {
         ensure!(!self.done, "duplicate or trailing SSE frame");
         if data == b"[DONE]" {
-            ensure!(self.finish && self.usage, "[DONE] without finish and usage");
+            ensure!(
+                self.finish && self.usage.is_some(),
+                "[DONE] without finish and usage"
+            );
             self.done = true;
             return Ok(());
         }
@@ -129,7 +134,10 @@ impl ChatFrames {
         let choices = frame["choices"].as_array().context("missing SSE choices")?;
         match choices.as_slice() {
             [] => {
-                ensure!(self.finish && !self.usage, "unexpected or duplicate usage");
+                ensure!(
+                    self.finish && self.usage.is_none(),
+                    "unexpected or duplicate usage"
+                );
                 let usage = &frame["usage"];
                 let prompt = usage["prompt_tokens"]
                     .as_u64()
@@ -145,7 +153,7 @@ impl ChatFrames {
                         }),
                     "chat did not fit the fixed context/token budget"
                 );
-                self.usage = true;
+                self.usage = Some((prompt, generated));
             }
             [choice] => {
                 ensure!(!self.finish && frame.get("usage").is_none() && choice["index"] == 0);
@@ -157,15 +165,14 @@ impl ChatFrames {
                         .keys()
                         .all(|key| matches!(key.as_str(), "role" | "content"))
                 );
-                if let Some(content) = delta.get("content").filter(|v| !v.is_null()) {
-                    if !content
+                if let Some(content) = delta.get("content").filter(|v| !v.is_null())
+                    && !content
                         .as_str()
                         .context("invalid text delta")?
                         .trim()
                         .is_empty()
-                    {
-                        self.text_frames += 1;
-                    }
+                {
+                    self.text_frames += 1;
                 }
                 match choice.get("finish_reason") {
                     Some(Value::Null) => {}
@@ -182,12 +189,12 @@ impl ChatFrames {
     }
 
     // Called only after a successful, explicitly chunk-framed HTTP body end.
-    fn complete(self) -> Result<()> {
+    fn complete(self) -> Result<(u64, u64)> {
         ensure!(
             self.done && self.buffer.is_empty(),
             "no complete SSE terminal"
         );
-        Ok(())
+        self.usage.context("no usage on complete SSE stream")
     }
 }
 
@@ -267,14 +274,14 @@ fn chat_rejects_wrong_model_wrong_generation_and_incomplete_terminal() {
     );
     let terminal = "data: [DONE]\n\n";
     let good = format!("{text}{finish}{usage}{terminal}");
-    let check = |wire: &str| -> Result<()> {
+    let check = |wire: &str| -> Result<(u64, u64)> {
         let mut stream = ChatFrames::default();
         for chunk in wire.as_bytes().chunks(31) {
             stream.push(chunk, "/fixture.gguf")?;
         }
         stream.complete()
     };
-    check(&good).unwrap();
+    assert_eq!(check(&good).unwrap(), (37, 1));
     for rejected in [
         good.replace("/fixture.gguf", "/wrong.gguf"),
         format!(
