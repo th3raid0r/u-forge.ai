@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     path::Path,
     sync::{
@@ -199,24 +199,27 @@ fn serve_request(
     stream
         .set_read_timeout(Some(Duration::from_secs(2)))
         .unwrap();
-    let mut bytes = Vec::new();
-    let mut buffer = [0_u8; 8192];
-    loop {
-        let read = stream.read(&mut buffer).unwrap_or(0);
-        if read == 0 {
+    let mut reader = BufReader::new(&mut stream);
+    let mut request = String::new();
+    if reader.read_line(&mut request).unwrap_or(0) == 0 {
+        return;
+    }
+    let mut length = 0;
+    for header in reader.by_ref().lines().map_while(Result::ok) {
+        if header.is_empty() {
             break;
         }
-        bytes.extend_from_slice(&buffer[..read]);
-        if bytes.windows(4).any(|window| window == b"\r\n\r\n") {
-            break;
+        if let Some((key, value)) = header.split_once(':')
+            && key.eq_ignore_ascii_case("content-length")
+        {
+            length = value.trim().parse().unwrap();
         }
     }
-    let request = String::from_utf8_lossy(&bytes);
-    let mut parts = request
-        .lines()
-        .next()
-        .unwrap_or_default()
-        .split_whitespace();
+    let mut payload = vec![0; length];
+    if reader.read_exact(&mut payload).is_err() {
+        return;
+    }
+    let mut parts = request.split_whitespace();
     let method = parts.next().unwrap_or_default();
     let path = parts.next().unwrap_or_default().to_string();
     requests.lock().push(path.clone());
@@ -225,11 +228,19 @@ fn serve_request(
     max_in_flight.fetch_max(active, Ordering::AcqRel);
     thread::sleep(Duration::from_millis(15));
     let endpoint = path.split('?').next().unwrap();
-    let (status, body) = if let Some(response) = responses.lock().get(endpoint).cloned() {
+    let override_response = responses.lock().get(endpoint).cloned();
+    let (status, body) = if let Some(response) = override_response {
         match response {
             Some(body) => ("200 OK", body),
             None => ("503 Service Unavailable", "fixture discovery failed".into()),
         }
+    } else if method == "POST" && endpoint == "/v1/load" {
+        let catalog = responses
+            .lock()
+            .get("/v1/models")
+            .cloned()
+            .unwrap_or_else(|| Some(response_body(configured, "GET", "/v1/models")));
+        load_response(&payload, catalog.as_deref())
     } else if method == "POST" && path == "/v1/pull" {
         (
             "503 Service Unavailable",
@@ -244,6 +255,38 @@ fn serve_request(
         body.len(),
     );
     let _ = stream.write_all(response.as_bytes());
+}
+
+// A completed load must identify the exact registration the client selected.
+// An empty success would leave the shared serving owner uncertain across tests.
+fn load_response(payload: &[u8], catalog: Option<&str>) -> (&'static str, String) {
+    use serde_json::{Value, json};
+    let request: Value = serde_json::from_slice(payload).unwrap();
+    let name = request["model_name"].as_str().unwrap();
+    let catalog: Value = catalog
+        .map(|body| serde_json::from_str(body).unwrap())
+        .unwrap_or_default();
+    if let Some(row) = catalog["data"].as_array().and_then(|rows| {
+        rows.iter()
+            .find(|row| row["id"] == name && row["downloaded"] == true)
+    }) {
+        return (
+            "200 OK",
+            json!({
+                "status": "success", "model_name": row["id"],
+                "recipe": row["recipe"], "checkpoint": row["checkpoint"]
+            })
+            .to_string(),
+        );
+    }
+    (
+        "404 Not Found",
+        json!({"error": {
+            "message": format!("Model '{name}' was not found."), "param": "model",
+            "type": "model_not_found", "code": "model_not_found", "requested_model": name
+        }})
+        .to_string(),
+    )
 }
 
 fn response_body(configured: bool, method: &str, path: &str) -> String {
