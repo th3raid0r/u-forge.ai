@@ -45,9 +45,13 @@ stage does not renew the wait for HQ or reranking. Unbound search cannot borrow
 a retained turn. No limit here grants any overlap with conflicting generation.
 
 One decoded result with invalid shape may fail the job or trigger the existing
-bounded retry/fallback. An unconfirmed operation (including an undecodable or
-non-success HTTP response) instead fences further conflicting service. A
-connection failure before dispatch does not require a drain. The ordinary
+bounded retry/fallback. A complete, correlated [Lemonade load refusal](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/server/services/model_loader.cpp#L111-L266)
+(missing or unsupported model, residency conflict, pinned slots or explicit
+pre-start refusal) makes that model unavailable without retry or fencing.
+Require the expected status, error type, code, model parameter and requested
+model on the same load exchange. Other non-success or undecodable responses
+remain unconfirmed and fence conflicting service. A connection failure
+before dispatch does not require a drain. The ordinary
 adapter has no authoritative recovery signal for an ambiguous on-wire request;
 it does not clear a fence on a health read, queue rebuild or timer.
 

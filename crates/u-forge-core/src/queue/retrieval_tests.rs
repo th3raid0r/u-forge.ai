@@ -137,10 +137,14 @@ struct Request {
 }
 
 impl Request {
-    async fn reply(mut self, body: Value) {
+    async fn reply(self, body: Value) {
+        self.reply_status("200 OK", body).await;
+    }
+
+    async fn reply_status(mut self, status: &str, body: Value) {
         let body = body.to_string();
         self.socket.write_all(format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()
         ).as_bytes()).await.unwrap();
     }
 
@@ -671,6 +675,125 @@ async fn abandoned_load_drains_without_issuing_a_probe() {
     assert_eq!(probe.body["model"], "new");
     probe.vector("new", 2.0).await;
     replacement.await.unwrap();
+}
+
+#[tokio::test]
+async fn missing_registration_retires_the_load_without_fencing_other_work_or_retrying() {
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    let service = Service::new().await;
+    let rank = service
+        .queue(Capability::Reranking, "user.rank", "llamacpp")
+        .await;
+    let refuse = async |model: &str, status: &str, code: &str, message: &str| {
+        service
+            .next("GET /v1/health")
+            .await
+            .reply(json!({"all_models_loaded":[]}))
+            .await;
+        let load = service.next("POST /v1/load").await;
+        assert_eq!(load.body["model_name"], model);
+        load.reply_status(
+            status,
+            json!({"error":{
+                "message":message, "param":"model",
+                "type":code, "code":code, "requested_model":model
+            }}),
+        )
+        .await;
+    };
+    let refusals = [
+        (
+            "409 Conflict",
+            "slots_pinned_error",
+            "All loaded models are pinned",
+        ),
+        (
+            "409 Conflict",
+            "router_residency_conflict",
+            "Routing residency conflict: NPU occupied",
+        ),
+        (
+            "400 Bad Request",
+            "model_load_refused",
+            "Model load refused: unsupported GGUF type",
+        ),
+        (
+            "404 Not Found",
+            "model_not_supported",
+            "Model 'user.rank' is not available on this system.",
+        ),
+        (
+            "404 Not Found",
+            "model_not_found",
+            "Model 'user.rank' was not found.",
+        ),
+    ];
+    for (status, code, message) in refusals {
+        let job = rank.submit_rerank("query", vec!["doc".into()], None);
+        refuse("user.rank", status, code, message).await;
+        assert!(matches!(
+            job.await,
+            Err(InferenceError::CapabilityUnavailable { .. })
+        ));
+    }
+    assert_eq!(rank.stats().counters.unavailable, refusals.len() as u64);
+
+    // A replacement standard queue must actually dispatch a healthy batch.
+    let mut build = Box::pin(service.queue(Capability::Embedding, "user.standard", "flm"));
+    assert!(futures::poll!(&mut build).is_pending());
+    service
+        .next("GET /v1/health")
+        .await
+        .reply(json!({"all_models_loaded":[]}))
+        .await;
+    service
+        .next("POST /v1/load")
+        .await
+        .loaded("user.standard", "flm")
+        .await;
+    service
+        .next("POST /v1/embeddings")
+        .await
+        .vector("user.standard", 1.0)
+        .await;
+    let queue = build.await;
+    let mut batch = Box::pin(queue.embed_many(vec!["tail".into()]));
+    assert!(futures::poll!(&mut batch).is_pending());
+    service
+        .next("GET /v1/health")
+        .await
+        .reply(json!({"all_models_loaded":[{
+            "model_name":"user.standard", "checkpoint":"weights", "device":"npu",
+            "recipe":"flm", "recipe_options":{"ctx_size":2048}
+        }]}))
+        .await;
+    service
+        .next("POST /v1/embeddings")
+        .await
+        .vector("user.standard", 2.0)
+        .await;
+    assert_eq!(batch.await.unwrap(), vec![vec![2.0]]);
+
+    // Unlike rerank, bulk normally retries provider failures. Removing
+    // this registration must not schedule a retry or singleton fallback.
+    let mut removed = Box::pin(queue.embed_many(vec!["first".into(), "second".into()]));
+    assert!(futures::poll!(&mut removed).is_pending());
+    refuse(
+        "user.standard",
+        "404 Not Found",
+        "model_not_found",
+        "Model 'user.standard' was not found.",
+    )
+    .await;
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(2), removed)
+            .await
+            .unwrap(),
+        Err(InferenceError::CapabilityUnavailable { .. })
+    ));
+    assert_eq!(queue.stats().counters.retries, 0);
+    assert_eq!(queue.stats().counters.unavailable, 1);
+    assert!(futures::poll!(Box::pin(service.0.accept())).is_pending());
 }
 
 #[tokio::test]

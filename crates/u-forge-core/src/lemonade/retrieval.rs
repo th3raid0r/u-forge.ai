@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use super::{
     LemonadeHealth, ModelLoadOptions, SelectedModel,
-    client::LemonadeHttpClient,
+    client::{LemonadeHttpClient, MAX_ERROR_BODY_BYTES},
     load::{LoadRequest, build_llamacpp_args, inferred_recipe},
     runtime::{LoadedProfileKey, health_matches},
     selector::chat_device_slot,
@@ -108,7 +108,17 @@ impl RetrievalProfile {
         }
         let body = LoadRequest::for_recipe(model, &key.recipe, &key.load_options);
         exchange(session, "load", TimeoutClass::ModelActivation, async {
-            let response: serde_json::Value = client.post_model_load(&body).await?;
+            let (response, url) = client.post_model_load_response(&body).await?;
+            if !response.status().is_success() {
+                // Settlement is distinct from success: only a complete,
+                // correlated refusal ends the claim without a fence or retry.
+                anyhow::ensure!(response.url() == &reqwest::Url::parse(&url)?);
+                validate_load_refusal(response, model).await?;
+                return Ok(Err(InferenceError::CapabilityUnavailable {
+                    capability: "requested Lemonade model",
+                }));
+            }
+            let response: serde_json::Value = response.json().await?;
             anyhow::ensure!(
                 response["status"] == "success"
                     && response["model_name"] == model
@@ -120,10 +130,49 @@ impl RetrievalProfile {
                     && response.get("error").is_none(),
                 "Lemonade did not acknowledge the selected retrieval profile"
             );
-            Ok(())
+            Ok(Ok(()))
         })
-        .await
+        .await?
     }
+}
+
+/// Lemonade v2026.50.10 ModelLoader::write_load_error. Neither a generic
+/// OpenAI error nor a load *failure* establishes pre-execution refusal.
+async fn validate_load_refusal(mut response: reqwest::Response, model: &str) -> anyhow::Result<()> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Envelope {
+        error: Refusal,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Refusal {
+        requested_model: String,
+        param: String,
+        r#type: String,
+        code: String,
+        message: String,
+    }
+
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        anyhow::ensure!(chunk.len() <= MAX_ERROR_BODY_BYTES - bytes.len());
+        bytes.extend_from_slice(&chunk);
+    }
+    let Envelope { error } = serde_json::from_slice(&bytes)?;
+    anyhow::ensure!(
+        error.requested_model == model
+            && error.param == "model"
+            && error.r#type == error.code
+            && !error.message.is_empty()
+            && matches!(
+                (response.status().as_u16(), error.code.as_str()),
+                (404, "model_not_found" | "model_not_supported")
+                    | (409, "router_residency_conflict" | "slots_pinned_error")
+                    | (400, "model_load_refused")
+            )
+    );
+    Ok(())
 }
 
 /// One dispatch arm per synchronous POST. Only a decoded operation response
@@ -141,7 +190,7 @@ pub(super) async fn exchange<T: Send, U>(
             let response = request.await;
             tracing::debug!(
                 operation,
-                success = response.is_ok(),
+                decoded = response.is_ok(),
                 service_us = started.elapsed().as_micros() as u64,
                 "Lemonade retrieval exchange"
             );
@@ -189,6 +238,77 @@ mod tests {
     };
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn uncorrelated_or_incomplete_load_errors_still_fence_replacements() {
+        let refusal = serde_json::json!({"error":{
+            "type":"model_not_found", "code":"model_not_found", "param":"model",
+            "requested_model":"user.rank", "message":"Model 'user.rank' was not found."
+        }});
+        let mut other = refusal.clone();
+        other["error"]["requested_model"] = "user.other".into();
+        let mut ambiguous = refusal.clone();
+        ambiguous["error"]["type"] = "model_load_error".into();
+        let mut failed = ambiguous.clone();
+        failed["error"]["code"] = "model_load_error".into();
+        let mut oversized = refusal.clone();
+        oversized["error"]["message"] = "x".repeat(MAX_ERROR_BODY_BYTES).into();
+        for (status, body, truncated) in [
+            ("500 Internal Server Error", failed, false),
+            ("404 Not Found", oversized, false),
+            ("404 Not Found", other, false),
+            ("404 Not Found", ambiguous, false),
+            ("502 Bad Gateway", refusal.clone(), false),
+            // Even a syntactically complete prefix is not the complete body.
+            ("404 Not Found", refusal, true),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let connection = Arc::new(
+                LemonadeConnection::with_credentials(
+                    &format!("http://{}/v1", listener.local_addr().unwrap()),
+                    LemonadeOwnership::External,
+                    None,
+                    None,
+                    LemonadeTimeouts::default(),
+                )
+                .unwrap(),
+            );
+            let owner = FabricAdmission::default();
+            let serving = ServingAdmission::fixture(&connection, owner.clone());
+            let client = LemonadeHttpClient::from_connection(connection.clone());
+            let token = CancellationToken::new();
+            let mut request = Box::pin(serving.run_owned_exclusive(&token, move |session| {
+                Box::pin(async move {
+                    RetrievalProfile::inferred("user.rank", &ModelLoadOptions::default())
+                        .activate(session, &client, "user.rank")
+                        .await
+                })
+            }));
+            assert!(futures::poll!(&mut request).is_pending());
+            let (mut peer, _) = listener.accept().await.unwrap();
+            let mut input = [0; b"POST /v1/load ".len()];
+            peer.read_exact(&mut input).await.unwrap();
+            assert_eq!(&input, b"POST /v1/load ");
+            let length = body.to_string().len() + usize::from(truncated);
+            let reply = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+            );
+            peer.write_all(reply.as_bytes()).await.unwrap();
+            drop(peer);
+            assert!(matches!(
+                request.await,
+                Err(InferenceError::FabricUncertain)
+            ));
+            let replacement = ServingAdmission::fixture(&connection, owner);
+            assert!(matches!(
+                replacement
+                    .owner()
+                    .admit_exclusive(replacement.claim(), &token)
+                    .await,
+                Err(InferenceError::FabricUncertain)
+            ));
+        }
+    }
 
     #[tokio::test]
     async fn truncated_service_reply_fences_before_a_replacement_can_dispatch() {
