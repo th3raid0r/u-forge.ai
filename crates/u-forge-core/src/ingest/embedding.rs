@@ -847,12 +847,17 @@ mod tests {
 
     fn counting_queue(provider: &Arc<CountingEmbeddingProvider>) -> InferenceQueue {
         InferenceQueueBuilder::new()
-            .with_provider(BuiltProvider {
-                name: "counting-embed".into(),
-                capability: Capability::Embedding,
-                provider: ProviderSlot::Embedding(provider.clone()),
-                weight: 100,
-            })
+            .with_providers(
+                ["primary", "compatible alternative"]
+                    .into_iter()
+                    .map(|name| BuiltProvider {
+                        name: name.into(),
+                        capability: Capability::Embedding,
+                        provider: ProviderSlot::Embedding(provider.clone()),
+                        weight: 100,
+                    })
+                    .collect(),
+            )
             .build()
     }
 
@@ -1110,6 +1115,63 @@ mod tests {
             (1, 0, 1)
         );
         assert_eq!(graph.get_stats().unwrap().embedded_count, 0);
+    }
+
+    #[tokio::test]
+    async fn rechunk_batches_the_hq_tail_without_publishing_standard_on_supersession() {
+        let (graph, _tmp) = make_graph();
+        let node = ObjectBuilder::location("New harbor".into())
+            .add_to_graph(&graph)
+            .unwrap();
+        let old = graph
+            .add_text_chunk(node, "Original reef".into(), ChunkType::Description)
+            .unwrap()[0];
+        let standard = make_embed_queue();
+        let old_vector = vec![1.0; EMBEDDING_DIMENSIONS];
+        graph
+            .upsert_chunk_embedding(standard.embedding_space().unwrap(), old, &old_vector)
+            .unwrap();
+        let cancellation = CancellationToken::new();
+        let started = Arc::new(Semaphore::new(0));
+        let release = Arc::new(Semaphore::new(0));
+        let hq = InferenceQueueBuilder::new()
+            .with_provider(BuiltProvider {
+                name: "delayed HQ batch".into(),
+                capability: Capability::Embedding,
+                provider: ProviderSlot::Embedding(Arc::new(LateEmbeddingProvider {
+                    dimensions: HIGH_QUALITY_EMBEDDING_DIMENSIONS,
+                    started: started.clone(),
+                    release: release.clone(),
+                    cancellation: Some(cancellation.clone()),
+                })),
+                weight: 100,
+            })
+            .build();
+        let observe_hq = async {
+            tokio::time::timeout(std::time::Duration::from_secs(2), started.acquire())
+                .await
+                .expect("HQ tail must enter the batch endpoint")
+                .unwrap()
+                .forget();
+            assert_eq!(standard.stats().counters.succeeded, 1);
+            assert_eq!(graph.get_text_chunks(node).unwrap()[0].id, old);
+            assert_eq!(graph.get_stats().unwrap().embedded_hq_count, 0);
+            release.add_permits(1); // The fixture supersedes before returning a vector.
+        };
+        let (outcome, ()) = tokio::join!(
+            rechunk_and_embed_with_cancellation(&graph, &standard, Some(&hq), node, cancellation),
+            observe_hq,
+        );
+        assert!(matches!(
+            outcome
+                .unwrap_err()
+                .downcast_ref::<crate::queue::InferenceError>(),
+            Some(crate::queue::InferenceError::Superseded)
+        ));
+        assert_eq!(graph.search_chunks_fts("reef", 5).unwrap()[0].0, old);
+        let stats = graph.get_stats().unwrap();
+        assert_eq!((stats.embedded_count, stats.embedded_hq_count), (1, 0));
+        assert_eq!(hq.stats().counters.superseded, 1);
     }
 
     #[tokio::test]
