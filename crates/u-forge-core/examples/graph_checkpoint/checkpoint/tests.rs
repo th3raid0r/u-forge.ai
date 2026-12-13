@@ -1,3 +1,5 @@
+mod legacy;
+
 use super::*;
 use tempfile::tempdir;
 use u_forge_core::{

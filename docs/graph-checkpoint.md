@@ -65,7 +65,11 @@ live `knowledge.db` as a backup. A committed edit can still be in the WAL.
 - Restore only a complete checkpoint into a **new** world directory. Reject a
   missing or unsupported manifest, a changed image or inconsistent settings.
   Publish `knowledge.db` only after validation. Discard interrupted output;
-  retry with a new path. No automatic cutover, migration, retention or repair.
+  retry with a new path. No automatic cutover, retention or repair. The
+  staged copy passes through the ordinary graph opener, including its
+  [ordered graph migrations](../ARCHITECTURE.md#opening-and-upgrading-a-world).
+  Use the **old** build for the pre-change recovery drill and rollback;
+  the checkpoint manifest version is independent of SQLite `user_version`.
 
 ## Tested boundary
 
@@ -77,6 +81,11 @@ chunks, positions, a pending import ticket, both vector lanes with synthetic
 inputs and FTS hits by chunk and owner ID. One edit exists only in the WAL;
 a later commit during a different snapshot is excluded. Interruption is
 injected between real SQLite backup steps in both directions.
+
+The migration fixture additionally restores an unversioned `35eac3e` graph
+with WAL-only notes, sparse chunk rowids, both vector lanes and a pending
+ticket. It checks that only the copy upgrades, exercises `VACUUM` on that
+copy, then reopens and retries the ticket without a server.
 
 The drill does not qualify power-loss behavior, network filesystems, future
 storage versions, semantic model compatibility or application-wide consistency.

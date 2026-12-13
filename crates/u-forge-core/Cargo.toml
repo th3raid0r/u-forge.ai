@@ -12,6 +12,7 @@ categories = ["games", "text-processing"]
 [dependencies]
 # Database and storage (SQLite — no C++ compiler required)
 rusqlite = { version = "0.40.1", features = ["bundled", "vtab"] }
+rusqlite_migration = "=2.6.0"
 sqlite-vec = "0.1.9"
 
 # Serialization

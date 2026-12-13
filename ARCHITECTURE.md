@@ -63,6 +63,25 @@ path-like argument. Creates `<db_path>/knowledge.db` automatically.
 
 Single SQLite database file via `rusqlite` with the `bundled` feature — no system SQLite required. `parking_lot::Mutex` wraps the connection; no async locking.
 
+### Opening and upgrading a world
+
+SQLite `user_version` belongs to `rusqlite_migration` for `knowledge.db`.
+An empty version-zero database starts at the frozen baseline. An existing
+version-zero world must match the complete `35eac3e` catalog, including the
+pending-import journal, triggers, FTS and both vec0 definitions, and have
+both stored widths. Missing metadata is not inferred. The baseline step (1)
+and explicit chunk identity/ownership step (2) commit together. Only version
+2 with the recognized catalog can reopen as current. Unknown, incomplete or
+newer schemas stop without attempted repair. Connection pragmas, sqlite-vec
+registration and embedding compatibility are separate from ordered DDL.
+
+Before upgrading, follow the [offline recovery drill](docs/graph-checkpoint.md)
+with the old build. Keep the original and its sealed checkpoint. Open only a
+disposable restored copy with the new build. Roll back by restoring with the
+old build to another fresh directory, **not** by opening upgraded data with
+older code. The migration copies chunk rowids verbatim and does not rebuild
+indexes or repair any pre-existing inconsistency.
+
 ### Tables
 
 **`nodes`**
@@ -84,9 +103,10 @@ UNIQUE(source_id, target_id, edge_type)
 
 **`chunks`**
 ```
-id TEXT PRIMARY KEY, object_id TEXT REFERENCES nodes(id) ON DELETE CASCADE,
-chunk_type TEXT NOT NULL, content TEXT NOT NULL, token_count INTEGER DEFAULT 0,
-created_at TEXT NOT NULL
+rowid INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE,
+object_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+chunk_type TEXT NOT NULL, content TEXT NOT NULL, token_count INTEGER NOT NULL,
+created_at TEXT NOT NULL, projection_slot INTEGER, UNIQUE(object_id, projection_slot)
 ```
 
 **`schemas`** — `name TEXT PRIMARY KEY, definition TEXT NOT NULL` (JSON)
@@ -126,7 +146,7 @@ equal widths alone do not make existing vectors reusable.
 
 - `ON DELETE CASCADE` on both `edges` and `chunks` — node deletion is a single `DELETE FROM nodes WHERE id = ?`; the database removes all dependent rows automatically. O(log N), not O(N).
 - Edge uniqueness `UNIQUE(source_id, target_id, edge_type)` replaces old manual adjacency-list deduplication.
-- `ON CONFLICT DO UPDATE` on `chunks` — preserves the implicit SQLite `rowid` that `chunks_fts` references. Do not use `INSERT OR REPLACE` on chunks.
+- `ON CONFLICT DO UPDATE` on `chunks` — preserves the explicit SQLite `rowid` that `chunks_fts` and both vector lanes reference. Do not use `INSERT OR REPLACE` on chunks.
 - `ON CONFLICT(id) DO UPDATE` on `nodes` preserves dependent edges and chunks. Do not use `INSERT OR REPLACE`: SQLite deletes the conflicting row before inserting its replacement, so the delete activates foreign-key cascades even though dependents reference the node by UUID rather than rowid.
 - Chunk size: `add_text_chunk` splits at word boundaries into ≤350-token pieces (`MAX_CHUNK_TOKENS`). Uses `len.div_ceil(3)` heuristic (≈ 1,050 chars per chunk). Guards against the llamacpp 512-token batch limit.
 - All complex fields (tags, properties, metadata) stored as JSON text. UUIDs as hyphenated `TEXT`. Datetimes as RFC 3339 `TEXT`.

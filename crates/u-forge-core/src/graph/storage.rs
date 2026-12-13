@@ -24,125 +24,7 @@ use std::path::Path;
 use std::sync::{Arc, Once};
 use tracing::{debug, warn};
 
-// ─── SQL schema ───────────────────────────────────────────────────────────────
-
-fn sql_schema(embedding_dimensions: usize, high_quality_embedding_dimensions: usize) -> String {
-    format!(
-        r#"
-PRAGMA journal_mode=WAL;
-PRAGMA foreign_keys=ON;
-
-CREATE TABLE IF NOT EXISTS nodes (
-    id          TEXT PRIMARY KEY,
-    object_type TEXT NOT NULL,
-    schema_name TEXT,
-    name        TEXT NOT NULL,
-    properties  TEXT NOT NULL DEFAULT '{{}}',
-    created_at  TEXT NOT NULL,
-    updated_at  TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS edges (
-    source_id  TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-    target_id  TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-    edge_type  TEXT NOT NULL,
-    weight     REAL NOT NULL DEFAULT 1.0,
-    metadata   TEXT NOT NULL DEFAULT '{{}}',
-    created_at TEXT NOT NULL,
-    UNIQUE(source_id, target_id, edge_type)
-);
-
--- Only indexed imports enqueue work. A new ticket invalidates older snapshots
--- even when an object is dirtied again while another importer flattens it.
-CREATE TABLE IF NOT EXISTS pending_import_index (
-    object_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
-    ticket BLOB NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS chunks (
-    id          TEXT PRIMARY KEY,
-    object_id   TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-    chunk_type  TEXT NOT NULL,
-    content     TEXT NOT NULL,
-    token_count INTEGER NOT NULL,
-    created_at  TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS schemas (
-    name       TEXT PRIMARY KEY,
-    definition TEXT NOT NULL
-);
-
-CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
-    content,
-    content='chunks',
-    content_rowid='rowid'
-);
-
-CREATE INDEX IF NOT EXISTS idx_nodes_type      ON nodes(object_type);
-CREATE INDEX IF NOT EXISTS idx_nodes_name      ON nodes(object_type, name);
-CREATE INDEX IF NOT EXISTS idx_nodes_name_only ON nodes(name);
-CREATE INDEX IF NOT EXISTS idx_edges_source    ON edges(source_id);
-CREATE INDEX IF NOT EXISTS idx_edges_target    ON edges(target_id);
-CREATE INDEX IF NOT EXISTS idx_chunks_object   ON chunks(object_id);
-
-CREATE TRIGGER IF NOT EXISTS chunks_ai AFTER INSERT ON chunks BEGIN
-    INSERT INTO chunks_fts(rowid, content) VALUES (new.rowid, new.content);
-END;
-CREATE TRIGGER IF NOT EXISTS chunks_ad AFTER DELETE ON chunks BEGIN
-    INSERT INTO chunks_fts(chunks_fts, rowid, content) VALUES('delete', old.rowid, old.content);
-END;
-CREATE TRIGGER IF NOT EXISTS chunks_au AFTER UPDATE ON chunks BEGIN
-    INSERT INTO chunks_fts(chunks_fts, rowid, content) VALUES('delete', old.rowid, old.content);
-    INSERT INTO chunks_fts(rowid, content) VALUES (new.rowid, new.content);
-END;
-
--- ── ANN vector search (sqlite-vec) ────────────────────────────────────────────
--- Each row maps a chunk rowid → its configured-dim embedding (cosine distance).
--- Rows are inserted explicitly via upsert_chunk_embedding(); not every chunk
--- has a vector immediately after creation (embeddings are populated async).
-CREATE VIRTUAL TABLE IF NOT EXISTS chunks_vec USING vec0(
-    embedding float[{embedding_dimensions}] distance_metric=cosine
-);
-
--- Keep chunks_vec clean when a chunk is hard-deleted (via cascade or directly).
-CREATE TRIGGER IF NOT EXISTS chunks_vec_ad AFTER DELETE ON chunks BEGIN
-    DELETE FROM chunks_vec WHERE rowid = old.rowid;
-END;
-
--- ── UI layout positions ────────────────────────────────────────────────────────
--- Persists node canvas positions from the graph view UI.
--- ON DELETE CASCADE keeps this table clean when nodes are removed.
-CREATE TABLE IF NOT EXISTS node_positions (
-    node_id        TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
-    x              REAL NOT NULL,
-    y              REAL NOT NULL,
-    layout_version INTEGER NOT NULL DEFAULT 1
-);
-
--- ── High-quality ANN vector search (sqlite-vec) ─────────────────────────────
--- Configured high-quality index for embedding models (e.g. Qwen3-Embedding-8B-GGUF).
--- Populated only when high_quality_embedding is enabled in config.
-CREATE VIRTUAL TABLE IF NOT EXISTS chunks_vec_hq USING vec0(
-    embedding float[{high_quality_embedding_dimensions}] distance_metric=cosine
-);
-
-CREATE TRIGGER IF NOT EXISTS chunks_vec_hq_ad AFTER DELETE ON chunks BEGIN
-    DELETE FROM chunks_vec_hq WHERE rowid = old.rowid;
-END;
-
--- ── Embedding schema metadata ─────────────────────────────────────────────────
--- Records the dimensionality baked into each vec0 virtual table at creation
--- time.  On open, KnowledgeGraphStorage compares these stored values against
--- the configured dimensions and returns EmbeddingDimensionMismatch if they
--- diverge — making a model-change failure loud rather than silently corrupt.
-CREATE TABLE IF NOT EXISTS schema_metadata (
-    key   TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-);
-"#
-    )
-}
+mod migrations;
 
 // ─── Constants & process-level init ───────────────────────────────────────────
 
@@ -460,45 +342,25 @@ impl RawEdgeRow {
 
 // ─── Internal helpers ─────────────────────────────────────────────────────────
 
-/// Verify — or initialise — the embedding dimension records in `schema_metadata`.
-///
-/// For each `(table_name, expected_dims)` pair:
-/// * If no record exists → insert `expected_dims` (first open after schema creation).
-/// * If a record exists and matches → OK.
-/// * If a record exists but differs → return [`EmbeddingDimensionMismatch`].
-fn check_or_init_embedding_dims(conn: &Connection, checks: &[(&str, usize)]) -> Result<()> {
+/// Existing widths must match before migration. Never infer a missing width.
+fn check_embedding_dims(conn: &Connection, checks: &[(&str, usize)]) -> Result<()> {
     for &(table, expected) in checks {
         let key = format!("{table}_dims");
-        let stored: Option<String> = conn
+        let value: String = conn
             .query_row(
                 "SELECT value FROM schema_metadata WHERE key = ?1",
                 params![key],
                 |r| r.get(0),
             )
-            .optional()
-            .with_context(|| format!("Failed to query schema_metadata for {key}"))?;
-
-        match stored {
-            None => {
-                conn.execute(
-                    "INSERT INTO schema_metadata (key, value) VALUES (?1, ?2)",
-                    params![key, expected.to_string()],
-                )
-                .with_context(|| format!("Failed to write {key} to schema_metadata"))?;
+            .with_context(|| format!("Missing graph metadata: {key}"))?;
+        let stored: usize = value.parse().with_context(|| format!("Invalid {key}"))?;
+        if stored != expected {
+            return Err(EmbeddingDimensionMismatch {
+                table: table.to_string(),
+                stored,
+                expected,
             }
-            Some(s) => {
-                let recorded: usize = s.parse().with_context(|| {
-                    format!("schema_metadata.{key} is not a valid integer: '{s}'")
-                })?;
-                if recorded != expected {
-                    return Err(EmbeddingDimensionMismatch {
-                        table: table.to_string(),
-                        stored: recorded,
-                        expected,
-                    }
-                    .into());
-                }
-            }
+            .into());
         }
     }
     Ok(())
@@ -519,9 +381,7 @@ impl KnowledgeGraphStorage {
     /// Open (or create) the knowledge graph database at `<db_path>/knowledge.db`.
     ///
     /// `db_path` is treated as a directory.  All missing parent directories are
-    /// created automatically.  The full SQLite schema (tables, indexes, FTS5
-    /// virtual table, and triggers) is applied on every open via
-    /// `CREATE … IF NOT EXISTS`, so this method is idempotent.
+    /// created automatically. Only recognized graph schemas can migrate.
     pub fn new(db_path: &Path) -> Result<Self> {
         Self::new_with_embedding_dimensions(
             db_path,
@@ -565,37 +425,35 @@ impl KnowledgeGraphStorage {
 
         let db_file = db_path.join("knowledge.db");
         let open_start = std::time::Instant::now();
-        let conn = Connection::open(&db_file)
+        let mut conn = Connection::open(&db_file)
             .with_context(|| format!("Failed to open SQLite database at {db_file:?}"))?;
         let open_duration_us = open_start.elapsed().as_micros() as u64;
 
-        // Apply WAL mode, FK enforcement, DDL, indexes, FTS triggers, and the
-        // chunks_vec vec0 virtual table in one batch.  `execute_batch` uses
-        // sqlite3_exec internally and ignores result rows from PRAGMA statements.
-        let schema_start = std::time::Instant::now();
-        conn.execute_batch(&sql_schema(
-            embedding_dimensions,
-            high_quality_embedding_dimensions,
-        ))
-        .context("Failed to initialise database schema")?;
-        let schema_duration_us = schema_start.elapsed().as_micros() as u64;
-
-        // Verify (or record) the embedding dimensions baked into each vec0 table.
-        // Returns EmbeddingDimensionMismatch if the model was changed without
-        // recreating the database.
+        conn.execute_batch("PRAGMA foreign_keys=ON")?;
         let dimensions_start = std::time::Instant::now();
         let standard = VectorLane::Standard
             .descriptor(embedding_dimensions, high_quality_embedding_dimensions);
         let high_quality = VectorLane::HighQuality
             .descriptor(embedding_dimensions, high_quality_embedding_dimensions);
-        check_or_init_embedding_dims(
-            &conn,
-            &[
-                (standard.table, standard.expected_dimensions),
-                (high_quality.table, high_quality.expected_dimensions),
-            ],
-        )?;
+        let baseline = migrations::Baseline::read(&conn)?;
+        if baseline != migrations::Baseline::Empty {
+            check_embedding_dims(
+                &conn,
+                &[
+                    (standard.table, standard.expected_dimensions),
+                    (high_quality.table, high_quality.expected_dimensions),
+                ],
+            )?;
+        }
         let dimensions_duration_us = dimensions_start.elapsed().as_micros() as u64;
+        let schema_start = std::time::Instant::now();
+        baseline.migrate(
+            &mut conn,
+            embedding_dimensions,
+            high_quality_embedding_dimensions,
+        )?;
+        conn.execute_batch("PRAGMA journal_mode=WAL")?;
+        let schema_duration_us = schema_start.elapsed().as_micros() as u64;
         tracing::info!(
             db_path = %db_file.display(),
             directory_duration_us,
