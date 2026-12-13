@@ -15,10 +15,10 @@ use u_forge_core::{
     ReasoningControl,
 };
 
-use crate::app_view::routing_activation::{RoutingControl, RoutingPhase};
 use crate::text_field::{TextChanged, TextFieldView};
 use crate::ui::components::{Button, ButtonStyle};
 use crate::ui::theme::UiTheme;
+use u_forge_core::routing_activation::{RoutingControl, RoutingPhase};
 
 mod routing;
 

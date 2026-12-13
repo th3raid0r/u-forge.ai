@@ -1,6 +1,18 @@
 //! Staged direct chat for one source-verified Lemonade HTTP/SSE route.
 
-use std::{sync::Arc, time::Instant};
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "desktop serving cohort not yet isolated")
+)]
+mod routing;
+
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Instant,
+};
 
 use anyhow::{Context, ensure};
 use reqwest::{StatusCode, Version, header};
@@ -19,10 +31,12 @@ use crate::{
         runtime::direct_admission::DirectProfile,
         serving_admission::{
             ServingAdmission,
-            transport::{OnWire, WireOutcome},
+            transport::{OnWire, PolicyDispatch, WireOutcome},
         },
     },
     queue::{CancellationToken, InferenceError, InferenceResult, TimeoutClass},
+    routing_activation::{PreparedRoute, ProfileGeneration, RouteTarget},
+    routing_policy::RouteClass,
 };
 
 /// Not exposed to the desktop or queue yet: they can still register competing
@@ -36,7 +50,10 @@ pub(in crate::lemonade) struct StagedDirectChat {
     profile: Arc<DirectProfile>,
     serving: ServingAdmission,
     trust: DirectTrust,
+    generation: ProfileGeneration,
 }
+
+static NEXT_DIRECT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 impl StagedDirectChat {
     pub(in crate::lemonade) async fn new(
@@ -80,6 +97,7 @@ impl StagedDirectChat {
             profile: Arc::new(profile),
             serving,
             trust,
+            generation: ProfileGeneration(NEXT_DIRECT_GENERATION.fetch_add(1, Ordering::Relaxed)),
         })
     }
 
@@ -105,7 +123,7 @@ impl StagedDirectChat {
         &self,
         token: &CancellationToken,
     ) -> InferenceResult<bool> {
-        self.run(token, None, None).await
+        self.run(token, None, None, None).await
     }
 
     pub(in crate::lemonade) fn start_run(
@@ -113,6 +131,39 @@ impl StagedDirectChat {
         request: ChatRequest,
         gpu: Option<Arc<GpuResourceManager>>,
         cancellation: CancellationToken,
+    ) -> ChatRunHandle {
+        self.start_routed_run(request, gpu, cancellation, None)
+    }
+
+    async fn activate_routed(
+        &self,
+        token: &CancellationToken,
+        policy: PreparedRoute,
+    ) -> InferenceResult<bool> {
+        self.run(token, None, None, Some(policy)).await
+    }
+
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "desktop serving cohort not yet isolated")
+    )]
+    fn identity(&self) -> (RouteTarget, ProfileGeneration) {
+        (
+            RouteTarget {
+                id: self.profile.model().to_owned(),
+                model: self.profile.model().to_owned(),
+                class: RouteClass::Cpu,
+            },
+            self.generation,
+        )
+    }
+
+    pub(in crate::lemonade) fn start_routed_run(
+        &self,
+        request: ChatRequest,
+        gpu: Option<Arc<GpuResourceManager>>,
+        cancellation: CancellationToken,
+        policy: Option<PreparedRoute>,
     ) -> ChatRunHandle {
         let route = self.clone();
         let token = cancellation.clone();
@@ -125,7 +176,7 @@ impl StagedDirectChat {
         }
         .start(move |sink, gpu| async move {
             route
-                .run(&token, gpu, Some((request, sink.downgrade())))
+                .run(&token, gpu, Some((request, sink.downgrade())), policy)
                 .await
                 .map_err(|e| ChatRunError::Provider(e.to_string()))?;
             Ok(None)
@@ -137,6 +188,7 @@ impl StagedDirectChat {
         token: &CancellationToken,
         gpu: Option<Arc<GpuResourceManager>>,
         stream: Option<(ChatRequest, WeakChatEventSink)>,
+        policy: Option<PreparedRoute>,
     ) -> InferenceResult<bool> {
         let body = stream
             .map(|(mut request, sink)| {
@@ -166,8 +218,13 @@ impl StagedDirectChat {
         let trust = self.trust.clone();
         let client = self.client.clone();
         let waiting = Instant::now();
+        let policy = policy.map(|prepared| PolicyDispatch {
+            prepared,
+            target_id: self.profile.model().to_owned(),
+            generation: self.generation,
+        });
         self.serving
-            .run_owned_exclusive(token, move |session| {
+            .run_owned_exclusive_with_policy(token, policy, move |session| {
                 Box::pin(async move {
                     let (_profile, _gpu) = (guard, gpu);
                     tracing::debug!(
@@ -180,9 +237,15 @@ impl StagedDirectChat {
                     let loaded = profile.activate(&runtime, session, &trust, &client).await?;
                     let proof = session
                         .prepare(trust.bind_backend(&client, profile.key()))
-                        .await
-                        .inspect_err(|_| runtime.set_direct_profile(None))?;
-                    runtime.set_direct_profile(Some(profile.key().clone()));
+                        .await;
+                    if !session.awaiting_policy_handoff() {
+                        runtime
+                            .set_direct_profile(proof.as_ref().ok().map(|_| profile.key().clone()));
+                    }
+                    let proof = proof?;
+                    if !session.awaiting_policy_handoff() {
+                        runtime.set_direct_model(Some(profile.model()));
+                    }
                     if let Some((body, sink)) = body {
                         let service = Instant::now();
                         let result = session
@@ -197,6 +260,8 @@ impl StagedDirectChat {
                                         InferenceError::provider(error),
                                     ));
                                 }
+                                runtime.set_direct_model(Some(profile.model()));
+                                runtime.set_direct_profile(Some(profile.key().clone()));
                                 trust.retain_recovery(recovery);
                                 let outcome =
                                     stream_exchange(&client, body, sink, discard_output, || {

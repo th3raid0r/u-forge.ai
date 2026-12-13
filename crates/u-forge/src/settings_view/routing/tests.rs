@@ -1,14 +1,14 @@
 use gpui::{Modifiers, TestAppContext};
-use u_forge_core::{AppConfig, LlamaCppDevice};
-
-use super::*;
-use crate::{
-    app_view::routing_activation::{
+use u_forge_core::{
+    AppConfig, LlamaCppDevice,
+    routing_activation::{
         AdmittedProfile, BoundaryRoutes, DispatchBlocked, LegacySelection, ProfileGeneration,
         RouteTarget, RoutingActivation,
     },
-    settings_view::SettingsView,
 };
+
+use super::*;
+use crate::settings_view::SettingsView;
 
 fn eligible() -> BoundaryRoutes {
     BoundaryRoutes {

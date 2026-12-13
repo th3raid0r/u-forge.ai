@@ -75,26 +75,21 @@ impl DirectProfile {
             .expect("runtime state mutex poisoned")
             .clone();
         let mut unloaded = false;
-        if let Some(previous) = previous {
-            if !health.is_resident(&previous) {
-                // Another staged slot can evict this model at capacity. This
-                // only retires local residency; admission has already granted
-                // the claim, and health cannot clear a fence.
-                runtime.set_direct_profile(None);
-                runtime.set_direct_model(None);
-            } else if previous != self.key.model_id {
-                session
-                    .exchange(|wire| {
-                        activation_exchange(wire, trust, async {
-                            runtime.set_direct_profile(None);
-                            unload_chat_acknowledged(client, &previous).await?;
-                            runtime.set_direct_model(None);
-                            trust.check_router()
-                        })
+        if let Some(previous) = previous
+            && previous != self.key.model_id
+            && health.is_resident(&previous)
+        {
+            session
+                .exchange(|wire| {
+                    activation_exchange(wire, trust, async {
+                        runtime.set_direct_profile(None);
+                        unload_chat_acknowledged(client, &previous).await?;
+                        runtime.set_direct_model(None);
+                        trust.check_router()
                     })
-                    .await?;
-                unloaded = true;
-            }
+                })
+                .await?;
+            unloaded = true;
         }
         // A live option value doesn't tell us whether it came from a previous
         // request or today's server/model defaults. Re-declare omitted fields;
@@ -138,7 +133,6 @@ impl DirectProfile {
                 ));
             }
         }
-        runtime.set_direct_model(Some(&self.key.model_id));
         tracing::debug!(
             role = "direct_chat",
             loaded,
@@ -160,7 +154,7 @@ impl LemonadeRuntime {
         *self.active.lock().expect("runtime state mutex poisoned") = verified;
     }
 
-    fn set_direct_model(&self, model: Option<&str>) {
+    pub(in crate::lemonade) fn set_direct_model(&self, model: Option<&str>) {
         *self
             .staged_model
             .lock()

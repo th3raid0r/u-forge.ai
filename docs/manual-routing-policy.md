@@ -2,8 +2,9 @@
 
 The [#114] resolver, session Settings control and activation gate are staged.
 Production startup still uses existing routing and does not attach the control.
-There is no Setup control, supported manual-routing configuration, default
-cutover, OS integration, or runtime behavior change. The two manual modes are
+The native CPU controller below exercises the actual handoff on a private
+owned runtime. There is no Setup control, supported manual-routing
+configuration, default cutover, or OS integration. The two manual modes are
 route preferences, not measured energy or throughput.
 
 ## Resolver boundary
@@ -158,9 +159,10 @@ and Legacy weights are untouched.
   A cancel/receiver drop may suppress output but is not trusted completion.
   Only after the transport has settled the physical attempt can the policy
   token confirm; on uncertainty retain the physical fence and fail the policy
-  gate closed. The offline fixture uses the actual policy gate with fake
-  admission, readiness, transport, and trusted-terminal barriers; no
-  Lemonade adapter or production entry point calls this seam yet.
+  gate closed. The staged direct adapter now applies this seam to actual
+  Lemonade HTTP dispatch. A rejected handoff does not update local residency.
+  The transport retains the policy token through all exchanges, including
+  drain, and settles the fabric attempt before releasing the policy gate.
 
 GPU-only work stays deferred in Saver pending an explicit decision, including
 an explicit GPU pin. Background HQ deferral is not a failed write. Keep existing
@@ -168,6 +170,51 @@ vectors, and when HQ writes are allowed again, schedule only missing compatible
 work. Foreground HQ query deferral skips that stage independently; the existence
 of an HQ index does not authorize a GPU query. This slice does not reschedule
 any real work or validate persistence across a restart.
+
+## Native CPU controller and desktop cutover blockers
+
+The private `OwnedChatRouting` controller binds one exact native CPU profile,
+qualifies it through admitted activation, and only then offers a session
+control. Warm and cold streams use the same gate; mode changes during a stream
+coalesce until trusted completion. Legacy rollback is still admitted and
+keeps the exact model/profile. This is exercised in the real pinned owned
+fixture, including a pending mode change with a request observed at the paused
+CPU child and a return to the same resident child after drain. Loopback tests
+also force a stale first **load**, a wrong generation before a warm first
+**chat** send, a mismatched load acknowledgement, and an unconfirmed terminal.
+This is activation and transition evidence, not qualification of a mode's
+accelerator preferences against the full candidate set.
+
+The **desktop control stays off**. On the existing serving connection every
+row below needs migration or explicit exclusion **before** the first model
+request in an opted-in startup. Checking that no embedding workers were
+selected, or removing the queue from one view, is not a cohort boundary.
+
+| Desktop path | Remaining requirement |
+| --- | --- |
+| `app_view/lemonade.rs`: `do_init_lemonade`, `apply_lemonade_metadata`, `activate_lemonade_capabilities` | Metadata currently publishes direct chat before capability setup, configures capacity and starts managed baseline provisioning. Standard embedding factory probes and HQ construction can load eagerly; rerank registers on the same connection. An isolated pilot must bypass these constructors (not merely hide their controls); wider cutover needs admitted setup and #146 embedding integration. |
+| `chat_panel.rs`: `reload_selected_profile`, `start_send_with_text`, retry | Legacy picker/reasoning activation uses `runtime.activate`. Direct streaming uses `LemonadeChatProvider::start_run`; tool-capable chat prioritizes `GraphAgent` and can invoke embedding/reranking inside the turn. Replace or explicitly exclude these routes, with no fallthrough when the admitted controller refuses a request. The existing Gufo/GPU/XDNA and external paths are not qualified by the CPU profile. |
+| `app_view/lemonade.rs`: Recheck, provisioning/download and prerequisite activation; `app_view/mod.rs`: Settings save/rebuild; `app_view/state.rs`: queue replacement | These paths retain/share the normal connection and can build additional providers while old handles exist in search, indexing and Rig. Generation checks on UI results are not drain of those tasks. A restart-only pilot needs a private launch before any such handle exists, or a wired retirement proof for every legacy operation. |
+| `app_view/mod.rs`: window shutdown; `EmbeddedLemonade::shutdown` | Generic owned shutdown can send unload on the ordinary connection. An admitted pilot cannot run that HTTP cleanup around a fence. Use exact owned teardown when supported; no recovery from ambiguous activation has been qualified. |
+| `u-forge-core`: optional generation, STT and TTS queue providers | The current desktop queue builder does not register these; do not hand a pilot connection to the factory or queued workers that implement them. Preserve the existing unqualified behavior elsewhere. |
+
+An isolated profile would need an explicit pre-start choice and private
+cache-only launch with no shared credential or general management/queue
+handle. It must state exclusions up front (including semantic retrieval,
+reranking, Rig and picker mutations if not mediated), preserve graph/FTS and
+stored vectors, and stay unavailable rather than borrow the Legacy launch.
+Do not use a develop/test flag that attaches Settings to the regular shared
+runtime. #146 provides the embedding-side transport and trust work separately.
+
+There is no production mode save or supported key in this draft. Before adding
+one, the owning app path must arbitrate mode selection and persistence with
+ordinary Settings, Setup and startup initialization, commit only a supported
+explicit selection at the safe boundary, and preserve profile pins and unrelated
+TOML. Write failure must leave both the saved preference and dispatch selection
+unchanged, with a surfaced error; restart must requalify (not fall through on
+failed eligibility). Support removing the key atomically without touching lane
+settings or stored vectors. The existing disposable TOML fixtures demonstrate
+editor/rollback behavior, not that production transaction.
 
 ## Integration and release gates
 
@@ -191,7 +238,7 @@ any real work or validate persistence across a restart.
 [#112]: https://github.com/th3raid0r/u-forge.ai/issues/112
 [#113]: https://github.com/th3raid0r/u-forge.ai/issues/113
 [topology adapter]: lemonade-topology.md
-[desktop gate]: ../crates/u-forge/src/app_view/routing_activation.rs
+[desktop gate]: ../crates/u-forge-core/src/routing_activation.rs
 [staged direct chat]: ../crates/u-forge-core/src/lemonade/chat/direct_admission.rs
 [transport handoff]: ../crates/u-forge-core/src/lemonade/serving_admission/transport.rs
 [cutover checks]: https://github.com/th3raid0r/u-forge.ai/issues/114#issuecomment-7665396920

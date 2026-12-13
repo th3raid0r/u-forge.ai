@@ -25,6 +25,8 @@ pub mod ingest;
 pub mod lemonade;
 pub mod mutation;
 pub mod queue;
+#[doc(hidden)] // Internal workspace contract shared with desktop Settings.
+pub mod routing_activation;
 pub mod routing_policy;
 pub mod schema;
 pub mod search;
