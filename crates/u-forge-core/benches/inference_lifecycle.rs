@@ -1,13 +1,9 @@
 //! Deterministic evidence scenarios for inference routing and lifecycle policy.
 //!
-//! The initial evidence run found cold and preseeded heterogeneous routing in
-//! the same ~35–36 ms band, and one-worker/two-worker retry recovery in the
-//! same ~307–308 ms band. Consequently this feature keeps zero EWMA fallback,
-//! fixed bounded backoff, existing worker counts, and existing queue capacity.
-//! Re-run this target against future routing changes before changing those
-//! policies; wall-clock values are a local baseline, while scenario parity is
-//! the decision signal. These providers do not measure hardware contention or
-//! power; use `make inference-fabric` for the real backfill and search baseline.
+//! Cold and warm FIFO scenarios exercise independent synthetic providers.
+//! The earlier one-worker/two-worker retry recovery was in the same ~307–308
+//! ms band; keep fixed bounded backoff. These scenarios measure neither
+//! hardware contention nor physical overlap.
 
 use std::sync::{
     Arc,
@@ -100,28 +96,23 @@ impl EmbeddingProvider for TimedProvider {
     }
 }
 
-fn queue(
-    providers: impl IntoIterator<Item = (&'static str, u32, TimedProvider)>,
-) -> InferenceQueue {
+fn queue(providers: impl IntoIterator<Item = (&'static str, TimedProvider)>) -> InferenceQueue {
     providers
         .into_iter()
-        .fold(
-            InferenceQueueBuilder::new(),
-            |builder, (name, weight, provider)| {
-                builder.with_provider(BuiltProvider {
-                    name: name.to_string(),
-                    capability: Capability::Embedding,
-                    provider: ProviderSlot::Embedding(Arc::new(provider)),
-                    weight,
-                })
-            },
-        )
+        .fold(InferenceQueueBuilder::new(), |builder, (name, provider)| {
+            builder.with_provider(BuiltProvider {
+                name: name.to_string(),
+                capability: Capability::Embedding,
+                provider: ProviderSlot::Embedding(Arc::new(provider)),
+                weight: 1,
+            })
+        })
         .build()
 }
 
 async fn batch(queue: &InferenceQueue, count: usize) {
-    // These explicitly independent in-memory fixture requests exercise legacy
-    // per-job EWMA, stealing and concurrent retries, not bulk producer demand.
+    // These explicitly independent in-memory fixture requests exercise shared
+    // FIFO consumption and concurrent retries, not bulk producer demand.
     use futures::{StreamExt, TryStreamExt};
 
     let fixture_window = 4; // Match the initial one/two-worker baseline.
@@ -144,12 +135,12 @@ fn inference_lifecycle(c: &mut Criterion) {
     group.sample_size(20);
     group.measurement_time(Duration::from_secs(2));
 
-    group.bench_function("cold_heterogeneous_routing", |b| {
+    group.bench_function("cold_heterogeneous_fifo", |b| {
         b.to_async(&runtime).iter_batched(
             || {
                 queue([
-                    ("fast", 50, TimedProvider::stable(1)),
-                    ("slow", 100, TimedProvider::stable(4)),
+                    ("fast", TimedProvider::stable(1)),
+                    ("slow", TimedProvider::stable(4)),
                 ])
             },
             |queue| async move {
@@ -163,12 +154,12 @@ fn inference_lifecycle(c: &mut Criterion) {
     let steady = {
         let _guard = runtime.enter();
         queue([
-            ("fast", 50, TimedProvider::stable(1)),
-            ("slow", 100, TimedProvider::stable(4)),
+            ("fast", TimedProvider::stable(1)),
+            ("slow", TimedProvider::stable(4)),
         ])
     };
     runtime.block_on(batch(&steady, 16));
-    group.bench_function("preseeded_heterogeneous_routing", |b| {
+    group.bench_function("warm_heterogeneous_fifo", |b| {
         b.to_async(&runtime).iter(|| batch(&steady, 16));
     });
     group.bench_function("steady_state_routing", |b| {
@@ -177,7 +168,7 @@ fn inference_lifecycle(c: &mut Criterion) {
 
     let churn = {
         let _guard = runtime.enter();
-        queue([("capacity-one", 100, TimedProvider::capacity_one_churn())])
+        queue([("capacity-one", TimedProvider::capacity_one_churn())])
     };
     group.bench_function("capacity_one_load_churn", |b| {
         b.to_async(&runtime).iter(|| batch(&churn, 8));
@@ -185,7 +176,7 @@ fn inference_lifecycle(c: &mut Criterion) {
 
     group.bench_function("retry_recovery", |b| {
         b.to_async(&runtime).iter_batched(
-            || queue([("flaky", 100, TimedProvider::retrying(2))]),
+            || queue([("flaky", TimedProvider::retrying(2))]),
             |queue| async move {
                 batch(&queue, 1).await;
                 black_box(queue.stats().counters.retries);
@@ -198,8 +189,8 @@ fn inference_lifecycle(c: &mut Criterion) {
         b.to_async(&runtime).iter_batched(
             || {
                 queue([
-                    ("flaky-a", 100, TimedProvider::retrying(2)),
-                    ("flaky-b", 50, TimedProvider::retrying(2)),
+                    ("flaky-a", TimedProvider::retrying(2)),
+                    ("flaky-b", TimedProvider::retrying(2)),
                 ])
             },
             |queue| async move {
@@ -210,17 +201,17 @@ fn inference_lifecycle(c: &mut Criterion) {
         );
     });
 
-    group.bench_function("work_stealing", |b| {
+    group.bench_function("shared_fifo_uneven_service", |b| {
         b.to_async(&runtime).iter_batched(
             || {
                 queue([
-                    ("fast", 10, TimedProvider::stable(1)),
-                    ("slow", 100, TimedProvider::stable(8)),
+                    ("fast", TimedProvider::stable(1)),
+                    ("slow", TimedProvider::stable(8)),
                 ])
             },
             |queue| async move {
                 batch(&queue, 32).await;
-                black_box(queue.stats().counters.steals);
+                black_box(queue.stats().counters.succeeded);
             },
             BatchSize::SmallInput,
         );

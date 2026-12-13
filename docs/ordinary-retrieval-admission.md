@@ -69,9 +69,9 @@ This contract does not replace the stricter staged native CPU protocols.
 `queue/retrieval.rs` hands the concrete service adapter directly to the
 builder's Tokio executor. Select the first eligible registration only **after**
 checking the entire cohort's identity. Custom providers (including benchmark
-wrappers) keep the generic worker lifecycle; their EWMA and stealing cannot
-select or steal a concrete service job. Retire that compatibility path when
-those adapters have a typed admission and measurement contract of their own.
+wrappers) share a FIFO within the eligible cohort. Service jobs never enter
+that FIFO. The staged native adapter has its own singleton worker for bulk
+and ad-hoc work, not a second route for ordinary service jobs.
 
 There is one outstanding bulk submission, one ad-hoc submission and one
 foreground stage across ordinary queues. Excess foreground/ad-hoc work gets

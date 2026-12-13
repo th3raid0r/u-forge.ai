@@ -261,12 +261,11 @@ and across bounded embedding fan-out.
 
 Terminal results use `InferenceError`: cancelled, superseded, timed out with a
 stable `TimeoutClass`, provider failed, worker dropped, or capability
-unavailable. Cancelled work performs no later graph/vector writes and does not
-train the embedding EWMA.
+unavailable. Cancelled work performs no later graph/vector writes.
 
 `QueueStats` combines current per-capability pending counts with race-safe,
 content-free lifecycle counters and bounded queue-wait/service-time summaries.
-Per-job spans record worker choice, steals, retries, cancellation point,
+Per-job spans record the actual worker, retries, cancellation point,
 timeout class, and outcome. Lemonade remains authoritative for server metrics
 through its Prometheus/OTLP surfaces.
 
@@ -280,15 +279,13 @@ queue. The [matched CPU baseline](https://github.com/th3raid0r/u-forge.ai/issues
 compares one service with one generic worker, not competing devices. It cannot
 justify predicting device availability from worker timings.
 
-**Weighted embedding dispatch** (`src/queue/weighted.rs`):
-- Each worker tracks an EWMA (α=0.5) of job duration in microseconds.
-- Routing cost per worker: `(pending_jobs + 1) × ewma_duration_us`.
-- Dispatcher picks the worker with lowest predicted completion time. Static weight (NPU=100, GPU=50, CPU=10) breaks ties only.
-- EWMA converges after the first job; fast devices dominate routing naturally.
+**Embedding FIFO** (`src/queue/embedding.rs`). Workers consume the same deque
+in enqueue order, not necessarily completion order. No per-worker backlogs,
+timing predictions or weight tiebreakers. The last worker to exit excludes
+new submissions and retires pending jobs, returning bulk demand even when
+old queue handles survive. A direct service has no worker lifetime to retire.
 
-**Work stealing** — when a worker empties its queue, it calls `steal_from_busiest()` to grab one job from the most-loaded worker. `global_notify` on every `submit()` wakes idle workers. A GPU that is 10× faster than NPU drains the NPU backlog without extra synchronisation.
-
-**Race-free wakeup:** workers register `Notify::notified()` *before* checking the deque, preventing lost-wakeup when a push arrives between check and sleep.
+**Race-free wakeup:** workers enable `Notify::notified()` *before* checking the deque, preventing lost-wakeup when a push arrives between check and sleep.
 
 ### Speech and generation admission
 
@@ -339,7 +336,7 @@ Each lane binds an `EmbeddingSpace` on its first committed vector write.
 The versioned record covers the checkpoint and revision (including
 quantization), text processing, pooling/normalization, proven execution
 profile, and dimensions. Queue order, worker count, scheduling weights, and
-process IDs do not participate. All workers that can dispatch or steal a
+process IDs do not participate. All workers that can consume a
 persisted lane job must provide the same verified space. A sole known space
 can still run if unverified workers are dropped from its cohort; distinct
 known spaces do not implicitly elect a winner.

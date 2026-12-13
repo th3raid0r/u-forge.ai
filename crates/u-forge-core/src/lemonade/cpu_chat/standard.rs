@@ -157,7 +157,6 @@ pub(super) async fn activate(
     let provider = provider.bind_fixed_companion(routing.fixed_companion(target, generation));
     Ok(InferenceQueueBuilder::admitted_embedding_lane(
         "native-cpu-standard".into(),
-        1,
         provider,
     ))
 }

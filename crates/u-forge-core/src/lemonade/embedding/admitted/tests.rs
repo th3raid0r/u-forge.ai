@@ -67,7 +67,7 @@ impl Fixture {
     }
 
     fn queue(&self, name: &str) -> InferenceQueue {
-        InferenceQueueBuilder::admitted_embedding_lane(name.into(), 100, self.provider(name))
+        InferenceQueueBuilder::admitted_embedding_lane(name.into(), self.provider(name))
     }
 
     async fn request(&self, path: &str, auth: &str) -> (TcpStream, Value) {

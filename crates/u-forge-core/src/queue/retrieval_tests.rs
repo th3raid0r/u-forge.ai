@@ -497,6 +497,7 @@ async fn query_waits_at_owner_not_behind_bulk_and_burst_demand_is_shared() {
         .build();
     let other = service.queue(Capability::Reranking, "rank", "flm").await;
     assert_eq!(queue.embedding_worker_count(), 1);
+    assert_eq!(queue.embed_dispatcher.worker_count(), 0);
     let mut bulk = Box::pin(queue.embed_many(vec!["tail".into()]));
     assert!(futures::poll!(&mut bulk).is_pending());
     let held = service.next("POST /v1/embeddings").await;
@@ -545,7 +546,7 @@ async fn query_waits_at_owner_not_behind_bulk_and_burst_demand_is_shared() {
         ),
         (4, 2, 1, 1)
     );
-    assert_eq!((stats.retries, stats.steals), (0, 0));
+    assert_eq!(stats.retries, 0);
 }
 
 #[tokio::test]
