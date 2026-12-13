@@ -148,6 +148,10 @@ impl UserPaths {
     fn write_config_template(&self, packaged_defaults: &Path) -> Result<()> {
         use toml_edit::value;
 
+        let _lock = lock_profile(&self.config_file)?;
+        if self.config_file.try_exists()? {
+            return Ok(());
+        }
         let template = packaged_defaults.join("config/u-forge.toml");
         let text = std::fs::read_to_string(&template)
             .with_context(|| format!("reading config template {}", template.display()))?;
@@ -192,6 +196,35 @@ fn copy_missing_tree(source: &Path, destination: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Serialize profile read/modify/replace across cooperating processes. Keep
+/// the sidecar permanently: locking the replaced TOML inode (or removing this
+/// file at unlock) would let another writer lock a different inode.
+pub(crate) fn lock_profile(path: &Path) -> Result<std::fs::File> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut lock_path = path.as_os_str().to_owned();
+    lock_path.push(".lock");
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .with_context(|| format!("opening profile lock for {}", path.display()))?;
+    file.lock()
+        .with_context(|| format!("locking profile {}", path.display()))?;
+    Ok(file)
+}
+
+fn read_profile_or_empty(path: &Path) -> Result<String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(error).with_context(|| format!("reading profile {}", path.display())),
+    }
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -1290,7 +1323,8 @@ impl AppConfig {
             .clone()
             .or_else(Self::per_user_config_path)
             .ok_or_else(|| anyhow::anyhow!("cannot determine a configuration path"))?;
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let _lock = lock_profile(&path)?;
+        let text = read_profile_or_empty(&path)?;
         let mut document = if text.trim().is_empty() {
             DocumentMut::new()
         } else {
@@ -1350,7 +1384,8 @@ impl AppConfig {
             .clone()
             .or_else(Self::per_user_config_path)
             .ok_or_else(|| anyhow::anyhow!("cannot determine a configuration path"))?;
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let _lock = lock_profile(&path)?;
+        let text = read_profile_or_empty(&path)?;
         let mut document = if text.trim().is_empty() {
             DocumentMut::new()
         } else {
@@ -1387,7 +1422,8 @@ impl AppConfig {
             .clone()
             .or_else(Self::per_user_config_path)
             .ok_or_else(|| anyhow::anyhow!("cannot determine a configuration path"))?;
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let _lock = lock_profile(&path)?;
+        let text = read_profile_or_empty(&path)?;
         let mut document = if text.trim().is_empty() {
             DocumentMut::new()
         } else {
@@ -1444,7 +1480,8 @@ impl AppConfig {
             .clone()
             .or_else(Self::per_user_config_path)
             .ok_or_else(|| anyhow::anyhow!("cannot determine a configuration path"))?;
-        let existing = std::fs::read_to_string(&path).unwrap_or_default();
+        let _lock = lock_profile(&path)?;
+        let existing = read_profile_or_empty(&path)?;
         let mut document = if existing.trim().is_empty() {
             DocumentMut::new()
         } else {
