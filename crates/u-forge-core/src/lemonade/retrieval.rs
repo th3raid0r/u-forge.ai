@@ -20,7 +20,7 @@ use crate::queue::{InferenceError, InferenceResult, TimeoutClass};
 pub(super) struct RetrievalProfile {
     key: LoadedProfileKey,
     high_quality: bool,
-    pub(super) standard_gemma: bool,
+    standard_gemma: bool,
     origin: Origin,
 }
 
@@ -114,6 +114,19 @@ impl RetrievalProfile {
         );
         profile.standard_gemma = standard_gemma;
         profile
+    }
+
+    pub(super) fn standard_gemma_for(&self, model: &str) -> bool {
+        self.standard_gemma && model == self.key.model_id
+    }
+
+    pub(super) fn matches_gemma_reply(&self, wire: Option<&str>, reported: &str) -> bool {
+        // FastFlowLMServer::embeddings in the pin forwards the checkpoint
+        // tag, not the public registration. llama.cpp forwards the request.
+        self.standard_gemma
+            && (reported == self.key.model_id
+                || Some(reported) == wire
+                || (self.key.recipe == "flm" && self.key.checkpoint.as_deref() == Some(reported)))
     }
 
     pub(super) fn inferred(model: &str, options: &ModelLoadOptions) -> Self {

@@ -51,8 +51,6 @@ pub struct LemonadeProvider {
     pub model: String,
     /// Human-readable base URL, stored for model_info display only.
     pub base_url: String,
-    /// Original registration, independent of the public mutable model field.
-    standard_gemma: Option<String>,
     /// Probed on construction.
     dimensions: usize,
     #[cfg(target_os = "linux")]
@@ -139,7 +137,9 @@ impl LemonadeProvider {
         mut profile: Option<RetrievalProfile>,
         lane: Option<ModelLoadOptions>,
     ) -> InferenceResult<Self> {
-        let standard_gemma = lane.is_some() && profile.as_ref().is_some_and(|p| p.standard_gemma);
+        let standard_gemma = profile
+            .as_ref()
+            .is_some_and(|p| p.standard_gemma_for(&model));
         let client = if standard_gemma {
             LemonadeHttpClient::local_embedding(connection.clone())
                 .map_err(InferenceError::provider)?
@@ -159,12 +159,14 @@ impl LemonadeProvider {
             post_inference(&client, "/embeddings", &body, expected.as_deref()),
         )
         .await?;
-        let dimensions = single_vector(response.data)
-            .map_err(InferenceError::provider)?
-            .len();
+        let probe = single_vector(response.data).map_err(InferenceError::provider)?;
+        let dimensions = probe.len();
         if standard_gemma
-            && (dimensions != EmbeddingSpace::standard_gemma().dimensions
-                || !matches_reply(&model, expected.as_deref(), &response.model))
+            && (!probe.iter().all(|x| x.is_finite())
+                || dimensions != EmbeddingSpace::standard_gemma().dimensions
+                || !profile
+                    .as_ref()
+                    .is_some_and(|p| p.matches_gemma_reply(expected.as_deref(), &response.model)))
         {
             return Err(InferenceError::provider(
                 "unexpected standard EmbedGemma probe",
@@ -197,7 +199,6 @@ impl LemonadeProvider {
         Ok(Self {
             base_url: connection.api_base().to_owned(),
             client,
-            standard_gemma: standard_gemma.then(|| model.clone()),
             model,
             profile,
             dimensions,
@@ -266,7 +267,10 @@ impl LemonadeProvider {
                 ));
             }
         }
-        if self.standard_gemma.is_some() && !matches_reply(&self.model, expected, &response.model) {
+        if let Some(profile) = &self.profile
+            && profile.standard_gemma_for(&self.model)
+            && !profile.matches_gemma_reply(expected, &response.model)
+        {
             return Err(InferenceError::provider(
                 "unexpected standard EmbedGemma response model",
             ));
@@ -394,7 +398,11 @@ impl EmbeddingProvider for LemonadeProvider {
     }
 
     fn embedding_space(&self) -> Option<EmbeddingSpace> {
-        if self.standard_gemma.as_ref() == Some(&self.model) {
+        if self
+            .profile
+            .as_ref()
+            .is_some_and(|p| p.standard_gemma_for(&self.model))
+        {
             return Some(EmbeddingSpace::standard_gemma());
         }
         #[cfg(target_os = "linux")]
@@ -411,10 +419,6 @@ impl EmbeddingProvider for LemonadeProvider {
             description: Some(format!("Lemonade Server model at {}", self.base_url)),
         })
     }
-}
-
-fn matches_reply(model: &str, wire: Option<&str>, reported: &str) -> bool {
-    reported == model || Some(reported) == wire
 }
 
 fn single_vector(data: Vec<Embedding>) -> Result<Vec<f32>> {

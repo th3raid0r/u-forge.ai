@@ -74,7 +74,7 @@ async fn standard_gemma_mixed_device_backfill_and_bidirectional_ann() {
             service
                 .next("POST /v1/embeddings")
                 .await
-                .vector_values(model, values)
+                .vector_values(if recipe == "flm" { checkpoint } else { model }, values)
                 .await;
         };
         let (provider, ()) = tokio::join!(

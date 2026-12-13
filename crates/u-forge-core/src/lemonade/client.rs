@@ -724,6 +724,23 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[test]
+    fn standard_gemma_transport_accepts_only_loopback() {
+        for (base, allowed) in [
+            ("http://localhost:8000", true),
+            ("http://[::1]:8000", true),
+            ("http://127.0.0.1:8000", true),
+            ("https://localhost.example.org", false),
+            ("http://192.0.2.1", false),
+        ] {
+            let connection = Arc::new(LemonadeConnection::external(base).unwrap());
+            assert_eq!(
+                LemonadeHttpClient::local_embedding(connection).is_ok(),
+                allowed
+            );
+        }
+    }
+
+    #[test]
     fn normalizes_origin_to_current_api() {
         let connection = LemonadeConnection::with_credentials(
             "http://localhost:13305/",
