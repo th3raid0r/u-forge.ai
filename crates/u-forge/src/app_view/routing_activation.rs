@@ -67,7 +67,9 @@ pub(crate) enum ActiveRoute {
         target: RouteTarget,
         reason: Option<SelectionReason>,
     },
-    Unavailable,
+    LegacyPerDispatch,
+    LegacyNoSelection,
+    NoEligibleRoute,
     Deferred(SaverDeferral),
 }
 
@@ -94,11 +96,27 @@ pub(crate) enum RoutingPhase {
 pub(crate) struct RoutingStatus {
     pub(crate) operation: RoutingOperation,
     pub(crate) requested: RoutingMode,
-    pub(crate) effective: Option<EffectiveRouting>,
+    incumbent: Option<EffectiveRouting>,
     pub(crate) phase: RoutingPhase,
 }
 
 impl RoutingStatus {
+    pub(crate) fn effective(&self) -> Option<&EffectiveRouting> {
+        if self.phase == RoutingPhase::Effective {
+            self.incumbent.as_ref()
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn previous(&self) -> Option<&EffectiveRouting> {
+        if matches!(self.phase, RoutingPhase::Pending | RoutingPhase::Draining) {
+            self.incumbent.as_ref()
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn accepts_requests(&self) -> bool {
         !matches!(
             self.phase,
@@ -121,6 +139,7 @@ impl RoutingControl {
             return;
         }
         state.status.requested = mode;
+        state.revoke_preparation();
         state.mark_pending();
         self.0.publish(&state);
     }
@@ -129,6 +148,10 @@ impl RoutingControl {
         self.0.changes.borrow().clone()
     }
 
+    /// Signals policy/status changes and dispatch availability, including a
+    /// release that leaves the status value equal. Subscribe first, then
+    /// `borrow_and_update` (drop the borrow), inspect/try the gate, and await
+    /// `changed()` only if still blocked. Repeat on wake.
     pub(crate) fn changes(&self) -> watch::Receiver<RoutingStatus> {
         self.0.changes.subscribe()
     }
@@ -145,23 +168,41 @@ impl Gate {
     }
 }
 
+enum Slot {
+    Idle,
+    // A unique policy claim, revoked even if a mode change coalesces back.
+    Prepared(Arc<()>),
+    PossiblySent,
+}
+
 struct State {
     status: RoutingStatus,
-    active: bool,
-    needs_refresh: bool,
+    slot: Slot,
+    profile_generation: Option<ProfileGeneration>,
+    eligible: Vec<RouteTarget>,
 }
 
 impl State {
+    fn revoke_preparation(&mut self) {
+        if matches!(self.slot, Slot::Prepared(_)) {
+            self.slot = Slot::Idle;
+        }
+    }
+
+    fn holds_preparation(&self, claim: &Arc<()>) -> bool {
+        matches!(&self.slot, Slot::Prepared(current) if Arc::ptr_eq(current, claim))
+    }
+
     fn mark_pending(&mut self) {
-        self.status.phase = if !self.needs_refresh
+        self.status.phase = if self.profile_generation.is_some()
             && self
                 .status
-                .effective
+                .incumbent
                 .as_ref()
                 .is_some_and(|r| r.mode == self.status.requested)
         {
             RoutingPhase::Effective
-        } else if self.active {
+        } else if matches!(self.slot, Slot::PossiblySent) {
             RoutingPhase::Draining
         } else {
             RoutingPhase::Pending
@@ -172,14 +213,33 @@ impl State {
 /// Fresh evidence for this operation. Include only enabled, admitted-capable
 /// targets with valid runtime/model and (where applicable) lane-space evidence.
 /// IDs must be stable, unique dispatch keys for the exact profiles, not device
-/// names or presentation labels. `legacy_target` comes from existing selection
-/// logic, *after* applying the same exclusions; no legacy bypass.
+/// names or presentation labels. Legacy applies the same exclusions.
 #[allow(dead_code, reason = "staged input for the admitted serving consumer")]
 pub(crate) struct BoundaryRoutes {
+    pub(crate) profile_generation: ProfileGeneration,
     pub(crate) eligible: Vec<RouteTarget>,
     pub(crate) device: Option<ChatDevice>,
     pub(crate) model_pin: Option<String>,
-    pub(crate) legacy_target: Option<String>,
+    pub(crate) legacy: LegacySelection,
+}
+
+/// Serving/profile evidence revision, never reused for a replacement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ProfileGeneration(pub(crate) u64);
+
+#[allow(dead_code, reason = "staged serving consumer contract")]
+pub(crate) enum LegacySelection {
+    Fixed(String),
+    /// The existing dispatcher chooses the actual worker at consumption time.
+    PerDispatch,
+    None,
+}
+
+/// Identity from the actual admitted session, not echoed from the preparation.
+#[allow(dead_code, reason = "staged serving consumer contract")]
+pub(crate) struct AdmittedProfile<'a> {
+    pub(crate) target_id: &'a str,
+    pub(crate) generation: ProfileGeneration,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -189,10 +249,20 @@ pub(crate) struct EvidenceUnavailable;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code, reason = "staged serving consumer contract")]
 pub(crate) enum DispatchBlocked {
+    Preparing,
     InFlight,
     Switching,
+    LegacyNoSelection,
     NoRoute,
     RecoveryRequired,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+#[allow(dead_code, reason = "staged serving consumer contract")]
+pub(crate) enum HandoffFailed<E> {
+    Revoked,
+    ProfileMismatch,
+    NotArmed(E),
 }
 
 /// Only the admitted serving consumer constructs and drives this owner. It
@@ -215,7 +285,7 @@ impl RoutingActivation {
         let status = RoutingStatus {
             operation,
             requested: RoutingMode::Legacy,
-            effective: None,
+            incumbent: None,
             phase: RoutingPhase::Pending,
         };
         let (changes, _) = watch::channel(status.clone());
@@ -223,8 +293,9 @@ impl RoutingActivation {
             gate: Arc::new(Gate {
                 state: Mutex::new(State {
                     status,
-                    active: false,
-                    needs_refresh: true,
+                    slot: Slot::Idle,
+                    profile_generation: None,
+                    eligible: Vec::new(),
                 }),
                 changes,
             }),
@@ -240,7 +311,8 @@ impl RoutingActivation {
     pub(crate) fn invalidate(&self) {
         let mut state = self.gate.state.lock();
         if state.status.accepts_requests() {
-            state.needs_refresh = true;
+            state.profile_generation = None;
+            state.revoke_preparation();
             state.mark_pending();
             self.gate.publish(&state);
         }
@@ -259,27 +331,38 @@ impl RoutingActivation {
         if state.status.phase != RoutingPhase::Pending {
             return;
         }
-        let mode = state.status.requested;
-        let effective =
-            revalidate().and_then(|snapshot| select(mode, state.status.operation.role(), snapshot));
-        state.needs_refresh = effective.is_err();
-        match effective {
-            Ok(effective) => {
-                state.status.effective = Some(effective);
+        let resolution = revalidate().and_then(|snapshot| {
+            let selection = select(
+                state.status.requested,
+                state.status.operation.role(),
+                &snapshot,
+            )?;
+            Ok((snapshot, selection))
+        });
+        match resolution {
+            Ok((snapshot, selection)) => {
+                state.profile_generation = Some(snapshot.profile_generation);
+                state.eligible = snapshot.eligible;
+                state.status.incumbent = Some(selection);
                 state.status.phase = RoutingPhase::Effective;
             }
             Err(EvidenceUnavailable) => {
-                state.status.effective = None;
+                state.profile_generation = None;
+                state.eligible.clear();
+                state.status.incumbent = None;
                 state.status.phase = RoutingPhase::RevalidationFailed;
             }
         }
         self.gate.publish(&state);
     }
 
-    /// Acquire just before dispatch, not on enqueue. The consumer must use the
-    /// returned exact route for this batch/stream, or send nothing. Admission,
-    /// activation and live eligibility checks still apply to that exact route.
-    pub(crate) fn try_start(&self) -> Result<RoutingWork, DispatchBlocked> {
+    /// Prepare a revocable route at consumption time, before waiting for real
+    /// admission. `legacy_worker` is the existing dispatcher's exact choice for
+    /// this job (after weighting/stealing); used only in `LegacyPerDispatch`.
+    pub(crate) fn try_prepare(
+        &self,
+        legacy_worker: Option<&str>,
+    ) -> Result<PreparedRoute, DispatchBlocked> {
         let mut state = self.gate.state.lock();
         match state.status.phase {
             RoutingPhase::Effective => {}
@@ -291,22 +374,30 @@ impl RoutingActivation {
                 return Err(DispatchBlocked::RecoveryRequired);
             }
         }
-        if state.active {
-            return Err(DispatchBlocked::InFlight);
+        match state.slot {
+            Slot::Idle => {}
+            Slot::Prepared(_) => return Err(DispatchBlocked::Preparing),
+            Slot::PossiblySent => return Err(DispatchBlocked::InFlight),
         }
-        let Some(EffectiveRouting {
-            route: ActiveRoute::Available { target, .. },
-            ..
-        }) = &state.status.effective
-        else {
-            return Err(DispatchBlocked::NoRoute);
-        };
-        let target = target.clone();
-        state.active = true;
-        Ok(RoutingWork {
+        let target = match state.status.effective().map(|effective| &effective.route) {
+            Some(ActiveRoute::Available { target, .. }) => target,
+            Some(ActiveRoute::LegacyPerDispatch) => state
+                .eligible
+                .iter()
+                .find(|target| Some(target.id.as_str()) == legacy_worker)
+                .ok_or(DispatchBlocked::LegacyNoSelection)?,
+            Some(ActiveRoute::LegacyNoSelection) => return Err(DispatchBlocked::LegacyNoSelection),
+            _ => return Err(DispatchBlocked::NoRoute),
+        }
+        .clone();
+        let generation = state.profile_generation.ok_or(DispatchBlocked::NoRoute)?;
+        let claim = Arc::new(());
+        state.slot = Slot::Prepared(claim.clone());
+        Ok(PreparedRoute {
             gate: self.gate.clone(),
             target,
-            completed: false,
+            generation,
+            claim,
         })
     }
 }
@@ -315,40 +406,97 @@ impl Drop for RoutingActivation {
     fn drop(&mut self) {
         let mut state = self.gate.state.lock();
         state.status.phase = RoutingPhase::Detached;
-        state.status.effective = None;
+        state.status.incumbent = None;
+        state.revoke_preparation();
         self.gate.publish(&state);
     }
 }
 
-/// Retained by the admitted worker/stream driver, not by the logical caller.
-#[must_use = "retained until the serving boundary confirms completion or no send"]
+/// Tentative route/claim. Dropping it, including on cancellation while waiting
+/// for admission, releases the slot without fencing the operation.
+#[must_use = "a prepared route cannot dispatch without the first handoff"]
 #[allow(dead_code, reason = "staged serving consumer contract")]
-pub(crate) struct RoutingWork {
+pub(crate) struct PreparedRoute {
     gate: Arc<Gate>,
     target: RouteTarget,
-    completed: bool,
+    generation: ProfileGeneration,
+    claim: Arc<()>,
 }
 
 #[allow(dead_code, reason = "staged serving consumer contract")]
-impl RoutingWork {
+impl PreparedRoute {
     pub(crate) fn target(&self) -> &RouteTarget {
         &self.target
     }
 
-    /// Only after the actual serving boundary, including cancellation drain,
-    /// or if dispatch never occurred. Logical result/drop is not evidence.
-    pub(crate) fn finish(mut self) {
+    /// In the driver, after actual admission and read-only readiness, at the
+    /// first possibly-sent boundary (including activation). `arm` only arms
+    /// that admitted attempt locally, or returns a definitely-not-armed error.
+    /// No I/O, publication, await, or gate reentry in `arm`. Call the mutation
+    /// or opaque transport factory only after this succeeds. A later policy
+    /// request orders after the handoff even if that factory hasn't run yet.
+    pub(crate) fn first_handoff<A, E>(
+        self,
+        admitted: AdmittedProfile<'_>,
+        arm: impl FnOnce() -> Result<A, E>,
+    ) -> Result<(PossiblySentRoute, A), HandoffFailed<E>> {
         let mut state = self.gate.state.lock();
-        self.completed = true;
-        state.active = false;
-        if state.status.phase == RoutingPhase::Draining {
-            state.mark_pending();
+        if !state.holds_preparation(&self.claim) || state.status.phase != RoutingPhase::Effective {
+            return Err(HandoffFailed::Revoked);
+        }
+        if state.profile_generation != Some(self.generation)
+            || admitted.generation != self.generation
+            || admitted.target_id != self.target.id
+        {
+            return Err(HandoffFailed::ProfileMismatch);
+        }
+        let armed = arm().map_err(HandoffFailed::NotArmed)?;
+        state.slot = Slot::PossiblySent;
+        Ok((
+            PossiblySentRoute {
+                gate: self.gate.clone(),
+                completed: false,
+            },
+            armed,
+        ))
+    }
+}
+
+impl Drop for PreparedRoute {
+    fn drop(&mut self) {
+        let mut state = self.gate.state.lock();
+        if state.holds_preparation(&self.claim) {
+            state.slot = Slot::Idle;
             self.gate.publish(&state);
         }
     }
 }
 
-impl Drop for RoutingWork {
+/// Retained with the actual busy lifetime by the admitted driver, not by the
+/// logical caller. Losing it without quiescence fences this policy gate.
+#[must_use = "retained until the serving boundary confirms quiescence"]
+#[allow(dead_code, reason = "staged serving consumer contract")]
+pub(crate) struct PossiblySentRoute {
+    gate: Arc<Gate>,
+    completed: bool,
+}
+
+#[allow(dead_code, reason = "staged serving consumer contract")]
+impl PossiblySentRoute {
+    /// Only after trusted completion of the whole operation (including any
+    /// drain). Logical cancellation, an HTTP error, and caller drop aren't proof.
+    pub(crate) fn confirm_completion(mut self) {
+        let mut state = self.gate.state.lock();
+        self.completed = true;
+        state.slot = Slot::Idle;
+        if state.status.phase == RoutingPhase::Draining {
+            state.mark_pending();
+        }
+        self.gate.publish(&state);
+    }
+}
+
+impl Drop for PossiblySentRoute {
     fn drop(&mut self) {
         if self.completed {
             return;
@@ -356,7 +504,7 @@ impl Drop for RoutingWork {
         let mut state = self.gate.state.lock();
         if state.status.phase != RoutingPhase::Detached {
             state.status.phase = RoutingPhase::RecoveryRequired;
-            state.status.effective = None;
+            state.status.incumbent = None;
             self.gate.publish(&state);
         }
     }
@@ -365,7 +513,7 @@ impl Drop for RoutingWork {
 fn select(
     mode: RoutingMode,
     role: RoutingRole,
-    snapshot: BoundaryRoutes,
+    snapshot: &BoundaryRoutes,
 ) -> Result<EffectiveRouting, EvidenceUnavailable> {
     let mut ids = std::collections::HashSet::new();
     if snapshot
@@ -394,15 +542,22 @@ fn select(
         &eligible,
     );
     let route = match resolution.decision {
-        RouteDecision::Legacy => snapshot
-            .eligible
-            .iter()
-            .find(|route| Some(route.id.as_str()) == snapshot.legacy_target.as_deref())
-            .cloned()
-            .map_or(ActiveRoute::Unavailable, |target| ActiveRoute::Available {
-                target,
-                reason: None,
-            }),
+        RouteDecision::Legacy if snapshot.eligible.is_empty() => ActiveRoute::NoEligibleRoute,
+        RouteDecision::Legacy => match &snapshot.legacy {
+            LegacySelection::Fixed(id) => snapshot
+                .eligible
+                .iter()
+                .find(|route| route.id == *id)
+                .cloned()
+                .map_or(ActiveRoute::LegacyNoSelection, |target| {
+                    ActiveRoute::Available {
+                        target,
+                        reason: None,
+                    }
+                }),
+            LegacySelection::PerDispatch => ActiveRoute::LegacyPerDispatch,
+            LegacySelection::None => ActiveRoute::LegacyNoSelection,
+        },
         RouteDecision::Selected { target, reason } => ActiveRoute::Available {
             target: RouteTarget {
                 id: target.target_id.into(),
@@ -411,7 +566,7 @@ fn select(
             },
             reason: Some(reason),
         },
-        RouteDecision::NoEligibleRoute => ActiveRoute::Unavailable,
+        RouteDecision::NoEligibleRoute => ActiveRoute::NoEligibleRoute,
         RouteDecision::Deferred { reason, .. } => ActiveRoute::Deferred(reason),
     };
     Ok(EffectiveRouting {

@@ -96,7 +96,7 @@ fn route_label(class: RouteClass) -> &'static str {
 
 fn status_lines(status: &RoutingStatus) -> Vec<String> {
     let mut lines = vec![format!("Requested: {}", mode_label(status.requested))];
-    if let Some(effective) = &status.effective {
+    if let Some(effective) = status.effective() {
         lines.push(format!("Effective: {}", mode_label(effective.mode)));
         match &effective.route {
             ActiveRoute::Available { target, reason } => {
@@ -111,8 +111,14 @@ fn status_lines(status: &RoutingStatus) -> Vec<String> {
                     );
                 }
             }
-            ActiveRoute::Unavailable => {
-                lines.push("Route unavailable: no eligible target for this operation.".into())
+            ActiveRoute::LegacyPerDispatch => {
+                lines.push("Legacy chooses an eligible worker for each dispatch.".into());
+            }
+            ActiveRoute::LegacyNoSelection => {
+                lines.push("Route unavailable: Legacy has no eligible selection.".into());
+            }
+            ActiveRoute::NoEligibleRoute => {
+                lines.push("Route unavailable: no eligible target for this operation.".into());
             }
             ActiveRoute::Deferred(reason) => {
                 lines.push(match status.operation {
@@ -140,6 +146,20 @@ fn status_lines(status: &RoutingStatus) -> Vec<String> {
             lines.push(
                 "The preferred device is not eligible. The saved choice is unchanged.".into(),
             );
+        }
+    } else if let Some(previous) = status.previous() {
+        let (mode, route) = if status.phase == RoutingPhase::Draining {
+            ("Draining policy", "Draining route")
+        } else {
+            ("Previous policy", "Previous route")
+        };
+        lines.push(format!("{mode}: {}", mode_label(previous.mode)));
+        if let ActiveRoute::Available { target, .. } = &previous.route {
+            lines.push(format!(
+                "{route}: {} · {}",
+                route_label(target.class),
+                target.model
+            ));
         }
     } else {
         lines.push("Effective: no confirmed route policy".into());

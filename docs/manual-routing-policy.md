@@ -75,9 +75,11 @@ Performance, and Power saver for one named operation. Requests affect the
 session only and do not participate in Save Settings, Setup, or TOML. Settings
 shows requested and effective modes, the selected route (not model readiness),
 and compatible fallback, unavailable, deferred, and unconfirmed states. Without
-an attached `RoutingControl` the section is absent. During a switch the effective
-route remains the incumbent until the serving boundary. Existing profile
-restrictions, pins, and legacy weights are untouched.
+an attached `RoutingControl` the section is absent. During a switch, an
+incumbent is labeled previous or draining, not effective or selected. Legacy
+can have no eligible selection even when eligible candidates exist; it does
+not fall back to a manual preference. Existing profile restrictions, pins,
+and Legacy weights are untouched.
 
 ### Handoff to the admitted consumer
 
@@ -87,34 +89,78 @@ restrictions, pins, and legacy weights are untouched.
    a fabric claim or certify drain. Do not create a second controller to bypass
    a blocked gate, or attach controls based on catalog or runtime presence.
 2. Initialize Legacy with `settle`. When `RoutingControl::changes()` reports
-   `Pending`, call `settle` at the serving boundary. Supply an in-memory
-   snapshot of current eligibility and the exact Legacy target, already
-   filtered by saved restrictions, runtime evidence and, for embeddings,
-   compatible vector space. Use unique keys for exact dispatch profiles, not
-   picker groups. Do not probe, load, read SQLite, or reenter the gate inside
-   `settle`; prepare or invalidate that evidence under the real serving
-   contract. Call `invalidate` before changed restrictions, eligibility, or
-   a serving-generation replacement could admit work with a stale selection.
-3. Every dispatch for the shown operation, including Legacy, queued work,
-   retries and any alternate UI entry point, must honor `try_start` just before
-   the admitted attempt, not when a job is enqueued. Use only the returned
-   exact target; do not fall through on `NoRoute`. Block or use the existing
-   typed degradation path (e.g. skip the semantic stage, keep FTS). Do not
-   wait for a policy transition while holding a serving claim required to
-   finish the old work. Recheck live profile and space at actual activation.
-4. Retain `RoutingWork` through the active batch or stream in the admitted
-   driver, independently of the UI task and logical result. Call `finish`
-   only after trusted completion/drain or known no-send. New requests coalesce
-   while this token is held. Dropping without evidence blocks the staged gate;
-   this does not clear or replace any real transport fence. No automatic gate
-   reset is provided. A production recovery path needs its own exact-attempt
-   recovery integration. Respect cancellation/publication guards independently.
+   `Pending`, settle from a current in-memory snapshot filtered by saved
+   restrictions, runtime evidence and, for embeddings, compatible vector
+   space. Use unique keys for exact dispatch profiles, not picker groups. Bind
+   both the snapshot and the actual adapter to a non-reused `ProfileGeneration`.
+   Invalidate under this gate **before** replacing that generation or making
+   changed restrictions/eligibility visible to dispatch; settle only with
+   current evidence, not the cached result of a superseded discovery. Do not
+   probe, load, read SQLite, or reenter the gate inside `settle`.
+3. Call `try_prepare` on consumption, not enqueue, for every entry point and
+   every new batch, stream, or retry. In Legacy, supply the fixed choice from
+   the existing selector or mark the scope `PerDispatch`. For weighted
+   embeddings, the chosen worker passes its exact ID after the existing
+   weighted placement/work stealing; the gate accepts that ID only if still
+   eligible. Do not elect a single replacement for the weighted worker pool
+   or move its weight/EWMA accounting into the gate. In manual modes use only
+   the exact returned route. On no route, deferral, or missing Legacy choice,
+   block or use the existing typed degradation path (e.g. skip semantic search
+   and keep FTS), never bypass the gate.
+4. Follow the adapter ordering below. A `PreparedRoute` is revocable, including
+   across a mode change that returns to the incumbent. It reserves no fabric
+   by itself and can be dropped without fencing. `PossiblySentRoute` belongs to
+   the admitted task, not the logical result or UI task. Confirm completion
+   only on trusted quiescence of the whole operation; otherwise its drop
+   fences this gate. This cannot clear or replace a real transport fence. No
+   automatic gate reset is provided; integration needs exact-attempt recovery.
+   For a waiting consumer, subscribe once to `changes()`, mark the current
+   watch value seen and release the borrow **before** inspecting the gate or
+   trying to prepare. Then wait on `changed()` only if blocked and recheck in
+   a loop. Release (including ordinary completion and coalescence back to the
+   incumbent) sends a new watch version even if the presentation is unchanged.
 5. Only once the above is true, pass `Some(consumer.control())` to
    `SettingsView::new` in `AppView::open_settings`. Existing startup passes
    `None`. The serving owner must outlive Settings and retiring it detaches the
    control; wire a fresh view association if a new owner is admitted. Do not
    expand one operation's selector to imply app-wide routing. A future shared
    selector needs to switch all of its scopes under the same safe boundary.
+
+### First possibly-sent boundary for the staged adapter
+
+- Map the tentative exact route to the concrete adapter/profile. In staged
+  direct chat, wait for the [profile and GPU guards and actual exclusive
+  admission][staged direct chat] in that order. In the owned driver, finish
+  read-only eligibility/profile/space checks and wait for any known local
+  first-send barrier. Read-only evidence probes such as health are not
+  activation or inference; stage their observations without mutating the
+  runtime or publishing route-specific residency during preparation.
+- At the first [transport handoff], after the cancellation dispatch permit and
+  receiver-open check, call `PreparedRoute::first_handoff` with the actual
+  admitted profile ID and generation (not values copied from the preparation).
+  Put the synchronous `attempt.begin_dispatch()` inside its `arm` closure.
+  Under one short policy lock this checks the still-current policy claim and
+  profile generation, then arms and marks possibly sent. No `.await`, runtime
+  state write, or dispatch factory under this lock. The lock order at the seam
+  is cancellation permit → policy gate → fabric arm, never the reverse.
+- If the check or arm fails, release the unused reservation and any profile/GPU
+  guards before retrying or waiting on policy. Do not call the factory, poll
+  an opaque send, mutate the runtime, or switch profiles under that old claim.
+  If it succeeds, the first mutation may be `/unload` or `/load`, not just
+  `/chat/completions`. Place the seam before any of them and before publishing
+  local residency changes. A warm profile still needs the seam at the first
+  chat send; a read-only warm activation that sends no mutation/inference can
+  simply abandon the preparation without publishing a new profile.
+- A change after arm cannot revoke the operation, even before the first poll.
+  Keep the token in the owned driver over the bounded activation and request
+  sequence and through any drain, with a separate fabric exchange handoff per
+  wire operation. Do not add a retry, new batch, or stream under that token.
+  A cancel/receiver drop may suppress output but is not trusted completion.
+  Only after the transport has settled the physical attempt can the policy
+  token confirm; on uncertainty retain the physical fence and fail the policy
+  gate closed. The offline fixture uses the actual policy gate with fake
+  admission, readiness, transport, and trusted-terminal barriers; no
+  Lemonade adapter or production entry point calls this seam yet.
 
 GPU-only work stays deferred in Saver pending an explicit decision, including
 an explicit GPU pin. Background HQ deferral is not a failed write. Keep existing
@@ -126,9 +172,9 @@ any real work or validate persistence across a restart.
 ## Integration and release gates
 
 - [#112] and [#113] must wire the eligible-operation/activation boundary and
-  shared admission first. Apply a preference change after an active batch or
-  stream, coalesce requests, stop admitting old-policy work, and revalidate
-  once at the boundary. Legacy must not bypass the integrated safety path.
+  shared admission first. Revoke pre-handoff work immediately; after handoff
+  wait for trusted quiescence, coalesce requests, and revalidate once at the
+  boundary. Legacy must not bypass the integrated safety path.
 - Keep unknown placement server-exclusive; do not allow independent dispatch
   or conflicting search overlap without matching binding and calibration
   evidence. Bound any Performance residency reuse to the selected working set
@@ -146,4 +192,6 @@ any real work or validate persistence across a restart.
 [#113]: https://github.com/th3raid0r/u-forge.ai/issues/113
 [topology adapter]: lemonade-topology.md
 [desktop gate]: ../crates/u-forge/src/app_view/routing_activation.rs
+[staged direct chat]: ../crates/u-forge-core/src/lemonade/chat/direct_admission.rs
+[transport handoff]: ../crates/u-forge-core/src/lemonade/serving_admission/transport.rs
 [cutover checks]: https://github.com/th3raid0r/u-forge.ai/issues/114#issuecomment-7665396920

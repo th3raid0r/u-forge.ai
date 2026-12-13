@@ -3,12 +3,16 @@ use u_forge_core::{AppConfig, LlamaCppDevice};
 
 use super::*;
 use crate::{
-    app_view::routing_activation::{BoundaryRoutes, RouteTarget, RoutingActivation},
+    app_view::routing_activation::{
+        AdmittedProfile, BoundaryRoutes, DispatchBlocked, LegacySelection, ProfileGeneration,
+        RouteTarget, RoutingActivation,
+    },
     settings_view::SettingsView,
 };
 
 fn eligible() -> BoundaryRoutes {
     BoundaryRoutes {
+        profile_generation: ProfileGeneration(1),
         eligible: vec![
             RouteTarget {
                 id: "cpu".into(),
@@ -28,7 +32,7 @@ fn eligible() -> BoundaryRoutes {
         ],
         device: None,
         model_pin: None,
-        legacy_target: Some("cpu".into()),
+        legacy: LegacySelection::Fixed("cpu".into()),
     }
 }
 
@@ -61,7 +65,17 @@ fn settings_clicks_request_not_apply_and_do_not_change_the_saved_profile(cx: &mu
     cx.run_until_parked();
     assert!(cx.debug_bounds("settings-inference-routing").is_some());
 
-    let stream = consumer.try_start().unwrap();
+    let (stream, ()) = consumer
+        .try_prepare(None)
+        .unwrap()
+        .first_handoff(
+            AdmittedProfile {
+                target_id: "cpu",
+                generation: ProfileGeneration(1),
+            },
+            || Ok::<_, ()>(()),
+        )
+        .unwrap();
     for id in ["settings-routing-saver", "settings-routing-performance"] {
         let bounds = cx.debug_bounds(id).expect("admitted mode button");
         cx.simulate_click(bounds.center(), Modifiers::none());
@@ -70,9 +84,15 @@ fn settings_clicks_request_not_apply_and_do_not_change_the_saved_profile(cx: &mu
     assert_eq!(control.status().requested, RoutingMode::Performance);
     let pending = status_lines(&control.status());
     assert!(pending.contains(&"Requested: Performance".into()));
-    assert!(pending.contains(&"Effective: Existing preference (Legacy)".into()));
+    assert!(pending.contains(&"Draining policy: Existing preference (Legacy)".into()));
+    assert!(pending.contains(&"Draining route: CPU · chat-cpu".into()));
     assert!(pending.contains(&"Waiting for the active batch or stream to finish.".into()));
-    stream.finish();
+    assert!(
+        !pending
+            .iter()
+            .any(|line| line.starts_with("Selected route:"))
+    );
+    stream.confirm_completion();
     consumer.settle(|| Ok(eligible()));
     cx.run_until_parked();
     let effective = status_lines(&control.status());
@@ -100,6 +120,49 @@ fn settings_clicks_request_not_apply_and_do_not_change_the_saved_profile(cx: &mu
     drop(consumer);
     cx.run_until_parked();
     assert!(cx.debug_bounds("settings-inference-routing").is_none());
+}
+
+#[test]
+fn invalidated_idle_selection_is_previous_not_effective() {
+    let consumer = RoutingActivation::for_admitted_operation(RoutingOperation::Chat);
+    let control = consumer.control();
+    control.request(RoutingMode::Performance);
+    consumer.settle(|| Ok(eligible()));
+    consumer.invalidate();
+    let status = control.status();
+    assert!(status.effective().is_none());
+    assert_eq!(
+        consumer.try_prepare(None).err(),
+        Some(DispatchBlocked::Switching)
+    );
+    let lines = status_lines(&status);
+    assert!(lines.contains(&"Previous policy: Performance".into()));
+    assert!(lines.contains(&"Previous route: GPU + XDNA NPU · Qwen4-35B-A3B-Gufo".into()));
+    assert!(
+        !lines
+            .iter()
+            .any(|line| line.starts_with("Effective:") || line.starts_with("Selected route:"))
+    );
+}
+
+#[test]
+fn legacy_missing_selection_does_not_diagnose_missing_eligible_targets() {
+    let consumer = RoutingActivation::for_admitted_operation(RoutingOperation::Chat);
+    let control = consumer.control();
+    consumer.settle(|| {
+        Ok(BoundaryRoutes {
+            legacy: LegacySelection::None,
+            ..eligible()
+        })
+    });
+    assert_eq!(
+        consumer.try_prepare(None).err(),
+        Some(DispatchBlocked::LegacyNoSelection)
+    );
+    let lines = status_lines(&control.status()).join(" ");
+    assert!(lines.contains("Legacy has no eligible selection"));
+    assert!(!lines.contains("no eligible target"));
+    assert!(!lines.contains("Selected route:"));
 }
 
 #[test]
