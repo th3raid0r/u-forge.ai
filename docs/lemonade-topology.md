@@ -27,8 +27,12 @@ HTTP reads therefore do not prove hardware hotplug has been observed.
 
 `assess(model, capability, backend)` returns typed reasons for catalog-level
 eligibility for **serial** use, plus the execution target and estimated union
-of possible fabrics. An accelerator estimate also includes host RAM for
-possible offload or staging. `Qwen4-35B-A3B-Gufo` is the preferred Performance
+of possible fabrics. `update_available` reports a usable installed backend;
+`update_required` does not. A matching accelerator class alone yields
+class-only evidence, not a confirmed adapter match; `amd_igpu` requires an
+explicitly integrated GPU. Gufo and Loom apply their narrower shared chat
+hardware rules. An accelerator estimate also includes host RAM for possible
+offload or staging. `Qwen4-35B-A3B-Gufo` is the preferred Performance
 chat model on the maintainer's system: u-forge requires a supported AMD GPU
 **and** XDNA for Gufo. FLM installation is irrelevant to that requirement.
 Gufo is still grouped under GPU in the legacy chat picker. On unified hardware

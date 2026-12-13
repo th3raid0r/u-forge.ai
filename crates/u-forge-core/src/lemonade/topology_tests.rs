@@ -32,6 +32,7 @@ fn fixture(devices: Value) -> LemonadeServerCatalog {
         models: vec![
             model("embedding", "llamacpp", "embeddings"),
             model("Qwen4-35B-A3B-Gufo", "gufo", "chat"),
+            model("gemma-4-E4B-it-Loom", "loom", "chat"),
         ],
         backends: vec![
             backend("llamacpp", "cpu", &["cpu"]),
@@ -40,6 +41,7 @@ fn fixture(devices: Value) -> LemonadeServerCatalog {
             backend("llamacpp", "cuda", &["nvidia_gpu"]),
             backend("llamacpp", "metal", &["metal"]),
             backend("gufo", "rocm", &["amd_gpu"]),
+            backend("loom", "hrx", &["amd_gpu"]),
         ],
         ..Default::default()
     }
@@ -156,6 +158,61 @@ fn gufo_needs_gpu_and_xdna_but_not_flm_and_unified_claim_is_deduplicated() {
 }
 
 #[test]
+fn installed_backend_with_optional_update_is_usable_but_required_update_is_not() {
+    let mut catalog = fixture(json!({"cpu":{"available":true}}));
+    catalog.backends[0].state = "update_available".into();
+    let report = embed(&catalog, "cpu");
+    assert!(report.eligible_for_serial());
+    assert_eq!(report.backend_state, BackendState::UpdateAvailable);
+    catalog.backends[0].state = "update_required".into();
+    let report = embed(&catalog, "cpu");
+    assert_eq!(report.backend_state, BackendState::UpdateRequired);
+    assert_eq!(report.reasons, [Ineligibility::BackendNotInstalled]);
+}
+
+#[test]
+fn loom_does_not_infer_adapter_compatibility_from_amd_gpu_class() {
+    let rx9060 = json!({"available":true,"integrated":false,"family":"gfx120X","name":"RX 9060 XT","vram_gb":16,"pci_bus_id":"0000:61:00.0"});
+    let rx9070 = json!({"available":true,"integrated":false,"family":"gfx120X","name":"RX 9070 XT","vram_gb":16,"pci_bus_id":"0000:62:00.0"});
+    let assess = |gpus| {
+        let catalog = fixture(json!({"amd_gpu":gpus}));
+        let report =
+            catalog
+                .topology()
+                .assess("gemma-4-E4B-it-Loom", Capability::TextGeneration, "hrx");
+        (
+            report.eligible_for_serial(),
+            report.target.unwrap().candidate_devices,
+        )
+    };
+    let (eligible, devices) = assess(json!([rx9060]));
+    assert!(!eligible);
+    assert!(devices.is_empty());
+    let (eligible, devices) = assess(json!([rx9060, rx9070]));
+    assert!(eligible);
+    assert_eq!(devices.len(), 1);
+    assert_eq!(
+        devices[0].instance,
+        DeviceInstance::Adapter(AdapterId::PciBus("0000:62:00.0".into()))
+    );
+}
+
+#[test]
+fn legacy_igpu_device_class_only_matches_explicitly_integrated_gpu() {
+    let mut catalog = fixture(json!({"amd_gpu":[
+        {"available":true,"family":"gfx1151","integrated":true},
+        {"available":true,"family":"gfx1201","integrated":false},
+        {"available":true,"family":"unknown"}
+    ]}));
+    catalog.backends[1].devices = vec!["amd_igpu".into()];
+    let report = embed(&catalog, "rocm");
+    assert!(report.eligible_for_serial());
+    let devices = report.target.unwrap().candidate_devices;
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].family, "gfx1151");
+}
+
+#[test]
 fn apple_metal_reports_host_memory_not_a_second_pool() {
     let catalog = fixture(
         json!({"cpu":{"available":true,"family":"arm64"},"metal":{"available":true,"name":"Apple M4","vram_gb":32.0}}),
@@ -234,6 +291,10 @@ fn identical_discrete_cards_need_ids_not_names_ordinals_or_vram() {
         target.candidate_devices[1].instance
     );
     assert_eq!(memory(&target).len(), 3); // host + two candidate VRAM domains, still exclusive
+    assert_eq!(
+        target.placement.evidence,
+        PlacementEvidence::DeviceClassOnly
+    );
     let unknown = fixture(json!({"cpu":{"available":true},"nvidia_gpu":[
         {"available":true,"name":"identical","index":0,"vram_gb":32},
         {"available":true,"name":"identical","index":1,"vram_gb":32}

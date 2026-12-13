@@ -1,6 +1,9 @@
 //! AMD chat defaults. Discovery and recommendation never install or load anything.
 
-use super::catalog::{CatalogModel, LemonadeServerCatalog};
+use super::{
+    catalog::{CatalogModel, LemonadeServerCatalog},
+    system_info::SystemDeviceInfo,
+};
 use crate::ChatDevice;
 
 const GUFO: &str = "Qwen4-35B-A3B-Gufo";
@@ -22,9 +25,29 @@ pub enum ChatPhase {
     Activation,
 }
 
+/// The pinned AMD chat engines have narrower hardware support than the
+/// generic device class advertised in `/system-info`.
+pub(super) fn amd_chat_gpu_supported(recipe: &str, gpu: &SystemDeviceInfo) -> bool {
+    if !gpu.available {
+        return false;
+    }
+    if gpu.family == "gfx1151" {
+        return matches!(recipe, "gufo" | "loom");
+    }
+    // The backend support table groups Navi 48 under gfx120X; the tagged
+    // Loom loader has no bundle for gfx1200 or GPUs with under 14 GiB.
+    recipe == "loom"
+        && gpu.vram_gb.is_some_and(|gb| gb >= 14.0)
+        && (gpu.family == "gfx1201"
+            || (gpu.family.eq_ignore_ascii_case("gfx120x")
+                && ["9070", "R9700"]
+                    .iter()
+                    .any(|part| gpu.name.to_ascii_uppercase().contains(part))))
+}
+
 impl ChatPhase {
     fn backend_ready(self, state: &str) -> bool {
-        state == "installed"
+        matches!(state, "installed" | "update_available")
             || (self == Self::Setup && matches!(state, "installable" | "update_required"))
     }
 
@@ -38,21 +61,15 @@ impl ChatPhase {
             "loom" => "hrx",
             _ => return true,
         };
-        catalog.amd_devices.gpus.iter().any(|gpu| {
-            // The backend support table groups Navi 48 under gfx120X;
-            // the tagged Loom loader has no bundle for gfx1200 or <14 GiB.
-            let navi48 = gpu.family == "gfx1201"
-                || (gpu.family.eq_ignore_ascii_case("gfx120x")
-                    && ["9070", "R9700"]
-                        .iter()
-                        .any(|part| gpu.name.to_ascii_uppercase().contains(part)));
-            gpu.available
-                && (gpu.family == "gfx1151"
-                    || (recipe == "loom" && navi48 && gpu.vram_gb.is_some_and(|gb| gb >= 14.0)))
-        }) && catalog
-            .backends
+        catalog
+            .amd_devices
+            .gpus
             .iter()
-            .any(|b| b.recipe == recipe && b.backend == backend && self.backend_ready(&b.state))
+            .any(|gpu| amd_chat_gpu_supported(recipe, gpu))
+            && catalog
+                .backends
+                .iter()
+                .any(|b| b.recipe == recipe && b.backend == backend && self.backend_ready(&b.state))
     }
 
     pub fn allows(self, catalog: &LemonadeServerCatalog, model: &CatalogModel) -> bool {

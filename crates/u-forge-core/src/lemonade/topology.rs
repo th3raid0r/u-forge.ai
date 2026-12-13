@@ -15,6 +15,7 @@ use serde_json::Value;
 use super::{
     Capability, LemonadeOwnership, LemonadeServerCatalog,
     catalog::CatalogModel,
+    chat_selection::amd_chat_gpu_supported,
     system_info::{AmdDevices, SystemDeviceInfo},
 };
 
@@ -221,6 +222,7 @@ pub enum BackendState {
     Missing,
     Stale,
     Installed,
+    UpdateAvailable,
     Installable,
     UpdateRequired,
     ActionRequired,
@@ -250,6 +252,9 @@ pub enum PlacementEvidence {
     Unknown,
     /// Derived from compatible inventory; no effective memory trace.
     InventoryEstimate,
+    /// Backend classes match inventory, but compatibility of individual
+    /// accelerator adapters is not established.
+    DeviceClassOnly,
     /// Candidates include an unidentifiable device or unknown memory type.
     IncompleteInventory,
 }
@@ -296,7 +301,8 @@ pub struct ExecutionTarget<'a> {
     pub backend: &'a str,
     /// Simultaneous requirements beyond the backend's advertised alternatives.
     pub required_devices: &'static [DeviceKind],
-    /// Compatible available inventory, not instances bound to this request.
+    /// Available inventory matching the advertised classes and known recipe
+    /// restrictions, not confirmed compatible or bound instances.
     pub candidate_devices: Vec<InventoryDevice>,
     pub placement: EffectivePlacement,
     /// Health's model-name-scoped, coarse device string and load selector, not
@@ -317,7 +323,7 @@ pub enum Ineligibility {
     CapabilityNotAdvertised,
     WeightsNotDownloaded,
     BackendNotInstalled,
-    NoConfirmedBackendDevices,
+    NoMatchingBackendDevices,
     MissingRequiredDevice(DeviceKind),
 }
 
@@ -367,9 +373,11 @@ impl<'a> LemonadeTopology<'a> {
     }
 
     pub fn devices(&self) -> Vec<InventoryDevice> {
-        if self.inventory_status() != InventoryStatus::Reported {
-            return Vec::new();
-        }
+        self.device_inventory().map(|(device, _)| device).collect()
+    }
+
+    fn device_inventory(&self) -> impl Iterator<Item = (InventoryDevice, &SystemDeviceInfo)> {
+        let fresh = self.inventory_status() == InventoryStatus::Reported;
         let server = self.server();
         let reported = &self.catalog.topology_observation.devices;
         let apple_silicon = reported
@@ -377,8 +385,11 @@ impl<'a> LemonadeTopology<'a> {
             .any(|(kind, cpu)| *kind == DeviceKind::Cpu && cpu.available && cpu.family == "arm64");
         reported
             .iter()
-            .filter_map(|(kind, device)| device.physical_device(*kind, &server, apple_silicon))
-            .collect()
+            .filter(move |_| fresh)
+            .filter_map(move |(kind, info)| {
+                info.physical_device(*kind, &server, apple_silicon)
+                    .map(|device| (device, info))
+            })
     }
 
     pub fn exclusive_claim(&self) -> FabricClaim {
@@ -426,6 +437,7 @@ impl<'a> LemonadeTopology<'a> {
             (_, None) => BackendState::Missing,
             (true, _) => BackendState::Stale,
             (_, Some("installed")) => BackendState::Installed,
+            (_, Some("update_available")) => BackendState::UpdateAvailable,
             (_, Some("installable")) => BackendState::Installable,
             (_, Some("update_required")) => BackendState::UpdateRequired,
             (_, Some("action_required")) => BackendState::ActionRequired,
@@ -439,7 +451,10 @@ impl<'a> LemonadeTopology<'a> {
         if !model.downloaded {
             reasons.push(Ineligibility::WeightsNotDownloaded);
         }
-        if state != BackendState::Installed {
+        if !matches!(
+            state,
+            BackendState::Installed | BackendState::UpdateAvailable
+        ) {
             reasons.push(Ineligibility::BackendNotInstalled);
         }
 
@@ -448,34 +463,34 @@ impl<'a> LemonadeTopology<'a> {
         } else {
             &[]
         };
-        let allowed = |kind| {
-            advertised.is_some_and(|entry| {
-                entry.devices.iter().any(|key| {
-                    matches!(
-                        (kind, key.as_str()),
-                        (DeviceKind::Cpu, "cpu")
-                            | (DeviceKind::AmdGpu, "amd_gpu" | "amd_igpu")
+        let amd_chat = matches!(model.recipe.as_str(), "gufo" | "loom");
+        let mut has_backend_device = false;
+        let devices: Vec<_> = self
+            .device_inventory()
+            .filter_map(|(device, info)| {
+                let kind = device.kind;
+                let supported = (!amd_chat
+                    || (kind == DeviceKind::AmdGpu && amd_chat_gpu_supported(&model.recipe, info)))
+                    && advertised.is_some_and(|entry| {
+                        entry.devices.iter().any(|key| match (kind, key.as_str()) {
+                            (DeviceKind::AmdGpu, "amd_igpu") => info.integrated == Some(true),
+                            (DeviceKind::Cpu, "cpu")
+                            | (DeviceKind::AmdGpu, "amd_gpu")
                             | (DeviceKind::NvidiaGpu, "nvidia_gpu")
                             | (DeviceKind::MetalGpu, "metal")
-                            | (DeviceKind::XdnaNpu, "amd_npu")
-                    )
-                })
-            })
-        };
-        // Gufo advertises AMD GPU support, not its NPU requirement. On a
-        // mixed host only the supported AMD family is a Gufo candidate.
-        let devices: Vec<_> = self
-            .devices()
-            .into_iter()
-            .filter(|device| {
-                (allowed(device.kind) || required_devices.contains(&device.kind))
-                    && (model.recipe != "gufo"
-                        || device.kind != DeviceKind::AmdGpu
-                        || device.family == "gfx1151")
+                            | (DeviceKind::XdnaNpu, "amd_npu") => true,
+                            _ => false,
+                        })
+                    });
+                has_backend_device |= supported;
+                // Gufo requires an XDNA device in addition to the supported
+                // AMD GPU it advertises; the NPU need not advertise FLM.
+                let gufo_npu = model.recipe == "gufo" && kind == DeviceKind::XdnaNpu;
+                (supported || gufo_npu).then_some(device)
             })
             .collect();
-        if !devices.iter().any(|device| allowed(device.kind)) {
-            reasons.push(Ineligibility::NoConfirmedBackendDevices);
+        if !has_backend_device {
+            reasons.push(Ineligibility::NoMatchingBackendDevices);
         }
         for &kind in required_devices {
             if !devices.iter().any(|device| device.kind == kind) {
@@ -495,10 +510,12 @@ impl<'a> LemonadeTopology<'a> {
                 server: claim.server().clone(),
                 memory: MemoryFabric::HostRam,
             });
-            let evidence = if devices.iter().all(|device| device.fabric.is_some()) {
-                PlacementEvidence::InventoryEstimate
-            } else {
+            let evidence = if devices.iter().any(|device| device.fabric.is_none()) {
                 PlacementEvidence::IncompleteInventory
+            } else if !amd_chat && devices.iter().any(|device| device.kind != DeviceKind::Cpu) {
+                PlacementEvidence::DeviceClassOnly
+            } else {
+                PlacementEvidence::InventoryEstimate
             };
             EffectivePlacement {
                 possible_fabrics: fabrics,
