@@ -121,6 +121,63 @@ async fn generations_and_endpoint_aliases_share_actual_execution_exclusion() {
 }
 
 #[tokio::test]
+async fn vulkan_ingress_close_removes_a_queued_waiter_without_granting_it() {
+    // Both wake orders: close while the incumbent remains reserved, and
+    // close with the incumbent already released before the next grant poll.
+    for release_before_poll in [false, true] {
+        let owner = FabricAdmission::default();
+        let token = CancellationToken::new();
+        let gate = AdmissionGate::default();
+        let mut incumbent = Some(
+            owner
+                .admit_exclusive(claim("incumbent"), &token)
+                .await
+                .unwrap(),
+        );
+        let mut queued =
+            Box::pin(owner.admit_exclusive_with_gate(claim("queued"), &token, Some(&gate)));
+        assert!(poll!(&mut queued).is_pending());
+        assert_eq!(owner.pending_count(), 1);
+        gate.close();
+        if release_before_poll {
+            drop(incumbent.take());
+        }
+        assert!(matches!(
+            poll!(&mut queued),
+            std::task::Poll::Ready(Err(InferenceError::FabricUncertain))
+        ));
+        assert_eq!(owner.pending_count(), 0);
+        assert_eq!(
+            owner.0.state.lock().active.len(),
+            usize::from(incumbent.is_some())
+        );
+        drop(incumbent);
+        assert!(poll!(Box::pin(owner.admit_exclusive(claim("other"), &token))).is_ready());
+    }
+}
+
+#[tokio::test]
+async fn vulkan_ingress_grant_that_wins_before_close_stays_owned() {
+    let owner = FabricAdmission::default();
+    let token = CancellationToken::new();
+    let gate = AdmissionGate::default();
+    let incumbent = owner
+        .admit_exclusive(claim("incumbent"), &token)
+        .await
+        .unwrap();
+    let mut queued =
+        Box::pin(owner.admit_exclusive_with_gate(claim("queued"), &token, Some(&gate)));
+    assert!(poll!(&mut queued).is_pending());
+    drop(incumbent);
+    let granted = queued.await.unwrap();
+    gate.close();
+    let mut other = Box::pin(owner.admit_exclusive(claim("other"), &token));
+    assert!(poll!(&mut other).is_pending());
+    drop(granted);
+    assert!(matches!(poll!(&mut other), std::task::Poll::Ready(Ok(_))));
+}
+
+#[tokio::test]
 async fn owned_child_requires_a_chat_terminal_and_keeps_bulk_reserved() {
     let owner = FabricAdmission::default();
     let token = CancellationToken::new();
@@ -577,7 +634,7 @@ async fn disjoint_grant_wakes_bulk_waiter_when_bypass_changes_eligibility() {
     let owner = FabricAdmission::default();
     let token = CancellationToken::new();
     let hold = owner
-        .acquire(verified(&["x", "y"]), Work::Exclusive, &token)
+        .acquire(verified(&["x", "y"]), Work::Exclusive, &token, None)
         .await
         .unwrap();
     let probe = Probe::default();

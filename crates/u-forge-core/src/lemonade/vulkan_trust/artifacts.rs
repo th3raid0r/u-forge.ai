@@ -10,7 +10,7 @@ use anyhow::{Context, Result, ensure};
 
 use crate::lemonade::{
     owned_native::OwnedNative,
-    process_artifact::{FileStamp, digest_reader},
+    process_artifact::{FileStamp, LEMOND_2026_50_10_SHA256, digest_reader},
 };
 
 // resources/backend_versions.json from router archive 56deab30…e357909.
@@ -20,6 +20,17 @@ const MANIFEST: &str = "c334ff5fe959f0715c3ac81ebb8b76400ab43152b6afea29e9827454
 const MEMBERS: &str = include_str!("b12973.sha256");
 const LINKS: &str = include_str!("b12973.symlinks");
 const GGUF: &str = "85a896a047553e842f25297ee5b031d64ff30147d9c4af17b1e4b394cd1fab87";
+
+pub(in crate::lemonade) fn verify_router_package(dir: &Path) -> Result<()> {
+    verify_file(&dir.join("lemond"), LEMOND_2026_50_10_SHA256)?;
+    let resources = dir.join("resources");
+    verify_file(&resources.join("backend_versions.json"), MANIFEST)?;
+    verify_file(
+        &resources.join("defaults.json"),
+        "1236054202becfe5df61c7b6675a4e7138943a72c6370a20b1a50538a659b69a",
+    )?;
+    Ok(())
+}
 
 pub(super) struct Artifacts {
     pub(super) dir: PathBuf,

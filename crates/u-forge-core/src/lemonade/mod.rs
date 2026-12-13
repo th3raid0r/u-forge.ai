@@ -60,11 +60,10 @@ pub mod topology;
 pub mod transcription;
 pub mod tts;
 pub mod unload;
-#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
-mod vulkan_proof;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-// Staged evidence only; no route consumes this outside the private proof yet.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(test), allow(dead_code))] // Staged; no application caller.
+mod vulkan_chat;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod vulkan_trust;
 
 // ── Re-exports ────────────────────────────────────────────────────────────────

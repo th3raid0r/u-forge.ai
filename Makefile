@@ -176,10 +176,10 @@ test-owned-chat:
 
 .PHONY: test-owned-vulkan-fixtures test-owned-vulkan-chat
 test-owned-vulkan-fixtures:
-	$(call run_tests,owned Vulkan evidence fixtures,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --lib lemonade::vulkan_)
+	$(call run_tests,owned Vulkan evidence fixtures,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --lib -- lemonade::vulkan_ vulkan_ingress)
 
 test-owned-vulkan-chat:
-	$(call run_silent,private owned Vulkan chat proof,bash scripts/test-owned-vulkan-chat.sh $(CARGO) test --offline --locked -p u-forge-core --lib lemonade::vulkan_proof::live::private_pinned_owned_vulkan_chat_proof -- --exact --ignored --nocapture --test-threads=1)
+	$(call run_silent,private owned Vulkan chat proof,bash scripts/test-owned-vulkan-chat.sh $(CARGO) test --offline --locked -p u-forge-core --lib lemonade::vulkan_chat::live::private_pinned_owned_vulkan_chat_proof -- --exact --ignored --nocapture --test-threads=1)
 
 .PHONY: test-owned-embedding
 test-owned-embedding:

@@ -165,17 +165,12 @@ activate the staged route in the desktop.
 
 ### Private owned Vulkan chat proof (Strix Halo)
 
-The staged core trust slice ([#160](https://github.com/th3raid0r/u-forge.ai/issues/160))
-uses this exact cohort as a verification gate. Reusable checks verify pinned
-cache artifacts, the exact loaded child and socket ownership. Only the test
-harness verifies positive work on the exact chat exchange. There is no
-reusable work candidate, routing capability or recovery receipt. Settings,
-activation and defaults remain unchanged.
-
-`make test-owned-vulkan-chat` qualifies one fixed x86-64 Linux laboratory
-profile. It is test-only: it cannot activate an application route, override a
-pin, or establish performance, energy, or multi-device eligibility. It uses
-only explicitly supplied cached files:
+The staged core adapter ([#160](https://github.com/th3raid0r/u-forge.ai/issues/160))
+serves one pinned private Linux cohort. `make test-owned-vulkan-chat` drives
+that adapter itself, not a separate inference/proof path. It does not
+activate an application route, override a pin, or establish performance,
+energy or multi-device eligibility. It uses only explicitly supplied cached
+files:
 
 - `UFORGE_VULKAN_PROOF_ROUTER_ARCHIVE`: `lemonade-embeddable-2026.50.10-ubuntu-x64.tar.gz`
 - `UFORGE_VULKAN_PROOF_BACKEND_ARCHIVE`: `llama-b12973-bin-ubuntu-vulkan-x64.tar.gz`
@@ -197,19 +192,22 @@ Vulkan archive members, host Vulkan loader/ICD and exact staged GGUF. With
 one slot at 2048 tokens, it requires 43/43 layers offloaded and increased
 compute time on the same render descriptor **after** streamed text has
 begun, sampled again once the same framed response reaches its validated
-terminal. The harness owns the fresh socket, request, samples and terminal
-in one armed attempt; a second established caller socket invalidates the
-sample. It pauses the bound child, verifies logical cancel cannot admit a
-contender before the same framed stream drains, and checks that both process
-handles exit and both listeners close before a replacement completes the
-same profile. Another run abandons an active body before terminal and checks
-that competing admission fails closed until exact tree retirement. The `/load`
-and chat POST use separate possibly-sent attempts under the **same**
-server-exclusive reservation. A missing observation fails the test, rather
-than qualifying from device inventory or falling back to another model.
+terminal. The adapter owns the fresh authenticated socket, request,
+observations and terminal in one armed attempt. The test runs successful
+exchanges without pausing and verifies that a replacement cannot inherit
+old readiness. It shuts down the launch executor and, in a separate armed
+call, the caller executor while explicit retirement is pending. A test-only
+first-text barrier holds terminal observation so the test can verify that
+retirement waits for the same transport while a queued call is rejected
+before the active exchange releases its reservation. The fixture also tests
+logical cancellation with a clean drain and with the terminal withheld until
+drain expires. Competing admission stays fenced after expiry until exact tree
+retirement, which closes both listeners and reaps the router. No test
+barrier can supply socket, GPU or terminal evidence.
 `make test-owned-vulkan-fixtures` checks rejection paths without hardware,
-including an unrelated accepted socket and an abandoned exchange followed
-by later compute and a different exchange's terminal.
+including closure before fabric grant or load/chat arm, an unrelated
+accepted socket, work after abandonment, unframed termination, and the total
+response budget.
 These proofs do not replace `make test`.
 
 ### Private owned CPU embedding proof

@@ -16,7 +16,9 @@ use super::ServingAdmission;
 use crate::{
     queue::{
         CancellationToken, InferenceError, InferenceResult,
-        admission::{AttemptRecovery, AwaitedChatSearch, EmbeddingOrigin, ExclusiveAttempt},
+        admission::{
+            AdmissionGate, AttemptRecovery, AwaitedChatSearch, EmbeddingOrigin, ExclusiveAttempt,
+        },
     },
     routing_activation::{
         AdmittedProfile, HandoffFailed, PossiblySentRoute, PreparedRoute, ProfileGeneration,
@@ -96,6 +98,24 @@ impl ServingAdmission {
             .await
     }
 
+    /// The staged Vulkan supervisor owns the wire executor. Keep the original
+    /// reply receiver with the caller so dropping its runtime is observed by
+    /// the wire task itself, without an intermediate forwarding task. The
+    /// supervisor's gate orders retirement against grant and every wire arm.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub(in crate::lemonade) async fn run_owned_exclusive_on<T: Send + 'static>(
+        &self,
+        executor: &tokio::runtime::Handle,
+        gate: AdmissionGate,
+        cancellation: &CancellationToken,
+        drive: impl for<'a> FnOnce(&'a mut OwnedTransport<'_, T>) -> BoxFuture<'a, InferenceResult<T>>
+        + Send
+        + 'static,
+    ) -> InferenceResult<T> {
+        self.run_owned_transport(None, cancellation, None, drive, Some((executor, gate)))
+            .await
+    }
+
     pub(crate) async fn run_owned_exclusive_with_policy<T: Send + 'static>(
         &self,
         cancellation: &CancellationToken,
@@ -104,7 +124,7 @@ impl ServingAdmission {
         + Send
         + 'static,
     ) -> InferenceResult<T> {
-        self.run_owned_transport(None, cancellation, policy, drive)
+        self.run_owned_transport(None, cancellation, policy, drive, None)
             .await
     }
 
@@ -131,7 +151,7 @@ impl ServingAdmission {
         + Send
         + 'static,
     ) -> InferenceResult<T> {
-        self.run_owned_transport(Some(origin), cancellation, policy, drive)
+        self.run_owned_transport(Some(origin), cancellation, policy, drive, None)
             .await
     }
 
@@ -143,22 +163,28 @@ impl ServingAdmission {
         drive: impl for<'a> FnOnce(&'a mut OwnedTransport<'_, T>) -> BoxFuture<'a, InferenceResult<T>>
         + Send
         + 'static,
+        supervised: Option<(&tokio::runtime::Handle, AdmissionGate)>,
     ) -> InferenceResult<T> {
         cancellation.check_cancelled()?;
+        let (executor, gate) = match supervised {
+            Some((executor, gate)) => (Some(executor), Some(gate)),
+            None => (None, None),
+        };
         let serving = self.clone();
         let driver_token = cancellation.clone();
         let (mut finished, result) = oneshot::channel();
         // The transport task (and its claim), not the result future or worker
         // generation, owns physical execution. Receiver drop must not abort it.
-        tokio::spawn(async move {
+        let task = async move {
             let started = Instant::now();
             let admission = tokio::select! {
                 biased;
                 _ = finished.closed() => return,
                 admission = async {
-                    match embedding {
-                        Some(origin) => serving.owner().admit_embedding(serving.claim(), origin, &driver_token).await,
-                        None => serving.owner().admit_exclusive(serving.claim(), &driver_token).await,
+                    match (embedding, gate.as_ref()) {
+                        (Some(origin), _) => serving.owner().admit_embedding(serving.claim(), origin, &driver_token).await,
+                        (None, Some(gate)) => serving.owner().admit_exclusive_with_gate(serving.claim(), &driver_token, Some(gate)).await,
+                        (None, None) => serving.owner().admit_exclusive(serving.claim(), &driver_token).await,
                     }
                 } => admission,
             };
@@ -176,7 +202,7 @@ impl ServingAdmission {
             };
             let mut control = TransportControl {
                 finished, cancellation: driver_token, policy, policy_claim: None,
-                quiescent: true,
+                gate, quiescent: true,
             };
             let outcome = drive(&mut OwnedTransport {
                 control: &mut control,
@@ -190,7 +216,11 @@ impl ServingAdmission {
             }
             drop(control.policy_claim);
             let _ = control.finished.send(outcome);
-        }.instrument(tracing::debug_span!("lemonade_transport")));
+        }.instrument(tracing::debug_span!("lemonade_transport"));
+        match executor {
+            Some(executor) => executor.spawn(task),
+            None => tokio::spawn(task),
+        };
         let outcome = tokio::select! {
             biased;
             _ = cancellation.cancelled() => return Err(cancellation.error()),
@@ -206,6 +236,7 @@ struct TransportControl<T> {
     cancellation: CancellationToken,
     policy: Option<PolicyDispatch>,
     policy_claim: Option<PossiblySentRoute>,
+    gate: Option<AdmissionGate>,
     quiescent: bool,
 }
 
@@ -253,6 +284,7 @@ impl<T> OwnedTransport<'_, T> {
             biased;
             _ = self.control.cancellation.cancelled() => Err(self.control.cancellation.error()),
             _ = self.control.finished.closed() => Err(InferenceError::Cancelled),
+            _ = AdmissionGate::wait_for_close(self.control.gate.as_ref()) => Err(InferenceError::FabricUncertain),
             ready = read_only => ready,
         }
     }
@@ -307,6 +339,7 @@ impl<T> OwnedTransport<'_, T> {
             cancellation,
             policy,
             policy_claim,
+            gate,
             quiescent,
         } = &mut *self.control;
         let (execution, recovery) = {
@@ -318,6 +351,9 @@ impl<T> OwnedTransport<'_, T> {
             if finished.is_closed() {
                 return Err(InferenceError::Cancelled);
             }
+            // Retirement may close ingress on another thread, even after
+            // readiness returned. Order close against this exact POST arm.
+            let _open = gate.as_ref().map(AdmissionGate::permit).transpose()?;
             let armed = match policy.take() {
                 Some(PolicyDispatch {
                     prepared,

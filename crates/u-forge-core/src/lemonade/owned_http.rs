@@ -47,6 +47,15 @@ pub(super) struct PreparedRequest {
     // is dropped; never let a detached HTTP driver keep a socket in use.
     _driver: AbortOnDropHandle<()>,
     request: Request<Full<Bytes>>,
+    #[cfg(target_arch = "x86_64")]
+    peer: SocketAddrV4,
+}
+
+#[cfg(target_arch = "x86_64")]
+pub(super) struct OwnedStream {
+    pub(super) response: hyper::Response<hyper::body::Incoming>,
+    // Keep the one-shot HTTP driver alive while the route validates framing.
+    _driver: AbortOnDropHandle<()>,
 }
 
 impl OwnedHttp {
@@ -143,19 +152,19 @@ impl PreparedRequest {
             );
         }
         let key = credential.key(connection)?;
-        let (sender, driver) = tokio::time::timeout(connection.timeouts().connect, async {
+        let (peer, (sender, driver)) = tokio::time::timeout(connection.timeouts().connect, async {
             let stream = TcpStream::connect(address).await?;
+            let SocketAddr::V4(peer) = stream.local_addr()? else {
+                anyhow::bail!("unexpected local address for owned HTTP");
+            };
             if let Some(router) = router {
-                let SocketAddr::V4(client) = stream.local_addr()? else {
-                    anyhow::bail!("unexpected local address for owned HTTP");
-                };
-                while !router.check_peer(client)? {
+                while !router.check_peer(peer)? {
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
             }
             let mut builder = http1::Builder::new();
             builder.max_headers(100);
-            Ok::<_, anyhow::Error>(builder.handshake(TokioIo::new(stream)).await?)
+            Ok::<_, anyhow::Error>((peer, builder.handshake(TokioIo::new(stream)).await?))
         })
         .await
         .context("owned HTTP connect/accept timed out")??;
@@ -180,10 +189,28 @@ impl PreparedRequest {
             .context("invalid owned HTTP credential")?;
         value.set_sensitive(true);
         request = request.header(header::AUTHORIZATION, value);
+        #[cfg(not(target_arch = "x86_64"))]
+        let _ = peer;
         Ok(Self {
             sender,
             _driver: driver,
             request: request.body(Full::new(Bytes::from(body)))?,
+            #[cfg(target_arch = "x86_64")]
+            peer,
+        })
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(super) fn peer(&self) -> SocketAddrV4 {
+        self.peer
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(super) async fn stream(mut self) -> Result<OwnedStream> {
+        let response = self.sender.send_request(self.request).await?;
+        Ok(OwnedStream {
+            response,
+            _driver: self._driver,
         })
     }
 

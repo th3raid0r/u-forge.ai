@@ -201,6 +201,43 @@ struct Owner {
     changed: Notify,
 }
 
+/// An optional one-way ingress gate for a retiring owner. Close is ordered
+/// against reservation grant and each arm, but is not wire cancellation.
+#[derive(Clone, Default)]
+pub(crate) struct AdmissionGate(CancellationToken);
+
+impl AdmissionGate {
+    #[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
+    pub(crate) fn close(&self) {
+        self.0.cancel();
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub(crate) fn check_open(&self) -> InferenceResult<()> {
+        self.0
+            .check_cancelled()
+            .map_err(|_| InferenceError::FabricUncertain)
+    }
+
+    pub(crate) async fn closed(&self) {
+        self.0.cancelled().await;
+    }
+
+    pub(crate) async fn wait_for_close(gate: Option<&Self>) {
+        match gate {
+            Some(gate) => gate.closed().await,
+            None => std::future::pending().await,
+        }
+    }
+
+    /// Hold only through the synchronous state transition, never I/O.
+    pub(crate) fn permit(&self) -> InferenceResult<parking_lot::MutexGuard<'_, ()>> {
+        self.0
+            .dispatch_permit()
+            .map_err(|_| InferenceError::FabricUncertain)
+    }
+}
+
 /// One owner for all potentially overlapping serving resources in the app.
 /// Cloning preserves in-flight reservations, wait order, and uncertainty fences.
 #[derive(Clone, Default)]
@@ -217,9 +254,11 @@ impl FabricAdmission {
         claims: Claims,
         work: Work,
         cancellation: &CancellationToken,
+        gate: Option<&AdmissionGate>,
     ) -> InferenceResult<Lease> {
         cancellation.check_cancelled()?;
         let id = {
+            let _open = gate.map(AdmissionGate::permit).transpose()?;
             let mut state = self.0.state.lock();
             let id = state.ticket();
             state.waiting.insert(
@@ -251,7 +290,12 @@ impl FabricAdmission {
                     class: TimeoutClass::QueueWait,
                 });
             }
-            let admission = self.0.state.lock().try_admit(id)?;
+            let admission = {
+                // Ingress must remain open through the actual grant, not just
+                // while waiting for the fabric to become available.
+                let _open = gate.map(AdmissionGate::permit).transpose()?;
+                self.0.state.lock().try_admit(id)?
+            };
             if let Admission::Granted { bypass_changed } = admission {
                 let lease = Lease {
                     owner: self.clone(),
@@ -267,6 +311,7 @@ impl FabricAdmission {
             tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => return Err(cancellation.error()),
+                _ = AdmissionGate::wait_for_close(gate) => return Err(InferenceError::FabricUncertain),
                 _ = &mut sleep_until_deadline => return Err(InferenceError::TimedOut { class: TimeoutClass::QueueWait }),
                 _ = &mut changed => {},
             }
@@ -301,7 +346,17 @@ impl FabricAdmission {
         claim: FabricClaim,
         cancellation: &CancellationToken,
     ) -> InferenceResult<ExclusiveAttempt> {
-        self.acquire(Claims::Lemonade(claim), Work::Exclusive, cancellation)
+        self.admit_exclusive_with_gate(claim, cancellation, None)
+            .await
+    }
+
+    pub(crate) async fn admit_exclusive_with_gate(
+        &self,
+        claim: FabricClaim,
+        cancellation: &CancellationToken,
+        gate: Option<&AdmissionGate>,
+    ) -> InferenceResult<ExclusiveAttempt> {
+        self.acquire(Claims::Lemonade(claim), Work::Exclusive, cancellation, gate)
             .await
             .map(ExclusiveAttempt)
     }
@@ -319,7 +374,7 @@ impl FabricAdmission {
             EmbeddingOrigin::UserSearch => Work::UserSearch,
             EmbeddingOrigin::Bulk => Work::BulkEmbedding,
         };
-        self.acquire(Claims::Lemonade(claim), work, cancellation)
+        self.acquire(Claims::Lemonade(claim), work, cancellation, None)
             .await
             .map(ExclusiveAttempt)
     }
@@ -373,7 +428,7 @@ impl FabricAdmission {
         loop {
             let outcome = {
                 let mut lease = self
-                    .acquire(claims.clone(), Work::BulkEmbedding, cancellation)
+                    .acquire(claims.clone(), Work::BulkEmbedding, cancellation, None)
                     .await?;
                 lease.run(cancellation, &mut attempt).await?
             }; // Release before either returning or sleeping.
@@ -406,7 +461,9 @@ impl FabricAdmission {
         claims: Claims,
         cancellation: &CancellationToken,
     ) -> InferenceResult<GenerationReservation> {
-        let lease = self.acquire(claims, Work::Generation, cancellation).await?;
+        let lease = self
+            .acquire(claims, Work::Generation, cancellation, None)
+            .await?;
         Ok(GenerationReservation {
             lease,
             cancellation: cancellation.clone(),
@@ -423,7 +480,7 @@ impl FabricAdmission {
     where
         Fut: Future<Output = AttemptOutcome<T>>,
     {
-        let mut lease = self.acquire(claims, work, cancellation).await?;
+        let mut lease = self.acquire(claims, work, cancellation, None).await?;
         lease.run(cancellation, attempt).await?.into_result()
     }
 }
