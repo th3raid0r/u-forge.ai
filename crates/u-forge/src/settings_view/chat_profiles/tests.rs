@@ -202,6 +202,110 @@ fn stale_save_and_close_save_leave_draft_open_until_refresh(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn late_discovery_cannot_restore_a_removed_chat_model(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = FakeLemonade::configured();
+    let (app, settings, cx) = open(cx, &server, &path);
+    click(cx, "chat-saver");
+    let before = std::fs::read(&path).unwrap();
+    // Complete two real observations on the same connection, then deliver
+    // them in reverse order as if the first was held up by downloads.
+    app.update(cx, |app, cx| {
+        let connection = app.state.lemonade_connection.clone().unwrap();
+        let discover = || {
+            app.state
+                .tokio_rt
+                .block_on(LemonadeServerCatalog::discover_with_connection(
+                    connection.clone(),
+                ))
+                .unwrap()
+        };
+        let delayed = discover();
+        let mut newer = discover();
+        newer.models.retain(|m| !m.labels.contains("chat"));
+        app.publish_catalog(newer, cx);
+        let effective = app.publish_catalog(delayed, cx);
+        assert!(!effective.models.iter().any(|m| m.labels.contains("chat")));
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("chat-saver").is_none());
+    click(cx, "settings-save");
+    assert!(settings.read_with(cx, |view, _| view.is_dirty()
+        && view.status.as_deref().unwrap().contains("expired")));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[gpui::test]
+fn saved_profile_blocks_old_sends_until_metadata_and_reconnects_after_failure(
+    cx: &mut TestAppContext,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = FakeLemonade::configured();
+    let (app, settings, cx) = open(cx, &server, &path);
+    let panel = app.read_with(cx, |app, _| app.chat_panel.clone());
+    click(cx, "chat-saver");
+    server.fail_models(true);
+    settings.update(cx, |_, cx| cx.emit(SettingsSaveRequested));
+    // The Save subscription has run; hold back metadata by not driving
+    // the GPUI executor until both paths have tried to use the old profile.
+    assert_eq!(
+        AppConfig::load(&path).unwrap().chat.preferred_device,
+        ChatDevice::Cpu
+    );
+    panel.update(cx, |panel, cx| {
+        panel.assert_send_and_retry_blocked(true, cx)
+    });
+    cx.run_until_parked();
+    server.fail_models(false);
+    // Enter now requests a reconnect without consuming input.
+    panel.update(cx, |panel, cx| {
+        panel.assert_send_and_retry_blocked(false, cx)
+    });
+    panel.update(cx, |panel, cx| {
+        panel.assert_send_and_retry_blocked(true, cx)
+    });
+    cx.run_until_parked();
+    let completion = panel.update(cx, |panel, cx| panel.send_cpu_test_message("new", cx));
+    panel.update(cx, |panel, cx| panel.shutdown_run(cx));
+    assert!(completion.peek().is_some());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn failed_rediscovery_can_refresh_and_save_without_claiming_activation(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = FakeLemonade::configured();
+    let (app, settings, cx) = open(cx, &server, &path);
+    server.fail_models(true);
+    settings.update(cx, |view, cx| {
+        view.draft.ui.font_size = 19.0;
+        view.mark_dirty(cx);
+        cx.emit(SettingsSaveRequested);
+    });
+    cx.run_until_parked();
+    app.update(cx, |app, cx| {
+        app.world_setup = None;
+        app.setup_open = false;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("chat-saver").is_none());
+    server.fail_models(false);
+    click(cx, "refresh-chat-profiles");
+    click(cx, "chat-saver");
+    assert!(settings.read_with(cx, |view, _| view.is_dirty()));
+    click(cx, "settings-save");
+    assert!(!settings.read_with(cx, |view, _| view.is_dirty()));
+    assert_eq!(
+        AppConfig::load(&path).unwrap().chat.preferred_device,
+        ChatDevice::Cpu
+    );
+}
+
+#[gpui::test]
 fn active_run_rejects_profile_save(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("u-forge.toml");

@@ -191,6 +191,7 @@ pub struct AppView {
     lemonade_init_state: LemonadeInitState,
     /// Rejects late UI writes from superseded discovery attempts.
     lemonade_init_generation: u64,
+    lemonade_init_started: std::time::Instant,
     cpu_launch: Option<cpu_routing::CpuLaunch>,
     cpu_chat: Option<Arc<u_forge_core::lemonade::cpu_chat::CpuChat>>,
     cpu_status: String,
@@ -494,11 +495,36 @@ impl AppView {
                 .lemonade_connection
                 .as_ref()
                 .is_some_and(|c| c.api_base() == catalog.base_url)
-                && !matches!(
-                    self.lemonade_init_state,
-                    LemonadeInitState::Discovering | LemonadeInitState::Failed
-                )
+                // Discovery evidence and provider readiness are independent.
+                // Never reuse the pre-reconfiguration catalog after a failure.
+                && catalog.topology().snapshot_started_at() >= Some(self.lemonade_init_started)
         })
+    }
+
+    fn sync_chat_catalog(&self, cx: &mut Context<Self>) {
+        if let Some(settings) = &self.settings_view {
+            settings.update(cx, |view, cx| {
+                view.sync_chat_catalog(self.chat_catalog(), cx)
+            });
+        }
+    }
+
+    /// Discovery and downloads can finish out of order. All writers use
+    /// the newest observation, including for their own follow-up work.
+    pub(crate) fn publish_catalog(
+        &mut self,
+        catalog: LemonadeServerCatalog,
+        cx: &mut Context<Self>,
+    ) -> LemonadeServerCatalog {
+        if let Some(current) = &self.state.lemonade_catalog
+            && current.base_url == catalog.base_url
+            && current.topology().snapshot_started_at() >= catalog.topology().snapshot_started_at()
+        {
+            return current.clone();
+        }
+        self.state.lemonade_catalog = Some(catalog.clone());
+        self.sync_chat_catalog(cx);
+        catalog
     }
 
     pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -648,20 +674,27 @@ impl AppView {
                         .lemonade_connection
                         .as_ref()
                         .is_some_and(|c| Arc::ptr_eq(c, &connection));
-                settings.update(cx, |view, cx| {
-                    if let Ok(catalog) = result
-                        && current
-                    {
-                        app.state.lemonade_catalog = Some(catalog.clone());
-                        view.set_chat_catalog(Some(catalog), cx);
-                    } else {
-                        view.set_chat_catalog(None, cx);
+                if let Ok(catalog) = result
+                    && current
+                {
+                    let catalog = app.publish_catalog(catalog, cx);
+                    settings.update(cx, |view, cx| view.set_chat_catalog(Some(catalog), cx));
+                } else {
+                    settings.update(cx, |view, cx| {
+                        view.set_chat_catalog(
+                            if current {
+                                None
+                            } else {
+                                app.chat_catalog().cloned()
+                            },
+                            cx,
+                        );
                         view.set_error(
                             "Could not refresh chat choices. Check Lemonade and retry.".into(),
                             cx,
                         );
-                    }
-                });
+                    });
+                }
             })
             .ok();
         })
@@ -1228,6 +1261,7 @@ impl AppView {
             setup_panel,
             lemonade_init_state: LemonadeInitState::Offline,
             lemonade_init_generation: 0,
+            lemonade_init_started: std::time::Instant::now(),
             cpu_launch: None,
             cpu_chat: None,
             cpu_status: "Qualifying private native CPU chat…".into(),

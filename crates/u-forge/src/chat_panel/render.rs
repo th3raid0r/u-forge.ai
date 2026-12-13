@@ -151,9 +151,8 @@ impl ChatPanel {
             };
             let is_last = ix + 1 == panel.messages.len();
             let is_streaming = panel.streaming;
-            let controls_locked = panel.controls_locked();
             let role = msg.read(cx).role;
-            let can_retry = !controls_locked
+            let can_retry = panel.can_retry()
                 && matches!(role, ChatMessageRole::User | ChatMessageRole::Assistant);
             let show_delete = is_last && !is_streaming;
 

@@ -78,6 +78,17 @@ fn summary(chat: &ChatConfig) -> String {
 }
 
 impl SettingsView {
+    pub(crate) fn sync_chat_catalog(
+        &mut self,
+        catalog: Option<&LemonadeServerCatalog>,
+        cx: &mut Context<Self>,
+    ) {
+        // A pending explicit refresh owns its own completion and error state.
+        if !self.chooser.refreshing {
+            self.set_chat_catalog(catalog.cloned(), cx);
+        }
+    }
+
     pub(crate) fn set_chat_catalog(
         &mut self,
         catalog: Option<LemonadeServerCatalog>,
