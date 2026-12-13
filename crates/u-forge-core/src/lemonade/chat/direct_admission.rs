@@ -84,7 +84,7 @@ impl StagedDirectChat {
                 LemonadeHttpClient::fresh_direct_hop(runtime.connection().clone())?
             }
             #[cfg(test)]
-            DirectTrust::Fixture => provider.client.clone(),
+            DirectTrust::Fixture(_) => provider.client.clone(),
         };
         Ok(Self {
             provider,
@@ -109,7 +109,7 @@ impl StagedDirectChat {
                 Ok(recovered)
             }
             #[cfg(test)]
-            DirectTrust::Fixture => Ok(false),
+            DirectTrust::Fixture(_) => Ok(false),
         }
     }
 

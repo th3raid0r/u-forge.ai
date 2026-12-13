@@ -9,7 +9,7 @@ use crate::queue::admission::AttemptRecovery;
 pub(in crate::lemonade) enum DirectTrust {
     Owned(Arc<OwnedChat>),
     #[cfg(test)]
-    Fixture,
+    Fixture(Arc<std::sync::atomic::AtomicBool>),
 }
 
 impl DirectTrust {
@@ -17,7 +17,13 @@ impl DirectTrust {
         match self {
             Self::Owned(owned) => owned.check_router(),
             #[cfg(test)]
-            Self::Fixture => Ok(()),
+            Self::Fixture(alive) => {
+                ensure!(
+                    alive.load(Ordering::Acquire),
+                    "fixture router evidence lost"
+                );
+                Ok(())
+            }
         }
     }
 
@@ -69,7 +75,7 @@ impl DirectTrust {
             .await
             .map_err(InferenceError::provider),
             #[cfg(test)]
-            Self::Fixture => Ok(()),
+            Self::Fixture(_) => self.check_router().map_err(InferenceError::provider),
         }
     }
 
@@ -98,7 +104,7 @@ impl DirectTrust {
             .await
             .map_err(InferenceError::provider),
             #[cfg(test)]
-            Self::Fixture => Ok(None),
+            Self::Fixture(_) => Ok(None),
         }
     }
 
@@ -109,7 +115,7 @@ impl DirectTrust {
                 .proof
                 .check(owned),
             #[cfg(test)]
-            Self::Fixture => Ok(()),
+            Self::Fixture(_) => Ok(()),
         }
     }
 
@@ -134,7 +140,7 @@ impl DirectTrust {
             .await
             .map_err(InferenceError::provider),
             #[cfg(test)]
-            Self::Fixture => Ok(()),
+            Self::Fixture(_) => Ok(()),
         }
     }
 
@@ -142,7 +148,7 @@ impl DirectTrust {
         match self {
             Self::Owned(owned) => owned.launcher.retain_direct_chat_recovery(receipt),
             #[cfg(test)]
-            Self::Fixture => {}
+            Self::Fixture(_) => {}
         }
     }
 }

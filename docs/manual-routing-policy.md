@@ -53,7 +53,7 @@ Ordinary compatible CPU work must continue when no eligible NPU exists.
 ## Desktop opt-in and rollback
 
 The supported profile is x86-64 Linux, with a regular XDG `u-forge.toml` and
-one exact local model. Close the app first. Add the top-level mode before
+one exact local chat model. Close the app first. Add the top-level mode before
 any table headers and edit the existing `[chat]` and `[chat.cpu]` tables:
 
 ```toml
@@ -88,24 +88,39 @@ Inputs are read-only sources. Startup copies and verifies only the required
 files in a fresh private directory, constructs its own offline config/catalog
 without downloads or shared credentials, and attests the owned listener and
 native child. It does not borrow the packaged runtime, ordinary cache or
-existing host service. No visual projector, other model, or raw endpoint is
-part of this session.
+existing host service. No visual projector or raw endpoint is part of this
+session. A separate [standard embedding opt-in](native-cpu-embedding.md) is
+the only way to add a second model.
 
 The live **Inference routing** selector is exposed only after admitted
 activation. It shows requested and effective modes and reports previous/draining
 policy, unavailable or unconfirmed state, and save errors. Both modes select
 the same exact CPU profile in this cohort. A change revokes a preparation that
-has not sent; after first send it waits for trusted drain and coalesces to the
-latest request. The owner verifies current router evidence and replaces only
-this TOML key atomically before allowing new-policy work. A failed save leaves
-the incumbent and file unchanged. Do not edit the file or run multiple
-writers against the same profile while the pilot is active.
+has not sent, then waits for trusted drain and for any optional standard-lane
+bulk producer to finish atomic publication or abandon it. Changes coalesce to
+the latest request. The owner stages only this TOML key and revalidates the
+router immediately before the atomic replacement. Evidence lost before that check
+leaves the profile alone. If rename commits but the router is lost by the
+post-save check, Settings reports the saved mode for restart without making
+it effective for the current session. A file-save rejection leaves the
+incumbent policy available only if the router evidence is still valid.
+
+u-forge profile writers take an advisory lock on the same `u-forge.toml.lock`
+sidecar before reading and replacing `u-forge.toml`; the lock file stays in
+place across writes. A busy sidecar rejects the routing save immediately;
+retry the mode change when the other writer is done. Requests and retirement do
+not wait for staging, and a request superseded or detached by the final check
+is not renamed. The writer compares the observed contents with its session
+snapshot again after staging the replacement. This is not a filesystem
+compare-and-swap: editors or older binaries that ignore the lock can still
+write between the final comparison and rename. Close the app before manually
+editing the profile; do not delete the sidecar while writers might be using it.
 
 **Remove opt-in on restart** atomically removes the key after the boundary.
-The current launch still uses the admitted CPU route; only a fresh process can
-select ordinary routing. If qualification failed, close the app and remove the
-key from TOML before restarting. Remove it before downgrading to a binary
-that does not recognize it. Removal preserves unrelated values (including
+Settings confirms ordinary routing for the next restart separately from the
+admitted CPU route still serving this launch. If qualification failed, close
+the app and remove the key from TOML before restarting. Remove it before
+downgrading to a binary that does not recognize it. Removal preserves unrelated values (including
 pins, lane policies and weights) but can normalize formatting and remove
 comments attached to the key. No opt-in means Legacy, not Performance.
 
@@ -204,8 +219,9 @@ private launcher escapes only as typed `CpuChat` operations; no connection,
 general capability queue, management client or mutable residency handle is
 available to desktop callers. The separate
 [standard embedding opt-in](native-cpu-embedding.md) can publish a single
-attested lane under the same first-send and physical admission boundaries. The fixed model is displayed only after verification; a picker/reload
-or thinking switch is unavailable. Send and retry both use the same admitted
+attested lane under the same first-send and physical admission boundaries.
+The fixed chat model is displayed only after verification; a picker/reload or
+thinking switch is unavailable. Send and retry both use the same admitted
 controller and do not fall through on busy, cancellation or error. On quit,
 stop new work, join the UI run, then let admitted transport release its profile
 guard through drain (or fence) before confirming exact native tree retirement.

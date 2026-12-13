@@ -95,7 +95,8 @@ impl Session {
             diagnostics: Vec::new(),
         };
         let mut session = Self {
-            launcher: EmbeddedLemonade::launch_isolated(router, data, port, root).await?,
+            launcher: EmbeddedLemonade::launch_isolated(router, data, port, root, &cancellation)
+                .await?,
             routing: Mutex::new(None),
             executor: tokio::runtime::Handle::current(),
             standard: Ok(None),
@@ -109,7 +110,9 @@ impl Session {
                 route,
                 mode,
                 &cancellation,
-                Some(Box::new(move |requested| preference.commit(requested))),
+                Some(Box::new(move |requested, before_rename| {
+                    preference.commit(requested, before_rename)
+                })),
             )
             .await?;
             let standard = match embedding {
@@ -147,7 +150,7 @@ impl Session {
                 session
                     .shutdown()
                     .await
-                    .context("could not retire failed native CPU launch")?;
+                    .map_err(CpuChatLaunchError::retirement_unconfirmed)?;
                 Err(error)
             }
         }
@@ -442,11 +445,35 @@ mod tests {
         assert_eq!(fs::read_to_string(&config_path).unwrap(), edited);
         complete(chat.start_run(request(), token.clone()).unwrap()).await;
 
-        chat.shutdown().await.unwrap();
+        // A cooperating writer can hold the sidecar indefinitely. Report
+        // contention and retire the exact tree without waiting for unlock.
+        let sidecar = crate::config::lock_profile(&config_path).unwrap();
+        chat.request_mode(RoutingMode::Performance);
+        let busy = timeout(
+            Duration::from_secs(3),
+            status.wait_for(|s| s.save_error.is_some()),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .clone();
+        assert!(
+            busy.save_error
+                .as_deref()
+                .unwrap()
+                .contains("profile is busy")
+        );
+        assert_eq!(busy.saved_mode(), Some(RoutingMode::PowerSaver));
+        assert_eq!(fs::read_to_string(&config_path).unwrap(), edited);
+        timeout(Duration::from_secs(15), chat.shutdown())
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(status.borrow().phase, RoutingPhase::Detached);
         assert!(!Path::new(&format!("/proc/{router}")).exists());
         assert!(!Path::new(&format!("/proc/{pid}")).exists());
         assert!(chat.start_run(request(), token.clone()).is_err());
+        drop(sidecar);
         drop(chat);
         let restarted = CpuChat::launch(&AppConfig::load(&config_path).unwrap(), token.clone())
             .await

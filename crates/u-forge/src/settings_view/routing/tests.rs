@@ -82,7 +82,7 @@ fn settings_clicks_request_not_apply_and_do_not_change_the_saved_profile(cx: &mu
         cx.run_until_parked();
     }
     assert_eq!(control.status().requested, RoutingMode::Performance);
-    let pending = status_lines(&control.status());
+    let pending = status_lines(&control.status(), None);
     assert!(pending.contains(&"Requested: Performance".into()));
     assert!(pending.contains(&"Draining policy: Existing preference (Legacy)".into()));
     assert!(pending.contains(&"Draining route: CPU · chat-cpu".into()));
@@ -95,14 +95,14 @@ fn settings_clicks_request_not_apply_and_do_not_change_the_saved_profile(cx: &mu
     stream.confirm_completion();
     consumer.settle(|| Ok(eligible()));
     cx.run_until_parked();
-    let effective = status_lines(&control.status());
+    let effective = status_lines(&control.status(), None);
     assert!(effective.contains(&"Effective: Performance".into()));
     assert!(effective.contains(&"Selected route: GPU + XDNA NPU · Qwen4-35B-A3B-Gufo".into()));
 
     let bounds = cx.debug_bounds("settings-routing-saver").unwrap();
     cx.simulate_click(bounds.center(), Modifiers::none());
     consumer.settle(|| Ok(eligible()));
-    let saver = status_lines(&control.status());
+    let saver = status_lines(&control.status(), None);
     assert!(saver.contains(&"Selected route: CPU · chat-cpu".into()));
     assert!(
         saver.contains(&"Using a compatible route; no higher-priority target is eligible.".into())
@@ -135,13 +135,53 @@ fn invalidated_idle_selection_is_previous_not_effective() {
         consumer.try_prepare(None).err(),
         Some(DispatchBlocked::Switching)
     );
-    let lines = status_lines(&status);
+    let lines = status_lines(&status, None);
     assert!(lines.contains(&"Previous policy: Performance".into()));
     assert!(lines.contains(&"Previous route: GPU + XDNA NPU · Qwen4-35B-A3B-Gufo".into()));
     assert!(
         !lines
             .iter()
             .any(|line| line.starts_with("Effective:") || line.starts_with("Selected route:"))
+    );
+}
+
+#[test]
+fn persistent_opt_out_distinguishes_next_restart_from_current_cpu_route() {
+    let consumer = RoutingActivation::for_admitted_operation(RoutingOperation::Chat);
+    let control = consumer.control();
+    control.request(RoutingMode::PowerSaver);
+    consumer.settle(|| Ok(eligible()));
+    control.request(RoutingMode::Legacy);
+    let on_restart = "Saved for restart: ordinary routing (opt-in removed).".to_string();
+    let pending = status_lines(&control.status(), Some(RoutingMode::PowerSaver));
+    assert!(pending.contains(&"Requested: Remove opt-in on restart".into()));
+    assert!(pending.contains(&"Previous route: CPU · chat-cpu".into()));
+    assert!(!pending.contains(&on_restart));
+
+    consumer.settle(|| Ok(eligible()));
+    let saved = status_lines(&control.status(), Some(RoutingMode::Legacy));
+    assert!(saved.contains(&on_restart));
+    assert!(saved.contains(&"Current session: admitted CPU chat.".into()));
+    assert!(saved.contains(&"Selected route: CPU · chat-cpu".into()));
+    assert!(
+        !saved
+            .iter()
+            .any(|line| line.contains("Existing preference"))
+    );
+
+    control.request(RoutingMode::Performance);
+    consumer.settle(|| Err(u_forge_core::routing_activation::EvidenceUnavailable));
+    let unavailable = status_lines(&control.status(), Some(RoutingMode::Legacy));
+    assert!(unavailable.contains(&on_restart));
+    assert!(
+        unavailable
+            .iter()
+            .any(|line| line.contains("restart to requalify"))
+    );
+    assert!(
+        !unavailable
+            .iter()
+            .any(|line| line.starts_with("Selected route:"))
     );
 }
 
@@ -159,7 +199,7 @@ fn legacy_missing_selection_does_not_diagnose_missing_eligible_targets() {
         consumer.try_prepare(None).err(),
         Some(DispatchBlocked::LegacyNoSelection)
     );
-    let lines = status_lines(&control.status()).join(" ");
+    let lines = status_lines(&control.status(), None).join(" ");
     assert!(lines.contains("Legacy has no eligible selection"));
     assert!(!lines.contains("no eligible target"));
     assert!(!lines.contains("Selected route:"));
@@ -181,7 +221,7 @@ fn unavailable_and_gpu_only_hq_status_are_not_shown_as_ready() {
                 ..eligible()
             })
         });
-        let absent = status_lines(&control.status());
+        let absent = status_lines(&control.status(), None);
         assert!(
             absent.contains(&"Route unavailable: no eligible target for this operation.".into())
         );
@@ -197,7 +237,7 @@ fn unavailable_and_gpu_only_hq_status_are_not_shown_as_ready() {
                 ..eligible()
             })
         });
-        let paused = status_lines(&control.status()).join(" ");
+        let paused = status_lines(&control.status(), None).join(" ");
         assert!(paused.contains(match operation {
             RoutingOperation::HqEmbeddingWrite =>
                 "Background HQ indexing deferred in Power saver. Existing HQ vectors are kept.",

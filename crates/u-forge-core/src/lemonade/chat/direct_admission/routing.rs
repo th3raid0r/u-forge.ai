@@ -6,8 +6,8 @@ use super::*;
 use crate::{
     ChatDevice,
     routing_activation::{
-        BoundaryRoutes, DispatchBlocked, LegacySelection, RoutingActivation, RoutingControl,
-        RoutingMode, RoutingOperation, RoutingPhase,
+        BoundaryRoutes, DispatchBlocked, EvidenceUnavailable, LegacySelection, RoutingActivation,
+        RoutingControl, RoutingMode, RoutingOperation, RoutingPhase,
     },
 };
 
@@ -16,14 +16,21 @@ pub(in crate::lemonade) struct OwnedChatRouting {
     policy: RoutingActivation,
     target: RouteTarget,
     generation: ProfileGeneration,
-    // Serializes mode requests, retirement and persistence, not first sends.
-    commit: parking_lot::Mutex<Option<ModeCommit>>,
     // Retire notification driving when the last owner drops. The task itself
     // only borrows this owner weakly, including while waiting for a signal.
     _updates: tokio::task::AbortHandle,
 }
 
-type ModeCommit = Box<dyn FnMut(RoutingMode) -> anyhow::Result<()> + Send>;
+type BeforeRename<'a> = &'a dyn Fn() -> anyhow::Result<()>;
+type ModeCommit = Box<dyn FnMut(RoutingMode, BeforeRename<'_>) -> anyhow::Result<()> + Send>;
+
+#[derive(Debug, thiserror::Error)]
+enum CommitAborted {
+    #[error("owned router is no longer current")]
+    RouterUnavailable,
+    #[error("routing request was superseded or detached")]
+    NoLongerRequested,
+}
 
 impl Drop for OwnedChatRouting {
     fn drop(&mut self) {
@@ -48,9 +55,14 @@ impl OwnedChatRouting {
         commit: Option<ModeCommit>,
     ) -> InferenceResult<Arc<Self>> {
         let (target, generation) = route.identity();
-        let policy = RoutingActivation::for_admitted_operation(RoutingOperation::Chat);
-        policy.control().request(initial);
-        settle(&policy, &target, generation);
+        let policy = if commit.is_some() {
+            RoutingActivation::for_persistent_chat(initial)
+        } else {
+            let policy = RoutingActivation::for_admitted_operation(RoutingOperation::Chat);
+            policy.control().request(initial);
+            policy
+        };
+        policy.settle(|| Ok(evidence(&target, generation)));
         route
             .activate_routed(cancellation, policy.try_prepare(None).map_err(blocked)?)
             .await?;
@@ -60,13 +72,20 @@ impl OwnedChatRouting {
         Ok(Arc::new_cyclic(move |weak: &std::sync::Weak<Self>| {
             let weak = weak.clone();
             let updates = tokio::spawn(async move {
+                // The worker owns the single writer. Neither requesting a
+                // mode nor detaching waits on its filesystem operations.
+                let mut commit = commit;
                 while changes.changed().await.is_ok() {
                     let Some(owner) = weak.upgrade() else { break };
-                    // Pending is reached only with no possibly-sent work.
-                    // Disk I/O is not inside the policy/transport lock.
-                    tokio::task::spawn_blocking(move || owner.commit_pending())
-                        .await
-                        .ok();
+                    let Ok(writer) = tokio::task::spawn_blocking(move || {
+                        owner.commit_pending(commit.as_mut());
+                        commit
+                    })
+                    .await
+                    else {
+                        break;
+                    };
+                    commit = writer;
                 }
             });
             Self {
@@ -74,42 +93,68 @@ impl OwnedChatRouting {
                 policy,
                 target,
                 generation,
-                commit: parking_lot::Mutex::new(commit),
                 _updates: updates.abort_handle(),
             }
         }))
     }
 
-    fn commit_pending(&self) {
-        let mut commit = self.commit.lock();
-        let status = self.control().status();
-        if status.phase != RoutingPhase::Pending {
-            return;
-        }
-        if let Some(commit) = commit.as_mut() {
-            let result = self
-                .route
-                .trust
-                .check_router()
-                .and_then(|()| commit(status.requested));
-            if let Err(error) = result {
-                self.policy.reject_save(
-                    status.requested,
-                    format!("Could not save routing mode: {error}"),
-                );
-                return;
+    fn current_evidence(&self) -> Result<BoundaryRoutes, EvidenceUnavailable> {
+        self.route.trust.check_router().map_err(|error| {
+            tracing::warn!(%error, "Could not revalidate the owned chat router");
+            EvidenceUnavailable
+        })?;
+        Ok(evidence(&self.target, self.generation))
+    }
+
+    fn commit_pending(&self, commit: Option<&mut ModeCommit>) {
+        let Some(commit) = commit else {
+            if self.control().status().phase == RoutingPhase::Pending {
+                let current = self.current_evidence();
+                self.policy.settle(|| current);
             }
-        }
-        settle(&self.policy, &self.target, self.generation);
+            return;
+        };
+        let Some((attempted, needs_save)) = self.policy.begin_persistent_change() else {
+            return;
+        };
+        let mut current = self.current_evidence();
+        let saved = if current.is_ok() && needs_save {
+            let before_rename = || {
+                let status = self.control().status();
+                if status.phase != RoutingPhase::Pending || status.requested != attempted {
+                    return Err(CommitAborted::NoLongerRequested.into());
+                }
+                self.current_evidence()
+                    .map(|_| ())
+                    .map_err(|_| CommitAborted::RouterUnavailable.into())
+            };
+            let result = commit(attempted, &before_rename);
+            // Rename commits intent, not runtime evidence. Even a successful
+            // save cannot reopen dispatch based on the pre-rename check.
+            current = self.current_evidence();
+            match result {
+                Ok(()) => Some(Ok(())),
+                Err(error) => match error.downcast_ref::<CommitAborted>() {
+                    Some(CommitAborted::RouterUnavailable) => {
+                        current = Err(EvidenceUnavailable);
+                        None
+                    }
+                    Some(CommitAborted::NoLongerRequested) => None,
+                    None => Some(Err(format!("Could not save routing mode: {error}"))),
+                },
+            }
+        } else {
+            None
+        };
+        self.policy
+            .settle_persistent_change(attempted, current, saved);
     }
 
     pub(in crate::lemonade) fn request_mode(&self, mode: RoutingMode) {
-        let _commit = self.commit.lock();
         self.control().request(mode);
     }
 
     pub(in crate::lemonade) fn detach(&self) {
-        let _commit = self.commit.lock();
         self.policy.detach();
     }
 
@@ -137,16 +182,14 @@ impl OwnedChatRouting {
     }
 }
 
-fn settle(policy: &RoutingActivation, target: &RouteTarget, generation: ProfileGeneration) {
-    policy.settle(|| {
-        Ok(BoundaryRoutes {
-            profile_generation: generation,
-            device: Some(ChatDevice::Cpu),
-            model_pin: Some(target.model.clone()),
-            legacy: LegacySelection::Fixed(target.id.clone()),
-            eligible: vec![target.clone()],
-        })
-    });
+fn evidence(target: &RouteTarget, generation: ProfileGeneration) -> BoundaryRoutes {
+    BoundaryRoutes {
+        profile_generation: generation,
+        device: Some(ChatDevice::Cpu),
+        model_pin: Some(target.model.clone()),
+        legacy: LegacySelection::Fixed(target.id.clone()),
+        eligible: vec![target.clone()],
+    }
 }
 
 fn blocked(reason: DispatchBlocked) -> InferenceError {

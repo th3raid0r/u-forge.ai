@@ -67,6 +67,39 @@ fn runtime() -> Arc<tokio::runtime::Runtime> {
     )
 }
 
+#[tokio::test]
+async fn quit_waiter_preserves_unconfirmed_startup_retirement() {
+    let cancellation = CancellationToken::new();
+    let token = cancellation.clone();
+    let launch = CpuLaunch {
+        cancellation,
+        result: async move {
+            token.cancelled().await;
+            Err(CpuChatLaunchError::retirement_unconfirmed(anyhow::anyhow!(
+                "fixture lost its router anchor"
+            )))
+        }
+        .boxed()
+        .shared(),
+    };
+    let error = launch.shutdown().await.unwrap_err();
+    assert!(matches!(
+        error.downcast::<CpuChatLaunchError>(),
+        Ok(CpuChatLaunchError::RetirementUnconfirmed(source))
+            if source.to_string() == "fixture lost its router anchor"
+    ));
+
+    let launch = CpuLaunch {
+        cancellation: CancellationToken::new(),
+        result: futures::future::ready(Err(CpuChatLaunchError::Unavailable(Arc::new(
+            std::io::Error::other("no cached input"),
+        ))))
+        .boxed()
+        .shared(),
+    };
+    launch.shutdown().await.unwrap();
+}
+
 fn app(
     config: AppConfig,
     graph: Arc<KnowledgeGraph>,
