@@ -99,7 +99,8 @@ pub struct RoutingStatus {
     incumbent: Option<EffectiveRouting>,
     saved_mode: Option<RoutingMode>,
     pub phase: RoutingPhase,
-    /// A rejected persistent change leaves the incumbent dispatchable.
+    /// A rejected save leaves the saved mode unchanged. Dispatch still
+    /// requires current serving evidence.
     pub save_error: Option<String>,
 }
 
@@ -188,6 +189,7 @@ enum Slot {
 struct State {
     status: RoutingStatus,
     slot: Slot,
+    persisting: bool,
     profile_generation: Option<ProfileGeneration>,
     eligible: Vec<RouteTarget>,
 }
@@ -204,7 +206,12 @@ impl State {
     }
 
     fn mark_pending(&mut self) {
-        self.status.phase = if self.profile_generation.is_some()
+        self.status.phase = if !self.persisting
+            && self
+                .status
+                .saved_mode
+                .is_none_or(|saved| saved == self.status.requested)
+            && self.profile_generation.is_some()
             && self
                 .status
                 .incumbent
@@ -343,6 +350,7 @@ impl RoutingActivation {
                 state: Mutex::new(State {
                     status,
                     slot: Slot::Idle,
+                    persisting: false,
                     profile_generation: None,
                     eligible: Vec::new(),
                 }),
@@ -355,27 +363,47 @@ impl RoutingActivation {
         RoutingControl(self.gate.clone())
     }
 
-    /// The persistent controller serializes requests with commits outside
-    /// the gate. Only with current evidence can a rejected save restore the
-    /// last saved policy, including on retry after failed revalidation.
+    /// Hold dispatch closed while the single writer stages a change outside
+    /// the gate, even if a subsequent request returns to the incumbent mode.
+    pub(crate) fn begin_persistent_change(&self) -> Option<(RoutingMode, bool)> {
+        let mut state = self.gate.state.lock();
+        if state.status.phase != RoutingPhase::Pending || state.persisting {
+            return None;
+        }
+        state.persisting = true;
+        let mode = state.status.requested;
+        Some((mode, Some(mode) != state.status.saved_mode))
+    }
+
+    /// Record what reached rename even if evidence or the request changed.
+    /// Nothing may restore a route after detach. No save result means writing
+    /// was skipped (already saved, superseded, or rejected by revalidation).
     pub(crate) fn settle_persistent_change(
         &self,
         attempted: RoutingMode,
-        evidence: BoundaryRoutes,
-        save_result: Result<(), String>,
+        evidence: Result<BoundaryRoutes, EvidenceUnavailable>,
+        save_result: Option<Result<(), String>>,
     ) {
         let mut state = self.gate.state.lock();
-        debug_assert_eq!(state.status.phase, RoutingPhase::Pending);
-        debug_assert_eq!(state.status.requested, attempted);
+        debug_assert!(state.persisting);
+        state.persisting = false;
         let saved = state.status.saved_mode.expect("persistent policy owner");
+        let attached = state.status.phase == RoutingPhase::Pending;
         match save_result {
-            Ok(()) => state.status.saved_mode = Some(attempted),
-            Err(message) => {
+            Some(Ok(())) => state.status.saved_mode = Some(attempted),
+            Some(Err(message)) if attached && state.status.requested == attempted => {
                 state.status.requested = saved;
                 state.status.save_error = Some(message);
             }
+            _ => {}
         }
-        state.install_evidence(Ok(evidence));
+        if attached
+            && (evidence.is_err() || Some(state.status.requested) == state.status.saved_mode)
+        {
+            state.install_evidence(evidence);
+        }
+        // If a newer unsaved request remains, the writer observes Pending on
+        // its next pass; it cannot dispatch based on this older save.
         self.gate.publish(&state);
     }
 

@@ -96,16 +96,20 @@ activation. It shows requested and effective modes and reports previous/draining
 policy, unavailable or unconfirmed state, and save errors. Both modes select
 the same exact CPU profile in this cohort. A change revokes a preparation that
 has not sent; after first send it waits for trusted drain and coalesces to the
-latest request. The owner verifies current router evidence and replaces only
-this TOML key atomically before allowing new-policy work. Failed runtime
-revalidation leaves the file alone and blocks new chat work until evidence can
-be revalidated. A file-save rejection does not replace the profile and keeps
-the incumbent policy if the router evidence is still valid.
+latest request. The owner stages only this TOML key and revalidates the router
+immediately before the atomic replacement. Evidence lost before that check
+leaves the profile alone. If rename commits but the router is lost by the
+post-save check, Settings reports the saved mode for restart without making
+it effective for the current session. A file-save rejection leaves the
+incumbent policy available only if the router evidence is still valid.
 
 u-forge profile writers take an advisory lock on the same `u-forge.toml.lock`
 sidecar before reading and replacing `u-forge.toml`; the lock file stays in
-place across writes. The routing writer compares the observed contents with its
-session snapshot again after staging the replacement. This is not a filesystem
+place across writes. A busy sidecar rejects the routing save immediately;
+retry the mode change when the other writer is done. Requests and retirement do
+not wait for staging, and a request superseded or detached by the final check
+is not renamed. The writer compares the observed contents with its session
+snapshot again after staging the replacement. This is not a filesystem
 compare-and-swap: editors or older binaries that ignore the lock can still
 write between the final comparison and rename. Close the app before manually
 editing the profile; do not delete the sidecar while writers might be using it.

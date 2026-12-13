@@ -118,6 +118,8 @@ fn status_lines(status: &RoutingStatus, saved_mode: Option<RoutingMode>) -> Vec<
     let mut lines = vec![format!("Requested: {requested}")];
     if saved_mode == Some(RoutingMode::Legacy) {
         lines.push("Saved for restart: ordinary routing (opt-in removed).".into());
+    } else if let Some(saved) = saved_mode.filter(|_| status.effective().is_none()) {
+        lines.push(format!("Saved for restart: {}.", mode_label(saved)));
     }
     if let Some(effective) = status.effective() {
         if persistent && effective.mode == RoutingMode::Legacy {

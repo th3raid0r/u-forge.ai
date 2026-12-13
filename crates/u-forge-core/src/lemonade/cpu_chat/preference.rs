@@ -7,19 +7,19 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use toml_edit::{DocumentMut, Item, Value};
 
-use crate::{AppConfig, config::lock_profile, routing_activation::RoutingMode};
+use crate::{AppConfig, config::try_lock_profile, routing_activation::RoutingMode};
 
 const KEY: &str = "manual_routing_preference";
 
 /// One owner for the mode field of the actual profile. Reject observed
 /// changes to the qualified snapshot, including unrelated edits.
-pub(super) struct PreferenceFile {
+pub(in crate::lemonade) struct PreferenceFile {
     path: PathBuf,
     text: String,
 }
 
 impl PreferenceFile {
-    pub(super) fn open(config: &AppConfig) -> Result<Self> {
+    pub(in crate::lemonade) fn open(config: &AppConfig) -> Result<Self> {
         let path = config
             .source_path
             .clone()
@@ -38,16 +38,21 @@ impl PreferenceFile {
         Ok(Self { path, text })
     }
 
-    pub(super) fn commit(&mut self, requested: RoutingMode) -> Result<()> {
-        self.commit_after_staging(requested, |_| {})
+    pub(in crate::lemonade) fn commit(
+        &mut self,
+        requested: RoutingMode,
+        before_rename: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        self.commit_after_staging(requested, |_| {}, before_rename)
     }
 
     fn commit_after_staging(
         &mut self,
         requested: RoutingMode,
         after_staging: impl FnOnce(&Path),
+        before_rename: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
-        let _lock = lock_profile(&self.path)?;
+        let _lock = try_lock_profile(&self.path)?;
         let metadata = self.check_observed_profile()?;
         let mut document = self.text.parse::<DocumentMut>()?;
         match requested {
@@ -79,6 +84,7 @@ impl PreferenceFile {
         // Catch edits made while staging. This is not a filesystem CAS: an
         // editor ignoring the sidecar lock can still race this check/rename.
         self.check_observed_profile()?;
+        before_rename()?;
         temp.persist(&self.path)
             .map_err(|error| error.error)
             .context("Replacing the routing preference file")?;
@@ -122,12 +128,16 @@ mod tests {
             )
         );
         let error = prefs
-            .commit_after_staging(RoutingMode::PowerSaver, |staged| {
-                assert!(fs::read_to_string(staged).unwrap().contains("power_saver"));
-                let editor_temp = dir.path().join("editor-save");
-                fs::write(&editor_temp, &edited).unwrap();
-                fs::rename(editor_temp, &path).unwrap();
-            })
+            .commit_after_staging(
+                RoutingMode::PowerSaver,
+                |staged| {
+                    assert!(fs::read_to_string(staged).unwrap().contains("power_saver"));
+                    let editor_temp = dir.path().join("editor-save");
+                    fs::write(&editor_temp, &edited).unwrap();
+                    fs::rename(editor_temp, &path).unwrap();
+                },
+                || panic!("changed profile must abort before rename"),
+            )
             .unwrap_err();
         assert!(error.to_string().contains("Profile was edited"));
         assert_eq!(fs::read_to_string(&path).unwrap(), edited);
@@ -145,12 +155,22 @@ mod tests {
             .create_new(true)
             .open(dir.path().join("u-forge.toml.lock"))
             .unwrap();
+        lock.lock().unwrap();
+        let error = writer
+            .commit(RoutingMode::PowerSaver, || {
+                panic!("no staging under contention")
+            })
+            .unwrap_err();
+        assert!(error.is::<crate::config::ProfileBusy>());
+        assert_eq!(fs::read_to_string(&writer.path).unwrap(), PROFILE);
+        lock.unlock().unwrap();
         writer
-            .commit_after_staging(RoutingMode::PowerSaver, |_| {
+            .commit(RoutingMode::PowerSaver, || {
                 assert!(matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock)));
+                Ok(())
             })
             .unwrap();
-        stale.commit(RoutingMode::Legacy).unwrap_err();
+        stale.commit(RoutingMode::Legacy, || Ok(())).unwrap_err();
         config
             .persist_ui_settings(20.0, 22.0, false, false)
             .unwrap();
@@ -165,10 +185,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut prefs = preference(dir.path());
         let error = prefs
-            .commit_after_staging(RoutingMode::PowerSaver, |staged| {
-                // Let the real replacement syscall fail without changing the profile.
-                fs::remove_file(staged).unwrap();
-            })
+            .commit_after_staging(
+                RoutingMode::PowerSaver,
+                |staged| {
+                    // Let the real replacement syscall fail without changing the profile.
+                    fs::remove_file(staged).unwrap();
+                },
+                || Ok(()),
+            )
             .unwrap_err();
         assert_eq!(error.to_string(), "Replacing the routing preference file");
         assert_eq!(
@@ -176,7 +200,7 @@ mod tests {
             std::io::ErrorKind::NotFound
         );
         assert_eq!(fs::read_to_string(&prefs.path).unwrap(), PROFILE);
-        prefs.commit(RoutingMode::PowerSaver).unwrap();
+        prefs.commit(RoutingMode::PowerSaver, || Ok(())).unwrap();
         assert!(
             fs::read_to_string(&prefs.path)
                 .unwrap()

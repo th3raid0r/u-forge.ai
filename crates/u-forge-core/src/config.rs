@@ -202,21 +202,42 @@ fn copy_missing_tree(source: &Path, destination: &Path) -> Result<()> {
 /// the sidecar permanently: locking the replaced TOML inode (or removing this
 /// file at unlock) would let another writer lock a different inode.
 pub(crate) fn lock_profile(path: &Path) -> Result<std::fs::File> {
+    let file = open_profile_lock(path)?;
+    file.lock()
+        .with_context(|| format!("locking profile {}", path.display()))?;
+    Ok(file)
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, thiserror::Error)]
+#[error("the profile is busy with another writer; retry the mode change")]
+pub(crate) struct ProfileBusy;
+
+#[cfg(target_os = "linux")]
+pub(crate) fn try_lock_profile(path: &Path) -> Result<std::fs::File> {
+    let file = open_profile_lock(path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(ProfileBusy.into()),
+        Err(std::fs::TryLockError::Error(error)) => {
+            Err(error).with_context(|| format!("locking profile {}", path.display()))
+        }
+    }
+}
+
+fn open_profile_lock(path: &Path) -> Result<std::fs::File> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
     }
     let mut lock_path = path.as_os_str().to_owned();
     lock_path.push(".lock");
-    let file = std::fs::OpenOptions::new()
+    std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .open(&lock_path)
-        .with_context(|| format!("opening profile lock for {}", path.display()))?;
-    file.lock()
-        .with_context(|| format!("locking profile {}", path.display()))?;
-    Ok(file)
+        .with_context(|| format!("opening profile lock for {}", path.display()))
 }
 
 fn read_profile_or_empty(path: &Path) -> Result<String> {

@@ -33,6 +33,16 @@ use crate::queue::{CancellationToken, InferenceError};
 #[cfg(target_os = "linux")]
 mod exact_tree;
 
+#[cfg(target_os = "linux")]
+async fn retire_unready_isolated(child: &tokio::sync::Mutex<Option<Child>>) -> Result<()> {
+    exact_tree::stop(child, true, Duration::ZERO)
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "Could not confirm retirement of unready private CPU runtime");
+            super::cpu_chat::CpuChatLaunchError::retirement_unconfirmed(error).into()
+        })
+}
+
 const PORT_START: u16 = 13305;
 const PORT_END: u16 = 13315;
 const MAX_DIAGNOSTIC_LINES: usize = 200;
@@ -281,11 +291,7 @@ impl EmbeddedLemonade {
                         terminate_child(&child, process_group_id).await;
                     } else {
                         #[cfg(target_os = "linux")]
-                        if let Err(error) = exact_tree::stop(&child, true, Duration::ZERO).await {
-                            tracing::error!(%error, "Could not confirm retirement of unready private CPU runtime");
-                            return Err(error)
-                                .context("could not retire unready private CPU runtime");
-                        }
+                        retire_unready_isolated(&child).await?;
                         if let Some(token) = cancellation {
                             token.check_cancelled()?;
                         }
@@ -1152,6 +1158,11 @@ mod tests {
                 .wait()
                 .await
                 .unwrap();
+            let startup = retire_unready_isolated(&launch.child).await.unwrap_err();
+            assert!(matches!(
+                startup.downcast::<crate::lemonade::cpu_chat::CpuChatLaunchError>(),
+                Ok(crate::lemonade::cpu_chat::CpuChatLaunchError::RetirementUnconfirmed(_))
+            ));
             assert!(launch.retire_isolated().await.is_err());
             assert!(
                 !backend.exited(),

@@ -16,14 +16,21 @@ pub(in crate::lemonade) struct OwnedChatRouting {
     policy: RoutingActivation,
     target: RouteTarget,
     generation: ProfileGeneration,
-    // Serializes mode requests, retirement and persistence, not first sends.
-    commit: parking_lot::Mutex<Option<ModeCommit>>,
     // Retire notification driving when the last owner drops. The task itself
     // only borrows this owner weakly, including while waiting for a signal.
     _updates: tokio::task::AbortHandle,
 }
 
-type ModeCommit = Box<dyn FnMut(RoutingMode) -> anyhow::Result<()> + Send>;
+type BeforeRename<'a> = &'a dyn Fn() -> anyhow::Result<()>;
+type ModeCommit = Box<dyn FnMut(RoutingMode, BeforeRename<'_>) -> anyhow::Result<()> + Send>;
+
+#[derive(Debug, thiserror::Error)]
+enum CommitAborted {
+    #[error("owned router is no longer current")]
+    RouterUnavailable,
+    #[error("routing request was superseded or detached")]
+    NoLongerRequested,
+}
 
 impl Drop for OwnedChatRouting {
     fn drop(&mut self) {
@@ -65,13 +72,20 @@ impl OwnedChatRouting {
         Ok(Arc::new_cyclic(move |weak: &std::sync::Weak<Self>| {
             let weak = weak.clone();
             let updates = tokio::spawn(async move {
+                // The worker owns the single writer. Neither requesting a
+                // mode nor detaching waits on its filesystem operations.
+                let mut commit = commit;
                 while changes.changed().await.is_ok() {
                     let Some(owner) = weak.upgrade() else { break };
-                    // Pending is reached only with no possibly-sent work.
-                    // Disk I/O is not inside the policy/transport lock.
-                    tokio::task::spawn_blocking(move || owner.commit_pending())
-                        .await
-                        .ok();
+                    let Ok(writer) = tokio::task::spawn_blocking(move || {
+                        owner.commit_pending(commit.as_mut());
+                        commit
+                    })
+                    .await
+                    else {
+                        break;
+                    };
+                    commit = writer;
                 }
             });
             Self {
@@ -79,51 +93,68 @@ impl OwnedChatRouting {
                 policy,
                 target,
                 generation,
-                commit: parking_lot::Mutex::new(commit),
                 _updates: updates.abort_handle(),
             }
         }))
     }
 
-    fn commit_pending(&self) {
-        let mut commit = self.commit.lock();
-        let status = self.control().status();
-        if status.phase != RoutingPhase::Pending {
-            return;
-        }
-        let router_is_current = || match self.route.trust.check_router() {
-            Ok(()) => true,
-            Err(error) => {
-                tracing::warn!(%error, "Could not revalidate the owned chat router");
-                self.policy.settle(|| Err(EvidenceUnavailable));
-                false
+    fn current_evidence(&self) -> Result<BoundaryRoutes, EvidenceUnavailable> {
+        self.route.trust.check_router().map_err(|error| {
+            tracing::warn!(%error, "Could not revalidate the owned chat router");
+            EvidenceUnavailable
+        })?;
+        Ok(evidence(&self.target, self.generation))
+    }
+
+    fn commit_pending(&self, commit: Option<&mut ModeCommit>) {
+        let Some(commit) = commit else {
+            if self.control().status().phase == RoutingPhase::Pending {
+                let current = self.current_evidence();
+                self.policy.settle(|| current);
             }
-        };
-        if !router_is_current() {
             return;
-        }
-        let current = evidence(&self.target, self.generation);
-        if let Some(commit) = commit.as_mut() {
-            let save = commit(status.requested)
-                .map_err(|error| format!("Could not save routing mode: {error}"));
-            // A failed save may have waited on another profile writer. Only
-            // restore dispatch after confirming evidence is still current.
-            if save.is_ok() || router_is_current() {
-                self.policy
-                    .settle_persistent_change(status.requested, current, save);
+        };
+        let Some((attempted, needs_save)) = self.policy.begin_persistent_change() else {
+            return;
+        };
+        let mut current = self.current_evidence();
+        let saved = if current.is_ok() && needs_save {
+            let before_rename = || {
+                let status = self.control().status();
+                if status.phase != RoutingPhase::Pending || status.requested != attempted {
+                    return Err(CommitAborted::NoLongerRequested.into());
+                }
+                self.current_evidence()
+                    .map(|_| ())
+                    .map_err(|_| CommitAborted::RouterUnavailable.into())
+            };
+            let result = commit(attempted, &before_rename);
+            // Rename commits intent, not runtime evidence. Even a successful
+            // save cannot reopen dispatch based on the pre-rename check.
+            current = self.current_evidence();
+            match result {
+                Ok(()) => Some(Ok(())),
+                Err(error) => match error.downcast_ref::<CommitAborted>() {
+                    Some(CommitAborted::RouterUnavailable) => {
+                        current = Err(EvidenceUnavailable);
+                        None
+                    }
+                    Some(CommitAborted::NoLongerRequested) => None,
+                    None => Some(Err(format!("Could not save routing mode: {error}"))),
+                },
             }
         } else {
-            self.policy.settle(|| Ok(current));
-        }
+            None
+        };
+        self.policy
+            .settle_persistent_change(attempted, current, saved);
     }
 
     pub(in crate::lemonade) fn request_mode(&self, mode: RoutingMode) {
-        let _commit = self.commit.lock();
         self.control().request(mode);
     }
 
     pub(in crate::lemonade) fn detach(&self) {
-        let _commit = self.commit.lock();
         self.policy.detach();
     }
 

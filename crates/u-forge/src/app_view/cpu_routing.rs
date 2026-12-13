@@ -8,7 +8,10 @@ use futures::{
     future::{BoxFuture, Shared},
 };
 use gpui::Context;
-use u_forge_core::{lemonade::cpu_chat::CpuChat, queue::CancellationToken};
+use u_forge_core::{
+    lemonade::cpu_chat::{CpuChat, CpuChatLaunchError},
+    queue::CancellationToken,
+};
 
 use super::AppView;
 
@@ -17,7 +20,7 @@ mod tests;
 
 pub(crate) const LIMITATIONS: &str = "Private CPU direct chat only. Keyword search remains available. Model switching, thinking, Rig tools, semantic indexing and retrieval (standard/HQ), reranking, speech, and backend management are unavailable. Existing vectors and other model pins are kept.";
 
-type LaunchResult = Result<Arc<CpuChat>, String>;
+type LaunchResult = Result<Arc<CpuChat>, CpuChatLaunchError>;
 
 pub(super) struct CpuLaunch {
     cancellation: CancellationToken,
@@ -29,15 +32,16 @@ impl CpuLaunch {
         let cancellation = CancellationToken::new();
         let config = view.state.app_config.clone();
         let token = cancellation.clone();
-        let task = view.state.tokio_rt.spawn(async move {
-            CpuChat::launch(&config, token)
-                .await
-                .map(Arc::new)
-                .map_err(|error| error.to_string())
-        });
-        let result = async move { task.await.map_err(|e| e.to_string())? }
-            .boxed()
-            .shared();
+        let task = view
+            .state
+            .tokio_rt
+            .spawn(async move { CpuChat::launch(&config, token).await.map(Arc::new) });
+        let result = async move {
+            task.await
+                .map_err(|error| CpuChatLaunchError::retirement_unconfirmed(error.into()))?
+        }
+        .boxed()
+        .shared();
         Self {
             cancellation,
             result,
@@ -46,10 +50,11 @@ impl CpuLaunch {
 
     pub(super) async fn shutdown(self) -> anyhow::Result<()> {
         self.cancellation.cancel();
-        if let Ok(session) = self.result.await {
-            session.shutdown().await?;
+        match self.result.await {
+            Ok(session) => session.shutdown().await,
+            Err(CpuChatLaunchError::Unavailable(_)) => Ok(()),
+            Err(error @ CpuChatLaunchError::RetirementUnconfirmed(_)) => Err(error.into()),
         }
-        Ok(())
     }
 }
 
