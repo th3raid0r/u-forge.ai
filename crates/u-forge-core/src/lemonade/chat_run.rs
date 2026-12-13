@@ -54,6 +54,7 @@ pub struct ChatEventSink {
 // A detached wire drain must not own the logical event channel. Convert to
 // this staged publisher before giving the transport task access to events.
 #[allow(dead_code)]
+#[derive(Clone)]
 pub(super) struct WeakChatEventSink {
     tx: mpsc::WeakSender<ChatEvent>,
     cancellation: CancellationToken,

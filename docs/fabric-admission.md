@@ -376,6 +376,65 @@ binary tests rejection at executing-child binding, independently of that
 preflight. See [BUILD.md](../BUILD.md#private-owned-cpu-chat-proof) for the
 offline fixture.
 
+## Staged native CPU awaited-search seam (#113)
+
+This is a **turn-boundary proof, not a native Rig feature**. The existing
+private direct transport is the only source of an acknowledged chat boundary.
+`route_turn` reports one only after the full ordered SSE/HTTP terminal above
+and a recheck of the exact executing child. An activation acknowledgement,
+a trusted error or a request known not sent is not a chat boundary.
+
+The proof driver holds the chat profile lock and the same fabric reservation
+across two direct turns and their intervening awaited graph search. One
+acknowledged turn can lend once. The child borrows the parent in the owned
+transport task and takes only its execution opportunity (not a new queue job).
+Bulk and independent search cannot use the opening. The child fails fast on
+other blockers or an uncertainty fence. It can only use the isolated launch's
+fixed standard companion, on the exact same connection. The graph lane's
+verified space gates dispatch, both profiles must be resident, and the admitted
+embedding transport must separately attest the resident embedding child before
+POST. There is no load, retry, HQ, or rerank. If that standard model cannot
+co-reside, the same graph pipeline returns FTS and an explicit unavailable
+semantic stage. Query input is capped at 1024 bytes; absent compatible
+vectors or inference does not disable FTS.
+
+Both exchanges use the existing possibly-sent handoff and bounded owned drain.
+Logical cancellation/receiver closure cannot publish a tool result or resume
+chat, even if the child subsequently drains successfully. A child fence also
+blocks chat resume; a successful FTS result does not excuse uncertainty.
+Before continuation, check effective chat residency and the original executing
+child again while still holding the reservation. Fail rather than loading a
+replacement in this seam. Health is only a residency check, never terminal
+or recovery evidence.
+
+`make test-native-cpu-turn-seam` runs deterministic loopback tests using the
+real owned transport, bulk submission, graph SQLite FTS/ANN and admission
+owner; the HTTP replies and process attestation are fixtures. It holds the
+final HTTP chunk to distinguish a completed choice/[DONE] from a trusted
+terminal, holds the child response and resume check to show bulk and the
+profile waiter blocked, and covers one-slot degradation, changed profile,
+cancellation/disconnect, an unrelated active stream, and uncertainty.
+`make test-owned-chat` additionally drives two actual direct responses with
+an awaited keyword search and revalidates the same pinned private CPU child;
+it does not qualify a live tool-call completion or resident vector child.
+
+**Remaining Rig handoff:** `GraphAgent::start_run` currently creates the normal
+Rig OpenAI-compatible agent; `drive_turns` observes its logical events. Rig
+0.41.0's OpenAI SSE decoder consumes `[DONE]` internally, and the runner's
+`StreamResponseFinish`/tool events describe logical model output rather than
+validated HTTP framing or backend lifetime. The current `RankedSearchContext`
+uses the unbound search entry. None of these can mark the native pause. Wire a
+native-only Rig completion adapter or explicit per-turn bridge that owns the
+same pinned HTTP exchange, including tool-call serialization and typed tool
+call parsing. Verify the pinned backend's exact tool-call final-choice shape,
+ordering, framing, executing child, and cancellation/drain before returning a
+completed choice to the runner. Bind validated `hybrid_search` input to the
+same retained native run (no public priority/lease parameter), serialize its
+awaited search, and revalidate immediately before the next generation dispatch.
+Qualify that path against the private live runtime before opt-in. Do not infer
+quiescence from Rig future/end hooks, tool-call text, socket close, or `/health`.
+The existing desktop CPU pilot, default Rig, Gufo and external paths are unchanged.
+
 ## Added-stream-stall policy
 
 The 25 ms per-operation and 50 ms semantic-plus-rerank limits are estimates

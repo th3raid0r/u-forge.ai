@@ -2,6 +2,13 @@
 
 pub(in crate::lemonade) mod routing;
 
+#[cfg(target_os = "linux")]
+#[allow(
+    dead_code,
+    reason = "staged native chat/search seam pending a Rig wire adapter"
+)]
+mod awaited_search;
+
 use std::{
     sync::{
         Arc,
@@ -27,7 +34,7 @@ use crate::{
         runtime::direct_admission::DirectProfile,
         serving_admission::{
             ServingAdmission,
-            transport::{OnWire, PolicyDispatch, WireOutcome},
+            transport::{OnWire, OwnedTransport, PolicyDispatch, WireOutcome},
         },
     },
     queue::{CancellationToken, InferenceError, InferenceResult, TimeoutClass},
@@ -239,53 +246,74 @@ impl StagedDirectChat {
                         runtime.set_direct_model(Some(profile.model()));
                     }
                     if let Some((body, sink)) = body {
-                        let service = Instant::now();
-                        let result = session
-                            .exchange(|wire| async {
-                                let OnWire {
-                                    discard_output,
-                                    recovery,
-                                } = wire;
-                                if let Err(error) = trust.check_router() {
-                                    // The request has not been constructed or sent.
-                                    return WireOutcome::TrustedCompletion(Err(
-                                        InferenceError::provider(error),
-                                    ));
-                                }
-                                runtime.set_direct_model(Some(profile.model()));
-                                runtime.set_direct_profile(Some(profile.key().clone()));
-                                trust.retain_recovery(recovery);
-                                let outcome =
-                                    stream_exchange(&client, body, sink, discard_output, || {
-                                        trust.check_before_output(proof.as_ref())
-                                    })
-                                    .await;
-                                if matches!(outcome, WireOutcome::TrustedCompletion(_)) {
-                                    // The SSE protocol is only terminal for this same
-                                    // route. A crash/reload or differing child is not
-                                    // a release, even after a well-formed SSE body.
-                                    if let Err(error) =
-                                        trust.confirm_backend(&client, profile.key(), proof).await
-                                    {
-                                        runtime.set_direct_profile(None);
-                                        return WireOutcome::Uncertain(error);
-                                    }
-                                }
-                                outcome
-                            })
-                            .await;
-                        tracing::debug!(
-                            role = "direct_chat",
-                            elapsed_us = service.elapsed().as_micros() as u64,
-                            "Lemonade stream service ended"
-                        );
-                        result?;
+                        route_turn(
+                            &runtime,
+                            &profile,
+                            &trust,
+                            &client,
+                            session,
+                            proof.as_ref(),
+                            body,
+                            sink,
+                        )
+                        .await?;
                     }
                     Ok(loaded)
                 })
             })
             .await
     }
+}
+
+// A direct, single-choice completion is currently the only supported wire
+// proof. Rig must not synthesize this handoff from its observable events.
+#[allow(clippy::too_many_arguments)]
+async fn route_turn<T>(
+    runtime: &LemonadeRuntime,
+    profile: &DirectProfile,
+    trust: &DirectTrust,
+    client: &LemonadeHttpClient,
+    session: &mut OwnedTransport<'_, T>,
+    proof: Option<&trust::BoundBackend>,
+    body: serde_json::Value,
+    sink: WeakChatEventSink,
+) -> InferenceResult<()> {
+    let service = Instant::now();
+    let result = session
+        .exchange_chat_turn(|wire| async {
+            let OnWire {
+                discard_output,
+                recovery,
+            } = wire;
+            if let Err(error) = trust.check_router() {
+                // The request has not been constructed or sent. This error does
+                // not create a pause that can be borrowed as a completed turn.
+                return WireOutcome::TrustedCompletion(Err(InferenceError::provider(error)));
+            }
+            runtime.set_direct_model(Some(profile.model()));
+            runtime.set_direct_profile(Some(profile.key().clone()));
+            trust.retain_recovery(recovery);
+            let outcome = stream_exchange(client, body, sink, discard_output, || {
+                trust.check_before_output(proof)
+            })
+            .await;
+            if matches!(outcome, WireOutcome::TrustedCompletion(_)) {
+                // The SSE protocol is only terminal for this same route. A
+                // crash/reload or differing child is not evidence after SSE.
+                if let Err(error) = trust.confirm_backend(client, profile.key(), proof).await {
+                    runtime.set_direct_profile(None);
+                    return WireOutcome::Uncertain(error);
+                }
+            }
+            outcome
+        })
+        .await;
+    tracing::debug!(
+        role = "direct_chat",
+        elapsed_us = service.elapsed().as_micros() as u64,
+        "Lemonade stream service ended"
+    );
+    result
 }
 
 async fn stream_exchange(

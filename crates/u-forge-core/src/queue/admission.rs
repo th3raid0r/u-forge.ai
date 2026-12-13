@@ -464,18 +464,21 @@ impl ExclusiveAttempt {
     pub(crate) fn begin_dispatch(
         &mut self,
     ) -> InferenceResult<(DispatchedExclusive<'_>, AttemptRecovery)> {
-        {
-            let state = self.0.owner.0.state.lock();
-            let entry = state
-                .active
-                .get(&self.0.id)
-                .ok_or(InferenceError::FabricUncertain)?;
-            if state.has_fence(&entry.claims) {
-                return Err(InferenceError::FabricUncertain);
-            }
-        }
+        self.check_unfenced()?;
         let (execution, recovery) = Execution::begin(&self.0);
         Ok((DispatchedExclusive(execution), recovery))
+    }
+
+    pub(crate) fn check_unfenced(&self) -> InferenceResult<()> {
+        let state = self.0.owner.0.state.lock();
+        let entry = state
+            .active
+            .get(&self.0.id)
+            .ok_or(InferenceError::FabricUncertain)?;
+        if state.has_fence(&entry.claims) {
+            return Err(InferenceError::FabricUncertain);
+        }
+        Ok(())
     }
 
     /// Borrow execution from this exact paused chat, on its own fabric. The
@@ -490,7 +493,15 @@ impl ExclusiveAttempt {
                 .ok_or(InferenceError::FabricUncertain)?
                 .claims
                 .clone();
-            state.try_awaited_child(self.0.id, claims)?
+            let id = state.try_awaited_child(self.0.id, claims)?;
+            // This acknowledged turn can lend once. Keep its claim active,
+            // but require a new wire terminal before another child can enter.
+            state
+                .active
+                .get_mut(&self.0.id)
+                .expect("live parent")
+                .activity = Activity::Reserved;
+            id
         };
         Ok(AwaitedChatSearch {
             attempt: Self(Lease { owner, id }),

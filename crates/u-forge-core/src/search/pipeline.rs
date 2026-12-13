@@ -17,19 +17,19 @@ use super::{
     ConnectedNode, HybridSearchConfig, MatchedChunk, NodeSearchResult, SearchCaller,
     SearchResponse, SearchSources, SearchStageOutcome, SearchStageOutcomes, fts5_sanitize,
 };
-use crate::KnowledgeGraph;
 use crate::error::{EmbeddingLaneChanged, EmbeddingSpaceMismatch, UnidentifiedEmbeddingSpace};
 use crate::ingest::EmbeddingTarget;
 use crate::lemonade::RerankDocument;
 use crate::queue::{CancellationToken, InferenceQueue};
 use crate::types::{ChunkId, ObjectId};
+use crate::{EmbeddingSpace, KnowledgeGraph};
 
 const RRF_K: f32 = 60.0;
 
 /// Borrowed search dependencies plus the normalized, operation-owned inputs.
 pub(super) struct SearchRequest<'a> {
     graph: &'a KnowledgeGraph,
-    queue: &'a InferenceQueue,
+    queue: Option<&'a InferenceQueue>,
     hq_queue: Option<&'a InferenceQueue>,
     query: &'a str,
     config: NormalizedSearchConfig,
@@ -49,7 +49,7 @@ impl<'a> SearchRequest<'a> {
     ) -> Self {
         Self {
             graph,
-            queue,
+            queue: Some(queue),
             hq_queue,
             query,
             config: NormalizedSearchConfig::from(config),
@@ -190,7 +190,7 @@ impl SemanticLane {
 
     fn queue<'a>(self, request: &'a SearchRequest<'_>) -> Option<&'a InferenceQueue> {
         match self {
-            Self::Standard => Some(request.queue),
+            Self::Standard => request.queue,
             Self::HighQuality => request.hq_queue,
         }
     }
@@ -288,11 +288,13 @@ fn retrieve_fts(request: &SearchRequest<'_>) -> RetrievalStageResult {
         );
     };
 
-    debug!(
-        query = %fts_query,
-        limit = request.config.fts_limit,
-        "Running FTS5 search"
-    );
+    if request.queue.is_some() {
+        debug!(
+            query = %fts_query,
+            limit = request.config.fts_limit,
+            "Running FTS5 search"
+        );
+    }
     match request
         .graph
         .search_chunks_fts(&fts_query, request.config.fts_limit)
@@ -362,6 +364,23 @@ async fn retrieve_semantic(
             semantic_lane.unknown_identity_outcome(),
         ));
     };
+    // Job submission is eager; keep it inside the future so graph lane
+    // identity and cancellation still gate even enqueueing the query.
+    retrieve_semantic_with(request, semantic_lane, space, async {
+        queue
+            .submit_search_embedding(request.query, request.cancellation.clone(), request.caller)
+            .await
+    })
+    .await
+}
+
+async fn retrieve_semantic_with(
+    request: &SearchRequest<'_>,
+    semantic_lane: SemanticLane,
+    space: &EmbeddingSpace,
+    embed: impl Future<Output = crate::queue::InferenceResult<Vec<f32>>>,
+) -> Result<RetrievalStageResult> {
+    let lane = semantic_lane.retrieval_lane();
     let access = match request
         .graph
         .storage
@@ -382,13 +401,21 @@ async fn retrieve_semantic(
         lane = semantic_lane.display_name(),
         "Embedding query for semantic ANN search"
     );
-    let query_embedding = match queue
-        .submit_search_embedding(request.query, request.cancellation.clone(), request.caller)
-        .await
-    {
+    let query_embedding = match embed.await {
         Ok(embedding) => embedding,
         Err(_error) if request.cancellation.is_cancelled() => {
             return Err(request.cancellation.error().into());
+        }
+        Err(
+            crate::queue::InferenceError::CapabilityUnavailable { .. }
+            | crate::queue::InferenceError::FabricBusy,
+        ) if request.queue.is_none() => {
+            return Ok(RetrievalStageResult::empty(
+                lane,
+                SearchStageOutcome::unavailable(
+                    "standard semantic search requires a compatible resident embedding alongside chat; retained keyword results",
+                ),
+            ));
         }
         Err(error) => {
             warn!(
@@ -515,7 +542,6 @@ fn fuse_ranked_evidence(
         descending_score(left.rrf_score, right.rrf_score)
             .then_with(|| left.chunk_id.0.cmp(&right.chunk_id.0))
     });
-    log_fused_chunks(&fused);
     fused
 }
 
@@ -675,7 +701,7 @@ async fn rerank_nodes(
             ),
         });
     }
-    if !request.queue.has_reranking() {
+    let Some(queue) = request.queue.filter(|queue| queue.has_reranking()) else {
         info!(
             "Reranking was requested but no reranking worker is registered; retaining RRF scores"
         );
@@ -685,13 +711,12 @@ async fn rerank_nodes(
                 "reranking unavailable; reciprocal-rank scores were retained",
             ),
         });
-    }
+    };
 
     request.check_cancelled()?;
     let documents = build_rerank_documents(&results);
     log_rerank_input(&documents);
-    let ranked = match request
-        .queue
+    let ranked = match queue
         .submit_rerank_with_cancellation(
             request.query,
             documents,
@@ -905,12 +930,62 @@ pub(super) async fn execute(request: SearchRequest<'_>) -> Result<SearchResponse
     let fts = retrieve_fts(&request);
     let standard = retrieve_semantic(&request, SemanticLane::Standard).await?;
     let high_quality = retrieve_semantic(&request, SemanticLane::HighQuality).await?;
-    fts.log_candidates();
-    standard.log_candidates();
-    high_quality.log_candidates();
+    assemble(request, fts, standard, high_quality).await
+}
+
+/// The native tool supplies exactly one resident-only standard query. There
+/// is no reference to a general queue: no legacy fallback, HQ or rerank I/O.
+#[cfg(target_os = "linux")]
+pub(crate) async fn execute_native_awaited(
+    graph: &KnowledgeGraph,
+    query: &str,
+    cancellation: CancellationToken,
+    standard: Option<(
+        &EmbeddingSpace,
+        impl Future<Output = crate::queue::InferenceResult<Vec<f32>>>,
+    )>,
+) -> Result<SearchResponse> {
+    let request = SearchRequest {
+        graph,
+        queue: None,
+        hq_queue: None,
+        query,
+        config: NormalizedSearchConfig::from(&HybridSearchConfig {
+            rerank: false,
+            ..HybridSearchConfig::default()
+        }),
+        cancellation,
+        caller: SearchCaller::Unbound,
+    };
+    request.check_cancelled()?;
+    let fts = retrieve_fts(&request);
+    let lane = SemanticLane::Standard;
+    let standard = match standard {
+        Some((space, embed)) => retrieve_semantic_with(&request, lane, space, embed).await?,
+        None => RetrievalStageResult::empty(lane.retrieval_lane(), lane.missing_lane_outcome()),
+    };
+    let lane = SemanticLane::HighQuality;
+    let hq = RetrievalStageResult::empty(lane.retrieval_lane(), lane.missing_lane_outcome());
+    assemble(request, fts, standard, hq).await
+}
+
+async fn assemble(
+    request: SearchRequest<'_>,
+    fts: RetrievalStageResult,
+    standard: RetrievalStageResult,
+    high_quality: RetrievalStageResult,
+) -> Result<SearchResponse> {
+    if request.queue.is_some() {
+        fts.log_candidates();
+        standard.log_candidates();
+        high_quality.log_candidates();
+    }
 
     request.check_cancelled()?;
     let fused = fuse_ranked_evidence([&fts, &standard, &high_quality], request.config);
+    if request.queue.is_some() {
+        log_fused_chunks(&fused);
+    }
     let ranked_nodes = aggregate_nodes(fused, request.config.limit);
 
     request.check_cancelled()?;

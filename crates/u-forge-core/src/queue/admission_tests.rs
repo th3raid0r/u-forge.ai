@@ -142,6 +142,10 @@ async fn owned_child_requires_a_chat_terminal_and_keeps_bulk_reserved() {
     request.confirm_quiescent();
     drop(child);
     assert!(poll!(bulk.as_mut()).is_pending());
+    assert!(matches!(
+        parent.try_awaited_chat_search(),
+        Err(InferenceError::FabricBusy)
+    ));
     parent.begin_dispatch().unwrap().0.confirm_chat_terminal();
     drop(parent);
     assert!(poll!(bulk.as_mut()).is_ready());
