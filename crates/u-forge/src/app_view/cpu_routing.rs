@@ -15,7 +15,7 @@ use super::AppView;
 #[cfg(test)]
 mod tests;
 
-pub(crate) const LIMITATIONS: &str = "Private CPU direct chat only. Keyword search remains available. Model switching, thinking, Rig tools, semantic indexing and retrieval (standard/HQ), reranking, speech, and backend management are unavailable. Existing vectors and other model pins are kept.";
+pub(crate) const LIMITATIONS: &str = "Keyword search remains available. Standard semantic work requires its own verified CPU opt-in. Model switching, thinking, Rig tools, HQ embeddings, reranking, speech, and backend management are unavailable. Existing vectors and other model pins are kept.";
 
 type LaunchResult = Result<Arc<CpuChat>, String>;
 
@@ -28,12 +28,13 @@ impl CpuLaunch {
     fn start(view: &AppView) -> Self {
         let cancellation = CancellationToken::new();
         let config = view.state.app_config.clone();
+        let graph = view.state.graph.clone();
         let token = cancellation.clone();
         let task = view.state.tokio_rt.spawn(async move {
-            CpuChat::launch(&config, token)
+            CpuChat::launch_for_graph(&config, graph, token)
                 .await
                 .map(Arc::new)
-                .map_err(|error| error.to_string())
+                .map_err(|error| format!("{error:#}"))
         });
         let result = async move { task.await.map_err(|e| e.to_string())? }
             .boxed()
@@ -111,6 +112,22 @@ impl AppView {
                             panel.set_cpu_chat(owner.clone(), &view.state.app_config);
                             cx.notify();
                         });
+                        match owner.standard_embeddings() {
+                            Ok(Some(queue)) => {
+                                view.cpu_status = "Verified native CPU chat and standard embeddings are available.".into();
+                                view.state.replace_embedding_queues(queue.clone(), None);
+                                view.search_panel.update(cx, |panel, cx| {
+                                    panel.use_cpu_standard_queue(queue);
+                                    cx.notify();
+                                });
+                                view.run_embedding_plan(true, cx);
+                            }
+                            Ok(None) => {}
+                            Err(reason) => {
+                                view.cpu_status = format!("Verified native CPU chat is available. Standard semantic work unavailable: {reason}.");
+                                view.state.embedding_status = Some(format!("Standard semantic work unavailable: {reason}"));
+                            }
+                        }
                         view.cpu_chat = Some(owner);
                     }
                     Err(error) => {

@@ -131,6 +131,15 @@ impl VectorLaneDescriptor {
 }
 
 impl KnowledgeGraphStorage {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn stored_embedding_space(
+        &self,
+        target: EmbeddingTarget,
+    ) -> Result<Option<EmbeddingSpace>> {
+        self.vector_lane(target.into())
+            .stored_space(&self.conn.lock())
+    }
+
     /// Read-only feasibility check. An empty lane can accept the proposed
     /// space, but only its first successful write establishes a binding.
     pub fn check_embedding_space(

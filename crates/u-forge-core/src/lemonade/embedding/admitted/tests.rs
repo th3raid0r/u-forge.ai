@@ -14,6 +14,9 @@ use crate::{
     search::SearchCaller,
 };
 
+#[path = "joint_tests.rs"]
+mod joint_tests;
+
 const DEADLINE: Duration = Duration::from_secs(4);
 
 struct Fixture {
@@ -52,17 +55,19 @@ impl Fixture {
         }
     }
 
+    fn provider(&self, name: &str) -> AdmittedEmbedding {
+        AdmittedEmbedding {
+            target: Arc::new(self.target(name)),
+            dimensions: 1,
+            identity: None,
+            generation: ProfileGeneration(NEXT_GENERATION.fetch_add(1, Ordering::Relaxed)),
+            routing: None,
+            fixture_space: Some(EmbeddingSpace::fixture(name, 1)),
+        }
+    }
+
     fn queue(&self, name: &str) -> InferenceQueue {
-        InferenceQueueBuilder::admitted_embedding_lane(
-            name.into(),
-            100,
-            AdmittedEmbedding {
-                target: Arc::new(self.target(name)),
-                dimensions: 1,
-                identity: None,
-                fixture_space: Some(EmbeddingSpace::fixture(name, 1)),
-            },
-        )
+        InferenceQueueBuilder::admitted_embedding_lane(name.into(), 100, self.provider(name))
     }
 
     async fn request(&self, path: &str, auth: &str) -> (TcpStream, Value) {

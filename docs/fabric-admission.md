@@ -239,6 +239,10 @@ Eligibility and terminal rules are deliberately narrow:
 
 ## Combined cutover gate (#112 / #113)
 
+The [native CPU desktop pilot](native-cpu-embedding.md) opts in one exact
+standard lane only inside its isolated serving cohort. It does not enable
+these adapters on the ordinary desktop connection.
+
 Do not point `ProviderFactory::build_embedding`, `build_hq_embed_queue_with_connection`,
 or desktop startup/picker/rebuild at this staged lane while direct chat, Rig,
 rerank, queued generation or another enabled capability/activation can still

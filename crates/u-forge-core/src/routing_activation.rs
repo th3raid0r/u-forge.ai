@@ -1,4 +1,4 @@
-//! Session routing for one operation already covered by shared serving admission.
+//! Session routing for operations already covered by shared serving admission.
 //!
 //! This is a policy gate, not fabric admission, a transport drain, or a model
 //! loader. The admitted consumer owns this controller from startup to
@@ -181,6 +181,7 @@ enum Slot {
 struct State {
     status: RoutingStatus,
     slot: Slot,
+    bulk_publications: usize,
     profile_generation: Option<ProfileGeneration>,
     eligible: Vec<RouteTarget>,
 }
@@ -205,7 +206,7 @@ impl State {
                 .is_some_and(|r| r.mode == self.status.requested)
         {
             RoutingPhase::Effective
-        } else if matches!(self.slot, Slot::PossiblySent) {
+        } else if matches!(self.slot, Slot::PossiblySent) || self.bulk_publications != 0 {
             RoutingPhase::Draining
         } else {
             RoutingPhase::Pending
@@ -298,6 +299,7 @@ impl RoutingActivation {
                 state: Mutex::new(State {
                     status,
                     slot: Slot::Idle,
+                    bulk_publications: 0,
                     profile_generation: None,
                     eligible: Vec::new(),
                 }),
@@ -383,6 +385,22 @@ impl RoutingActivation {
         self.gate.publish(&state);
     }
 
+    /// Bind a fixed companion adapter to the same session's dispatch slot.
+    /// Only the serving owner issues this after verifying the adapter; mode
+    /// changes still resolve the primary route and never select a companion.
+    pub(crate) fn fixed_companion(
+        &self,
+        target: RouteTarget,
+        generation: ProfileGeneration,
+    ) -> FixedCompanion {
+        FixedCompanion {
+            gate: self.gate.clone(),
+            target,
+            generation,
+            session_generation: self.gate.state.lock().profile_generation,
+        }
+    }
+
     /// Prepare a revocable route at consumption time, before waiting for real
     /// admission. `legacy_worker` is the existing dispatcher's exact choice for
     /// this job (after weighting/stealing); used only in `LegacyPerDispatch`.
@@ -391,21 +409,7 @@ impl RoutingActivation {
         legacy_worker: Option<&str>,
     ) -> Result<PreparedRoute, DispatchBlocked> {
         let mut state = self.gate.state.lock();
-        match state.status.phase {
-            RoutingPhase::Effective => {}
-            RoutingPhase::Pending | RoutingPhase::Draining => {
-                return Err(DispatchBlocked::Switching);
-            }
-            RoutingPhase::RevalidationFailed => return Err(DispatchBlocked::NoRoute),
-            RoutingPhase::RecoveryRequired | RoutingPhase::Detached => {
-                return Err(DispatchBlocked::RecoveryRequired);
-            }
-        }
-        match state.slot {
-            Slot::Idle => {}
-            Slot::Prepared(_) => return Err(DispatchBlocked::Preparing),
-            Slot::PossiblySent => return Err(DispatchBlocked::InFlight),
-        }
+        state.check_idle()?;
         let target = match state.status.effective().map(|effective| &effective.route) {
             Some(ActiveRoute::Available { target, .. }) => target,
             Some(ActiveRoute::LegacyPerDispatch) => state
@@ -418,12 +422,102 @@ impl RoutingActivation {
         }
         .clone();
         let generation = state.profile_generation.ok_or(DispatchBlocked::NoRoute)?;
+        state.prepare(&self.gate, target, generation)
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct FixedCompanion {
+    gate: Arc<Gate>,
+    target: RouteTarget,
+    generation: ProfileGeneration,
+    session_generation: Option<ProfileGeneration>,
+}
+
+impl FixedCompanion {
+    pub(crate) fn changes(&self) -> watch::Receiver<RoutingStatus> {
+        self.gate.changes.subscribe()
+    }
+
+    /// Hold the mode through an atomic bulk publication, even between HTTP
+    /// batches. A pending switch still revokes any unsent work; the deferred
+    /// save can run only after this producer *and* the serving driver exit.
+    pub(crate) fn begin_bulk_publication(&self) -> Result<BulkPublication, DispatchBlocked> {
+        let mut state = self.gate.state.lock();
+        state.check_effective()?;
+        self.check_session(&state)?;
+        state.bulk_publications += 1;
+        Ok(BulkPublication(self.gate.clone()))
+    }
+
+    pub(crate) fn try_prepare(&self) -> Result<PreparedRoute, DispatchBlocked> {
+        let mut state = self.gate.state.lock();
+        state.check_idle()?;
+        self.check_session(&state)?;
+        state.prepare(&self.gate, self.target.clone(), self.generation)
+    }
+
+    fn check_session(&self, state: &State) -> Result<(), DispatchBlocked> {
+        if self.session_generation.is_some() && state.profile_generation == self.session_generation
+        {
+            Ok(())
+        } else {
+            Err(DispatchBlocked::NoRoute)
+        }
+    }
+}
+
+pub(crate) struct BulkPublication(Arc<Gate>);
+
+impl Drop for BulkPublication {
+    fn drop(&mut self) {
+        let mut state = self.0.state.lock();
+        state.bulk_publications -= 1;
+        if state.status.phase == RoutingPhase::Draining {
+            state.mark_pending();
+            self.0.publish(&state);
+        }
+    }
+}
+
+impl State {
+    fn check_effective(&self) -> Result<(), DispatchBlocked> {
+        match self.status.phase {
+            RoutingPhase::Effective => {}
+            RoutingPhase::Pending | RoutingPhase::Draining => {
+                return Err(DispatchBlocked::Switching);
+            }
+            RoutingPhase::RevalidationFailed => return Err(DispatchBlocked::NoRoute),
+            RoutingPhase::RecoveryRequired | RoutingPhase::Detached => {
+                return Err(DispatchBlocked::RecoveryRequired);
+            }
+        }
+        Ok(())
+    }
+
+    fn check_idle(&self) -> Result<(), DispatchBlocked> {
+        self.check_effective()?;
+        match self.slot {
+            Slot::Idle => Ok(()),
+            Slot::Prepared(_) => Err(DispatchBlocked::Preparing),
+            Slot::PossiblySent => Err(DispatchBlocked::InFlight),
+        }
+    }
+
+    fn prepare(
+        &mut self,
+        gate: &Arc<Gate>,
+        target: RouteTarget,
+        generation: ProfileGeneration,
+    ) -> Result<PreparedRoute, DispatchBlocked> {
+        let session_generation = self.profile_generation.ok_or(DispatchBlocked::NoRoute)?;
         let claim = Arc::new(());
-        state.slot = Slot::Prepared(claim.clone());
+        self.slot = Slot::Prepared(claim.clone());
         Ok(PreparedRoute {
-            gate: self.gate.clone(),
+            gate: gate.clone(),
             target,
             generation,
+            session_generation,
             claim,
         })
     }
@@ -443,6 +537,7 @@ pub struct PreparedRoute {
     gate: Arc<Gate>,
     target: RouteTarget,
     generation: ProfileGeneration,
+    session_generation: ProfileGeneration,
     claim: Arc<()>,
 }
 
@@ -467,7 +562,7 @@ impl PreparedRoute {
         if !state.holds_preparation(&self.claim) || state.status.phase != RoutingPhase::Effective {
             return Err(HandoffFailed::Revoked);
         }
-        if state.profile_generation != Some(self.generation)
+        if state.profile_generation != Some(self.session_generation)
             || admitted.generation != self.generation
             || admitted.target_id != self.target.id
         {
@@ -506,6 +601,22 @@ pub struct PossiblySentRoute {
 
 #[allow(dead_code, reason = "staged serving consumer contract")]
 impl PossiblySentRoute {
+    /// The active operation may finish its bounded sequence while a mode
+    /// change drains, but retirement forbids additional exchanges in it.
+    pub(crate) fn next_handoff<A, E>(
+        &self,
+        arm: impl FnOnce() -> Result<A, E>,
+    ) -> Result<A, HandoffFailed<E>> {
+        let state = self.gate.state.lock();
+        if matches!(
+            state.status.phase,
+            RoutingPhase::Detached | RoutingPhase::RecoveryRequired
+        ) {
+            return Err(HandoffFailed::Revoked);
+        }
+        arm().map_err(HandoffFailed::NotArmed)
+    }
+
     /// Only after trusted completion of the whole operation (including any
     /// drain). Logical cancellation, an HTTP error, and caller drop aren't proof.
     pub fn confirm_completion(mut self) {

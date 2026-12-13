@@ -1,12 +1,12 @@
-//! Owned, cache-only native CPU chat. No URL, credentials, management or
-//! general-purpose provider escape this serving owner.
+//! Owned, cache-only native CPU serving. No URL, credentials or management
+//! escape this owner. The optional queue is an admitted standard-only lane.
 
 use anyhow::Result;
 
 use super::{ChatRequest, ChatRunHandle};
 use crate::{
-    AppConfig, ChatDevice, ReasoningControl,
-    queue::{CancellationToken, InferenceError, InferenceResult},
+    AppConfig, ChatDevice, KnowledgeGraph, ReasoningControl,
+    queue::{CancellationToken, InferenceError, InferenceQueue, InferenceResult},
     routing_activation::{RoutingMode, RoutingStatus},
     routing_policy::ManualRoutingPreference,
 };
@@ -21,20 +21,56 @@ pub struct CpuChat {
 
 impl CpuChat {
     pub async fn launch(config: &AppConfig, cancellation: CancellationToken) -> Result<Self> {
+        Self::launch_inner(config, None, cancellation).await
+    }
+
+    /// Qualify the optional standard lane against this desktop's actual graph.
+    pub async fn launch_for_graph(
+        config: &AppConfig,
+        graph: std::sync::Arc<KnowledgeGraph>,
+        cancellation: CancellationToken,
+    ) -> Result<Self> {
+        Self::launch_inner(config, Some(graph), cancellation).await
+    }
+
+    async fn launch_inner(
+        config: &AppConfig,
+        graph: Option<std::sync::Arc<KnowledgeGraph>>,
+        cancellation: CancellationToken,
+    ) -> Result<Self> {
         let mode = validate(config)?;
         #[cfg(target_os = "linux")]
         {
             // Cancellation of a UI waiter does not abandon qualification or
             // retirement of a child that has already been launched.
-            tokio::spawn(native::Session::launch(mode, config.clone(), cancellation))
-                .await?
-                .map(|inner| Self { inner })
+            tokio::spawn(native::Session::launch(
+                mode,
+                config.clone(),
+                graph,
+                cancellation,
+            ))
+            .await?
+            .map(|inner| Self { inner })
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = (mode, cancellation);
+            let _ = (mode, graph, cancellation);
             anyhow::bail!("Native CPU chat is only qualified on x86-64 Linux")
         }
+    }
+
+    /// Only the private session's admitted standard lane (not a generic runtime).
+    pub fn standard_embeddings(&self) -> Result<Option<InferenceQueue>, &str> {
+        #[cfg(target_os = "linux")]
+        {
+            self.inner
+                .standard
+                .as_ref()
+                .cloned()
+                .map_err(String::as_str)
+        }
+        #[cfg(not(target_os = "linux"))]
+        Ok(None)
     }
 
     pub fn changes(&self) -> Option<tokio::sync::watch::Receiver<RoutingStatus>> {
@@ -123,3 +159,5 @@ fn validate(config: &AppConfig) -> Result<RoutingMode> {
 mod native;
 #[cfg(target_os = "linux")]
 mod preference;
+#[cfg(target_os = "linux")]
+mod standard;

@@ -118,7 +118,20 @@ impl ServingAdmission {
         + Send
         + 'static,
     ) -> InferenceResult<T> {
-        self.run_owned_transport(Some(origin), cancellation, None, drive)
+        self.run_embedding_sequence_with_policy(origin, cancellation, None, drive)
+            .await
+    }
+
+    pub(crate) async fn run_embedding_sequence_with_policy<T: Send + 'static>(
+        &self,
+        origin: EmbeddingOrigin,
+        cancellation: &CancellationToken,
+        policy: Option<PolicyDispatch>,
+        drive: impl for<'a> FnOnce(&'a mut OwnedTransport<T>) -> BoxFuture<'a, InferenceResult<T>>
+        + Send
+        + 'static,
+    ) -> InferenceResult<T> {
+        self.run_owned_transport(Some(origin), cancellation, policy, drive)
             .await
     }
 
@@ -247,17 +260,16 @@ impl<T> OwnedTransport<T> {
                     };
                     let (claim, armed) = prepared
                         .first_handoff(admitted, || attempt.begin_dispatch())
-                        .map_err(|error| match error {
-                            HandoffFailed::Revoked => InferenceError::Superseded,
-                            HandoffFailed::ProfileMismatch => InferenceError::provider(
-                                "admitted chat profile differs from the routing decision",
-                            ),
-                            HandoffFailed::NotArmed(error) => error,
-                        })?;
+                        .map_err(handoff_error)?;
                     *policy_claim = Some(claim);
                     armed
                 }
-                None => attempt.begin_dispatch()?,
+                None => match policy_claim {
+                    Some(claim) => claim
+                        .next_handoff(|| attempt.begin_dispatch())
+                        .map_err(handoff_error)?,
+                    None => attempt.begin_dispatch()?,
+                },
             };
             *quiescent = false;
             armed
@@ -308,6 +320,16 @@ impl<T> OwnedTransport<T> {
             return Err(InferenceError::Cancelled);
         }
         result
+    }
+}
+
+fn handoff_error(error: HandoffFailed<InferenceError>) -> InferenceError {
+    match error {
+        HandoffFailed::Revoked => InferenceError::Superseded,
+        HandoffFailed::ProfileMismatch => {
+            InferenceError::provider("admitted profile differs from the routing decision")
+        }
+        HandoffFailed::NotArmed(error) => error,
     }
 }
 

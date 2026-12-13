@@ -346,6 +346,7 @@ pub async fn rechunk_and_embed_with_cancellation(
         .storage
         .prepare_rechunk(object_id, standard, hq.map(|(_, space)| space))?;
 
+    let _mode = queue.begin_bulk_publication()?;
     let chunks = prepare_rechunk_chunks(object_id, access.text());
     let standard_vectors = queue
         .embed_bulk_with_cancellation(chunks.iter().map(clone_chunk_content), cancellation.clone())
@@ -494,6 +495,9 @@ pub async fn embed_all_chunks_with_cancellation(
         EmbeddingTarget::HighQuality => graph.get_unembedded_chunks_hq()?,
     };
 
+    // In the isolated CPU cohort, keep routing persistence out of the
+    // interval between this sweep's first dispatch and atomic publication.
+    let _mode = queue.begin_bulk_publication()?;
     let total = chunks_to_embed.len();
     let texts = chunks_to_embed.iter().map(clone_chunk_content);
 

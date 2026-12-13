@@ -64,7 +64,9 @@ pub struct EmbeddedLemonade {
     // Keeps isolated inputs with the process, never with a UI/request handle.
     _private_root: Option<tempfile::TempDir>,
     #[cfg(target_os = "linux")]
-    direct_chat_recovery: Mutex<Option<crate::queue::admission::AttemptRecovery>>,
+    native_attempt_recovery: Mutex<Option<crate::queue::admission::AttemptRecovery>>,
+    #[cfg(target_os = "linux")]
+    isolated_embedding_gate: Arc<tokio::sync::RwLock<()>>,
     #[cfg(target_os = "linux")]
     direct_teardown_started: AtomicBool,
 }
@@ -239,7 +241,9 @@ impl EmbeddedLemonade {
                         shutdown_lock: tokio::sync::Mutex::new(()),
                         _private_root: private_root,
                         #[cfg(target_os = "linux")]
-                        direct_chat_recovery: Mutex::new(None),
+                        native_attempt_recovery: Mutex::new(None),
+                        #[cfg(target_os = "linux")]
+                        isolated_embedding_gate: Arc::default(),
                         #[cfg(target_os = "linux")]
                         direct_teardown_started: AtomicBool::new(false),
                     }));
@@ -298,7 +302,48 @@ impl EmbeddedLemonade {
         &self,
         recovery: crate::queue::admission::AttemptRecovery,
     ) {
-        *self.direct_chat_recovery.lock() = Some(recovery);
+        self.retain_native_attempt_recovery(recovery);
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn retain_native_attempt_recovery(
+        &self,
+        recovery: crate::queue::admission::AttemptRecovery,
+    ) {
+        *self.native_attempt_recovery.lock() = Some(recovery);
+    }
+
+    /// Hold through the owned embedding sequence, not the result waiter's
+    /// lifetime. Never wait for this gate while holding physical admission.
+    #[cfg(target_os = "linux")]
+    pub(super) fn isolated_embedding_guard(
+        &self,
+    ) -> crate::queue::InferenceResult<Option<tokio::sync::OwnedRwLockReadGuard<()>>> {
+        if !self.is_isolated() {
+            return Ok(None);
+        }
+        let guard = self
+            .isolated_embedding_gate
+            .clone()
+            .try_read_owned()
+            .map_err(|_| crate::queue::InferenceError::FabricUncertain)?;
+        if self.is_shutting_down() {
+            return Err(crate::queue::InferenceError::FabricUncertain);
+        }
+        Ok(Some(guard))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn is_isolated(&self) -> bool {
+        self._private_root.is_some()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn has_fenced_native_attempt(&self) -> bool {
+        self.native_attempt_recovery
+            .lock()
+            .as_ref()
+            .is_some_and(|r| r.is_fenced())
     }
 
     /// Staged direct chat only. The caller has attested the native child as a
@@ -321,6 +366,11 @@ impl EmbeddedLemonade {
     #[cfg(target_os = "linux")]
     async fn retire_chat_tree(&self, isolated: bool) -> Result<bool> {
         let _shutdown = self.shutdown_lock.lock().await;
+        let _embedding = if isolated {
+            Some(self.isolated_embedding_gate.write().await)
+        } else {
+            None
+        };
         // The profile guard is held by the owned transport even after logical
         // cancellation. The matching fence must be installed before recovery.
         let gate = self.connection.llm_runtime_gate();
@@ -331,7 +381,7 @@ impl EmbeddedLemonade {
         if !isolated
             && (self.is_shutting_down()
                 || !self
-                    .direct_chat_recovery
+                    .native_attempt_recovery
                     .lock()
                     .as_ref()
                     .is_some_and(|r| r.is_fenced()))
@@ -343,7 +393,7 @@ impl EmbeddedLemonade {
         stop_exact_tree(&self.child, self.process_group_id).await?;
         self.shutdown_complete.store(true, Ordering::Release);
         Ok(self
-            .direct_chat_recovery
+            .native_attempt_recovery
             .lock()
             .take()
             .is_some_and(|receipt| receipt.confirm_quiescent()))

@@ -2,7 +2,10 @@
 //! selects this adapter until the combined serving-cohort cutover.
 
 use std::{
-    sync::{Arc, LazyLock},
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Instant,
 };
 
@@ -29,13 +32,17 @@ use crate::{
         owned_native::{OwnedNative, RouterWitness},
         serving_admission::{
             ServingAdmission,
-            transport::{OwnedTransport, WireOutcome},
+            transport::{OwnedTransport, PolicyDispatch, WireOutcome},
         },
     },
     queue::{
         CancellationToken, InferenceError, InferenceResult, TimeoutClass,
         admission::{AttemptRecovery, EmbeddingOrigin},
     },
+    routing_activation::{
+        BulkPublication, DispatchBlocked, FixedCompanion, ProfileGeneration, RouteTarget,
+    },
+    routing_policy::RouteClass,
 };
 
 // Until there is a certified recovery adapter, retain the exact handle, route
@@ -91,21 +98,105 @@ pub(crate) struct AdmittedEmbedding {
     target: Arc<Target>,
     dimensions: usize,
     identity: Option<Arc<EmbeddingIdentity>>, // None is reserved for the HTTP fixture.
+    generation: ProfileGeneration,
+    routing: Option<FixedCompanion>,
     #[cfg(test)]
     fixture_space: Option<EmbeddingSpace>,
 }
 
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
 impl AdmittedEmbedding {
+    pub(crate) fn route_identity(&self) -> (RouteTarget, ProfileGeneration) {
+        (
+            RouteTarget {
+                id: format!("standard-embedding:{}", self.target.model),
+                model: self.target.model.clone(),
+                class: RouteClass::Cpu,
+            },
+            self.generation,
+        )
+    }
+
+    pub(crate) fn bind_fixed_companion(mut self, routing: FixedCompanion) -> Self {
+        self.routing = Some(routing);
+        self
+    }
+
+    pub(crate) fn begin_bulk_publication(&self) -> InferenceResult<Option<BulkPublication>> {
+        self.routing
+            .as_ref()
+            .map(FixedCompanion::begin_bulk_publication)
+            .transpose()
+            .map_err(blocked)
+    }
+
+    async fn dispatch_policy(
+        &self,
+        origin: EmbeddingOrigin,
+        cancellation: &CancellationToken,
+    ) -> InferenceResult<Option<PolicyDispatch>> {
+        let Some(routing) = &self.routing else {
+            return Ok(None);
+        };
+        let mut changes = routing.changes();
+        let prepared = loop {
+            cancellation.check_cancelled()?;
+            changes.borrow_and_update();
+            match routing.try_prepare() {
+                Ok(prepared) => break prepared,
+                Err(DispatchBlocked::Preparing | DispatchBlocked::InFlight)
+                    if origin == EmbeddingOrigin::Bulk =>
+                {
+                    // The bounded bulk producer can wait behind chat.
+                    // Search never waits behind the session's active slot.
+                    tokio::select! {
+                        biased;
+                        _ = cancellation.cancelled() => return Err(cancellation.error()),
+                        next = changes.changed() => next.map_err(InferenceError::provider)?,
+                    }
+                }
+                Err(reason) => return Err(blocked(reason)),
+            }
+        };
+        let (target, generation) = self.route_identity();
+        Ok(Some(PolicyDispatch {
+            prepared,
+            target_id: target.id,
+            generation,
+        }))
+    }
+
     /// Activate *one* selected, downloaded CPU profile for a lane. Construct
     /// only the selected candidate, never all hardware alternatives. Use a
     /// new activation for changed selection/options/credentials, not a hint
     /// derived from a catalog-loaded model name.
+    #[cfg(test)]
     pub(crate) async fn activate(
         launcher: Arc<EmbeddedLemonade>,
         connection: Arc<LemonadeConnection>,
         selected: &SelectedModel,
         dimensions: usize,
         cancellation: &CancellationToken,
+    ) -> InferenceResult<Self> {
+        Self::activate_checked(
+            launcher,
+            connection,
+            selected,
+            dimensions,
+            cancellation,
+            |_| Ok(()),
+        )
+        .await
+    }
+
+    pub(crate) async fn activate_checked(
+        launcher: Arc<EmbeddedLemonade>,
+        connection: Arc<LemonadeConnection>,
+        selected: &SelectedModel,
+        dimensions: usize,
+        cancellation: &CancellationToken,
+        check_space: impl FnOnce(&EmbeddingSpace) -> anyhow::Result<()> + Send + 'static,
     ) -> InferenceResult<Self> {
         // `/embeddings` itself can implicitly download/load. Do not send
         // either request to an external or unattested target in this adapter.
@@ -134,6 +225,7 @@ impl AdmittedEmbedding {
         serving
             .run_embedding_sequence(EmbeddingOrigin::AdHoc, cancellation, move |sequence| {
                 Box::pin(async move {
+                    let _retirement = launcher.isolated_embedding_guard()?;
                     let router = sequence
                         .prepare(async {
                             let router = OwnedNative::attest(launcher)
@@ -172,10 +264,15 @@ impl AdmittedEmbedding {
                             })
                         })
                         .await?;
+                    check_space(&identity.space).map_err(InferenceError::provider)?;
                     let adapter = Self {
                         target,
                         dimensions,
                         identity: Some(identity),
+                        generation: ProfileGeneration(
+                            NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
+                        ),
+                        routing: None,
                         #[cfg(test)]
                         fixture_space: None,
                     };
@@ -240,10 +337,12 @@ impl AdmittedEmbedding {
         cancellation: &CancellationToken,
     ) -> InferenceResult<Vec<f32>> {
         let adapter = self.clone();
+        let policy = self.dispatch_policy(origin, cancellation).await?;
         self.target
             .serving
-            .run_embedding_sequence(origin, cancellation, move |sequence| {
+            .run_embedding_sequence_with_policy(origin, cancellation, policy, move |sequence| {
                 Box::pin(async move {
+                    let _retirement = adapter.target.retirement_guard()?;
                     adapter
                         .singleton(sequence, text, origin != EmbeddingOrigin::UserSearch)
                         .await
@@ -258,10 +357,14 @@ impl AdmittedEmbedding {
         cancellation: &CancellationToken,
     ) -> InferenceResult<Vec<Vec<f32>>> {
         let adapter = self.clone();
+        let policy = self
+            .dispatch_policy(EmbeddingOrigin::Bulk, cancellation)
+            .await?;
         self.target
             .serving
-            .run_embedding_sequence(EmbeddingOrigin::Bulk, cancellation, move |sequence| {
+            .run_embedding_sequence_with_policy(EmbeddingOrigin::Bulk, cancellation, policy, move |sequence| {
                 Box::pin(async move {
+                    let _retirement = adapter.target.retirement_guard()?;
                     let pin = adapter.pin(sequence, true).await?;
                     let response = adapter
                         .target
@@ -303,6 +406,19 @@ impl AdmittedEmbedding {
         let vector = single_vector(response.data).map_err(InferenceError::provider)?;
         self.check_vector(&vector)?;
         Ok(vector)
+    }
+}
+
+fn blocked(reason: DispatchBlocked) -> InferenceError {
+    match reason {
+        DispatchBlocked::RecoveryRequired => InferenceError::FabricUncertain,
+        DispatchBlocked::NoRoute | DispatchBlocked::LegacyNoSelection => {
+            InferenceError::CapabilityUnavailable {
+                capability: "native CPU embedding",
+            }
+        }
+        DispatchBlocked::Switching => InferenceError::Superseded,
+        DispatchBlocked::Preparing | DispatchBlocked::InFlight => InferenceError::FabricBusy,
     }
 }
 
@@ -376,6 +492,13 @@ struct LoadAck {
 type BackendPin = Option<(Arc<EmbeddingIdentity>, Arc<BoundProcess>)>;
 
 impl Target {
+    fn retirement_guard(&self) -> InferenceResult<Option<tokio::sync::OwnedRwLockReadGuard<()>>> {
+        match &self.router {
+            Some(http) => http.router.launcher.isolated_embedding_guard(),
+            None => Ok(None),
+        }
+    }
+
     async fn load<Final: Send>(&self, sequence: &mut OwnedTransport<Final>) -> InferenceResult<()> {
         let body = serde_json::to_value(LoadRequest::for_recipe(
             &self.model,
@@ -402,20 +525,17 @@ impl Target {
                             http.get::<Value>("/system-info"),
                         )?;
                         let mut models = models.data.iter().filter(|m| m.id == self.model);
-                        ensure!(
-                            models.next().is_some_and(|m| m.downloaded
-                                && m.recipe == "llamacpp"
-                                && m.checkpoint == self.checkpoint
-                                && m.labels
-                                    .iter()
-                                    .any(|label| label.eq_ignore_ascii_case("embeddings")))
-                                && models.next().is_none()
-                                && info
-                                    .pointer("/recipes/llamacpp/backends/cpu/state")
-                                    .and_then(Value::as_str)
-                                    == Some("installed"),
-                            "selected CPU embedding profile is not uniquely installed"
-                        );
+                        let model = models.next().ok_or_else(|| anyhow::anyhow!(
+                            "selected CPU embedding model is absent from the owned catalog"
+                        ))?;
+                        ensure!(models.next().is_none()
+                            && model.recipe == "llamacpp" && model.checkpoint == self.checkpoint
+                            && model.labels.iter().any(|label| label.eq_ignore_ascii_case("embeddings")),
+                            "selected CPU embedding model has an ambiguous or different catalog identity");
+                        ensure!(model.downloaded, "selected CPU embedding checkpoint is not installed in the private cache");
+                        ensure!(info.pointer("/recipes/llamacpp/backends/cpu/state")
+                            .and_then(Value::as_str) == Some("installed"),
+                            "the pinned native CPU backend is not installed");
                         http.router.preflight_cpu().await
                     };
                     preflight.await.map_err(|e| {
@@ -517,14 +637,24 @@ impl Target {
         let result = sequence
             .exchange(|wire| {
                 armed = true;
-                *RECOVERY.lock() = Some(Recovery {
-                    id,
-                    route: kind,
-                    api_base: self.connection.api_base().into(),
-                    router: self.router.as_ref().map(|http| http.router.witness.clone()),
-                    backend: pin.as_ref().map(|(_, backend)| backend.clone()),
-                    attempt: wire.recovery,
-                });
+                if let Some(http) = &self.router
+                    && http.router.launcher.is_isolated()
+                {
+                    // This launcher contains only pinned native backends. It
+                    // can certify exact group teardown even for an ambiguous load.
+                    http.router
+                        .launcher
+                        .retain_native_attempt_recovery(wire.recovery);
+                } else {
+                    *RECOVERY.lock() = Some(Recovery {
+                        id,
+                        route: kind,
+                        api_base: self.connection.api_base().into(),
+                        router: self.router.as_ref().map(|http| http.router.witness.clone()),
+                        backend: pin.as_ref().map(|(_, backend)| backend.clone()),
+                        attempt: wire.recovery,
+                    });
+                }
                 // The owned driver may report cancellation even when the
                 // exact exchange finished during drain. Keep physical and
                 // logical outcomes separate when retiring recovery metadata.

@@ -201,8 +201,10 @@ policy design, not pilot capabilities.
 
 The desktop branches **before** ordinary discovery or provisioning. The
 private launcher escapes only as typed `CpuChat` operations; no connection,
-queue, management client or mutable residency handle is available to desktop
-callers. The fixed model is displayed only after verification; a picker/reload
+general capability queue, management client or mutable residency handle is
+available to desktop callers. The separate
+[standard embedding opt-in](native-cpu-embedding.md) can publish a single
+attested lane under the same first-send and physical admission boundaries. The fixed model is displayed only after verification; a picker/reload
 or thinking switch is unavailable. Send and retry both use the same admitted
 controller and do not fall through on busy, cancellation or error. On quit,
 stop new work, join the UI run, then let admitted transport release its profile
@@ -213,7 +215,7 @@ There is no generic HTTP unload/shutdown or automatic retry after a fence.
 | --- | --- |
 | Legacy discovery, setup/load/probe, downloads, external management, capacity changes | Never constructed for an opted launch. Lemonade Setup points to the pilot status instead. Ordinary Settings save and vector reset are not available. |
 | Model switches, reasoning reload, Rig, speech, other model families including Gufo | Not selectable or dispatched in the pilot. Legacy behavior is unchanged outside it. |
-| Standard/HQ backfill and query, rerank | No inference queues; Best Match uses FTS even on previously semantic-only profiles. Graph data and vector identity/coverage are untouched by route changes. #146 attests an embedding transport, not a desktop mode-switch boundary for startup, query and writes. |
+| Unrequested/incompatible standard lane; HQ and rerank | No providers for these operations; Best Match preserves FTS even on previously semantic-only profiles. Existing vector identity and coverage are untouched by route changes. |
 
 The proof exercises a pending change with an actual request observed at the
 paused native CPU child and reuse of that child after drain, along with saved
