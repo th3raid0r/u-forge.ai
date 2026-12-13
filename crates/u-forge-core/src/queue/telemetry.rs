@@ -121,7 +121,11 @@ impl QueueMetrics {
                 increment(&self.timed_out);
             }
             Err(InferenceError::ProviderFailed { .. }) => increment(&self.provider_failed),
-            Err(InferenceError::CapabilityUnavailable { .. }) => increment(&self.unavailable),
+            Err(
+                InferenceError::CapabilityUnavailable { .. }
+                | InferenceError::FabricBusy
+                | InferenceError::FabricUncertain,
+            ) => increment(&self.unavailable),
             Err(InferenceError::WorkerDropped) => increment(&self.worker_dropped),
         }
     }
