@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use tracing::{debug, warn};
 
-use crate::ai::embeddings::{EmbeddingProvider, EmbeddingSpace};
+use crate::ai::embeddings::EmbeddingSpace;
 use crate::ai::transcription::TranscriptionProvider;
 use crate::config::AppConfig;
 use crate::lemonade::provider_factory::{BuiltProvider, Capability, ProviderSlot};
@@ -17,8 +17,8 @@ use super::jobs::{
 use super::telemetry::QueueMetrics;
 use super::weighted::WeightedEmbedDispatcher;
 use super::workers::{
-    run_llm_stream_worker, run_llm_worker, run_rerank_worker, run_transcribe_worker,
-    run_tts_worker, spawn_embed_worker,
+    EmbeddingWorker, run_llm_stream_worker, run_llm_worker, run_rerank_worker,
+    run_transcribe_worker, run_tts_worker, spawn_embed_worker,
 };
 
 /// Collected information for a single embedding worker, deferred until the
@@ -26,7 +26,7 @@ use super::workers::{
 struct EmbedWorkerSpec {
     weight: u32,
     space: Option<EmbeddingSpace>,
-    provider: Arc<dyn EmbeddingProvider>,
+    provider: EmbeddingWorker,
     name: String,
 }
 
@@ -87,7 +87,7 @@ impl RegistrationState {
         } = built;
         match (capability, provider) {
             (Capability::Embedding, ProviderSlot::Embedding(provider)) => {
-                self.register_embedding(name, weight, provider)
+                self.register_embedding(name, weight, EmbeddingWorker::Legacy(provider))
             }
             (Capability::Transcription, ProviderSlot::Transcription(provider)) => {
                 self.register_transcription(name, provider, queues)
@@ -107,14 +107,9 @@ impl RegistrationState {
         }
     }
 
-    fn register_embedding(
-        &mut self,
-        name: String,
-        weight: u32,
-        provider: Arc<dyn EmbeddingProvider>,
-    ) {
-        let space = provider.embedding_space().filter(|space| {
-            space.is_valid() && provider.dimensions().ok() == Some(space.dimensions)
+    fn register_embedding(&mut self, name: String, weight: u32, provider: EmbeddingWorker) {
+        let space = provider.provider().embedding_space().filter(|space| {
+            space.is_valid() && provider.provider().dimensions().ok() == Some(space.dimensions)
         });
         self.embed_specs.push(EmbedWorkerSpec {
             weight,
@@ -209,6 +204,16 @@ impl RegistrationState {
         }
         self.counts.embedding = self.embed_specs.len();
         let mut embed_dispatcher = WeightedEmbedDispatcher::new();
+        #[cfg(target_os = "linux")]
+        if let [
+            EmbedWorkerSpec {
+                provider: EmbeddingWorker::Admitted(provider),
+                ..
+            },
+        ] = self.embed_specs.as_slice()
+        {
+            embed_dispatcher.admitted_search = Some(provider.clone());
+        }
         let workers = self
             .embed_specs
             .into_iter()
@@ -315,9 +320,30 @@ impl InferenceQueueBuilder {
     /// Must be called from within a Tokio runtime (required by
     /// `tokio::spawn`).  Will panic if called outside an async context.
     pub fn build(self) -> InferenceQueue {
+        self.build_with_registration(RegistrationState::new())
+    }
+
+    /// A staged lane contains only its explicitly activated, claim-aware
+    /// adapter. Never mix legacy workers into its work-steal cohort.
+    #[cfg(target_os = "linux")]
+    #[allow(dead_code, reason = "staged for combined embedding/chat cutover")]
+    pub(crate) fn admitted_embedding_lane(
+        name: String,
+        weight: u32,
+        provider: crate::lemonade::embedding::admitted::AdmittedEmbedding,
+    ) -> InferenceQueue {
+        let mut registration = RegistrationState::new();
+        registration.register_embedding(
+            name,
+            weight,
+            EmbeddingWorker::Admitted(Arc::new(provider)),
+        );
+        Self::new().build_with_registration(registration)
+    }
+
+    fn build_with_registration(self, mut registration: RegistrationState) -> InferenceQueue {
         let queues = QueueSet::new();
         let metrics = Arc::new(QueueMetrics::default());
-        let mut registration = RegistrationState::new();
 
         // Embedding registration is deliberately two-phase: all slots must be
         // present before the shared dispatcher can be wrapped and workers spawn.

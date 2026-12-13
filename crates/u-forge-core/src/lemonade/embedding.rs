@@ -26,6 +26,11 @@ use super::client::{
     LemonadeConnection, make_lemonade_openai_client, make_lemonade_openai_client_for,
 };
 
+// Kept crate-internal until the complete serving cohort honors admission.
+#[cfg(target_os = "linux")]
+#[allow(dead_code, reason = "staged for combined embedding/chat cutover")]
+pub(crate) mod admitted;
+
 // ── LemonadeProvider ──────────────────────────────────────────────────────────
 
 /// Embedding provider backed by [Lemonade Server](https://github.com/lemonade-sdk/lemonade).
@@ -225,11 +230,7 @@ impl EmbeddingProvider for LemonadeProvider {
 
         let resp = self.request(req).await?;
 
-        let [item]: [Embedding; 1] = resp.data.try_into().map_err(|_| {
-            anyhow!("Lemonade Server did not return exactly one embedding for the input")
-        })?;
-        anyhow::ensure!(item.index == 0, "Invalid singleton embedding index");
-        Ok(item.embedding)
+        single_vector(resp.data)
     }
 
     async fn embed_batch(&self, texts: Vec<String>) -> Result<Vec<Vec<f32>>> {
@@ -288,6 +289,14 @@ impl EmbeddingProvider for LemonadeProvider {
             description: Some(format!("Lemonade Server model at {}", self.base_url)),
         })
     }
+}
+
+fn single_vector(data: Vec<Embedding>) -> Result<Vec<f32>> {
+    let [item]: [Embedding; 1] = data.try_into().map_err(|_| {
+        anyhow!("Lemonade Server did not return exactly one embedding for the input")
+    })?;
+    anyhow::ensure!(item.index == 0, "Invalid singleton embedding index");
+    Ok(item.embedding)
 }
 
 fn order_batch_response(mut data: Vec<Embedding>, expected: usize) -> Option<Vec<Vec<f32>>> {

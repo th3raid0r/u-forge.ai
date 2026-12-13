@@ -27,7 +27,7 @@ use crate::{
         LoadedProfileKey,
         chat_run::WeakChatEventSink,
         client::LemonadeHttpClient,
-        owned_chat::{BackendProof, OwnedChat},
+        owned_native::{BackendProof, OwnedNative as OwnedChat},
         runtime::direct_admission::DirectProfile,
         serving_admission::{
             ServingAdmission,

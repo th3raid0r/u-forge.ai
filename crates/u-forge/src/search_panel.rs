@@ -9,7 +9,7 @@ use u_forge_core::{
     AppConfig, EmbeddingTarget, HybridSearchConfig, KnowledgeGraph, ObjectId, SearchStageOutcomes,
     SearchStageStatus,
     queue::{CancellationToken, InferenceQueue, InferenceQueueBuilder},
-    search_hybrid_response_with_cancellation,
+    search::search_user_hybrid_response_with_cancellation,
 };
 use u_forge_ui_traits::node_color_for_type;
 
@@ -335,7 +335,7 @@ impl SearchPanel {
                                 limit,
                                 hq_semantic_boost: app_config.chat.hq_semantic_boost,
                             };
-                            let response = search_hybrid_response_with_cancellation(
+                            let response = search_user_hybrid_response_with_cancellation(
                                 &graph,
                                 queue,
                                 hq_queue.as_ref(),

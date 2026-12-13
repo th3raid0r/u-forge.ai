@@ -17,6 +17,8 @@ use super::{
     ModelLoadOptions,
     client::{LemonadeConnection, LemonadeHttpClient, LemonadeOwnership},
     load_model_for_recipe_with_connection,
+    owned_http::OwnedHttp,
+    owned_native::BackendProof,
     process_artifact::{
         FileStamp, LEMOND_2026_50_10_SHA256, ProcessSnapshot, digest_file, digest_reader,
         process_snapshot,
@@ -36,13 +38,24 @@ const VERIFIED_ROUTERS: [(&str, &str); 2] = [
 ];
 const ROUTER_CONTRACT: &str = "lemond:openai-embedding-forward:v1";
 
-struct RouterProof {
+pub(super) struct RouterProof {
     pid: u32,
     version: &'static str,
     snapshot: ProcessSnapshot,
 }
 
 impl RouterProof {
+    pub(super) async fn for_owned(connection: &LemonadeConnection) -> Result<Self> {
+        ensure!(
+            connection.ownership() == LemonadeOwnership::Embedded,
+            "embedding provenance requires the owned Lemonade runtime"
+        );
+        let pid = connection
+            .owned_router_pid()
+            .context("no owned Lemonade router process to attest")?;
+        tokio::task::spawn_blocking(move || Self::attest(pid)).await?
+    }
+
     fn attest(pid: u32) -> Result<Self> {
         let proc = PathBuf::from(format!("/proc/{pid}"));
         let environment = fs::read(proc.join("environ"))?;
@@ -86,7 +99,7 @@ impl RouterProof {
         Ok(proof)
     }
 
-    fn check_snapshot(&self) -> Result<()> {
+    pub(super) fn check_snapshot(&self) -> Result<()> {
         ensure!(
             process_snapshot(self.pid)? == self.snapshot,
             "Lemonade router process or its artifacts changed"
@@ -122,20 +135,113 @@ struct LiveBackend {
     pid: u32,
     #[serde(default)]
     launch_command: Vec<String>,
+    #[serde(skip)]
+    backend_url: String,
+}
+
+#[derive(Deserialize)]
+struct StagedHealth {
+    status: String,
+    version: String,
+    all_models_loaded: Vec<StagedLiveBackend>,
+}
+
+#[derive(Deserialize)]
+struct StagedLiveBackend {
+    #[serde(flatten)]
+    backend: LiveBackend,
+    backend_url: String,
+}
+
+async fn staged_live_backend(
+    http: &OwnedHttp,
+    model: &str,
+) -> Result<Option<(String, LiveBackend)>> {
+    let health: StagedHealth = http.get("/health").await?;
+    ensure!(
+        health.status == "ok" && health.version == "2026.50.10",
+        "unexpected owned embedding health"
+    );
+    matching_backend(
+        &health.version,
+        health.all_models_loaded.into_iter().map(|row| LiveBackend {
+            backend_url: row.backend_url,
+            ..row.backend
+        }),
+        model,
+    )
+}
+
+enum IdentityRouter {
+    Legacy(RouterProof),
+    Staged(Arc<OwnedHttp>),
+}
+
+impl IdentityRouter {
+    fn pid(&self) -> u32 {
+        match self {
+            Self::Legacy(router) => router.pid,
+            Self::Staged(http) => http.router.pid(),
+        }
+    }
+
+    fn check(&self) -> Result<()> {
+        match self {
+            Self::Legacy(router) => router.check_snapshot(),
+            Self::Staged(http) => http.router.check_router(),
+        }
+    }
+
+    fn check_version(&self, version: &str) -> Result<()> {
+        match self {
+            Self::Legacy(router) => router.check_version(version),
+            Self::Staged(_) => {
+                ensure!(
+                    version == "2026.50.10",
+                    "unexpected owned embedding health version"
+                );
+                Ok(())
+            }
+        }
+    }
+
+    async fn live(
+        &self,
+        connection: &Arc<LemonadeConnection>,
+        model: &str,
+    ) -> Result<Option<(String, LiveBackend)>> {
+        match self {
+            Self::Legacy(_) => live_backend(connection, model).await,
+            Self::Staged(http) => staged_live_backend(http, model).await,
+        }
+    }
+
+    async fn attest_process(
+        &self,
+        backend: LiveBackend,
+        dimensions: usize,
+    ) -> Result<(BoundProcess, EmbeddingSpace)> {
+        let (mut process, space) = attest_process(self.pid(), backend, dimensions).await?;
+        if let Self::Staged(http) = self {
+            process.transport = Some(attest_staged_child(http, &process.backend).await?);
+            process.check(self)?;
+        }
+        Ok((process, space))
+    }
 }
 
 pub(super) struct EmbeddingIdentity {
     pub(super) space: EmbeddingSpace,
     connection: Arc<LemonadeConnection>,
     load_opts: ModelLoadOptions,
-    router: RouterProof,
+    router: IdentityRouter,
     process: Mutex<Arc<BoundProcess>>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
 pub(super) struct BoundProcess {
     backend: LiveBackend,
     snapshot: ProcessSnapshot,
+    transport: Option<BackendProof>,
 }
 
 impl EmbeddingIdentity {
@@ -143,21 +249,50 @@ impl EmbeddingIdentity {
         connection: Arc<LemonadeConnection>,
         model: &str,
         dimensions: usize,
-        mut load_opts: ModelLoadOptions,
+        load_opts: ModelLoadOptions,
     ) -> Result<Self> {
-        ensure!(
-            connection.ownership() == LemonadeOwnership::Embedded,
-            "embedding provenance requires the owned Lemonade runtime"
-        );
-        let pid = connection
-            .owned_router_pid()
-            .context("no owned Lemonade router process to attest")?;
-        let router = tokio::task::spawn_blocking(move || RouterProof::attest(pid)).await??;
-        let (version, backend) = live_backend(&connection, model)
+        let router = IdentityRouter::Legacy(RouterProof::for_owned(&connection).await?);
+        Self::attest_with_router(connection, model, dimensions, load_opts, router).await
+    }
+
+    pub(super) async fn confirm_loaded_child(http: &OwnedHttp, model: &str) -> Result<()> {
+        let (_, live) = staged_live_backend(http, model)
+            .await?
+            .context("loaded embedding child is absent from owned health")?;
+        attest_staged_child(http, &live).await?;
+        Ok(())
+    }
+
+    pub(super) async fn attest_staged(
+        connection: Arc<LemonadeConnection>,
+        model: &str,
+        dimensions: usize,
+        load_opts: ModelLoadOptions,
+        http: Arc<OwnedHttp>,
+    ) -> Result<Self> {
+        Self::attest_with_router(
+            connection,
+            model,
+            dimensions,
+            load_opts,
+            IdentityRouter::Staged(http),
+        )
+        .await
+    }
+
+    async fn attest_with_router(
+        connection: Arc<LemonadeConnection>,
+        model: &str,
+        dimensions: usize,
+        mut load_opts: ModelLoadOptions,
+        router: IdentityRouter,
+    ) -> Result<Self> {
+        let (version, backend) = router
+            .live(&connection, model)
             .await?
             .context("embedding model is not resident")?;
         router.check_version(&version)?;
-        let (process, space) = attest_process(pid, backend, dimensions).await?;
+        let (process, space) = router.attest_process(backend, dimensions).await?;
         // Only use this target when reactivating a previously proven profile.
         load_opts.llamacpp_backend = Some("cpu".into());
         let identity = Self {
@@ -174,8 +309,9 @@ impl EmbeddingIdentity {
     }
 
     pub(super) async fn begin(&self) -> Result<Arc<BoundProcess>> {
+        ensure!(matches!(self.router, IdentityRouter::Legacy(_)));
         let mut bound = self.process.lock().await;
-        self.router.check_snapshot()?;
+        self.router.check()?;
         let name = &self.space.model;
         let live = match live_backend(&self.connection, name).await? {
             Some(live) => live,
@@ -193,14 +329,39 @@ impl EmbeddingIdentity {
                     .context("embedding model is not resident after loading")?
             }
         };
+        self.bind_live(&mut bound, live).await
+    }
+
+    /// Read-only pin/revalidation. The admitted adapter must own any load
+    /// separately so cancellation cannot drop a possibly-sent activation.
+    pub(super) async fn resident(&self) -> Result<Option<Arc<BoundProcess>>> {
+        let mut bound = self.process.lock().await;
+        self.router.check()?;
+        let Some(live) = self
+            .router
+            .live(&self.connection, &self.space.model)
+            .await?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(self.bind_live(&mut bound, live).await?))
+    }
+
+    async fn bind_live(
+        &self,
+        bound: &mut Arc<BoundProcess>,
+        live: (String, LiveBackend),
+    ) -> Result<Arc<BoundProcess>> {
         self.router.check_version(&live.0)?;
         if live.1 == bound.backend {
-            bound.check_snapshot()?;
+            bound.check(&self.router)?;
         } else {
             // A restarted/evicted backend must establish the exact same stable
             // contract; PID and port are deliberately not identity fields.
-            let (process, space) =
-                attest_process(self.router.pid, live.1, self.space.dimensions).await?;
+            let (process, space) = self
+                .router
+                .attest_process(live.1, self.space.dimensions)
+                .await?;
             ensure!(
                 space == self.space,
                 "the live embedding profile does not match its verified space"
@@ -211,21 +372,39 @@ impl EmbeddingIdentity {
         Ok(bound.clone())
     }
 
+    pub(super) fn check_staged(&self, bound: &BoundProcess) -> Result<()> {
+        ensure!(matches!(self.router, IdentityRouter::Staged(_)));
+        bound.check(&self.router)
+    }
+
     pub(super) async fn confirm(&self, bound: &BoundProcess) -> Result<()> {
-        let (version, backend) = live_backend(&self.connection, &self.space.model)
+        let (version, backend) = self
+            .router
+            .live(&self.connection, &self.space.model)
             .await?
             .context("embedding model is no longer resident")?;
         self.router.check_version(&version)?;
-        self.router.check_snapshot()?;
+        self.router.check()?;
         ensure!(
             backend == bound.backend,
             "embedding backend changed during inference"
         );
-        bound.check_snapshot()
+        bound.check(&self.router)
     }
 }
 
 impl BoundProcess {
+    fn check(&self, router: &IdentityRouter) -> Result<()> {
+        self.check_snapshot()?;
+        if let IdentityRouter::Staged(http) = router {
+            self.transport
+                .as_ref()
+                .context("missing executing embedding child proof")?
+                .check(&http.router)?;
+        }
+        Ok(())
+    }
+
     fn check_snapshot(&self) -> Result<()> {
         ensure!(
             process_snapshot(self.backend.pid)? == self.snapshot,
@@ -242,8 +421,15 @@ async fn live_backend(
     let health: Health = LemonadeHttpClient::from_connection(connection.clone())
         .get_json("/health")
         .await?;
-    let mut matching = health
-        .all_models_loaded
+    matching_backend(&health.version, health.all_models_loaded, model)
+}
+
+fn matching_backend(
+    version: &str,
+    loaded: impl IntoIterator<Item = LiveBackend>,
+    model: &str,
+) -> Result<Option<(String, LiveBackend)>> {
+    let mut matching = loaded
         .into_iter()
         .filter(|backend| backend.model_name == model);
     let Some(backend) = matching.next() else {
@@ -251,14 +437,14 @@ async fn live_backend(
     };
     ensure!(matching.next().is_none(), "embedding backend is ambiguous");
     ensure!(
-        !health.version.is_empty()
+        !version.is_empty()
             && backend.kind == "embedding"
             && backend.recipe == "llamacpp"
             && backend.device == "cpu"
             && backend.pid > 1,
         "no verified CPU llama.cpp embedding profile"
     );
-    Ok(Some((health.version, backend)))
+    Ok(Some((version.to_owned(), backend)))
 }
 
 async fn attest_process(
@@ -341,9 +527,40 @@ fn attest_process_blocking(
         ),
         dimensions,
     };
-    let process = BoundProcess { backend, snapshot };
+    let process = BoundProcess {
+        backend,
+        snapshot,
+        transport: None,
+    };
     process.check_snapshot()?;
     Ok((process, space))
+}
+
+async fn attest_staged_child(http: &OwnedHttp, live: &LiveBackend) -> Result<BackendProof> {
+    let (model, _) = embedding_args(&live.launch_command)?;
+    let checkpoint = http
+        .router
+        .local_checkpoint(model.to_str().context("non-UTF-8 embedding checkpoint")?)?;
+    http.router
+        .attest_backend_with(
+            live.pid,
+            live.backend_url.clone(),
+            live.launch_command.clone(),
+            checkpoint,
+            staged_embedding_model,
+        )
+        .await
+}
+
+fn staged_embedding_model(command: &[String], port: u16) -> Result<&Path> {
+    let (model, _) = embedding_args(command)?;
+    let mut ports = command.windows(2).filter(|pair| pair[0] == "--port");
+    ensure!(
+        ports.next().and_then(|pair| pair[1].parse::<u16>().ok()) == Some(port)
+            && ports.next().is_none(),
+        "embedding child port disagrees with its executing command"
+    );
+    Ok(model)
 }
 
 fn embedding_args(command: &[String]) -> Result<(&Path, Vec<&str>)> {
@@ -383,6 +600,10 @@ fn embedding_args(command: &[String]) -> Result<(&Path, Vec<&str>)> {
     );
     Ok((model, profile))
 }
+
+#[cfg(test)]
+#[path = "embedding_identity/live_transport_tests.rs"]
+mod live_transport_tests;
 
 #[cfg(test)]
 mod tests {
