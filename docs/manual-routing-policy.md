@@ -48,10 +48,66 @@ below and takes precedence over ordinary startup.
   is no hot cutover or speculative warm load. Legacy-only Settings saves
   retain the original rediscovery path.
 - **Scope.** This selects one ordinary chat profile for both direct and Rig
-  use. Tool use still requires the model's advertised capability. Embedding
-  lanes, their dispatch weights, HQ participation, reranking and speech do
-  not follow this chat preference and may still use a GPU. No reindex,
-  measured energy benefit, independent placement or overlap is implied.
+  use. Tool use still requires the model's advertised capability. Without a
+  separate retrieval opt-in, indexing, search and reranking can still use a
+  GPU. Speech never follows the chat mode.
+
+## Ordinary indexing and retrieval
+
+**Off by default**, including on profiles that already have a chat mode.
+In **Settings → Chat profile**, select Performance or Power saver, turn on
+**Use chat mode for indexing and retrieval**, save and restart. Alternatively,
+edit the existing XDG profile with the app closed:
+
+```toml
+[chat]
+routing_preference = "power_saver"
+route_retrieval = true
+```
+
+This is one mode, not a second device preference. The same restart boundary
+applies to changes, second saves, Setup and rollback. Setup and Settings reject saves against
+stale inference preferences. **Rollback to chat only** by switching the
+extension off or removing `chat.route_retrieval` and restarting. Selecting
+Legacy in Settings clears both preferences. Without a chat mode the flag is
+inert. Remove the new key before downgrading to a build that predates it.
+The separate native CPU pilot below still takes precedence.
+
+- **Device restrictions come first.** Standard, HQ and reranking keep their
+  own llama.cpp device settings. No CPU ↔ GPU substitution. Disabled devices
+  stay disabled; a chat pin is not a retrieval pin. Vendor/Vulkan still
+  selects the GPU runtime. Existing dispatch weights are retained for
+  compatibility, not interpreted as user intent. If hardware discovery has
+  not initialized an opted-in profile, it keeps the configured restrictions
+  instead of reseeding them. Setup does not require unsupported or deferred
+  embedding downloads. World import and FTS do not wait for these queues.
+- **A model name is not a vector space.** Only the [owned Linux CPU
+  llama.cpp profile](embedding-attestation.md) currently has a live identity
+  proof. Check that `[embedding.standard].llamacpp_device` is `"cpu"` if you
+  intend to use that device. FLM, GPU and external embeddings cannot replace
+  an eligible CPU lane. For a bound lane the existing registration must
+  still be in the right tier; for a fresh lane model preferences order the
+  candidates. At most one standard profile is probed. Before exposing it to
+  indexing or search, check the complete attested space (including revision,
+  profile and dimensions) against the graph. Unidentified or incompatible
+  vectors are left alone. A mode change never resets or reindexes a lane.
+- **HQ and reranking.** Power saver defers GPU-only work for both HQ writes
+  and foreground HQ queries, and skips GPU reranking. Performance may select
+  a confirmed GPU reranker; this does not prove GPU embedding compatibility.
+  An enabled HQ lane waits for a verified standard lane, its own supported
+  profile and successful activation. Keep HQ enabled to fill only missing
+  coverage when a compatible route becomes available. No mode raises the
+  residency limit or establishes independent execution slots.
+- **After restart**, see **Settings → Embedding and Retrieval** for the
+  launch selection, exclusions and deferred HQ coverage at activation.
+  Registration is not a guarantee that a future request will run. Best Match
+  retains keyword hits even at the semantic-only slider endpoint if the
+  selected lanes produce no hits. Words remains available without a service.
+  An explicit Meaning-only query still requires a compatible lane.
+
+This opt-in is not a hardware benchmark, a new default or a live handoff.
+Runtime admission, profile reuse and capacity remain service-boundary work;
+the selector is not a scheduler.
 
 ## Resolver boundary
 
@@ -259,8 +315,8 @@ GPU-only work stays deferred in Saver pending an explicit decision, including
 an explicit GPU pin. Background HQ deferral is not a failed write. Keep existing
 vectors, and when HQ writes are allowed again, schedule only missing compatible
 work. Foreground HQ query deferral skips that stage independently; the existence
-of an HQ index does not authorize a GPU query. These HQ behaviors remain
-policy design, not pilot capabilities.
+of an HQ index does not authorize a GPU query. The ordinary extension above
+applies these conservative choices. The native pilot has no HQ capability.
 
 ## Native CPU controller and desktop cutover blockers
 
