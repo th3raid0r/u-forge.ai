@@ -26,6 +26,31 @@ This contract does not replace the stricter staged native CPU protocols.
   spaces remain available only for ad-hoc inference. Keep standard-before-HQ,
   ordered batch assembly and cancellation-ordered atomic lane publication.
 
+## Queue and failure policy
+
+`queue/retrieval.rs` hands the concrete service adapter directly to the
+builder's Tokio executor. Select the first eligible registration only **after**
+checking the entire cohort's identity. Custom providers (including benchmark
+wrappers) keep the generic worker lifecycle; their EWMA and stealing cannot
+select or steal a concrete service job. Retire that compatibility path when
+those adapters have a typed admission and measurement contract of their own.
+
+There is one outstanding bulk submission, one ad-hoc submission and one
+foreground stage across ordinary queues. Excess foreground/ad-hoc work gets
+`FabricBusy`, not an unbounded queue. Ordinary query inputs stop at 64 KiB;
+reranking accepts at most 128 documents totalling 2 MiB. These are safety
+ceilings, not throughput targets. The shared owner allows a foreground stage
+to wait up to 250 ms for admission, not including service. A denied semantic
+stage does not renew the wait for HQ or reranking. Unbound search cannot borrow
+a retained turn. No limit here grants any overlap with conflicting generation.
+
+One decoded result with invalid shape may fail the job or trigger the existing
+bounded retry/fallback. An unconfirmed operation (including an undecodable or
+non-success HTTP response) instead fences further conflicting service. A
+connection failure before dispatch does not require a drain. The ordinary
+adapter has no authoritative recovery signal for an ambiguous on-wire request;
+it does not clear a fence on a health read, queue rebuild or timer.
+
 This is an application ordering contract, not evidence of physical placement,
 calibrated overlap, speedup, or quiescence of unrelated clients. Replace the
 single shared demand bound only with independently addressable, verified

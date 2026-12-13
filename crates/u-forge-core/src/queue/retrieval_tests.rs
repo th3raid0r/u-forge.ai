@@ -199,9 +199,12 @@ async fn retained_claim_degrades_both_search_callers_once_without_losing_fts() {
         .add_text_chunk(id, "Vault".into(), ChunkType::Description)
         .unwrap();
     let serving = service.connection().serving_admission();
-    let _chat = serving
+    let mut chat = serving
         .owner()
-        .admit_exclusive(serving.claim(), &CancellationToken::new())
+        .reserve_generation(serving.claim(), &CancellationToken::new())
+        .await
+        .unwrap();
+    chat.run_turn(|_| async { admission::AttemptOutcome::Quiescent(Ok(())) })
         .await
         .unwrap();
     tokio::time::pause();
@@ -350,6 +353,44 @@ async fn query_waits_at_owner_not_behind_bulk_and_burst_demand_is_shared() {
 }
 
 #[tokio::test]
+async fn a_waiting_generation_can_overtake_an_ordinary_singleton_tail_only_once() {
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    let service = Service::new().await;
+    let queue = InferenceQueueBuilder::new()
+        .with_provider(service.embedding("bulk").await)
+        .build();
+    let serving = service.connection().serving_admission();
+    let token = CancellationToken::new();
+    let previous = serving
+        .owner()
+        .admit_exclusive(serving.claim(), &token)
+        .await
+        .unwrap();
+    let mut bulk = Box::pin(queue.embed_many(vec!["tail".into()]));
+    assert!(futures::poll!(&mut bulk).is_pending());
+    service.waiting().await;
+    let generation = || Box::pin(serving.owner().reserve_generation(serving.claim(), &token));
+    let mut first = generation();
+    assert!(futures::poll!(&mut first).is_pending());
+    drop(previous);
+    let first = tokio::time::timeout(Duration::from_secs(2), first)
+        .await
+        .expect("singleton tail must yield at a bulk boundary")
+        .unwrap();
+    service.waiting().await;
+    let mut second = generation();
+    assert!(futures::poll!(&mut second).is_pending());
+    drop(first);
+    assert!(futures::poll!(&mut second).is_pending());
+    let request = service.next("POST /v1/embeddings").await;
+    assert_eq!(request.body["input"], json!(["tail"]));
+    assert!(futures::poll!(&mut second).is_pending());
+    request.vector("bulk", 1.0).await;
+    assert_eq!(bulk.await.unwrap(), vec![vec![1.0]]);
+    second.await.unwrap();
+}
+
+#[tokio::test]
 async fn cancelled_fallback_drains_before_replacement_and_sends_no_later_singleton() {
     let _guard = SHARED_OWNER_TEST.lock().await;
     let service = Service::new().await;
@@ -483,6 +524,11 @@ async fn factory_load_and_probe_keep_one_grant_across_connections() {
     let service = Service::new().await;
     let mut build = Box::pin(service.queue(Capability::Embedding, "embed", "flm"));
     assert!(futures::poll!(&mut build).is_pending());
+    service
+        .next("GET /v1/health")
+        .await
+        .reply(json!({"all_models_loaded":[]}))
+        .await;
     let load = service.next("POST /v1/load").await;
     assert_eq!(load.body, json!({"model_name":"embed", "ctx_size":2048}));
     let mut other = Box::pin(crate::LemonadeProvider::from_connection(
@@ -509,6 +555,20 @@ async fn factory_load_and_probe_keep_one_grant_across_connections() {
     assert_eq!(next.body["model"], "other");
     next.vector("other", 2.0).await;
     other.await.unwrap();
+
+    let job = queue.submit_embed("warm");
+    service
+        .next("GET /v1/health")
+        .await
+        .reply(json!({"all_models_loaded":[{
+            "model_name":"embed", "checkpoint":"weights", "device":"npu",
+            "recipe":"flm", "recipe_options":{"ctx_size":2048}
+        }]}))
+        .await;
+    let warm = service.next("POST /v1/embeddings").await;
+    assert_eq!(warm.body["input"], json!(["warm"]));
+    warm.vector("embed", 3.0).await;
+    assert_eq!(job.await.unwrap(), vec![3.0]);
 }
 
 #[tokio::test]
@@ -517,6 +577,11 @@ async fn abandoned_load_drains_without_issuing_a_probe() {
     let service = Service::new().await;
     let mut build = Box::pin(service.queue(Capability::Embedding, "old", "flm"));
     assert!(futures::poll!(&mut build).is_pending());
+    service
+        .next("GET /v1/health")
+        .await
+        .reply(json!({"all_models_loaded":[]}))
+        .await;
     let load = service.next("POST /v1/load").await;
     drop(build);
     let mut replacement = Box::pin(crate::LemonadeProvider::from_connection(

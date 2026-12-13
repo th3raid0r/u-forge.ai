@@ -121,9 +121,11 @@ impl LemonadeProvider {
         let model = model.to_owned();
         let serving = connection.serving_admission();
         let provider = serving
-            .run_owned_exclusive(&CancellationToken::new(), move |session| {
-                Box::pin(Self::probe(session, connection, model, profile, lane))
-            })
+            .run_embedding_sequence(
+                EmbeddingOrigin::AdHoc,
+                &CancellationToken::new(),
+                move |session| Box::pin(Self::probe(session, connection, model, profile, lane)),
+            )
             .await?;
         Ok(provider)
     }
@@ -203,7 +205,11 @@ impl LemonadeProvider {
             let read = || async { identity.resident().await.map_err(InferenceError::provider) };
             let mut process = session.prepare(read()).await?;
             if process.is_none() && first {
-                let profile = RetrievalProfile::inferred(&self.model, identity.reload_options());
+                let profile = RetrievalProfile::for_attested_reload(
+                    self.profile.as_ref(),
+                    &self.model,
+                    identity.reload_options(),
+                );
                 profile.activate(session, &self.client, &self.model).await?;
                 process = session.prepare(read()).await?;
             }
@@ -229,7 +235,7 @@ impl LemonadeProvider {
         let body = serde_json::json!({"model":self.model,"input":texts});
         let response: CreateEmbeddingResponse = exchange(
             session,
-            "embeddings",
+            if first { "embeddings" } else { "bulk_fallback" },
             TimeoutClass::Provider,
             self.client.post_json("/embeddings", &body),
         )
@@ -253,7 +259,26 @@ impl LemonadeProvider {
         Ok(response.data)
     }
 
-    pub(crate) async fn vectors(
+    pub(crate) async fn single(
+        &self,
+        text: String,
+        origin: EmbeddingOrigin,
+        cancellation: CancellationToken,
+    ) -> InferenceResult<Vec<f32>> {
+        let mut vectors = self.vectors(vec![text], origin, &cancellation).await?;
+        Ok(vectors.pop().expect("singleton response validated"))
+    }
+
+    pub(crate) async fn batch(
+        &self,
+        texts: Vec<String>,
+        cancellation: CancellationToken,
+    ) -> InferenceResult<Vec<Vec<f32>>> {
+        self.vectors(texts, EmbeddingOrigin::Bulk, &cancellation)
+            .await
+    }
+
+    async fn vectors(
         &self,
         texts: Vec<String>,
         origin: EmbeddingOrigin,
@@ -308,20 +333,17 @@ impl EmbeddingProvider for LemonadeProvider {
     }
 
     async fn embed(&self, text: &str) -> Result<Vec<f32>> {
-        let mut vectors = self
-            .vectors(
-                vec![text.to_owned()],
+        Ok(self
+            .single(
+                text.to_owned(),
                 EmbeddingOrigin::AdHoc,
-                &CancellationToken::new(),
+                CancellationToken::new(),
             )
-            .await?;
-        Ok(vectors.pop().expect("singleton response validated"))
+            .await?)
     }
 
     async fn embed_batch(&self, texts: Vec<String>) -> Result<Vec<Vec<f32>>> {
-        Ok(self
-            .vectors(texts, EmbeddingOrigin::Bulk, &CancellationToken::new())
-            .await?)
+        Ok(self.batch(texts, CancellationToken::new()).await?)
     }
 
     fn dimensions(&self) -> Result<usize> {

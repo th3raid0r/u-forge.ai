@@ -94,15 +94,7 @@ impl Route<LemonadeProvider> {
                         origin,
                         text.len(),
                         Some(permit),
-                        |token| {
-                            let provider = &provider;
-                            let text = text.clone();
-                            async move {
-                                let mut vectors =
-                                    provider.vectors(vec![text], origin, &token).await?;
-                                Ok(vectors.pop().expect("singleton response validated"))
-                            }
-                        },
+                        |token| provider.single(text.clone(), origin, token),
                     )
                     .await;
                 });
@@ -121,12 +113,9 @@ impl Route<LemonadeProvider> {
                         EmbeddingOrigin::Bulk,
                         bytes,
                         None,
-                        |token| {
-                            let provider = &provider;
-                            let texts = texts.clone();
-                            async move { provider.vectors(texts, EmbeddingOrigin::Bulk, &token).await }
-                        },
-                    ).await;
+                        |token| provider.batch(texts.clone(), token),
+                    )
+                    .await;
                 });
             }
         }
