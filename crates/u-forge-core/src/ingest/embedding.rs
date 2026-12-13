@@ -1259,6 +1259,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn successful_rechunk_preserves_authored_text_after_cancel_and_reopen() -> Result<()> {
+        let (graph, tmp) = make_graph();
+        let node = ObjectBuilder::location("Oldtown".into()).add_to_graph(&graph)?;
+        for (kind, text) in [
+            (ChunkType::UserNote, "Handwritten\n  note"),
+            (ChunkType::Description, "Independently authored"),
+            (ChunkType::Imported, "Manuscript"),
+        ] {
+            graph.add_text_chunk(node, text.into(), kind)?;
+        }
+        let original = graph.get_text_chunks(node)?;
+        let mut updated = graph.get_object(node)?.unwrap();
+        updated.name = "Summergate".into();
+        graph.update_object(updated)?;
+        let queue = make_embed_queue();
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        assert!(
+            rechunk_and_embed_with_cancellation(&graph, &queue, None, node, cancelled)
+                .await
+                .is_err()
+        );
+        drop(graph);
+        let graph = KnowledgeGraph::new(tmp.path())?;
+        assert_eq!(rechunk_and_embed(&graph, &queue, None, node).await?, 1);
+        assert_eq!(graph.search_chunks_fts("Summergate", 5)?.len(), 1);
+        let after = graph.get_text_chunks(node)?;
+        for chunk in original {
+            let preserved = after.iter().find(|c| c.id == chunk.id);
+            assert_eq!(serde_json::json!(preserved), serde_json::json!(chunk));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn rechunk_rejects_an_hq_only_embedding_lane_without_deleting_source_chunks() {
         let (graph, _tmp) = make_graph();
         let standard_queue = InferenceQueueBuilder::new().build();
