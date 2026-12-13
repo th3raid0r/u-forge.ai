@@ -61,7 +61,9 @@ impl ServingAdmission {
             };
             tracing::debug!(
                 ?origin,
-                granted = admission.is_ok(),
+                fabric = "lemonade_exclusive",
+                target = serving.claim().server().api_base(),
+                active_on_grant = u8::from(admission.is_ok()),
                 wait_us = started.elapsed().as_micros() as u64,
                 "Lemonade embedding admission"
             );

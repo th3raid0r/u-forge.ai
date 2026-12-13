@@ -28,10 +28,13 @@ const BACKFILL_BATCH_SIZE: usize = 32;
 
 enum EmbeddingSubmission {
     AdHoc,
-    UserSearch,
-    UnboundSearch,
     Bulk(SemaphorePermit<'static>),
 }
+
+// One independently admitted user-search stage may wait or run across all
+// staged lanes. Contention degrades instead of building a predispatch queue.
+#[cfg(target_os = "linux")]
+static ADMITTED_SEARCH_DEMAND: Semaphore = Semaphore::const_new(1);
 
 // Lemonade exposes only a server-exclusive fabric claim; neither recipe slots
 // nor endpoint aliases prove independent capacity. Until routing can prove
@@ -146,13 +149,44 @@ impl InferenceQueue {
         &self,
         query: &str,
         cancellation: CancellationToken,
-        caller: crate::search::SearchCaller,
+        _caller: crate::search::SearchCaller,
     ) -> InferenceJob<Vec<f32>> {
-        let submission = match caller {
-            crate::search::SearchCaller::User => EmbeddingSubmission::UserSearch,
-            crate::search::SearchCaller::Unbound => EmbeddingSubmission::UnboundSearch,
-        };
-        self.submit_embed_job(query, cancellation, submission)
+        #[cfg(target_os = "linux")]
+        if let Some(provider) = self.embed_dispatcher.admitted_search.clone() {
+            use crate::search::SearchCaller;
+
+            return submit_one_shot(
+                true,
+                "embedding",
+                cancellation,
+                Arc::clone(&self.metrics),
+                |context, response| (context, response),
+                |(context, response)| {
+                    let demand = match _caller {
+                        SearchCaller::User => ADMITTED_SEARCH_DEMAND.try_acquire().ok(),
+                        SearchCaller::Unbound => None,
+                    };
+                    if let Some(demand) = demand {
+                        super::workers::spawn_admitted_search(
+                            provider,
+                            query.to_owned(),
+                            context,
+                            response,
+                            demand,
+                        );
+                    } else if let Some(reporter) = super::lifecycle::OneShotReporter::begin(
+                        context,
+                        response,
+                        "embedding",
+                        "admitted search",
+                        false,
+                    ) {
+                        reporter.finish(Err(InferenceError::FabricBusy));
+                    }
+                },
+            );
+        }
+        self.submit_embed_job(query, cancellation, EmbeddingSubmission::AdHoc)
     }
 
     fn submit_embed_job(
@@ -172,8 +206,6 @@ impl InferenceQueue {
                 use super::admission::EmbeddingOrigin;
                 let (context, origin) = match submission {
                     EmbeddingSubmission::AdHoc => (context, EmbeddingOrigin::AdHoc),
-                    EmbeddingSubmission::UserSearch => (context, EmbeddingOrigin::UserSearch),
-                    EmbeddingSubmission::UnboundSearch => (context, EmbeddingOrigin::UnboundSearch),
                     EmbeddingSubmission::Bulk(demand) => (
                         context.with_bulk_embedding_demand(demand),
                         EmbeddingOrigin::Bulk,

@@ -6,7 +6,7 @@ use std::{
     time::Instant,
 };
 
-use anyhow::{Context, ensure};
+use anyhow::ensure;
 use async_openai::types::embeddings::{
     CreateEmbeddingRequest, CreateEmbeddingResponse, EmbeddingInput,
 };
@@ -22,7 +22,8 @@ use crate::{
         EmbeddingModelInfo, EmbeddingProvider, EmbeddingProviderType, EmbeddingSpace,
     },
     lemonade::{
-        LemonadeConnection, LemonadeOwnership, ModelLoadOptions, QualityTier, SelectedModel,
+        LemonadeConnection, LemonadeOwnership, LemonadeServerCatalog, ModelLoadOptions,
+        QualityTier, SelectedModel,
         embedding_identity::{BoundProcess, EmbeddingIdentity, RouterProof},
         load::LoadRequest,
         serving_admission::{
@@ -46,6 +47,7 @@ struct Recovery {
     route: ExchangeRoute,
     api_base: String,
     router: Option<Arc<RouterProof>>,
+    backend: Option<Arc<BoundProcess>>,
     attempt: AttemptRecovery,
 }
 
@@ -88,6 +90,8 @@ pub(crate) struct AdmittedEmbedding {
     target: Arc<Target>,
     dimensions: usize,
     identity: Option<Arc<EmbeddingIdentity>>, // None is reserved for the HTTP fixture.
+    #[cfg(test)]
+    fixture_space: Option<EmbeddingSpace>,
 }
 
 impl AdmittedEmbedding {
@@ -107,6 +111,11 @@ impl AdmittedEmbedding {
             || connection.owned_router_pid().is_none()
             || selected.recipe != "llamacpp"
             || selected.backend.as_deref() != Some("cpu")
+            || selected
+                .load_opts
+                .llamacpp_backend
+                .as_deref()
+                .is_some_and(|device| device != "cpu")
             || selected.quality_tier == QualityTier::NotApplicable
             || selected.checkpoint.is_empty()
             || dimensions == 0
@@ -174,6 +183,8 @@ impl AdmittedEmbedding {
                         target,
                         dimensions,
                         identity: Some(identity),
+                        #[cfg(test)]
+                        fixture_space: None,
                     };
                     let pin = adapter.pin(&mut sequence, false).await?;
                     let data = adapter
@@ -337,6 +348,10 @@ impl EmbeddingProvider for AdmittedEmbedding {
         })
     }
     fn embedding_space(&self) -> Option<EmbeddingSpace> {
+        #[cfg(test)]
+        if let Some(space) = &self.fixture_space {
+            return Some(space.clone());
+        }
         self.identity
             .as_ref()
             .map(|identity| identity.space.clone())
@@ -366,6 +381,39 @@ type BackendPin = Option<(Arc<EmbeddingIdentity>, Arc<BoundProcess>)>;
 
 impl Target {
     async fn load(&self, sequence: &mut EmbeddingSequence) -> InferenceResult<()> {
+        if self.router.is_some() {
+            sequence
+                .prepare(async {
+                    // Do not let stale selection turn a private activation into an
+                    // implicit download or activate a changed registration.
+                    let catalog =
+                        LemonadeServerCatalog::discover_with_connection(self.connection.clone())
+                            .await
+                            .map_err(|error| {
+                                InferenceError::classify_timeout(
+                                    error,
+                                    TimeoutClass::ModelActivation,
+                                )
+                            })?;
+                    if catalog.has_installed_backend("llamacpp", "cpu")
+                        && catalog
+                            .downloaded_models_with_label("embeddings")
+                            .iter()
+                            .any(|model| {
+                                model.id == self.model
+                                    && model.recipe == "llamacpp"
+                                    && model.checkpoint == self.checkpoint
+                            })
+                    {
+                        Ok(())
+                    } else {
+                        Err(InferenceError::CapabilityUnavailable {
+                            capability: "selected installed embedding profile",
+                        })
+                    }
+                })
+                .await?;
+        }
         let body = serde_json::to_value(LoadRequest::for_recipe(
             &self.model,
             "llamacpp",
@@ -406,6 +454,11 @@ impl Target {
         texts: Vec<String>,
         pin: BackendPin,
     ) -> InferenceResult<CreateEmbeddingResponse> {
+        if self.router.is_some() && pin.is_none() {
+            return Err(InferenceError::CapabilityUnavailable {
+                capability: "attested embedding transport",
+            });
+        }
         let body = CreateEmbeddingRequest {
             model: self.model.clone(),
             input: EmbeddingInput::StringArray(texts),
@@ -472,13 +525,16 @@ impl Target {
             .await?;
         let id = uuid::Uuid::new_v4();
         let start = Instant::now();
+        let mut armed = false;
         let result = sequence
             .exchange(|attempt| {
+                armed = true;
                 *RECOVERY.lock() = Some(Recovery {
                     id,
                     route: kind,
                     api_base: self.connection.api_base().into(),
                     router: self.router.clone(),
+                    backend: pin.as_ref().map(|(_, backend)| backend.clone()),
                     attempt,
                 });
                 async move {
@@ -495,8 +551,12 @@ impl Target {
                 pending.take();
             }
         }
+        if armed && result.is_err() {
+            tracing::warn!(exchange = %id, ?kind, "Unconfirmed Lemonade embedding exchange fenced");
+        }
         tracing::debug!(
             ?kind,
+            armed,
             terminal_confirmed = result.is_ok(),
             elapsed_us = start.elapsed().as_micros() as u64,
             "Lemonade embedding wire exchange"
@@ -539,7 +599,6 @@ impl Target {
             )));
         }
         let body = serde_json::from_slice(&bytes)
-            .context("invalid embedding terminal JSON")
             .map_err(|_| InferenceError::provider("invalid embedding terminal JSON"))?;
         let result = terminal(body).map_err(InferenceError::provider)?;
         if let Some(router) = &self.router {

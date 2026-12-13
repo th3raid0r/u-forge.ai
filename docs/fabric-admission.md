@@ -155,19 +155,100 @@ and retain its recovery handle at dispatch. A fully torn-down **owned**
 serving tree can be evidence for the attempts known to belong to that tree;
 it is not authority to reset the conflict table. The existing embedded
 shutdown is best-effort and does not certify the tree, so this slice does not
-clear on shutdown, a PID change, or the `Embedded` ownership flag. There is
-no live recovery adapter or verified completion rule for Lemonade HTTP/SSE in
-this slice. Without proof, cutover callers must fail closed/degrade, not use
-an external health or residency snapshot, proxy EOF, disconnect, or elapsed
-time as a substitute. The included barriers use mock exchanges only.
+clear on shutdown, a PID change, or the `Embedded` ownership flag. The
+original single-exchange driver uses mock exchanges; the staged embedding
+adapter below adds a narrow HTTP completion rule, not a general HTTP/SSE
+rule or a live recovery adapter. Without proof, callers must fail closed or
+degrade. Health, residency, proxy EOF, disconnect and elapsed time are not
+substitutes.
+
+## Staged embedding HTTP and activation (#112)
+
+The crate-internal `AdmittedEmbedding` path takes one selected CPU profile at
+a time, not a set of warm-up candidates or an `already_loaded` hint. The same
+Lemonade owner spans dedicated load, live #110 attestation, and dimension
+probe. Its embedding-only queue registers no legacy workers. Standard, HQ,
+and replacement queues use the same owner. On use, validate the live backend
+against the lane's pinned space. Bulk may explicitly reload an evicted model
+under its claim and must prove the same space before sending input. Independent
+user search waits up to 250 ms at admission and needs a resident profile;
+there is no cold activation or overlap. It goes straight to the owner rather
+than waiting behind its own lane's bulk worker. One process-wide search slot
+bounds that path across staged queues; excess submissions degrade without
+predispatch fan-out. Unbound search (including the existing
+Rig tool entry) cannot borrow or wait behind a retained chat reservation and
+must degrade on the staged path. Desktop search uses a separate typed entry.
+`embed_many` takes the bulk path even for one input. A malformed tail keeps
+one bulk claim across its sequential singleton fallback; each POST separately
+wins send eligibility. A receiver can stop waiting while the HTTP body drains;
+no new exchange or graph publication follows logical cancellation.
+
+Eligibility and terminal rules are deliberately narrow:
+
+- **Authority:** the launcher-owned Linux loopback `LemonadeConnection`, its
+  actual router PID/executable snapshot for **2026.50.10**, the selected
+  downloaded llama.cpp CPU model and checkpoint, and the #110 process/artifact
+  pin. Recheck the installed candidate and checkpoint before an explicit
+  load; a stale downloaded hint is not permission to activate another model.
+  Inference/probe uses the inference key; explicit `/load` uses the admin
+  key when the serialized request includes backend arguments, otherwise the
+  inference key. Missing required admin authority fails before send. Reuse the
+  existing `ModelLoadOptions` payload and explicit argument precedence; no new
+  engine thread, batching or residency defaults. Do not send staged `/load`
+  or `/embeddings` to external/unattested connections (embedding can implicitly
+  load). FLM is not eligible for this adapter.
+- **Completion:** accept only a completely length-framed, correlated 200
+  success envelope on the direct, non-proxied connection, with no redirects
+  or client retries. For a dedicated non-collection load, the pinned
+  [load route](https://github.com/lemonade-sdk/lemonade/blob/25e9884683b17591bf9c3c55cecde5b3dab16adc/src/cpp/server/routes/lemonade/load/load.cpp#L293-L304)
+  emits the model/checkpoint/recipe acknowledgment after synchronous
+  `Router::load_model`. For inference, the pinned router forwards a
+  [completed non-streaming backend success](https://github.com/lemonade-sdk/lemonade/blob/25e9884683b17591bf9c3c55cecde5b3dab16adc/src/cpp/server/wrapped_server.cpp#L718-L747).
+  The attested CPU llama.cpp **b12973**
+  [embedding handler](https://github.com/ggml-org/llama.cpp/blob/59b716523/tools/server/server-context.cpp#L6844-L6885)
+  waits for every request task's result before producing this success; the
+  [CPU embedding path](https://github.com/ggml-org/llama.cpp/blob/59b716523/tools/server/server-context.cpp#L4808-L4816)
+  publishes each vector after the computation. The archive SHA-256 is
+  `ab43171d0d7abe93d89c5eb87f4e0979ed1f576a151e60ffda3562d6fd347b04`
+  from the router's pinned backend manifest; the staged adapter verifies the
+  relevant mapped executable/library members, then checks the router and
+  backend pins again after the exchange. Those checks bind the completion
+  rule to the route; a healthy snapshot alone cannot prove it. Width, finite
+  values, model and ordered indexes still gate logical results.
+- **Uncertainty/retry:** incomplete or uncorrelated responses, non-success
+  statuses, ambiguous terminals, timeout, panic and drain expiry fence the
+  exact armed exchange. There is no positively identified retryable HTTP
+  terminal for this route yet; the worker does not retry staged attempts.
+  Future verified retryable failures must release, back off, re-admit and
+  revalidate via admission; never nest the legacy worker retry loop. Wait,
+  load, probe and embedding service are logged separately without text or keys.
+- **Recovery handoff:** keep the opaque attempt handle with the local exchange
+  ID, normalized route, and exact router/backend process snapshots across
+  queue replacements. The local exchange ID is not a Lemonade request ID or
+  operator reset token. During the five-second drain a matching trusted body
+  can still settle the exchange. After fencing, wire/late-result recovery is
+  not implemented. The combined runtime owner must correlate any proposed
+  recovery with that exact attempt, for example via certified teardown of the
+  full owned serving tree, not just the router PID. External recovery remains
+  operator-owned. Never clear all fences by scope or use a ready health check.
 
 ## Combined cutover gate (#112 / #113)
 
-Do not enable admission for only the desktop embedding queues while direct
-chat, Rig turns, or picker/startup activation can still send to the same
-serving tree without a claim. Queue replacement is not a recovery event.
-Embedding transport work can land as a crate-internal staging path without
-changing desktop construction, external-server behavior, or runtime defaults.
+Do not point `ProviderFactory::build_embedding`, `build_hq_embed_queue_with_connection`,
+or desktop startup/picker/rebuild at this staged lane while direct chat, Rig,
+rerank, queued generation or another enabled capability/activation can still
+send without a claim. In the combined cutover, make the root choose only
+eligible installed profiles for a lane and defer HQ/alternatives on one-slot
+servers; install the proved space before allowing ANN or vector writes. Pass
+one launcher-owned connection with distinct inference/admin authority and the
+attested runtime provenance to each typed path. Rig needs its own proved
+paused-child handoff, not a call to the independent user-search entry. Stage
+uncertainty must degrade rather than falling through to legacy HTTP. Queue
+replacement, API credentials or endpoint changes cannot recover a fence.
+Current desktop construction, external-server behavior and defaults are
+unchanged. Reconcile this embedding sequence with #145's owned driver when
+combining them; the embedding patch does not change #145's
+`ProviderFactory`/runtime/chat paths.
 
 ## Added-stream-stall policy
 
@@ -186,18 +267,14 @@ interrupt other streams. See the [paired baseline](inference-fabric.md#calibrate
 
 ## Deferred integration
 
-The existing dispatch, worker selection, batching, startup, direct chat and
-Rig paths are unchanged. Before claiming app-wide exclusion, adapt all of
-these paths and any load/unload/picker activation that can race with them:
+Default worker selection, batching, startup, direct chat and Rig dispatch
+are unchanged. Before claiming app-wide exclusion, adapt all of these paths
+and any load/unload/picker activation that can race with them:
 
-- **#112 (standard/HQ, backfill and search):** consume the same connection
-  context across worker generations, including build-time probes. Adapt the
-  transport driver to the existing bulk and user-search admission paths, not
-  a nested exclusive acquire. Keep real engine batches and the bulk label
-  through retry and singleton fallback; re-admit between retry attempts, not
-  during an in-flight drain. Verify residency and embedding attestation under
-  admission and keep publication gated on the current logical job. If load and
-  inference must share one claim, don't release it between the exchanges.
+- **#112 (standard/HQ, backfill and search):** wire the staged adapter with
+  the complete serving cohort and one-slot profile policy above. Rerun the
+  owned-runtime backfill benchmark before manual routing/policy rollout; the
+  pinned CPU protocol test is not a latency or throughput calibration.
 - **#113 (direct chat and Rig):** keep the run's profile lock separate. Take
   it before admission, recheck the live profile, and run activation/turns
   under owned execution. `run_exclusive_transport` is a single-exchange

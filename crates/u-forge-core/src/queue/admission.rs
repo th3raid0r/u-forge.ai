@@ -62,7 +62,6 @@ enum Work {
 pub(crate) enum EmbeddingOrigin {
     AdHoc,
     UserSearch,
-    UnboundSearch,
     Bulk,
 }
 
@@ -314,9 +313,6 @@ impl FabricAdmission {
             EmbeddingOrigin::AdHoc => Work::Exclusive,
             EmbeddingOrigin::UserSearch => Work::UserSearch,
             EmbeddingOrigin::Bulk => Work::BulkEmbedding,
-            // A search without caller provenance may be waiting on its own
-            // parent chat reservation. It cannot borrow or wait behind it.
-            EmbeddingOrigin::UnboundSearch => return Err(InferenceError::FabricBusy),
         };
         self.acquire(Claims::Lemonade(claim), work, cancellation)
             .await

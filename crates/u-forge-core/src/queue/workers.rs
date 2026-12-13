@@ -354,6 +354,7 @@ struct EmbedWorkerReporting<'a> {
     input_bytes: usize,
     single_ewma: Option<&'a AtomicU64>,
     max_attempts: u32,
+    search_demand: Option<tokio::sync::SemaphorePermit<'static>>,
 }
 
 /// Both job types share terminal reporting. Only legacy providers may use
@@ -372,6 +373,7 @@ async fn execute_embed_job<T, F>(
         input_bytes,
         single_ewma,
         max_attempts,
+        search_demand,
     } = reporting;
     let Some(mut reporter) =
         OneShotReporter::begin(context, response, "embedding", device_name, stolen)
@@ -448,6 +450,9 @@ async fn execute_embed_job<T, F>(
         ewma_us.store(new_ewma, Ordering::Relaxed);
     }
 
+    // Release local search demand before a sequential caller starts its next
+    // lane. An on-wire drain still owns fabric exclusion independently.
+    drop(search_demand);
     reporter.finish(final_result);
 }
 
@@ -480,6 +485,36 @@ async fn request_embedding_batch(
         "Embedding batch returned a non-finite or incorrectly sized vector (expected {dimensions} dimensions)"
     );
     Ok(vectors)
+}
+
+/// The typed desktop search path cannot wait behind that same lane's bulk
+/// worker before its fabric deadline starts. The caller transfers one bounded
+/// search demand slot; the serving owner still decides all physical admission.
+#[cfg(target_os = "linux")]
+pub(super) fn spawn_admitted_search(
+    provider: Arc<crate::lemonade::embedding::admitted::AdmittedEmbedding>,
+    query: String,
+    context: JobContext,
+    response: tokio::sync::oneshot::Sender<InferenceResult<Vec<f32>>>,
+    demand: tokio::sync::SemaphorePermit<'static>,
+) {
+    tokio::spawn(async move {
+        let worker = EmbeddingWorker::Admitted(provider);
+        execute_embed_job(
+            context,
+            response,
+            "admitted search",
+            false,
+            EmbedWorkerReporting {
+                input_bytes: query.len(),
+                single_ewma: None,
+                max_attempts: 1,
+                search_demand: Some(demand),
+            },
+            |cancellation| worker.single(&query, EmbeddingOrigin::UserSearch, cancellation),
+        )
+        .await;
+    });
 }
 
 /// Spawn a worker with its retirement guard already in the task future.
@@ -562,6 +597,7 @@ async fn run_embed_worker(
                             input_bytes: text.len(),
                             single_ewma: legacy.then_some(&ewma_us),
                             max_attempts,
+                            search_demand: None,
                         },
                         |cancellation| provider.single(&text, origin, cancellation),
                     )
@@ -582,6 +618,7 @@ async fn run_embed_worker(
                             input_bytes,
                             single_ewma: None,
                             max_attempts,
+                            search_demand: None,
                         },
                         |cancellation| provider.batch(&texts, cancellation),
                     )

@@ -82,6 +82,11 @@ struct WeightedWorkerSlot {
 /// [`spawn_embed_worker`](super::workers::spawn_embed_worker) task.
 pub(super) struct WeightedEmbedDispatcher {
     workers: Vec<WeightedWorkerSlot>,
+    // User search cannot sit behind a bulk worker before its admission wait
+    // starts. Only a claim-aware lane can submit directly to admission.
+    #[cfg(target_os = "linux")]
+    pub(super) admitted_search:
+        Option<Arc<crate::lemonade::embedding::admitted::AdmittedEmbedding>>,
     // Serialize the final worker's exit with enqueue. Slots remain stealable
     // while any worker is alive, even if their original worker has exited.
     live_workers: Mutex<usize>,
@@ -96,6 +101,8 @@ impl WeightedEmbedDispatcher {
     pub(super) fn new() -> Self {
         Self {
             workers: Vec::new(),
+            #[cfg(target_os = "linux")]
+            admitted_search: None,
             live_workers: Mutex::new(0),
             retired: Notify::new(),
             global_notify: Arc::new(Notify::new()),

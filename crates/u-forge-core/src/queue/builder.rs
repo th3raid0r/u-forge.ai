@@ -204,6 +204,16 @@ impl RegistrationState {
         }
         self.counts.embedding = self.embed_specs.len();
         let mut embed_dispatcher = WeightedEmbedDispatcher::new();
+        #[cfg(target_os = "linux")]
+        if let [
+            EmbedWorkerSpec {
+                provider: EmbeddingWorker::Admitted(provider),
+                ..
+            },
+        ] = self.embed_specs.as_slice()
+        {
+            embed_dispatcher.admitted_search = Some(provider.clone());
+        }
         let workers = self
             .embed_specs
             .into_iter()

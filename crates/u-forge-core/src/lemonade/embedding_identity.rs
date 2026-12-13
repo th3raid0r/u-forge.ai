@@ -195,20 +195,26 @@ impl EmbeddingIdentity {
     }
 
     pub(super) async fn begin(&self) -> Result<Arc<BoundProcess>> {
-        if let Some(process) = self.resident().await? {
-            return Ok(process);
-        }
-        load_model_for_recipe_with_connection(
-            self.connection.clone(),
-            &self.space.model,
-            "llamacpp",
-            &self.load_opts,
-            &[],
-        )
-        .await?;
-        self.resident()
-            .await?
-            .context("embedding model is not resident after loading")
+        let mut bound = self.process.lock().await;
+        self.router.check_snapshot()?;
+        let name = &self.space.model;
+        let live = match live_backend(&self.connection, name).await? {
+            Some(live) => live,
+            None => {
+                load_model_for_recipe_with_connection(
+                    self.connection.clone(),
+                    name,
+                    "llamacpp",
+                    &self.load_opts,
+                    &[],
+                )
+                .await?;
+                live_backend(&self.connection, name)
+                    .await?
+                    .context("embedding model is not resident after loading")?
+            }
+        };
+        self.bind_live(&mut bound, live).await
     }
 
     /// Read-only pin/revalidation. The admitted adapter must own any load
@@ -219,6 +225,14 @@ impl EmbeddingIdentity {
         let Some(live) = live_backend(&self.connection, &self.space.model).await? else {
             return Ok(None);
         };
+        Ok(Some(self.bind_live(&mut bound, live).await?))
+    }
+
+    async fn bind_live(
+        &self,
+        bound: &mut Arc<BoundProcess>,
+        live: (String, LiveBackend),
+    ) -> Result<Arc<BoundProcess>> {
         self.router.check_version(&live.0)?;
         if live.1 == bound.backend {
             bound.check_snapshot()?;
@@ -234,7 +248,7 @@ impl EmbeddingIdentity {
             self.confirm(&process).await?;
             *bound = Arc::new(process);
         }
-        Ok(Some(bound.clone()))
+        Ok(bound.clone())
     }
 
     pub(super) async fn confirm(&self, bound: &BoundProcess) -> Result<()> {
@@ -355,7 +369,14 @@ fn attest_process_blocking(
     // The child binaries/arguments prove the execution profile. The
     // separately verified router provides the text and float forwarding
     // contract. Equivalent routers do not alter a proven child profile.
-    let supports_staged_transport = staged_backend_is_pinned(&binaries);
+    let supports_staged_transport = !environment.split(|byte| *byte == 0).any(|var| {
+        [b"LD_PRELOAD=".as_slice(), b"LD_AUDIT="]
+            .iter()
+            .any(|prefix| {
+                var.strip_prefix(*prefix)
+                    .is_some_and(|value| !value.is_empty())
+            })
+    }) && staged_backend_is_pinned(&binaries);
     let profile = serde_json::to_vec(&(args, binaries))?;
     let space = EmbeddingSpace {
         model: backend.model_name.clone(),
@@ -379,29 +400,38 @@ fn attest_process_blocking(
 
 // Terminal ordering is reviewed for the Linux CPU b12973 route only.
 fn staged_backend_is_pinned(binaries: &[(std::ffi::OsString, String)]) -> bool {
-    const REQUIRED: [(&str, &str); 4] = [
-        (
-            "llama-server",
-            "77f9ee8f8e11940991a8fca51ec7ed339407860d68d762bef9d7be10495a8eaa",
-        ),
-        (
-            "libllama-server-impl.so",
-            "0b7a025f42dc8d2ec7a2600d43e884c02f36333fe8fa84551c0d79c87c190359",
-        ),
-        (
-            "libllama-common.so.1.1.0",
-            "54a6ecb110a957d47154cd79173e99a2f30190699d928fac23e4f1940a86a5a8",
-        ),
-        (
-            "libllama.so.1.1.0",
-            "c0378cb5d9be4859089884d0e959bbd96476527e18203e01da8b31100942ac38",
-        ),
+    const PINNED: &str = include_str!("embedding/llama-b12973-linux-cpu.sha256");
+    const REQUIRED: &[&str] = &[
+        "llama-server",
+        "libllama-server-impl.so",
+        "libllama-common.so.1.1.0",
+        "libllama.so.1.1.0",
+        "libggml-base.so.1.1.1",
+        "libggml.so.1.1.1",
     ];
-    REQUIRED.iter().all(|(name, expected)| {
-        binaries
-            .iter()
-            .any(|(file, hash)| file == *name && hash == expected)
-    })
+    let mut cpu = false;
+    for (file, hash) in binaries {
+        let Some(name) = file.to_str() else {
+            return false;
+        };
+        if name == "llama-server"
+            || ["libllama", "libggml", "libmtmd"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+        {
+            if !PINNED
+                .lines()
+                .filter_map(|line| line.split_once("  "))
+                .any(|(digest, member)| member == name && digest == hash)
+            {
+                return false;
+            }
+            cpu |= name.starts_with("libggml-cpu-");
+        }
+    }
+    cpu && REQUIRED
+        .iter()
+        .all(|name| binaries.iter().any(|(file, _)| file == *name))
 }
 
 fn embedding_args(command: &[String]) -> Result<(&Path, Vec<&str>)> {
@@ -721,6 +751,108 @@ mod tests {
                 .collect();
             assert!(indexed_fixture_vectors(data, 2, 2).is_err(), "{indices:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn owned_pinned_embedding_transport_loads_probes_and_serves_after_eviction() {
+        use crate::{
+            EMBEDDING_DIMENSIONS,
+            lemonade::{
+                QualityTier, SelectedModel, embedding::admitted::AdmittedEmbedding,
+                serving_admission::SHARED_OWNER_TEST,
+            },
+            queue::{CancellationToken, InferenceError, InferenceQueueBuilder},
+            search::SearchCaller,
+        };
+        let url = require_integration_url!();
+        if std::env::var("UFORGE_REQUIRE_EMBEDDED_LEMONADE").as_deref() != Ok("1") {
+            eprintln!("SKIP: staged transport proof requires the owned Make fixture");
+            return;
+        }
+        let _isolated = SHARED_OWNER_TEST.lock().await;
+        let connection = fixture_connection(&url);
+        let catalog = LemonadeServerCatalog::discover_with_connection(connection.clone())
+            .await
+            .unwrap();
+        let Some(model) = catalog.models.iter().find(|model| {
+            model.downloaded
+                && model.id == "ggml-org/embeddinggemma-300M-GGUF"
+                && model.recipe == "llamacpp"
+        }) else {
+            eprintln!("SKIP: cached EmbeddingGemma GGUF fixture unavailable");
+            return;
+        };
+        if !catalog.backends.iter().any(|backend| {
+            backend.recipe == "llamacpp" && backend.backend == "cpu" && backend.state == "installed"
+        }) {
+            eprintln!("SKIP: CPU llama.cpp fixture unavailable");
+            return;
+        }
+        let selected = SelectedModel {
+            model_id: model.id.clone(),
+            recipe: model.recipe.clone(),
+            checkpoint: model.checkpoint.clone(),
+            backend: Some("cpu".into()),
+            quality_tier: QualityTier::Standard,
+            load_opts: ModelLoadOptions {
+                ctx_size: Some(2048),
+                ..Default::default()
+            },
+            max_context_window: None,
+            tool_capable: false,
+            reasoning_capable: false,
+            diagnostics: vec![],
+        };
+        let token = CancellationToken::new();
+        let provider = AdmittedEmbedding::activate(
+            connection.clone(),
+            &selected,
+            EMBEDDING_DIMENSIONS,
+            &token,
+        )
+        .await
+        .unwrap();
+        let space = provider.embedding_space().unwrap();
+        let queue =
+            InferenceQueueBuilder::admitted_embedding_lane("standard".into(), 100, provider);
+        let text = "A harbor shines beside the reef";
+        let before = queue
+            .submit_search_embedding(text, token.clone(), SearchCaller::User)
+            .await
+            .unwrap();
+        assert_eq!(before.len(), EMBEDDING_DIMENSIONS);
+        // Deliberate private-fixture eviction, not a routing policy. A cold
+        // user search must not load; the next bulk attempt may reactivate the
+        // exact same live space without recursively acquiring admission.
+        unload_model_with_connection(connection.clone(), &selected.model_id)
+            .await
+            .unwrap();
+        assert!(matches!(
+            queue
+                .submit_search_embedding(text, token.clone(), SearchCaller::User)
+                .await,
+            Err(InferenceError::CapabilityUnavailable { .. })
+        ));
+        assert!(
+            live_backend(&connection, &selected.model_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let vectors = queue
+            .embed_bulk_with_cancellation((0..33).map(|_| text.to_string()), token)
+            .await
+            .unwrap();
+        assert_eq!(vectors.len(), 33);
+        assert_eq!(queue.embedding_space(), Some(&space));
+        assert_eq!(queue.stats().counters.succeeded, 3); // search, real batch of 32, unpadded tail
+        assert!(vectors.iter().all(|vector| {
+            vector.len() == before.len()
+                && vector
+                    .iter()
+                    .zip(&before)
+                    .all(|(a, b)| (a - b).abs() <= 1e-5)
+        }));
     }
 
     #[tokio::test]

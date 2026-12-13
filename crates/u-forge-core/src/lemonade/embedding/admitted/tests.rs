@@ -61,6 +61,7 @@ impl Fixture {
                 target: Arc::new(self.target(name)),
                 dimensions: 1,
                 identity: None,
+                fixture_space: Some(EmbeddingSpace::fixture(name, 1)),
             },
         )
     }
@@ -135,17 +136,25 @@ async fn owned_http_batch_is_ordered_and_fallback_is_one_bulk_attempt() {
     let _isolated = SHARED_OWNER_TEST.lock().await;
     let fixture = Fixture::new().await;
     let queue = fixture.queue("standard");
+    let contender = Fixture::new().await;
+    let hq_queue = contender.queue("hq");
     let texts = (0..34).map(|i| i.to_string()).collect::<Vec<_>>();
     let server = async {
         let batch = fixture.embedding("standard", &texts[..32]).await;
         let data = (0..32).rev().map(|i| (i, i as f32)).collect::<Vec<_>>();
         respond(batch, vectors("standard", &data)).await;
         let tail = fixture.embedding("standard", &texts[32..]).await;
+        let after_tail = hq_queue.submit_embed("after fallback");
+        contender.no_dispatch().await;
         respond(tail, vectors("standard", &[(0, 32.0), (0, 33.0)])).await;
         for i in 32..34 {
             let single = fixture.embedding("standard", &texts[i..=i]).await;
+            contender.no_dispatch().await;
             respond(single, vectors("standard", &[(0, i as f32)])).await;
         }
+        let other = contender.embedding("hq", &["after fallback".into()]).await;
+        respond(other, vectors("hq", &[(0, 7.0)])).await;
+        assert_eq!(after_tail.await.unwrap(), vec![7.0]);
         let bad = fixture
             .embedding("standard", &["bad singleton".into()])
             .await;
@@ -181,28 +190,86 @@ async fn http_body_drains_across_standard_hq_and_replacement_queue() {
     let old = standard.queue("standard");
     let hq_queue = hq.queue("hq");
     let rebuilt = hq.queue("rebuilt");
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(
+        crate::KnowledgeGraph::with_storage_config(&crate::config::StorageConfig {
+            db_path: dir.path().to_owned(),
+            embedding_dimensions: 1,
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    let node = crate::ObjectBuilder::location("Madcap Bay".into())
+        .add_to_graph(&graph)
+        .unwrap();
+    graph
+        .add_text_chunk(node, "Blue currents".into(), crate::ChunkType::Description)
+        .unwrap();
+    graph
+        .add_text_chunk(node, "Hidden reef".into(), crate::ChunkType::UserNote)
+        .unwrap();
+    let texts: Vec<_> = graph
+        .get_unembedded_chunks()
+        .unwrap()
+        .into_iter()
+        .map(|c| c.content)
+        .collect();
+    assert_eq!(texts.len(), 2);
     let token = CancellationToken::new();
     let bulk = tokio::spawn({
         let old = old.clone();
         let token = token.clone();
+        let graph = graph.clone();
         async move {
-            old.embed_bulk_with_cancellation(["a".into(), "b".into()].into_iter(), token)
-                .await
+            crate::embed_all_chunks_with_cancellation(
+                &graph,
+                &old,
+                crate::EmbeddingTarget::Standard,
+                token,
+            )
+            .await
         }
     });
-    let mut upstream = standard
-        .embedding("standard", &["a".into(), "b".into()])
-        .await;
-    // Valid framing, malformed indexes; it must not start the singleton
-    // fallback while draining a cancelled job.
-    let body = vectors("standard", &[(0, 2.0), (0, 2.0)]);
+    let mut upstream = standard.embedding("standard", &texts).await;
+    // A usable success still must not write vectors if the logical sweep
+    // was superseded before the owned driver saw the body.
+    let body = vectors("standard", &[(0, 2.0), (1, 3.0)]);
     headers(&mut upstream, body.len()).await;
+    // A user query can degrade by its queue deadline even when *its own*
+    // lane's only bulk worker is still awaiting the response above.
+    let same_lane =
+        old.submit_search_embedding("same lane", CancellationToken::new(), SearchCaller::User);
+    for (query, caller) in [
+        ("burst", SearchCaller::User),
+        ("tool without borrow", SearchCaller::Unbound),
+    ] {
+        assert!(matches!(
+            rebuilt
+                .submit_search_embedding(query, CancellationToken::new(), caller)
+                .await,
+            Err(InferenceError::FabricBusy)
+        ));
+    }
+    assert!(matches!(
+        timeout(DEADLINE, same_lane).await.unwrap(),
+        Err(InferenceError::TimedOut {
+            class: TimeoutClass::QueueWait
+        })
+    ));
     token.supersede();
     assert!(matches!(
-        timeout(DEADLINE, bulk).await.unwrap().unwrap(),
-        Err(InferenceError::Superseded)
+        timeout(DEADLINE, bulk)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err()
+            .downcast_ref::<InferenceError>(),
+        Some(InferenceError::Superseded)
     ));
-    let pending_hq = hq_queue.submit_search_embedding(
+    let hq_bulk = hq_queue.embed_many(vec!["one-item bulk".into()]);
+    tokio::pin!(hq_bulk);
+    assert!(futures::poll!(hq_bulk.as_mut()).is_pending());
+    let pending_hq = rebuilt.submit_search_embedding(
         "bounded HQ search",
         CancellationToken::new(),
         SearchCaller::User,
@@ -213,21 +280,33 @@ async fn http_body_drains_across_standard_hq_and_replacement_queue() {
             class: TimeoutClass::QueueWait
         })
     ));
-    let pending_cancel = hq_queue.submit_embed("must never send");
+    let pending_cancel = rebuilt.submit_embed("must never send");
     pending_cancel.cancel();
     assert!(matches!(
         pending_cancel.await,
         Err(InferenceError::Cancelled)
     ));
-    let next = rebuilt.submit_embed("new generation");
+    assert!(
+        futures::poll!(hq_bulk.as_mut()).is_pending(),
+        "one input is still bulk, not a user stage"
+    );
     drop(old);
     hq.no_dispatch().await;
     upstream.write_all(body.as_bytes()).await.unwrap();
     upstream.shutdown().await.unwrap();
+    let after = hq.embedding("hq", &["one-item bulk".into()]).await;
+    respond(after, vectors("hq", &[(0, 42.0)])).await;
+    assert_eq!(
+        timeout(DEADLINE, hq_bulk).await.unwrap().unwrap(),
+        vec![vec![42.0]]
+    );
+    let next = rebuilt.submit_embed("new generation");
     let after = hq.embedding("rebuilt", &["new generation".into()]).await;
-    respond(after, vectors("rebuilt", &[(0, 42.0)])).await;
-    assert_eq!(timeout(DEADLINE, next).await.unwrap().unwrap(), vec![42.0]);
+    respond(after, vectors("rebuilt", &[(0, 43.0)])).await;
+    assert_eq!(timeout(DEADLINE, next).await.unwrap().unwrap(), vec![43.0]);
     standard.no_dispatch().await;
+    assert_eq!(graph.get_stats().unwrap().embedded_count, 0);
+    assert_eq!(graph.search_chunks_fts("reef", 5).unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -258,7 +337,7 @@ async fn truncated_http_success_installs_exact_fence_for_fresh_connections() {
     let record = RECOVERY.lock().take().unwrap();
     assert_eq!(record.api_base, old.connection.api_base());
     assert!(matches!(record.route, ExchangeRoute::Embeddings));
-    assert!(record.router.is_none());
+    assert!(record.router.is_none() && record.backend.is_none());
     // Test authority: this exact synthetic exchange stopped and has no real
     // backend. There is intentionally no production HTTP recovery fallback.
     assert!(record.attempt.confirm_quiescent());
@@ -272,6 +351,63 @@ async fn truncated_http_success_installs_exact_fence_for_fresh_connections() {
     )
     .await;
     assert_eq!(next.await.unwrap(), vec![1.0]);
+}
+
+#[tokio::test]
+async fn dropping_http_receiver_bounds_drain_and_leaves_a_fence() {
+    let _isolated = SHARED_OWNER_TEST.lock().await;
+    let fixture = Fixture::new().await;
+    let old = fixture.queue("old");
+    let replacement = fixture.queue("replacement");
+    let abandoned = old.submit_embed("no result consumer");
+    let mut socket = fixture
+        .embedding("old", &["no result consumer".into()])
+        .await;
+    headers(&mut socket, 100).await;
+    drop(abandoned);
+    // Keep the socket open beyond cleanup; expiration is not a terminal.
+    let waiting = replacement.submit_embed("blocked by possible backend work");
+    fixture.no_dispatch().await;
+    assert!(matches!(
+        timeout(Duration::from_secs(8), waiting).await.unwrap(),
+        Err(InferenceError::FabricUncertain)
+    ));
+    assert_eq!(old.stats().counters.cancelled_active, 1);
+    drop(socket);
+    let record = RECOVERY.lock().take().unwrap();
+    assert!(record.attempt.confirm_quiescent()); // exact test exchange; no real backend
+}
+
+#[tokio::test]
+async fn external_or_unowned_targets_do_not_load_or_probe() {
+    let fixture = Fixture::new().await;
+    let selected = SelectedModel {
+        model_id: "model".into(),
+        recipe: "llamacpp".into(),
+        checkpoint: "private/fixture".into(),
+        backend: Some("cpu".into()),
+        quality_tier: QualityTier::High,
+        load_opts: ModelLoadOptions::default(),
+        max_context_window: None,
+        tool_capable: false,
+        reasoning_capable: false,
+        diagnostics: vec![],
+    };
+    let not_owned = LemonadeConnection::with_credentials(
+        fixture.connection.api_base(),
+        LemonadeOwnership::Embedded,
+        None,
+        None,
+        Default::default(),
+    )
+    .unwrap();
+    for connection in [fixture.connection.clone(), Arc::new(not_owned)] {
+        assert!(matches!(
+            AdmittedEmbedding::activate(connection, &selected, 1, &CancellationToken::new()).await,
+            Err(InferenceError::CapabilityUnavailable { .. })
+        ));
+    }
+    fixture.no_dispatch().await;
 }
 
 #[tokio::test]
