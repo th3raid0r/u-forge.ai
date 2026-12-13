@@ -45,7 +45,7 @@ fn is_flm_model(model_name: &str) -> bool {
 ///   to `opts.ctx_size` (the legacy behaviour that keeps micro-batch in sync
 ///   with the context window).
 /// - `--batch-size`: injected only when `opts.batch_size` is set.
-fn build_llamacpp_args(opts: &ModelLoadOptions) -> Option<String> {
+pub(super) fn build_llamacpp_args(opts: &ModelLoadOptions) -> Option<String> {
     let base = opts.llamacpp_args.as_deref().unwrap_or("");
     let mut injections: Vec<String> = Vec::new();
 
@@ -168,6 +168,29 @@ impl<'a> LoadRequest<'a> {
             },
         }
     }
+}
+
+/// Use the same load payload and admin policy as the existing root factory,
+/// but require the pinned concrete-model route's correlated success body.
+#[allow(dead_code)] // Staged direct admission; not a production entry point.
+pub(super) async fn load_chat_acknowledged(
+    client: &LemonadeHttpClient,
+    model: &str,
+    checkpoint: &str,
+    options: &ModelLoadOptions,
+) -> Result<()> {
+    let ack: serde_json::Value = client
+        .post_model_load(&LoadRequest::for_recipe(model, "llamacpp", options))
+        .await?;
+    anyhow::ensure!(
+        ack["status"] == "success"
+            && ack["model_name"] == model
+            && ack["recipe"] == "llamacpp"
+            && ack["checkpoint"] == checkpoint
+            && ack.get("error").is_none(),
+        "Lemonade did not acknowledge the requested concrete chat profile load"
+    );
+    Ok(())
 }
 
 // ── Public API ────────────────────────────────────────────────────────────────
