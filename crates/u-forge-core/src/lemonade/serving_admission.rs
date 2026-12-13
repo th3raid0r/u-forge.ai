@@ -6,6 +6,8 @@ use std::sync::LazyLock;
 use super::{LemonadeConnection, topology::FabricClaim};
 use crate::queue::admission::FabricAdmission;
 
+pub(crate) mod transport;
+
 // Until serving hosts can be proven independent, every Lemonade connection in
 // this process shares the same conflict table. A strong process-lifetime owner
 // also preserves uncertainty when the last client handle is dropped. Neither

@@ -281,6 +281,18 @@ impl FabricAdmission {
         .await
     }
 
+    /// Acquire an exclusive claim for a transport driver that owns logical
+    /// cancellation and must settle physical execution separately.
+    pub(crate) async fn admit_exclusive(
+        &self,
+        claim: FabricClaim,
+        cancellation: &CancellationToken,
+    ) -> InferenceResult<ExclusiveAttempt> {
+        self.acquire(Claims::Lemonade(claim), Work::Exclusive, cancellation)
+            .await
+            .map(ExclusiveAttempt)
+    }
+
     /// Run an application-owned user-search stage, without speculative overlap.
     /// Queue wait expiry can be mapped to explicit search-stage degradation.
     pub(crate) async fn run_user_search<T, Fut>(
@@ -408,6 +420,26 @@ impl<T> AttemptOutcome<T> {
                 Err(error)
             }
         }
+    }
+}
+
+/// Single-use claim for a driver that owns the transport until disposition.
+/// Dropping before dispatch releases it; dropping during dispatch still fences.
+pub(crate) struct ExclusiveAttempt(Lease);
+
+impl ExclusiveAttempt {
+    pub(crate) async fn run_to_disposition<T, Fut>(
+        mut self,
+        cancellation: &CancellationToken,
+        attempt: impl FnOnce(AttemptRecovery) -> Fut,
+    ) -> InferenceResult<T>
+    where
+        Fut: Future<Output = AttemptOutcome<T>>,
+    {
+        self.0
+            .run_to_disposition(cancellation, attempt)
+            .await?
+            .into_result()
     }
 }
 
@@ -541,6 +573,23 @@ impl Lease {
     where
         Fut: Future<Output = AttemptOutcome<T>>,
     {
+        let outcome = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return Err(cancellation.error()),
+            result = self.run_to_disposition(cancellation, attempt) => result?,
+        };
+        cancellation.check_cancelled()?;
+        Ok(outcome)
+    }
+
+    async fn run_to_disposition<T, Fut>(
+        &mut self,
+        cancellation: &CancellationToken,
+        attempt: impl FnOnce(AttemptRecovery) -> Fut,
+    ) -> InferenceResult<AttemptOutcome<T>>
+    where
+        Fut: Future<Output = AttemptOutcome<T>>,
+    {
         cancellation.check_cancelled()?;
         let previous = {
             let state = self.owner.0.state.lock();
@@ -557,16 +606,9 @@ impl Lease {
             lease: self,
             attempt_id: None,
         };
-        let outcome = tokio::select! {
-            biased;
-            _ = cancellation.cancelled() => return Err(cancellation.error()),
-            result = async {
-                cancellation.check_cancelled()?;
-                // Arm before invoking even the synchronous part of an adapter.
-                let recovery = guard.begin_attempt();
-                Ok::<_, InferenceError>(attempt(recovery).await)
-            } => result?,
-        };
+        cancellation.check_cancelled()?;
+        // Arm before invoking even the synchronous part of an adapter.
+        let outcome = attempt(guard.begin_attempt()).await;
         // These transitions retain the same claim and do not change waiter
         // eligibility. Notify only on fencing or removing the lease.
         match &outcome {
@@ -580,7 +622,6 @@ impl Lease {
             }
             AttemptOutcome::Uncertain(_) => {}
         }
-        cancellation.check_cancelled()?;
         Ok(outcome)
     }
 }
