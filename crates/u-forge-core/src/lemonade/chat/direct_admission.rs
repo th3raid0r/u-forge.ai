@@ -417,7 +417,7 @@ async fn stream_exchange(
                         ensure!(finished, "Lemonade sent [DONE] without one final choice");
                         terminal = Some(&buffer[start..consumed] == CANONICAL_DONE);
                     }
-                    SseEvent::Tokens(tokens) => {
+                    SseEvent::Tokens { tokens, .. } => {
                         if !tokens.is_empty() {
                             // The pinned router can retry before it sends any
                             // output. Recheck the original process before

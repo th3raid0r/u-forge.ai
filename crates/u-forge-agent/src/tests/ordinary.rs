@@ -12,7 +12,8 @@ use u_forge_core::{
     ReasoningPolicy,
     lemonade::{
         ChatEvent, ChatRunContext, ChatRunError, ChatRunHandle, GpuResourceManager,
-        LemonadeConnection, LemonadeRuntime, LemonadeRuntimeProfile, LemonadeSttProvider,
+        LemonadeConnection, LemonadeOwnership, LemonadeRuntime, LemonadeRuntimeProfile,
+        LemonadeSttProvider, LemonadeTimeouts,
     },
     queue::InferenceError,
 };
@@ -81,7 +82,15 @@ fn call(index: usize, tool: &str, arguments: Value) -> Value {
 }
 
 fn start(url: &str, graph: Arc<KnowledgeGraph>, queue: Arc<InferenceQueue>) -> ChatRunHandle {
-    let connection = Arc::new(LemonadeConnection::external(url).unwrap());
+    start_with_connection(LemonadeConnection::external(url).unwrap(), graph, queue)
+}
+
+fn start_with_connection(
+    connection: LemonadeConnection,
+    graph: Arc<KnowledgeGraph>,
+    queue: Arc<InferenceQueue>,
+) -> ChatRunHandle {
+    let connection = Arc::new(connection);
     let agent =
         GraphAgent::new_with_connection(connection.clone(), graph, queue, None, "system").unwrap();
     Arc::new(agent).start_run(AgentRunRequest {
@@ -165,6 +174,62 @@ async fn rig_retains_the_slot_across_tools_and_revalidates_before_resuming() {
         assert_eq!(run.events.recv().await, Some(ChatEvent::TextDelta("ready".into())));
         assert_eq!(run.completion.await.unwrap().as_deref(), Some("ready"));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn streamed_tool_only_turn_outlives_first_token_deadline_and_resumes() {
+    timeout(WAIT, async {
+        let (graph, _temp, guardian, _, _) = graph_with_edge_contract();
+        let (queue, calls) = counting_embedding_queue();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let connection = LemonadeConnection::with_credentials(
+            &format!("http://{}/v1", listener.local_addr().unwrap()),
+            LemonadeOwnership::External, None, None,
+            LemonadeTimeouts {
+                first_token: Duration::from_millis(200),
+                stream_idle: Duration::from_secs(2),
+                ..Default::default()
+            },
+        ).unwrap();
+        let mut run = start_with_connection(connection, graph.clone(), queue);
+        health(&listener, WARM).await;
+        let (mut socket, _) = receive(&listener, "/v1/chat/completions").await;
+        let first = delta(json!({"role":"assistant","tool_calls":[{
+            "index":0,"id":"call-0","type":"function","function":{"name":"upsert_node","arguments":""}
+        }]}), Value::Null);
+        let args = json!({"node_id": guardian.to_string(), "object_type":"character","name":"Keeper"}).to_string();
+        let fragments: Vec<_> = args.as_bytes().chunks(10).map(|part| {
+            delta(json!({"tool_calls":[{"index":0,"function":{"arguments":std::str::from_utf8(part).unwrap()}}]}), Value::Null)
+        }).collect();
+        let end = delta(json!({}), json!("tool_calls")) + "data: [DONE]\n\n";
+        reply(&mut socket, "text/event-stream", &first, end.len() + fragments.iter().map(String::len).sum::<usize>()).await;
+        // The tool call alone takes longer than the absolute first-token
+        // deadline. No individual gap is anywhere near the idle timeout.
+        for fragment in fragments {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            socket.write_all(fragment.as_bytes()).await.unwrap();
+        }
+        socket.write_all(end.as_bytes()).await.unwrap();
+        let Some(ChatEvent::ToolCallStart {internal_id, name, ..}) = run.events.recv().await else {
+            panic!("expected tool start");
+        };
+        assert_eq!(name, "upsert_node");
+        assert!(matches!(run.events.recv().await, Some(ChatEvent::ToolResult {internal_id: id, content})
+            if id == internal_id && content.contains("Indexing deferred")));
+        assert_eq!(graph.get_object(guardian).unwrap().unwrap().name, "Keeper");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        health(&listener, WARM).await;
+        let (mut answer, request) = receive(&listener, "/v1/chat/completions").await;
+        let result = request["messages"].as_array().unwrap().last().unwrap();
+        assert_eq!(result["tool_call_id"], "call-0");
+        assert!(result["content"].to_string().contains("Keeper"));
+        let response = delta(json!({"role":"assistant","content":"updated"}), Value::Null)
+            + &delta(json!({}), json!("stop")) + "data: [DONE]\n\n";
+        reply(&mut answer, "text/event-stream", &response, 0).await;
+        assert_eq!(run.events.recv().await, Some(ChatEvent::TextDelta("updated".into())));
+        assert_eq!(run.completion.await.unwrap().as_deref(), Some("updated"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }).await.unwrap();
 }
 

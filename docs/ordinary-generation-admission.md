@@ -43,7 +43,9 @@ equivalent speech rejection, generation lifetime and tool cancellation.
 
 Rig builds the OpenAI request, runs hooks and correlates the full tool set.
 Its HTTP adapter keeps the service body under core ownership while forwarding
-bounded SSE events. Replace this adapter when the upstream run API exposes
+bounded SSE events. Nonempty tool names or argument fragments switch Rig from
+the first-token deadline to the stream idle timeout. Role, ID and keepalive
+events do not. Replace this adapter when the upstream run API exposes
 cancellable, backpressured delivery **and** independent transport settlement.
 
 The ordinary route cannot yet prove an eligible resident child on a paused

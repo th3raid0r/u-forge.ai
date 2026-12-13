@@ -100,6 +100,32 @@ struct StreamDelta {
     /// Carried in `reasoning_content` per the Lemonade SSE wire format.
     #[serde(default)]
     reasoning_content: Option<String>,
+    tool_calls: Option<Vec<ToolCallDelta>>,
+}
+
+// Rig owns tool assembly and validation. Observe only generated fragments,
+// not role, index, tool IDs or empty function placeholders.
+#[derive(Deserialize)]
+struct ToolCallDelta {
+    function: Option<FunctionDelta>,
+}
+
+#[derive(Deserialize)]
+struct FunctionDelta {
+    name: Option<String>,
+    arguments: Option<String>,
+}
+
+impl ToolCallDelta {
+    fn has_output(&self) -> bool {
+        self.function.as_ref().is_some_and(|function| {
+            function.name.as_ref().is_some_and(|name| !name.is_empty())
+                || function
+                    .arguments
+                    .as_ref()
+                    .is_some_and(|args| !args.is_empty())
+        })
+    }
 }
 
 // ── Public stream token type ──────────────────────────────────────────────────
@@ -736,7 +762,14 @@ async fn stream_response(
                     done = true;
                     allow_duplicate = event == CANONICAL_DONE;
                 }
-                SseEvent::Tokens(tokens) => {
+                SseEvent::Tokens {
+                    tokens,
+                    tool_output,
+                } => {
+                    if tool_output && matches!(publisher, StreamPublisher::Agent(_)) {
+                        anyhow::ensure!(!finished, "Tool data after final choice");
+                        semantic_seen = true;
+                    }
                     semantic_seen |= !tokens.is_empty();
                     for token in tokens {
                         match &token {
@@ -819,7 +852,10 @@ fn event_boundary(bytes: &[u8]) -> Option<(usize, usize)> {
 
 enum SseEvent {
     Done,
-    Tokens(Vec<StreamToken>),
+    Tokens {
+        tokens: Vec<StreamToken>,
+        tool_output: bool,
+    },
 }
 
 fn decode_sse_event(event: &[u8]) -> Result<SseEvent> {
@@ -842,7 +878,10 @@ fn decode_sse_event(event: &[u8]) -> Result<SseEvent> {
         }
     }
     if data.is_empty() {
-        return Ok(SseEvent::Tokens(Vec::new()));
+        return Ok(SseEvent::Tokens {
+            tokens: Vec::new(),
+            tool_output: false,
+        });
     }
     let data = data.join("\n");
     if event_name == Some("error") {
@@ -857,7 +896,13 @@ fn decode_sse_event(event: &[u8]) -> Result<SseEvent> {
         return Err(anyhow!("Lemonade streaming error: {error}"));
     }
     let mut tokens = Vec::new();
+    let mut tool_output = false;
     for choice in chunk.choices {
+        tool_output |= choice
+            .delta
+            .tool_calls
+            .as_ref()
+            .is_some_and(|calls| calls.iter().any(ToolCallDelta::has_output));
         if let Some(thinking) = choice
             .delta
             .reasoning_content
@@ -875,7 +920,10 @@ fn decode_sse_event(event: &[u8]) -> Result<SseEvent> {
     if let Some(usage) = chunk.usage {
         tokens.push(StreamToken::Usage(usage));
     }
-    Ok(SseEvent::Tokens(tokens))
+    Ok(SseEvent::Tokens {
+        tokens,
+        tool_output,
+    })
 }
 
 #[cfg(test)]
@@ -889,12 +937,16 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     pub(super) async fn mock_stream_provider(
-        writes: Vec<(std::time::Duration, &'static [u8])>,
+        writes: Vec<(std::time::Duration, &[u8])>,
         timeouts: LemonadeTimeouts,
         gpu: Option<Arc<GpuResourceManager>>,
     ) -> (LemonadeChatProvider, tokio::task::JoinHandle<()>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
+        let writes: Vec<_> = writes
+            .into_iter()
+            .map(|(delay, bytes)| (delay, bytes.to_vec()))
+            .collect();
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut request = Vec::new();
@@ -914,7 +966,7 @@ mod tests {
                 .unwrap();
             for (delay, bytes) in writes {
                 tokio::time::sleep(delay).await;
-                if socket.write_all(bytes).await.is_err() {
+                if socket.write_all(&bytes).await.is_err() {
                     break;
                 }
             }
@@ -948,7 +1000,7 @@ mod tests {
 
     fn tokens(event: &[u8]) -> Vec<StreamToken> {
         match decode_sse_event(event).unwrap() {
-            SseEvent::Tokens(tokens) => tokens,
+            SseEvent::Tokens { tokens, .. } => tokens,
             SseEvent::Done => panic!("expected tokens"),
         }
     }
@@ -1155,6 +1207,63 @@ mod tests {
             }
             assert_eq!(gpu.current_workload(), super::super::GpuWorkload::Idle);
             server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn rig_switches_to_idle_timeout_only_for_generated_tool_output() {
+        use std::time::Duration;
+        for (delta, expected) in [
+            (r#"{"role":"assistant","content":""}"#, "first token"),
+            (
+                r#"{"tool_calls":[{"index":0,"id":"call","function":{"name":"","arguments":""}}]}"#,
+                "first token",
+            ),
+            (
+                r#"{"tool_calls":[{"index":0,"function":{"name":"upsert_node"}}]}"#,
+                "stream idle",
+            ),
+            (
+                r#"{"tool_calls":[{"index":0},{"index":1,"function":{"arguments":"}"}}]}"#,
+                "stream idle",
+            ),
+        ] {
+            let first = format!(": keepalive\n\ndata: {{\"choices\":[{{\"delta\":{delta}}}]}}\n\n");
+            let timeouts = LemonadeTimeouts {
+                first_token: Duration::from_millis(200),
+                stream_idle: Duration::from_millis(100),
+                ..Default::default()
+            };
+            let (provider, server) = mock_stream_provider(
+                vec![
+                    (Duration::ZERO, first.as_bytes()),
+                    (Duration::from_secs(2), b"data: [DONE]\n\n"),
+                ],
+                timeouts,
+                None,
+            )
+            .await;
+            let cancellation = CancellationToken::new();
+            let session = provider.generation(None, &cancellation).await.unwrap();
+            let (tx, rx) = mpsc::channel(2);
+            let error = session
+                .request(&cancellation, move |wire| async move {
+                    stream_response(
+                        &provider.client,
+                        &serde_json::json!({"stream":true}),
+                        StreamPublisher::Agent(tx),
+                        wire,
+                    )
+                    .await
+                })
+                .await
+                .unwrap_err();
+            assert_eq!(rx.len(), 2, "both events must reach the Rig adapter");
+            assert!(
+                error.to_string().contains(&format!("{expected} timeout")),
+                "{error}"
+            );
+            server.abort();
         }
     }
 
