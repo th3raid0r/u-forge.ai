@@ -229,6 +229,64 @@ impl ServingAdmission {
     }
 }
 
+/// A reservation retained across separately driven ordinary service exchanges.
+/// The mutex belongs to this attempt, not the server. A cancelled caller can
+/// leave an exchange draining, but cannot start a second one on the claim.
+#[derive(Clone)]
+pub(in crate::lemonade) struct ServiceSession(std::sync::Arc<tokio::sync::Mutex<ExclusiveAttempt>>);
+
+impl ServiceSession {
+    pub(in crate::lemonade) fn new(attempt: ExclusiveAttempt) -> Self {
+        Self(std::sync::Arc::new(tokio::sync::Mutex::new(attempt)))
+    }
+
+    pub(in crate::lemonade) async fn exchange<T, F, W>(
+        &self,
+        cancellation: &CancellationToken,
+        dispatch: F,
+    ) -> InferenceResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(OnWire) -> W + Send + 'static,
+        W: Future<Output = WireOutcome<T>> + Send,
+    {
+        let mut attempt = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return Err(cancellation.error()),
+            attempt = self.0.clone().lock_owned() => attempt,
+        };
+        let (finished, result) = oneshot::channel();
+        let mut control = TransportControl {
+            finished,
+            cancellation: cancellation.clone(),
+            policy: None,
+            policy_claim: None,
+            gate: None,
+            quiescent: true,
+        };
+        // Only the transport owns the on-wire future. Drop of the waiter
+        // closes finished and selects the same bounded drain as staged calls.
+        tokio::spawn(
+            async move {
+                let outcome = OwnedTransport {
+                    control: &mut control,
+                    attempt: &mut attempt,
+                }
+                .exchange(dispatch)
+                .await;
+                drop(attempt);
+                let _ = control.finished.send(outcome);
+            }
+            .instrument(tracing::debug_span!("lemonade_service_exchange")),
+        );
+        tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => Err(cancellation.error()),
+            outcome = result => outcome.unwrap_or(Err(InferenceError::WorkerDropped)),
+        }
+    }
+}
+
 struct TransportControl<T> {
     finished: oneshot::Sender<InferenceResult<T>>,
     cancellation: CancellationToken,
