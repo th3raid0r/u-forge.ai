@@ -1228,8 +1228,10 @@ mod tests {
                 .port()
         }
 
-        async fn launch_with_dead_router() -> (Arc<EmbeddedLemonade>, FixtureProcess, Paused) {
-            let root = tempfile::tempdir().unwrap();
+        async fn launch_with_dead_router(
+            parent: &Path,
+        ) -> (Arc<EmbeddedLemonade>, FixtureProcess, Paused) {
+            let root = tempfile::tempdir_in(parent).unwrap();
             let data = root.path().to_path_buf();
             let pid_file = data.join("descendant.pid");
             std::fs::write(data.join("survive-orphan"), "").unwrap();
@@ -1262,16 +1264,43 @@ mod tests {
 
         #[tokio::test]
         async fn shutdown_retires_paused_backend_after_router_exit() {
-            let (launch, backend, _pause) = launch_with_dead_router().await;
+            let parent = tempfile::tempdir().unwrap();
+            let (launch, backend, _pause) = launch_with_dead_router(parent.path()).await;
             let router = launch.owned_router_pid().unwrap();
+            let snapshot = launch.data_root();
+            assert!(snapshot.join("lemond").is_file());
             launch.retire_isolated().await.unwrap();
             assert!(backend.exited(), "retirement returned before backend exit");
             assert!(!Path::new(&format!("/proc/{router}")).exists());
+            assert!(
+                !snapshot.exists(),
+                "a retained launcher is not a snapshot reader"
+            );
+            launch.retire_isolated().await.unwrap();
         }
 
         #[tokio::test]
         async fn shutdown_refuses_to_signal_or_confirm_a_reaped_group() {
-            let (launch, backend, _pause) = launch_with_dead_router().await;
+            let parent = tempfile::tempdir().unwrap();
+            let (launch, backend, _pause) = launch_with_dead_router(parent.path()).await;
+            let snapshot = launch.data_root().to_owned();
+            // Model a possibly-sent attempt on a fixture-local fabric, so
+            // intentionally leaving its fence cannot poison the process owner.
+            let fabric = crate::lemonade::serving_admission::ServingAdmission::fixture(
+                &launch.connection(),
+                crate::queue::admission::FabricAdmission::default(),
+            );
+            let token = CancellationToken::new();
+            let mut attempt = fabric
+                .owner()
+                .admit_exclusive(fabric.claim(), &token)
+                .await
+                .unwrap();
+            let (execution, receipt) = attempt.begin_dispatch().unwrap();
+            launch.retain_native_attempt_recovery(receipt);
+            drop(execution);
+            drop(attempt);
+            assert!(launch.has_fenced_native_attempt());
             launch
                 .child
                 .lock()
@@ -1292,6 +1321,86 @@ mod tests {
                 "must not signal after losing the leader anchor"
             );
             assert!(!launch.shutdown_complete.load(Ordering::Acquire));
+            assert!(launch.has_fenced_native_attempt());
+            drop(launch);
+            assert!(matches!(
+                fabric.owner().admit_exclusive(fabric.claim(), &token).await,
+                Err(InferenceError::FabricUncertain)
+            ));
+            assert!(
+                snapshot.join("lemond").is_file(),
+                "unconfirmed retirement lost its evidence"
+            );
+            // The fixture owns a pidfd, not authority over the unanchored group.
+            backend.kill();
+            backend.wait_for_exit().await;
+        }
+
+        #[tokio::test]
+        async fn retired_snapshot_outlives_cancelled_reader_waiter_only_until_last_use() {
+            let parent = tempfile::tempdir().unwrap();
+            let (launch, backend, _pause) = launch_with_dead_router(parent.path()).await;
+            let snapshot = launch.data_root().to_owned();
+            let artifacts = snapshot.join("lemond");
+
+            // The sibling uses a different snapshot under the same cache.
+            let (other, other_backend, _other_pause) = launch_with_dead_router(parent.path()).await;
+            let other_artifacts = other.data_root().join("lemond");
+
+            let (started, ready) = tokio::sync::oneshot::channel();
+            let (release, wait) = std::sync::mpsc::channel();
+            let (read, read_done) = tokio::sync::oneshot::channel();
+            let waiter = tokio::spawn({
+                let launch = launch.clone();
+                let artifacts = artifacts.clone();
+                async move {
+                    launch
+                        .with_snapshot_in_blocking(move || {
+                            started.send(()).unwrap();
+                            wait.recv_timeout(Duration::from_secs(10))?;
+                            read.send(std::fs::read(artifacts)).unwrap();
+                            Ok(())
+                        })
+                        .await
+                }
+            });
+            tokio::time::timeout(Duration::from_secs(3), ready)
+                .await
+                .unwrap()
+                .unwrap();
+            waiter.abort();
+            assert!(waiter.await.unwrap_err().is_cancelled());
+
+            launch.retire_isolated().await.unwrap();
+            assert!(backend.exited());
+            assert!(
+                artifacts.is_file(),
+                "the detached reader still needs its snapshot"
+            );
+            assert!(
+                launch.with_snapshot_in_blocking(|| Ok(())).await.is_err(),
+                "retired snapshot admitted a new reader"
+            );
+            assert!(other_artifacts.is_file());
+            assert!(!other_backend.exited());
+
+            release.send(()).unwrap();
+            tokio::time::timeout(Duration::from_secs(3), read_done)
+                .await
+                .unwrap()
+                .unwrap()
+                .expect("detached reader could not read its retained evidence");
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while snapshot.exists() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the snapshot survived its final reader");
+            assert!(other_artifacts.is_file());
+            assert!(!other_backend.exited());
+            other.retire_isolated().await.unwrap();
+            assert!(other_backend.exited());
         }
 
         #[tokio::test]
@@ -1299,6 +1408,7 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let data = root.path().to_path_buf();
             let in_flight = data.join("live-in-flight");
+            let snapshot = data.clone();
             std::fs::write(data.join("stall-live"), "").unwrap();
             let binary = fake_binary(&data, false, false, None);
             let port = free_port().await;
@@ -1335,6 +1445,7 @@ mod tests {
             ));
             assert!(process.exited());
             assert!(!Path::new(&format!("/proc/{router}")).exists());
+            assert!(!snapshot.exists());
         }
     }
 
