@@ -3,15 +3,14 @@
 use std::time::Instant;
 
 use anyhow::ensure;
-use serde::Deserialize;
 
 use super::{LemonadeRuntime, LemonadeRuntimeProfile, LoadedProfileKey, health_matches};
 use crate::{
     lemonade::{
-        LoadedModelEntry, ModelLoadOptions,
+        LemonadeHealth, ModelLoadOptions,
         chat::direct_admission::DirectTrust,
         client::LemonadeHttpClient,
-        load::{build_llamacpp_args, load_chat_acknowledged},
+        load::load_chat_acknowledged,
         serving_admission::transport::{OnWire, OwnedTransport, WireOutcome},
         unload::unload_chat_acknowledged,
     },
@@ -28,21 +27,15 @@ pub(in crate::lemonade) struct DirectProfile {
 
 impl DirectProfile {
     pub(in crate::lemonade) fn new(profile: &LemonadeRuntimeProfile) -> anyhow::Result<Self> {
-        let (mut key, mut options) = profile.loaded_key_and_options()?;
+        let (key, options) = profile.loaded_key_and_options()?;
         ensure!(
-            key.recipe == "llamacpp" && key.backend.as_deref() == Some("cpu"),
+            key.recipe == "llamacpp" && profile.backend.as_deref() == Some("cpu"),
             "staged chat supports only the pinned CPU llama.cpp route"
         );
         ensure!(
             !key.model_id.is_empty(),
             "staged chat requires an exact model ID"
         );
-        options.llamacpp_backend = Some("cpu".into());
-        key.load_options.llamacpp_backend = options.llamacpp_backend.clone();
-        // Compare what /load actually sends, including generated (u)batch
-        // arguments. Otherwise a warm, same-context profile could mask a
-        // changed load configuration.
-        key.load_options.llamacpp_args = build_llamacpp_args(&options);
         let checkpoint = key
             .checkpoint
             .clone()
@@ -77,7 +70,7 @@ impl DirectProfile {
         let mut unloaded = false;
         if let Some(previous) = previous
             && previous != self.key.model_id
-            && health.is_resident(&previous)
+            && health.is_model_loaded(&previous)
         {
             session
                 .exchange(|wire| {
@@ -124,7 +117,7 @@ impl DirectProfile {
             // not a wildcard health match. Verify residency, route identity and
             // all explicit options before publishing a key or sending chat.
             let health = session.prepare(checked_health(client, trust)).await?;
-            if !health.is_resident(&self.key.model_id) {
+            if !health.is_model_loaded(&self.key.model_id) {
                 runtime.set_direct_model(None);
             }
             if !health_matches(&health.all_models_loaded, &self.key) {
@@ -160,7 +153,7 @@ impl DirectProfile {
                 "retained native chat profile changed",
             ));
         }
-        if companion.is_some_and(|model| !health.is_resident(model)) {
+        if companion.is_some_and(|model| !health.is_model_loaded(model)) {
             return Err(InferenceError::CapabilityUnavailable {
                 capability: "co-resident native CPU embedding profile",
             });
@@ -193,32 +186,15 @@ impl LemonadeRuntime {
     }
 }
 
-// A missing residency list is not an authoritative empty list on this route.
-#[derive(Deserialize)]
-struct DirectHealth {
-    status: String,
-    version: String,
-    all_models_loaded: Vec<LoadedModelEntry>,
-}
-
-impl DirectHealth {
-    fn is_resident(&self, model: &str) -> bool {
-        self.all_models_loaded
-            .iter()
-            .any(|entry| entry.model_name == model)
-    }
-}
-
 async fn checked_health(
     client: &LemonadeHttpClient,
     trust: &DirectTrust,
-) -> InferenceResult<DirectHealth> {
+) -> InferenceResult<LemonadeHealth> {
     trust.check_router().map_err(InferenceError::provider)?;
-    let health: DirectHealth = client
-        .get_json("/health")
+    let health = LemonadeHealth::fetch_with_client(client)
         .await
         .map_err(|error| InferenceError::classify_timeout(error, TimeoutClass::ModelActivation))?;
-    if health.status != "ok" || health.version != ROUTER_VERSION {
+    if health.version.as_deref() != Some(ROUTER_VERSION) {
         return Err(InferenceError::provider(
             "unsupported Lemonade router version for staged chat",
         ));

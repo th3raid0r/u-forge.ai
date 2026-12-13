@@ -102,7 +102,6 @@ pub struct GraphAgent {
     hq_queue: Option<Arc<InferenceQueue>>,
     base_prompt: String,
     tool_guidance: String,
-    schema: Option<u_forge_core::SchemaDefinition>,
     tool_definition_tokens: TokenEstimate,
 }
 
@@ -130,7 +129,6 @@ impl GraphAgent {
         system_prompt: impl Into<String>,
     ) -> anyhow::Result<Self> {
         let base_prompt: String = system_prompt.into();
-        let schema = graph.merged_schema_definition()?;
 
         let tool_guidance = "\
 ## Tool-use guidelines
@@ -153,7 +151,6 @@ impl GraphAgent {
             hq_queue,
             base_prompt,
             tool_guidance,
-            schema,
             tool_definition_tokens: budget::estimate_tool_definitions(&tool_definitions),
         })
     }
@@ -243,7 +240,7 @@ impl GraphAgent {
             .join("\n");
         budget::BudgetController::new(
             params.budget.clone(),
-            self.schema.clone(),
+            self.graph.ontology(),
             self.base_prompt.clone(),
             guidance.to_owned(),
             user_message.to_string(),

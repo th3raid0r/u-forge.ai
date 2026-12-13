@@ -67,8 +67,8 @@ pub use lemonade::{
 };
 pub use mutation::{GraphChange, GraphMutation};
 pub use schema::{
-    EdgeTypeSchema, ObjectTypeSchema, PropertyIssue, PropertySchema, PropertyType,
-    SchemaDefinition, SchemaIngestion, SchemaManager, SchemaStats, ValidationResult,
+    EdgeTypeSchema, EffectiveOntology, ObjectTypeSchema, PropertyIssue, PropertySchema,
+    PropertyType, SchemaDefinition, SchemaIngestion, SchemaManager, SchemaStats, ValidationResult,
 };
 pub use search::{
     ConnectedNode, HybridSearchConfig, MatchedChunk, NodeSearchResult, SearchResponse,
@@ -641,6 +641,11 @@ impl KnowledgeGraph {
         self.schema_manager.clone()
     }
 
+    /// Snapshot the active ontology without I/O or a lock held by the caller.
+    pub fn ontology(&self) -> Arc<EffectiveOntology> {
+        self.schema_manager.ontology()
+    }
+
     /// Validate `object` against its registered schema.
     pub async fn validate_object(&self, object: &ObjectMetadata) -> Result<ValidationResult> {
         self.schema_manager.validate_object(object).await
@@ -700,35 +705,6 @@ impl KnowledgeGraph {
     /// Names of all schemas currently persisted.
     pub fn list_schemas(&self) -> Result<Vec<String>> {
         self.schema_manager.list_schemas()
-    }
-
-    /// Merge every persisted schema into one virtual definition.
-    ///
-    /// The agent consumes this structured form so bounded summaries select
-    /// whole object and edge records instead of slicing serialized text.
-    pub fn merged_schema_definition(&self) -> Result<Option<crate::schema::SchemaDefinition>> {
-        let names = self.storage.list_schemas()?;
-        if names.is_empty() {
-            return Ok(None);
-        }
-
-        // Merge all schemas into one virtual SchemaDefinition for the summary.
-        let mut merged = crate::schema::SchemaDefinition::new(
-            "merged".to_string(),
-            "0.0.0".to_string(),
-            String::new(),
-        );
-        for name in &names {
-            if let Ok(Some(schema)) = self.storage.get_schema(name) {
-                for (k, v) in schema.object_types {
-                    merged.object_types.insert(k, v);
-                }
-                for (k, v) in schema.edge_types {
-                    merged.edge_types.insert(k, v);
-                }
-            }
-        }
-        Ok(Some(merged))
     }
 }
 

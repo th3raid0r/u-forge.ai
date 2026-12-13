@@ -21,6 +21,102 @@ fn profile(model: &str) -> LemonadeRuntimeProfile {
         .with_backend_profile("llamacpp", None, None)
 }
 
+#[test]
+fn device_requirement_is_the_whole_reported_set_not_one_worker_slot() {
+    for (required, reported, matches) in [
+        ("gpu|npu", "gpu|npu", true),
+        ("gpu|npu", " npu  gpu ", true),
+        ("gpu npu", "npu | gpu", true),
+        ("gpu|npu", "gpu", false),
+        ("gpu", "gpu|npu", false),
+        ("gpu", "gpu npu", false),
+        ("gpu", "gpu unknown", false),
+        ("gpu", "gpu|", false),
+        ("gpu", "gpu", true),
+        ("cpu", "cpu", true),
+        ("npu", "npu", true),
+        ("npu", "", false),
+        ("npu", "none", false),
+        ("future", "future", false),
+    ] {
+        let requested = profile("A").with_backend_profile("llamacpp", None, Some(required.into()));
+        let (key, _) = requested.loaded_key_and_options().unwrap();
+        let mut row: LoadedModelEntry = serde_json::from_value(json!({
+            "model_name":"A", "recipe":"llamacpp"
+        }))
+        .unwrap();
+        assert!(!health_matches(std::slice::from_ref(&row), &key));
+        row.device = reported.into();
+        assert_eq!(
+            health_matches(&[row], &key),
+            matches,
+            "{required} vs {reported}"
+        );
+    }
+}
+
+#[test]
+fn effective_options_and_unambiguous_serving_evidence_are_required_for_reuse() {
+    let mut requested = profile("A")
+        .with_checkpoint("org/story:Q4")
+        .with_backend_profile("llamacpp", Some("cpu".into()), Some("cpu".into()));
+    requested.load_options = ModelLoadOptions {
+        ctx_size: Some(4096),
+        batch_size: Some(512),
+        ubatch_size: Some(256),
+        llamacpp_args: Some("--flash-attn on".into()),
+        ..Default::default()
+    };
+    let (key, options) = requested.loaded_key_and_options().unwrap();
+    let request = serde_json::to_value(LoadRequest::for_recipe("A", "llamacpp", &options)).unwrap();
+    assert_eq!(request["llamacpp_backend"], "cpu");
+    assert_eq!(
+        request["llamacpp_args"],
+        "--flash-attn on --ubatch-size 256 --batch-size 512"
+    );
+
+    let row = json!({
+        "model_name":"A", "recipe":"llamacpp", "checkpoint":"org/story:Q4", "device":"cpu",
+        "status":"ready", "loaded":true, "backend_alive":true, "backend_health":"ready",
+        "recipe_options":{"n_ctx":4096, "backend":"cpu","llamacpp_args":request["llamacpp_args"]}
+    });
+    let live: LoadedModelEntry = serde_json::from_value(row.clone()).unwrap();
+    assert!(health_matches(std::slice::from_ref(&live), &key));
+    assert!(!health_matches(&[live.clone(), live], &key));
+    // A legacy spelling must not mask malformed or contradictory options.
+    for (field, value) in [
+        ("ctx_size", json!("4096")),
+        ("context_size", json!(2048)),
+        ("llamacpp_backend", json!(false)),
+    ] {
+        let mut ambiguous = row.clone();
+        ambiguous["recipe_options"][field] = value;
+        assert!(
+            !health_matches(&[serde_json::from_value(ambiguous).unwrap()], &key),
+            "{field}"
+        );
+    }
+    for (field, stale) in [
+        ("/model_name", json!("B")),
+        ("/checkpoint", json!("org/story:Q8")),
+        ("/recipe", json!("flm")),
+        ("/status", json!("evicting")),
+        ("/loaded", json!(false)),
+        ("/backend_alive", json!(false)),
+        ("/backend_health", json!("error")),
+        ("/recipe_options/n_ctx", json!(2048)),
+        ("/recipe_options/backend", json!("vulkan")),
+        ("/recipe_options/llamacpp_args", json!("--flash-attn on")),
+    ] {
+        let mut changed = row.clone();
+        *changed.pointer_mut(field).unwrap() = stale;
+        assert!(
+            !health_matches(&[serde_json::from_value(changed).unwrap()], &key),
+            "{field}"
+        );
+    }
+}
+
 async fn fixture() -> (TcpListener, Arc<LemonadeRuntime>) {
     fixture_with_admin(None).await
 }
@@ -47,6 +143,18 @@ async fn reply(
     body: &str,
     missing: usize,
 ) -> Value {
+    let admin = path == "/internal/aliases";
+    reply_as(listener, path, status, body, missing, admin).await
+}
+
+async fn reply_as(
+    listener: &TcpListener,
+    path: &str,
+    status: &str,
+    body: &str,
+    missing: usize,
+    admin: bool,
+) -> Value {
     let (mut socket, _) = listener.accept().await.unwrap();
     let mut bytes = Vec::new();
     let request = loop {
@@ -55,7 +163,7 @@ async fn reply(
             let headers = String::from_utf8_lossy(&bytes[..end]);
             assert_eq!(headers.split_whitespace().nth(1).unwrap(), path);
             let headers = headers.to_ascii_lowercase();
-            let credential = if path == "/internal/aliases" {
+            let credential = if admin {
                 "authorization: bearer admin"
             } else {
                 "authorization: bearer ordinary"
@@ -90,6 +198,293 @@ const ALIASES: &str =
 const ACK: &str =
     r#"{"status":"success","model_name":"A","recipe":"llamacpp","checkpoint":"org/story:Q4"}"#;
 const WARM: &str = r#"{"status":"ok","all_models_loaded":[{"model_name":"A","recipe":"llamacpp","checkpoint":"org/story:Q4","device":"cpu","recipe_options":{"llamacpp_backend":"cpu"}}]}"#;
+
+async fn cold_then_warm(
+    profile: &LemonadeRuntimeProfile,
+    expected_load: Value,
+    recipe_options: Value,
+) -> LoadedProfileKey {
+    timeout(WAIT, async {
+        let (listener, runtime) = fixture_with_admin(Some("admin")).await;
+        let ack = json!({
+            "status":"success", "model_name":profile.model_id,
+            "recipe":profile.recipe, "checkpoint":profile.checkpoint
+        });
+        let resident = json!({
+            "status":"ok", "version":"2026.50.10", "all_models_loaded":[{
+                "model_name":profile.model_id, "recipe":profile.recipe, "type":"llm",
+                "device":profile.device, "checkpoint":profile.checkpoint,
+                "status":"ready", "loaded":true, "backend_alive":true, "backend_health":"ready",
+                "recipe_options":recipe_options
+            }]
+        })
+        .to_string();
+        let (cold, load) = tokio::join!(runtime.activate(profile), async {
+            health(&listener, COLD).await;
+            aliases(&listener, r#"{"aliases":[]}"#).await;
+            no_registration(&listener, &profile.model_id).await;
+            let admin = expected_load.get("llamacpp_args").is_some();
+            let load = reply_as(&listener, "/v1/load", "200 OK", &ack.to_string(), 0, admin).await;
+            health(&listener, &resident).await;
+            load
+        });
+        assert!(cold.unwrap());
+        assert_eq!(load, expected_load);
+        // Only one more health read is served. A duplicate POST cannot succeed.
+        let (warm, ()) = tokio::join!(runtime.activate(profile), health(&listener, &resident));
+        assert!(!warm.unwrap());
+        runtime.active_profile().unwrap()
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn pinned_cpu_gguf_reuses_generated_and_explicit_engine_options() {
+    let mut cpu = profile("Gemma-4-E4B-it-GGUF")
+        .with_checkpoint("org/Gemma-4-E4B-it-GGUF:Q4_K_M")
+        .with_backend_profile("llamacpp", Some("cpu".into()), Some("cpu".into()));
+    cpu.load_options.ctx_size = Some(4096);
+    let reasoning =
+        cpu.clone()
+            .with_reasoning(ReasoningPolicy::Enabled, ReasoningControl::Reload, true);
+    let mut explicit = cpu.clone();
+    explicit.load_options.llamacpp_args = Some("--threads 4 --parallel 2".into());
+    for (requested, sent, effective) in [
+        (cpu, "--ubatch-size 4096", "--ubatch-size 4096 --parallel 1"),
+        (
+            reasoning,
+            r#"--chat-template-kwargs '{"enable_thinking":true}' --ubatch-size 4096"#,
+            r#"--chat-template-kwargs '{"enable_thinking":true}' --ubatch-size 4096 --parallel 1"#,
+        ),
+        (
+            explicit,
+            "--threads 4 --parallel 2 --ubatch-size 4096",
+            "--threads 4 --parallel 2 --ubatch-size 4096",
+        ),
+    ] {
+        cold_then_warm(
+            &requested,
+            json!({
+                "model_name":requested.model_id, "ctx_size":4096,
+                "llamacpp_backend":"cpu", "llamacpp_args":sent
+            }),
+            json!({
+                "ctx_size":4096, "llamacpp_backend":"cpu",
+                "merge_args":true, "llamacpp_args":effective
+            }),
+        )
+        .await;
+    }
+}
+
+#[test]
+fn pinned_parallel_default_cannot_mask_conflicting_or_missing_options() {
+    let mut requested = profile("A");
+    requested.load_options.ctx_size = Some(4096);
+    let matches = |profile: &LemonadeRuntimeProfile, args: &str, merge: bool| {
+        let (key, _) = profile.loaded_key_and_options().unwrap();
+        let row = serde_json::from_value(json!({
+            "model_name":"A", "recipe":"llamacpp",
+            "recipe_options":{"ctx_size":4096, "merge_args":merge, "llamacpp_args":args}
+        }))
+        .unwrap();
+        health_matches(&[row], &key)
+    };
+    for stale in [
+        "--ubatch-size 4096",
+        "--ubatch-size 4096 --parallel 2",
+        "--ubatch-size 4096 --parallel 1 -np 2",
+        "--ubatch-size 2048 --parallel 1",
+        "--parallel 1",
+        "--ubatch-size 4096 --threads 8 --parallel 1",
+    ] {
+        assert!(!matches(&requested, stale, true), "{stale}");
+    }
+    assert!(matches(&requested, "--ubatch-size 4096", false));
+    assert!(!matches(
+        &requested,
+        "--ubatch-size 4096 --parallel 1",
+        false
+    ));
+    let reasoning =
+        requested
+            .clone()
+            .with_reasoning(ReasoningPolicy::Enabled, ReasoningControl::Reload, true);
+    assert!(!matches(
+        &reasoning,
+        r#"--chat-template-kwargs '{"enable_thinking":false}' --ubatch-size 4096 --parallel 1"#,
+        true
+    ));
+    for explicit in [
+        "--parallel 2",
+        "--parallel=2",
+        "-np 2",
+        "-np=2",
+        "'-np' 2",
+        "--threads 4 --parallel 1",
+    ] {
+        requested.load_options.llamacpp_args = Some(explicit.into());
+        let exact = format!("{explicit} --ubatch-size 4096");
+        assert!(matches(&requested, &exact, true));
+        assert!(!matches(&requested, &format!("{exact} --parallel 1"), true));
+    }
+    requested.load_options.ctx_size = None;
+    requested.load_options.llamacpp_args = Some(String::new());
+    assert!(matches(&requested, "--parallel 1", true));
+    assert!(!matches(&requested, "--parallel 2", true));
+}
+
+#[tokio::test]
+async fn pinned_loom_reuses_fixed_context_without_losing_the_application_budget() {
+    let mut loom = profile("gemma-4-E4B-it-Loom")
+        .with_checkpoint("org/gemma-4-E4B-it-Loom")
+        .with_backend_profile("loom", None, Some("gpu".into()));
+    loom.load_options.ctx_size = Some(4096);
+    let key = cold_then_warm(
+        &loom,
+        json!({"model_name":loom.model_id}),
+        json!({"loom_args":"", "merge_args":true}),
+    )
+    .await;
+    assert_eq!(key.load_options.ctx_size, None);
+    assert_eq!(loom.load_options.ctx_size, Some(4096));
+}
+
+#[test]
+fn configurable_recipes_still_require_context_evidence() {
+    for recipe in ["gufo", "flm", "llamacpp"] {
+        let mut configurable = profile("A").with_backend_profile(recipe, None, None);
+        configurable.load_options.ctx_size = Some(4096);
+        let (key, _) = configurable.loaded_key_and_options().unwrap();
+        let mut row = LoadedModelEntry {
+            model_name: "A".into(),
+            recipe: recipe.into(),
+            recipe_options: json!({"ctx_size":4096}),
+            ..Default::default()
+        };
+        if recipe == "llamacpp" {
+            row.recipe_options["llamacpp_args"] = json!("--ubatch-size 4096 --parallel 1");
+        }
+        assert!(health_matches(std::slice::from_ref(&row), &key), "{recipe}");
+        row.recipe_options
+            .as_object_mut()
+            .unwrap()
+            .remove("ctx_size");
+        assert!(!health_matches(&[row], &key), "{recipe}");
+    }
+}
+
+#[tokio::test]
+async fn combined_profile_reuses_only_complete_live_evidence() {
+    timeout(WAIT, async {
+        let (listener, runtime) = fixture().await;
+        let requested = profile("A").with_backend_profile("combined", None, Some("gpu|npu".into()));
+        let row = |status: &str, device: &str| {
+            json!({
+                "status": status, "all_models_loaded": [{
+                    "model_name":"A", "recipe":"combined", "device":device
+                }]
+            })
+            .to_string()
+        };
+        for (status, device, load) in [
+            ("ok", "gpu|npu", false),
+            ("ok", "gpu", true),
+            ("degraded", "gpu|npu", true),
+            ("ok", "npu gpu", false),
+        ] {
+            let (attempt, ()) = tokio::join!(runtime.acquire(&requested), async {
+                health(&listener, &row(status, device)).await;
+                if load {
+                    let body = reply(
+                        &listener,
+                        "/v1/load",
+                        "200 OK",
+                        r#"{"status":"success","model_name":"A","recipe":"combined"}"#,
+                        0,
+                    )
+                    .await;
+                    assert_eq!(body, json!({"model_name":"A"}));
+                    health(&listener, &row("ok", "npu|gpu")).await;
+                }
+            });
+            let lease = attempt.unwrap();
+            assert_eq!(lease.reload_performed, load);
+            assert_eq!(lease.degraded_authority.is_some(), status == "degraded");
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn acknowledgement_is_not_proof_of_replacement() {
+    timeout(WAIT, async {
+        let requested = profile("A").with_backend_profile(
+            "llamacpp",
+            Some("vulkan".into()),
+            Some("gpu".into()),
+        );
+        let gpu = WARM
+            .replace(r#""device":"cpu""#, r#""device":"gpu""#)
+            .replace(
+                r#""llamacpp_backend":"cpu""#,
+                r#""llamacpp_backend":"vulkan""#,
+            );
+        for after in [
+            WARM,
+            B,
+            r#"{"status":"ok"}"#,
+            &gpu.replace("ok", "degraded"),
+        ] {
+            let (listener, runtime) = fixture().await;
+            let (attempt, ()) = tokio::join!(runtime.acquire(&requested), async {
+                health(&listener, WARM).await;
+                let load = reply(&listener, "/v1/load", "200 OK", ACK, 0).await;
+                assert_eq!(load, json!({"model_name":"A","llamacpp_backend":"vulkan"}));
+                health(&listener, after).await;
+            });
+            assert!(attempt.is_err(), "{after}");
+            assert!(runtime.active_profile().is_none());
+            // The POST settled. A subsequent caller can use new evidence;
+            // neither an extra POST nor a fresh serving owner is required.
+            let (warm, ()) = tokio::join!(runtime.activate(&requested), health(&listener, &gpu));
+            assert!(!warm.unwrap());
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn cancelling_post_load_verification_never_publishes_or_loads_twice() {
+    timeout(WAIT, async {
+        let (listener, runtime) = fixture().await;
+        let target =
+            profile("A").with_backend_profile("llamacpp", Some("cpu".into()), Some("cpu".into()));
+        let cancellation = CancellationToken::new();
+        let (attempt, ()) = tokio::join!(
+            runtime.acquire_with_cancellation(&target, &cancellation),
+            async {
+                health(&listener, COLD).await;
+                reply(&listener, "/v1/load", "200 OK", ACK, 0).await;
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0u8; 15];
+                socket.read_exact(&mut request).await.unwrap();
+                assert_eq!(&request, b"GET /v1/health ");
+                assert!(runtime.active_profile().is_none());
+                cancellation.cancel();
+            }
+        );
+        assert!(matches!(attempt, Err(InferenceError::Cancelled)));
+        assert!(runtime.active_profile().is_none());
+        let (warm, ()) = tokio::join!(runtime.activate(&target), health(&listener, WARM));
+        assert!(!warm.unwrap());
+    })
+    .await
+    .unwrap();
+}
 
 async fn aliases(listener: &TcpListener, body: &str) {
     reply(listener, "/internal/aliases", "200 OK", body, 0).await;
@@ -127,6 +522,7 @@ async fn cold_picker_alias_reuses_and_releases_only_the_canonical_slot() {
             no_registration(&listener, "A").await;
             let request = reply(&listener, "/v1/load", "200 OK", ACK, 0).await;
             assert_eq!(request["model_name"], "story");
+            health(&listener, WARM).await;
         });
         assert!(cold.unwrap());
         assert_eq!(runtime.active_profile().unwrap().model_id, "A");
@@ -161,6 +557,7 @@ async fn cold_picker_alias_reuses_and_releases_only_the_canonical_slot() {
                 0,
             )
             .await;
+            health(&listener, B).await;
         });
         assert!(switched.unwrap());
         assert_eq!(runtime.active_profile().unwrap().model_id, "B");
@@ -206,6 +603,7 @@ async fn registered_picker_reuses_public_health_and_releases_the_canonical_slot(
                 let ack = ACK.replace("\"A\"", &format!("\"{reply_name}\""));
                 let request = reply(&listener, "/v1/load", "200 OK", &ack, 0).await;
                 assert_eq!(request["model_name"], selected);
+                health(&listener, &warm).await;
             });
             assert!(cold.unwrap());
             assert_eq!(runtime.active_profile().unwrap().model_id, "user.Writer");
@@ -241,6 +639,7 @@ async fn registered_picker_reuses_public_health_and_releases_the_canonical_slot(
                     0,
                 )
                 .await;
+                health(&listener, B).await;
             });
             assert!(switched.unwrap());
         }
@@ -459,6 +858,7 @@ async fn raced_eviction_only_retires_the_correlated_slot() {
                     )
                     .await;
                     assert_eq!(load["model_name"], "B");
+                    health(&listener, B).await;
                 }
             });
             if name == "A" {
@@ -509,6 +909,7 @@ async fn complete_backend_argument_refusal_allows_a_permitted_load() {
             )
             .await;
             assert_eq!(request, json!({"model_name":"B"}));
+            health(&listener, B).await;
         });
         assert!(result.unwrap());
         assert_eq!(runtime.active_profile().unwrap().model_id, "B");

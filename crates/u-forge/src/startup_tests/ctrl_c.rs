@@ -4,7 +4,7 @@ use super::*;
 use gpui::AppContext;
 use std::{
     fs,
-    io::{self, BufRead, BufReader},
+    io::{BufRead, BufReader},
     os::unix::fs::PermissionsExt,
     process::Command,
     time::Instant,
@@ -158,23 +158,20 @@ fn router(port: u16) {
     const MODEL: &str = "Gemma-4-E4B-it-GGUF";
     let with_chat = std::env::var("FIXTURE_EXIT").unwrap() == "interrupt";
     let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
+    let mut loaded = None;
     for stream in listener.incoming() {
         let mut socket = BufReader::new(stream.unwrap());
         let mut headers = String::new();
         while !headers.ends_with("\r\n\r\n") {
             assert_ne!(socket.read_line(&mut headers).unwrap(), 0);
         }
-        if let Some(length) = headers
+        let length = headers
             .lines()
             .filter_map(|line| line.split_once(':'))
             .find_map(|(key, value)| key.eq_ignore_ascii_case("content-length").then_some(value))
-        {
-            let length = length.trim().parse().unwrap();
-            assert_eq!(
-                io::copy(&mut (&mut socket).take(length), &mut io::sink()).unwrap(),
-                length
-            );
-        }
+            .map_or(0, |value| value.trim().parse().unwrap());
+        let mut body = vec![0; length];
+        socket.read_exact(&mut body).unwrap();
         let mut fields = headers.split_whitespace();
         let method = fields.next().unwrap();
         let path = fields.next().unwrap();
@@ -202,8 +199,18 @@ fn router(port: u16) {
                 chunk("ready", None),
                 chunk("", Some("stop"))
             )
+        } else if path == "/v1/health"
+            && let Some(row) = &loaded
+        {
+            serde_json::json!({"status":"ok", "all_models_loaded":[row]}).to_string()
         } else if with_chat && path == "/v1/load" {
             assert_eq!(method, "POST");
+            let mut options: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(options["model_name"].take(), MODEL);
+            loaded = Some(serde_json::json!({
+                "model_name": MODEL, "recipe": "llamacpp", "type": "llm",
+                "checkpoint": MODEL, "device": "cpu", "recipe_options": options
+            }));
             serde_json::json!({
                 "status": "success", "model_name": MODEL, "recipe": "llamacpp", "checkpoint": MODEL
             })

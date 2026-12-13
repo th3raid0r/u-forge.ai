@@ -16,6 +16,14 @@ use u_forge_core::{
 
 use super::{ToolError, validation};
 
+/// Include the existing binding so the model can choose the corresponding
+/// rules when the same object label appears in several namespaces.
+fn append_binding(output: &mut String, binding: Option<&str>) {
+    if let Some(name) = binding {
+        output.push_str(&format!("  Schema binding: {name:?}\n"));
+    }
+}
+
 /// Format a single [`NodeSearchResult`] into LLM-readable text.
 fn format_node_result(result: &NodeSearchResult, index: usize) -> String {
     let mut s = String::new();
@@ -28,6 +36,7 @@ fn format_node_result(result: &NodeSearchResult, index: usize) -> String {
         result.score,
         result.sources.label()
     ));
+    append_binding(&mut s, result.node.schema_name.as_deref());
     if let Some(desc) = result.node.get_property("description") {
         s.push_str(&format!("  Description: {desc}\n"));
     }
@@ -172,6 +181,7 @@ impl Tool for FtsSearchTool {
                         meta.object_type,
                         obj_id
                     ));
+                    append_binding(&mut output, meta.schema_name.as_deref());
                     let chunk_refs = chunks.iter().map(String::as_str).collect::<Vec<_>>();
                     if let Some(summary) = first_matched_search_content(&chunk_refs) {
                         output.push_str(&format!("  Matched content: {summary}\n"));

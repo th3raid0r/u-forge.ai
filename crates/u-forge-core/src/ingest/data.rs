@@ -20,7 +20,7 @@
 use crate::KnowledgeGraph;
 use crate::queue::CancellationToken;
 use crate::schema::validation::{NormalizationPolicy, normalize_object_properties};
-use crate::schema::{EdgeTypeSchema, ObjectTypeSchema, PropertyIssue};
+use crate::schema::{EffectiveOntology, ObjectTypeSchema, PropertyIssue};
 use crate::types::*;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -74,17 +74,13 @@ pub struct DataIngestion<'a> {
     dropped_property_diagnostics: BTreeMap<String, ImportDiagnosticSummary>,
     reused_object_diagnostics: BTreeMap<String, ImportDiagnosticSummary>,
     diagnostic_records: Vec<ImportDiagnosticRecord>,
-    schema_cache: Option<ImportSchemaCache>,
+    ontology: Arc<EffectiveOntology>,
 }
 
 #[derive(Debug, Default)]
 struct ImportDiagnosticSummary {
     count: usize,
     items: Vec<String>,
-}
-
-struct ImportSchemaCache {
-    schemas: Vec<(String, Arc<crate::schema::SchemaDefinition>)>,
 }
 
 #[derive(Default)]
@@ -189,7 +185,7 @@ impl<'a> DataIngestion<'a> {
             dropped_property_diagnostics: BTreeMap::new(),
             reused_object_diagnostics: BTreeMap::new(),
             diagnostic_records: Vec::new(),
-            schema_cache: None,
+            ontology: graph.ontology(),
         }
     }
 
@@ -262,6 +258,8 @@ impl<'a> DataIngestion<'a> {
         self.stats.nodes_parsed = nodes.len();
         self.stats.edges_parsed = edges.len();
 
+        // One read-only snapshot for both phases, refreshed for every import.
+        self.ontology = self.graph.ontology();
         let mut name_to_candidates = HashMap::new();
         let mut source_id_to_candidates = HashMap::new();
         let mut id_to_type = HashMap::new();
@@ -273,8 +271,7 @@ impl<'a> DataIngestion<'a> {
             &mut source_id_to_candidates,
             &mut id_to_type,
             cancellation,
-        )
-        .await?;
+        )?;
         let object_phase_duration_ms = object_phase_start.elapsed().as_millis() as u64;
         let relationship_phase_start = Instant::now();
         self.create_relationships(
@@ -284,8 +281,7 @@ impl<'a> DataIngestion<'a> {
             &id_to_type,
             &mut name_resolution_cache,
             cancellation,
-        )
-        .await?;
+        )?;
         let relationship_phase_duration_ms = relationship_phase_start.elapsed().as_millis() as u64;
         let diagnostics_start = Instant::now();
         cancellation.check_cancelled()?;
@@ -312,7 +308,7 @@ impl<'a> DataIngestion<'a> {
         &self.stats
     }
 
-    async fn create_objects(
+    fn create_objects(
         &mut self,
         nodes: Vec<JsonEntry>,
         name_to_candidates: &mut HashMap<String, Vec<ResolutionCandidate>>,
@@ -407,28 +403,26 @@ impl<'a> DataIngestion<'a> {
                 }
 
                 let properties_json = compact_json_object(&properties);
-                let object_metadata = match self
-                    .create_object_by_type(&source_id, &node_type, &properties)
-                    .await
-                {
-                    Ok(metadata) => metadata,
-                    Err(e) => {
-                        let error = e.to_string();
-                        self.record_object_validation_drop(
-                            format!("object:{node_type}"),
-                            format!("{name}: {error}; properties={properties_json}"),
-                        );
-                        warn!(
-                            source_id,
-                            object_type = node_type,
-                            object_name = name,
-                            error,
-                            properties = %properties_json,
-                            "Skipping object that failed schema validation"
-                        );
-                        continue;
-                    }
-                };
+                let object_metadata =
+                    match self.create_object_by_type(&source_id, &node_type, &properties) {
+                        Ok(metadata) => metadata,
+                        Err(e) => {
+                            let error = e.to_string();
+                            self.record_object_validation_drop(
+                                format!("object:{node_type}"),
+                                format!("{name}: {error}; properties={properties_json}"),
+                            );
+                            warn!(
+                                source_id,
+                                object_type = node_type,
+                                object_name = name,
+                                error,
+                                properties = %properties_json,
+                                "Skipping object that failed schema validation"
+                            );
+                            continue;
+                        }
+                    };
                 cancellation.check_cancelled()?;
 
                 existing_by_type_name
@@ -566,7 +560,7 @@ impl<'a> DataIngestion<'a> {
         Ok(())
     }
 
-    async fn create_relationships(
+    fn create_relationships(
         &mut self,
         edges: Vec<JsonEntry>,
         name_to_candidates: &HashMap<String, Vec<ResolutionCandidate>>,
@@ -605,9 +599,7 @@ impl<'a> DataIngestion<'a> {
 
                 match (from_id, to_id) {
                     (Some(fid), Some(tid)) => {
-                        if let Err(e) = self
-                            .validate_import_edge(&edge_type, fid, tid, id_to_type)
-                            .await
+                        if let Err(e) = self.validate_import_edge(&edge_type, fid, tid, id_to_type)
                         {
                             let source_type = self
                                 .node_type_for_id(fid, id_to_type)?
@@ -956,12 +948,7 @@ impl<'a> DataIngestion<'a> {
         {
             let mut qualified_candidates =
                 self.candidates_for_name(name, name_to_candidates, name_resolution_cache);
-            let qualifier_is_known = self
-                .graph
-                .get_schema_manager()
-                .all_object_type_names()
-                .iter()
-                .any(|known| known == object_type)
+            let qualifier_is_known = self.ontology.object(object_type, None).is_some()
                 || qualified_candidates
                     .iter()
                     .any(|candidate| candidate.object_type == object_type);
@@ -1013,21 +1000,20 @@ impl<'a> DataIngestion<'a> {
         candidates
     }
 
-    async fn validate_import_edge(
-        &mut self,
+    fn validate_import_edge(
+        &self,
         edge_type: &str,
         from_id: ObjectId,
         to_id: ObjectId,
         id_to_type: &HashMap<ObjectId, String>,
     ) -> Result<()> {
-        let (schema_match, schema_loaded) = self.schema_for_edge_type(edge_type).await?;
-        if schema_loaded && schema_match.is_none() {
-            bail!("Unknown edge type '{edge_type}'. Load its schema before importing data.");
-        }
-
-        let Some((_, edge_schema)) = schema_match else {
+        if self.ontology.is_empty() {
             return Ok(());
+        }
+        let Some(selected) = self.ontology.edge(edge_type) else {
+            bail!("Unknown edge type '{edge_type}'. Load its schema before importing data.");
         };
+        let edge_schema = selected.definition;
 
         let source_type = self
             .node_type_for_id(from_id, id_to_type)?
@@ -1061,25 +1047,7 @@ impl<'a> DataIngestion<'a> {
         Ok(())
     }
 
-    async fn schema_for_edge_type(
-        &mut self,
-        edge_type: &str,
-    ) -> Result<(Option<(String, EdgeTypeSchema)>, bool)> {
-        let cache = self.import_schema_cache().await?;
-        let schema_loaded = !cache.schemas.is_empty();
-        for (schema_name, schema) in &cache.schemas {
-            if let Some(edge_schema) = schema.edge_types.get(edge_type) {
-                return Ok((
-                    Some((schema_name.clone(), edge_schema.clone())),
-                    schema_loaded,
-                ));
-            }
-        }
-
-        Ok((None, schema_loaded))
-    }
-
-    async fn create_object_by_type(
+    fn create_object_by_type(
         &mut self,
         source_id: &str,
         node_type: &str,
@@ -1093,8 +1061,9 @@ impl<'a> DataIngestion<'a> {
             .unwrap_or("")
             .to_string();
 
-        let (schema_match, schema_loaded) = self.schema_for_object_type(node_type).await?;
-        if schema_loaded && schema_match.is_none() {
+        let ontology = self.ontology.clone();
+        let schema_match = ontology.object(node_type, None);
+        if !ontology.is_empty() && schema_match.is_none() {
             bail!("Unknown object type '{node_type}'. Load its schema before importing data.");
         }
         let use_original_type = schema_match.is_some();
@@ -1116,11 +1085,9 @@ impl<'a> DataIngestion<'a> {
             }
         };
 
-        let schema_name = schema_match
-            .as_ref()
-            .map(|(schema_name, _)| schema_name.clone());
-        let properties = if let Some((_, schema)) = schema_match {
-            self.filter_schema_properties(node_type, &name, &schema, properties)?
+        let schema_name = schema_match.as_ref().map(|s| s.schema.name.clone());
+        let properties = if let Some(selected) = schema_match {
+            self.filter_schema_properties(node_type, &name, selected.definition, properties)?
         } else {
             let mut properties = properties.clone();
             // Store source id for future dedup without depending on name stability
@@ -1136,49 +1103,6 @@ impl<'a> DataIngestion<'a> {
         let mut object = builder.build();
         object.schema_name = schema_name;
         Ok(object)
-    }
-
-    async fn schema_for_object_type(
-        &mut self,
-        node_type: &str,
-    ) -> Result<(Option<(String, ObjectTypeSchema)>, bool)> {
-        let cache = self.import_schema_cache().await?;
-        let schema_loaded = !cache.schemas.is_empty();
-        for (schema_name, schema) in &cache.schemas {
-            if let Some(object_schema) = schema.object_types.get(node_type) {
-                return Ok((
-                    Some((schema_name.clone(), object_schema.clone())),
-                    schema_loaded,
-                ));
-            }
-        }
-
-        Ok((None, schema_loaded))
-    }
-
-    async fn import_schema_cache(&mut self) -> Result<&ImportSchemaCache> {
-        if self.schema_cache.is_none() {
-            let schema_manager = self.graph.get_schema_manager();
-            let mut schema_names = schema_manager.list_schemas()?;
-            schema_names.sort_by_key(|name| match name.as_str() {
-                "imported_schemas" => (0, name.clone()),
-                "default" => (1, name.clone()),
-                _ => (2, name.clone()),
-            });
-
-            let mut schemas = Vec::with_capacity(schema_names.len());
-            for schema_name in schema_names {
-                let schema = schema_manager.load_schema(&schema_name).await?;
-                schemas.push((schema_name, schema));
-            }
-
-            self.schema_cache = Some(ImportSchemaCache { schemas });
-        }
-
-        Ok(self
-            .schema_cache
-            .as_ref()
-            .expect("schema_cache is populated above"))
     }
 
     fn node_type_for_id(

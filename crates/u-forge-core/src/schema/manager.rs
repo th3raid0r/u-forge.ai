@@ -2,8 +2,8 @@ use super::validation::{
     NormalizationPolicy, PropertyIssue, normalize_object_properties, normalize_property_value,
 };
 use super::{
-    EdgeTypeSchema, ObjectTypeSchema, PropertySchema, SchemaDefinition, ValidationError,
-    ValidationErrorType, ValidationResult, ValidationWarning,
+    EdgeTypeSchema, EffectiveOntology, ObjectTypeSchema, PropertySchema, SchemaDefinition,
+    ValidationError, ValidationErrorType, ValidationResult, ValidationWarning,
 };
 use crate::graph::KnowledgeGraphStorage;
 use crate::types::{Edge, ObjectMetadata};
@@ -11,14 +11,14 @@ use anyhow::{Result, bail};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+#[cfg(test)]
 use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Schema manager for validating objects and managing schemas at runtime
 pub struct SchemaManager {
     storage: Arc<KnowledgeGraphStorage>,
-    /// Cache for compiled schemas to avoid repeated database lookups
-    schema_cache: Arc<RwLock<HashMap<String, Arc<SchemaDefinition>>>>,
+    ontology: RwLock<Arc<EffectiveOntology>>,
 }
 
 impl SchemaManager {
@@ -32,26 +32,27 @@ impl SchemaManager {
             .collect();
         Ok(Self {
             storage,
-            schema_cache: Arc::new(RwLock::new(schemas)),
+            ontology: RwLock::new(Arc::new(EffectiveOntology::new(schemas))),
         })
     }
 
-    /// Load a schema from storage or create default if it doesn't exist
-    pub async fn load_schema(&self, name: &str) -> Result<Arc<SchemaDefinition>> {
-        // Check cache first
-        if let Some(schema) = self.schema_cache.read().get(name) {
-            return Ok(schema.clone());
-        }
+    /// Retaining this snapshot never blocks schema replacement or deletion.
+    pub fn ontology(&self) -> Arc<EffectiveOntology> {
+        self.ontology.read().clone()
+    }
 
-        // Try to load from storage
-        match self.storage.get_schema(name)? {
-            Some(schema) => {
-                let schema_arc = Arc::new(schema);
-                self.schema_cache
-                    .write()
-                    .insert(name.to_string(), schema_arc.clone());
-                Ok(schema_arc)
-            }
+    fn publish(&self, name: &str, schema: Option<Arc<SchemaDefinition>>) {
+        let mut current = self.ontology.write();
+        *current = Arc::new(current.replacing(name, schema));
+    }
+
+    /// Load a schema from storage or create default if it doesn't exist.
+    pub async fn load_schema(&self, name: &str) -> Result<Arc<SchemaDefinition>> {
+        if let Some(schema) = self.ontology().schema(name) {
+            return Ok(schema);
+        }
+        let schema = match self.storage.get_schema(name)? {
+            Some(schema) => schema,
             None => {
                 // Create default schema if it doesn't exist
                 let default_schema = if name == "default" {
@@ -63,34 +64,37 @@ impl SchemaManager {
                         format!("Auto-generated schema for {}", name),
                     )
                 };
-
-                self.save_schema(&default_schema)?;
-                let schema_arc = Arc::new(default_schema);
-                self.schema_cache
-                    .write()
-                    .insert(name.to_string(), schema_arc.clone());
-                Ok(schema_arc)
+                self.storage.save_schema(&default_schema)?;
+                default_schema
             }
-        }
+        };
+        let schema = Arc::new(schema);
+        self.publish(name, Some(schema.clone()));
+        Ok(schema)
     }
 
     /// Save a schema to storage and update cache
     pub fn save_schema(&self, schema: &SchemaDefinition) -> Result<()> {
         self.storage.save_schema(schema)?;
-
-        // Update cache
-        self.schema_cache
-            .write()
-            .insert(schema.name.clone(), Arc::new(schema.clone()));
-
+        self.publish(&schema.name, Some(Arc::new(schema.clone())));
         Ok(())
     }
 
     /// Validate an object against its schema
     pub async fn validate_object(&self, object: &ObjectMetadata) -> Result<ValidationResult> {
-        // This convenience path validates against the named default schema.
-        let schema = self.load_schema("default").await?;
-        self.validate_object_with_schema(object, &schema)
+        // Preserve this convenience API's default bootstrap in an empty world.
+        let ontology = self.validation_ontology().await?;
+        let selected = ontology.object(&object.object_type, object.schema_name.as_deref());
+        self.validate_object_type(object, selected.map(|s| s.definition))
+    }
+
+    async fn validation_ontology(&self) -> Result<Arc<EffectiveOntology>> {
+        let ontology = self.ontology();
+        if !ontology.is_empty() {
+            return Ok(ontology);
+        }
+        self.load_schema("default").await?;
+        Ok(self.ontology())
     }
 
     /// Validate an object against a specific schema
@@ -99,10 +103,16 @@ impl SchemaManager {
         object: &ObjectMetadata,
         schema: &SchemaDefinition,
     ) -> Result<ValidationResult> {
-        let mut result = ValidationResult::valid();
+        self.validate_object_type(object, schema.object_types.get(&object.object_type))
+    }
 
-        // Check if object type exists in schema
-        let object_schema = match schema.object_types.get(&object.object_type) {
+    fn validate_object_type(
+        &self,
+        object: &ObjectMetadata,
+        definition: Option<&ObjectTypeSchema>,
+    ) -> Result<ValidationResult> {
+        let mut result = ValidationResult::valid();
+        let object_schema = match definition {
             Some(schema) => schema,
             None => {
                 result.add_error(ValidationError {
@@ -147,8 +157,14 @@ impl SchemaManager {
         source_object: &ObjectMetadata,
         target_object: &ObjectMetadata,
     ) -> Result<ValidationResult> {
-        let schema = self.load_schema("default").await?;
-        self.validate_edge_with_schema(edge, source_object, target_object, &schema)
+        let ontology = self.validation_ontology().await?;
+        let selected = ontology.edge(edge.edge_type.as_str());
+        self.validate_edge_type(
+            edge,
+            source_object,
+            target_object,
+            selected.map(|s| s.definition),
+        )
     }
 
     /// Validate an edge against a specific schema
@@ -159,12 +175,24 @@ impl SchemaManager {
         target_object: &ObjectMetadata,
         schema: &SchemaDefinition,
     ) -> Result<ValidationResult> {
+        self.validate_edge_type(
+            edge,
+            source_object,
+            target_object,
+            schema.edge_types.get(edge.edge_type.as_str()),
+        )
+    }
+
+    fn validate_edge_type(
+        &self,
+        edge: &Edge,
+        source_object: &ObjectMetadata,
+        target_object: &ObjectMetadata,
+        definition: Option<&EdgeTypeSchema>,
+    ) -> Result<ValidationResult> {
         let mut result = ValidationResult::valid();
-
         let edge_type_str = edge.edge_type.as_str();
-
-        // Check if edge type exists in schema
-        let edge_schema = match schema.edge_types.get(edge_type_str) {
+        let edge_schema = match definition {
             Some(schema) => schema,
             None => {
                 result.add_warning(ValidationWarning {
@@ -259,40 +287,9 @@ impl SchemaManager {
         schema_name: &str,
         type_name: &str,
     ) -> Option<ObjectTypeSchema> {
-        self.schema_cache
-            .read()
-            .get(schema_name)
-            .and_then(|s| s.object_types.get(type_name).cloned())
-    }
-
-    /// Resolve an object type from the loaded schema cache in deterministic
-    /// precedence order. An explicit `schema_name` wins, followed by imported
-    /// schemas, the built-in default, and then any other schema by name.
-    fn cached_schema_for_object_type(
-        &self,
-        object_type: &str,
-        schema_name: Option<&str>,
-    ) -> Option<Arc<SchemaDefinition>> {
-        let cache = self.schema_cache.read();
-        if let Some(name) = schema_name {
-            return cache
-                .get(name)
-                .filter(|schema| schema.object_types.contains_key(object_type))
-                .cloned();
-        }
-
-        let mut names = cache.keys().cloned().collect::<Vec<_>>();
-        names.sort_by_key(|name| match name.as_str() {
-            "imported_schemas" => (0, name.clone()),
-            "default" => (1, name.clone()),
-            _ => (2, name.clone()),
-        });
-        names.into_iter().find_map(|name| {
-            cache
-                .get(&name)
-                .filter(|schema| schema.object_types.contains_key(object_type))
-                .cloned()
-        })
+        self.ontology()
+            .object(type_name, Some(schema_name))
+            .map(|s| s.definition.clone())
     }
 
     /// Strict synchronous validation for mutation boundaries.
@@ -300,11 +297,12 @@ impl SchemaManager {
     /// Worlds without definitions intentionally accept schema-less writes.
     /// Otherwise, unknown types and undeclared properties are hard errors.
     pub fn validate_object_cached_strict(&self, object: &ObjectMetadata) -> Result<()> {
-        if self.schema_cache.read().is_empty() {
+        let ontology = self.ontology();
+        if ontology.is_empty() {
             return Ok(());
         }
-        let schema = self
-            .cached_schema_for_object_type(&object.object_type, object.schema_name.as_deref())
+        let selected = ontology
+            .object(&object.object_type, object.schema_name.as_deref())
             .ok_or_else(|| {
                 anyhow::anyhow!(
                     "Unknown object type '{}' for loaded schemas",
@@ -316,7 +314,7 @@ impl SchemaManager {
             .as_object()
             .ok_or_else(|| anyhow::anyhow!("Object properties must be a JSON object"))?;
         let normalization = normalize_object_properties(
-            &schema.object_types[&object.object_type],
+            selected.definition,
             properties,
             NormalizationPolicy::STRICT,
         );
@@ -338,33 +336,18 @@ impl SchemaManager {
         source: &ObjectMetadata,
         target: &ObjectMetadata,
     ) -> Result<()> {
-        let cache = self.schema_cache.read();
-        if cache.is_empty() {
+        let ontology = self.ontology();
+        if ontology.is_empty() {
             return Ok(());
         }
-        let mut names = cache.keys().cloned().collect::<Vec<_>>();
-        names.sort_by_key(|name| match name.as_str() {
-            "imported_schemas" => (0, name.clone()),
-            "default" => (1, name.clone()),
-            _ => (2, name.clone()),
-        });
-        let schema = names
-            .into_iter()
-            .find_map(|name| {
-                cache
-                    .get(&name)
-                    .filter(|schema| schema.edge_types.contains_key(edge.edge_type.as_str()))
-                    .cloned()
-            })
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "Unknown edge type '{}' for loaded schemas",
-                    edge.edge_type.as_str()
-                )
-            })?;
-        drop(cache);
-
-        let validation = self.validate_edge_with_schema(edge, source, target, &schema)?;
+        let selected = ontology.edge(edge.edge_type.as_str()).ok_or_else(|| {
+            anyhow::anyhow!(
+                "Unknown edge type '{}' for loaded schemas",
+                edge.edge_type.as_str()
+            )
+        })?;
+        let validation =
+            self.validate_edge_type(edge, source, target, Some(selected.definition))?;
         if !validation.valid {
             let messages = validation
                 .errors
@@ -373,10 +356,7 @@ impl SchemaManager {
                 .collect::<Vec<_>>();
             bail!("Edge validation failed: {}", messages.join("; "));
         }
-        let edge_schema = schema
-            .edge_types
-            .get(edge.edge_type.as_str())
-            .expect("edge schema was selected above");
+        let edge_schema = selected.definition;
         let unknown = edge
             .metadata
             .keys()
@@ -394,40 +374,22 @@ impl SchemaManager {
 
     /// Check whether `type_name` is a valid object type in any cached schema.
     pub fn is_valid_object_type(&self, type_name: &str) -> bool {
-        let cache = self.schema_cache.read();
-        cache
-            .values()
-            .any(|s| s.object_types.contains_key(type_name))
+        self.ontology().object(type_name, None).is_some()
     }
 
     /// Check whether `edge_name` is a valid edge type in any cached schema.
     pub fn is_valid_edge_type(&self, edge_name: &str) -> bool {
-        let cache = self.schema_cache.read();
-        cache.values().any(|s| s.edge_types.contains_key(edge_name))
+        self.ontology().edge(edge_name).is_some()
     }
 
     /// Return a sorted list of all object type names across every cached schema.
     pub fn all_object_type_names(&self) -> Vec<String> {
-        let cache = self.schema_cache.read();
-        let mut names: Vec<String> = cache
-            .values()
-            .flat_map(|s| s.object_types.keys().cloned())
-            .collect();
-        names.sort();
-        names.dedup();
-        names
+        self.ontology().object_names().map(str::to_owned).collect()
     }
 
     /// Return a sorted list of all edge type names across every cached schema.
     pub fn all_edge_type_names(&self) -> Vec<String> {
-        let cache = self.schema_cache.read();
-        let mut names: Vec<String> = cache
-            .values()
-            .flat_map(|s| s.edge_types.keys().cloned())
-            .collect();
-        names.sort();
-        names.dedup();
-        names
+        self.ontology().edge_names().map(str::to_owned).collect()
     }
 
     /// List all available schemas
@@ -437,13 +399,13 @@ impl SchemaManager {
 
     /// Only after the graph reset commits, before notifying observers.
     pub(crate) fn forget_cleared_schemas(&self) {
-        self.schema_cache.write().clear();
+        *self.ontology.write() = Arc::default();
     }
 
     /// Delete a schema
     pub fn delete_schema(&self, name: &str) -> Result<()> {
         self.storage.delete_schema(name)?;
-        self.schema_cache.write().remove(name);
+        self.publish(name, None);
         Ok(())
     }
 
@@ -493,31 +455,42 @@ impl SchemaManager {
     /// - [`PropertyIssue::InvalidEnum`] — string not in the enum's allowed list
     /// - [`PropertyIssue::ValidationFailed`] — length, range, regex, or allowed-value failure
     ///
-    /// Returns an empty vec only when no authoritative schema is cached yet.
+    /// This is the unbound lookup, as for a new object.
     pub fn validate_and_coerce_properties(
         &self,
         object_type: &str,
         properties: &mut serde_json::Map<String, Value>,
     ) -> Vec<PropertyIssue> {
-        if self.schema_cache.read().is_empty() {
+        self.preflight_properties(object_type, None, properties)
+    }
+
+    /// Editor/tool preflight keeps the same binding as the final write.
+    pub fn preflight_properties(
+        &self,
+        object_type: &str,
+        binding: Option<&str>,
+        properties: &mut serde_json::Map<String, Value>,
+    ) -> Vec<PropertyIssue> {
+        let ontology = self.ontology();
+        if ontology.is_empty() {
             return vec![];
         }
-        let type_schema = match self.cached_schema_for_object_type(object_type, None) {
-            Some(schema) => schema
-                .object_types
-                .get(object_type)
-                .cloned()
-                .expect("schema was selected for this object type"),
-            None => {
-                return vec![PropertyIssue::UnknownObjectType {
-                    object_type: object_type.to_string(),
-                    valid: self.all_object_type_names(),
-                }];
-            }
+        let Some(selected) = ontology.object(object_type, binding) else {
+            let valid = ontology
+                .object_names()
+                .filter(|name| ontology.object(name, binding).is_some())
+                .map(str::to_owned)
+                .collect();
+            return vec![PropertyIssue::UnknownObjectType {
+                object_type: object_type.to_string(),
+                valid,
+            }];
         };
-
-        let normalization =
-            normalize_object_properties(&type_schema, properties, NormalizationPolicy::PREFLIGHT);
+        let normalization = normalize_object_properties(
+            selected.definition,
+            properties,
+            NormalizationPolicy::PREFLIGHT,
+        );
         *properties = normalization.normalized;
         normalization.errors
     }

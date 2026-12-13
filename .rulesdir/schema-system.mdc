@@ -13,14 +13,19 @@ pairs.
 
 - `crates/u-forge-core/src/schema/definition.rs` owns
   `SchemaDefinition`, object/property/edge schemas, and validation types.
-- `crates/u-forge-core/src/schema/manager.rs` persists schemas and caches them
-  in a `parking_lot::RwLock<HashMap<...>>`.
+- `crates/u-forge-core/src/schema/manager.rs` persists schemas and publishes
+  immutable snapshots indexed by `schema/ontology.rs`.
 - `crates/u-forge-core/src/schema/ingestion.rs` reads `.schema.json` files,
   strips the external `add_` action prefix, and derives edge schemas from
   properties that declare `relationship` metadata.
-- `KnowledgeGraph::merged_schema_definition()` is the structured union used by
-  the agent. Request-bounded prompt selection happens in
-  `u-forge-agent::budget`, not in `SchemaManager`.
+- `KnowledgeGraph::ontology()` is the synchronous selection boundary. Use
+  `object(label, schema_name.as_deref())` for existing metadata. An explicit
+  binding never falls back. Unbound objects and edges use the first defining
+  namespace: `imported_schemas`, `default`, then other names in lexical order.
+- Capture one view per draft, import or Assistant run. Request-bounded
+  selection belongs to `u-forge-agent::budget`: keep all alternative bindings
+  of a label in one record, not a union of properties. The graph revalidates
+  writes against the current view.
 
 `SchemaManager::save_schema` is synchronous. Some higher-level validation and
 registration methods remain async because they load persisted schema state;
@@ -97,7 +102,7 @@ context; no valid-looking subset is silently loaded.
 
 One pure recursive normalizer governs property types, nested requiredness,
 length/range/regex/allowed-value rules, and deterministic structured issues.
-Cache lookup stays in `SchemaManager`; callers select policy rather than
+Definition lookup stays in `EffectiveOntology`; callers select policy rather than
 forking validation logic:
 
 - strict graph mutation permits no coercion and treats unknown fields as errors;
@@ -108,7 +113,8 @@ forking validation logic:
 - the general warning-oriented validation API retains unknown fields as
   warnings.
 
-`SchemaManager::validate_and_coerce_properties` mutates successful primitive
+Use `SchemaManager::preflight_properties` with the node's binding for edits.
+The unbound helper `validate_and_coerce_properties` mutates successful primitive
 coercions in place and returns missing required fields, unknown types or
 properties, type mismatches, invalid enum values, and validation-rule failures.
 Callers must consume the issues; invoking the helper and discarding them
