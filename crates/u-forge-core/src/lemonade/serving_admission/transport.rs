@@ -16,7 +16,7 @@ use super::ServingAdmission;
 use crate::{
     queue::{
         CancellationToken, InferenceError, InferenceResult,
-        admission::{AttemptRecovery, EmbeddingOrigin, ExclusiveAttempt},
+        admission::{AttemptRecovery, AwaitedChatSearch, EmbeddingOrigin, ExclusiveAttempt},
     },
     routing_activation::{
         AdmittedProfile, HandoffFailed, PossiblySentRoute, PreparedRoute, ProfileGeneration,
@@ -88,7 +88,7 @@ impl ServingAdmission {
     pub(crate) async fn run_owned_exclusive<T: Send + 'static>(
         &self,
         cancellation: &CancellationToken,
-        drive: impl for<'a> FnOnce(&'a mut OwnedTransport<T>) -> BoxFuture<'a, InferenceResult<T>>
+        drive: impl for<'a> FnOnce(&'a mut OwnedTransport<'_, T>) -> BoxFuture<'a, InferenceResult<T>>
         + Send
         + 'static,
     ) -> InferenceResult<T> {
@@ -100,7 +100,7 @@ impl ServingAdmission {
         &self,
         cancellation: &CancellationToken,
         policy: Option<PolicyDispatch>,
-        drive: impl for<'a> FnOnce(&'a mut OwnedTransport<T>) -> BoxFuture<'a, InferenceResult<T>>
+        drive: impl for<'a> FnOnce(&'a mut OwnedTransport<'_, T>) -> BoxFuture<'a, InferenceResult<T>>
         + Send
         + 'static,
     ) -> InferenceResult<T> {
@@ -114,7 +114,7 @@ impl ServingAdmission {
         &self,
         origin: EmbeddingOrigin,
         cancellation: &CancellationToken,
-        drive: impl for<'a> FnOnce(&'a mut OwnedTransport<T>) -> BoxFuture<'a, InferenceResult<T>>
+        drive: impl for<'a> FnOnce(&'a mut OwnedTransport<'_, T>) -> BoxFuture<'a, InferenceResult<T>>
         + Send
         + 'static,
     ) -> InferenceResult<T> {
@@ -127,7 +127,7 @@ impl ServingAdmission {
         origin: EmbeddingOrigin,
         cancellation: &CancellationToken,
         policy: Option<PolicyDispatch>,
-        drive: impl for<'a> FnOnce(&'a mut OwnedTransport<T>) -> BoxFuture<'a, InferenceResult<T>>
+        drive: impl for<'a> FnOnce(&'a mut OwnedTransport<'_, T>) -> BoxFuture<'a, InferenceResult<T>>
         + Send
         + 'static,
     ) -> InferenceResult<T> {
@@ -140,7 +140,7 @@ impl ServingAdmission {
         embedding: Option<EmbeddingOrigin>,
         cancellation: &CancellationToken,
         policy: Option<PolicyDispatch>,
-        drive: impl for<'a> FnOnce(&'a mut OwnedTransport<T>) -> BoxFuture<'a, InferenceResult<T>>
+        drive: impl for<'a> FnOnce(&'a mut OwnedTransport<'_, T>) -> BoxFuture<'a, InferenceResult<T>>
         + Send
         + 'static,
     ) -> InferenceResult<T> {
@@ -167,26 +167,29 @@ impl ServingAdmission {
                     active_on_grant = u8::from(admission.is_ok()), wait_us = started.elapsed().as_micros() as u64,
                     "Lemonade embedding admission");
             }
-            let attempt = match admission {
+            let mut attempt = match admission {
                 Ok(attempt) => attempt,
                 Err(error) => {
                     let _ = finished.send(Err(error));
                     return;
                 }
             };
-            let mut session = OwnedTransport {
-                finished, cancellation: driver_token, attempt, policy, policy_claim: None,
+            let mut control = TransportControl {
+                finished, cancellation: driver_token, policy, policy_claim: None,
                 quiescent: true,
             };
-            let outcome = drive(&mut session).await;
+            let outcome = drive(&mut OwnedTransport {
+                control: &mut control,
+                attempt: &mut attempt,
+            }).await;
             // Publish once, after updating admission, if the client is still
             // here. Cancellation is reported independently by the waiter.
-            drop(session.attempt);
-            if session.quiescent && let Some(claim) = session.policy_claim.take() {
+            drop(attempt);
+            if control.quiescent && let Some(claim) = control.policy_claim.take() {
                 claim.confirm_completion();
             }
-            drop(session.policy_claim);
-            let _ = session.finished.send(outcome);
+            drop(control.policy_claim);
+            let _ = control.finished.send(outcome);
         }.instrument(tracing::debug_span!("lemonade_transport")));
         let outcome = tokio::select! {
             biased;
@@ -198,18 +201,48 @@ impl ServingAdmission {
     }
 }
 
-pub(crate) struct OwnedTransport<T> {
+struct TransportControl<T> {
     finished: oneshot::Sender<InferenceResult<T>>,
     cancellation: CancellationToken,
-    attempt: ExclusiveAttempt,
     policy: Option<PolicyDispatch>,
     policy_claim: Option<PossiblySentRoute>,
     quiescent: bool,
 }
 
-impl<T> OwnedTransport<T> {
+pub(crate) struct OwnedTransport<'a, T> {
+    control: &'a mut TransportControl<T>,
+    attempt: &'a mut ExclusiveAttempt,
+}
+
+pub(in crate::lemonade) struct AwaitedChatTransport<'a, T> {
+    control: &'a mut TransportControl<T>,
+    child: AwaitedChatSearch<'a>,
+}
+
+impl<T> AwaitedChatTransport<'_, T> {
+    pub(in crate::lemonade) fn transport(&mut self) -> OwnedTransport<'_, T> {
+        OwnedTransport {
+            control: self.control,
+            attempt: self.child.attempt(),
+        }
+    }
+}
+
+impl<T> OwnedTransport<'_, T> {
     pub(crate) fn awaiting_policy_handoff(&self) -> bool {
-        self.policy.is_some()
+        self.control.policy.is_some()
+    }
+
+    pub(in crate::lemonade) fn cancellation(&self) -> CancellationToken {
+        self.control.cancellation.clone()
+    }
+
+    pub(in crate::lemonade) fn check_resumable(&self) -> InferenceResult<()> {
+        self.control.cancellation.check_cancelled()?;
+        if self.control.finished.is_closed() {
+            return Err(InferenceError::Cancelled);
+        }
+        self.attempt.check_unfenced()
     }
 
     pub(crate) async fn prepare<U>(
@@ -218,8 +251,8 @@ impl<T> OwnedTransport<T> {
     ) -> InferenceResult<U> {
         tokio::select! {
             biased;
-            _ = self.cancellation.cancelled() => Err(self.cancellation.error()),
-            _ = self.finished.closed() => Err(InferenceError::Cancelled),
+            _ = self.control.cancellation.cancelled() => Err(self.control.cancellation.error()),
+            _ = self.control.finished.closed() => Err(InferenceError::Cancelled),
             ready = read_only => ready,
         }
     }
@@ -231,14 +264,51 @@ impl<T> OwnedTransport<T> {
     where
         Wire: Future<Output = WireOutcome<U>>,
     {
-        let Self {
+        self.exchange_inner(dispatch, false).await
+    }
+
+    /// Unlike a load or any other settled exchange, an acknowledged, successful
+    /// chat turn can make this reservation lendable. Only the pinned chat
+    /// adapter may use this with its validated, correlated wire terminal.
+    pub(in crate::lemonade) async fn exchange_chat_turn<U, Wire>(
+        &mut self,
+        dispatch: impl FnOnce(OnWire) -> Wire,
+    ) -> InferenceResult<U>
+    where
+        Wire: Future<Output = WireOutcome<U>>,
+    {
+        self.exchange_inner(dispatch, true).await
+    }
+
+    pub(in crate::lemonade) fn awaited_chat_search(
+        &mut self,
+    ) -> InferenceResult<AwaitedChatTransport<'_, T>> {
+        self.control.cancellation.check_cancelled()?;
+        if self.control.finished.is_closed() {
+            return Err(InferenceError::Cancelled);
+        }
+        Ok(AwaitedChatTransport {
+            control: self.control,
+            child: self.attempt.try_awaited_chat_search()?,
+        })
+    }
+
+    async fn exchange_inner<U, Wire>(
+        &mut self,
+        dispatch: impl FnOnce(OnWire) -> Wire,
+        chat_turn: bool,
+    ) -> InferenceResult<U>
+    where
+        Wire: Future<Output = WireOutcome<U>>,
+    {
+        let attempt = &mut self.attempt;
+        let TransportControl {
             finished,
             cancellation,
-            attempt,
             policy,
             policy_claim,
             quiescent,
-        } = self;
+        } = &mut *self.control;
         let (execution, recovery) = {
             // Readiness can win select while cancellation or receiver drop is
             // racing on another thread. Order cancellation against arming under
@@ -307,7 +377,11 @@ impl<T> OwnedTransport<T> {
         }; // Tear down the local exchange before settling (or fencing) execution.
         let result = match outcome {
             WireOutcome::TrustedCompletion(result) => {
-                execution.confirm_quiescent();
+                if chat_turn && result.is_ok() {
+                    execution.confirm_chat_terminal();
+                } else {
+                    execution.confirm_quiescent();
+                }
                 *quiescent = true;
                 result
             }

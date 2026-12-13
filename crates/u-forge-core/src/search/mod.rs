@@ -67,6 +67,8 @@
 //! - Neither search path returns results → returns an empty `Vec` (not an error).
 
 mod pipeline;
+#[cfg(target_os = "linux")]
+pub(crate) use pipeline::execute_native_awaited;
 mod sanitize;
 
 pub use sanitize::fts5_sanitize;

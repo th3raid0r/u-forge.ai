@@ -123,7 +123,7 @@ impl DirectTrust {
         &self,
         client: &LemonadeHttpClient,
         key: &LoadedProfileKey,
-        proof: Option<BoundBackend>,
+        proof: Option<&BoundBackend>,
     ) -> InferenceResult<()> {
         match self {
             Self::Owned(owned) => async {

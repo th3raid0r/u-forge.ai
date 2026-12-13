@@ -62,7 +62,7 @@ impl DirectProfile {
     pub(in crate::lemonade) async fn activate<T>(
         &self,
         runtime: &LemonadeRuntime,
-        session: &mut OwnedTransport<T>,
+        session: &mut OwnedTransport<'_, T>,
         trust: &DirectTrust,
         client: &LemonadeHttpClient,
     ) -> InferenceResult<bool> {
@@ -146,6 +146,26 @@ impl DirectProfile {
 impl DirectProfile {
     pub(in crate::lemonade) fn key(&self) -> &LoadedProfileKey {
         &self.key
+    }
+
+    pub(in crate::lemonade) async fn verify_resident(
+        &self,
+        trust: &DirectTrust,
+        client: &LemonadeHttpClient,
+        companion: Option<&str>,
+    ) -> InferenceResult<()> {
+        let health = checked_health(client, trust).await?;
+        if !health_matches(&health.all_models_loaded, &self.key) {
+            return Err(InferenceError::provider(
+                "retained native chat profile changed",
+            ));
+        }
+        if companion.is_some_and(|model| !health.is_resident(model)) {
+            return Err(InferenceError::CapabilityUnavailable {
+                capability: "co-resident native CPU embedding profile",
+            });
+        }
+        Ok(())
     }
 }
 

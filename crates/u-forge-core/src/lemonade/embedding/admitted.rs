@@ -297,7 +297,7 @@ impl AdmittedEmbedding {
 
     async fn pin<Final: Send>(
         &self,
-        sequence: &mut OwnedTransport<Final>,
+        sequence: &mut OwnedTransport<'_, Final>,
         may_activate: bool,
     ) -> InferenceResult<BackendPin> {
         let Some(identity) = &self.identity else {
@@ -392,9 +392,62 @@ impl AdmittedEmbedding {
             .await
     }
 
+    pub(in crate::lemonade) fn is_native_standard_for(
+        &self,
+        connection: &Arc<LemonadeConnection>,
+    ) -> bool {
+        if !Arc::ptr_eq(&self.target.connection, connection) {
+            return false;
+        }
+        // The isolated pilot binds only its attested, fixed standard
+        // companion. Do not bring staged HQ or unrelated queues into a turn.
+        match &self.target.router {
+            Some(http) => self.routing.is_some() && http.router.launcher.is_isolated(),
+            None => cfg!(test),
+        }
+    }
+
+    pub(in crate::lemonade) fn model(&self) -> &str {
+        &self.target.model
+    }
+
+    /// Only called by the owning native chat driver, on its borrowed child
+    /// sequence. Never load, queue, retry, or take the companion policy gate.
+    pub(in crate::lemonade) async fn awaited_resident_query<Final: Send>(
+        &self,
+        sequence: &mut OwnedTransport<'_, Final>,
+        text: String,
+    ) -> InferenceResult<Vec<f32>> {
+        let _retirement = self.target.retirement_guard()?;
+        self.singleton(sequence, text, false).await
+    }
+
+    #[cfg(test)]
+    pub(in crate::lemonade) fn fixture(
+        connection: Arc<LemonadeConnection>,
+        serving: ServingAdmission,
+        model: &str,
+    ) -> Self {
+        Self {
+            target: Arc::new(Target {
+                connection,
+                serving,
+                model: model.into(),
+                checkpoint: "private/fixture".into(),
+                options: ModelLoadOptions::default(),
+                router: None,
+            }),
+            dimensions: 1,
+            identity: None,
+            generation: ProfileGeneration(NEXT_GENERATION.fetch_add(1, Ordering::Relaxed)),
+            routing: None,
+            fixture_space: Some(EmbeddingSpace::fixture(model, 1)),
+        }
+    }
+
     async fn singleton<Final: Send>(
         &self,
-        sequence: &mut OwnedTransport<Final>,
+        sequence: &mut OwnedTransport<'_, Final>,
         text: String,
         may_activate: bool,
     ) -> InferenceResult<Vec<f32>> {
@@ -499,7 +552,10 @@ impl Target {
         }
     }
 
-    async fn load<Final: Send>(&self, sequence: &mut OwnedTransport<Final>) -> InferenceResult<()> {
+    async fn load<Final: Send>(
+        &self,
+        sequence: &mut OwnedTransport<'_, Final>,
+    ) -> InferenceResult<()> {
         let body = serde_json::to_value(LoadRequest::for_recipe(
             &self.model,
             "llamacpp",
@@ -567,7 +623,7 @@ impl Target {
 
     async fn vectors<Final: Send>(
         &self,
-        sequence: &mut OwnedTransport<Final>,
+        sequence: &mut OwnedTransport<'_, Final>,
         kind: ExchangeRoute,
         texts: Vec<String>,
         pin: BackendPin,
@@ -602,7 +658,7 @@ impl Target {
 
     async fn exchange<T: Send, Final: Send>(
         &self,
-        sequence: &mut OwnedTransport<Final>,
+        sequence: &mut OwnedTransport<'_, Final>,
         kind: ExchangeRoute,
         body: &(impl Serialize + Sync),
         credential: Credential,

@@ -83,6 +83,7 @@ help:
 	@printf '%s\n' '  make test-owned-embedding        Run private cached CPU embedding proof (see BUILD.md)'
 	@printf '%s\n' '  make test-desktop-cpu-chat       Run private cached desktop CPU routing proof (see BUILD.md)'
 	@printf '%s\n' '  make test-desktop-cpu-embedding  Run the combined private cached desktop CPU proof'
+	@printf '%s\n' '  make test-native-cpu-turn-seam  Test the staged CPU chat/search seam offline'
 	@printf '%s\n' '  make test-isolated-retirement    Test exact retirement and snapshot lifetime offline'
 
 build:
@@ -143,6 +144,11 @@ test-desktop-cpu-embedding: test-isolated-retirement
 	$(call run_tests,desktop private CPU chat and embeddings,bash scripts/test-desktop-cpu-chat.sh $(CARGO) test --offline --locked -p u-forge-core -p u-forge --lib desktop_native_cpu_embedding -- --ignored --test-threads=1)
 	$(call run_tests,native CPU embedding qualification,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --lib lemonade::cpu_chat::standard::tests)
 	$(call run_tests,joint mode and embedding admission,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --lib lemonade::embedding::admitted::tests::joint_tests)
+
+.PHONY: test-native-cpu-turn-seam
+test-native-cpu-turn-seam:
+	$(call run_tests,native CPU awaited search seam,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --lib lemonade::chat::direct_admission::tests::awaited -- --test-threads=$(TEST_THREADS))
+	$(call run_tests,owned admission,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --lib queue::admission -- --test-threads=$(TEST_THREADS))
 
 .PHONY: test-isolated-retirement
 test-isolated-retirement:

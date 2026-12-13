@@ -464,18 +464,62 @@ impl ExclusiveAttempt {
     pub(crate) fn begin_dispatch(
         &mut self,
     ) -> InferenceResult<(DispatchedExclusive<'_>, AttemptRecovery)> {
-        {
-            let state = self.0.owner.0.state.lock();
-            let entry = state
-                .active
-                .get(&self.0.id)
-                .ok_or(InferenceError::FabricUncertain)?;
-            if state.has_fence(&entry.claims) {
-                return Err(InferenceError::FabricUncertain);
-            }
-        }
+        self.check_unfenced()?;
         let (execution, recovery) = Execution::begin(&self.0);
         Ok((DispatchedExclusive(execution), recovery))
+    }
+
+    pub(crate) fn check_unfenced(&self) -> InferenceResult<()> {
+        let state = self.0.owner.0.state.lock();
+        let entry = state
+            .active
+            .get(&self.0.id)
+            .ok_or(InferenceError::FabricUncertain)?;
+        if state.has_fence(&entry.claims) {
+            return Err(InferenceError::FabricUncertain);
+        }
+        Ok(())
+    }
+
+    /// Borrow execution from this exact paused chat, on its own fabric. The
+    /// parent stays reserved; this is not admission for a new queue job.
+    pub(crate) fn try_awaited_chat_search(&mut self) -> InferenceResult<AwaitedChatSearch<'_>> {
+        let owner = self.0.owner.clone();
+        let id = {
+            let mut state = owner.0.state.lock();
+            let claims = state
+                .active
+                .get(&self.0.id)
+                .ok_or(InferenceError::FabricUncertain)?
+                .claims
+                .clone();
+            let id = state.try_awaited_child(self.0.id, claims)?;
+            // This acknowledged turn can lend once. Keep its claim active,
+            // but require a new wire terminal before another child can enter.
+            state
+                .active
+                .get_mut(&self.0.id)
+                .expect("live parent")
+                .activity = Activity::Reserved;
+            id
+        };
+        Ok(AwaitedChatSearch {
+            attempt: Self(Lease { owner, id }),
+            _parent: self,
+        })
+    }
+}
+
+pub(crate) struct AwaitedChatSearch<'a> {
+    attempt: ExclusiveAttempt,
+    // The parent cannot resume, lend again, or release the reservation while
+    // this child's exchange runs (including while it drains).
+    _parent: &'a mut ExclusiveAttempt,
+}
+
+impl AwaitedChatSearch<'_> {
+    pub(crate) fn attempt(&mut self) -> &mut ExclusiveAttempt {
+        &mut self.attempt
     }
 }
 
@@ -485,6 +529,12 @@ pub(crate) struct DispatchedExclusive<'a>(Execution<&'a Lease>);
 
 impl DispatchedExclusive<'_> {
     pub(crate) fn confirm_quiescent(mut self) {
+        self.0.settle(Activity::Reserved);
+    }
+
+    /// Called only for an acknowledged terminal from the exact chat request,
+    /// not another settled exchange such as profile activation.
+    pub(crate) fn confirm_chat_terminal(mut self) {
         self.0.settle(Activity::Paused);
     }
 }
