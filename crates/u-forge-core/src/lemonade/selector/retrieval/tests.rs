@@ -1,0 +1,165 @@
+use super::*;
+use crate::{
+    GpuRuntimePreference,
+    lemonade::{
+        CatalogModel, InstalledBackend, system_info::AmdDevices, topology::TopologyObservation,
+    },
+    routing_policy::ManualRoutingPreference::{Performance, PowerSaver},
+};
+use serde_json::json;
+use std::time::Instant;
+
+fn fixture() -> (LemonadeServerCatalog, AppConfig) {
+    let raw = json!({"devices":{
+        "cpu":{"available":true,"family":"x86_64"},
+        "amd_gpu":[{"available":true,"family":"gfx1151"}],
+        "amd_npu":{"available":true,"family":"XDNA2"}
+    }});
+    let amd = AmdDevices::from_system_info(&raw);
+    let catalog = LemonadeServerCatalog {
+        topology_observation: TopologyObservation::from_system_info(&raw, &amd)
+            .with_context(LemonadeOwnership::Embedded, Instant::now()),
+        amd_devices: amd,
+        models: [
+            ("npu", "flm", "embeddings"),
+            ("new", "llamacpp", "embeddings"),
+            ("standard", "llamacpp", "embeddings"),
+            ("hq", "llamacpp", "embeddings"),
+            ("unknown", "other", "reranking"),
+            ("rank", "llamacpp", "reranking"),
+        ]
+        .into_iter()
+        .map(|(id, recipe, label)| CatalogModel {
+            id: id.into(),
+            recipe: recipe.into(),
+            labels: [label.into()].into(),
+            downloaded: true,
+            ..Default::default()
+        })
+        .collect(),
+        backends: [
+            ("flm", "npu", "amd_npu"),
+            ("llamacpp", "cpu", "cpu"),
+            ("llamacpp", "rocm", "amd_gpu"),
+            ("llamacpp", "vulkan", "amd_gpu"),
+        ]
+        .into_iter()
+        .map(|(recipe, backend, device)| InstalledBackend {
+            recipe: recipe.into(),
+            backend: backend.into(),
+            devices: vec![device.into()],
+            state: "installed".into(),
+            ..Default::default()
+        })
+        .collect(),
+        ..Default::default()
+    };
+    let mut config = AppConfig::default();
+    config.models.high_quality_embedding_models = vec!["hq".into()];
+    config.embedding.standard.npu_enabled = true;
+    config.embedding.high_quality_embedding = true;
+    config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Gpu;
+    config.reranking.llamacpp_device = LlamaCppDevice::Gpu;
+    config.models.default_gpu_runtime = GpuRuntimePreference::Vulkan;
+    config.chat.routing_preference = Some(Performance);
+    config.chat.route_retrieval = true;
+    (catalog, config)
+}
+
+#[test]
+fn explicit_devices_no_legacy_cpu_substitution_or_gpu_wake() {
+    let tmp = tempfile::tempdir().unwrap();
+    let graph = KnowledgeGraph::new(tmp.path()).unwrap();
+    let (mut catalog, mut config) = fixture();
+    let plan = RetrievalPlan::for_startup(&catalog, &config, &graph).unwrap();
+    let rank = plan.rerank.unwrap();
+    assert_eq!(rank.model_id, "rank");
+    assert_eq!(rank.backend.as_deref(), Some("vulkan"));
+    assert_eq!(plan.hq.unwrap_err(), Skip::NoAttestation);
+    config.chat.routing_preference = Some(PowerSaver);
+    config.embedding.standard.llamacpp_device = LlamaCppDevice::Gpu;
+    let saver = RetrievalPlan::for_startup(&catalog, &config, &graph).unwrap();
+    assert_eq!(saver.standard.unwrap_err(), Skip::DeferredGpu);
+    assert_eq!(saver.hq.unwrap_err(), Skip::DeferredGpu);
+    assert_eq!(saver.rerank.unwrap_err(), Skip::DeferredGpu);
+    config.reranking.llamacpp_device = LlamaCppDevice::Cpu;
+    let cpu = RetrievalPlan::for_startup(&catalog, &config, &graph).unwrap();
+    assert_eq!(cpu.rerank.unwrap().backend.as_deref(), Some("cpu"));
+    config.chat.routing_preference = Some(Performance);
+    config.reranking.llamacpp_device = LlamaCppDevice::Gpu;
+    catalog.backends.retain(|b| b.backend != "vulkan");
+    let missing = RetrievalPlan::for_startup(&catalog, &config, &graph).unwrap();
+    assert_eq!(missing.rerank.unwrap_err(), Skip::NoProfile);
+    config.reranking.llamacpp_device = LlamaCppDevice::Disabled;
+    config.embedding.high_quality_embedding = false;
+    config.embedding.standard.npu_enabled = false;
+    config.embedding.standard.llamacpp_device = LlamaCppDevice::Disabled;
+    let disabled = RetrievalPlan::for_startup(&catalog, &config, &graph).unwrap();
+    for operation in [disabled.rerank, disabled.standard, disabled.hq] {
+        assert_eq!(operation.unwrap_err(), Skip::Disabled);
+    }
+    config.chat.route_retrieval = false;
+    assert!(RetrievalPlan::for_startup(&catalog, &config, &graph).is_none());
+    config.chat.route_retrieval = true;
+    config.chat.routing_preference = None;
+    assert!(RetrievalPlan::for_startup(&catalog, &config, &graph).is_none());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn keep_bound_cpu_ahead_of_unverified_npu_and_newer_model_without_reindex() {
+    use crate::{ChunkType, ObjectBuilder};
+    let tmp = tempfile::tempdir().unwrap();
+    let graph = KnowledgeGraph::new(tmp.path()).unwrap();
+    let (mut catalog, mut config) = fixture();
+    let standard = EmbeddingTarget::Standard;
+    let hq = EmbeddingTarget::HighQuality;
+    let original = EmbeddingSpace::fixture("standard", 768);
+    let extra = EmbeddingSpace::fixture("hq", 4096);
+    let empty = RetrievalPlan::for_startup(&catalog, &config, &graph).unwrap();
+    assert_eq!(empty.standard.unwrap().model_id, "new");
+    let object = ObjectBuilder::character("Hardin".into())
+        .add_to_graph(&graph)
+        .unwrap();
+    let chunk = graph
+        .add_text_chunk(object, "Seldon Vault".into(), ChunkType::Description)
+        .unwrap()[0];
+    graph
+        .upsert_chunk_embedding(&original, chunk, &[0.5; 768])
+        .unwrap();
+    graph
+        .upsert_chunk_embedding_hq(&extra, chunk, &[0.5; 4096])
+        .unwrap();
+    for mode in [Performance, PowerSaver, Performance] {
+        config.chat.routing_preference = Some(mode);
+        config.embedding.npu_weight = u32::MAX;
+        let plan = RetrievalPlan::for_startup(&catalog, &config, &graph).unwrap();
+        let model = plan.standard.as_ref().unwrap();
+        assert_eq!(model.model_id, "standard");
+        assert_eq!(model.backend.as_deref(), Some("cpu"));
+        assert_eq!(
+            plan.confirm_embedding(&graph, standard, None),
+            Err(Skip::NoAttestation)
+        );
+        let mut changed = original.clone();
+        changed.checkpoint_revision.push('2');
+        assert_eq!(
+            plan.confirm_embedding(&graph, standard, Some(&changed)),
+            Err(Skip::Incompatible)
+        );
+        plan.confirm_embedding(&graph, standard, Some(&original))
+            .unwrap();
+        assert!(plan.confirm_embedding(&graph, hq, Some(&extra)).is_err());
+        let stats = graph.get_stats().unwrap();
+        assert_eq!((stats.embedded_count, stats.embedded_hq_count), (1, 1));
+        assert_eq!(graph.search_chunks_fts("Vault", 2).unwrap().len(), 1);
+    }
+    config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Cpu;
+    let resumed = RetrievalPlan::for_startup(&catalog, &config, &graph).unwrap();
+    resumed.confirm_embedding(&graph, hq, Some(&extra)).unwrap();
+    catalog.models.retain(|model| model.id != "standard");
+    let missing = RetrievalPlan::for_startup(&catalog, &config, &graph).unwrap();
+    assert_eq!(missing.standard.unwrap_err(), Skip::Incompatible);
+    graph.check_embedding_space(standard, &original).unwrap();
+    graph.check_embedding_space(hq, &extra).unwrap();
+}

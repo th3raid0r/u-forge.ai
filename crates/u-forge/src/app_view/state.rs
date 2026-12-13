@@ -28,6 +28,8 @@ pub(crate) struct AppState {
     pub(crate) inference_queue: Option<InferenceQueue>,
     /// High-quality embedding queue (None when HQ embedding is disabled or unavailable).
     pub(crate) hq_queue: Option<InferenceQueue>,
+    /// Activation evidence for the current ordinary retrieval opt-in only.
+    pub(crate) retrieval_status: Option<String>,
     /// Owned private Lemonade process; absent for explicit external servers.
     pub(crate) embedded_lemonade: Option<Arc<EmbeddedLemonade>>,
     /// Shared runtime connection used by inference and the reopenable setup flow.
@@ -285,6 +287,7 @@ impl AppState {
         self.fence_embedding_plan();
         self.inference_queue = None;
         self.hq_queue = None;
+        self.retrieval_status = None;
     }
 
     fn fence_embedding_plan(&mut self) {
@@ -317,6 +320,7 @@ impl AppState {
             schema_loaded,
             inference_queue: None,
             hq_queue: None,
+            retrieval_status: None,
             embedded_lemonade: None,
             lemonade_connection: None,
             lemonade_catalog: None,

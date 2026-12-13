@@ -125,7 +125,11 @@ impl SetupSession {
         })
     }
 
-    async fn install_choice(&mut self, choice: SetupBackendChoice, retry: bool) -> Result<bool> {
+    pub(super) async fn install_choice(
+        &mut self,
+        choice: SetupBackendChoice,
+        retry: bool,
+    ) -> Result<bool> {
         let recipe = choice.recipe.as_str();
         if !choice.needs_install() {
             return Ok(false);

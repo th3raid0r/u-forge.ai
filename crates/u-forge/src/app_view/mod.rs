@@ -554,11 +554,12 @@ impl AppView {
                 } else {
                     settings.track_chat_session(
                         &self.chat_panel,
-                        self.state.app_config.chat.routing_preference,
+                        &self.state.app_config.chat,
                         self.saved_for_restart.is_some(),
                         cx,
                     );
                     settings.set_chat_catalog(self.chat_catalog().cloned(), cx);
+                    settings.set_retrieval_status(self.state.retrieval_status.clone(), cx);
                 }
                 settings
             });
@@ -1902,7 +1903,12 @@ impl AppView {
         self.import_task = Some(task);
     }
 
-    fn embedding_prerequisites_ready(&self) -> bool {
+    fn world_import_ready(&self) -> bool {
+        // Import commits authored data and FTS independently of indexing.
+        // A deliberately absent queue must not look like an endless download.
+        if self.state.app_config.chat.retrieval_preference().is_some() {
+            return true;
+        }
         self.state
             .inference_queue
             .as_ref()
@@ -1916,7 +1922,7 @@ impl AppView {
     }
 
     fn sync_world_setup_readiness(&mut self, cx: &mut Context<Self>) {
-        let ready = self.embedding_prerequisites_ready();
+        let ready = self.world_import_ready();
         if let Some(modal) = &self.world_setup {
             modal.update(cx, |modal, cx| modal.set_embedding_ready(ready, cx));
         }
@@ -1929,7 +1935,7 @@ impl AppView {
         self.setup_open = false;
         let schema_dir = self.state.schema_dir.to_string_lossy().into_owned();
         let data_file = self.state.data_file.to_string_lossy().into_owned();
-        let ready = self.embedding_prerequisites_ready();
+        let ready = self.world_import_ready();
         let modal = cx.new(|cx| WorldSetupModal::new(&schema_dir, &data_file, ready, cx));
         let create = cx.subscribe(
             &modal,
@@ -1951,7 +1957,7 @@ impl AppView {
     }
 
     fn do_create_world(&mut self, request: WorldCreateRequested, cx: &mut Context<Self>) {
-        if request.data_file.is_some() && !self.embedding_prerequisites_ready() {
+        if request.data_file.is_some() && !self.world_import_ready() {
             self.sync_world_setup_readiness(cx);
             return;
         }

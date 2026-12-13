@@ -17,6 +17,7 @@ impl EventEmitter<RefreshChatProfiles> for SettingsView {}
 pub(super) struct Chooser {
     saved: ChatConfig,
     session_mode: Option<ManualRoutingPreference>,
+    session_retrieval: bool,
     session_route: Option<String>,
     restart_pending: bool,
     catalog: Option<LemonadeServerCatalog>,
@@ -33,6 +34,7 @@ impl Chooser {
         Self {
             saved: saved.clone(),
             session_mode: saved.routing_preference,
+            session_retrieval: saved.retrieval_preference().is_some(),
             session_route: None,
             restart_pending: false,
             catalog: None,
@@ -82,7 +84,14 @@ fn summary(chat: &ChatConfig) -> String {
         ChatDevice::Npu => "NPU",
         ChatDevice::Cpu => "CPU",
     };
-    let mode = mode_name(chat.routing_preference);
+    let mode = if chat.retrieval_preference().is_some() {
+        format!(
+            "{} for chat and retrieval",
+            mode_name(chat.routing_preference)
+        )
+    } else {
+        mode_name(chat.routing_preference).to_string()
+    };
     match chat.active_device_config().model.as_deref() {
         Some(model) => format!("{mode} · {device} · pin: {model}"),
         None => format!("{mode} · {device} · automatic model"),
@@ -93,11 +102,12 @@ impl SettingsView {
     pub(crate) fn track_chat_session(
         &mut self,
         panel: &gpui::Entity<crate::chat_panel::ChatPanel>,
-        mode: Option<ManualRoutingPreference>,
+        launch: &ChatConfig,
         pending: bool,
         cx: &mut Context<Self>,
     ) {
-        self.chooser.session_mode = mode;
+        self.chooser.session_mode = launch.routing_preference;
+        self.chooser.session_retrieval = launch.retrieval_preference().is_some();
         self.chooser.session_route = panel.read(cx).selected_chat_route();
         self.chooser.restart_pending = pending;
         self._subscriptions
@@ -163,6 +173,7 @@ impl SettingsView {
         catalog: Option<&LemonadeServerCatalog>,
     ) -> Result<(), &'static str> {
         if !self.chooser.matches_saved(&current.chat)
+            || self.chooser.saved.route_retrieval != current.chat.route_retrieval
             || self.draft.lemonade.hardware_profile_initialized
                 != current.lemonade.hardware_profile_initialized
         {
@@ -170,11 +181,13 @@ impl SettingsView {
                 "The profile changed outside Settings. Discard this draft and reopen Settings.",
             );
         }
+        // Require fresh choices to extend a mode, not to roll it back.
+        let extending = self.draft.chat.route_retrieval && !self.chooser.saved.route_retrieval;
         let changed_policy = self
             .draft
             .chat
             .routing_preference
-            .filter(|_| !self.chooser.matches_saved(&self.draft.chat));
+            .filter(|_| extending || !self.chooser.matches_saved(&self.draft.chat));
         if !self.chooser.applied.is_empty() || changed_policy.is_some() {
             let stale = "Chat choices changed or expired. Refresh choices and check the pins, or undo chat changes.";
             let catalog = catalog.ok_or(stale)?;
@@ -353,6 +366,10 @@ impl SettingsView {
                     .on_click(cx.listener(move |view, _, _, cx| {
                         if view.draft.chat.routing_preference != mode {
                             view.draft.chat.routing_preference = mode;
+                            if mode.is_none() {
+                                view.draft.chat.route_retrieval = false;
+                            }
+                            view.rebuild_chat_choices();
                             view.mark_dirty(cx);
                         }
                     })),
@@ -377,8 +394,13 @@ impl SettingsView {
                     ),
             )
             .child(format!(
-                "Assistant selection: {} · {}",
+                "Assistant selection: {}{} · {}",
                 mode_name(self.chooser.session_mode),
+                if self.chooser.session_retrieval {
+                    " for chat and retrieval"
+                } else {
+                    ""
+                },
                 self.chooser
                     .session_route
                     .as_deref()
@@ -401,6 +423,27 @@ impl SettingsView {
                     .gap_2()
                     .children(policy_buttons),
             )
+            .child(
+                div().debug_selector(|| "policy-retrieval".into()).child(
+                    Button::new(
+                        "policy-retrieval",
+                        if chat.retrieval_preference().is_some() {
+                            "Use chat mode for indexing and retrieval: On"
+                        } else {
+                            "Use chat mode for indexing and retrieval: Off"
+                        },
+                    )
+                    .selected(chat.retrieval_preference().is_some())
+                    .disabled(chat.routing_preference.is_none())
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        if view.draft.chat.routing_preference.is_some() {
+                            view.draft.chat.route_retrieval = !view.draft.chat.route_retrieval;
+                            view.rebuild_chat_choices();
+                            view.mark_dirty(cx);
+                        }
+                    })),
+                ),
+            )
             .child(format!("Draft: {}", summary(chat)))
             .children(
                 self.chooser
@@ -416,8 +459,14 @@ impl SettingsView {
                     }),
             )
             .child(div().text_color(theme.colors.text_muted).child(
-                "Chat only · Modes keep pins. Save and restart to switch. Loading is checked on send.",
+                "Modes keep pins. Save and restart to switch. Chat loading is checked on send.",
             ));
+        if let Some(mode) = chat.retrieval_preference() {
+            section = section.child("Indexing and semantic search require a compatible, verified CPU llama.cpp model on the app-owned Linux server. Device limits still apply.");
+            if mode.defers_gpu() {
+                section = section.child("Power saver defers GPU-only indexing, queries and reranking. Existing vectors are kept. Keyword search stays available.");
+            }
+        }
         if let Some(mode) = chat.routing_preference {
             let selection = profiles.resolve(mode, chat);
             let route = selection.profile.map_or_else(
@@ -479,17 +528,22 @@ impl SettingsView {
             None,
             cx,
         ));
-        if !self.chooser.matches_saved(chat) || !self.chooser.applied.is_empty() {
+        if !self.chooser.matches_saved(chat)
+            || self.chooser.saved.route_retrieval != chat.route_retrieval
+            || !self.chooser.applied.is_empty()
+        {
             section = section.child(
-                Button::new("undo-chat", "Undo mode, device and pin changes").on_click(
+                Button::new("undo-chat", "Undo mode, scope, device and pin changes").on_click(
                     cx.listener(|view, _, _, cx| {
                         let saved = &view.chooser.saved;
                         view.draft.chat.routing_preference = saved.routing_preference;
+                        view.draft.chat.route_retrieval = saved.route_retrieval;
                         view.draft.chat.preferred_device = saved.preferred_device.clone();
                         view.draft.chat.gpu.model = saved.gpu.model.clone();
                         view.draft.chat.npu.model = saved.npu.model.clone();
                         view.draft.chat.cpu.model = saved.cpu.model.clone();
                         view.chooser.applied.clear();
+                        view.rebuild_chat_choices();
                         view.sync_pin_fields(cx);
                         view.mark_dirty(cx);
                     }),

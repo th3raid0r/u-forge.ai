@@ -36,6 +36,7 @@ pub(crate) struct SettingsView {
     dirty: bool,
     show_expert: bool,
     status: Option<String>,
+    retrieval_status: Option<String>,
     routing: Option<RoutingControl>,
     cpu_status: Option<String>,
     cpu_routing: Option<(
@@ -152,6 +153,7 @@ impl SettingsView {
             dirty: false,
             show_expert: false,
             status: None,
+            retrieval_status: None,
             routing,
             cpu_status: None,
             cpu_routing: None,
@@ -165,6 +167,11 @@ impl SettingsView {
             cpu_model,
             _subscriptions: subscriptions,
         }
+    }
+
+    pub(crate) fn set_retrieval_status(&mut self, status: Option<String>, cx: &mut Context<Self>) {
+        self.retrieval_status = status;
+        cx.notify();
     }
 
     pub(crate) fn set_cpu_routing(
@@ -429,9 +436,12 @@ impl Render for SettingsView {
                 div()
                     .text_color(theme.colors.text_muted)
                     .child(
-                        "Lemonade's max_loaded_models limit is per model type. A value of 3 can keep standard, NPU, and HQ embedding models resident on the app-owned server.",
+                        "On the app-owned server, this limit applies per model type. It does not guarantee that models can run together.",
                     ),
             )
+            .when_some(self.retrieval_status.as_ref(), |section, status| {
+                section.child(format!("This session: {status}"))
+            })
             .child(row(
                 "Lemonade max_loaded_models",
                 stepper(
@@ -468,7 +478,7 @@ impl Render for SettingsView {
                 ),
             ))
             .child(row(
-                "Standard NPU worker",
+                "Standard NPU (FLM)",
                 toggle(
                     "settings-standard-npu",
                     if self.draft.embedding.standard.npu_enabled {
@@ -485,7 +495,7 @@ impl Render for SettingsView {
                 ),
             ))
             .child(row(
-                "Standard llama.cpp worker",
+                "Standard llama.cpp device",
                 device_picker(
                     "settings-standard-cpu",
                     "settings-standard-gpu",
@@ -514,7 +524,7 @@ impl Render for SettingsView {
                 ),
             ))
             .child(row(
-                "HQ llama.cpp worker",
+                "HQ llama.cpp device",
                 device_picker(
                     "settings-hq-cpu",
                     "settings-hq-gpu",
@@ -526,58 +536,13 @@ impl Render for SettingsView {
                 ),
             ))
             .child(row(
-                "Reranking llama.cpp worker",
+                "Reranking llama.cpp device",
                 device_picker(
                     "settings-rerank-cpu",
                     "settings-rerank-gpu",
                     "settings-rerank-off",
                     self.draft.reranking.llamacpp_device,
                     Rc::new(|view, device| view.draft.reranking.llamacpp_device = device),
-                ),
-            ))
-            .child(row(
-                "NPU embedding weight (legacy tie-breaker)",
-                stepper(
-                    "settings-npu-weight",
-                    self.draft.embedding.npu_weight.to_string(),
-                    Box::new(|v| {
-                        v.draft.embedding.npu_weight =
-                            v.draft.embedding.npu_weight.saturating_sub(10)
-                    }),
-                    Box::new(|v| {
-                        v.draft.embedding.npu_weight =
-                            v.draft.embedding.npu_weight.saturating_add(10)
-                    }),
-                ),
-            ))
-            .child(row(
-                "GPU embedding weight (legacy tie-breaker)",
-                stepper(
-                    "settings-gpu-weight",
-                    self.draft.embedding.gpu_weight.to_string(),
-                    Box::new(|v| {
-                        v.draft.embedding.gpu_weight =
-                            v.draft.embedding.gpu_weight.saturating_sub(10)
-                    }),
-                    Box::new(|v| {
-                        v.draft.embedding.gpu_weight =
-                            v.draft.embedding.gpu_weight.saturating_add(10)
-                    }),
-                ),
-            ))
-            .child(row(
-                "CPU embedding weight (legacy tie-breaker)",
-                stepper(
-                    "settings-cpu-weight",
-                    self.draft.embedding.cpu_weight.to_string(),
-                    Box::new(|v| {
-                        v.draft.embedding.cpu_weight =
-                            v.draft.embedding.cpu_weight.saturating_sub(10)
-                    }),
-                    Box::new(|v| {
-                        v.draft.embedding.cpu_weight =
-                            v.draft.embedding.cpu_weight.saturating_add(10)
-                    }),
                 ),
             ))
             .child(row(

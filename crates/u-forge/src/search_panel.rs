@@ -390,12 +390,12 @@ impl SearchPanel {
                                 cancellation.clone(),
                             )
                             .await?;
-                            // Best Match must still find Words when the native
-                            // semantic lane is busy, incompatible, or yielded
-                            // no usable results (e.g. after an aborted first sweep).
-                            if native_cpu && mode == SearchMode::Hybrid && alpha >= 1.0
-                                && (response.outcomes.standard_semantic.status
-                                    != SearchStageStatus::Applied || response.results.is_empty())
+                            // Best Match must still find Words with a semantic-only
+                            // slider when an opted-in route is deferred, incompatible,
+                            // busy, or empty. Keep successful HQ-only hits too.
+                            if (native_cpu || app_config.chat.retrieval_preference().is_some())
+                                && mode == SearchMode::Hybrid && alpha >= 1.0
+                                && response.results.is_empty()
                             {
                                 let semantic = &mut response.outcomes.standard_semantic;
                                 if semantic.status == SearchStageStatus::Applied {

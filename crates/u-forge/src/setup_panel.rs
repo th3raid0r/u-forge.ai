@@ -10,8 +10,9 @@ use u_forge_core::{
     AppConfig, ChatDevice, LlamaCppDevice, ReasoningControl,
     lemonade::{
         BackendState, DownloadAction, LemonadeOwnership, LemonadeServerCatalog,
-        ManagementEventKind, ManagementProgressEvent, SetupComponentState, SetupRole,
-        component_state, initial_setup_components, setup_chat_models,
+        ManagementEventKind, ManagementProgressEvent, SetupBackendChoice, SetupComponent,
+        SetupComponentState, SetupRole, component_state, initial_setup_components,
+        select_setup_backend, selector::retrieval::embedding_preflight, setup_chat_models,
     },
 };
 
@@ -220,6 +221,13 @@ struct ComponentRow {
     state: SetupComponentState,
     status: String,
     backend_ready: bool,
+    skipped: bool,
+}
+
+impl ComponentRow {
+    fn ready(&self) -> bool {
+        self.state == SetupComponentState::Ready && self.backend_ready
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -275,6 +283,8 @@ struct DownloadJob {
 /// must remain visible and provisionable when their components are missing.
 #[derive(Clone, Copy)]
 pub(crate) struct SetupRoles {
+    configured_standard: bool,
+    configured_hq: bool,
     standard_llamacpp: bool,
     standard_npu: bool,
     hq_llamacpp: bool,
@@ -282,15 +292,32 @@ pub(crate) struct SetupRoles {
 }
 
 impl SetupRoles {
-    pub(crate) fn from_config(config: &AppConfig) -> Self {
-        Self {
-            standard_llamacpp: config.embedding.standard.llamacpp_device
-                != LlamaCppDevice::Disabled,
-            standard_npu: config.embedding.standard.npu_enabled,
-            hq_llamacpp: config.embedding.high_quality.llamacpp_device != LlamaCppDevice::Disabled,
+    pub(crate) fn from_config(config: &AppConfig, ownership: LemonadeOwnership) -> Self {
+        let standard = &config.embedding.standard;
+        let hq = &config.embedding.high_quality;
+        let standard_llamacpp = standard.llamacpp_device != LlamaCppDevice::Disabled;
+        let hq_llamacpp = hq.llamacpp_device != LlamaCppDevice::Disabled;
+        // Validate user intent independently of current participation. A
+        // deferred lane stays enabled but is not a download prerequisite.
+        let mut roles = Self {
+            configured_standard: standard_llamacpp || standard.npu_enabled,
+            configured_hq: hq_llamacpp,
+            standard_llamacpp,
+            standard_npu: standard.npu_enabled,
+            hq_llamacpp,
             reranking: config.chat.rerank
                 && config.reranking.llamacpp_device != LlamaCppDevice::Disabled,
+        };
+        if let Some(mode) = config.chat.retrieval_preference() {
+            roles.standard_llamacpp = embedding_preflight(mode, standard, Some(ownership)).is_ok();
+            roles.standard_npu = false;
+            roles.hq_llamacpp =
+                roles.standard_llamacpp && embedding_preflight(mode, hq, Some(ownership)).is_ok();
+            if mode.defers_gpu() && config.reranking.llamacpp_device == LlamaCppDevice::Gpu {
+                roles.reranking = false;
+            }
         }
+        roles
     }
 
     pub(crate) fn includes(self, role: SetupRole, high_quality_embedding: bool) -> bool {
@@ -304,18 +331,51 @@ impl SetupRoles {
     }
 
     pub(crate) fn validate_hq_request(self, requested: bool) -> Result<(), &'static str> {
-        if requested && !self.hq_llamacpp {
+        if requested && !self.configured_hq {
             return Err(
                 "The high-quality embedding device is disabled. Turn off high-quality embedding in Setup or enable its device in Settings.",
             );
         }
-        if requested && !self.standard_llamacpp && !self.standard_npu {
+        if requested && !self.configured_standard {
             return Err(
                 "High-quality embedding requires a standard embedding lane. Enable standard llama.cpp or NPU embedding in Settings, or turn off high-quality embedding in Setup.",
             );
         }
         Ok(())
     }
+}
+
+pub(crate) enum ComponentBackend<'a> {
+    Recipe(Option<&'a str>),
+    Gpu(SetupBackendChoice),
+    UnavailableGpu,
+}
+
+/// Re-evaluate against each fresh catalog. A CPU backend for the same recipe
+/// neither satisfies a GPU restriction nor makes a GPU install possible.
+pub(crate) fn component_backend<'a>(
+    component: &SetupComponent,
+    config: &AppConfig,
+    catalog: &'a LemonadeServerCatalog,
+) -> ComponentBackend<'a> {
+    let recipe = component.recipe.or_else(|| {
+        catalog
+            .models
+            .iter()
+            .find(|model| component.matches_model_id(&model.id))
+            .map(|model| model.recipe.as_str())
+    });
+    if component.role == SetupRole::Reranking
+        && config.chat.retrieval_preference().is_some()
+        && config.reranking.llamacpp_device == LlamaCppDevice::Gpu
+    {
+        let preference = config.models.gpu_backend_preference(catalog);
+        return recipe
+            .filter(|recipe| *recipe == "llamacpp")
+            .and_then(|recipe| select_setup_backend(catalog, recipe, &preference))
+            .map_or(ComponentBackend::UnavailableGpu, ComponentBackend::Gpu);
+    }
+    ComponentBackend::Recipe(recipe)
 }
 
 /// Use the same evidence for provisioning as for startup. A model that
@@ -413,14 +473,14 @@ impl SetupPanel {
         catalog: &LemonadeServerCatalog,
         config: &AppConfig,
     ) -> Self {
-        let roles = SetupRoles::from_config(config);
+        let roles = SetupRoles::from_config(config, ownership);
         let has_saved_profile = config
             .source_path
             .as_ref()
             .is_some_and(|path| path.exists());
         let high_quality_embedding = config.embedding.high_quality_embedding
             || (!has_saved_profile && roles.validate_hq_request(true).is_ok());
-        let component_rows = component_rows(catalog, roles, high_quality_embedding);
+        let component_rows = component_rows(catalog, config, roles, high_quality_embedding);
         let mut panel = Self {
             ownership,
             catalog: catalog.clone(),
@@ -488,7 +548,7 @@ impl SetupPanel {
             && self
                 .component_rows
                 .iter()
-                .all(|row| row.state == SetupComponentState::Ready && row.backend_ready)
+                .all(|row| row.skipped || row.ready())
     }
 
     fn selected_model(&self) -> Option<&ChatChoice> {
@@ -500,7 +560,12 @@ impl SetupPanel {
         self.backend_rows = backend_rows(catalog);
         self.refresh_chat_choice();
         self.pending_confirmation = None;
-        self.component_rows = component_rows(catalog, self.roles, self.high_quality_embedding);
+        self.component_rows = component_rows(
+            catalog,
+            &self.config,
+            self.roles,
+            self.high_quality_embedding,
+        );
     }
 
     fn refresh_chat_choice(&mut self) {
@@ -943,6 +1008,7 @@ fn backend_tags(backend: &BackendRow) -> Vec<BackendTag> {
 
 fn component_rows(
     catalog: &LemonadeServerCatalog,
+    config: &AppConfig,
     roles: SetupRoles,
     high_quality_embedding: bool,
 ) -> Vec<ComponentRow> {
@@ -951,28 +1017,30 @@ fn component_rows(
         .filter(|component| roles.includes(component.role, high_quality_embedding))
         .map(|component| {
             let state = component_state(catalog, &component);
-            let recipe = component.recipe.or_else(|| {
-                catalog
-                    .models
-                    .iter()
-                    .find(|model| component.matches_model_id(&model.id))
-                    .map(|model| model.recipe.as_str())
-            });
-            let backend_ready = recipe.is_none_or(|recipe| {
-                recipe.is_empty() || recipe_has_ready_backend(catalog, recipe)
-            });
-            let status = if !backend_ready {
-                recipe
-                    .map(|recipe| backend_requirement_text(catalog, recipe))
-                    .unwrap_or_else(|| state_text(&state))
-            } else {
-                state_text(&state)
+            let backend = component_backend(&component, config, catalog);
+            let requirement = match &backend {
+                ComponentBackend::UnavailableGpu => {
+                    Some("GPU reranking unavailable · skipped".to_string())
+                }
+                ComponentBackend::Gpu(choice) if choice.needs_install() => Some(format!(
+                    "{}:{} install or update required",
+                    choice.recipe, choice.backend
+                )),
+                ComponentBackend::Recipe(Some(recipe))
+                    if !recipe.is_empty() && !recipe_has_ready_backend(catalog, recipe) =>
+                {
+                    Some(backend_requirement_text(catalog, recipe))
+                }
+                _ => None,
             };
+            let backend_ready = requirement.is_none();
+            let status = requirement.unwrap_or_else(|| state_text(&state));
             ComponentRow {
                 label: format!("{:?}: {}", component.role, component.model_id),
                 state,
                 status,
                 backend_ready,
+                skipped: matches!(backend, ComponentBackend::UnavailableGpu),
             }
         })
         .collect()
@@ -1104,7 +1172,7 @@ impl Render for SetupPanel {
         let startup = self.startup.clone();
         let mut components = div().flex().flex_col().gap(px(3.0));
         for (index, row) in self.component_rows.iter().enumerate() {
-            let ready = row.state == SetupComponentState::Ready && row.backend_ready;
+            let ready = row.ready();
             components = components.child(
                 div()
                     .id(format!("setup-component-{index}"))
@@ -1556,6 +1624,13 @@ impl Render for SetupPanel {
             .when(self.config.chat.routing_preference.is_some(), |panel| {
                 panel.child("Manual chat policy · Setup provisions downloads, not a live switch. Restart to apply. Change modes in Settings.")
             })
+            .when_some(self.config.chat.retrieval_preference(), |panel, mode| {
+                panel.child(if mode.defers_gpu() {
+                    "Power saver: GPU-only retrieval is deferred. Only compatible owned CPU embeddings are supported. Keep HQ enabled to resume later."
+                } else {
+                    "Performance: only compatible owned CPU embeddings are supported. See Settings for active routes."
+                })
+            })
             .child(components)
             .child(div().h(px(1.0)).bg(rgb(0x45475a)))
             .child(
@@ -1635,6 +1710,7 @@ impl Render for SetupPanel {
                                     this.high_quality_embedding = !this.high_quality_embedding;
                                     this.component_rows = component_rows(
                                         &this.catalog,
+                                        &this.config,
                                         this.roles,
                                         this.high_quality_embedding,
                                     );
@@ -2353,6 +2429,43 @@ mod tests {
     }
 
     #[test]
+    fn opted_in_setup_does_not_require_deferred_downloads_or_clear_hq() {
+        use u_forge_core::routing_policy::ManualRoutingPreference::{Performance, PowerSaver};
+        let mut config = AppConfig::default();
+        config.chat.routing_preference = Some(PowerSaver);
+        config.embedding.standard.npu_enabled = true;
+        config.embedding.high_quality_embedding = true;
+        config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Gpu;
+        config.reranking.llamacpp_device = LlamaCppDevice::Gpu;
+        let roles = |cfg: &AppConfig| SetupRoles::from_config(cfg, LemonadeOwnership::Embedded);
+        assert!(roles(&config).includes(SetupRole::NpuEmbedding, true));
+        assert!(roles(&config).includes(SetupRole::HighQualityEmbedding, true));
+        config.chat.route_retrieval = true;
+        let saver = roles(&config);
+        assert_eq!(
+            saver.includes(SetupRole::StandardEmbedding, true),
+            cfg!(target_os = "linux")
+        );
+        for role in [
+            SetupRole::NpuEmbedding,
+            SetupRole::HighQualityEmbedding,
+            SetupRole::Reranking,
+        ] {
+            assert!(!saver.includes(role, true));
+        }
+        assert!(saver.validate_hq_request(true).is_ok());
+        let panel = SetupPanel::new(LemonadeOwnership::External, &Default::default(), &config);
+        assert!(panel.high_quality_embedding && panel.component_rows.is_empty());
+        config.chat.routing_preference = Some(Performance);
+        assert!(roles(&config).includes(SetupRole::Reranking, true));
+        config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Cpu;
+        assert_eq!(
+            roles(&config).includes(SetupRole::HighQualityEmbedding, true),
+            cfg!(target_os = "linux")
+        );
+    }
+
+    #[test]
     fn enabled_roles_stay_visible_when_their_models_are_missing() {
         let catalog = LemonadeServerCatalog {
             models: vec![chat_model("chat", &[], true)],
@@ -2415,8 +2528,8 @@ mod tests {
         };
         let mut config = AppConfig::default();
         config.embedding.standard.npu_enabled = true;
-        let roles = SetupRoles::from_config(&config);
-        let rows = component_rows(&catalog, roles, false);
+        let roles = SetupRoles::from_config(&config, LemonadeOwnership::Embedded);
+        let rows = component_rows(&catalog, &config, roles, false);
         let flm = rows
             .iter()
             .find(|row| row.label.contains("embed-gemma-300m-FLM"))
@@ -2425,7 +2538,7 @@ mod tests {
         assert!(!flm.backend_ready);
 
         catalog.backends[0].state = "installed".to_string();
-        let rows = component_rows(&catalog, roles, false);
+        let rows = component_rows(&catalog, &config, roles, false);
         let flm = rows
             .iter()
             .find(|row| row.label.contains("embed-gemma-300m-FLM"))

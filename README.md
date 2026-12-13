@@ -141,8 +141,16 @@ Finish or stop active chat, choose **Save Settings**, then **restart** to
 apply a manual mode, change its profile or return to Legacy. The last Save
 wins. The next launch checks downloaded models and installed backends again.
 The selection is not proof of a successful load. [Routing and rollback](docs/manual-routing-policy.md#ordinary-chat)
-covers pins, fallback and TOML. Chat mode doesn't change indexing, search
+covers pins, fallback and TOML. Chat mode alone never changes retrieval
 or speech. Graph editing still works without a model.
+
+To extend either manual mode, turn on **Use chat mode for indexing and
+retrieval** before saving. Check **Embedding and Retrieval** after restart
+for the selected models or reasons they did not start. Power saver defers
+GPU-only work, including HQ queries and reranking. Existing vectors stay
+in place. Indexing and semantic search currently require a compatible CPU
+llama.cpp model on the app-owned Linux server. **Best Match** can still
+return keyword hits. See [retrieval scope and rollback](docs/manual-routing-policy.md#ordinary-indexing-and-retrieval).
 
 Legacy-only saves still reconnect the Assistant. Sending and retrying stay
 disabled during rediscovery; unsent text remains in the input. If connection
