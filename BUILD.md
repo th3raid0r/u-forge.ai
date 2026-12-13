@@ -140,6 +140,40 @@ pidfd. It also proves one real model-emitted `search_hybrid` call, awaited FTS,
 and a result-bearing continuation on the same private CPU child. This is an
 opt-in wire proof, not native Rig or a replacement for `make test`.
 
+### Private owned Vulkan chat proof (Strix Halo)
+
+`make test-owned-vulkan-chat` qualifies one fixed x86-64 Linux laboratory
+profile. It is test-only: it cannot activate an application route, override a
+pin, or establish performance, energy, or multi-device eligibility. It uses
+only explicitly supplied cached files:
+
+- `UFORGE_VULKAN_PROOF_ROUTER_ARCHIVE`: `lemonade-embeddable-2026.50.10-ubuntu-x64.tar.gz`
+- `UFORGE_VULKAN_PROOF_BACKEND_ARCHIVE`: `llama-b12973-bin-ubuntu-vulkan-x64.tar.gz`
+- `UFORGE_VULKAN_PROOF_GGUF`: `gemma-4-E4B-it-Q4_K_M.gguf`, revision
+  `bfc15c382204943c3a8fff0c750b94ae2364d7a3`
+
+The target checks the archived Lemonade manifest and hashes private copies
+before use. It requires cached Cargo dependencies, GNU coreutils, `jq`, `ip`,
+and unprivileged user/network/PID namespaces; it starts its own loopback-only
+network and never uses the operator runtime. Set `UFORGE_VULKAN_PROOF_TMPDIR`
+to a writable directory on the GGUF's filesystem if needed for reflinks, and
+use `CARGO_BUILD_JOBS=8` or fewer. No installation or device permission changes
+are part of the proof.
+
+This cohort requires RADV Strix Halo (`Vulkan0`, PCI `0000:c3:00.0`,
+`/dev/dri/renderD128`) and unprivileged AMD per-client compute `fdinfo`. It
+checks the spawned router and accepted client/child sockets, the mapped
+Vulkan archive members, host Vulkan loader/ICD and exact staged GGUF. With
+one slot at 2048 tokens, it requires 43/43 layers offloaded and increased
+compute time on the same render descriptor **after** streamed text has
+begun. It pauses the bound child, verifies logical cancel cannot admit a
+contender before the same framed stream drains, and checks that both process
+handles exit and both listeners close before a replacement completes the
+same profile. A missing observation fails the test, rather than qualifying
+from device inventory or falling back to another model.
+`make test-owned-vulkan-fixtures` checks rejection paths without hardware.
+These proofs do not replace `make test`.
+
 ### Private owned CPU embedding proof
 
 `make test-owned-embedding` checks staged embedding admission with the same
