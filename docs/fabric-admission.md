@@ -435,6 +435,11 @@ Qualify that path against the private live runtime before opt-in. Do not infer
 quiescence from Rig future/end hooks, tool-call text, socket close, or `/health`.
 The existing desktop CPU pilot, default Rig, Gufo and external paths are unchanged.
 
+The next proof is deliberately limited to one model-emitted `hybrid_search`
+call and one result-bearing continuation. It must validate the wire call
+before lending; it cannot register arbitrary tools or grant priority to an
+unbound search.
+
 ## Added-stream-stall policy
 
 The 25 ms per-operation and 50 ms semantic-plus-rerank limits are estimates
