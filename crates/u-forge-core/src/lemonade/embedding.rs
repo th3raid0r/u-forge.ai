@@ -22,7 +22,7 @@ use super::embedding_identity::EmbeddingIdentity;
 use super::{
     ModelLoadOptions,
     client::{LemonadeConnection, LemonadeHttpClient},
-    retrieval::{RetrievalProfile, exchange},
+    retrieval::{RetrievalProfile, exchange, post_inference},
     serving_admission::transport::OwnedTransport,
 };
 use crate::queue::{
@@ -146,7 +146,7 @@ impl LemonadeProvider {
             session,
             "probe",
             TimeoutClass::ModelActivation,
-            client.post_json("/embeddings", &body),
+            post_inference(&client, "/embeddings", &body),
         )
         .await?;
         let dimensions = single_vector(response.data)
@@ -237,7 +237,7 @@ impl LemonadeProvider {
             session,
             if first { "embeddings" } else { "bulk_fallback" },
             TimeoutClass::Provider,
-            self.client.post_json("/embeddings", &body),
+            post_inference(&self.client, "/embeddings", &body),
         )
         .await?;
         #[cfg(target_os = "linux")]

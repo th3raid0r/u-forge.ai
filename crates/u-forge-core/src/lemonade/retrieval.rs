@@ -163,17 +163,8 @@ impl RetrievalProfile {
         }
         let body = LoadRequest::for_recipe(model, &key.recipe, &key.load_options);
         exchange(session, "load", TimeoutClass::ModelActivation, async {
-            let (response, url) = client.post_model_load_response(&body).await?;
-            if !response.status().is_success() {
-                // Settlement is distinct from success: only a complete,
-                // correlated refusal ends the claim without a fence or retry.
-                anyhow::ensure!(response.url() == &reqwest::Url::parse(&url)?);
-                validate_load_refusal(response, model).await?;
-                return Ok(Err(InferenceError::CapabilityUnavailable {
-                    capability: "requested Lemonade model",
-                }));
-            }
-            let response: serde_json::Value = response.json().await?;
+            let response: serde_json::Value =
+                model_response(client.post_model_load_response(&body).await?, model).await?;
             anyhow::ensure!(
                 response["status"] == "success"
                     && response["model_name"] == model
@@ -185,10 +176,39 @@ impl RetrievalProfile {
                     && response.get("error").is_none(),
                 "Lemonade did not acknowledge the selected retrieval profile"
             );
-            Ok(Ok(()))
+            Ok(())
         })
-        .await?
+        .await
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("Lemonade refused model activation before execution")]
+struct LoadRefused;
+
+/// ModelRoute::handle can return the same correlated load refusal before
+/// invoking embeddings or rerank, including for providers without a profile.
+pub(super) async fn post_inference<U: serde::de::DeserializeOwned>(
+    client: &LemonadeHttpClient,
+    path: &str,
+    body: &serde_json::Value,
+) -> anyhow::Result<U> {
+    let model = body["model"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("missing model"))?;
+    model_response(client.post_json_response(path, body).await?, model).await
+}
+
+async fn model_response<U: serde::de::DeserializeOwned>(
+    (response, url): (reqwest::Response, String),
+    model: &str,
+) -> anyhow::Result<U> {
+    if response.status().is_success() {
+        return Ok(response.json().await?);
+    }
+    anyhow::ensure!(response.url() == &reqwest::Url::parse(&url)?);
+    validate_load_refusal(response, model).await?;
+    Err(LoadRefused.into())
 }
 
 /// Lemonade v2026.50.10 ModelLoader::write_load_error. Neither a generic
@@ -245,12 +265,17 @@ pub(super) async fn exchange<T: Send, U>(
             let response = request.await;
             tracing::debug!(
                 operation,
-                decoded = response.is_ok(),
+                success = response.is_ok(),
                 service_us = started.elapsed().as_micros() as u64,
                 "Lemonade retrieval exchange"
             );
             match response {
                 Ok(value) => WireOutcome::TrustedCompletion(Ok(value)),
+                Err(error) if error.is::<LoadRefused>() => {
+                    WireOutcome::TrustedCompletion(Err(InferenceError::CapabilityUnavailable {
+                        capability: "requested Lemonade model",
+                    }))
+                }
                 Err(error) => {
                     let http = error.downcast_ref::<reqwest::Error>();
                     let timed_out = http.is_some_and(reqwest::Error::is_timeout);
@@ -390,7 +415,11 @@ mod tests {
                     session,
                     "rerank",
                     TimeoutClass::Provider,
-                    client.post_json::<_, serde_json::Value>("/rerank", &serde_json::json!({})),
+                    post_inference::<serde_json::Value>(
+                        &client,
+                        "/rerank",
+                        &serde_json::json!({"model":"rank"}),
+                    ),
                 )
                 .await
             })

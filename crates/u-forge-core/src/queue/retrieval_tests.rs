@@ -756,6 +756,47 @@ async fn abandoned_load_drains_without_issuing_a_probe() {
 }
 
 #[tokio::test]
+async fn refused_automatic_load_on_model_routes_never_runs_bulk_fallback_or_fences() {
+    use crate::lemonade::LemonadeRerankProvider;
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    let service = Service::new().await;
+    let queue = InferenceQueueBuilder::new()
+        .with_provider(service.embedding("user.old").await)
+        .build();
+    let rank = LemonadeRerankProvider::from_connection(service.connection(), "user.rank");
+    let missing = async |path, model: &str| {
+        let request = service.next(path).await;
+        assert_eq!(request.body["model"], model);
+        request
+            .reply_status(
+                "404 Not Found",
+                json!({"error":{
+                    "message":format!("Model '{model}' was not found."), "param":"model",
+                    "type":"model_not_found", "code":"model_not_found", "requested_model":model
+                }}),
+            )
+            .await;
+    };
+    let mut batch = Box::pin(queue.embed_many(vec!["a".into(), "b".into()]));
+    assert!(futures::poll!(&mut batch).is_pending());
+    missing("POST /v1/embeddings", "user.old").await;
+    tokio::select! {
+        result = batch => assert!(matches!(result, Err(InferenceError::CapabilityUnavailable { .. }))),
+        _ = service.0.accept() => panic!("retried a refused automatic load"),
+    }
+    assert_eq!(queue.stats().counters.retries, 0);
+    let token = CancellationToken::new();
+    let mut rerank = Box::pin(rank.rerank_cancellable("term", vec!["doc".into()], None, &token));
+    assert!(futures::poll!(&mut rerank).is_pending());
+    missing("POST /v1/rerank", "user.rank").await;
+    assert!(matches!(
+        rerank.await,
+        Err(InferenceError::CapabilityUnavailable { .. })
+    ));
+    service.embedding("standard").await;
+}
+
+#[tokio::test]
 async fn missing_registration_retires_the_load_without_fencing_other_work_or_retrying() {
     let _guard = SHARED_OWNER_TEST.lock().await;
     let service = Service::new().await;

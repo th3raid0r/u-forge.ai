@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use super::client::{LemonadeConnection, LemonadeHttpClient};
 use super::load::ModelLoadOptions;
-use super::retrieval::{RetrievalProfile, exchange};
+use super::retrieval::{RetrievalProfile, exchange, post_inference};
 use crate::queue::{CancellationToken, InferenceResult, TimeoutClass, admission::EmbeddingOrigin};
 
 /// A single ranked document returned by [`LemonadeRerankProvider::rerank`].
@@ -177,7 +177,7 @@ impl LemonadeRerankProvider {
                         session,
                         "rerank",
                         TimeoutClass::Provider,
-                        provider.client.post_json("/rerank", &body),
+                        post_inference(&provider.client, "/rerank", &body),
                     )
                     .await
                 })

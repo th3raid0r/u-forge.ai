@@ -55,7 +55,8 @@ bounded retry/fallback. A complete, correlated [Lemonade load refusal](https://g
 (missing or unsupported model, residency conflict, pinned slots or explicit
 pre-start refusal) makes that model unavailable without retry or fencing.
 Require the expected status, error type, code, model parameter and requested
-model on the same load exchange. Other non-success or undecodable responses
+model on the same exchange. This includes [automatic loading before inference](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/server/core/api_route.cpp#L736-L756)
+on embeddings and rerank. Other non-success or undecodable responses
 remain unconfirmed and fence conflicting service. A connection failure
 before dispatch does not require a drain. The ordinary
 adapter has no authoritative recovery signal for an ambiguous on-wire request;

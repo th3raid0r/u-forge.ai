@@ -464,8 +464,8 @@ impl LemonadeHttpClient {
         path: &str,
         body: &Req,
     ) -> Result<Resp> {
-        self.post_json_with_client(path, body, &self.clients.completion)
-            .await
+        let (response, url) = self.post_json_response(path, body).await?;
+        parse_json_response(response, "POST", &url).await
     }
 
     /// Lemonade 2026.50 requires admin authorization for request-supplied
@@ -523,19 +523,18 @@ impl LemonadeHttpClient {
         Ok((response, url))
     }
 
-    async fn post_json_with_client<Req: Serialize, Resp: DeserializeOwned>(
+    pub(super) async fn post_json_response<Req: Serialize>(
         &self,
         path: &str,
         body: &Req,
-        client: &reqwest::Client,
-    ) -> Result<Resp> {
+    ) -> Result<(reqwest::Response, String)> {
         let url = self.connection.api_url(path);
         let response = self
-            .api_request(client.post(&url).json(body))
+            .api_request(self.clients.completion.post(&url).json(body))
             .send()
             .await
             .with_context(|| format!("POST {url} failed"))?;
-        parse_json_response(response, "POST", &url).await
+        Ok((response, url))
     }
 
     pub async fn post_admin_json<Req: Serialize, Resp: DeserializeOwned>(
