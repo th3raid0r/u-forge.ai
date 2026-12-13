@@ -93,6 +93,56 @@ async fn startup_profiles(
 }
 
 #[tokio::test]
+async fn ordinary_policy_selects_one_actual_backend_in_both_pickers() {
+    use u_forge_core::routing_policy::ManualRoutingPreference::{Performance, PowerSaver};
+    let server = crate::startup_tests::FakeLemonade::configured();
+    server.respond(
+        "/v1/models",
+        Some(serde_json::json!({"data": [{
+            "id": GGUF, "recipe": "llamacpp", "labels": ["chat","tool-calling"],
+            "downloaded": true, "checkpoint": "same-gguf",
+        }]})),
+    );
+    server.respond(
+        "/v1/system-info",
+        Some(serde_json::json!({
+            "devices": {"cpu": {"available": true}, "nvidia_gpu": [{"available": true}]},
+            "recipes": {"llamacpp": {"backends": {
+                "cpu": {"state": "installed", "devices": ["cpu"]},
+                "cuda": {"state": "installed", "devices": ["nvidia_gpu"]}
+            }}}
+        })),
+    );
+    let catalog = LemonadeServerCatalog::discover_with_connection(server.connection())
+        .await
+        .unwrap();
+    let mut config = AppConfig::default();
+    config.initialize_hardware_profile(&catalog);
+    config.chat.gpu.temperature = Some(0.3);
+    config.chat.cpu.temperature = Some(0.7);
+    for (mode, backend, temperature) in [(Performance, "cuda", 0.3), (PowerSaver, "cpu", 0.7)] {
+        config.chat.routing_preference = Some(mode);
+        for chat in startup_pickers(catalog.clone(), &config).await {
+            assert_eq!(chat.models.len(), 1);
+            let model = &chat.models[0];
+            assert_eq!(model.model_id, GGUF);
+            assert_eq!(model.backend.as_deref(), Some(backend));
+            assert_eq!(
+                model.load_options.llamacpp_backend.as_deref(),
+                Some(backend)
+            );
+            assert_eq!(model.sampling.temperature, Some(temperature));
+            assert!(model.tool_capable);
+        }
+    }
+    config.chat.preferred_device = ChatDevice::Gpu;
+    for chat in startup_pickers(catalog, &config).await {
+        assert!(chat.provider.is_none() && chat.models.is_empty());
+        assert!(chat.unavailable.contains("Power saver"));
+    }
+}
+
+#[tokio::test]
 async fn missing_pin_preserves_per_device_limits_and_sampling_in_both_pickers() {
     let mut catalog = catalog(false);
     catalog.models.push(CatalogModel {

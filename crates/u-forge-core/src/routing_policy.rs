@@ -1,4 +1,4 @@
-//! Staged manual route preference. No runtime, placement, or admission decisions.
+//! Manual route preference. No runtime, placement, or admission decisions.
 
 use serde::{Deserialize, Serialize};
 
@@ -10,6 +10,15 @@ use crate::{ChatDevice, lemonade::chat_selection::GUFO};
 pub enum ManualRoutingPreference {
     Performance,
     PowerSaver,
+}
+
+impl ManualRoutingPreference {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Performance => "Performance",
+            Self::PowerSaver => "Power saver",
+        }
+    }
 }
 
 /// Policy-facing execution class attested by the caller. Not a physical

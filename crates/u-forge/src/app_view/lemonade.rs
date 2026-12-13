@@ -29,6 +29,7 @@ struct LemonadeChatActivation {
     provider: Option<LemonadeChatProvider>,
     models: Vec<AvailableModel>,
     preferred_idx: usize,
+    unavailable: String,
     runtime: Arc<LemonadeRuntime>,
 }
 
@@ -173,8 +174,32 @@ fn prepare_lemonade_chat(
     gpu_manager: Arc<GpuResourceManager>,
 ) -> LemonadeChatActivation {
     let selector = ModelSelector::new(catalog, &app_config.models, &app_config.embedding);
-    let all_llm = selector.chat_picker_models(&app_config.chat.preferred_device);
-    let (preferred_idx, selection_diagnostic) = preferred_chat(&all_llm, catalog, &app_config.chat);
+    let (all_llm, preferred_idx, selection_diagnostic) = if let Some(mode) =
+        app_config.chat.routing_preference
+    {
+        // Bind one complete profile for both direct chat and Rig. In particular
+        // don't let an unrestricted picker bypass a deferred Saver decision.
+        let profiles =
+            u_forge_core::lemonade::chat_selection::ChatProfiles::from_catalog(catalog, app_config);
+        let selection = profiles.resolve(mode, &app_config.chat);
+        let selected = selection
+            .profile
+            .and_then(|profile| profile.selected_model(&selector));
+        let diagnostic = if selection.profile.is_some() && selected.is_none() {
+            "Chat profile changed. Reconnect to refresh the catalog."
+        } else {
+            selection.reason
+        };
+        (
+            selected.into_iter().collect(),
+            0,
+            Some(format!("{}: {diagnostic}", mode.label())),
+        )
+    } else {
+        let models = selector.chat_picker_models(&app_config.chat.preferred_device);
+        let (index, diagnostic) = preferred_chat(&models, catalog, &app_config.chat);
+        (models, index, diagnostic)
+    };
     let models = all_llm
         .iter()
         .enumerate()
@@ -233,6 +258,8 @@ fn prepare_lemonade_chat(
         provider,
         models,
         preferred_idx,
+        unavailable: selection_diagnostic
+            .unwrap_or_else(|| "No downloaded LLM models available".into()),
         runtime: Arc::new(LemonadeRuntime::from_connection(connection)),
     }
 }
@@ -1019,7 +1046,7 @@ impl AppView {
             });
         } else {
             self.chat_panel.update(cx, |panel, cx| {
-                panel.set_connect_failed("No downloaded LLM models available");
+                panel.set_connect_failed(&chat.unavailable);
                 cx.notify();
             });
         }
@@ -1118,7 +1145,9 @@ impl AppView {
             });
         } else {
             self.chat_panel.update(cx, |panel, _cx| {
-                panel.set_connect_failed("No downloaded LLM models available");
+                // A late availability failure must also retire the early picker.
+                panel.begin_rediscovery();
+                panel.set_connect_failed(&chat.unavailable);
             });
         }
         self.chat_panel.update(cx, |panel, cx| {
