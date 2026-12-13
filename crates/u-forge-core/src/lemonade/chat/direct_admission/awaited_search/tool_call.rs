@@ -163,6 +163,16 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
     }
 }
 
+pub(super) fn parse_search_arguments(raw: &str) -> Result<Value> {
+    ensure!(
+        raw.len() <= MAX_ARGS_BYTES,
+        "native search tool arguments exceed their wire bound"
+    );
+    let SearchFields(fields) = serde_json::from_str(raw)
+        .map_err(|_| anyhow::anyhow!("invalid native search tool arguments"))?;
+    Ok(Value::Object(fields))
+}
+
 struct CallFragments {
     id: String,
     arguments: String,
@@ -225,11 +235,9 @@ impl CallFragments {
             !self.oversized,
             "native search tool arguments exceed their wire bound"
         );
-        let SearchFields(fields) = serde_json::from_str(&self.arguments)
-            .map_err(|_| anyhow::anyhow!("invalid native search tool arguments"))?;
-        let arguments = Value::Object(fields);
+        let arguments = parse_search_arguments(&self.arguments)?;
         let config = match turn {
-            Turn::RigSearch(policy) => (policy.validate)(&arguments)?,
+            Turn::RigSearch(policy) => (policy.validate)(&arguments)?.bounded_config()?,
             #[cfg(test)]
             Turn::Search => {
                 ensure!(

@@ -73,7 +73,8 @@ pub use catalog::{
 pub use chat::direct_admission::awaited_search::rig_bridge::fixture::NativeSearchFixture;
 #[cfg(target_os = "linux")]
 pub use chat::direct_admission::awaited_search::rig_bridge::{
-    NativeCall, NativeSearchPolicy, NativeSearchRun, NativeTurn, StagedNativeSearch,
+    NativeAnswer, NativeCall, NativeSearchOptions, NativeSearchPolicy, NativeSearchRun, NativeTurn,
+    StagedNativeSearch,
 };
 pub use chat::{
     AgentBudgetDiagnostics, ChatChoice, ChatCompletionResponse, ChatEvent, ChatMessage,

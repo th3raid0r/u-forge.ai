@@ -12,7 +12,7 @@ use rig::{
     agent::{AgentHook, HookContext, StepEventKind, ToolCall, ToolCallAction},
     completion::{
         CompletionError, CompletionModel, CompletionRequest, CompletionResponse, GetTokenUsage,
-        Usage,
+        Usage, message::Message,
     },
     providers::openai,
     streaming::{
@@ -24,10 +24,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use u_forge_core::{
     lemonade::{
-        ChatRunError, ChatRunHandle, ChatUsage, NativeCall, NativeSearchPolicy, NativeSearchRun,
-        StagedNativeSearch,
+        ChatRunError, ChatRunHandle, ChatUsage, NativeAnswer, NativeCall, NativeSearchOptions,
+        NativeSearchPolicy, NativeSearchRun, StagedNativeSearch,
     },
-    search::{HybridSearchConfig, SearchResponse},
+    search::SearchResponse,
 };
 
 use crate::{
@@ -66,13 +66,21 @@ impl GraphAgent {
             "Use search_hybrid once to look up relevant facts, then answer from the result.",
             estimate_tool_definitions(&definitions),
         );
+        let history = rig_history(&request.history);
+        let original = normalize_messages(
+            None,
+            history
+                .iter()
+                .cloned()
+                .chain([Message::user(&request.prompt)]),
+        )?;
         let graph = self.graph.clone();
         Ok(route.start(
             graph,
             NativeSearchPolicy { validate, present },
             request.context.cancellation,
             move |run, sink| async move {
-                let flow = Arc::new(Mutex::new(Phase::First));
+                let flow = Arc::new(Mutex::new(Phase::First(original)));
                 let stage = Stage {
                     run,
                     flow: flow.clone(),
@@ -92,7 +100,7 @@ impl GraphAgent {
                 let agent = builder.build();
                 let stream = agent
                     .stream_prompt(&request.prompt)
-                    .history(rig_history(&request.history))
+                    .history(history)
                     .max_turns(params.max_tool_turns.min(2))
                     .await;
                 let outcome = drive_turns(stream, &sink, &budget, None, None).await?;
@@ -105,18 +113,12 @@ impl GraphAgent {
     }
 }
 
-fn validate(raw: &Value) -> anyhow::Result<HybridSearchConfig> {
+fn validate(raw: &Value) -> anyhow::Result<NativeSearchOptions> {
     let args: HybridSearchArgs = validation::decode(validation::HYBRID_NAME, raw.clone())?;
-    let limit = args.limit.unwrap_or(3);
-    ensure!(
-        limit <= 8,
-        "staged native search supports at most eight results"
-    );
-    Ok(HybridSearchConfig {
-        limit,
+    Ok(NativeSearchOptions {
+        limit: args.limit.unwrap_or(3),
         alpha: args.alpha.unwrap_or(0.5).clamp(0.0, 1.0),
         rerank: args.rerank.unwrap_or(true),
-        ..Default::default()
     })
 }
 
@@ -130,11 +132,11 @@ fn present(response: SearchResponse) -> anyhow::Result<String> {
 }
 
 enum Phase {
-    First,
+    First(Vec<Value>),
     Waiting,
     Offered(NativeCall),
     Armed(NativeCall),
-    Answer,
+    Answer(NativeAnswer),
     Finished,
 }
 
@@ -200,8 +202,8 @@ impl Tool for NativeTool {
                 }
             }
         };
-        let result = call.search().await.map_err(anyhow::Error::from)?;
-        *self.0.lock().expect("native search state") = Phase::Answer;
+        let (result, answer) = call.search().await.map_err(anyhow::Error::from)?;
+        *self.0.lock().expect("native search state") = Phase::Answer(answer);
         Ok(ToolOutput::text(result))
     }
 }
@@ -248,24 +250,21 @@ impl CompletionModel for Stage {
         &self,
         request: CompletionRequest,
     ) -> Result<StreamingCompletionResponse<Self::StreamingResponse>, CompletionError> {
-        let first = match std::mem::replace(
+        let body = request_body(request)?;
+        let phase = std::mem::replace(
             &mut *self.flow.lock().expect("native search state"),
             Phase::Waiting,
-        ) {
-            Phase::First => true,
-            Phase::Answer => false,
+        );
+        let turn = match phase {
+            Phase::First(history) => self.run.first(body, history).await,
+            Phase::Answer(answer) => answer.complete(&self.run, body).await,
             _ => {
                 return Err(CompletionError::ProviderError(
                     "unexpected native Rig completion turn".into(),
                 ));
             }
-        };
-        let body = request_body(request)?;
-        let turn = self
-            .run
-            .complete(body, first)
-            .await
-            .map_err(|error| CompletionError::ProviderError(error.to_string()))?;
+        }
+        .map_err(|error| CompletionError::ProviderError(error.to_string()))?;
         let mut chunks = Vec::new();
         if !turn.text.is_empty() {
             chunks.push(RawStreamingChoice::Message(turn.text));
@@ -302,32 +301,7 @@ fn request_body(request: CompletionRequest) -> Result<Value, CompletionError> {
             "unsupported native Rig completion options".into(),
         ));
     }
-    let mut messages = Vec::new();
-    if let Some(preamble) = request.preamble {
-        messages.push(openai::Message::system(&preamble));
-    }
-    for message in request.chat_history {
-        messages.extend(
-            Vec::<openai::Message>::try_from(message)
-                .map_err(|error| CompletionError::ResponseError(error.to_string()))?,
-        );
-    }
-    let mut messages = serde_json::to_value(messages)?;
-    // The pinned llama.cpp chat template expects plain text. Preserve the
-    // exact single tool-result string and the provider's assistant call ID.
-    for message in messages.as_array_mut().expect("serialized messages") {
-        if let Some(parts) = message["content"].as_array() {
-            let text = parts
-                .iter()
-                .map(|part| part["text"].as_str())
-                .collect::<Option<Vec<_>>>()
-                .ok_or_else(|| {
-                    CompletionError::ResponseError("native Rig messages must be plain text".into())
-                })?
-                .join("");
-            message["content"] = json!(text);
-        }
-    }
+    let messages = normalize_messages(request.preamble.as_deref(), request.chat_history)?;
     let tools: Vec<_> = request
         .tools
         .into_iter()
@@ -337,7 +311,7 @@ fn request_body(request: CompletionRequest) -> Result<Value, CompletionError> {
         .additional_params
         .and_then(|params| params.as_object().cloned())
         .unwrap_or_default();
-    body.insert("messages".into(), messages);
+    body.insert("messages".into(), json!(messages));
     body.insert("tools".into(), json!(tools));
     if let Some(temperature) = request.temperature {
         body.insert("temperature".into(), json!(temperature));
@@ -346,4 +320,39 @@ fn request_body(request: CompletionRequest) -> Result<Value, CompletionError> {
         body.insert("max_completion_tokens".into(), json!(max_tokens));
     }
     Ok(Value::Object(body))
+}
+
+fn normalize_messages(
+    preamble: Option<&str>,
+    history: impl IntoIterator<Item = Message>,
+) -> Result<Vec<Value>, CompletionError> {
+    let mut messages: Vec<_> = preamble.map(openai::Message::system).into_iter().collect();
+    for message in history {
+        messages.extend(
+            Vec::<openai::Message>::try_from(message)
+                .map_err(|error| CompletionError::ResponseError(error.to_string()))?,
+        );
+    }
+    // The pinned llama.cpp chat template expects plain text. Preserve the
+    // exact single tool-result string and the provider's assistant call ID.
+    messages
+        .into_iter()
+        .map(|message| {
+            let mut message = serde_json::to_value(message)?;
+            if let Some(parts) = message["content"].as_array() {
+                let text = parts
+                    .iter()
+                    .map(|part| part["text"].as_str())
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(|| {
+                        CompletionError::ResponseError(
+                            "native Rig messages must be plain text".into(),
+                        )
+                    })?
+                    .join("");
+                message["content"] = json!(text);
+            }
+            Ok(message)
+        })
+        .collect()
 }

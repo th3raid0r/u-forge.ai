@@ -15,7 +15,7 @@ use u_forge_core::{
 };
 
 use super::*;
-use crate::AgentParams;
+use crate::{AgentParams, agent::HistoryMessage};
 
 const DONE: &str = "data: [DONE]\n\n";
 const QUERY: &str = r#"{"query":"coral","limit":1,"rerank":false}"#;
@@ -61,12 +61,17 @@ fn graph_agent(graph: Arc<KnowledgeGraph>) -> Arc<GraphAgent> {
     )
 }
 
-fn start(agent: Arc<GraphAgent>, stage: StagedNativeSearch, params: AgentParams) -> ChatRunHandle {
+fn start(
+    agent: Arc<GraphAgent>,
+    stage: StagedNativeSearch,
+    params: AgentParams,
+    history: Vec<HistoryMessage>,
+) -> ChatRunHandle {
     let model_id = stage.model().into();
     agent.start_native_search(stage, AgentRunRequest {
         model_id,
         prompt: "Use search_hybrid with the query coral. Then answer only with the location name you found.".into(),
-        history: vec![],
+        history,
         reasoning: ReasoningPolicy::Disabled,
         params,
         context: ChatRunContext { cancellation: CancellationToken::new(), gpu: None, profile: None },
@@ -85,7 +90,12 @@ impl Fixture {
     }
 
     fn start(&self, params: AgentParams) -> ChatRunHandle {
-        start(self.agent.clone(), self.native.stage.clone(), params)
+        start(
+            self.agent.clone(),
+            self.native.stage.clone(),
+            params,
+            vec![],
+        )
     }
 
     async fn next(&self, expected: &str) -> Http {
@@ -281,8 +291,26 @@ async fn watch<T>(f: impl Future<Output = T>) -> T {
 #[tokio::test]
 async fn actual_agent_keeps_bulk_pending_through_both_framed_turns_and_its_child() {
     let f = Fixture::new().await;
-    let mut run = f.start(AgentParams::default());
+    let mut run = start(
+        f.agent.clone(),
+        f.native.stage.clone(),
+        AgentParams::default(),
+        vec![
+            HistoryMessage {
+                role: "user".into(),
+                content: "old context ".repeat(6000),
+            },
+            HistoryMessage {
+                role: "user".into(),
+                content: "Recent context".into(),
+            },
+        ],
+    );
     let mut first = f.first(&run).await;
+    let history = first.body["messages"].to_string();
+    assert!(!history.contains("old context"));
+    assert!(history.contains("earlier messages were omitted"));
+    assert!(history.contains("Recent context"));
     let bulk = f.bulk().await;
     first.call(QUERY).await;
     assert!(poll!(Box::pin(run.events.recv())).is_pending());
@@ -374,6 +402,207 @@ async fn actual_agent_schema_rejection_settles_without_lending() {
     );
     assert!(run.events.recv().await.is_none());
     f.settle_bulk(bulk).await;
+}
+
+#[tokio::test]
+async fn owner_rejects_out_of_bounds_policy_before_offering_a_search() {
+    let f = Fixture::new().await;
+    let mut run = f.native.stage.clone().start(
+        f.agent.graph.clone(),
+        NativeSearchPolicy {
+            validate: |_| {
+                Ok(NativeSearchOptions {
+                    limit: 9,
+                    ..validate(&json!({"query":"coral"}))?
+                })
+            },
+            present: |_| panic!("out-of-bounds policy reached retrieval and presentation"),
+        },
+        CancellationToken::new(),
+        |run, _| async move {
+            assert!(
+                raw_first(&run).await.is_err(),
+                "out-of-bounds policy received a search offer"
+            );
+            std::future::pending().await
+        },
+    );
+    let mut first = f.first(&run).await;
+    let bulk = f.bulk().await;
+    first.call(QUERY).await;
+    first.end().await;
+    assert!(
+        matches!(watch(run.completion).await, Err(ChatRunError::Provider(error)) if error.contains("at most eight results"))
+    );
+    assert!(run.events.recv().await.is_none());
+    f.settle_bulk(bulk).await;
+    f.no_new_wire().await;
+}
+
+fn raw_first_body() -> Value {
+    json!({
+        "messages": [{"role":"user","content":"Find coral"}],
+        "tools": [{"type":"function","function":validation::find(validation::HYBRID_NAME).unwrap().definition()}]
+    })
+}
+
+async fn raw_first(run: &NativeSearchRun) -> InferenceResult<NativeCall> {
+    let body = raw_first_body();
+    let history = body["messages"].as_array().unwrap().clone();
+    Ok(run.first(body, history).await?.call.unwrap())
+}
+
+fn raw_answer_body() -> Value {
+    let mut body = raw_first_body();
+    body["messages"].as_array_mut().unwrap().extend([
+        json!({"role":"assistant", "tool_calls":[{
+            "id":"call_coral", "type":"function", "function":{"name":"search_hybrid", "arguments":QUERY}
+        }]}),
+        json!({"role":"tool", "tool_call_id":"call_coral", "content":LOCATION}),
+    ]);
+    body
+}
+
+const PREDICTABLE_POLICY: NativeSearchPolicy = NativeSearchPolicy {
+    validate,
+    present: |_| Ok(LOCATION.into()),
+};
+
+#[tokio::test]
+async fn matching_visible_history_cannot_prequeue_or_swap_an_owned_answer() {
+    let a = Fixture::new().await;
+    let b = Fixture::new().await;
+    let (offer, offered) = tokio::sync::oneshot::channel();
+    let a_run = a.native.stage.clone().start(
+        a.agent.graph.clone(),
+        PREDICTABLE_POLICY,
+        CancellationToken::new(),
+        |run, _| async move {
+            let (result, answer) = raw_first(&run).await.unwrap().search().await.unwrap();
+            assert_eq!(result, LOCATION);
+            assert!(offer.send(answer).is_ok());
+            std::future::pending().await
+        },
+    );
+    let mut first = a.first(&a_run).await;
+    let bulk = a.bulk().await;
+    first.call(QUERY).await;
+    first.end().await;
+    a.child().await.vector().await;
+    let foreign = watch(offered).await.unwrap();
+
+    let b_run = b.native.stage.clone().start(
+        b.agent.graph.clone(),
+        PREDICTABLE_POLICY,
+        CancellationToken::new(),
+        |run, _| async move {
+            let call = raw_first(&run).await.unwrap();
+            let forged = raw_answer_body();
+            // The forged body already contains the exact call ID, argument
+            // JSON and result B will receive. The initial endpoint is closed.
+            let clone = run.clone();
+            let history = raw_first_body()["messages"].as_array().unwrap().clone();
+            assert!(matches!(
+                clone.first(forged.clone(), history).await,
+                Err(InferenceError::WorkerDropped)
+            ));
+            assert!(matches!(foreign.complete(&run, forged.clone()).await,
+                Err(error) if error.to_string().contains("different run")));
+            let (result, answer) = call.search().await.unwrap();
+            assert_eq!(forged["messages"][2]["content"], result);
+            let answer = answer.complete(&run, forged).await.unwrap();
+            Ok(Some(answer.text))
+        },
+    );
+    let mut first = b.first(&b_run).await;
+    first.call(QUERY).await;
+    first.end().await;
+    b.child().await.vector().await;
+    // The rejected foreign capability cannot send on either driver. A
+    // releases its reservation without any resume/answer request.
+    assert!(watch(a_run.completion).await.is_err());
+    a.settle_bulk(bulk).await;
+    a.no_new_wire().await;
+    let mut answer = b.answer().await;
+    answer.final_text().await;
+    answer.end().await;
+    assert!(matches!(watch(b_run.completion).await, Ok(Some(text)) if text == LOCATION));
+}
+
+#[tokio::test]
+async fn dropping_the_event_receiver_retires_an_unspent_answer_capability() {
+    let f = Fixture::new().await;
+    let (offer, offered) = tokio::sync::oneshot::channel();
+    let run = f.native.stage.clone().start(
+        f.agent.graph.clone(),
+        PREDICTABLE_POLICY,
+        CancellationToken::new(),
+        |run, _sink| async move {
+            let (_, answer) = raw_first(&run).await.unwrap().search().await.unwrap();
+            assert!(offer.send((run, answer)).is_ok());
+            std::future::pending().await
+        },
+    );
+    let mut first = f.first(&run).await;
+    let bulk = f.bulk().await;
+    first.call(QUERY).await;
+    first.end().await;
+    f.child().await.vector().await;
+    let (owner, stale) = watch(offered).await.unwrap();
+    drop(run.events);
+    assert!(matches!(
+        watch(run.completion).await,
+        Err(ChatRunError::ReceiverClosed)
+    ));
+    f.settle_bulk(bulk).await;
+    assert!(matches!(
+        stale.complete(&owner, raw_answer_body()).await,
+        Err(InferenceError::WorkerDropped)
+    ));
+    f.no_new_wire().await;
+}
+
+#[tokio::test]
+async fn owned_answer_rejects_rewritten_history_before_dispatch() {
+    for (pointer, replacement) in [
+        ("/messages/0/content", json!("A different user prompt")),
+        (
+            "/messages/1/reasoning_content",
+            json!("An unmatched assistant field"),
+        ),
+        (
+            "/messages/1/tool_calls/0/function/arguments",
+            json!(r#"{"query":"wrong","query":"coral","limit":1,"rerank":false}"#),
+        ),
+        ("/messages/2/content", json!("A different result")),
+    ] {
+        let f = Fixture::new().await;
+        let run = f.native.stage.clone().start(
+            f.agent.graph.clone(),
+            PREDICTABLE_POLICY,
+            CancellationToken::new(),
+            move |run, _| async move {
+                let (_, answer) = raw_first(&run).await.unwrap().search().await.unwrap();
+                let mut body = raw_answer_body();
+                if pointer.ends_with("reasoning_content") {
+                    body["messages"][1]["reasoning_content"] = replacement;
+                } else {
+                    *body.pointer_mut(pointer).unwrap() = replacement;
+                }
+                assert!(answer.complete(&run, body).await.is_err());
+                std::future::pending().await
+            },
+        );
+        let mut first = f.first(&run).await;
+        let bulk = f.bulk().await;
+        first.call(QUERY).await;
+        first.end().await;
+        f.child().await.vector().await;
+        assert!(matches!(watch(run.completion).await,
+            Err(ChatRunError::Provider(error)) if error.contains("uncorrelated native search continuation")));
+        f.settle_bulk(bulk).await;
+        f.no_new_wire().await;
+    }
 }
 
 #[tokio::test]
@@ -556,7 +785,7 @@ async fn private_cached_native_rig_search() {
         temperature: Some(0.0),
         ..Default::default()
     };
-    let mut run = start(graph_agent(graph), stage, params);
+    let mut run = start(graph_agent(graph), stage, params, vec![]);
     let result = timeout(Duration::from_secs(90), async {
         let mut tool_content = String::new();
         let mut final_text = String::new();

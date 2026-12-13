@@ -10,7 +10,8 @@ use crate::{
     KnowledgeGraph,
     ai::embeddings::EmbeddingProvider,
     lemonade::{
-        embedding::admitted::AdmittedEmbedding, serving_admission::transport::OwnedTransport,
+        embedding::admitted::AdmittedEmbedding,
+        serving_admission::transport::{OwnedTransport, WireOutcome},
     },
     queue::{InferenceError, InferenceResult},
     search::{HybridSearchConfig, SearchResponse, execute_native_awaited},
@@ -50,7 +51,18 @@ impl StagedDirectChat {
                 proof,
                 lend: turn.permits_search(),
             },
-            |_| read_turn(&self.client, body, response_model, turn),
+            |_| async {
+                // Confirm the incumbent at the answer's first wire poll as
+                // well as during read-only resume preparation. Lost proof
+                // here means no POST, not an uncertain exchange to drain.
+                if !turn.permits_search()
+                    && let Err(error) = self.trust.check_before_output(proof)
+                {
+                    self.runtime.set_direct_profile(None);
+                    return WireOutcome::TrustedCompletion(Err(InferenceError::provider(error)));
+                }
+                read_turn(&self.client, body, response_model, turn).await
+            },
         )
         .await
     }

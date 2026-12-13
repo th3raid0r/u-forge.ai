@@ -12,7 +12,9 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::{
     StagedDirectChat,
-    tool_call::{CompletedTurn, MAX_TOOL_RESULT_BYTES, SEARCH, SearchCall, Turn},
+    tool_call::{
+        CompletedTurn, MAX_TOOL_RESULT_BYTES, SEARCH, SearchCall, Turn, parse_search_arguments,
+    },
 };
 use crate::{
     KnowledgeGraph,
@@ -28,8 +30,39 @@ use crate::{
 /// or access the session. Validation runs before allowing any loan.
 #[derive(Clone, Copy)]
 pub struct NativeSearchPolicy {
-    pub validate: fn(&Value) -> anyhow::Result<HybridSearchConfig>,
+    pub validate: fn(&Value) -> anyhow::Result<NativeSearchOptions>,
     pub present: fn(SearchResponse) -> anyhow::Result<String>,
+}
+
+/// Decoded tool options. Only the native owner can set candidate ceilings.
+pub struct NativeSearchOptions {
+    pub limit: usize,
+    pub alpha: f32,
+    pub rerank: bool,
+}
+
+impl NativeSearchOptions {
+    pub(super) fn bounded_config(self) -> anyhow::Result<HybridSearchConfig> {
+        const MAX_RESULTS: usize = 8;
+        const FTS_CANDIDATES: usize = 20;
+        const SEMANTIC_CANDIDATES: usize = 20;
+        ensure!(
+            self.limit <= MAX_RESULTS,
+            "staged native search supports at most eight results"
+        );
+        ensure!(
+            (0.0..=1.0).contains(&self.alpha),
+            "invalid native search blend"
+        );
+        Ok(HybridSearchConfig {
+            limit: self.limit,
+            alpha: self.alpha,
+            rerank: self.rerank,
+            fts_limit: FTS_CANDIDATES,
+            semantic_limit: SEMANTIC_CANDIDATES,
+            ..Default::default()
+        })
+    }
 }
 
 /// An isolated, qualified native chat route, never an ordinary Rig client.
@@ -94,11 +127,18 @@ impl StagedNativeSearch {
         }
         .start(move |sink, _| async move {
             let (tx, rx) = mpsc::channel(1);
-            let logical = logical(NativeSearchRun { tx }, sink);
+            let run = Arc::new(());
+            let logical = logical(
+                NativeSearchRun {
+                    tx,
+                    run: run.clone(),
+                },
+                sink,
+            );
             tokio::pin!(logical);
             tokio::select! {
                 biased;
-                physical = self.drive(graph, policy, token, rx) => {
+                physical = self.drive(graph, policy, token, rx, run) => {
                     physical.map_err(|error| ChatRunError::Provider(error.to_string()))?;
                     logical.await
                 }
@@ -112,13 +152,28 @@ impl StagedNativeSearch {
         graph: Arc<KnowledgeGraph>,
         policy: NativeSearchPolicy,
         token: CancellationToken,
-        mut rx: mpsc::Receiver<Command>,
+        mut rx: mpsc::Receiver<FirstRequest>,
+        run: Arc<()>,
     ) -> InferenceResult<()> {
-        // Do not acquire/activate before the logical completion budget hook.
-        let Command::First(mut body, first) = next(&mut rx).await? else {
-            return Err(rejected("expected initial native search turn"));
-        };
+        // Close the only public rendezvous before activation. No request can
+        // be queued here for a later turn, even by a clone of the run handle.
+        let FirstRequest {
+            turn:
+                TurnRequest {
+                    mut body,
+                    reply: first,
+                },
+            history,
+        } = rx.recv().await.ok_or(InferenceError::Cancelled)?;
+        drop(rx);
         prepare_body(&mut body, self.model(), true)?;
+        let messages = body["messages"].as_array().expect("prepared messages");
+        if history.last().is_none_or(|prompt| prompt["role"] != "user")
+            || messages.last() != history.last()
+            || !matches_fitted_history(messages, &history)
+        {
+            return Err(rejected("uncorrelated initial native search history"));
+        }
         let route = self.route;
         let guard = route.runtime.lock_direct_profile(&token).await?;
         let (answer, final_reply) = route
@@ -141,7 +196,8 @@ impl StagedNativeSearch {
                         .framed_native_turn(session, proof.as_ref(), &body, Turn::RigSearch(policy))
                         .await?;
                     let call = call.ok_or_else(|| rejected("missing framed native search call"))?;
-                    let (loan, awaited) = oneshot::channel::<oneshot::Sender<String>>();
+                    let (loan, awaited) =
+                        oneshot::channel::<oneshot::Sender<(String, NativeAnswer)>>();
                     first
                         .send(NativeTurn {
                             text: text.clone(),
@@ -177,20 +233,24 @@ impl StagedNativeSearch {
                         return Err(rejected("native search result exceeds its wire bound"));
                     }
                     session.check_resumable()?;
+                    // Mint the answer channel only with this completed result.
+                    // Its sender never exists on a cloneable run handle.
+                    let (tx, answer) = oneshot::channel();
                     reply
-                        .send(result.clone())
+                        .send((result.clone(), NativeAnswer { tx, run }))
                         .map_err(|_| InferenceError::Cancelled)?;
 
-                    let Command::Answer(mut answer_body, reply) =
-                        session.prepare(next(&mut rx)).await?
-                    else {
-                        return Err(rejected("expected a single native answer turn"));
-                    };
+                    let TurnRequest {
+                        body: mut answer_body,
+                        reply,
+                    } = session
+                        .prepare(async { answer.await.map_err(|_| InferenceError::Cancelled) })
+                        .await?;
                     prepare_body(&mut answer_body, route.profile.model(), false)?;
                     if answer_body["tools"] != body["tools"] {
                         return Err(rejected("native search tool definition changed"));
                     }
-                    check_continuation(&answer_body, &call, &text, &result)?;
+                    check_continuation(&answer_body, &history, &call, &text, &result)?;
                     route
                         .revalidate_chat_resume(session, proof.as_ref())
                         .await?;
@@ -238,31 +298,44 @@ fn prepare_body(body: &mut Value, model: &str, first: bool) -> InferenceResult<(
     Ok(())
 }
 
+fn matches_fitted_history(messages: &[Value], history: &[Value]) -> bool {
+    // Rig can independently refit the system preamble and trim the oldest
+    // conversation messages on either turn, but it cannot rewrite history.
+    history.ends_with(messages)
+        || messages.split_first().is_some_and(|(system, rest)| {
+            system["role"] == "system"
+                && system["content"].is_string()
+                && system.as_object().is_some_and(|fields| fields.len() == 2)
+                && history.ends_with(rest)
+        })
+}
+
 fn check_continuation(
     body: &Value,
+    history: &[Value],
     call: &SearchCall,
     text: &str,
     result: &str,
 ) -> InferenceResult<()> {
     let valid = (|| {
         let msgs = body["messages"].as_array()?;
-        let [.., assistant, tool] = msgs.as_slice() else {
+        let [prior @ .., assistant, tool] = msgs.as_slice() else {
             return None;
         };
-        let [echo] = assistant["tool_calls"].as_array()?.as_slice() else {
-            return None;
-        };
-        let args: Value = serde_json::from_str(echo["function"]["arguments"].as_str()?).ok()?;
+        let mut assistant = assistant.clone();
+        let fields = assistant.as_object_mut()?;
+        if text.is_empty() && fields.get("content").is_none_or(Value::is_null) {
+            fields.insert("content".into(), json!(""));
+        }
+        let args = assistant.pointer_mut("/tool_calls/0/function/arguments")?;
+        *args = parse_search_arguments(args.as_str()?).ok()?;
         Some(
-            assistant["role"] == "assistant"
-                && assistant["content"].as_str().unwrap_or("") == text
-                && echo["id"] == call.id
-                && echo["type"] == "function"
-                && echo["function"]["name"] == SEARCH
-                && args == call.arguments
-                && tool["role"] == "tool"
-                && tool["tool_call_id"] == call.id
-                && tool["content"] == result,
+            matches_fitted_history(prior, history)
+                && assistant
+                    == json!({"role":"assistant", "content":text, "tool_calls":[{
+                        "id":call.id, "type":"function", "function":{"name":SEARCH, "arguments":call.arguments}
+                    }]})
+                && *tool == json!({"role":"tool", "tool_call_id":call.id, "content":result}),
         )
     })();
     if valid != Some(true) {
@@ -283,7 +356,7 @@ pub struct NativeTurn {
 pub struct NativeCall {
     id: String,
     arguments: Value,
-    loan: oneshot::Sender<oneshot::Sender<String>>,
+    loan: oneshot::Sender<oneshot::Sender<(String, NativeAnswer)>>,
 }
 
 impl NativeCall {
@@ -295,7 +368,7 @@ impl NativeCall {
         &self.arguments
     }
 
-    pub async fn search(self) -> InferenceResult<String> {
+    pub async fn search(self) -> InferenceResult<(String, NativeAnswer)> {
         let (reply, result) = oneshot::channel();
         self.loan
             .send(reply)
@@ -304,43 +377,59 @@ impl NativeCall {
     }
 }
 
-/// Private rendezvous with one driver. Cloning cannot grant a search; only
-/// the move-only offer from a proved first turn can ask the owner to lend.
+/// Move-only continuation issued alongside the exact owned search result.
+/// Dropping it releases the idle reservation; matching visible bytes alone
+/// cannot submit an answer or transfer authority to another run.
+pub struct NativeAnswer {
+    tx: oneshot::Sender<TurnRequest>,
+    run: Arc<()>,
+}
+
+impl NativeAnswer {
+    pub async fn complete(self, run: &NativeSearchRun, body: Value) -> InferenceResult<NativeTurn> {
+        if !Arc::ptr_eq(&self.run, &run.run) {
+            return Err(rejected(
+                "native answer capability belongs to a different run",
+            ));
+        }
+        let (reply, result) = oneshot::channel();
+        self.tx
+            .send(TurnRequest { body, reply })
+            .map_err(|_| InferenceError::WorkerDropped)?;
+        result.await.map_err(|_| InferenceError::WorkerDropped)
+    }
+}
+
+/// Initial rendezvous with one driver. Cloning grants neither a search nor
+/// an answer, and the driver closes this channel before sending the first turn.
 #[derive(Clone)]
 pub struct NativeSearchRun {
-    tx: mpsc::Sender<Command>,
+    tx: mpsc::Sender<FirstRequest>,
+    run: Arc<()>,
 }
 
 impl NativeSearchRun {
-    pub async fn complete(&self, body: Value, first: bool) -> InferenceResult<NativeTurn> {
-        self.send(|reply| {
-            if first {
-                Command::First(body, reply)
-            } else {
-                Command::Answer(body, reply)
-            }
-        })
-        .await
-    }
-
-    async fn send<T>(
-        &self,
-        command: impl FnOnce(oneshot::Sender<T>) -> Command,
-    ) -> InferenceResult<T> {
+    /// `history` is the normalized original conversation, with the user prompt
+    /// and without Rig's fitted preamble. Each turn can fit its own suffix.
+    pub async fn first(&self, body: Value, history: Vec<Value>) -> InferenceResult<NativeTurn> {
         let (reply, result) = oneshot::channel();
         self.tx
-            .send(command(reply))
+            .send(FirstRequest {
+                turn: TurnRequest { body, reply },
+                history,
+            })
             .await
             .map_err(|_| InferenceError::WorkerDropped)?;
         result.await.map_err(|_| InferenceError::WorkerDropped)
     }
 }
 
-enum Command {
-    First(Value, oneshot::Sender<NativeTurn>),
-    Answer(Value, oneshot::Sender<NativeTurn>),
+struct FirstRequest {
+    turn: TurnRequest,
+    history: Vec<Value>,
 }
 
-async fn next(rx: &mut mpsc::Receiver<Command>) -> InferenceResult<Command> {
-    rx.recv().await.ok_or(InferenceError::Cancelled)
+struct TurnRequest {
+    body: Value,
+    reply: oneshot::Sender<NativeTurn>,
 }

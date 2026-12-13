@@ -465,9 +465,12 @@ The existing completion, tool and repeat budget hooks still run. The route
 allows at most one tool and one answer even if the logical budget permits more;
 an unexpected second tool on the answer (which uses `tool_choice: none`) is an
 unsupported wire state and fences, not an instruction to retry or lend again.
-The native route bounds the query, result count (eight maximum), wire bytes,
-and result presentation; it fails rather than silently truncating arguments or
-output. It honors `limit` and `alpha`; no HQ or rerank request can be sent.
+Before allowing a loan, the native owner validates the query, caps results at
+eight, and fixes the FTS and resident ANN budgets at 20 chunk candidates each.
+The policy can decode the tool options but cannot set candidate counts. The
+owner also bounds the wire and rendered result, failing rather than silently
+truncating arguments or output. It honors `limit` and `alpha`; no HQ or rerank
+request can be sent.
 
 Rig 0.41.0's `RawStreamingToolCall::new` generates an internal ID but leaves
 `call_id` empty. The [pinned runner](https://github.com/0xplaygrounds/rig/blob/68b4eabb8c9cf749ca73c917b9306e97fb0eda24/crates/rig-agent/src/agent/runner.rs#L696-L704)
@@ -476,19 +479,28 @@ provider ID while retaining Rig's correlation ID for tool events. The hook
 arms only the one canonical call from this run. Only actual tool execution
 can consume the move-only offer from the owner for that call; the offer cannot
 be synthesized from a provider ID or sent to a different run. The owner
-revalidates the incumbent and uses its own retained arguments. The answer uses
-Rig's fitted history and [pinned OpenAI message conversion](https://github.com/0xplaygrounds/rig/blob/68b4eabb8c9cf749ca73c917b9306e97fb0eda24/crates/rig-core/src/providers/openai/completion/mod.rs#L601-L627);
-the owner checks the echoed call ID, name, arguments and exact result before
-revalidating again and sending. Cancel or close the logical runner and the
-transport can still drain (or fence) without a tool result or continuation.
+revalidates the incumbent and uses its own retained arguments. It returns a
+move-only, run-bound answer capability with the exact rendered result. The
+initial request channel is already closed, so even byte-identical history
+cannot prequeue an answer. Rig's tool carries the capability to the real next
+completion without serializing it into tool output. The owner checks the exact
+normalized assistant call and tool result from the
+[pinned OpenAI message conversion](https://github.com/0xplaygrounds/rig/blob/68b4eabb8c9cf749ca73c917b9306e97fb0eda24/crates/rig-core/src/providers/openai/completion/mod.rs#L601-L627),
+allowing only an unchanged conversation suffix and independently fitted system
+preamble. It revalidates residency and the executing child before dispatching
+under the original reservation. Dropping the answer capability releases an
+idle reservation; cancel or close the logical runner and the transport can
+still drain (or fence) without a result or continuation.
 The answer is published only after its trusted terminal and the retained
 reservation is released. No live backend pause is inferred from a Rig event.
 
 `make test-native-rig-search` exercises the actual GraphAgent on private
 loopback with the retained native driver, admitted bulk work and SQLite.
 It covers both turns' framing, cancellation and drain, clean registered-schema
-rejection, repeated-call fencing, stale residency/replaced child, the agent
-budget hooks and one-slot FTS without loading an embedding model. Process
+rejection, owner-side result limits, rejected prequeue/cross-run answers with
+matching bytes, stale capabilities after receiver drop, repeated-call fencing,
+stale residency/replaced child, the agent budget hooks and one-slot FTS without
+loading an embedding model. Process
 identity and HTTP replies are fixtures. `make test-owned-rig-search` uses the
 pinned CPU child and staged GraphAgent to retrieve a graph-only location via
 FTS and replay the real Rig tool result on the same serving tree. This slice's
