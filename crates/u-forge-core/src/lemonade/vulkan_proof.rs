@@ -4,10 +4,11 @@
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 
-use super::vulkan_trust::{CONTEXT, MAX_TOKENS};
+use super::vulkan_trust::CONTEXT;
 
 mod live;
 
+const MAX_TOKENS: u64 = 96;
 const FINGERPRINT: &str = "b12973-59b716523";
 
 #[derive(Default)]

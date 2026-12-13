@@ -174,26 +174,28 @@ Preflight is distinct from resident readiness. The idle health row must
 match the exact model and checkpoint, Vulkan0, 2048 context and single-slot
 load profile. It must name the actual pinned child, executable and mapped
 libraries in the launcher's private session, plus its exact listener and
-argv. An observed candidate additionally requires the selected RADV Strix
-Halo/`amdgpu` render device (`0000:c3:00.0`), explicit device and 43/43-layer
-cold-load evidence, an established caller/router/child path while serving,
-and a positive compute delta on the same child render descriptor/client.
+argv, backed by explicit device and 43/43-layer cold-load diagnostics.
 An external endpoint, CPU fallback, changed owner, profile or process, or
-missing evidence does not qualify. A sealed candidate is not a terminal
-receipt or permission to send another request.
+missing evidence does not qualify. Established sockets are topology,
+not work or terminal evidence.
 
-The cache-only harness still owns the prompt, stop/resume barriers, SSE
-terminal validation and private runtime orchestration. It uses a single
-server-exclusive admission reservation for both load and chat. It drains a
-logically cancelled request to the same validated terminal, or keeps a
-fence until exact isolated tree retirement when the terminal is unknown.
-A future route must own the same lifecycle end to end: constrain launch and
-model registration, establish attributable offload and per-request GPU work
-without laboratory process stops or reliance on a shared diagnostic ring,
-fit real requests before send, and own correlated transport terminal and
-retirement. Until those invariants are proven, do not offer this candidate to
-routing or silently choose a different model/device. This says nothing about
-Gufo, performance, energy or overlapping work.
+The cache-only harness owns the fresh chat socket, exact POST and framed
+response in one armed attempt under the same server-exclusive reservation
+as load. At the first text barrier, it requires that socket to be the sole
+established caller and verifies the owned forward to the paused child. It
+requires the selected RADV Strix Halo/`amdgpu` render node (`0000:c3:00.0`) and
+checks for positive compute on the same child descriptor/client after that
+same HTTP/SSE terminal, before reporting completion. No probe or reusable
+positive-work candidate leaves the harness. It drains a logically cancelled
+request to the same validated terminal, or keeps a fence until exact
+isolated tree retirement when the terminal is unknown.
+
+A future route must bind admission, request, attributable work and correlated
+transport terminal to one owned exchange without laboratory stops or reliance
+on a shared diagnostic ring. It must also constrain launch/model registration,
+fit real requests before send and own exact retirement. Until then, these
+facts cannot activate Vulkan routing or justify choosing another model/device.
+They say nothing about Gufo, performance, energy or overlapping work.
 
 ## Staged embedding HTTP and activation (#112)
 

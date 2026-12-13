@@ -6,17 +6,14 @@ use std::{
     time::Duration,
 };
 
-use http_body_util::Full;
-use hyper::{Method, Request, StatusCode, Version, body::Bytes, client::conn::http1, header};
-use hyper_util::rt::TokioIo;
+use hyper::Method;
 use serde_json::json;
 use tokio::{
     net::{TcpListener, TcpStream},
     time::timeout,
 };
-use tokio_util::task::AbortOnDropHandle;
 
-use super::*;
+use super::{CONTEXT, Context, Result, Value, ensure};
 use crate::{
     lemonade::{
         EmbeddedLemonade,
@@ -24,12 +21,12 @@ use crate::{
         owned_http::{Credential, OwnedHttp, PreparedRequest},
         owned_native::{OwnedNative, test_fixture::Paused},
         serving_admission::{ServingAdmission, transport::WireOutcome},
-        vulkan_trust::{
-            BoundVulkan, CallerHop, DEVICE, LOAD_ARGS, Pid, PinnedVulkan, VulkanCandidate,
-        },
+        vulkan_trust::{BoundVulkan, DEVICE, LOAD_ARGS, Pid, PinnedVulkan},
     },
     queue::{CancellationToken, InferenceError},
 };
+
+mod exchange;
 
 const MODEL: &str = "owned-vulkan-fixture";
 const IO: Duration = Duration::from_secs(5);
@@ -68,114 +65,6 @@ async fn load(
     pinned.bind(http).await
 }
 
-struct Stream {
-    sender: http1::SendRequest<Full<Bytes>>,
-    _driver: AbortOnDropHandle<()>,
-    request: Request<Full<Bytes>>,
-    caller: CallerHop,
-}
-
-impl Stream {
-    async fn prepare(http: &OwnedHttp, child: &Arc<BoundVulkan>) -> Result<Self> {
-        let (socket, caller) = child.connect(http).await?;
-        let owned = &http.router;
-        let (sender, driver) = http1::handshake(TokioIo::new(socket)).await?;
-        let driver = AbortOnDropHandle::new(tokio::spawn(async move {
-            let _ = driver.await;
-        }));
-        let connection = owned.launcher.connection();
-        let mut key = header::HeaderValue::from_str(&format!(
-            "Bearer {}",
-            Credential::Inference.key(&connection)?
-        ))?;
-        key.set_sensitive(true);
-        let request = Request::post("/v1/chat/completions")
-            .header(header::HOST, owned.address().to_string()).header(header::CONNECTION, "close")
-            .header(header::AUTHORIZATION, key).header(header::CONTENT_TYPE, "application/json")
-            .header(header::ACCEPT_ENCODING, "identity")
-            .body(Full::new(Bytes::from(serde_json::to_vec(&json!({
-                "model": MODEL, "messages":[{"role":"user","content":"Write a numbered list of one hundred distinct common animals. Put each animal on its own line. Start at one."}],
-                "temperature":0, "max_tokens":MAX_TOKENS, "enable_thinking":false,
-                "stream":true, "stream_options":{"include_usage":true},
-            }))?)))?;
-        Ok(Self {
-            sender,
-            _driver: driver,
-            request,
-            caller,
-        })
-    }
-}
-
-fn check_framing(status: StatusCode, version: Version, headers: &header::HeaderMap) -> Result<()> {
-    let mut transfer = headers.get_all(header::TRANSFER_ENCODING).iter();
-    let mut content_type = headers.get_all(header::CONTENT_TYPE).iter();
-    ensure!(
-        status == StatusCode::OK
-            && version == Version::HTTP_11
-            && transfer.next().is_some_and(|value| value == "chunked")
-            && transfer.next().is_none()
-            && !headers.contains_key(header::CONTENT_LENGTH)
-            && !headers.contains_key(header::CONTENT_ENCODING)
-            && content_type
-                .next()
-                .and_then(|s| s.to_str().ok())
-                .and_then(|s| s.split(';').next())
-                == Some("text/event-stream")
-            && content_type.next().is_none(),
-        "unverified HTTP/SSE framing"
-    );
-    Ok(())
-}
-
-async fn exchange(
-    mut stream: Stream,
-    http: &OwnedHttp,
-    child: Arc<BoundVulkan>,
-    paused: tokio::sync::oneshot::Sender<(Paused, Arc<BoundVulkan>)>,
-    resume: impl std::future::Future<Output = Result<()>>,
-) -> Result<VulkanCandidate> {
-    use http_body_util::BodyExt;
-    let response = stream.sender.send_request(stream.request).await?;
-    check_framing(response.status(), response.version(), response.headers())?;
-    let mut body = response.into_body();
-    let mut frames = ChatFrames::default();
-    let mut barrier = Some((paused, resume, stream.caller));
-    let mut first_compute = None;
-    while let Some(frame) = body.frame().await {
-        let frame = frame?
-            .into_data()
-            .map_err(|_| anyhow::anyhow!("unexpected HTTP trailers"))?;
-        frames.push(
-            &frame,
-            child.model().to_str().context("invalid model path")?,
-        )?;
-        if frames.text_frames > 0
-            && let Some((paused, resume, caller)) = barrier.take()
-        {
-            ensure!(!frames.finish, "no live generation before terminal");
-            child.check_process()?;
-            let (pid, _, _) = child.process();
-            let pause = Paused::new(pid, http.router.pid());
-            pause.wait_stopped(pid).await;
-            first_compute = Some(caller.sample()?);
-            paused
-                .send((pause, child.clone()))
-                .map_err(|_| anyhow::anyhow!("proof coordinator disappeared"))?;
-            resume.await?;
-        }
-    }
-    let (prompt, generated) = frames.complete()?;
-    let candidate = first_compute
-        .context("no compute sample during streamed generation")?
-        .finish(http)
-        .await?;
-    eprintln!(
-        "Vulkan framed usage fits qualified context: {prompt} prompt + {generated} completion / {CONTEXT} tokens"
-    );
-    Ok(candidate)
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Outcome {
     Complete,
@@ -183,11 +72,7 @@ enum Outcome {
     UnknownTerminal,
 }
 
-async fn chat(
-    http: Arc<OwnedHttp>,
-    model: PathBuf,
-    outcome: Outcome,
-) -> Result<(Arc<BoundVulkan>, Option<VulkanCandidate>)> {
+async fn chat(http: Arc<OwnedHttp>, model: PathBuf, outcome: Outcome) -> Result<Arc<BoundVulkan>> {
     let cancel = outcome == Outcome::CancelDrain;
     let owner: ServingAdmission = http.router.launcher.connection().serving_admission();
     let token = CancellationToken::new();
@@ -243,14 +128,15 @@ async fn chat(
                     }
                 })
                 .await?;
-            let request = session
+            session
                 .prepare(async {
-                    timeout(IO, Stream::prepare(&warm, &child))
+                    timeout(IO, child.check_ready(&warm))
                         .await
                         .map_err(InferenceError::provider)?
                         .map_err(InferenceError::provider)
                 })
                 .await?;
+            // The armed chat attempt creates and owns the fresh connection.
             session
                 .exchange(move |wire| async move {
                     warm.router
@@ -269,13 +155,12 @@ async fn chat(
                             .await
                             .context("proof coordinator did not resume the child")
                     };
-                    match timeout(REQUEST, exchange(request, &warm, child, paused_tx, resume)).await
-                    {
-                        Ok(Ok(candidate)) => {
+                    match timeout(REQUEST, exchange::run(&warm, child, paused_tx, resume)).await {
+                        Ok(Ok(())) => {
                             // Hold the validated terminal before reporting it to the
                             // owner; the contender must not acquire during this wait.
                             if terminal_tx
-                                .send((wire.discard_output.is_cancelled(), candidate))
+                                .send(wire.discard_output.is_cancelled())
                                 .is_err()
                                 || !matches!(timeout(IO, settle_rx).await, Ok(Ok(())))
                             {
@@ -300,8 +185,12 @@ async fn chat(
         result = &mut run => anyhow::bail!("Vulkan chat returned before reaching the backend hop: {result:?}"),
         forwarded = timeout(REQUEST, paused_rx) => forwarded?.context("no live forwarding barrier")?,
     };
-    let candidate = CancellationToken::new();
-    let mut contender = Box::pin(owner.owner().admit_exclusive(owner.claim(), &candidate));
+    let contender_token = CancellationToken::new();
+    let mut contender = Box::pin(
+        owner
+            .owner()
+            .admit_exclusive(owner.claim(), &contender_token),
+    );
     ensure!(
         futures::poll!(&mut contender).is_pending() && owner.owner().pending_count() == 1,
         "competing admission was not held by the armed Vulkan request"
@@ -311,13 +200,17 @@ async fn chat(
         // abandoning its HTTP body. A possibly-sent attempt must fence.
         drop(resume_tx);
         ensure!(timeout(IO, &mut run).await?.is_err());
+        ensure!(
+            timeout(IO, terminal_rx).await?.is_err(),
+            "abandoned Vulkan body reported a validated terminal"
+        );
         ensure!(matches!(
             timeout(IO, contender).await?,
             Err(InferenceError::FabricUncertain)
         ));
         ensure!(http.router.launcher.has_fenced_native_attempt());
         drop(pause);
-        return Ok((child, None));
+        return Ok(child);
     }
     if cancel {
         token.cancel();
@@ -340,7 +233,7 @@ async fn chat(
     resume_tx
         .send(())
         .map_err(|_| anyhow::anyhow!("stream no longer owns the armed request"))?;
-    let (discarded, candidate) = tokio::select! {
+    let discarded = tokio::select! {
         biased;
         _ = &mut contender => anyhow::bail!("admission unblocked before the trusted terminal handoff"),
         terminal = timeout(REQUEST, terminal_rx) => terminal??,
@@ -362,23 +255,22 @@ async fn chat(
     // The same exchange must settle its terminal before the contender enters.
     let _lease = timeout(REQUEST, contender).await??;
     ensure!(!http.router.launcher.has_fenced_native_attempt());
-    candidate.revalidate(&http).await?;
-    Ok((child, Some(candidate)))
+    child.check_ready(&http).await?;
+    Ok(child)
 }
 
-struct Receipt {
+struct RetiredTree {
     router: Pid,
     child: Arc<BoundVulkan>,
     router_listener: u64,
-    candidate: Option<VulkanCandidate>,
 }
 
 async fn generation(
     root: &Path,
     port: u16,
     outcome: Outcome,
-    previous: Option<&Receipt>,
-) -> Result<Receipt> {
+    previous: Option<&RetiredTree>,
+) -> Result<RetiredTree> {
     let stage = tempfile::tempdir_in(root)?;
     let stage_path = stage.path().to_owned();
     let data = stage_path.join("cache");
@@ -429,36 +321,31 @@ async fn generation(
         let router = Pid::open(owned.pid())?;
         let router_listener = loopback_listener(owned.pid(), port)?;
         let http = Arc::new(OwnedHttp::new(owned.clone(), launcher.connection())?);
-        if let Some(old_candidate) = previous.and_then(|receipt| receipt.candidate.as_ref()) {
-            let error = old_candidate
-                .revalidate(&http)
+        if let Some(previous) = previous {
+            let error = previous
+                .child
+                .check_ready(&http)
                 .await
-                .expect_err("old Vulkan evidence accepted by a new owner");
+                .expect_err("old Vulkan binding accepted by a new owner");
             ensure!(error.to_string() == "not the attested Vulkan owner");
         }
-        let (child, candidate) = chat(http.clone(), model, outcome).await?;
-        Ok::<_, anyhow::Error>((
-            Receipt {
-                router,
-                child,
-                router_listener,
-                candidate,
-            },
-            http,
-        ))
+        let child = chat(http.clone(), model, outcome).await?;
+        Ok::<_, anyhow::Error>(RetiredTree {
+            router,
+            child,
+            router_listener,
+        })
     }
     .await;
     launcher
         .retire_isolated()
         .await
         .context("exact isolated tree retirement failed")?;
-    let (receipt, http) = result?;
-    if let Some(candidate) = &receipt.candidate {
-        ensure!(
-            candidate.revalidate(&http).await.is_err(),
-            "retired Vulkan evidence stayed live"
-        );
-    }
+    let receipt = result?;
+    ensure!(
+        receipt.child.check_process().is_err(),
+        "retired Vulkan binding stayed live"
+    );
     if outcome == Outcome::UnknownTerminal {
         ensure!(!launcher.has_fenced_native_attempt());
         let serving = launcher.connection().serving_admission();
@@ -541,20 +428,4 @@ async fn private_pinned_owned_vulkan_chat_proof() -> Result<()> {
         .context("uncertain Vulkan terminal and exact recovery")?;
     eprintln!("Vulkan: missing terminal fenced the same owner until exact tree retirement");
     Ok(())
-}
-
-#[test]
-fn framing_requires_one_explicit_chunked_http1_sse_body() {
-    let mut h = header::HeaderMap::new();
-    h.insert(header::CONTENT_TYPE, "text/event-stream".parse().unwrap());
-    assert!(check_framing(StatusCode::OK, Version::HTTP_11, &h).is_err());
-    h.insert(header::TRANSFER_ENCODING, "chunked".parse().unwrap());
-    check_framing(StatusCode::OK, Version::HTTP_11, &h).unwrap();
-    assert!(check_framing(StatusCode::OK, Version::HTTP_10, &h).is_err());
-    h.append(header::TRANSFER_ENCODING, "chunked".parse().unwrap());
-    assert!(check_framing(StatusCode::OK, Version::HTTP_11, &h).is_err());
-    h.remove(header::TRANSFER_ENCODING);
-    h.insert(header::TRANSFER_ENCODING, "chunked".parse().unwrap());
-    h.insert(header::CONTENT_LENGTH, "48".parse().unwrap());
-    assert!(check_framing(StatusCode::OK, Version::HTTP_11, &h).is_err());
 }

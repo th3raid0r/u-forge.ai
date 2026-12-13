@@ -1,14 +1,10 @@
 //! Linux x86_64 trust for a single pinned private native Vulkan cohort.
-//! This is evidence, not a route, dispatch capability or recovery authority.
+//! Static, resident-process and socket facts only; no request work or terminal authority.
 
 use std::{
-    ffi::OsStr,
     fs,
-    net::{Ipv4Addr, SocketAddr, SocketAddrV4},
-    os::{
-        fd::{AsRawFd, FromRawFd, OwnedFd},
-        unix::fs::{FileTypeExt, MetadataExt},
-    },
+    net::{Ipv4Addr, SocketAddrV4},
+    os::fd::{AsRawFd, FromRawFd, OwnedFd},
     path::Path,
     sync::Arc,
     time::Duration,
@@ -16,10 +12,9 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use tokio::net::TcpStream;
 
 use super::{
-    listener::{loopback_listener, owned_established_inode, owns_accepted_socket},
+    listener::{loopback_listener, owns_accepted_socket},
     owned_http::OwnedHttp,
     owned_native::OwnedNative,
     process_artifact::{ProcessSnapshot, process_snapshot},
@@ -28,11 +23,9 @@ use super::{
 mod artifacts;
 use artifacts::Artifacts;
 
-const PCI: &str = "0000:c3:00.0";
-const RENDER: &str = "/dev/dri/renderD128";
+pub(super) const PCI: &str = "0000:c3:00.0";
 pub(super) const DEVICE: &str = "Vulkan0";
 pub(super) const CONTEXT: u64 = 2048;
-pub(super) const MAX_TOKENS: u64 = 96;
 pub(super) const LOAD_ARGS: &str = "--gpu-layers all --fit off --load-mode mmap --parallel 1 --threads 4 --ubatch-size 128 --slots";
 const RELEASE: &str = "2026.50.10";
 
@@ -281,7 +274,7 @@ impl BoundVulkan {
         Ok(())
     }
 
-    async fn check_ready(&self, http: &OwnedHttp) -> Result<()> {
+    pub(super) async fn check_ready(&self, http: &OwnedHttp) -> Result<()> {
         self.pinned.check_owner(http)?;
         let row = load_row(
             &http.get("/health").await?,
@@ -290,38 +283,6 @@ impl BoundVulkan {
         )?;
         ensure!(row == self.row, "Vulkan load identity or profile changed");
         self.check_process()
-    }
-
-    /// Obtain live two-sided socket provenance before any HTTP bytes. The
-    /// adapter must use this socket for the very exchange being sampled.
-    pub(super) async fn connect(
-        self: &Arc<Self>,
-        http: &OwnedHttp,
-    ) -> Result<(TcpStream, CallerHop)> {
-        self.check_ready(http).await?;
-        let router = &self.pinned.router;
-        let stream = TcpStream::connect(router.address()).await?;
-        let SocketAddr::V4(peer) = stream.local_addr()? else {
-            anyhow::bail!("not an IPv4 client socket");
-        };
-        let client_inode = owned_established_inode(std::process::id(), peer, router.address())?
-            .context("caller does not own its established socket")?;
-        let router_inode = loop {
-            router.check_router()?;
-            if let Some(inode) = owned_established_inode(router.pid(), router.address(), peer)? {
-                break inode;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        };
-        Ok((
-            stream,
-            CallerHop {
-                bound: self.clone(),
-                peer,
-                client_inode,
-                router_inode,
-            },
-        ))
     }
 
     pub(super) fn model(&self) -> &Path {
@@ -338,50 +299,9 @@ impl BoundVulkan {
         self.handle.exited()
     }
 
-    fn compute(&self) -> Result<(u32, ComputeSample)> {
-        let render = fs::metadata(RENDER)?;
-        ensure!(render.file_type().is_char_device());
-        let dev = fs::canonicalize(format!(
-            "/sys/dev/char/{}:{}/device",
-            libc::major(render.rdev()),
-            libc::minor(render.rdev())
-        ))?;
-        ensure!(
-            dev.file_name().is_some_and(|name| name == PCI)
-                && fs::read_to_string(dev.join("vendor"))?.trim() == "0x1002"
-                && fs::read_to_string(dev.join("device"))?.trim() == "0x1586"
-                && fs::read_link(dev.join("driver"))?.file_name() == Some(OsStr::new("amdgpu")),
-            "render node does not resolve to the selected PCI device"
-        );
-        let mut compute = None;
-        for entry in fs::read_dir(format!("/proc/{}/fd", self.row.pid))? {
-            let entry = entry?;
-            if fs::read_link(entry.path()).as_deref().ok() != Some(Path::new(RENDER)) {
-                continue;
-            }
-            let fd_file = fs::metadata(entry.path())?;
-            ensure!(fd_file.file_type().is_char_device() && fd_file.rdev() == render.rdev());
-            let fd: u32 = entry.file_name().to_str().context("invalid fd")?.parse()?;
-            let fdinfo = fs::read_to_string(format!("/proc/{}/fdinfo/{fd}", self.row.pid))?;
-            if fdinfo
-                .lines()
-                .any(|line| line.starts_with("drm-engine-compute:"))
-            {
-                ensure!(
-                    compute
-                        .replace((fd, ComputeSample::parse(&fdinfo)?))
-                        .is_none(),
-                    "ambiguous executing compute FD"
-                );
-            }
-        }
-        compute.context("no per-child AMD compute engine on the exact render node")
-    }
-
-    fn check_forwarding(&self) -> Result<()> {
-        // The model is producing this private router's only in-flight
-        // request. Require the actual established/accepted endpoints, not
-        // merely a SYN handshake against the expected child listener.
+    /// Verify one established pair held by the bound router and child.
+    /// Socket ownership alone does not identify the forwarded request.
+    pub(super) fn check_forwarding_sockets(&self) -> Result<()> {
         let prefix = format!("0100007F:{:04X}", self.row.address.port());
         let mut matches = 0;
         for line in fs::read_to_string(format!("/proc/{}/net/tcp", self.row.pid))?
@@ -489,107 +409,6 @@ fn check_mappings(artifacts: &Artifacts, snapshot: &ProcessSnapshot, exe: &Path)
     Ok(())
 }
 
-/// This witness names a particular accepted caller hop and bound child. It
-/// cannot start another request, and may only be sampled once.
-pub(super) struct CallerHop {
-    bound: Arc<BoundVulkan>,
-    peer: SocketAddrV4,
-    client_inode: u64,
-    router_inode: u64,
-}
-
-impl CallerHop {
-    /// Sample while the single pool's only request is producing text, not
-    /// from host-wide counters or a known-idle before/after load window.
-    pub(super) fn sample(self) -> Result<WorkProbe> {
-        let bound = &self.bound;
-        bound.check_process()?;
-        let router = &bound.pinned.router;
-        ensure!(
-            owned_established_inode(router.pid(), router.address(), self.peer)?
-                == Some(self.router_inode)
-                && owned_established_inode(std::process::id(), self.peer, router.address())?
-                    == Some(self.client_inode),
-            "lost exact caller-to-router socket"
-        );
-        bound.check_forwarding()?;
-        let (fd, sample) = bound.compute()?;
-        Ok(WorkProbe {
-            bound: self.bound,
-            fd,
-            sample,
-        })
-    }
-}
-
-pub(super) struct WorkProbe {
-    bound: Arc<BoundVulkan>,
-    fd: u32,
-    sample: ComputeSample,
-}
-
-impl WorkProbe {
-    /// The adapter still owns the same exchange and must independently prove
-    /// its correlated HTTP terminal. Positive GPU work is not quiescence.
-    pub(super) async fn finish(self, http: &OwnedHttp) -> Result<VulkanCandidate> {
-        self.bound.check_ready(http).await?;
-        let (fd, end) = self.bound.compute()?;
-        ensure!(fd == self.fd, "render descriptor changed during generation");
-        end.work_since(self.sample)?;
-        self.bound.check_process()?;
-        Ok(VulkanCandidate { bound: self.bound })
-    }
-}
-
-/// Positive work on one exact loaded child, for evaluation only. Not an
-/// admission lease, a terminal receipt or a capability exposed to routing.
-pub(super) struct VulkanCandidate {
-    bound: Arc<BoundVulkan>,
-}
-
-impl VulkanCandidate {
-    pub(super) async fn revalidate(&self, http: &OwnedHttp) -> Result<()> {
-        self.bound.check_ready(http).await
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-struct ComputeSample {
-    client: u64,
-    ns: u64,
-}
-
-impl ComputeSample {
-    // Call only on fdinfo for the executing child's independently verified
-    // render node. Neither BDF nor host-wide GPU telemetry is a work witness.
-    fn parse(fdinfo: &str) -> Result<Self> {
-        let field = |name: &str| -> Result<&str> {
-            let mut values = fdinfo.lines().filter_map(|line| {
-                let (key, value) = line.split_once(':')?;
-                (key == name).then(|| value.trim())
-            });
-            let value = values.next().with_context(|| format!("missing {name}"))?;
-            ensure!(values.next().is_none(), "duplicate {name}");
-            Ok(value)
-        };
-        ensure!(field("drm-driver")? == "amdgpu" && field("drm-pdev")? == PCI);
-        let client = field("drm-client-id")?.parse()?;
-        let ns = field("drm-engine-compute")?
-            .strip_suffix(" ns")
-            .context("unrecognized amdgpu compute unit")?
-            .parse()?;
-        Ok(Self { client, ns })
-    }
-
-    fn work_since(self, previous: Self) -> Result<u64> {
-        ensure!(self.client == previous.client, "render client changed");
-        self.ns
-            .checked_sub(previous.ns)
-            .filter(|&n| n > 0)
-            .context("no positive compute delta for the bound rendering client")
-    }
-}
-
 fn loaded_offload(log: &[String]) -> Result<()> {
     // Only the fresh isolated one-load cohort may use this additional check.
     // This diagnostic stream is not process or work authority.
@@ -622,42 +441,6 @@ fn loaded_offload(log: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn positive_compute_requires_same_amdgpu_client_and_engine() {
-        let before = format!(
-            "drm-driver:\tamdgpu\ndrm-client-id:\t5\ndrm-pdev:\t{PCI}\ndrm-engine-compute:\t42 ns\n"
-        );
-        let sample = ComputeSample::parse(&before).unwrap();
-        let after = before.replace("42 ns", "56 ns");
-        assert_eq!(
-            ComputeSample::parse(&after)
-                .unwrap()
-                .work_since(sample)
-                .unwrap(),
-            14
-        );
-        for unbound in [
-            after.replace(PCI, "0000:c4:00.0"),
-            after.replace("compute", "gfx"),
-            after.replace("56 ns", "56 us"),
-            format!("{after}drm-engine-compute: 99 ns\n"),
-        ] {
-            assert!(ComputeSample::parse(&unbound).is_err());
-        }
-        for no_delta in [
-            before.clone(),
-            before.replace("42 ns", "41 ns"),
-            after.replace("id:\t5", "id:\t6"),
-        ] {
-            assert!(
-                ComputeSample::parse(&no_delta)
-                    .unwrap()
-                    .work_since(sample)
-                    .is_err()
-            );
-        }
-    }
 
     #[test]
     fn offload_needs_explicit_device_positive_layers_and_exact_context() {
