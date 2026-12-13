@@ -49,21 +49,30 @@ impl Http {
     }
 
     fn route(&self, runtime: Arc<LemonadeRuntime>, model: &str) -> StagedDirectChat {
-        let provider = LemonadeChatProvider::from_connection(
-            runtime.connection().clone(),
-            "picker-default",
-            None,
-        );
-        let profile = LemonadeRuntimeProfile::new(
+        self.route_with_options(
+            runtime,
             model,
-            false,
             ModelLoadOptions {
                 ctx_size: Some(4096),
                 ..Default::default()
             },
         )
-        .with_backend_profile("llamacpp", Some("cpu".into()), Some("cpu".into()))
-        .with_checkpoint("fixture/weights.gguf");
+    }
+
+    fn route_with_options(
+        &self,
+        runtime: Arc<LemonadeRuntime>,
+        model: &str,
+        options: ModelLoadOptions,
+    ) -> StagedDirectChat {
+        let provider = LemonadeChatProvider::from_connection(
+            runtime.connection().clone(),
+            "picker-default",
+            None,
+        );
+        let profile = LemonadeRuntimeProfile::new(model, false, options)
+            .with_backend_profile("llamacpp", Some("cpu".into()), Some("cpu".into()))
+            .with_checkpoint("fixture/weights.gguf");
         let serving = ServingAdmission::fixture(runtime.connection(), self.owner.clone());
         let mut route = StagedDirectChat::new(provider, runtime, &profile).unwrap();
         route.serving = serving;
@@ -134,8 +143,12 @@ struct Request {
 
 impl Request {
     async fn json(&mut self, body: Value) {
+        self.json_status("200 OK", body).await;
+    }
+
+    async fn json_status(&mut self, status: &str, body: Value) {
         let body = body.to_string();
-        self.stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        self.stream.write_all(format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
         self.stream.shutdown().await.unwrap();
     }
 
@@ -238,9 +251,11 @@ async fn startup_activation_warms_once_and_picker_waits_for_framed_terminal() {
     stream.chunk(DELTA).await;
     stream.chunk(FINISH).await;
     stream.chunk(USAGE).await;
-    // Split the sentinel across actual response chunks.
+    // The pinned proxy forwards the split upstream callbacks verbatim, misses
+    // the marker in both, then writes its own canonical [DONE] before HTTP end.
     stream.chunk("data: [DO").await;
     stream.chunk("NE]\n\n").await;
+    stream.chunk(DONE).await;
     assert_eq!(
         run.events.recv().await,
         Some(ChatEvent::TextDelta("hi".into()))
@@ -285,20 +300,15 @@ async fn startup_activation_warms_once_and_picker_waits_for_framed_terminal() {
 async fn a_changed_load_profile_and_its_first_stream_share_one_claim() {
     let http = Http::new().await;
     let runtime = http.runtime();
-    let legacy = http.route(runtime.clone(), "one");
-    let profile = LemonadeRuntimeProfile::new(
+    let route = http.route_with_options(
+        runtime,
         "one",
-        false,
         ModelLoadOptions {
             ctx_size: Some(4096),
             batch_size: Some(512),
             ..Default::default()
         },
-    )
-    .with_backend_profile("llamacpp", Some("cpu".into()), Some("cpu".into()))
-    .with_checkpoint("fixture/weights.gguf");
-    let mut route = StagedDirectChat::new(legacy.provider, runtime, &profile).unwrap();
-    route.serving = legacy.serving;
+    );
     let run = chat(&route, None);
     http.health(Some("one")).await; // same model and context, wrong batch size
     let mut load = http.next("POST /v1/load HTTP/1.1").await;
@@ -378,7 +388,236 @@ async fn cancelled_load_drains_without_sending_chat_or_loading_twice() {
     load.json(load_ack("one")).await;
     http.health(Some("one")).await;
     assert!(!waiter.await.unwrap().unwrap());
-    assert_eq!(route.runtime.active_profile().unwrap().model_id, "one");
+    assert!(route.runtime.active_profile().is_none());
+
+    // Even though verification was never sent, the completed load still owns
+    // the model for a later picker switch on this same runtime.
+    switch_from_acknowledged_one(&http, route.runtime.clone()).await;
+}
+
+async fn switch_from_acknowledged_one(http: &Http, runtime: Arc<LemonadeRuntime>) {
+    let picker = activation(&http.route(runtime, "two"), CancellationToken::new());
+    http.health(Some("one")).await;
+    let mut unload = http.next("POST /v1/unload HTTP/1.1").await;
+    assert_eq!(unload.body, json!({"model_name":"one"}));
+    unload
+        .json(json!({"status":"success", "model_name":"one"}))
+        .await;
+    load_and_verify(http, "two").await;
+    assert!(picker.await.unwrap().unwrap());
+}
+
+async fn load_and_verify(http: &Http, model: &str) {
+    let mut load = http.next("POST /v1/load HTTP/1.1").await;
+    assert_eq!(load.body["model_name"], model);
+    load.json(load_ack(model)).await;
+    http.health(Some(model)).await;
+}
+
+#[tokio::test]
+async fn evicted_previous_profile_is_not_unloaded_on_picker_switch() {
+    let http = Http::new().await;
+    let runtime = http.runtime();
+    let startup = activation(
+        &http.route(runtime.clone(), "one"),
+        CancellationToken::new(),
+    );
+    http.health(None).await;
+    load_and_verify(&http, "one").await;
+    assert!(startup.await.unwrap().unwrap());
+
+    // An independent slot loads at capacity and the router evicts `one`.
+    let other = activation(&http.route(http.runtime(), "two"), CancellationToken::new());
+    http.health(Some("one")).await;
+    load_and_verify(&http, "two").await;
+    assert!(other.await.unwrap().unwrap());
+
+    let picker = http.route(runtime.clone(), "three");
+    let incomplete = activation(&picker, CancellationToken::new());
+    http.next("GET /v1/health HTTP/1.1")
+        .await
+        .json(json!({"status":"ok", "version":"2026.50.10"}))
+        .await;
+    assert!(matches!(
+        incomplete.await.unwrap(),
+        Err(InferenceError::ProviderFailed { .. })
+    ));
+    assert_eq!(runtime.active_profile().unwrap().model_id, "one");
+
+    let picker = activation(&picker, CancellationToken::new());
+    http.health(Some("two")).await;
+    load_and_verify(&http, "three").await; // Must not unload `one` or `two`.
+    assert!(picker.await.unwrap().unwrap());
+    assert_eq!(runtime.active_profile().unwrap().model_id, "three");
+}
+
+#[tokio::test]
+async fn raced_unload_accepts_only_the_pinned_correlated_not_loaded_response() {
+    for (status, body, trusted) in [
+        (
+            "404 Not Found",
+            json!({"error":"Model not loaded: one"}),
+            true,
+        ),
+        (
+            "404 Not Found",
+            json!({"error":"Model not loaded: other"}),
+            false,
+        ),
+        (
+            "404 Not Found",
+            json!({"error":"Model not loaded: one", "status":"success"}),
+            false,
+        ),
+        (
+            "404 Not Found",
+            json!({"message":"Model not loaded: one"}),
+            false,
+        ),
+        (
+            "500 Internal Server Error",
+            json!({"error":"Model not loaded: one"}),
+            false,
+        ),
+        ("200 OK", json!({"error":"Model not loaded: one"}), false),
+    ] {
+        let http = Http::new().await;
+        let runtime = http.runtime();
+        let startup = activation(
+            &http.route(runtime.clone(), "one"),
+            CancellationToken::new(),
+        );
+        http.health(Some("one")).await;
+        assert!(!startup.await.unwrap().unwrap());
+
+        let picker = activation(&http.route(runtime, "two"), CancellationToken::new());
+        http.health(Some("one")).await;
+        let mut unload = http.next("POST /v1/unload HTTP/1.1").await;
+        assert_eq!(unload.body, json!({"model_name":"one"}));
+        let contender = activation(&http.route(http.runtime(), "two"), CancellationToken::new());
+        http.contender_waiting().await;
+        unload.json_status(status, body).await;
+        if trusted {
+            load_and_verify(&http, "two").await;
+            assert!(picker.await.unwrap().unwrap());
+            http.health(Some("two")).await;
+            assert!(!contender.await.unwrap().unwrap());
+        } else {
+            assert!(matches!(
+                picker.await.unwrap(),
+                Err(InferenceError::ProviderFailed { .. })
+            ));
+            assert!(matches!(
+                contender.await.unwrap(),
+                Err(InferenceError::FabricUncertain)
+            ));
+            assert!(poll!(Box::pin(http.listener.accept())).is_pending());
+        }
+    }
+}
+
+#[tokio::test]
+async fn removing_overrides_reconciles_defaults_before_streaming() {
+    let http = Http::new().await;
+    let runtime = http.runtime();
+    let explicit = http.route_with_options(
+        runtime.clone(),
+        "one",
+        ModelLoadOptions {
+            ctx_size: Some(4096),
+            batch_size: Some(512),
+            llamacpp_args: Some("--threads 2".into()),
+            ..Default::default()
+        },
+    );
+    let startup = activation(&explicit, CancellationToken::new());
+    http.health(None).await;
+    let mut load = http.next("POST /v1/load HTTP/1.1").await;
+    assert_eq!(
+        load.body,
+        json!({"model_name":"one", "ctx_size":4096, "llamacpp_backend":"cpu", "llamacpp_args":"--threads 2 --ubatch-size 4096 --batch-size 512"})
+    );
+    load.json(load_ack("one")).await;
+    let mut explicit_health = health(Some("one"));
+    explicit_health["all_models_loaded"][0]["recipe_options"]["llamacpp_args"] =
+        json!("--threads 2 --ubatch-size 4096 --batch-size 512");
+    http.next("GET /v1/health HTTP/1.1")
+        .await
+        .json(explicit_health.clone())
+        .await;
+    assert!(startup.await.unwrap().unwrap());
+
+    let defaults = http.route_with_options(runtime.clone(), "one", ModelLoadOptions::default());
+    let run = chat(&defaults, None);
+    http.next("GET /v1/health HTTP/1.1")
+        .await
+        .json(explicit_health)
+        .await;
+    let mut load = http.next("POST /v1/load HTTP/1.1").await;
+    assert_eq!(
+        load.body,
+        json!({"model_name":"one", "llamacpp_backend":"cpu"})
+    );
+    load.json(load_ack("one")).await;
+    let mut verify = http.next("GET /v1/health HTTP/1.1").await;
+    assert!(
+        runtime.active_profile().is_none(),
+        "ack is not profile verification"
+    );
+    let mut default_health = health(Some("one"));
+    default_health["all_models_loaded"][0]["recipe_options"] =
+        json!({"ctx_size":2048, "llamacpp_backend":"cpu", "llamacpp_args":"--threads 8"});
+    verify.json(default_health).await;
+    let mut stream = http.next("POST /v1/chat/completions HTTP/1.1").await;
+    assert_eq!(
+        runtime.active_profile().unwrap().load_options.ctx_size,
+        None
+    );
+    stream.start_sse().await;
+    stream.chunk(FINISH).await;
+    stream.chunk(DONE).await;
+    stream.end_sse().await;
+    assert!(matches!(run.completion.await, Ok(None)));
+}
+
+#[tokio::test]
+async fn unverified_load_is_not_published_and_still_owns_its_model() {
+    for cancel_verify in [false, true] {
+        let http = Http::new().await;
+        let runtime = http.runtime();
+        let route = http.route(runtime.clone(), "one");
+        let token = CancellationToken::new();
+        let run = activation(&route, token.clone());
+        http.health(None).await;
+        http.next("POST /v1/load HTTP/1.1")
+            .await
+            .json(load_ack("one"))
+            .await;
+        let mut verify = http.next("GET /v1/health HTTP/1.1").await;
+        assert!(runtime.active_profile().is_none());
+        if cancel_verify {
+            token.cancel();
+            assert!(matches!(run.await.unwrap(), Err(InferenceError::Cancelled)));
+            assert_eq!(
+                tokio::time::timeout(WATCHDOG, verify.stream.read(&mut [0]))
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                0
+            );
+        } else {
+            let mut mismatched = health(Some("one"));
+            mismatched["all_models_loaded"][0]["recipe_options"]["ctx_size"] = json!(2048);
+            verify.json(mismatched).await;
+            assert!(matches!(
+                run.await.unwrap(),
+                Err(InferenceError::ProviderFailed { .. })
+            ));
+        }
+        assert!(runtime.active_profile().is_none());
+        switch_from_acknowledged_one(&http, runtime.clone()).await;
+        assert_eq!(runtime.active_profile().unwrap().model_id, "two");
+    }
 }
 
 #[tokio::test]
@@ -443,8 +682,21 @@ async fn incomplete_response_fences_replacement_even_with_finish_reason_or_done(
         (FINISH.to_owned(), true),
         (format!("{DELTA}{DONE}"), true), // proxy may synthesize [DONE]
         (format!("{FINISH}{DONE}"), false), // HTTP termination itself was truncated
+        (format!("{DELTA}{DONE}{DONE}"), true),
+        (format!("{FINISH}{DONE}{DONE}"), false),
+        (format!("{FINISH}{DONE}{DONE}{DONE}"), true),
+        (format!("{FINISH}{DONE}{DELTA}{DONE}"), true),
+        (format!("{FINISH}{DONE}: heartbeat\n\n{DONE}"), true),
+        (format!("{FINISH}{DONE}data: [DO"), true),
+        (format!("{FINISH}{DONE}data: [DONE]\r\n\r\n"), true),
+        (format!("{FINISH}data:[DONE]\n\n{DONE}"), true),
+        (format!("{FINISH}{DONE}{DONE}{DELTA}"), true),
         (
             format!("{FINISH}data: {{\"error\":\"failed\"}}\n\n{DONE}"),
+            true,
+        ),
+        (
+            format!("{FINISH}{DONE}{DONE}event: error\ndata: failed\n\n"),
             true,
         ),
     ] {

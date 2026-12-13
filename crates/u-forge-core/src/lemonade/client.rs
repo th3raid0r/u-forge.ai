@@ -433,8 +433,24 @@ impl LemonadeHttpClient {
         path: &str,
         body: &Req,
     ) -> Result<Resp> {
-        self.post_json_with_client(path, body, &self.connection.clients.load)
+        let (response, url) = self.post_load_response(path, body).await?;
+        parse_json_response(response, "POST", &url).await
+    }
+
+    /// Send a management request with the load timeout, preserving the HTTP
+    /// status and body so a route can validate its own acknowledgement.
+    pub(super) async fn post_load_response<Req: Serialize>(
+        &self,
+        path: &str,
+        body: &Req,
+    ) -> Result<(reqwest::Response, String)> {
+        let url = self.connection.api_url(path);
+        let response = self
+            .api_request(self.connection.clients.load.post(&url).json(body))
+            .send()
             .await
+            .with_context(|| format!("POST {url} failed"))?;
+        Ok((response, url))
     }
 
     async fn post_json_with_client<Req: Serialize, Resp: DeserializeOwned>(

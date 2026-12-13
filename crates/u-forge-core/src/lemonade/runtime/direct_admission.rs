@@ -3,11 +3,12 @@
 use std::time::Instant;
 
 use anyhow::ensure;
+use serde::Deserialize;
 
 use super::{LemonadeRuntime, LemonadeRuntimeProfile, LoadedProfileKey, health_matches};
 use crate::{
     lemonade::{
-        LemonadeHealth, LemonadeOwnership, ModelLoadOptions,
+        LemonadeOwnership, LoadedModelEntry, ModelLoadOptions,
         client::LemonadeHttpClient,
         load::{build_llamacpp_args, load_chat_acknowledged},
         serving_admission::transport::{OnWire, OwnedTransport, WireOutcome},
@@ -52,6 +53,7 @@ impl DirectProfile {
             "staged chat requires an exact model ID"
         );
         options.llamacpp_backend = Some("cpu".into());
+        key.load_options.llamacpp_backend = options.llamacpp_backend.clone();
         // Compare what /load actually sends, including generated (u)batch
         // arguments. Otherwise a warm, same-context profile could mask a
         // changed load configuration.
@@ -78,27 +80,47 @@ impl DirectProfile {
         session: &mut OwnedTransport<T>,
     ) -> InferenceResult<bool> {
         let started = Instant::now();
-        let health = session.prepare(checked_health(runtime)).await?;
-        let previous = runtime
-            .active_profile()
-            .filter(|key| key.model_id != self.key.model_id);
         let client = LemonadeHttpClient::from_connection(runtime.connection.clone());
-        if let Some(previous) = &previous {
-            session
-                .exchange(|wire| {
-                    activation_exchange(wire, async {
-                        unload_chat_acknowledged(&client, &previous.model_id).await?;
-                        *runtime.active.lock().expect("runtime state mutex poisoned") = None;
-                        Ok(())
+        let health = session.prepare(checked_health(&client)).await?;
+        let previous = runtime
+            .staged_model
+            .lock()
+            .expect("runtime state mutex poisoned")
+            .clone();
+        let mut unloaded = false;
+        if let Some(previous) = previous {
+            if !health.is_resident(&previous) {
+                // Another staged slot can evict this model at capacity. This
+                // only retires local residency; admission has already granted
+                // the claim, and health cannot clear a fence.
+                runtime.set_direct_profile(None);
+                runtime.set_direct_model(None);
+            } else if previous != self.key.model_id {
+                session
+                    .exchange(|wire| {
+                        activation_exchange(wire, async {
+                            runtime.set_direct_profile(None);
+                            unload_chat_acknowledged(&client, &previous).await?;
+                            runtime.set_direct_model(None);
+                            Ok(())
+                        })
                     })
-                })
-                .await?;
+                    .await?;
+                unloaded = true;
+            }
         }
-        let loaded = !health_matches(&health, &self.key);
+        // A live option value doesn't tell us whether it came from a previous
+        // request or today's server/model defaults. Re-declare omitted fields;
+        // the pinned /load route resolves them and is a no-op if already equal.
+        let options = &self.key.load_options;
+        let loaded = options.ctx_size.is_none()
+            || options.llamacpp_args.is_none()
+            || !health_matches(&health.all_models_loaded, &self.key);
         if loaded {
             session
                 .exchange(|wire| {
                     activation_exchange(wire, async {
+                        runtime.set_direct_profile(None);
                         load_chat_acknowledged(
                             &client,
                             &self.key.model_id,
@@ -106,25 +128,30 @@ impl DirectProfile {
                             &self.options,
                         )
                         .await?;
-                        // Record acknowledged residency even if the caller left during load.
-                        *runtime.active.lock().expect("runtime state mutex poisoned") =
-                            Some(self.key.clone());
+                        // Preserve acknowledged ownership even if cancellation
+                        // prevents the follow-up health check from running.
+                        runtime.set_direct_model(Some(&self.key.model_id));
                         Ok(())
                     })
                 })
                 .await?;
         }
-        if loaded || previous.is_some() {
-            // Residency evidence, not execution/fence recovery. Do not let the
-            // generation route auto-load after an unexpected or changed profile.
-            let health = session.prepare(checked_health(runtime)).await?;
-            if !health_matches(&health, &self.key) {
+        if loaded || unloaded {
+            // For omitted options, reconciliation is the declarative load ack,
+            // not a wildcard health match. Verify residency, route identity and
+            // all explicit options before publishing a key or sending chat.
+            let health = session.prepare(checked_health(&client)).await?;
+            if !health.is_resident(&self.key.model_id) {
+                runtime.set_direct_model(None);
+            }
+            if !health_matches(&health.all_models_loaded, &self.key) {
                 return Err(InferenceError::provider(
                     "activated Lemonade profile could not be verified",
                 ));
             }
         }
-        *runtime.active.lock().expect("runtime state mutex poisoned") = Some(self.key.clone());
+        runtime.set_direct_model(Some(&self.key.model_id));
+        runtime.set_direct_profile(Some(self.key.clone()));
         tracing::debug!(
             role = "direct_chat",
             loaded,
@@ -136,6 +163,17 @@ impl DirectProfile {
 }
 
 impl LemonadeRuntime {
+    fn set_direct_profile(&self, verified: Option<LoadedProfileKey>) {
+        *self.active.lock().expect("runtime state mutex poisoned") = verified;
+    }
+
+    fn set_direct_model(&self, model: Option<&str>) {
+        *self
+            .staged_model
+            .lock()
+            .expect("runtime state mutex poisoned") = model.map(str::to_owned);
+    }
+
     pub(in crate::lemonade) async fn lock_direct_profile(
         &self,
         cancellation: &CancellationToken,
@@ -148,11 +186,28 @@ impl LemonadeRuntime {
     }
 }
 
-async fn checked_health(runtime: &LemonadeRuntime) -> InferenceResult<LemonadeHealth> {
-    let health = LemonadeHealth::fetch_with_connection(runtime.connection.clone())
+// A missing residency list is not an authoritative empty list on this route.
+#[derive(Deserialize)]
+struct DirectHealth {
+    status: String,
+    version: String,
+    all_models_loaded: Vec<LoadedModelEntry>,
+}
+
+impl DirectHealth {
+    fn is_resident(&self, model: &str) -> bool {
+        self.all_models_loaded
+            .iter()
+            .any(|entry| entry.model_name == model)
+    }
+}
+
+async fn checked_health(client: &LemonadeHttpClient) -> InferenceResult<DirectHealth> {
+    let health: DirectHealth = client
+        .get_json("/health")
         .await
         .map_err(|error| InferenceError::classify_timeout(error, TimeoutClass::ModelActivation))?;
-    if health.status != "ok" || health.version.as_deref() != Some(ROUTER_VERSION) {
+    if health.status != "ok" || health.version != ROUTER_VERSION {
         return Err(InferenceError::provider(
             "unsupported Lemonade router version for staged chat",
         ));

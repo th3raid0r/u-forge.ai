@@ -8,8 +8,8 @@ use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use crate::config::ReasoningControl;
 
 use super::{
-    LemonadeConnection, LemonadeHealth, ModelLoadOptions, reload_model_for_recipe_with_connection,
-    unload_model_with_connection,
+    LemonadeConnection, LemonadeHealth, LoadedModelEntry, ModelLoadOptions,
+    reload_model_for_recipe_with_connection, unload_model_with_connection,
 };
 
 #[allow(dead_code)] // Private until all live entrants participate in admission.
@@ -166,6 +166,9 @@ pub struct LemonadeRuntime {
     connection: Arc<LemonadeConnection>,
     gate: Arc<AsyncMutex<()>>,
     active: Mutex<Option<LoadedProfileKey>>,
+    // Only the staged adapter uses this: a trusted load acknowledgement can
+    // establish slot ownership before the requested profile is verified.
+    staged_model: Mutex<Option<String>>,
 }
 
 impl LemonadeRuntime {
@@ -183,6 +186,7 @@ impl LemonadeRuntime {
             connection,
             gate,
             active: Mutex::new(None),
+            staged_model: Mutex::new(None),
         }
     }
 
@@ -202,7 +206,7 @@ impl LemonadeRuntime {
 
         let (live_matches, degraded_authority) =
             match LemonadeHealth::fetch_with_connection(self.connection.clone()).await {
-                Ok(health) => (health_matches(&health, &key), None),
+                Ok(health) => (health_matches(&health.all_models_loaded, &key), None),
                 Err(error) => (
                     false,
                     Some(format!(
@@ -290,8 +294,8 @@ impl LemonadeRuntime {
     }
 }
 
-fn health_matches(health: &LemonadeHealth, key: &LoadedProfileKey) -> bool {
-    health.all_models_loaded.iter().any(|loaded| {
+fn health_matches(models: &[LoadedModelEntry], key: &LoadedProfileKey) -> bool {
+    models.iter().any(|loaded| {
         loaded.model_name == key.model_id
             && key
                 .checkpoint

@@ -185,27 +185,36 @@ version and residency checks do **not** attest either running executable.
   returns concrete model/recipe/checkpoint success JSON after a synchronous
   router load; [model-specific `/unload`](https://github.com/lemonade-sdk/lemonade/blob/25e9884683b17591bf9c3c55cecde5b3dab16adc/src/cpp/server/routes/lemonade/load/unload.cpp#L63-L96)
   returns its own model acknowledgement. Match those bodies, not merely 2xx.
-  Verify effective options against live residency before generation, including
-  synthesized load arguments. Virtual collection acknowledgements do not count.
+  Skip unloading a previous model absent from live residency. If eviction races
+  the unload, only the pinned route's exact `404` / `Model not loaded: <model>`
+  acknowledgement is a trusted no-op. Neither observation clears a fence.
+  Omitted context or engine arguments require a declarative load so a previous
+  request's transient options cannot masquerade as defaults. A load ack records
+  slot ownership even during drain; the profile key is published only after
+  health verifies the resident model, route and explicit options (including
+  synthesized args). Virtual collection acknowledgements do not count.
 - For normal, single-choice chat, llama.cpp [queues the final result when the
   stop condition has ended generation and releases its slot](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/tools/server/server-context.cpp#L4882-L4891).
   Its [final choice](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/tools/server/server-task.cpp#L454-L496)
   carries `stop` or `length`, with usage optionally following. Its [SSE
   writer](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/tools/server/server-context.cpp#L5496-L5545)
   emits `[DONE]` after consuming the results. The [Lemonade proxy](https://github.com/lemonade-sdk/lemonade/blob/25e9884683b17591bf9c3c55cecde5b3dab16adc/src/cpp/server/streaming_proxy.cpp#L265-L452)
-  may forward `[DONE]` or append it after a clean upstream transfer. It may
-  terminate HTTP framing on error or abort on downstream disconnect. Require
-  the ordered final choice, `[DONE]`, and clean end of the HTTP/1.1 chunked
-  response with no protocol/error event. This is evidence of completed
-  generation, not proof that router bookkeeping or watchdog maintenance has
-  stopped, and not a general SSE rule.
+  may forward `[DONE]` or append it after a clean upstream transfer. Its detection
+  is per upstream write callback, so a split marker can yield two consecutive
+  canonical markers. Allow exactly that duplicated suffix, but no other bytes
+  after `[DONE]`. The proxy may terminate HTTP framing on error or abort on
+  downstream disconnect, so still require the ordered final choice and clean
+  end of the HTTP/1.1 chunked response with no protocol/error event. This is
+  evidence of completed generation, not proof that router bookkeeping or
+  watchdog maintenance has stopped, and not a general SSE rule.
 - Missing/mismatched acks, SSE errors, unfinished framing and timeouts are
   uncertain. The adapter has no late backend acknowledgement endpoint and
   deliberately installs no fence-clear path (including for embedded shutdown
   or healthy-looking replacements). Cleanup expiry fences instead of admitting
   the next operation. Loopback barriers cover pre-send cancellation, held load
-  and stream drains, bounded-sink cancellation, HTTP truncation, replacement
-  entry and no duplicate warm load. They do not certify a live engine.
+  and stream drains, bounded-sink cancellation, HTTP truncation, the duplicate
+  marker, eviction races, and override removal. They do not certify a live
+  engine.
 
 **Cutover still required:** replace `ChatPanel` direct `start_run` and picker
 `runtime.activate`, wire desktop startup/queue construction through prepared

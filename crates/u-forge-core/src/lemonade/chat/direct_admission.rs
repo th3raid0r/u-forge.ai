@@ -6,8 +6,8 @@ use anyhow::{Context, ensure};
 use reqwest::{StatusCode, Version, header};
 
 use super::{
-    ChatRequest, ChatRunContext, ChatRunError, ChatRunHandle, LemonadeChatProvider, SseDecoder,
-    SseEvent, StreamToken, decode_sse_event, direct_event, read_stream_chunk,
+    ChatRequest, ChatRunContext, ChatRunError, ChatRunHandle, LemonadeChatProvider, SseEvent,
+    StreamToken, decode_sse_event, direct_event, event_boundary, read_stream_chunk,
 };
 use crate::{
     lemonade::{
@@ -184,22 +184,29 @@ async fn stream_exchange(
                     .is_some_and(|v| v.split(';').next() == Some("text/event-stream")),
             "unverified Lemonade chat response framing"
         );
-        let mut decoder = SseDecoder::default();
+        const CANONICAL_DONE: &[u8] = b"data: [DONE]\n\n";
+        let mut buffer = Vec::new();
         let mut bytes = response.bytes_stream();
         let mut semantic_seen = false;
         let mut finished = false;
         let mut usage_seen = false;
-        let mut done = false;
+        let mut terminal = None;
         let mut publish = true;
         while let Some(chunk) =
             read_stream_chunk(&mut bytes, &timeouts, deadline, semantic_seen).await?
         {
-            for event in decoder.push(&chunk) {
-                ensure!(!done, "Lemonade sent an event after [DONE]");
-                match decode_sse_event(&event)? {
+            buffer.extend_from_slice(&chunk);
+            let mut consumed = 0;
+            while terminal.is_none()
+                && let Some((length, delimiter)) = event_boundary(&buffer[consumed..])
+            {
+                let start = consumed;
+                let end = start + length;
+                consumed = end + delimiter;
+                match decode_sse_event(&buffer[start..end])? {
                     SseEvent::Done => {
                         ensure!(finished, "Lemonade sent [DONE] without one final choice");
-                        done = true;
+                        terminal = Some(&buffer[start..consumed] == CANONICAL_DONE);
                     }
                     SseEvent::Tokens(tokens) => {
                         semantic_seen |= !tokens.is_empty();
@@ -237,12 +244,22 @@ async fn stream_exchange(
                     }
                 }
             }
+            buffer.drain(..consumed);
+            if let Some(canonical) = terminal {
+                // The pinned proxy detects [DONE] per upstream write callback.
+                // A split marker is forwarded intact but can cause it to append
+                // exactly one more canonical marker on a clean transfer.
+                ensure!(
+                    buffer.is_empty() || (canonical && CANONICAL_DONE.starts_with(&buffer)),
+                    "Lemonade sent unexpected bytes after [DONE]"
+                );
+            }
         }
         // HTTP framing is explicit, so clean body completion is distinct from
         // a socket close. Even the proxy's final chunk is not sufficient alone:
         // the pinned router can end framing for errors and append [DONE].
         ensure!(
-            done && decoder.buffer.is_empty(),
+            terminal.is_some() && (buffer.is_empty() || buffer == CANONICAL_DONE),
             "Lemonade chat ended without a complete acknowledged terminal"
         );
         Ok::<_, anyhow::Error>(())
