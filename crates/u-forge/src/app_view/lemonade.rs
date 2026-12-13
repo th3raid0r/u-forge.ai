@@ -649,7 +649,7 @@ impl AppView {
             return;
         }
         let continue_to_world_setup = !self.state.schema_loaded;
-        let mut next_config = (*self.state.app_config).clone();
+        let next_config = self.state.app_config.clone();
         if let Err(error) = next_config.persist_lemonade_setup(
             request.high_quality_embedding,
             request.preferred_device.clone(),
@@ -662,23 +662,24 @@ impl AppView {
             });
             return;
         }
-        next_config.embedding.high_quality_embedding = request.high_quality_embedding;
-        next_config.chat.preferred_device = request.preferred_device.clone();
-        next_config.chat.reasoning_control = request.reasoning_control;
-        if let Some(pin) = &request.chat_pin {
-            next_config.chat.active_device_config_mut().model = Some(pin.clone());
-        }
-        let config = Arc::new(next_config.clone());
-        if config.embedding.high_quality_embedding
-            != self.state.app_config.embedding.high_quality_embedding
-        {
-            self.state.apply_inference_config(config);
+        if self.state.apply_lemonade_setup_choices(
+            request.high_quality_embedding,
+            request.preferred_device.clone(),
+            request.chat_pin.as_deref(),
+            request.reasoning_control,
+        ) {
             self.invalidate_lemonade_initialization();
             self.sync_world_setup_readiness(cx);
-        } else {
-            self.state.app_config = config;
+            // Provisioning may never signal readiness. Pending standard-only
+            // rechunks need not wait for an optional HQ download to finish.
+            if self.state.inference_queue.is_some()
+                && self.state.embedding_plan.has_waiting_rechunks()
+            {
+                self.run_embedding_plan(false, cx);
+            }
         }
 
+        let next_config = (*self.state.app_config).clone();
         let tokio_rt = self.state.tokio_rt.clone();
         let events = self.state.management_events.clone();
         let management_lock = self.state.management_lock.clone();
@@ -808,7 +809,8 @@ impl AppView {
             };
 
             let mut effective_config = (*app_config).clone();
-            if effective_config.initialize_hardware_profile(&metadata.catalog) {
+            let profile_changed = effective_config.initialize_hardware_profile(&metadata.catalog);
+            if profile_changed {
                 if let Err(error) = app_config.persist_settings(&effective_config) {
                     tracing::warn!(%error, "Detected hardware profile could not be persisted");
                 } else {
@@ -828,7 +830,11 @@ impl AppView {
                     if view.lemonade_init_generation != generation {
                         return;
                     }
-                    view.state.app_config = config_for_ui.clone();
+                    if profile_changed {
+                        view.state.apply_inference_config(config_for_ui.clone());
+                    } else {
+                        view.state.app_config = config_for_ui.clone();
+                    }
                     view.search_panel
                         .update(cx, |panel, _cx| panel.set_app_config(config_for_ui.clone()));
                     view.apply_lemonade_metadata(metadata_for_ui, cx);

@@ -2,7 +2,8 @@ use std::{collections::HashSet, sync::Arc};
 
 use parking_lot::{Mutex, RwLock};
 use u_forge_core::{
-    AppConfig, EmbeddingOutcome, EmbeddingPlan, EmbeddingProgress, KnowledgeGraph,
+    AppConfig, ChatDevice, EmbeddingOutcome, EmbeddingPlan, EmbeddingProgress, KnowledgeGraph,
+    LlamaCppDevice, ReasoningControl,
     lemonade::{EmbeddedLemonade, LemonadeConnection, LemonadeServerCatalog},
     queue::{CancellationToken, InferenceQueue},
     types::ObjectId,
@@ -230,6 +231,41 @@ impl AppState {
         self.app_config = config;
     }
 
+    /// Setup can change optional HQ and chat choices, but not the standard
+    /// lane, its provider options, or the runtime connection. Keep only an
+    /// already verified standard queue; old plans still lose write authority.
+    pub(crate) fn apply_lemonade_setup_choices(
+        &mut self,
+        high_quality_embedding: bool,
+        preferred_device: ChatDevice,
+        chat_pin: Option<&str>,
+        reasoning_control: ReasoningControl,
+    ) -> bool {
+        let hq_changed = high_quality_embedding != self.app_config.embedding.high_quality_embedding;
+        if hq_changed {
+            self.fence_embedding_plan();
+            self.hq_queue = None;
+            let standard = &self.app_config.embedding.standard;
+            if (!standard.npu_enabled && standard.llamacpp_device == LlamaCppDevice::Disabled)
+                || self
+                    .inference_queue
+                    .as_ref()
+                    .and_then(InferenceQueue::embedding_space)
+                    .is_none()
+            {
+                self.inference_queue = None;
+            }
+        }
+        let config = Arc::make_mut(&mut self.app_config);
+        config.embedding.high_quality_embedding = high_quality_embedding;
+        config.chat.preferred_device = preferred_device;
+        config.chat.reasoning_control = reasoning_control;
+        if let Some(pin) = chat_pin {
+            config.chat.active_device_config_mut().model = Some(pin.to_owned());
+        }
+        hq_changed
+    }
+
     pub(crate) fn replace_embedding_queues(
         &mut self,
         standard: InferenceQueue,
@@ -241,11 +277,15 @@ impl AppState {
     }
 
     fn invalidate_embedding_queues(&mut self) {
+        self.fence_embedding_plan();
+        self.inference_queue = None;
+        self.hq_queue = None;
+    }
+
+    fn fence_embedding_plan(&mut self) {
         if self.embedding_plan.supersede() {
             self.embedding_status = None;
         }
-        self.inference_queue = None;
-        self.hq_queue = None;
     }
 
     pub(crate) fn new(
@@ -301,17 +341,18 @@ mod tests {
     };
 
     struct PausedEmbedding {
-        pause: Option<(Arc<Semaphore>, Arc<Semaphore>)>,
+        pause_once: Mutex<Option<(Arc<Semaphore>, Arc<Semaphore>)>>,
     }
 
     #[async_trait::async_trait]
     impl EmbeddingProvider for PausedEmbedding {
         async fn embed(&self, text: &str) -> anyhow::Result<Vec<f32>> {
-            if let Some((started, release)) = &self.pause
-                && text.contains("Newbeacon")
-            {
-                started.add_permits(1);
-                release.acquire().await?.forget();
+            if text.contains("Newbeacon") {
+                let pause = self.pause_once.lock().take();
+                if let Some((started, release)) = pause {
+                    started.add_permits(1);
+                    release.acquire().await?.forget();
+                }
             }
             Ok(vec![1.0; EMBEDDING_DIMENSIONS])
         }
@@ -357,7 +398,9 @@ mod tests {
             .with_provider(BuiltProvider {
                 name: "desktop plan fixture".into(),
                 capability: Capability::Embedding,
-                provider: ProviderSlot::Embedding(Arc::new(PausedEmbedding { pause })),
+                provider: ProviderSlot::Embedding(Arc::new(PausedEmbedding {
+                    pause_once: Mutex::new(pause),
+                })),
                 weight: 100,
             })
             .build()
@@ -451,6 +494,131 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[gpui::test]
+    fn setup_hq_pull_failure_keeps_standard_and_resumes_pending_rechunk(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{
+            AppView, UiTheme, setup_panel::SetupRequested, startup::StartupTimeline,
+            startup_tests::FakeLemonade,
+        };
+        use gpui::AppContext;
+        use std::time::Duration;
+        use u_forge_core::{ChatDevice, LlamaCppDevice};
+
+        cx.update(UiTheme::init);
+        let tmp = tempfile::tempdir().unwrap();
+        let server = FakeLemonade::configured();
+        let mut config = AppConfig::load(&tmp.path().join("config.toml")).unwrap();
+        config.storage.db_path = tmp.path().join("db");
+        config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Cpu;
+        let graph = Arc::new(KnowledgeGraph::with_storage_config(&config.storage).unwrap());
+        let id = ObjectBuilder::location("Oldbeacon".into())
+            .add_to_graph(&graph)
+            .unwrap();
+        let rt = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .unwrap(),
+        );
+        let view = cx.new(|cx| {
+            AppView::new_profiled(
+                u_forge_graph_view::build_snapshot(&graph).unwrap(),
+                graph.clone(),
+                graph.get_schema_manager(),
+                config.data.import_file.clone(),
+                config.data.schema_dir.clone(),
+                Arc::new(config),
+                rt.clone(),
+                StartupTimeline::default(),
+                Some(server.management_connection()),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+
+        let started = Arc::new(Semaphore::new(0));
+        let release = Arc::new(Semaphore::new(0));
+        let queue = rt.block_on(async {
+            let queue = fixture_queue(Some((started.clone(), release.clone())));
+            let initial = EmbeddingPlan::rechunk(vec![id])
+                .execute(&graph, &queue, None, |_| {})
+                .await;
+            assert_eq!(initial.stored, 1);
+            queue
+        });
+        save_name(&graph, id, "Newbeacon");
+        let old = view.update(cx, |view, _| {
+            view.state.schema_loaded = true;
+            view.state.replace_embedding_queues(queue.clone(), None);
+            view.state.embedding_plan.enqueue_rechunks(vec![id]);
+            view.state.embedding_plan.start()
+        });
+        let old_generation = old.generation;
+        let old_token = old.cancellation.clone();
+        let worker_graph = graph.clone();
+        let worker_queue = queue.clone();
+        let worker = rt.spawn(async move {
+            old.execute(&worker_graph, &worker_queue, None, false, |_| {})
+                .await
+        });
+        rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(2), started.acquire())
+                .await
+                .unwrap()
+                .unwrap()
+                .forget();
+        });
+
+        view.update(cx, |view, cx| {
+            view.do_provision_lemonade(
+                SetupRequested {
+                    chat_model: "Gemma-4-E4B-it-GGUF".into(),
+                    chat_pin: None,
+                    high_quality_embedding: true,
+                    preferred_device: ChatDevice::Cpu,
+                    reasoning_control: Default::default(),
+                    confirmed_external: true,
+                },
+                cx,
+            );
+            assert!(!view.state.embedding_plan.is_current(old_generation));
+        });
+        assert!(old_token.is_cancelled());
+        release.add_permits(1);
+        let old_outcome = rt.block_on(worker).unwrap();
+        assert_eq!(old_outcome.stored, 0);
+        assert_eq!(graph.search_chunks_fts("oldbeacon", 5).unwrap().len(), 1);
+        assert!(graph.search_chunks_fts("newbeacon", 5).unwrap().is_empty());
+
+        cx.run_until_parked();
+        view.update(cx, |view, _| {
+            let status = view.state.management_status.as_deref().unwrap();
+            assert!(status.starts_with("Provisioning failed: POST "), "{status}");
+            assert!(status.contains("/v1/pull returned 503"), "{status}");
+            let retained = view.state.inference_queue.as_ref().expect("standard queue");
+            assert!(std::ptr::eq(
+                retained.embedding_space().unwrap(),
+                queue.embedding_space().unwrap()
+            ));
+            assert!(view.state.hq_queue.is_none());
+            assert!(!view.state.embedding_plan.has_waiting_rechunks());
+        });
+        assert!(graph.search_chunks_fts("oldbeacon", 5).unwrap().is_empty());
+        let chunk = graph.search_chunks_fts("newbeacon", 5).unwrap()[0].0;
+        let hits = graph
+            .search_chunks_semantic(
+                queue.embedding_space().unwrap(),
+                &vec![1.0; EMBEDDING_DIMENSIONS],
+                5,
+            )
+            .unwrap();
+        assert!(hits.iter().any(|hit| (hit.0, hit.1) == (chunk, id)));
+        assert_eq!(graph.get_stats().unwrap().embedded_hq_count, 0);
     }
 
     #[test]
