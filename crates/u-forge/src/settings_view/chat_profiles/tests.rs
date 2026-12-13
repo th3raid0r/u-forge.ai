@@ -179,14 +179,22 @@ fn active_run_rejects_profile_save(cx: &mut TestAppContext) {
     let (app, settings, cx) = open(cx, &server, &path);
     click(cx, "chat-performance");
     let before = std::fs::read(&path).unwrap();
-    cx.update(|_, cx| {
-        app.read(cx).chat_panel.clone().update(cx, |panel, cx| {
-            let _completion = panel.send_cpu_test_message("test", cx);
+    let panel = app.read_with(cx, |app, _| app.chat_panel.clone());
+    let completion = cx.update(|_, cx| {
+        let completion = panel.update(cx, |panel, cx| {
+            let completion = panel.send_cpu_test_message("test", cx);
             assert!(panel.has_active_run());
+            completion
         });
         settings.update(cx, |_, cx| cx.emit(SettingsSaveRequested));
+        completion
     });
+    // Save has run synchronously. Cancel and join the real producer before
+    // polling its GPUI observer: Tokio must never wake the test scheduler.
+    panel.update(cx, |panel, cx| panel.shutdown_run(cx));
+    assert!(completion.peek().is_some());
     cx.run_until_parked();
+    assert!(!panel.read_with(cx, |panel, _| panel.has_active_run()));
     assert_eq!(std::fs::read(&path).unwrap(), before);
     assert!(settings.read_with(cx, |s, _| s.is_dirty()
         && s.status.as_deref().unwrap().contains("active chat")));
