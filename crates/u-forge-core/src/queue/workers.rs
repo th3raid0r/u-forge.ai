@@ -427,6 +427,22 @@ async fn request_embedding_batch(
     Ok(vectors)
 }
 
+/// Spawn a worker with its retirement guard already in the task future.
+pub(super) fn spawn_embed_worker(
+    queue: Arc<WorkQueue<EmbedJob>>,
+    provider: Arc<dyn EmbeddingProvider>,
+    device_name: String,
+    ewma_us: Arc<AtomicU64>,
+    dispatcher: Arc<WeightedEmbedDispatcher>,
+) {
+    let lifetime = dispatcher.worker_lifetime();
+    tokio::spawn(async move {
+        // Drop any in-flight provider future before retiring this worker.
+        let _lifetime = lifetime;
+        run_embed_worker(queue, provider, device_name, ewma_us, dispatcher).await;
+    });
+}
+
 /// Embedding worker loop with work stealing.
 ///
 /// On each iteration:
@@ -439,7 +455,7 @@ async fn request_embedding_batch(
 /// immediately when work lands in any queue (including a slow neighbour's).
 /// Once awake, the steal loop keeps the worker busy until all queues are
 /// empty, eliminating the "GPU idle while NPU backlog burns" scenario.
-pub(super) async fn run_embed_worker(
+async fn run_embed_worker(
     queue: Arc<WorkQueue<EmbedJob>>,
     provider: Arc<dyn EmbeddingProvider>,
     device_name: String,

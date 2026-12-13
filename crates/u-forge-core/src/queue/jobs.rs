@@ -8,13 +8,13 @@ use std::sync::{
 use std::time::Instant;
 
 use parking_lot::Mutex;
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::sync::{Notify, SemaphorePermit, mpsc, oneshot};
 
 use crate::lemonade::{
     ChatCompletionResponse, ChatRequest, KokoroVoice, RerankDocument, StreamToken,
 };
 
-use super::lifecycle::{CancellationToken, InferenceError, InferenceResult};
+use super::lifecycle::{CancellationToken, InferenceError, InferenceResult, OneShotReporter};
 use super::telemetry::QueueMetrics;
 
 static NEXT_JOB_ID: AtomicU64 = AtomicU64::new(1);
@@ -24,7 +24,7 @@ pub(super) struct JobContext {
     pub(super) cancellation: CancellationToken,
     pub(super) enqueued_at: Instant,
     pub(super) metrics: Arc<QueueMetrics>,
-    isolate_receiver_drop: bool,
+    bulk_embedding_demand: Option<SemaphorePermit<'static>>,
 }
 
 impl JobContext {
@@ -35,18 +35,20 @@ impl JobContext {
             cancellation,
             enqueued_at: Instant::now(),
             metrics,
-            isolate_receiver_drop: false,
+            bulk_embedding_demand: None,
         }
     }
 
-    /// A failed backfill batch drops its siblings without cancelling the parent.
-    pub(super) fn isolate_receiver_drop(mut self) -> Self {
-        self.isolate_receiver_drop = true;
+    /// Count this submission until it retires locally, not just until the
+    /// producer stops awaiting it. This is local demand, not a backend lease.
+    pub(super) fn with_bulk_embedding_demand(mut self, demand: SemaphorePermit<'static>) -> Self {
+        self.bulk_embedding_demand = Some(demand);
         self
     }
 
     pub(super) fn on_receiver_drop(&self) -> InferenceError {
-        if !self.isolate_receiver_drop {
+        // A bulk job can be abandoned without cancelling its parent's token.
+        if self.bulk_embedding_demand.is_none() {
             self.cancellation.cancel();
         }
         self.cancellation.error()
@@ -73,6 +75,23 @@ pub(super) enum EmbedJob {
         texts: Vec<String>,
         response: oneshot::Sender<InferenceResult<Vec<Vec<f32>>>>,
     },
+}
+
+impl EmbedJob {
+    pub(super) fn retire_pending(self) {
+        match self {
+            Self::Single {
+                context, response, ..
+            } => {
+                OneShotReporter::retire_pending(context, response, "embedding");
+            }
+            Self::Batch {
+                context, response, ..
+            } => {
+                OneShotReporter::retire_pending(context, response, "embedding");
+            }
+        }
+    }
 }
 
 /// A single audio transcription job.
@@ -138,8 +157,13 @@ impl<T> WorkQueue<T> {
 
     /// Push a job and wake **one** waiting worker.
     pub(super) fn push(&self, job: T) {
-        self.queue.lock().push_back(job);
+        self.enqueue(job);
         self.notify.notify_one();
+    }
+
+    /// Push without waking a worker; the dispatcher notifies after unlocking.
+    pub(super) fn enqueue(&self, job: T) {
+        self.queue.lock().push_back(job);
     }
 
     /// Try to pop the next job without blocking.

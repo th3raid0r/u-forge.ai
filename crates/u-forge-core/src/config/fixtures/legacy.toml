@@ -1,0 +1,18 @@
+# Pre-lane hardware profile. The weights are not a power preference.
+[embedding]
+cpu_enabled = true
+gpu_enabled = false
+npu_enabled = false
+high_quality_embedding = true
+npu_weight = 1
+gpu_weight = 321
+cpu_weight = 75
+
+[models]
+llamacpp_backend_preference = ["vulkan", "cpu"]
+
+[chat]
+preferred_device = "cpu"
+
+[chat.cpu]
+model = "local-chat-GGUF"

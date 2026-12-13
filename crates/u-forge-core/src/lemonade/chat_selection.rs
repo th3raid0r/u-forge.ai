@@ -6,7 +6,7 @@ use super::{
 };
 use crate::ChatDevice;
 
-const GUFO: &str = "Qwen4-35B-A3B-Gufo";
+pub(crate) const GUFO: &str = "Qwen4-35B-A3B-Gufo";
 const LOOM: &str = "gemma-4-E4B-it-Loom";
 
 /// Recipe-level compatibility before Setup resolves a specific backend.

@@ -6,6 +6,65 @@ hosts. Keep one admission owner above the serving queue generations and do not
 use a target, a provider, or a queue handle as an independent admission domain.
 Routing admission is separate from model residency and the chat profile lock.
 
+## Bulk producer demand (#112, first slice)
+
+`InferenceQueue::embed_bulk_with_cancellation` drives standard and HQ sweeps
+and edit/rechunk. The persistent lane first checks the verified embedding
+space (#110); a matching dimension, worker name or recipe is not proof.
+Lemonade has no proven independent compatible pools. All bulk producers share
+one process-local submission slot across lanes, endpoints and queue rebuilds.
+Other adapters without topology evidence use the same conservative bound.
+`embed_many` also uses that bound for its individual jobs; interactive single
+embeddings and other capabilities still use their existing paths.
+
+A producer takes demand before constructing the next request from its text
+snapshot. A healthy sweep sends 32 ordered inputs per batch (including 32
+provider requests for 1,024 inputs), plus an unpadded tail if needed. The
+snapshot and completed vectors remain staged for the existing atomic lane
+publication rather than writing each batch. Standard completes before HQ in
+a sweep; a rechunk publishes the replacement text, FTS and eligible vectors
+together. A malformed Lemonade batch index/count can fall back to sequential
+single requests in the same bulk job. Per-job retry limits are unchanged.
+Dropping or cancelling a producer doesn't free its outstanding demand slot.
+A worker retires the job locally, or the last worker to exit closes the
+embedding dispatcher and retires any pending jobs, even if old queue handles
+are retained. While a worker survives, it can still steal pending work.
+
+**This is an enqueue bound, not a fabric lease.** Local job or worker
+retirement does not establish backend quiescence. It does not admit
+work against ongoing chat/search, activate providers differently, or enable
+app-wide exclusion. The integration below concerns that physical routing and
+transport boundary, not the local producer limit.
+
+### Handoff to transport and activation
+
+- At the worker/provider boundary, route the bulk job (including
+  `embed_many`, tails and fallback singles) as bulk, not as user search. Keep
+  submission pressure bounded while routing only inside the compatible
+  #110 cohort. Replace the one-slot policy only when disjoint placement and
+  capacity are established for eligible routes.
+- Move actual embedding attempts behind the shared serving owner and
+  transport drain from [#141](https://github.com/th3raid0r/u-forge.ai/pull/141)
+  only once the adapter can classify transport outcomes. Keep the claim
+  through the attempt, including any required activation; on logical
+  cancellation let owned I/O drain separately, and fence uncertainty with
+  the matching handle. A returned/dropped client future or ready health
+  snapshot cannot discharge a claim. Move retry ownership from
+  `queue::workers` to admission at cutover: no nested retry loops, release
+  before backoff and re-admit each retry. Apply admission at each fallback
+  wire request without recursively acquiring a claim already held by the
+  same attempt; none of those singleton requests receive interactive priority.
+- Defer the eager load/probe in `ProviderFactory::build_embedding` and HQ
+  construction until activation can run under the claim. Select and
+  revalidate a live effective profile and its vector-space evidence before
+  dispatch, and do not warm every alternative on a one-slot runtime or change
+  external residency limits. Use the existing model load-options path for
+  any measured engine parallelism; verify effective llama.cpp arguments and
+  user-argument precedence on the actual load payload, and never send
+  llama.cpp flags to FLM. Request batching is not engine batch/ubatch or
+  thread configuration. Rerun the owned-runtime backfill benchmark before
+  the later routing/policy cutover.
+
 ## Implemented core behavior
 
 `queue::admission::FabricAdmission` is cloned across adapters; each clone uses

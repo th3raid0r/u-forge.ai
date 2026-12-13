@@ -103,6 +103,105 @@ fn cpu_only_remains_serially_eligible_and_facts_are_independent() {
 }
 
 #[test]
+fn auto_chat_policy_uses_eligible_gufo_only_as_a_combined_route() {
+    use crate::routing_policy::{
+        EligibleRoute, ManualRoutingPreference, RouteClass, RouteDecision, RoutePreferences,
+        RoutingRole, SaverDeferral, SelectionReason, resolve_route,
+    };
+
+    let gpu = json!({"available": true, "family": "gfx1151", "integrated": true});
+    let xdna = json!({"available": true, "family": "XDNA2"});
+    for (devices, preferred) in [
+        (
+            json!({"amd_gpu": [gpu], "amd_npu": xdna}),
+            Some((
+                "Qwen4-35B-A3B-Gufo",
+                RouteClass::GpuWithXdna,
+                SelectionReason::EligibleAutoGufo,
+            )),
+        ),
+        (
+            json!({"amd_gpu": [gpu]}),
+            Some((
+                "gemma-4-E4B-it-Loom",
+                RouteClass::Gpu,
+                SelectionReason::PreferredClass,
+            )),
+        ),
+        (json!({"amd_npu": xdna}), None),
+    ] {
+        let catalog = fixture(devices);
+        assert!(!catalog.has_installed_backend("flm", "npu"));
+        let mut eligible = Vec::new();
+        let report = gufo(&catalog);
+        if report.eligible_for_serial() {
+            let target = report.target.unwrap();
+            assert_eq!(
+                target.required_devices,
+                &[DeviceKind::AmdGpu, DeviceKind::XdnaNpu]
+            );
+            eligible.push(EligibleRoute {
+                target_id: "z-combined",
+                model_id: "Qwen4-35B-A3B-Gufo",
+                class: RouteClass::GpuWithXdna,
+            });
+        }
+        let loom =
+            catalog
+                .topology()
+                .assess("gemma-4-E4B-it-Loom", Capability::TextGeneration, "hrx");
+        if loom.eligible_for_serial() {
+            eligible.push(EligibleRoute {
+                target_id: "a-gpu",
+                model_id: "gemma-4-E4B-it-Loom",
+                class: RouteClass::Gpu,
+            });
+        }
+        let resolve = |mode| {
+            resolve_route(
+                Some(mode),
+                RoutingRole::Chat,
+                RoutePreferences::default(),
+                &eligible,
+            )
+            .decision
+        };
+        match preferred {
+            Some((model_id, class, reason)) => {
+                let RouteDecision::Selected {
+                    target,
+                    reason: selected_reason,
+                } = resolve(ManualRoutingPreference::Performance)
+                else {
+                    panic!("expected an eligible Performance route");
+                };
+                assert_eq!(
+                    (target.model_id, target.class, selected_reason),
+                    (model_id, class, reason)
+                );
+                assert_eq!(
+                    resolve(ManualRoutingPreference::PowerSaver),
+                    RouteDecision::Deferred {
+                        role: RoutingRole::Chat,
+                        reason: SaverDeferral::NoOrdinarySaverRoute,
+                    }
+                );
+            }
+            None => {
+                assert_eq!(
+                    resolve(ManualRoutingPreference::Performance),
+                    RouteDecision::NoEligibleRoute
+                );
+                assert_eq!(
+                    resolve(ManualRoutingPreference::PowerSaver),
+                    RouteDecision::NoEligibleRoute
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn gufo_needs_gpu_and_xdna_but_not_flm_and_unified_claim_is_deduplicated() {
     let cpu = json!({ "available": true, "name": "AMD RYZEN AI MAX+ 395" });
     let gpu = json!({ "available":true, "family":"gfx1151", "name":"AMD Radeon 8060S", "integrated":true, "pci_bus_id":"0000:c3:00.0", "hip_index":0, "vram_gb":0.5, "virtual_mem_gb":124.0 });

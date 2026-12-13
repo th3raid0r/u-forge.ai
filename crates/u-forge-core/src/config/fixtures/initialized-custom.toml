@@ -1,0 +1,39 @@
+# User-edited initialized profile. Do not reseed on preference changes.
+[lemonade]
+hardware_profile_initialized = true
+max_loaded_models = 3
+
+[embedding]
+high_quality_embedding = false
+npu_weight = 99
+gpu_weight = 8
+cpu_weight = 42
+
+[embedding.standard]
+npu_enabled = true
+llamacpp_device = "disabled"
+
+[embedding.high_quality]
+npu_enabled = false
+llamacpp_device = "gpu"
+
+[reranking]
+llamacpp_device = "disabled"
+
+[chat]
+preferred_device = "npu"
+
+[chat.npu]
+model = "local-chat-FLM"
+
+[chat.gpu]
+model = "different-chat-GGUF"
+
+[models]
+embedding_model_preferences = ["local-embedding-FLM"]
+
+[models.load_params]
+"local-chat-FLM" = { ctx_size = 4096 }
+
+[ui]
+font_size = 17.0 # keep user's setting

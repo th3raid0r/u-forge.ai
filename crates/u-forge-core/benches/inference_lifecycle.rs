@@ -120,8 +120,18 @@ fn queue(
 }
 
 async fn batch(queue: &InferenceQueue, count: usize) {
-    let texts = (0..count).map(|index| format!("text-{index}")).collect();
-    black_box(queue.embed_many(texts).await.unwrap());
+    // These explicitly independent in-memory fixture requests exercise legacy
+    // per-job EWMA, stealing and concurrent retries, not bulk producer demand.
+    use futures::{StreamExt, TryStreamExt};
+
+    let fixture_window = 4; // Match the initial one/two-worker baseline.
+    let results = futures::stream::iter(0..count)
+        .map(|index| async move { queue.submit_embed(format!("text-{index}")).await })
+        .buffered(fixture_window)
+        .try_collect::<Vec<_>>()
+        .await
+        .unwrap();
+    black_box(results);
 }
 
 fn inference_lifecycle(c: &mut Criterion) {
