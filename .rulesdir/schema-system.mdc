@@ -7,7 +7,7 @@ description: Schema system usage and invariants
 Schemas are authoritative contracts, not hints inferred from data. The graph
 facade, import pipeline, editor, and agent tools all preserve the loaded object
 types, property definitions, required fields, edge types, and allowed endpoint
-pairs.
+sets.
 
 ## Implementation boundaries
 
@@ -62,7 +62,9 @@ A schema set lives in a directory such as
 
 The internal object type is `npc`. Relationship metadata makes the owning
 object type an allowed source and `targetType` an allowed target; no unrelated
-“common edge” registry is added implicitly.
+“common edge” registry is added implicitly. Declarations sharing a label
+contribute to independent source and target sets, not exact directed pairs.
+See [legacy relationship compatibility](../docs/legacy-relationships.md).
 
 Every property is an object with a required string `type`, optional string
 `description`, optional boolean `required`, and optional `validation` and
