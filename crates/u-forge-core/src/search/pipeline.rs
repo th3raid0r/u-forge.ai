@@ -18,6 +18,7 @@ use super::{
     SearchSources, SearchStageOutcome, SearchStageOutcomes, fts5_sanitize,
 };
 use crate::KnowledgeGraph;
+use crate::error::{EmbeddingLaneChanged, EmbeddingSpaceMismatch, UnidentifiedEmbeddingSpace};
 use crate::ingest::EmbeddingTarget;
 use crate::lemonade::RerankDocument;
 use crate::queue::{CancellationToken, InferenceQueue};
@@ -228,14 +229,23 @@ impl SemanticLane {
 
     fn unknown_identity_outcome(self) -> SearchStageOutcome {
         SearchStageOutcome::unavailable(format!(
-            "{} search unavailable because its embedding identity is unknown",
+            "{} search unavailable because the active workers do not share a verified embedding space. Select a verified compatible model or use keyword search.",
             self.display_name()
         ))
     }
 
-    fn incompatible_outcome(self) -> SearchStageOutcome {
+    fn incompatible_outcome(self, error: &anyhow::Error) -> SearchStageOutcome {
+        let reason = if error.is::<UnidentifiedEmbeddingSpace>() {
+            "stored vector provenance is unknown. Use keyword search or explicitly rebuild this index with a verified model."
+        } else if error.is::<EmbeddingLaneChanged>() {
+            "the index changed during inference. Retry the search."
+        } else if error.is::<EmbeddingSpaceMismatch>() {
+            "the embedding space is incompatible. Restore the original model, revision and settings, or explicitly rebuild this index."
+        } else {
+            "its embedding space could not be verified. Check the active model and configured dimensions."
+        };
         SearchStageOutcome::unavailable(format!(
-            "{} search unavailable because its embedding space is incompatible",
+            "{} search unavailable: {reason}",
             self.display_name()
         ))
     }
@@ -252,18 +262,6 @@ impl SemanticLane {
             "{} retrieval failed; other available results were retained",
             self.display_name()
         ))
-    }
-
-    fn search(
-        self,
-        graph: &KnowledgeGraph,
-        query_embedding: &[f32],
-        limit: usize,
-    ) -> Result<Vec<(ChunkId, ObjectId, String, f32)>> {
-        match self {
-            Self::Standard => graph.search_chunks_semantic(query_embedding, limit),
-            Self::HighQuality => graph.search_chunks_semantic_hq(query_embedding, limit),
-        }
     }
 }
 
@@ -355,26 +353,26 @@ async fn retrieve_semantic(
         ));
     }
 
-    let Some(fingerprint) = queue.embedding_space_fingerprint() else {
+    let Some(space) = queue.embedding_space() else {
         return Ok(RetrievalStageResult::empty(
             lane,
             semantic_lane.unknown_identity_outcome(),
         ));
     };
-    if let Err(error) = request
+    let access = match request
         .graph
-        .ensure_embedding_space(semantic_lane.target(), fingerprint)
+        .storage
+        .prepare_embedding_lane(semantic_lane.target(), space)
     {
-        warn!(
-            %error,
-            lane = semantic_lane.display_name(),
-            "Semantic lane disabled for this search"
-        );
-        return Ok(RetrievalStageResult::empty(
-            lane,
-            semantic_lane.incompatible_outcome(),
-        ));
-    }
+        Ok(access) => access,
+        Err(error) => {
+            warn!(%error, lane = semantic_lane.display_name(), "Semantic lane disabled for this search");
+            return Ok(RetrievalStageResult::empty(
+                lane,
+                semantic_lane.incompatible_outcome(&error),
+            ));
+        }
+    };
 
     request.check_cancelled()?;
     debug!(
@@ -408,8 +406,8 @@ async fn retrieve_semantic(
         limit = request.config.semantic_limit,
         "Running semantic ANN search"
     );
-    let results = match semantic_lane.search(
-        request.graph,
+    let results = match request.graph.storage.search_embedding_lane(
+        &access,
         &query_embedding,
         request.config.semantic_limit,
     ) {
@@ -423,10 +421,15 @@ async fn retrieve_semantic(
                 lane = semantic_lane.display_name(),
                 "Semantic ANN search failed; retaining other search paths"
             );
-            return Ok(RetrievalStageResult::empty(
-                lane,
-                semantic_lane.retrieval_failed_outcome(),
-            ));
+            let outcome = if error.is::<EmbeddingLaneChanged>()
+                || error.is::<EmbeddingSpaceMismatch>()
+                || error.is::<UnidentifiedEmbeddingSpace>()
+            {
+                semantic_lane.incompatible_outcome(&error)
+            } else {
+                semantic_lane.retrieval_failed_outcome()
+            };
+            return Ok(RetrievalStageResult::empty(lane, outcome));
         }
     };
 

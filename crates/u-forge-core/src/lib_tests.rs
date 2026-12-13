@@ -7,8 +7,8 @@ use crate::graph::MAX_CHUNK_TOKENS;
 use crate::schema::ValidationRule;
 use crate::types::{ChunkType, EdgeType};
 use crate::{
-    EdgeTypeSchema, EmbeddingTarget, GraphChange, KnowledgeGraph, ObjectBuilder, ObjectTypeSchema,
-    PropertySchema,
+    EMBEDDING_DIMENSIONS, EdgeTypeSchema, EmbeddingSpace, EmbeddingSpaceMismatch, EmbeddingTarget,
+    GraphChange, KnowledgeGraph, ObjectBuilder, ObjectTypeSchema, PropertySchema,
 };
 
 fn create_test_graph() -> (KnowledgeGraph, TempDir) {
@@ -445,20 +445,20 @@ async fn mutation_boundary_rejects_unknown_edges_once_schema_is_loaded() {
         .to_string();
     assert!(error.contains("Unknown edge type"), "{error}");
 }
-
 #[test]
-fn embedding_lane_rejects_a_different_model_fingerprint() {
+fn embedding_lane_rejects_a_different_checkpoint_of_the_same_model() {
     let (graph, _tmp) = create_test_graph();
+    let space = EmbeddingSpace::fixture("model-a", EMBEDDING_DIMENSIONS);
+    let mut changed = space.clone();
+    changed.checkpoint_revision = "new checkpoint".into();
     graph
-        .ensure_embedding_space(EmbeddingTarget::Standard, "model-a@768")
+        .reset_embedding_space(EmbeddingTarget::Standard, &space)
         .unwrap();
     graph
-        .ensure_embedding_space(EmbeddingTarget::Standard, "model-a@768")
+        .check_embedding_space(EmbeddingTarget::Standard, &space)
         .unwrap();
-
     let error = graph
-        .ensure_embedding_space(EmbeddingTarget::Standard, "model-b@768")
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("embedding space mismatch"), "{error}");
+        .check_embedding_space(EmbeddingTarget::Standard, &changed)
+        .unwrap_err();
+    assert!(error.is::<EmbeddingSpaceMismatch>());
 }

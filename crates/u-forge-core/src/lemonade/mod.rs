@@ -32,6 +32,8 @@ pub(crate) mod client;
 pub mod duplicate_guard;
 pub mod embedded;
 pub mod embedding;
+#[cfg(target_os = "linux")]
+mod embedding_identity;
 pub mod gpu_manager;
 pub mod health;
 pub mod load;

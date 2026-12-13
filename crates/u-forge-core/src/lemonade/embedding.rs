@@ -8,12 +8,19 @@
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
-use async_openai::types::embeddings::{CreateEmbeddingRequest, Embedding, EmbeddingInput};
+use async_openai::types::embeddings::{
+    CreateEmbeddingRequest, CreateEmbeddingResponse, Embedding, EmbeddingInput,
+};
 use async_openai::{Client, config::OpenAIConfig};
 use async_trait::async_trait;
 use tracing::info;
 
-use crate::ai::embeddings::{EmbeddingModelInfo, EmbeddingProvider, EmbeddingProviderType};
+use crate::ai::embeddings::{
+    EmbeddingModelInfo, EmbeddingProvider, EmbeddingProviderType, EmbeddingSpace,
+};
+
+#[cfg(target_os = "linux")]
+use super::embedding_identity::EmbeddingIdentity;
 
 use super::client::{
     LemonadeConnection, make_lemonade_openai_client, make_lemonade_openai_client_for,
@@ -36,6 +43,8 @@ pub struct LemonadeProvider {
     pub base_url: String,
     /// Probed on construction.
     dimensions: usize,
+    #[cfg(target_os = "linux")]
+    identity: Option<EmbeddingIdentity>,
 }
 
 impl LemonadeProvider {
@@ -56,6 +65,61 @@ impl LemonadeProvider {
     pub async fn from_connection(connection: Arc<LemonadeConnection>, model: &str) -> Result<Self> {
         let client = make_lemonade_openai_client_for(&connection);
         Self::probe(client, connection.api_base(), model).await
+    }
+
+    /// Probe the model and establish its space if the loaded runtime can
+    /// prove its provenance. An unknown space is available only for ad-hoc
+    /// inference and is never admitted to a persisted vector lane.
+    pub async fn from_connection_for_lane(
+        connection: Arc<LemonadeConnection>,
+        model: &str,
+        load_opts: &super::ModelLoadOptions,
+    ) -> Result<Self> {
+        let provider = Self::from_connection(connection.clone(), model).await?;
+        #[cfg(target_os = "linux")]
+        {
+            let mut provider = provider;
+            if connection.ownership() == super::client::LemonadeOwnership::Embedded {
+                match EmbeddingIdentity::attest(
+                    connection,
+                    model,
+                    provider.dimensions,
+                    load_opts.clone(),
+                )
+                .await
+                {
+                    Ok(identity) => provider.identity = Some(identity),
+                    Err(error) => {
+                        tracing::debug!(model, %error, "No verified embedding identity; provider is not eligible for vector lanes")
+                    }
+                }
+            }
+            Ok(provider)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = load_opts;
+            Ok(provider)
+        }
+    }
+
+    async fn request(&self, req: CreateEmbeddingRequest) -> Result<CreateEmbeddingResponse> {
+        #[cfg(target_os = "linux")]
+        if let Some(identity) = &self.identity {
+            anyhow::ensure!(
+                req.model == identity.space.model,
+                "embedding model changed after verification"
+            );
+            let process = identity.begin().await?;
+            let response = self.client.embeddings().create(req).await?;
+            identity.confirm(&process).await?;
+            anyhow::ensure!(
+                response.model == identity.space.model,
+                "embedding response was not for the verified model"
+            );
+            return Ok(response);
+        }
+        Ok(self.client.embeddings().create(req).await?)
     }
 
     async fn probe(client: Client<OpenAIConfig>, base_url: &str, model: &str) -> Result<Self> {
@@ -102,6 +166,8 @@ impl LemonadeProvider {
             model: model.to_string(),
             base_url: base_url.to_string(),
             dimensions,
+            #[cfg(target_os = "linux")]
+            identity: None,
         })
     }
 
@@ -157,7 +223,7 @@ impl EmbeddingProvider for LemonadeProvider {
             user: None,
         };
 
-        let resp = self.client.embeddings().create(req).await?;
+        let resp = self.request(req).await?;
 
         resp.data
             .into_iter()
@@ -175,7 +241,7 @@ impl EmbeddingProvider for LemonadeProvider {
             user: None,
         };
 
-        let resp = self.client.embeddings().create(req).await?;
+        let resp = self.request(req).await?;
 
         let received = resp.data.len();
         if let Some(vectors) = order_batch_response(resp.data, texts.len()) {
@@ -205,6 +271,14 @@ impl EmbeddingProvider for LemonadeProvider {
 
     fn provider_type(&self) -> EmbeddingProviderType {
         EmbeddingProviderType::Lemonade
+    }
+
+    fn embedding_space(&self) -> Option<EmbeddingSpace> {
+        #[cfg(target_os = "linux")]
+        if let Some(identity) = &self.identity {
+            return (self.model == identity.space.model).then(|| identity.space.clone());
+        }
+        None
     }
 
     fn model_info(&self) -> Option<EmbeddingModelInfo> {

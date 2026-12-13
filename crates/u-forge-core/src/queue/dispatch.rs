@@ -6,6 +6,7 @@ use anyhow::anyhow;
 use tokio::sync::{mpsc, oneshot};
 use tracing::instrument;
 
+use crate::ai::embeddings::EmbeddingSpace;
 use crate::lemonade::{
     ChatCompletionResponse, ChatRequest, KokoroVoice, RerankDocument, StreamToken,
 };
@@ -66,8 +67,8 @@ pub struct InferenceQueue {
     pub(super) rerank_queue: Arc<WorkQueue<RerankJob>>,
     pub(super) metrics: Arc<QueueMetrics>,
 
-    /// Stable identity of all embedding providers eligible for this lane.
-    pub(super) embedding_space_fingerprint: Option<Arc<str>>,
+    /// Stable identity proven for every embedding worker (or unknown).
+    pub(super) embedding_space: Option<Arc<EmbeddingSpace>>,
 
     // Worker counts per capability — presence is derived as `count > 0`.
     pub(super) embedding_workers: usize,
@@ -136,9 +137,10 @@ impl InferenceQueue {
         job
     }
 
-    /// Stable provider-set identity used to prevent mixing vector spaces.
-    pub fn embedding_space_fingerprint(&self) -> Option<&str> {
-        self.embedding_space_fingerprint.as_deref()
+    /// Identity of the embedding function, provided every worker is verified
+    /// for the same space. Provider labels and worker count do not participate.
+    pub fn embedding_space(&self) -> Option<&EmbeddingSpace> {
+        self.embedding_space.as_deref()
     }
 
     /// Embed multiple texts as individual jobs, returning results in input order.
@@ -636,7 +638,7 @@ mod tests {
 
     const MOCK_DIMS: usize = 8;
 
-    struct MockEmbeddingProvider;
+    struct MockEmbeddingProvider(Option<EmbeddingSpace>);
 
     #[async_trait::async_trait]
     impl EmbeddingProvider for MockEmbeddingProvider {
@@ -664,6 +666,10 @@ mod tests {
 
         fn provider_type(&self) -> EmbeddingProviderType {
             EmbeddingProviderType::Lemonade
+        }
+
+        fn embedding_space(&self) -> Option<EmbeddingSpace> {
+            self.0.clone()
         }
 
         fn model_info(&self) -> Option<EmbeddingModelInfo> {
@@ -787,7 +793,7 @@ mod tests {
         let transcribe_queue = Arc::new(WorkQueue::<TranscribeJob>::new());
         let synthesize_queue = Arc::new(WorkQueue::new());
 
-        let provider: Arc<dyn EmbeddingProvider> = Arc::new(MockEmbeddingProvider);
+        let provider: Arc<dyn EmbeddingProvider> = Arc::new(MockEmbeddingProvider(None));
         let (embed_q, embed_ewma) = embed_dispatcher.add_worker(100, "mock-npu");
 
         // Wrap before spawning so the worker can call steal_from_busiest.
@@ -826,7 +832,7 @@ mod tests {
             generate_stream_queue: Arc::new(WorkQueue::new()),
             rerank_queue: Arc::new(WorkQueue::new()),
             metrics: Arc::new(QueueMetrics::default()),
-            embedding_space_fingerprint: Some(Arc::from("mock@768")),
+            embedding_space: None,
             embedding_workers: 1,
             transcription_workers: 2,
             tts_workers: 0,
@@ -850,13 +856,57 @@ mod tests {
 
     #[tokio::test]
     async fn builder_derives_embedding_registration_output() {
-        let queue = build_embedding_queue(Arc::new(MockEmbeddingProvider));
+        let queue = build_embedding_queue(Arc::new(MockEmbeddingProvider(None)));
 
         assert_eq!(queue.embedding_worker_count(), 1);
         assert_eq!(
-            queue.embedding_space_fingerprint(),
-            Some("deterministic/mock@unknown")
+            queue.embedding_space(),
+            None,
+            "worker names do not establish a space"
         );
+    }
+
+    #[tokio::test]
+    async fn embedding_space_is_independent_of_worker_count_and_names() {
+        let space = EmbeddingSpace::fixture("same checkpoint", MOCK_DIMS);
+        let mut other = space.clone();
+        other.checkpoint_revision = "different quantization".into();
+        let build = |workers: Vec<(&str, Option<EmbeddingSpace>)>| {
+            InferenceQueueBuilder::new()
+                .with_providers(
+                    workers
+                        .into_iter()
+                        .map(|(name, identity)| crate::lemonade::BuiltProvider {
+                            name: name.into(),
+                            capability: crate::lemonade::Capability::Embedding,
+                            provider: crate::lemonade::ProviderSlot::Embedding(Arc::new(
+                                MockEmbeddingProvider(identity),
+                            )),
+                            weight: 10,
+                        })
+                        .collect(),
+                )
+                .build()
+        };
+
+        let one = build(vec![("CPU", Some(space.clone()))]);
+        let two = build(vec![
+            ("different worker", Some(space.clone())),
+            ("CPU", Some(space.clone())),
+        ]);
+        assert_eq!(one.embedding_space(), Some(&space));
+        assert_eq!(two.embedding_space(), one.embedding_space());
+        let mixed = build(vec![
+            ("same name", Some(space.clone())),
+            ("same name", Some(other)),
+        ]);
+        assert!(mixed.embedding_space().is_none());
+        let fallback = build(vec![
+            ("unverified preferred target", None),
+            ("verified", Some(space)),
+        ]);
+        assert_eq!(fallback.embedding_worker_count(), 1);
+        assert_eq!(fallback.embedding_space(), one.embedding_space());
     }
 
     #[tokio::test]
@@ -865,14 +915,16 @@ mod tests {
             .with_provider(crate::lemonade::BuiltProvider {
                 name: "mismatched/mock".into(),
                 capability: crate::lemonade::Capability::Transcription,
-                provider: crate::lemonade::ProviderSlot::Embedding(Arc::new(MockEmbeddingProvider)),
+                provider: crate::lemonade::ProviderSlot::Embedding(Arc::new(
+                    MockEmbeddingProvider(None),
+                )),
                 weight: 100,
             })
             .build();
 
         assert_eq!(queue.embedding_worker_count(), 0);
         assert_eq!(queue.transcription_worker_count(), 0);
-        assert_eq!(queue.embedding_space_fingerprint(), None);
+        assert_eq!(queue.embedding_space(), None);
     }
 
     #[tokio::test]
@@ -1166,7 +1218,7 @@ mod tests {
             generate_stream_queue: Arc::new(WorkQueue::new()),
             rerank_queue: Arc::new(WorkQueue::new()),
             metrics: Arc::new(QueueMetrics::default()),
-            embedding_space_fingerprint: None,
+            embedding_space: None,
             embedding_workers: 0,
             transcription_workers: 0,
             tts_workers: 0,
@@ -1192,7 +1244,7 @@ mod tests {
             generate_stream_queue: Arc::new(WorkQueue::new()),
             rerank_queue: Arc::new(WorkQueue::new()),
             metrics: Arc::new(QueueMetrics::default()),
-            embedding_space_fingerprint: None,
+            embedding_space: None,
             embedding_workers: 0,
             transcription_workers: 0,
             tts_workers: 0,
@@ -1254,7 +1306,7 @@ mod tests {
             generate_stream_queue: Arc::new(WorkQueue::new()),
             rerank_queue: Arc::new(WorkQueue::new()),
             metrics: Arc::new(QueueMetrics::default()),
-            embedding_space_fingerprint: Some(Arc::from("slow@768")),
+            embedding_space: None,
             embedding_workers: 1,
             transcription_workers: 0,
             tts_workers: 0,
@@ -1300,7 +1352,7 @@ mod tests {
             generate_stream_queue: Arc::new(WorkQueue::new()),
             rerank_queue: Arc::new(WorkQueue::new()),
             metrics: Arc::new(QueueMetrics::default()),
-            embedding_space_fingerprint: Some(Arc::from("mock@768")),
+            embedding_space: None,
             embedding_workers: 1,
             transcription_workers: 2,
             tts_workers: 0,
@@ -1332,7 +1384,7 @@ mod tests {
             generate_stream_queue: Arc::new(WorkQueue::new()),
             rerank_queue: Arc::new(WorkQueue::new()),
             metrics: Arc::new(QueueMetrics::default()),
-            embedding_space_fingerprint: Some(Arc::from("mock@768")),
+            embedding_space: None,
             embedding_workers: 1,
             transcription_workers: 2,
             tts_workers: 1,
@@ -1354,7 +1406,7 @@ mod tests {
             generate_stream_queue: Arc::new(WorkQueue::new()),
             rerank_queue: Arc::new(WorkQueue::new()),
             metrics: Arc::new(QueueMetrics::default()),
-            embedding_space_fingerprint: Some(Arc::from("mock@768")),
+            embedding_space: None,
             embedding_workers: 1,
             transcription_workers: 0,
             tts_workers: 1,

@@ -38,7 +38,7 @@ impl FakeLemonade {
         Self::start(false)
     }
 
-    fn configured() -> Self {
+    pub(crate) fn configured() -> Self {
         Self::start(true)
     }
 
@@ -88,6 +88,19 @@ impl FakeLemonade {
 
     pub(crate) fn connection(&self) -> Arc<LemonadeConnection> {
         Arc::new(LemonadeConnection::external(&self.base_url).unwrap())
+    }
+
+    pub(crate) fn management_connection(&self) -> Arc<LemonadeConnection> {
+        Arc::new(
+            LemonadeConnection::with_credentials(
+                &self.base_url,
+                u_forge_core::lemonade::LemonadeOwnership::External,
+                Some("fixture-inference".into()),
+                Some("fixture-management".into()),
+                Default::default(),
+            )
+            .unwrap(),
+        )
     }
 
     fn max_in_flight(&self) -> usize {
@@ -150,12 +163,18 @@ fn serve_request(
     let active = in_flight.fetch_add(1, Ordering::AcqRel) + 1;
     max_in_flight.fetch_max(active, Ordering::AcqRel);
     thread::sleep(Duration::from_millis(15));
-    let body = response_body(configured, method, &path);
+    let (status, body) = if method == "POST" && path == "/v1/pull" {
+        (
+            "503 Service Unavailable",
+            "fixture model download failed".into(),
+        )
+    } else {
+        ("200 OK", response_body(configured, method, &path))
+    };
     in_flight.fetch_sub(1, Ordering::AcqRel);
     let response = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len(),
-        body
     );
     let _ = stream.write_all(response.as_bytes());
 }
@@ -198,6 +217,12 @@ fn response_body(configured: bool, method: &str, path: &str) -> String {
                     &["chat", "tool-calling"],
                     "Gemma-4-E4B-it-GGUF",
                 ),
+                serde_json::json!({
+                    "id": "Qwen3-Embedding-8B-GGUF",
+                    "recipe": "llamacpp",
+                    "labels": ["embeddings"],
+                    "downloaded": false
+                }),
             ]
         } else {
             Vec::new()

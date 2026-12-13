@@ -106,7 +106,7 @@ Always use `params![]` for parameterised inserts.
   configured embedding dimensions on first use and returns
   `EmbeddingDimensionMismatch` if either lane differs from its stored width.
   A change in dimensions requires rebuilding the database. Equal widths do not
-  establish model compatibility; semantic search checks the lane fingerprint.
+  establish model compatibility; semantic search checks the typed lane identity.
 - **`ON DELETE CASCADE` on `edges` and `chunks`** — node deletion becomes a
   single statement; the DB removes dependents. O(log N), not O(N).
 - **Edge uniqueness: `UNIQUE(source_id, target_id, edge_type)`** — replaces the
@@ -155,10 +155,11 @@ triggers remove vectors when chunks are deleted, including cascaded deletes.
 A chunk must be explicitly indexed before it becomes searchable via ANN.
 `EmbeddingPlan::embed_all()` performs the bulk missing-embedding sweep;
 `EmbeddingPlan::rechunk(ids)` replaces one or more nodes' chunks. Both standard
-and available HQ lanes are filled, and each lane records the sorted provider
-fingerprint before semantic search may use it. HQ is additive: never create an
-HQ vector for a chunk that lacks its standard vector. Never infer compatibility
-from matching dimensions alone.
+and available HQ lanes are filled. Vector writes bind or check an evidenced
+space under the same transaction as publication; ANN rechecks before reading
+vectors. HQ is additive: never create an HQ vector for a chunk that lacks its
+standard vector. Never infer compatibility from matching dimensions, model
+names, or an old list of providers.
 
 ---
 

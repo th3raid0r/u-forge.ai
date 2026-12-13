@@ -37,6 +37,56 @@ pub struct EmbeddingModelInfo {
     pub description: Option<String>,
 }
 
+/// Identity of an embedding function, not of a queue, device, or model alias.
+/// Providers may assert equality only for the same proven function. A new
+/// checkpoint, quantization, or an unverified execution variant must have a
+/// different identity (or no identity if its provenance is unknown).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmbeddingSpace {
+    /// Human-recognizable model identifier; never sufficient on its own.
+    pub model: String,
+    /// Immutable revision/digest of the actual artifact(s), including quantization.
+    pub checkpoint_revision: String,
+    /// Versioned input handling contract, including tokenizer, templates and limits.
+    pub preprocessing: String,
+    /// Versioned pooling and output normalization contract.
+    pub output_transform: String,
+    /// Proven implementation or equivalence class. Include variant/build when
+    /// equivalence has not been established across them.
+    pub implementation: String,
+    pub dimensions: usize,
+}
+
+impl EmbeddingSpace {
+    #[cfg(test)]
+    pub(crate) fn fixture(model: &str, dimensions: usize) -> Self {
+        Self {
+            model: model.into(),
+            checkpoint_revision: "test-fixture:v1".into(),
+            preprocessing: "literal:v1".into(),
+            output_transform: "test-f32:v1".into(),
+            implementation: "deterministic-fixture:v1".into(),
+            dimensions,
+        }
+    }
+
+    /// Check that every required identity field is present. This validates
+    /// the representation, not the evidence supplied by a provider.
+    pub fn is_valid(&self) -> bool {
+        self.dimensions > 0
+            && [
+                &self.model,
+                &self.checkpoint_revision,
+                &self.preprocessing,
+                &self.output_transform,
+                &self.implementation,
+            ]
+            .iter()
+            .all(|value| !value.trim().is_empty())
+    }
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // EmbeddingProvider trait
 // ─────────────────────────────────────────────────────────────────────────────
@@ -63,6 +113,14 @@ pub trait EmbeddingProvider: Send + Sync {
 
     /// Optional model metadata.  Returns `None` when unavailable.
     fn model_info(&self) -> Option<EmbeddingModelInfo>;
+
+    /// Immutable, evidenced identity covering both single and batch calls.
+    /// An implementation must fail a call rather than emit vectors if its
+    /// execution no longer satisfies this contract. Unknown providers can
+    /// embed ad hoc but must not participate in a persisted semantic lane.
+    fn embedding_space(&self) -> Option<EmbeddingSpace> {
+        None
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -126,6 +184,58 @@ mod tests {
         assert_eq!(info.name, "embed-gemma-300m-FLM");
         assert_eq!(info.dimensions, 768);
         assert!(info.description.is_some());
+    }
+
+    #[test]
+    fn embedding_space_requires_complete_evidence_and_round_trips() {
+        let space = EmbeddingSpace {
+            model: "fixture".into(),
+            checkpoint_revision: "fixed-artifact:v1".into(),
+            preprocessing: "literal:utf8:v1".into(),
+            output_transform: "mean:l2:v1".into(),
+            implementation: "fixture:v1".into(),
+            dimensions: 3,
+        };
+        assert!(space.is_valid());
+        let serialized = serde_json::to_string(&space).unwrap();
+        assert_eq!(
+            serde_json::from_str::<EmbeddingSpace>(&serialized).unwrap(),
+            space
+        );
+        for different in [
+            EmbeddingSpace {
+                checkpoint_revision: "fixed-artifact:v2".into(),
+                ..space.clone()
+            },
+            EmbeddingSpace {
+                preprocessing: "literal:utf8:v2".into(),
+                ..space.clone()
+            },
+            EmbeddingSpace {
+                output_transform: "last-token:l2:v1".into(),
+                ..space.clone()
+            },
+            EmbeddingSpace {
+                implementation: "unverified-backend:v1".into(),
+                ..space.clone()
+            },
+        ] {
+            assert_ne!(different, space);
+        }
+        assert!(
+            !EmbeddingSpace {
+                implementation: " ".into(),
+                ..space.clone()
+            }
+            .is_valid()
+        );
+        assert!(
+            !EmbeddingSpace {
+                dimensions: 0,
+                ..space
+            }
+            .is_valid()
+        );
     }
 
     // ── Integration tests (require a running Lemonade Server) ─────────────────
