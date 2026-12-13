@@ -24,10 +24,7 @@ use uuid::Uuid;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 
-use super::{
-    LemonadeConnection, LemonadeHttpClient, LemonadeOwnership, LemonadeTimeouts,
-    client::EmbeddedLiveness,
-};
+use super::{LemonadeConnection, LemonadeOwnership, LemonadeTimeouts, client::EmbeddedLiveness};
 use crate::queue::{CancellationToken, InferenceError};
 
 #[cfg(target_os = "linux")]
@@ -98,7 +95,6 @@ impl Drop for PrivateSnapshot {
 pub struct EmbeddedLemonade {
     connection: Arc<LemonadeConnection>,
     child: Arc<tokio::sync::Mutex<Option<Child>>>,
-    process_group_id: Option<u32>,
     diagnostics: Arc<Mutex<VecDeque<String>>>,
     data_root: PathBuf,
     shutting_down: Arc<AtomicBool>,
@@ -253,7 +249,6 @@ impl EmbeddedLemonade {
             #[cfg(target_os = "linux")]
             let connection = connection.with_owned_router_pid(child.id());
             let connection = Arc::new(connection);
-            let process_group_id = owned_process_group_id(&child);
             let spawn_duration_us = spawn_start.elapsed().as_micros() as u64;
             if let Some(stdout) = child.stdout.take() {
                 capture_output(
@@ -311,7 +306,6 @@ impl EmbeddedLemonade {
                     return Ok(Arc::new(Self {
                         connection,
                         child,
-                        process_group_id,
                         diagnostics,
                         data_root,
                         shutting_down,
@@ -330,7 +324,7 @@ impl EmbeddedLemonade {
                 Err(error) => {
                     push_diagnostic(&diagnostics, format!("port {port}: {error:#}"));
                     if !isolated {
-                        terminate_child(&child, process_group_id).await;
+                        terminate_child(&child).await;
                     } else if let Some(snapshot) = &private_snapshot {
                         #[cfg(target_os = "linux")]
                         retire_unready_isolated(&child).await?;
@@ -536,11 +530,7 @@ impl EmbeddedLemonade {
         }
         let task = shutdown.get_or_insert_with(|| {
             self.shutting_down.store(true, Ordering::Release);
-            tokio::spawn(shutdown_parts(
-                self.connection.clone(),
-                self.child.clone(),
-                self.process_group_id,
-            ))
+            tokio::spawn(shutdown_parts(self.connection.clone(), self.child.clone()))
         });
         // Await by reference: a subsequent caller joins this same task even
         // if the Ctrl-C waiter was cancelled by the desktop quit handler.
@@ -597,14 +587,12 @@ impl Drop for EmbeddedLemonade {
         }
         let connection = self.connection.clone();
         let child = self.child.clone();
-        let process_group_id = self.process_group_id;
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move { shutdown_parts(connection, child, process_group_id).await });
+            handle.spawn(shutdown_parts(connection, child));
         } else if let Ok(mut child) = self.child.try_lock()
             && let Some(child) = child.as_mut()
         {
-            terminate_process_group(process_group_id, KILL_SIGNAL);
-            let _ = child.start_kill();
+            kill_owned(child);
         }
     }
 }
@@ -622,19 +610,19 @@ fn monitor_child_exit(
                 let Some(process) = guard.as_mut() else {
                     return;
                 };
-                process.try_wait()
+                child_has_exited(process)
             };
             match status {
-                Ok(Some(status)) => {
+                Ok(true) => {
                     if !shutting_down.load(Ordering::Acquire) {
                         push_diagnostic(
                             &diagnostics,
-                            format!("embedded Lemonade exited unexpectedly with {status}"),
+                            "embedded Lemonade exited unexpectedly".into(),
                         );
                     }
                     return;
                 }
-                Ok(None) => {}
+                Ok(false) => {}
                 Err(error) => {
                     if !shutting_down.load(Ordering::Acquire) {
                         push_diagnostic(
@@ -668,22 +656,13 @@ async fn wait_until_ready(
     loop {
         {
             let mut guard = child.lock().await;
-            #[cfg(target_os = "linux")]
-            if isolated {
-                // Exit is observable without consuming wait status. A zombie
-                // leader still reserves its PID and private group for retirement.
-                let router = guard.as_ref().context("missing private CPU router")?;
-                if exact_tree::has_exited(router)? {
-                    return Err(anyhow!("lemond exited before readiness"));
-                }
-            }
-            if !isolated
-                && let Some(status) = guard
-                    .as_mut()
-                    .and_then(|child| child.try_wait().ok())
-                    .flatten()
-            {
-                return Err(anyhow!("lemond exited before readiness with {status}"));
+            if let Some(process) = guard.as_mut() {
+                anyhow::ensure!(
+                    !child_has_exited(process)?,
+                    "lemond exited before readiness"
+                );
+            } else if isolated {
+                anyhow::bail!("missing private CPU router");
             }
         }
         #[cfg(target_os = "linux")]
@@ -710,15 +689,22 @@ async fn wait_until_ready(
     }
 }
 
+// Never let readiness or the monitor reap the Linux group leader. Its wait
+// status anchors the PID and PGID even if it exits before its descendants.
+fn child_has_exited(child: &mut Child) -> Result<bool> {
+    #[cfg(target_os = "linux")]
+    return exact_tree::has_exited(child);
+    #[cfg(not(target_os = "linux"))]
+    Ok(child.try_wait()?.is_some())
+}
+
 async fn shutdown_parts(
     connection: Arc<LemonadeConnection>,
     child: Arc<tokio::sync::Mutex<Option<Child>>>,
-    process_group_id: Option<u32>,
 ) {
     shutdown_parts_with_timeouts(
         connection,
         child,
-        process_group_id,
         Duration::from_secs(5),
         Duration::from_secs(10),
         Duration::from_secs(5),
@@ -729,47 +715,110 @@ async fn shutdown_parts(
 async fn shutdown_parts_with_timeouts(
     connection: Arc<LemonadeConnection>,
     child: Arc<tokio::sync::Mutex<Option<Child>>>,
-    process_group_id: Option<u32>,
     admin_timeout: Duration,
     graceful_timeout: Duration,
     kill_timeout: Duration,
 ) {
-    // The pinned shutdown route unloads all models before replying. The
-    // router exits later, so even success still requires the bounded wait.
-    let client = LemonadeHttpClient::from_connection(connection);
-    if let Err(error) = tokio::time::timeout(
-        admin_timeout,
-        client.post_admin_empty("/shutdown", &serde_json::json!({})),
-    )
-    .await
-    .context("timed out requesting embedded Lemonade shutdown")
-    .and_then(|result| result)
-    {
-        tracing::warn!(%error, "Embedded Lemonade did not accept graceful shutdown");
+    if connection.ownership() != LemonadeOwnership::Embedded {
+        return;
     }
-    let mut guard = child.lock().await;
-    let Some(mut process) = guard.take() else {
-        terminate_process_group(process_group_id, KILL_SIGNAL);
+    let Some(mut process) = child.lock().await.take() else {
         return;
     };
-    terminate_process_tree(
-        &mut process,
-        process_group_id,
-        graceful_timeout,
-        kill_timeout,
-    )
-    .await;
+    if process.id().is_none() {
+        return; // Already reaped: neither the old port nor its PGID is ours.
+    }
+
+    // The pinned route unloads all models before replying. The router exits
+    // later. Even a lost reply can mean success, so wait rather than retry.
+    match child_has_exited(&mut process) {
+        Ok(false) => {
+            if let Err(error) =
+                tokio::time::timeout(admin_timeout, request_shutdown(connection, &process))
+                    .await
+                    .context("timed out requesting embedded Lemonade shutdown")
+                    .and_then(|result| result)
+            {
+                tracing::warn!(%error, "Embedded Lemonade shutdown reply unconfirmed");
+            }
+            #[cfg(target_os = "linux")]
+            let wait = exact_tree::wait_for_exit(&process);
+            #[cfg(not(target_os = "linux"))]
+            let wait = process.wait();
+            if !matches!(
+                tokio::time::timeout(graceful_timeout, wait).await,
+                Ok(Ok(_))
+            ) {
+                tracing::warn!("Embedded Lemonade did not exit gracefully");
+            }
+        }
+        Ok(true) => {}
+        Err(error) => tracing::warn!(%error, "Could not inspect embedded Lemonade child"),
+    }
+
+    // Even a clean router exit does not establish that its group is empty.
+    if signal_owned_group(&process, TERMINATE_SIGNAL) {
+        tokio::time::sleep(kill_timeout.min(Duration::from_millis(250))).await;
+    }
+    kill_and_reap(process, kill_timeout).await;
 }
 
-async fn terminate_child(
-    child: &Arc<tokio::sync::Mutex<Option<Child>>>,
-    process_group_id: Option<u32>,
-) {
-    let mut guard = child.lock().await;
-    if let Some(mut process) = guard.take() {
-        terminate_process_group(process_group_id, KILL_SIGNAL);
-        let _ = process.start_kill();
-        let _ = process.wait().await;
+#[cfg(target_os = "linux")]
+async fn request_shutdown(connection: Arc<LemonadeConnection>, child: &Child) -> Result<()> {
+    use super::listener::{check_loopback_listener, owns_accepted_socket};
+    use http_body_util::Empty;
+    use hyper::{Request, body::Bytes, client::conn::http1, header};
+    use hyper_util::rt::TokioIo;
+    use std::net::{SocketAddr, SocketAddrV4};
+    use tokio_util::task::AbortOnDropHandle;
+
+    let pid = child.id().context("missing owned router")?;
+    anyhow::ensure!(connection.owned_router_pid() == Some(pid), "router changed");
+    let address: SocketAddrV4 = connection
+        .origin()
+        .strip_prefix("http://")
+        .context("missing owned HTTP origin")?
+        .parse()?;
+    anyhow::ensure!(address.ip().is_loopback());
+    check_loopback_listener(pid, address.port())?;
+    let stream = tokio::net::TcpStream::connect(address).await?;
+    let SocketAddr::V4(local) = stream.local_addr()? else {
+        anyhow::bail!("unexpected local endpoint");
+    };
+    // The router can die between checking the listener and connecting.
+    // Bind the admin request to the socket it actually accepted. No pool,
+    // proxy, redirects or automatic replay to a replacement on the same port.
+    while !owns_accepted_socket(pid, address, local)? {
+        anyhow::ensure!(!exact_tree::has_exited(child)?, "owned router exited");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let (mut sender, driver) = http1::handshake(TokioIo::new(stream)).await?;
+    let _driver = AbortOnDropHandle::new(tokio::spawn(driver));
+    let key = connection
+        .admin_api_credential()
+        .context("missing admin credential")?;
+    let mut auth = header::HeaderValue::from_str(&format!("Bearer {key}"))?;
+    auth.set_sensitive(true);
+    let request = Request::post("/internal/shutdown")
+        .header(header::HOST, address.to_string())
+        .header(header::AUTHORIZATION, auth)
+        .header(header::CONNECTION, "close")
+        .body(Empty::<Bytes>::new())?;
+    let status = sender.send_request(request).await?.status();
+    anyhow::ensure!(status.is_success(), "shutdown returned {status}");
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn request_shutdown(connection: Arc<LemonadeConnection>, _child: &Child) -> Result<()> {
+    super::LemonadeHttpClient::from_connection(connection)
+        .post_admin_empty("/shutdown", &serde_json::json!({}))
+        .await
+}
+
+async fn terminate_child(child: &tokio::sync::Mutex<Option<Child>>) {
+    if let Some(process) = child.lock().await.take() {
+        kill_and_reap(process, Duration::from_secs(5)).await;
     }
 }
 
@@ -782,67 +831,34 @@ fn configure_process_group(command: &mut Command) {
 fn configure_process_group(_command: &mut Command) {}
 
 #[cfg(unix)]
-fn owned_process_group_id(child: &Child) -> Option<u32> {
-    child.id()
-}
-
-#[cfg(not(unix))]
-fn owned_process_group_id(_child: &Child) -> Option<u32> {
-    None
-}
-
-#[cfg(unix)]
-fn terminate_process_group(process_group_id: Option<u32>, signal: i32) {
-    let Some(process_group_id) = process_group_id.and_then(|id| i32::try_from(id).ok()) else {
-        return;
-    };
-    // The child is created as the leader of a private process group. A negative
-    // PID addresses that group and cannot include the u-forge parent process.
-    unsafe {
-        libc::kill(-process_group_id, signal);
-    }
-}
-
-#[cfg(not(unix))]
-fn terminate_process_group(_process_group_id: Option<u32>, _signal: i32) {}
-
-#[cfg(unix)]
-fn process_group_exists(process_group_id: Option<u32>) -> bool {
-    let Some(process_group_id) = process_group_id.and_then(|id| i32::try_from(id).ok()) else {
+fn signal_owned_group(child: &Child, signal: i32) -> bool {
+    let Some(pid) = child.id().and_then(|id| i32::try_from(id).ok()) else {
         return false;
     };
-    // Signal 0 performs existence/permission checking without changing state.
-    unsafe { libc::kill(-process_group_id, 0) == 0 }
+    // Never signal a saved numeric PGID. Require our unreaped child to
+    // still be the leader of the private group created at spawn.
+    #[cfg(target_os = "linux")]
+    if exact_tree::has_exited(child).is_err() {
+        return false;
+    }
+    unsafe { libc::getpgid(pid) == pid && libc::kill(-pid, signal) == 0 }
 }
 
 #[cfg(not(unix))]
-fn process_group_exists(_process_group_id: Option<u32>) -> bool {
+fn signal_owned_group(_child: &Child, _signal: i32) -> bool {
     false
 }
 
-async fn terminate_process_tree(
-    process: &mut Child,
-    process_group_id: Option<u32>,
-    graceful_timeout: Duration,
-    kill_timeout: Duration,
-) {
-    let direct_child_exited = tokio::time::timeout(graceful_timeout, process.wait())
-        .await
-        .is_ok();
+fn kill_owned(child: &mut Child) {
+    if !signal_owned_group(child, KILL_SIGNAL) {
+        let _ = child.start_kill();
+    }
+}
 
-    // A graceful lemond exit does not prove that model backend grandchildren
-    // also exited. Terminate the private group and give every descendant a
-    // bounded opportunity to clean up before escalating.
-    terminate_process_group(process_group_id, TERMINATE_SIGNAL);
-    if process_group_exists(process_group_id) {
-        tokio::time::sleep(std::cmp::min(kill_timeout, Duration::from_millis(250))).await;
-    }
-    if process_group_exists(process_group_id) {
-        terminate_process_group(process_group_id, KILL_SIGNAL);
-    }
-    if !direct_child_exited {
-        let _ = process.start_kill();
-        let _ = tokio::time::timeout(kill_timeout, process.wait()).await;
+async fn kill_and_reap(mut child: Child, timeout: Duration) {
+    kill_owned(&mut child);
+    if !matches!(tokio::time::timeout(timeout, child.wait()).await, Ok(Ok(_))) {
+        tracing::warn!("Could not confirm embedded Lemonade child exit");
     }
 }
 
@@ -1068,6 +1084,7 @@ fn push_diagnostic(diagnostics: &Mutex<VecDeque<String>>, line: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lemonade::LemonadeHttpClient;
     use std::io::{Read, Write};
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
@@ -1769,7 +1786,6 @@ mod tests {
         shutdown_parts_with_timeouts(
             embedded.connection.clone(),
             embedded.child.clone(),
-            embedded.process_group_id,
             Duration::from_millis(100),
             Duration::from_millis(100),
             Duration::from_secs(1),
@@ -1858,16 +1874,10 @@ mod tests {
         })
         .await
         .unwrap();
-        embedded.shutting_down.store(true, Ordering::Release);
-        shutdown_parts_with_timeouts(
-            embedded.connection.clone(),
-            embedded.child.clone(),
-            embedded.process_group_id,
-            Duration::from_millis(100),
-            Duration::from_millis(100),
-            Duration::from_secs(1),
-        )
-        .await;
+        #[cfg(target_os = "linux")]
+        assert!(exact_tree::has_exited(embedded.child.lock().await.as_ref().unwrap()).unwrap());
+        embedded.shutdown().await;
+        assert!(embedded.child.lock().await.is_none());
     }
 
     #[tokio::test]

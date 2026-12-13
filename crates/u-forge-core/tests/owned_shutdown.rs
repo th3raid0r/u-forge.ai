@@ -13,6 +13,15 @@ use u_forge_core::lemonade::EmbeddedLemonade;
 
 #[test]
 fn owned_shutdown() {
+    run("accepted");
+}
+
+#[test]
+fn crashed_router_does_not_authorize_a_replacement_listener() {
+    run("crash");
+}
+
+fn run(scenario: &str) {
     // Run the owner with an isolated environment, even in the live suite.
     // Its disposable router is this same test executable in a separate group.
     match std::env::var("FIXTURE_ROLE").as_deref() {
@@ -34,6 +43,7 @@ fn owned_shutdown() {
         .env_clear()
         .env("FIXTURE_EXE", &exe)
         .env("FIXTURE_ROLE", "owner")
+        .env("FIXTURE_SCENARIO", scenario)
         .env("HOME", root.path())
         .env("UFORGE_LEMOND_PATH", &binary)
         .current_dir(root.path())
@@ -49,6 +59,40 @@ async fn owner() {
         .await
         .unwrap()
         .unwrap();
+    if std::env::var("FIXTURE_SCENARIO").unwrap() == "crash" {
+        use u_forge_core::lemonade::LemonadeHttpClient;
+        let connection = launch.connection();
+        LemonadeHttpClient::from_connection(connection.clone())
+            .get_json::<serde_json::Value>("/health")
+            .await
+            .unwrap();
+        timeout(Duration::from_secs(3), async {
+            while !launch
+                .diagnostics()
+                .iter()
+                .any(|line| line.contains("exited unexpectedly"))
+            {
+                sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let replacement =
+            tokio::net::TcpListener::bind(connection.origin().strip_prefix("http://").unwrap())
+                .await
+                .unwrap();
+        tokio::select! {
+            biased;
+            _ = replacement.accept() => panic!("contacted a replacement listener"),
+            _ = launch.shutdown() => {}
+            _ = sleep(Duration::from_secs(3)) => panic!("cleanup of exited child hung"),
+        }
+        assert_eq!(
+            fs::read_to_string("events").unwrap(),
+            "GET /live\nGET /v1/health\n"
+        );
+        return;
+    }
     // Quit can abort the Ctrl-C waiter while the admin request is in flight.
     timeout(Duration::from_secs(5), async {
         tokio::select! {
@@ -115,6 +159,9 @@ fn router() {
             .get_mut()
             .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
             .unwrap();
+        if line == "GET /v1/health" {
+            return;
+        }
         if shutdown {
             drop(socket);
             std::thread::sleep(Duration::from_millis(150));

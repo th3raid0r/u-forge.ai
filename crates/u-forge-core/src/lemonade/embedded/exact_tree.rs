@@ -99,7 +99,7 @@ pub(super) async fn stop(
     Ok(())
 }
 
-async fn wait_for_exit(child: &Child) -> Result<()> {
+pub(super) async fn wait_for_exit(child: &Child) -> Result<()> {
     while !has_exited(child)? {
         sleep(POLL).await;
     }
