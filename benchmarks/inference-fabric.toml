@@ -1,4 +1,5 @@
-# Matched Strix Halo example. See docs/inference-fabric.md for setup and calibration.
+# Historical Strix Halo profile, with its former implicit overrides made explicit.
+# NOT a runnable persisted-lane baseline on the current pin; see docs/inference-fabric.md.
 runtime_version = "2026.50.10"
 hardware = "AMD Ryzen AI Max+ 395 / Radeon 8060S / XDNA2"
 fabric = "unified"
@@ -27,7 +28,10 @@ backend = "cpu"
 backend_version = "b12973"
 ctx = 2048
 threads = 8
+threads_batch = 8
 parallel = 8
+batch_size = 2048
+ubatch_size = 2048
 weight = 10
 
 [embeddings.igpu]
@@ -40,12 +44,14 @@ backend = "vulkan"
 backend_version = "b12973"
 ctx = 2048
 threads = 8
+threads_batch = 8
 parallel = 8
+batch_size = 2048
+ubatch_size = 2048
 device = "Vulkan0"
 weight = 50
 
-# Enable a standalone NPU datapoint only with the exact cached FLM package.
-# It is NOT space-equivalent to GGUF and must not join this concurrent cohort.
+# FLM example for topology only. Current persisted embedding lanes cannot attest it.
 # [embeddings.npu]
 # id = "embed-gemma-300m-FLM"
 # checkpoint = "embed-gemma:300m"
@@ -75,7 +81,10 @@ backend = "vulkan"
 backend_version = "b12973"
 ctx = 2048
 threads = 8
+threads_batch = 8
 parallel = 1
+batch_size = 2048
+ubatch_size = 2048
 device = "Vulkan0"
 
 [search.rerank]
@@ -88,5 +97,8 @@ backend = "vulkan"
 backend_version = "b12973"
 ctx = 2048
 threads = 8
+threads_batch = 8
 parallel = 1
+batch_size = 2048
+ubatch_size = 2048
 device = "Vulkan0"
