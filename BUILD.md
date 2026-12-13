@@ -94,12 +94,16 @@ or download models/backends. Supply paths to three already-cached inputs:
 - `UFORGE_CHAT_PROOF_GGUF`: `gemma-4-E4B-it-Q4_K_M.gguf`, revision
   `bfc15c382204943c3a8fff0c750b94ae2364d7a3`
 
-The target verifies all SHA-256 pins and requires a reflink-capable filesystem.
-Set `UFORGE_CHAT_PROOF_TMPDIR` to a writable directory on the GGUF's filesystem
-if the default XDG cache directory cannot reflink it. Use `CARGO_BUILD_JOBS=8`
+The target makes private copies of both archives, verifies the SHA-256 pins,
+and only extracts those copies. It also reflinks and verifies the GGUF. Set
+`UFORGE_CHAT_PROOF_TMPDIR` to a writable directory on the GGUF's filesystem if
+the default XDG cache directory cannot reflink it. Use `CARGO_BUILD_JOBS=8`
 (or fewer) to limit builds; Cargo runs offline and needs cached dependencies.
-The test pauses only its own verified llama-server child through a Linux pidfd.
-It is an opt-in proof for the staged route, not a replacement for `make test`.
+Run inside a loopback-only network namespace when available (for example,
+`unshare -Urn sh -ec 'ip link set lo up; make test-owned-chat'`). The fixture
+disables the backend watchdog so it cannot send probe traffic during the
+drain observation, and pauses only its private llama-server child via a Linux
+pidfd. This is an opt-in staged-route proof, not a replacement for `make test`.
 
 ### Live inference fabric baseline
 

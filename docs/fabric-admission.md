@@ -236,17 +236,23 @@ credentials it rechecks the process and listener and connects fresh, with no
 shared pools, proxies, redirects, or HTTP retries. This checks the listener,
 not the connected socket's peer: it assumes the verified local bind stays
 exclusive and stable through connect, with no local socket handoff or traffic
-redirection. A CPU cache preflight
-checks executable/library members of the archived b12973 build before a load.
-Only an exact, downloaded native catalog entry with a single local GGUF under
-the launcher cache is eligible. After activation the router's live model record
+redirection.
+
+The preflight hashes executable/library members of a writable CPU cache
+against the archived b12973 build before a load. It is a snapshot, not an
+atomic restriction on what `/load` or a watchdog reload may execute. Only an
+exact, downloaded native catalog entry with a single local GGUF under the
+launcher cache is eligible. After activation, the router's live model record
 is corroborated against its native child in the same process group: argv,
-mapped checkpoint, actual socket owner, executing binary and mapped libraries.
-Proxy environment overrides fail closed on the router-to-child hop as well as
-on the application's side. The same live child must still be
-present before publishing the first output and when accepting the chat terminal. Host loader/system libraries are
-part of the host trust base. This borrows Linux artifact primitives from
-[#110](embedding-attestation.md), not its embedding forwarding equivalence.
+mapped checkpoint, actual socket owner, executable bytes from `/proc/<pid>/exe`,
+and mapped libraries. Library digests reopen mapped pathnames, not the open
+mapped file handles. This assumes stable local cache paths and artifacts with
+no concurrent replacement or tampering; host loader/system libraries remain
+part of the host trust base. Proxy environment overrides fail closed on both
+hops. The same live child must still be present before publishing the first
+output and when accepting the chat terminal. This borrows Linux artifact
+primitives from [#110](embedding-attestation.md), not its embedding forwarding
+equivalence.
 
 On dispatch the launcher retains that chat exchange's opaque recovery handle.
 Explicit recovery first waits for the transport's profile guard so the fence
@@ -261,10 +267,19 @@ does not accept a terminal from a replaced child. Live watchdog fallback,
 malformed HTTP framing (covered by loopback tests), and GPU/Gufo behavior are
 not established by the native proof.
 
-`make test-owned-chat` exercises the real staged stream, cancellation with
-terminal drain and replacement, then cancellation with a briefly suspended
-private CPU child, quarantine, exact teardown and a fresh completed stream.
-See [BUILD.md](../BUILD.md#private-owned-cpu-chat-proof) for the offline fixture.
+`make test-owned-chat` exercises the real staged stream and two distinct
+cancellation cases. For clean drain, the test stops the warm CPU child before
+generation, observes the request queued at the child's TCP socket (so no
+terminal can have been generated), and checks that a conflicting admission
+request is still waiting after logical cancellation. Resuming the child lets
+the transport drain and admit the contender without teardown, and a new chat
+completes on the same child. The separate after-first-output case keeps the
+child stopped past cleanup expiry, checks quarantine and exact owned teardown,
+and completes chat on a fresh launch. A modified cache member fails
+preflight; a separate deliberate private load of the same-version modified
+binary tests rejection at executing-child binding, independently of that
+preflight. See [BUILD.md](../BUILD.md#private-owned-cpu-chat-proof) for the
+offline fixture.
 
 ## Added-stream-stall policy
 

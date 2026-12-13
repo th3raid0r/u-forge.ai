@@ -2,6 +2,7 @@
 //! a cached, reflinked GGUF, with no endpoint from the ambient environment.
 use std::{
     fs,
+    io::Write,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
     path::{Path, PathBuf},
     time::Duration,
@@ -17,7 +18,8 @@ use tokio::{
 use super::*;
 use crate::lemonade::{
     ChatEvent, ChatMessage, LemonadeConnection, LemonadeOwnership, LemonadeTimeouts,
-    ModelLoadOptions, ProviderFactory, QualityTier, SelectedModel,
+    ModelLoadOptions, ProviderFactory, QualityTier, SelectedModel, load::load_chat_acknowledged,
+    unload::unload_chat_acknowledged,
 };
 
 const MODEL: &str = "owned-chat-fixture";
@@ -175,6 +177,100 @@ impl Drop for Paused {
     }
 }
 
+async fn backend_health(client: &LemonadeHttpClient) -> Value {
+    let live = client.get_json::<Value>("/health").await.unwrap();
+    live["all_models_loaded"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["model_name"] == MODEL)
+        .expect("private CPU child is not resident")
+        .clone()
+}
+
+fn backend_pid(row: &Value) -> u32 {
+    u32::try_from(row["pid"].as_u64().unwrap()).unwrap()
+}
+
+async fn clean_cancel_before_terminal(stage: &StagedDirectChat, launcher: &EmbeddedLemonade) {
+    let row = backend_health(&stage.client).await;
+    let pid = backend_pid(&row);
+    let port = reqwest::Url::parse(row["backend_url"].as_str().unwrap())
+        .unwrap()
+        .port()
+        .unwrap();
+    let pause = Paused::new(pid, launcher.owned_router_pid().unwrap());
+    timeout(Duration::from_secs(3), async {
+        loop {
+            let stopped = fs::read_dir(format!("/proc/{pid}/task"))
+                .unwrap()
+                .all(|entry| {
+                    fs::read_to_string(entry.unwrap().path().join("status"))
+                        .unwrap()
+                        .lines()
+                        .any(|line| line.starts_with("State:\tT"))
+                });
+            if stopped {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the private CPU child never stopped");
+
+    // Warm profile, no concurrent traffic and the fixture watchdog disabled:
+    // new bytes queued to the stopped native server are its chat request.
+    // Observe them before cancellation; no backend thread could have already
+    // generated a terminal for this request.
+    let run = chat(stage, 20);
+    let queued_request = async {
+        let local = format!("0100007F:{port:04X}");
+        loop {
+            let tcp = fs::read_to_string(format!("/proc/{pid}/net/tcp")).unwrap();
+            if tcp.lines().skip(1).any(|line| {
+                let mut fields = line.split_whitespace().skip(1);
+                let address = fields.next();
+                fields.next(); // remote address
+                address == Some(&local)
+                    && fields.next() == Some("01") // ESTABLISHED
+                    && fields.next().and_then(|queues| queues.split_once(':'))
+                        .is_some_and(|(_, rx)| u32::from_str_radix(rx, 16).unwrap() > 0)
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::select! {
+        result = run.completion.clone() => panic!("chat ended before the terminal barrier: {result:?}"),
+        observed = timeout(Duration::from_secs(10), queued_request) => {
+            observed.expect("no chat request queued to the paused CPU child");
+        }
+    }
+
+    cancel(run).await;
+    // Use the real admission owner, independently of this runtime's profile
+    // mutex. First poll registers the contender before we release the child.
+    let token = CancellationToken::new();
+    let owner = stage.serving.owner();
+    let mut contender = Box::pin(owner.admit_exclusive(stage.serving.claim(), &token));
+    assert!(futures::poll!(contender.as_mut()).is_pending());
+    assert_eq!(owner.pending_count(), 1);
+    drop(pause);
+    let admitted = timeout(WATCHDOG, contender)
+        .await
+        .expect("contender did not finish")
+        .expect("resuming the real HTTP stream must drain without a fence");
+    drop(admitted);
+    completed(chat(stage, 24)).await;
+    assert!(!stage.teardown_and_recover().await.unwrap());
+    assert_eq!(backend_pid(&backend_health(&stage.client).await), pid);
+    eprintln!(
+        "cancelled with a real HTTP terminal outstanding; contender admitted after same-child drain"
+    );
+}
+
 async fn reject_counterfeit(launcher: &Arc<EmbeddedLemonade>, model: &SelectedModel) {
     let fake = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = format!("http://{}/v1", fake.local_addr().unwrap());
@@ -283,10 +379,13 @@ async fn private_pinned_owned_chat_proof() {
     // Check the cached CPU artifact before any load, rejecting the same
     // version.txt with different bytes. Restore only this private copy.
     let exe = cache.join("bin/llamacpp/cpu/llama-server");
-    let original = fs::read(&exe).unwrap();
-    let mut wrong = original.clone();
-    wrong.push(0);
-    fs::write(&exe, wrong).unwrap();
+    let original_len = fs::metadata(&exe).unwrap().len();
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&exe)
+        .unwrap()
+        .write_all(&[0])
+        .unwrap();
     let rejection = stage.activate(&CancellationToken::new()).await.unwrap_err();
     assert!(
         rejection
@@ -298,7 +397,47 @@ async fn private_pinned_owned_chat_proof() {
         client.get_json::<Value>("/health").await.unwrap()["all_models_loaded"],
         json!([])
     );
-    fs::write(&exe, original).unwrap();
+    // Fault injection: bypass only the cache preflight, deliberately loading
+    // the runnable ELF with an extra byte under the same version and path.
+    // Exercise the real post-activation binding while it is still executing;
+    // restoring the cache first could test only pathname replacement.
+    assert_eq!(
+        fs::read_to_string(exe.with_file_name("version.txt")).unwrap(),
+        "b12973"
+    );
+    let mut options = model.load_opts.clone();
+    options.llamacpp_backend = Some("cpu".into());
+    stage.trust.check_router().unwrap();
+    load_chat_acknowledged(&stage.client, MODEL, &model.checkpoint, &options)
+        .await
+        .unwrap();
+    let row = backend_health(&stage.client).await;
+    assert_eq!(
+        fs::read_link(format!("/proc/{}/exe", backend_pid(&row))).unwrap(),
+        exe
+    );
+    let rejected = stage
+        .trust
+        .bind_backend(&stage.client, stage.profile.key())
+        .await
+        .err()
+        .expect("a same-version wrong executing CPU child was accepted");
+    assert!(
+        rejected
+            .to_string()
+            .contains("executing artifact checksum mismatch"),
+        "{rejected}"
+    );
+    stage.trust.check_router().unwrap();
+    unload_chat_acknowledged(&stage.client, MODEL)
+        .await
+        .unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&exe)
+        .unwrap()
+        .set_len(original_len)
+        .unwrap();
 
     let loaded = stage.activate(&CancellationToken::new()).await;
     if !matches!(loaded, Ok(true)) {
@@ -311,30 +450,13 @@ async fn private_pinned_owned_chat_proof() {
         panic!("activation: {loaded:?}\n{}", recent.join("\n"));
     }
     completed(chat(&stage, 24)).await;
-    let mut short = chat(&stage, 20);
-    first_text(&mut short).await;
-    cancel(short).await;
-    // No retry or clock-based release: this replacement needs the previous
-    // transport to attest and drain the actual framed terminal.
-    completed(chat(&stage, 24)).await;
-    assert!(
-        !stage.teardown_and_recover().await.unwrap(),
-        "clean drain left a fence"
-    );
-    eprintln!("attested owned CPU chat completed; cancellation drained to a completed replacement");
+    clean_cancel_before_terminal(&stage, &launcher).await;
 
     let independent = launch(&binary, &root.join("independent")).await;
     let other_route = route(&independent, &model).await;
     let mut long = chat(&stage, 512);
     first_text(&mut long).await;
-    let live = client.get_json::<Value>("/health").await.unwrap();
-    let row = live["all_models_loaded"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|m| m["model_name"] == MODEL)
-        .unwrap();
-    let pid = row["pid"].as_u64().unwrap() as u32;
+    let pid = backend_pid(&backend_health(&client).await);
     let pause = Paused::new(pid, launcher.owned_router_pid().unwrap());
     cancel(long).await;
     assert!(matches!(
