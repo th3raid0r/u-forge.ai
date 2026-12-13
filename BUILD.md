@@ -140,6 +140,10 @@ pidfd. This is an opt-in staged-route proof, not a replacement for `make test`.
 
 ### Private owned Vulkan chat proof (Strix Halo)
 
+The next trust slice ([#160](https://github.com/th3raid0r/u-forge.ai/issues/160))
+uses this exact cohort as a verification gate. A passed laboratory proof is not
+routing eligibility; Settings, activation and defaults remain unchanged.
+
 `make test-owned-vulkan-chat` qualifies one fixed x86-64 Linux laboratory
 profile. It is test-only: it cannot activate an application route, override a
 pin, or establish performance, energy, or multi-device eligibility. It uses
