@@ -6,21 +6,24 @@ hosts. Keep one admission owner above the serving queue generations and do not
 use a target, a provider, or a queue handle as an independent admission domain.
 Routing admission is separate from model residency and the chat profile lock.
 
-## Bulk producer demand (#112, first slice)
+## Bulk producer demand (#112)
 
-`InferenceQueue::embed_bulk_with_cancellation` drives standard and HQ sweeps
-and edit/rechunk. The persistent lane first checks the verified embedding
-space (#110); a matching dimension, worker name or recipe is not proof.
+`InferenceQueue::embed_many`, standard and HQ sweeps, and edit/rechunk all
+use `embed_bulk_with_cancellation`. Persistent lanes first check the verified
+embedding space (#110); a matching dimension, worker name or recipe is not proof.
 Lemonade has no proven independent compatible pools. All bulk producers share
 one process-local submission slot across lanes, endpoints and queue rebuilds.
 Other adapters without topology evidence use the same conservative bound.
-`embed_many` also uses that bound for its individual jobs; interactive single
-embeddings and other capabilities still use their existing paths.
+Interactive single embeddings and other capabilities keep their existing paths.
 
 A producer takes demand before constructing the next request from its text
-snapshot. A healthy sweep sends 32 ordered inputs per batch (including 32
-provider requests for 1,024 inputs), plus an unpadded tail if needed. The
-snapshot and completed vectors remain staged for the existing atomic lane
+snapshot. A healthy producer sends 32 ordered inputs per batch (32 provider
+requests for 1,024 inputs), plus an unpadded tail if needed. Even a one-input
+`embed_many` is a bulk batch. Queue counters and service times count one job
+per batch, not per text or fallback request. Batch timings do not train the
+legacy single-request EWMA.
+
+Persistent lanes stage the snapshot and completed vectors for atomic
 publication rather than writing each batch. Standard completes before HQ in
 a sweep; a rechunk publishes the replacement text, FTS and eligible vectors
 together. A malformed Lemonade batch index/count can fall back to sequential

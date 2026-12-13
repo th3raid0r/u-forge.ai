@@ -64,7 +64,7 @@ impl JobContext {
 
 // ── Internal job types ────────────────────────────────────────────────────────
 
-/// An interactive embedding or one bounded provider request from a backfill.
+/// An ad hoc embedding or one bounded bulk batch (including a one-text tail).
 pub(super) enum EmbedJob {
     Single {
         context: JobContext,
