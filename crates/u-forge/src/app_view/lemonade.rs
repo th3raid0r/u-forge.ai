@@ -3,6 +3,7 @@
 //! and every GPUI task; this module only makes that existing boundary visible.
 
 use super::*;
+use crate::setup_panel::SetupRoles;
 
 mod provisioning;
 use provisioning::SetupSession;
@@ -654,6 +655,15 @@ impl AppView {
         }
         let continue_to_world_setup = !self.state.schema_loaded;
         let mut next_config = (*self.state.app_config).clone();
+        if let Err(message) = SetupRoles::from_config(&next_config)
+            .validate_hq_request(request.high_quality_embedding)
+        {
+            self.setup_panel.update(cx, |panel, cx| {
+                panel.set_busy(false, message);
+                cx.notify();
+            });
+            return;
+        }
         if let Err(error) = next_config.persist_lemonade_setup(
             request.high_quality_embedding,
             request.preferred_device.clone(),
@@ -1012,23 +1022,10 @@ impl AppView {
                 panel.set_connect_failed("No downloaded LLM models available");
             });
         }
-        let setup_hq_default = if self
-            .state
-            .app_config
-            .source_path
-            .as_ref()
-            .is_some_and(|path| path.exists())
-        {
-            self.state.app_config.embedding.high_quality_embedding
-        } else {
-            true
-        };
         let mut setup = SetupPanel::new(
             metadata.connection.ownership(),
             &metadata.catalog,
-            &self.state.app_config.chat,
-            setup_hq_default,
-            self.state.app_config.embedding.standard.npu_enabled,
+            &self.state.app_config,
         )
         .with_schema_loaded(self.state.schema_loaded)
         .with_startup_timeline(self.startup.clone());
@@ -1260,25 +1257,14 @@ async fn provision_lemonade(
     // A stale choice (including a newly blocked container backend) should
     // not start unrelated jobs before the operator sees the prerequisite.
     session.chat_backend(&request.chat_model, &request.preferred_device, &config)?;
+    let roles = SetupRoles::from_config(&config);
+    roles
+        .validate_hq_request(request.high_quality_embedding)
+        .map_err(anyhow::Error::msg)?;
     let mut jobs_started = 0usize;
     let mut components = initial_setup_components()
         .into_iter()
-        .filter(|component| match component.role {
-            SetupRole::StandardEmbedding => {
-                config.embedding.standard.llamacpp_device != u_forge_core::LlamaCppDevice::Disabled
-            }
-            SetupRole::NpuEmbedding => config.embedding.standard.npu_enabled,
-            SetupRole::Reranking => {
-                config.chat.rerank
-                    && config.reranking.llamacpp_device != u_forge_core::LlamaCppDevice::Disabled
-            }
-            SetupRole::HighQualityEmbedding => {
-                request.high_quality_embedding
-                    && config.embedding.high_quality.llamacpp_device
-                        != u_forge_core::LlamaCppDevice::Disabled
-            }
-            SetupRole::Chat => false,
-        })
+        .filter(|component| roles.includes(component.role, request.high_quality_embedding))
         .collect::<Vec<_>>();
     components.sort_by_key(|component| match component.role {
         SetupRole::StandardEmbedding => 0,
@@ -1290,11 +1276,6 @@ async fn provision_lemonade(
     let readiness_index = components
         .iter()
         .rposition(|component| component.is_embedding());
-    if readiness_index.is_none() && request.high_quality_embedding {
-        anyhow::bail!(
-            "No eligible embedding setup component for the high-quality embedding request"
-        );
-    }
     let mut embedding_ready = Some(embedding_ready);
     for (index, component) in components.iter().enumerate() {
         let state = component_state(&session.catalog, component);

@@ -15,6 +15,7 @@ struct ServerState {
     install_event: &'static str,
     state_after_install: &'static str,
     job: Option<Value>,
+    ready_embeddings: Vec<SetupRole>,
     posts: Vec<(String, Value)>,
 }
 
@@ -59,9 +60,28 @@ impl ServerState {
         }
         match path {
             "/v1/models?show_all=true" if self.hide_guest && self.backend != "installed" => json!({"data":[]}),
-            "/v1/models?show_all=true" => json!({"data":[{"id":MODEL,"labels":["chat"],"recipe":"gufo","downloaded":self.downloaded}]}),
+            "/v1/models?show_all=true" => {
+                let mut models = vec![json!({"id":MODEL,"labels":["chat"],"recipe":"gufo","downloaded":self.downloaded})];
+                models.extend(initial_setup_components().into_iter().filter(|c| self.ready_embeddings.contains(&c.role)).map(|c| json!({
+                    "id": c.model_id,
+                    "labels": ["embeddings"],
+                    "recipe": c.recipe.unwrap_or("llamacpp"),
+                    "checkpoint": c.checkpoint.unwrap_or_default(),
+                    "downloaded": true,
+                })));
+                json!({"data": models})
+            }
             "/v1/health" => json!({"status":"ok"}),
-            "/v1/system-info" => json!({"devices":{"amd_gpu":[{"available":true,"family":"gfx1151","integrated":true}],"amd_npu":{"available":self.xdna_available,"family":"XDNA2"}},"recipes":{"gufo":{"backends":{"rocm":{"state":self.backend,"format":"container","message":"Account cannot open GPU devices","action":"untrusted server text"}}}}}),
+            "/v1/system-info" => {
+                let mut info = json!({"devices":{"amd_gpu":[{"available":true,"family":"gfx1151","integrated":true}],"amd_npu":{"available":self.xdna_available,"family":"XDNA2"}},"recipes":{"gufo":{"backends":{"rocm":{"state":self.backend,"format":"container","message":"Account cannot open GPU devices","action":"untrusted server text"}}}}});
+                if !self.ready_embeddings.is_empty() {
+                    info["recipes"]["llamacpp"] = json!({"backends":{"cpu":{"state":"installed"}}});
+                }
+                if self.ready_embeddings.contains(&SetupRole::NpuEmbedding) {
+                    info["recipes"]["flm"] = json!({"backends":{"npu":{"state":"installed"}}});
+                }
+                info
+            }
             "/v1/downloads" => json!(self.job.iter().collect::<Vec<_>>()),
             _ => panic!("unexpected read {path}"),
         }.to_string()
@@ -92,6 +112,7 @@ impl Fixture {
             install_event: "complete",
             state_after_install: "installed",
             job: None,
+            ready_embeddings: Vec::new(),
             posts: vec![],
         }));
         let shared = state.clone();
@@ -287,7 +308,7 @@ async fn setup_provisions_chat_with_all_embedding_lanes_disabled() {
     let (events, _) = tokio::sync::broadcast::channel(16);
     let (catalog, downloads, _) = provision_lemonade(
         f.connection.clone(),
-        config,
+        config.clone(),
         chat_setup_request(false),
         events.clone(),
         f.lock.clone(),
@@ -298,6 +319,10 @@ async fn setup_provisions_chat_with_all_embedding_lanes_disabled() {
 
     assert!(startup_lists_gufo(&catalog));
     assert_eq!(downloads, json!([]));
+    // Metadata refresh rebuilds this panel and uses is_complete to reopen Setup.
+    let refreshed = SetupSession::discover(&f.connection).await.unwrap();
+    let panel = SetupPanel::new(LemonadeOwnership::Embedded, &refreshed, &config);
+    assert!(panel.is_complete(), "chat-only Setup should stay complete");
     assert!(ready_rx.await.is_err());
     // The metadata refresh after Setup must not pull the default CPU embedding either.
     assert!(
@@ -331,9 +356,92 @@ async fn setup_rejects_requested_hq_without_an_embedding_lane() {
     .err()
     .expect("an explicit HQ request without an eligible lane should fail");
 
-    assert!(error.to_string().contains("embedding setup component"));
+    assert!(
+        error
+            .to_string()
+            .contains("high-quality embedding device is disabled")
+    );
     assert!(ready_rx.await.is_err());
     assert!(f.paths().is_empty());
+}
+
+async fn assert_invalid_hq_request(
+    ready_role: SetupRole,
+    configure: impl FnOnce(&mut AppConfig),
+    expected: &str,
+) {
+    let f = Fixture::new(LemonadeOwnership::Embedded).await;
+    {
+        let mut state = f.state.lock();
+        state.backend = "installed";
+        state.ready_embeddings = vec![ready_role];
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = chat_only_config(dir.path());
+    configure(&mut config);
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+    let result = provision_lemonade(
+        f.connection.clone(),
+        config,
+        chat_setup_request(true),
+        tokio::sync::broadcast::channel(16).0,
+        f.lock.clone(),
+        ready_tx,
+    )
+    .await;
+
+    let error = result.err().expect("invalid HQ request was accepted");
+    assert!(error.to_string().contains(expected), "{error:#}");
+    assert!(ready_rx.await.is_err());
+    assert!(f.paths().is_empty());
+}
+
+#[tokio::test]
+async fn setup_rejects_requested_hq_when_its_device_is_disabled() {
+    assert_invalid_hq_request(
+        SetupRole::StandardEmbedding,
+        |config| config.embedding.standard.llamacpp_device = u_forge_core::LlamaCppDevice::Cpu,
+        "high-quality embedding device is disabled",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn setup_rejects_requested_hq_without_standard_even_when_hq_is_ready() {
+    assert_invalid_hq_request(
+        SetupRole::HighQualityEmbedding,
+        |config| config.embedding.high_quality.llamacpp_device = u_forge_core::LlamaCppDevice::Cpu,
+        "requires a standard embedding lane",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn setup_accepts_requested_hq_with_standard_npu_only() {
+    let f = Fixture::new(LemonadeOwnership::Embedded).await;
+    {
+        let mut state = f.state.lock();
+        state.backend = "installed";
+        state.ready_embeddings = vec![SetupRole::NpuEmbedding, SetupRole::HighQualityEmbedding];
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = chat_only_config(dir.path());
+    config.embedding.standard.npu_enabled = true;
+    config.embedding.high_quality.llamacpp_device = u_forge_core::LlamaCppDevice::Cpu;
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+    provision_lemonade(
+        f.connection.clone(),
+        config,
+        chat_setup_request(true),
+        tokio::sync::broadcast::channel(16).0,
+        f.lock.clone(),
+        ready_tx,
+    )
+    .await
+    .unwrap();
+
+    assert!(ready_rx.await.is_ok());
+    assert_eq!(f.paths(), ["/v1/pull"]);
 }
 
 #[tokio::test]
