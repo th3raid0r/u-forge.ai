@@ -34,11 +34,18 @@ does not change that.
 
 ## Impact on the shipped example
 
-With only [Sine Nomine](../defaults/schemas/Sine%20Nomine/) loaded into a
-fresh world, strict import of [Foundation](../defaults/example_data/foundation-example.jsonl)
-stores **211 of 312** edge records. The other 101 already skip; for example,
-line 327 uses an `inventory` source for `located_in`, which allows only
-`npc` and `location` sources. These skips are not a cost of pairing.
+Both the repeatedly converted MemoryMesh [Foundation data](../defaults/example_data/foundation-example.jsonl)
+and its [Sine Nomine definitions](../defaults/schemas/Sine%20Nomine/) have
+known quality problems. These are compatibility inputs, not a reference world
+or an authoring specification. The independent A–D matrix tests the behavior.
+The counts below neither justify any loss nor decide whether to correct data
+or definitions.
+
+With only that schema set loaded in a fresh world, strict import stores
+214 of 220 nodes and **211 of 312** edge records. The importer already skips
+101 edges. For example, line 327 uses an `inventory` source for `located_in`,
+which allows only `npc` and `location` sources. These skips are not a cost of
+pairing.
 
 **No stored edge is a crossed pair.** Comparing each stored edge to its own
 source type's field declarations, all 48 `a_part_of` and 26 `located_in` edges
