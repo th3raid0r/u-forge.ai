@@ -32,7 +32,6 @@ threads_batch = 8
 parallel = 8
 batch_size = 2048
 ubatch_size = 2048
-weight = 10
 
 [embeddings.igpu]
 id = "fabric/embeddinggemma-igpu" # An alias for the exact same checkpoint; see setup.
@@ -49,7 +48,6 @@ parallel = 8
 batch_size = 2048
 ubatch_size = 2048
 device = "Vulkan0"
-weight = 50
 
 # FLM example for topology only. Current persisted embedding lanes cannot attest it.
 # [embeddings.npu]
@@ -61,7 +59,6 @@ weight = 50
 # backend = "npu"
 # backend_version = "v1.0.14"
 # ctx = 2048
-# weight = 100
 
 [search]
 embedding_route = "igpu"

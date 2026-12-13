@@ -118,10 +118,10 @@ interactive calls separately; a successful sweep alone is not that evidence.
 | Case | What to compare |
 | --- | --- |
 | `single` | Each verified route separately, via the production `lemonade_service` queue and its serving admission. This tests concrete dispatch, not desktop policy selection. |
-| `generic_single` | Same provider, pins, admission below the provider, corpus and probes via the historical `generic_worker` dispatch. Only this control and the generic multi-route/search experiments intentionally hide the concrete service. Single-route pairs alternate which runs first. Compare matching packages and precisions only. |
-| `weighted` | Generic worker control: one queue with eligible resident providers, configured weights and one graph. Concrete registration would select one service, not this layout. |
-| `overlap` | Generic worker control: same corpus, partitioned across one actual `embed_all_chunks` sweep per target. Each does its own SQLite transaction; unlike weighted, all targets have forced work. Use returned batch counts and request overlap to reject cases that didn't exercise both providers. |
-| One batched request | Repeat the matrix with `chunks = 32`. A single target has one 32-input call with engine-owned parallelism; partitioned overlap splits those same 32 inputs. Weighted may use just one provider on this case; do not interpret it as simultaneous. |
+| `generic_single` | Same provider, pins, admission below the provider, corpus and probes via `generic_worker` dispatch. Only this control and the generic multi-route/search experiments intentionally hide the concrete service. Single-route pairs alternate which runs first. Compare matching packages and precisions only. |
+| `shared_fifo` | Generic worker control: one FIFO with eligible resident providers and one graph. Concrete registration would select one service, not this layout. |
+| `overlap` | Generic worker control: same corpus, partitioned across one actual `embed_all_chunks` sweep per target. Each does its own SQLite transaction; unlike `shared_fifo`, all targets have forced work. Use returned batch counts and request overlap to reject cases that didn't exercise both providers. |
+| One batched request | Repeat the matrix with `chunks = 32`. A single target has one 32-input call with engine-owned parallelism; partitioned overlap splits those same 32 inputs. The shared FIFO may use just one provider on this case; do not interpret it as simultaneous. |
 | Discrete | Configure CPU + dGPU, or GPU0 + GPU1, using verified explicit device binding and separate model IDs for the same package. Run the single and simultaneous rows for each pair. Repeat on a unified host rather than extrapolating. |
 
 For backfill, `cold_load_ms` and `dimension_probe_ms` are separate from warm
@@ -136,7 +136,11 @@ sweeps can have no probes. Batch shape is checked at the provider boundary;
 a backend may internally serialize a batch. Provider spans include admission,
 profile checks and possible fallback. They do **not** prove HTTP or kernel overlap.
 
-Schema 3 records `sample.embedding_paths` per built queue (one for weighted,
+Schema 4 replaces schema 3's `weighted` control with `shared_fifo`. Remove
+`weight` from old fixture model tables; there is no per-worker placement.
+The `single` and `generic_single` pair retains the same paths, probes and
+publication checks as #212. Those pre-change observations are not measurements
+of the new FIFO. Schema 4 records `sample.embedding_paths` per queue (one for `shared_fifo`,
 one per route for overlap). It rejects unexpected dispatch before timing; skips
 and preflight failures do not establish a path. `batch_calls` and
 `interactive_calls` count successful provider operations. `embedding_requests`
@@ -200,7 +204,7 @@ loads/first results are reported separately, not counted as cheap warm work.
 The stdout schema is versioned in its `manifest` record. `backfill`,
 `chat_search_cold`, and `chat_search_pair` records are independent observations
 keyed by repetition and scenario. Skipped/failed records carry a reason. Schema
-3 retains schema 2's route-specific embedding preflight failures by stable reason and
+4 retains schema 2's route-specific embedding preflight failures by stable reason and
 route key (the requested profile is in `manifest.models`); a failed shared
 queue layout refers to the full set of scenario routes. Raw runtime errors stay
 on stderr. Preflight checks the loaded embedding provider and its verified
@@ -208,7 +212,7 @@ space before corpus creation or sweep timing; paired search checks the embedding
 route before timing chat. An invalid lane is not a provider-only datapoint.
 Empty percentiles and unmatched interruption samples are null. `admissible_sample`
 means the fixture checks passed, **not** that a latency target passed. A valid
-weighted row can select a single route; `provider_request_overlap_pairs` lists
+`shared_fifo` row can use a single route; `provider_request_overlap_pairs` lists
 which route-index pairs had overlapping provider spans. Raw
 metrics comprise timings, counts, labels, configuration, and optional joules;
 no corpus, query, responses, embeddings, credentials or endpoint URLs are
