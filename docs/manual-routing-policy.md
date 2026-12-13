@@ -97,9 +97,16 @@ policy, unavailable or unconfirmed state, and save errors. Both modes select
 the same exact CPU profile in this cohort. A change revokes a preparation that
 has not sent; after first send it waits for trusted drain and coalesces to the
 latest request. The owner verifies current router evidence and replaces only
-this TOML key atomically before allowing new-policy work. A failed save leaves
-the incumbent and file unchanged. Do not edit the file or run multiple
-writers against the same profile while the pilot is active.
+this TOML key atomically before allowing new-policy work. A failed save does
+not replace the profile and leaves the incumbent in use.
+
+u-forge profile writers take an advisory lock on the same `u-forge.toml.lock`
+sidecar before reading and replacing `u-forge.toml`; the lock file stays in
+place across writes. The routing writer compares the observed contents with its
+session snapshot again after staging the replacement. This is not a filesystem
+compare-and-swap: editors or older binaries that ignore the lock can still
+write between the final comparison and rename. Close the app before manually
+editing the profile; do not delete the sidecar while writers might be using it.
 
 **Remove opt-in on restart** atomically removes the key after the boundary.
 The current launch still uses the admitted CPU route; only a fresh process can

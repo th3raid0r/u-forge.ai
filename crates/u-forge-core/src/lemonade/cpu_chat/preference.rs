@@ -1,14 +1,18 @@
-use std::{fs, io::Write, path::PathBuf};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result, ensure};
 use toml_edit::{DocumentMut, Item, Value};
 
-use crate::{AppConfig, routing_activation::RoutingMode};
+use crate::{AppConfig, config::lock_profile, routing_activation::RoutingMode};
 
 const KEY: &str = "manual_routing_preference";
 
-/// One owner for the mode field of the actual profile. Do not overwrite a
-/// profile that was edited or replaced after we qualified the session.
+/// One owner for the mode field of the actual profile. Reject observed
+/// changes to the qualified snapshot, including unrelated edits.
 pub(super) struct PreferenceFile {
     path: PathBuf,
     text: String,
@@ -35,11 +39,16 @@ impl PreferenceFile {
     }
 
     pub(super) fn commit(&mut self, requested: RoutingMode) -> Result<()> {
-        let metadata = fs::symlink_metadata(&self.path)?;
-        ensure!(
-            metadata.is_file() && fs::read_to_string(&self.path)? == self.text,
-            "Profile was edited outside this session; restart before changing routing"
-        );
+        self.commit_after_staging(requested, |_| {})
+    }
+
+    fn commit_after_staging(
+        &mut self,
+        requested: RoutingMode,
+        after_staging: impl FnOnce(&Path),
+    ) -> Result<()> {
+        let _lock = lock_profile(&self.path)?;
+        let metadata = self.check_observed_profile()?;
         let mut document = self.text.parse::<DocumentMut>()?;
         match requested {
             RoutingMode::Legacy => {
@@ -66,10 +75,112 @@ impl PreferenceFile {
         temp.as_file().set_permissions(metadata.permissions())?;
         temp.write_all(next.as_bytes())?;
         temp.as_file().sync_all()?;
+        after_staging(temp.path());
+        // Catch edits made while staging. This is not a filesystem CAS: an
+        // editor ignoring the sidecar lock can still race this check/rename.
+        self.check_observed_profile()?;
         temp.persist(&self.path)
+            .map_err(|error| error.error)
             .context("Replacing the routing preference file")?;
         // Rename is the commit point; no fallible steps after this.
         self.text = next;
         Ok(())
+    }
+
+    fn check_observed_profile(&self) -> Result<fs::Metadata> {
+        let metadata = fs::symlink_metadata(&self.path)?;
+        ensure!(
+            metadata.is_file() && fs::read_to_string(&self.path)? == self.text,
+            "Profile was edited outside this session; restart before changing routing"
+        );
+        Ok(metadata)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PROFILE: &str = "# profile\nmanual_routing_preference = 'performance' # keep comment\n[chat]\npreferred_device = 'cpu'\n[chat.cpu]\nmodel = 'Gemma-4-E4B-it-GGUF'\n";
+
+    fn preference(dir: &Path) -> PreferenceFile {
+        let path = dir.join("u-forge.toml");
+        fs::write(&path, PROFILE).unwrap();
+        PreferenceFile::open(&AppConfig::load(&path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn edit_after_staging_is_preserved() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut prefs = preference(dir.path());
+        let path = prefs.path.clone();
+        let edited = format!(
+            "{}\n# removed opt-in in an editor\n",
+            PROFILE.replace(
+                "manual_routing_preference = 'performance' # keep comment\n",
+                ""
+            )
+        );
+        let error = prefs
+            .commit_after_staging(RoutingMode::PowerSaver, |staged| {
+                assert!(fs::read_to_string(staged).unwrap().contains("power_saver"));
+                let editor_temp = dir.path().join("editor-save");
+                fs::write(&editor_temp, &edited).unwrap();
+                fs::rename(editor_temp, &path).unwrap();
+            })
+            .unwrap_err();
+        assert!(error.to_string().contains("Profile was edited"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), edited);
+    }
+
+    #[test]
+    fn writers_share_one_lock_across_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut writer = preference(dir.path());
+        let config = AppConfig::load(&writer.path).unwrap();
+        let mut stale = PreferenceFile::open(&config).unwrap();
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(dir.path().join("u-forge.toml.lock"))
+            .unwrap();
+        writer
+            .commit_after_staging(RoutingMode::PowerSaver, |_| {
+                assert!(matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock)));
+            })
+            .unwrap();
+        stale.commit(RoutingMode::Legacy).unwrap_err();
+        config
+            .persist_ui_settings(20.0, 22.0, false, false)
+            .unwrap();
+        let saved = fs::read_to_string(&writer.path).unwrap();
+        assert!(saved.contains("power_saver\" # keep comment"));
+        assert!(saved.contains("font_size = 20.0"));
+        assert!(lock.try_lock().is_ok());
+    }
+
+    #[test]
+    fn failed_rename_keeps_file_and_baseline_for_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut prefs = preference(dir.path());
+        let error = prefs
+            .commit_after_staging(RoutingMode::PowerSaver, |staged| {
+                // Let the real replacement syscall fail without changing the profile.
+                fs::remove_file(staged).unwrap();
+            })
+            .unwrap_err();
+        assert_eq!(error.to_string(), "Replacing the routing preference file");
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        assert_eq!(fs::read_to_string(&prefs.path).unwrap(), PROFILE);
+        prefs.commit(RoutingMode::PowerSaver).unwrap();
+        assert!(
+            fs::read_to_string(&prefs.path)
+                .unwrap()
+                .contains("power_saver\" # keep comment")
+        );
     }
 }
