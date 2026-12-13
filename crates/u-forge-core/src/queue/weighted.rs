@@ -54,6 +54,7 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
+use parking_lot::Mutex;
 use tokio::sync::Notify;
 
 use super::jobs::{EmbedJob, WorkQueue};
@@ -78,9 +79,13 @@ struct WeightedWorkerSlot {
 /// Construct via [`WeightedEmbedDispatcher::new`], register workers with
 /// [`add_worker`](Self::add_worker), wrap in an `Arc`, then pass to both
 /// [`InferenceQueue`](super::dispatch::InferenceQueue) and each
-/// [`run_embed_worker`](super::workers::run_embed_worker) task.
+/// [`spawn_embed_worker`](super::workers::spawn_embed_worker) task.
 pub(super) struct WeightedEmbedDispatcher {
     workers: Vec<WeightedWorkerSlot>,
+    // Serialize the final worker's exit with enqueue. Slots remain stealable
+    // while any worker is alive, even if their original worker has exited.
+    live_workers: Mutex<usize>,
+    retired: Notify,
     /// Broadcast on every `submit()`.  Idle workers sleep on this in addition
     /// to their per-queue Notify, so they wake immediately when work lands in
     /// *any* worker's queue — enabling work stealing.
@@ -91,6 +96,8 @@ impl WeightedEmbedDispatcher {
     pub(super) fn new() -> Self {
         Self {
             workers: Vec::new(),
+            live_workers: Mutex::new(0),
+            retired: Notify::new(),
             global_notify: Arc::new(Notify::new()),
         }
     }
@@ -113,17 +120,36 @@ impl WeightedEmbedDispatcher {
             ewma_us: Arc::clone(&ewma_us),
         });
 
+        // Count every registered slot before any spawned task can exit.
+        *self.live_workers.get_mut() += 1;
         (queue, ewma_us)
+    }
+
+    /// Own one registered slot's lifetime, including before its first poll.
+    pub(super) fn worker_lifetime(self: &Arc<Self>) -> EmbedWorkerLifetime {
+        EmbedWorkerLifetime(Arc::clone(self))
+    }
+
+    /// Wake bulk producers waiting for demand if their dispatcher retires.
+    /// An unconfigured dispatcher has no worker lifetime to retire.
+    pub(super) async fn retired(&self) {
+        let retired = self.retired.notified();
+        if !self.workers.is_empty() && *self.live_workers.lock() == 0 {
+            return;
+        }
+        retired.await;
     }
 
     /// Submit a job to the worker with the lowest predicted completion time.
     ///
-    /// Returns the name of the selected worker for tracing span recording.
-    /// Also fires `global_notify` so any idle worker can wake and steal if
-    /// the chosen worker turns out to be slower than the idle one.
-    pub(super) fn submit(&self, job: EmbedJob) -> &str {
-        if self.workers.is_empty() {
-            return "";
+    /// Returns the name of the selected worker for tracing, or retires the
+    /// job immediately if no worker can pop or steal it.
+    pub(super) fn submit(&self, job: EmbedJob) -> Option<&str> {
+        let live = self.live_workers.lock();
+        if *live == 0 {
+            drop(live);
+            job.retire_pending();
+            return None;
         }
 
         let target = self
@@ -136,10 +162,12 @@ impl WeightedEmbedDispatcher {
             })
             .expect("workers is non-empty");
 
-        target.queue.push(job);
+        target.queue.enqueue(job);
+        drop(live);
+        target.queue.notify.notify_one();
         // Wake any idle worker so it can steal if the chosen worker is slow.
         self.global_notify.notify_one();
-        &target.name
+        Some(&target.name)
     }
 
     /// Try to steal one job from the most-loaded worker other than `my_queue`.
@@ -163,6 +191,29 @@ impl WeightedEmbedDispatcher {
     /// Total pending embedding jobs across all worker queues.
     pub(super) fn pending(&self) -> usize {
         self.workers.iter().map(|w| w.queue.pending()).sum()
+    }
+}
+
+pub(super) struct EmbedWorkerLifetime(Arc<WeightedEmbedDispatcher>);
+
+impl Drop for EmbedWorkerLifetime {
+    fn drop(&mut self) {
+        let dispatcher = &self.0;
+        {
+            let mut live = dispatcher.live_workers.lock();
+            *live -= 1;
+            if *live != 0 {
+                return;
+            }
+        }
+        // No job can be inserted, popped or stolen after the last worker
+        // retires. Send completions and release permits outside the locks.
+        dispatcher.retired.notify_waiters();
+        for worker in &dispatcher.workers {
+            while let Some(job) = worker.queue.try_pop() {
+                job.retire_pending();
+            }
+        }
     }
 }
 
