@@ -9,7 +9,7 @@ use tokio::{
 
 use super::*;
 use crate::{
-    lemonade::{LemonadeTimeouts, serving_admission::SHARED_OWNER_TEST},
+    lemonade::{LemonadeOwnership, LemonadeTimeouts, serving_admission::SHARED_OWNER_TEST},
     queue::{InferenceQueue, InferenceQueueBuilder},
     search::SearchCaller,
 };
@@ -45,7 +45,6 @@ impl Fixture {
         Target {
             connection: self.connection.clone(),
             serving: self.connection.serving_admission(),
-            client: dedicated_client(&self.connection).unwrap(),
             model: model.to_owned(),
             checkpoint: "private/fixture".into(),
             options: ModelLoadOptions::default(),
@@ -379,34 +378,32 @@ async fn dropping_http_receiver_bounds_drain_and_leaves_a_fence() {
 }
 
 #[tokio::test]
-async fn external_or_unowned_targets_do_not_load_or_probe() {
+async fn admin_credential_cannot_authorize_embedding_metadata() {
     let fixture = Fixture::new().await;
-    let selected = SelectedModel {
-        model_id: "model".into(),
-        recipe: "llamacpp".into(),
-        checkpoint: "private/fixture".into(),
-        backend: Some("cpu".into()),
-        quality_tier: QualityTier::High,
-        load_opts: ModelLoadOptions::default(),
-        max_context_window: None,
-        tool_capable: false,
-        reasoning_capable: false,
-        diagnostics: vec![],
-    };
-    let not_owned = LemonadeConnection::with_credentials(
+    let connection = LemonadeConnection::with_credentials(
         fixture.connection.api_base(),
         LemonadeOwnership::Embedded,
         None,
-        None,
+        Some("fixture-admin".into()),
         Default::default(),
     )
     .unwrap();
-    for connection in [fixture.connection.clone(), Arc::new(not_owned)] {
-        assert!(matches!(
-            AdmittedEmbedding::activate(connection, &selected, 1, &CancellationToken::new()).await,
-            Err(InferenceError::CapabilityUnavailable { .. })
-        ));
-    }
+    let error = PreparedRequest::connect(
+        &connection,
+        None,
+        Method::GET,
+        "/models",
+        Vec::new(),
+        Credential::Inference,
+    )
+    .await
+    .err()
+    .unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("missing owned inference credential")
+    );
     fixture.no_dispatch().await;
 }
 

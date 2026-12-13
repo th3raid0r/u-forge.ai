@@ -182,24 +182,31 @@ no new exchange or graph publication follows logical cancellation.
 
 Eligibility and terminal rules are deliberately narrow:
 
-- **Authority:** the launcher-owned Linux loopback `LemonadeConnection`, its
-  actual router PID/executable snapshot for **2026.50.10**, the selected
-  downloaded llama.cpp CPU model and checkpoint, and the #110 process/artifact
-  pin. Recheck the installed candidate and checkpoint before an explicit
-  load; a stale downloaded hint is not permission to activate another model.
-  Inference/probe uses the inference key; explicit `/load` uses the admin
-  key when the serialized request includes backend arguments, otherwise the
-  inference key. Missing required admin authority fails before send. Reuse the
-  existing `ModelLoadOptions` payload and explicit argument precedence; no new
-  engine thread, batching or residency defaults. Do not send staged `/load`
-  or `/embeddings` to external/unattested connections (embedding can implicitly
-  load). FLM is not eligible for this adapter.
+- **Authority:** require the exact Linux loopback connection from the live
+  launcher, not an endpoint/PID pair, and require its inference credential.
+  Before any credentialed metadata or POST bytes, connect a fresh HTTP/1
+  socket and verify the exact accepted TCP tuple belongs to the process that
+  executes pinned **2026.50.10** and holds the expected listener. Metadata
+  never borrows the general client's pool. Use the inference credential for
+  metadata and vectors, and the admin credential for a `/load` carrying
+  backend arguments. Missing required credentials fail before send. Recheck
+  the installed candidate, checkpoint and pinned CPU cache before explicit
+  load. Keep the existing `ModelLoadOptions` payload and argument precedence;
+  no new engine, batching or residency defaults. External, unattested and
+  FLM routes are not eligible (even `/embeddings` can implicitly load).
 - **Completion:** accept only a completely length-framed, correlated 200
-  success envelope on the direct, non-proxied connection, with no redirects
-  or client retries. For a dedicated non-collection load, the pinned
+  success envelope on that same HTTP exchange, with no proxy, pool, redirects
+  or client retries. Recheck router process and listener at the terminal.
+  Reject proxy environment overrides in the router as well: the native
+  router-to-child HTTP client is a distinct hop. Bind the exact CPU child
+  to its owned process group, actual executable and backend listener; require
+  the listener and its port to match the child's executing command. Recheck
+  that evidence and the profile before dispatch and at the terminal. For a
+  dedicated non-collection load, the pinned
   [load route](https://github.com/lemonade-sdk/lemonade/blob/25e9884683b17591bf9c3c55cecde5b3dab16adc/src/cpp/server/routes/lemonade/load/load.cpp#L293-L304)
   emits the model/checkpoint/recipe acknowledgment after synchronous
-  `Router::load_model`. For inference, the pinned router forwards a
+  `Router::load_model`. Also require the newly loaded child proof before
+  accepting that acknowledgment. For inference, the pinned router forwards a
   [completed non-streaming backend success](https://github.com/lemonade-sdk/lemonade/blob/25e9884683b17591bf9c3c55cecde5b3dab16adc/src/cpp/server/wrapped_server.cpp#L718-L747).
   The attested CPU llama.cpp **b12973**
   [embedding handler](https://github.com/ggml-org/llama.cpp/blob/59b716523/tools/server/server-context.cpp#L6844-L6885)
@@ -208,11 +215,11 @@ Eligibility and terminal rules are deliberately narrow:
   publishes each vector after the [CPU embedding read synchronizes](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/src/llama-context.cpp#L4744-L4754).
   The archive SHA-256 is
   `ab43171d0d7abe93d89c5eb87f4e0979ed1f576a151e60ffda3562d6fd347b04`
-  from the router's pinned backend manifest; the staged adapter verifies the
-  relevant mapped executable/library members, then checks the router and
-  backend pins again after the exchange. Those checks bind the completion
-  rule to the route; a healthy snapshot alone cannot prove it. Width, finite
-  values, model and ordered indexes still gate logical results.
+  from the router's pinned backend manifest. The native execution proof
+  shares #149's manifest and process-artifact checks; it does not change the
+  #110 vector-space fingerprint. Health reports residency and the claimed
+  child route, not provenance by itself. Width, finite values, model and
+  ordered indexes still gate logical results.
 - **Uncertainty/retry:** incomplete or uncorrelated responses, non-success
   statuses, ambiguous terminals, timeout, panic and drain expiry fence the
   exact armed exchange. There is no positively identified retryable HTTP
@@ -221,8 +228,8 @@ Eligibility and terminal rules are deliberately narrow:
   revalidate via admission; never nest the legacy worker retry loop. Wait,
   load, probe and embedding service are logged separately without text or keys.
 - **Recovery handoff:** keep the opaque attempt handle with the local exchange
-  ID, normalized route, and exact router/backend process snapshots across
-  queue replacements. The local exchange ID is not a Lemonade request ID or
+  ID, normalized route, exact router listener/process witness and any
+  predispatch child binding across queue replacements. The local exchange ID is not a Lemonade request ID or
   operator reset token. During the five-second drain a matching trusted body
   can still settle the exchange. After fencing, wire/late-result recovery is
   not implemented. The combined runtime owner must correlate any proposed

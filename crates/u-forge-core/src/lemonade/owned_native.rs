@@ -1,7 +1,8 @@
-//! Live provenance for the staged native CPU chat route. No embedding-space claim.
+//! Live provenance shared by staged native CPU routes. No embedding-space claim.
 
 use std::{
     fs::{self, File},
+    net::{Ipv4Addr, SocketAddrV4},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -10,31 +11,43 @@ use anyhow::{Context, Result, ensure};
 
 use super::{
     EmbeddedLemonade,
-    listener::check_loopback_listener,
+    listener::{loopback_listener, owns_accepted_socket},
     process_artifact::{
         FileStamp, LEMOND_2026_50_10_SHA256, ProcessSnapshot, digest_file, digest_reader,
         process_snapshot,
     },
 };
 
-const CPU_MEMBERS: &str = include_str!("owned_chat/cpu-b12973.sha256");
+#[cfg(test)]
+pub(super) mod test_fixture;
 
-pub(super) struct OwnedChat {
+const CPU_MEMBERS: &str = include_str!("owned_native/cpu-b12973.sha256");
+
+pub(super) struct OwnedNative {
     pub(super) launcher: Arc<EmbeddedLemonade>,
-    pid: u32,
-    port: u16,
-    router: ProcessSnapshot,
+    pub(super) witness: Arc<RouterWitness>,
     cache_root: PathBuf,
     cpu_dir: PathBuf,
+}
+
+// Recovery retains provenance without prolonging the lifetime of the launcher.
+pub(super) struct RouterWitness {
+    pid: u32,
+    port: u16,
+    listener: u64,
+    snapshot: ProcessSnapshot,
+    exe: PathBuf,
 }
 
 pub(super) struct BackendProof {
     pid: u32,
     port: u16,
+    listener: u64,
     snapshot: ProcessSnapshot,
+    exe: PathBuf,
 }
 
-impl OwnedChat {
+impl OwnedNative {
     /// Called only after matching the launcher's exact connection, not an
     /// address, enum flag or PID imported through the general client API.
     pub(super) async fn attest(launcher: Arc<EmbeddedLemonade>) -> Result<Self> {
@@ -62,9 +75,13 @@ impl OwnedChat {
             let cpu_dir = cache_root.join("bin/llamacpp/cpu");
             let proof = Self {
                 launcher,
-                pid,
-                port,
-                router,
+                witness: Arc::new(RouterWitness {
+                    pid,
+                    port,
+                    listener: loopback_listener(pid, port)?,
+                    snapshot: router,
+                    exe,
+                }),
                 cache_root,
                 cpu_dir,
             };
@@ -79,11 +96,38 @@ impl OwnedChat {
             !self.launcher.is_shutting_down(),
             "owned chat runtime is shutting down"
         );
+        let RouterWitness {
+            pid,
+            port,
+            listener,
+            snapshot,
+            exe,
+        } = self.witness.as_ref();
         ensure!(
-            process_snapshot(self.pid)? == self.router && in_group(self.pid, self.pid),
-            "owned chat router process or its artifacts changed"
+            process_snapshot(*pid)? == *snapshot && in_group(*pid, *pid),
+            "owned router process or its artifacts changed"
         );
-        check_loopback_listener(self.pid, self.port)
+        check_network_namespace(*pid)?;
+        check_exe_path(*pid, snapshot, exe)?;
+        check_environment(*pid, false)?;
+        ensure!(
+            loopback_listener(*pid, *port)? == *listener,
+            "owned router listener changed"
+        );
+        Ok(())
+    }
+
+    pub(super) fn address(&self) -> SocketAddrV4 {
+        SocketAddrV4::new(Ipv4Addr::LOCALHOST, self.witness.port)
+    }
+
+    pub(super) fn check_peer(&self, client: SocketAddrV4) -> Result<bool> {
+        self.check_router()?;
+        owns_accepted_socket(self.pid(), self.address(), client)
+    }
+
+    pub(super) fn pid(&self) -> u32 {
+        self.witness.pid
     }
 
     /// Reject unknown cache binaries before authorizing a cold load. This
@@ -106,8 +150,8 @@ impl OwnedChat {
         .await?
     }
 
-    /// Initial support is for an exact local single-file GGUF, not remote
-    /// checkpoint IDs, aliases, mirrors, companion files or synthetic routes.
+    /// Resolve the actual single-file GGUF already installed in this owned
+    /// cache. An alias or catalog checkpoint identifier is not a file proof.
     pub(super) fn local_checkpoint(&self, checkpoint: &str) -> Result<PathBuf> {
         let path = Path::new(checkpoint);
         ensure!(
@@ -129,9 +173,21 @@ impl OwnedChat {
         command: Vec<String>,
         checkpoint: PathBuf,
     ) -> Result<BackendProof> {
+        self.attest_backend_with(pid, backend_url, command, checkpoint, native_chat_model)
+            .await
+    }
+
+    pub(super) async fn attest_backend_with(
+        self: &Arc<Self>,
+        pid: u32,
+        backend_url: String,
+        command: Vec<String>,
+        checkpoint: PathBuf,
+        model_arg: fn(&[String], u16) -> Result<&Path>,
+    ) -> Result<BackendProof> {
         let owned = self.clone();
         tokio::task::spawn_blocking(move || {
-            owned.attest_backend_blocking(pid, &backend_url, &command, &checkpoint)
+            owned.attest_backend_blocking(pid, &backend_url, &command, &checkpoint, model_arg)
         })
         .await?
     }
@@ -142,11 +198,22 @@ impl OwnedChat {
         url: &str,
         command: &[String],
         checkpoint: &Path,
+        model_arg: fn(&[String], u16) -> Result<&Path>,
     ) -> Result<BackendProof> {
-        let snapshot = backend_snapshot(self.pid, pid)?;
+        let snapshot = backend_snapshot(self.pid(), pid)?;
         let backend = reqwest::Url::parse(url)?;
-        ensure!(backend.scheme() == "http" && backend.host_str() == Some("127.0.0.1"));
-        let port = backend.port().context("no native chat child port")?;
+        ensure!(
+            backend.scheme() == "http"
+                && backend.host_str() == Some("127.0.0.1")
+                && backend.username().is_empty()
+                && backend.password().is_none()
+                && matches!(backend.path(), "/" | "/v1")
+                && backend.query().is_none()
+                && backend.fragment().is_none(),
+            "unsupported native backend URL"
+        );
+        let port = backend.port().context("no native child port")?;
+        let listener = loopback_listener(pid, port)?;
         check_environment(pid, true)?;
         let argv = fs::read(format!("/proc/{pid}/cmdline"))?;
         ensure!(
@@ -155,7 +222,7 @@ impl OwnedChat {
                 .eq(command.iter().map(|arg| arg.as_bytes()))),
             "chat child command disagrees with the executing process"
         );
-        let model = native_chat_model(command, port)?.canonicalize()?;
+        let model = model_arg(command, port)?.canonicalize()?;
         ensure!(
             model == checkpoint,
             "native CPU child resolved a different chat checkpoint"
@@ -169,6 +236,27 @@ impl OwnedChat {
             .find_map(|(digest, name)| (name == "llama-server").then_some(digest))
             .unwrap();
         check_exe(pid, &snapshot, expected)?;
+        // The runtime actually mapped this native CPU engine, not merely
+        // a correctly named server executable accompanied by another engine.
+        ensure!(
+            [
+                "libllama-server-impl.so",
+                "libllama-common.so.1.1.0",
+                "libllama.so.1.1.0",
+                "libggml-base.so.1.1.1",
+                "libggml.so.1.1.1"
+            ]
+            .iter()
+            .all(|name| snapshot.files.contains_key(&self.cpu_dir.join(name)))
+                && snapshot
+                    .files
+                    .keys()
+                    .any(|path| path.parent() == Some(self.cpu_dir.as_path())
+                        && path.file_name().is_some_and(|name| name
+                            .as_encoded_bytes()
+                            .starts_with(b"libggml-cpu-"))),
+            "missing mapped native CPU engine members"
+        );
         let mut ggufs = snapshot
             .files
             .keys()
@@ -203,7 +291,9 @@ impl OwnedChat {
         let proof = BackendProof {
             pid,
             port,
+            listener,
             snapshot,
+            exe,
         };
         proof.check(self)?;
         Ok(proof)
@@ -211,13 +301,19 @@ impl OwnedChat {
 }
 
 impl BackendProof {
-    pub(super) fn check(&self, owned: &OwnedChat) -> Result<()> {
+    pub(super) fn check(&self, owned: &OwnedNative) -> Result<()> {
         owned.check_router()?;
         ensure!(
-            backend_snapshot(owned.pid, self.pid)? == self.snapshot,
-            "native CPU chat child or its artifacts changed"
+            backend_snapshot(owned.pid(), self.pid)? == self.snapshot,
+            "native CPU child or its artifacts changed"
         );
-        check_loopback_listener(self.pid, self.port)
+        check_exe_path(self.pid, &self.snapshot, &self.exe)?;
+        check_environment(self.pid, true)?;
+        ensure!(
+            loopback_listener(self.pid, self.port)? == self.listener,
+            "native CPU child listener changed"
+        );
+        Ok(())
     }
 }
 
@@ -279,13 +375,27 @@ fn check_exe(pid: u32, snapshot: &ProcessSnapshot, expected: &str) -> Result<Pat
     Ok(path)
 }
 
+fn check_exe_path(pid: u32, snapshot: &ProcessSnapshot, expected: &Path) -> Result<()> {
+    let proc_exe = PathBuf::from(format!("/proc/{pid}/exe"));
+    let stamp = FileStamp::from(fs::metadata(&proc_exe)?);
+    ensure!(
+        fs::read_link(&proc_exe)? == expected
+            && snapshot
+                .files
+                .get(expected)
+                .is_some_and(|(_, mapped)| *mapped == stamp),
+        "executing binary changed since attestation"
+    );
+    Ok(())
+}
+
 fn check_environment(pid: u32, child: bool) -> Result<()> {
     let data = fs::read(format!("/proc/{pid}/environ"))?;
     ensure!(
         !data
             .split(|b| *b == 0)
             .any(|var| unverified_environment(var, child)),
-        "unverified chat execution environment"
+        "unverified native execution environment (proxy or process overrides)"
     );
     Ok(())
 }
@@ -321,11 +431,20 @@ fn owned_router_rejects_proxy_environment() {
     assert!(!unverified_environment(b"http_proxy=", false));
 }
 
+fn check_network_namespace(pid: u32) -> Result<()> {
+    ensure!(
+        fs::read_link(format!("/proc/{pid}/ns/net"))? == fs::read_link("/proc/self/ns/net")?,
+        "native serving process is in a different network namespace"
+    );
+    Ok(())
+}
+
 fn backend_snapshot(router_pid: u32, pid: u32) -> Result<ProcessSnapshot> {
     ensure!(
         pid > 1 && in_group(pid, router_pid),
         "chat child is outside the owned process group"
     );
+    check_network_namespace(pid)?;
     let snapshot = process_snapshot(pid)?;
     ensure!(
         snapshot.parent_pid == router_pid,

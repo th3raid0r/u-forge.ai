@@ -17,6 +17,8 @@ use super::{
     ModelLoadOptions,
     client::{LemonadeConnection, LemonadeHttpClient, LemonadeOwnership},
     load_model_for_recipe_with_connection,
+    owned_http::OwnedHttp,
+    owned_native::BackendProof,
     process_artifact::{
         FileStamp, LEMOND_2026_50_10_SHA256, ProcessSnapshot, digest_file, digest_reader,
         process_snapshot,
@@ -52,10 +54,6 @@ impl RouterProof {
             .owned_router_pid()
             .context("no owned Lemonade router process to attest")?;
         tokio::task::spawn_blocking(move || Self::attest(pid)).await?
-    }
-
-    pub(super) fn supports_staged_transport(&self) -> bool {
-        self.version == "2026.50.10"
     }
 
     fn attest(pid: u32) -> Result<Self> {
@@ -137,21 +135,113 @@ struct LiveBackend {
     pid: u32,
     #[serde(default)]
     launch_command: Vec<String>,
+    #[serde(skip)]
+    backend_url: String,
+}
+
+#[derive(Deserialize)]
+struct StagedHealth {
+    status: String,
+    version: String,
+    all_models_loaded: Vec<StagedLiveBackend>,
+}
+
+#[derive(Deserialize)]
+struct StagedLiveBackend {
+    #[serde(flatten)]
+    backend: LiveBackend,
+    backend_url: String,
+}
+
+async fn staged_live_backend(
+    http: &OwnedHttp,
+    model: &str,
+) -> Result<Option<(String, LiveBackend)>> {
+    let health: StagedHealth = http.get("/health").await?;
+    ensure!(
+        health.status == "ok" && health.version == "2026.50.10",
+        "unexpected owned embedding health"
+    );
+    matching_backend(
+        &health.version,
+        health.all_models_loaded.into_iter().map(|row| LiveBackend {
+            backend_url: row.backend_url,
+            ..row.backend
+        }),
+        model,
+    )
+}
+
+enum IdentityRouter {
+    Legacy(RouterProof),
+    Staged(Arc<OwnedHttp>),
+}
+
+impl IdentityRouter {
+    fn pid(&self) -> u32 {
+        match self {
+            Self::Legacy(router) => router.pid,
+            Self::Staged(http) => http.router.pid(),
+        }
+    }
+
+    fn check(&self) -> Result<()> {
+        match self {
+            Self::Legacy(router) => router.check_snapshot(),
+            Self::Staged(http) => http.router.check_router(),
+        }
+    }
+
+    fn check_version(&self, version: &str) -> Result<()> {
+        match self {
+            Self::Legacy(router) => router.check_version(version),
+            Self::Staged(_) => {
+                ensure!(
+                    version == "2026.50.10",
+                    "unexpected owned embedding health version"
+                );
+                Ok(())
+            }
+        }
+    }
+
+    async fn live(
+        &self,
+        connection: &Arc<LemonadeConnection>,
+        model: &str,
+    ) -> Result<Option<(String, LiveBackend)>> {
+        match self {
+            Self::Legacy(_) => live_backend(connection, model).await,
+            Self::Staged(http) => staged_live_backend(http, model).await,
+        }
+    }
+
+    async fn attest_process(
+        &self,
+        backend: LiveBackend,
+        dimensions: usize,
+    ) -> Result<(BoundProcess, EmbeddingSpace)> {
+        let (mut process, space) = attest_process(self.pid(), backend, dimensions).await?;
+        if let Self::Staged(http) = self {
+            process.transport = Some(attest_staged_child(http, &process.backend).await?);
+            process.check(self)?;
+        }
+        Ok((process, space))
+    }
 }
 
 pub(super) struct EmbeddingIdentity {
     pub(super) space: EmbeddingSpace,
     connection: Arc<LemonadeConnection>,
     load_opts: ModelLoadOptions,
-    router: Arc<RouterProof>,
+    router: IdentityRouter,
     process: Mutex<Arc<BoundProcess>>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
 pub(super) struct BoundProcess {
     backend: LiveBackend,
     snapshot: ProcessSnapshot,
-    pub(super) supports_staged_transport: bool,
+    transport: Option<BackendProof>,
 }
 
 impl EmbeddingIdentity {
@@ -161,22 +251,48 @@ impl EmbeddingIdentity {
         dimensions: usize,
         load_opts: ModelLoadOptions,
     ) -> Result<Self> {
-        let router = Arc::new(RouterProof::for_owned(&connection).await?);
+        let router = IdentityRouter::Legacy(RouterProof::for_owned(&connection).await?);
         Self::attest_with_router(connection, model, dimensions, load_opts, router).await
     }
 
-    pub(super) async fn attest_with_router(
+    pub(super) async fn confirm_loaded_child(http: &OwnedHttp, model: &str) -> Result<()> {
+        let (_, live) = staged_live_backend(http, model)
+            .await?
+            .context("loaded embedding child is absent from owned health")?;
+        attest_staged_child(http, &live).await?;
+        Ok(())
+    }
+
+    pub(super) async fn attest_staged(
+        connection: Arc<LemonadeConnection>,
+        model: &str,
+        dimensions: usize,
+        load_opts: ModelLoadOptions,
+        http: Arc<OwnedHttp>,
+    ) -> Result<Self> {
+        Self::attest_with_router(
+            connection,
+            model,
+            dimensions,
+            load_opts,
+            IdentityRouter::Staged(http),
+        )
+        .await
+    }
+
+    async fn attest_with_router(
         connection: Arc<LemonadeConnection>,
         model: &str,
         dimensions: usize,
         mut load_opts: ModelLoadOptions,
-        router: Arc<RouterProof>,
+        router: IdentityRouter,
     ) -> Result<Self> {
-        let (version, backend) = live_backend(&connection, model)
+        let (version, backend) = router
+            .live(&connection, model)
             .await?
             .context("embedding model is not resident")?;
         router.check_version(&version)?;
-        let (process, space) = attest_process(router.pid, backend, dimensions).await?;
+        let (process, space) = router.attest_process(backend, dimensions).await?;
         // Only use this target when reactivating a previously proven profile.
         load_opts.llamacpp_backend = Some("cpu".into());
         let identity = Self {
@@ -193,8 +309,9 @@ impl EmbeddingIdentity {
     }
 
     pub(super) async fn begin(&self) -> Result<Arc<BoundProcess>> {
+        ensure!(matches!(self.router, IdentityRouter::Legacy(_)));
         let mut bound = self.process.lock().await;
-        self.router.check_snapshot()?;
+        self.router.check()?;
         let name = &self.space.model;
         let live = match live_backend(&self.connection, name).await? {
             Some(live) => live,
@@ -219,8 +336,12 @@ impl EmbeddingIdentity {
     /// separately so cancellation cannot drop a possibly-sent activation.
     pub(super) async fn resident(&self) -> Result<Option<Arc<BoundProcess>>> {
         let mut bound = self.process.lock().await;
-        self.router.check_snapshot()?;
-        let Some(live) = live_backend(&self.connection, &self.space.model).await? else {
+        self.router.check()?;
+        let Some(live) = self
+            .router
+            .live(&self.connection, &self.space.model)
+            .await?
+        else {
             return Ok(None);
         };
         Ok(Some(self.bind_live(&mut bound, live).await?))
@@ -233,12 +354,14 @@ impl EmbeddingIdentity {
     ) -> Result<Arc<BoundProcess>> {
         self.router.check_version(&live.0)?;
         if live.1 == bound.backend {
-            bound.check_snapshot()?;
+            bound.check(&self.router)?;
         } else {
             // A restarted/evicted backend must establish the exact same stable
             // contract; PID and port are deliberately not identity fields.
-            let (process, space) =
-                attest_process(self.router.pid, live.1, self.space.dimensions).await?;
+            let (process, space) = self
+                .router
+                .attest_process(live.1, self.space.dimensions)
+                .await?;
             ensure!(
                 space == self.space,
                 "the live embedding profile does not match its verified space"
@@ -249,21 +372,39 @@ impl EmbeddingIdentity {
         Ok(bound.clone())
     }
 
+    pub(super) fn check_staged(&self, bound: &BoundProcess) -> Result<()> {
+        ensure!(matches!(self.router, IdentityRouter::Staged(_)));
+        bound.check(&self.router)
+    }
+
     pub(super) async fn confirm(&self, bound: &BoundProcess) -> Result<()> {
-        let (version, backend) = live_backend(&self.connection, &self.space.model)
+        let (version, backend) = self
+            .router
+            .live(&self.connection, &self.space.model)
             .await?
             .context("embedding model is no longer resident")?;
         self.router.check_version(&version)?;
-        self.router.check_snapshot()?;
+        self.router.check()?;
         ensure!(
             backend == bound.backend,
             "embedding backend changed during inference"
         );
-        bound.check_snapshot()
+        bound.check(&self.router)
     }
 }
 
 impl BoundProcess {
+    fn check(&self, router: &IdentityRouter) -> Result<()> {
+        self.check_snapshot()?;
+        if let IdentityRouter::Staged(http) = router {
+            self.transport
+                .as_ref()
+                .context("missing executing embedding child proof")?
+                .check(&http.router)?;
+        }
+        Ok(())
+    }
+
     fn check_snapshot(&self) -> Result<()> {
         ensure!(
             process_snapshot(self.backend.pid)? == self.snapshot,
@@ -280,8 +421,15 @@ async fn live_backend(
     let health: Health = LemonadeHttpClient::from_connection(connection.clone())
         .get_json("/health")
         .await?;
-    let mut matching = health
-        .all_models_loaded
+    matching_backend(&health.version, health.all_models_loaded, model)
+}
+
+fn matching_backend(
+    version: &str,
+    loaded: impl IntoIterator<Item = LiveBackend>,
+    model: &str,
+) -> Result<Option<(String, LiveBackend)>> {
+    let mut matching = loaded
         .into_iter()
         .filter(|backend| backend.model_name == model);
     let Some(backend) = matching.next() else {
@@ -289,14 +437,14 @@ async fn live_backend(
     };
     ensure!(matching.next().is_none(), "embedding backend is ambiguous");
     ensure!(
-        !health.version.is_empty()
+        !version.is_empty()
             && backend.kind == "embedding"
             && backend.recipe == "llamacpp"
             && backend.device == "cpu"
             && backend.pid > 1,
         "no verified CPU llama.cpp embedding profile"
     );
-    Ok(Some((health.version, backend)))
+    Ok(Some((version.to_owned(), backend)))
 }
 
 async fn attest_process(
@@ -367,14 +515,6 @@ fn attest_process_blocking(
     // The child binaries/arguments prove the execution profile. The
     // separately verified router provides the text and float forwarding
     // contract. Equivalent routers do not alter a proven child profile.
-    let supports_staged_transport = !environment.split(|byte| *byte == 0).any(|var| {
-        [b"LD_PRELOAD=".as_slice(), b"LD_AUDIT="]
-            .iter()
-            .any(|prefix| {
-                var.strip_prefix(*prefix)
-                    .is_some_and(|value| !value.is_empty())
-            })
-    }) && staged_backend_is_pinned(&binaries);
     let profile = serde_json::to_vec(&(args, binaries))?;
     let space = EmbeddingSpace {
         model: backend.model_name.clone(),
@@ -390,46 +530,37 @@ fn attest_process_blocking(
     let process = BoundProcess {
         backend,
         snapshot,
-        supports_staged_transport,
+        transport: None,
     };
     process.check_snapshot()?;
     Ok((process, space))
 }
 
-// Terminal ordering is reviewed for the Linux CPU b12973 route only.
-fn staged_backend_is_pinned(binaries: &[(std::ffi::OsString, String)]) -> bool {
-    const PINNED: &str = include_str!("embedding/llama-b12973-linux-cpu.sha256");
-    const REQUIRED: &[&str] = &[
-        "llama-server",
-        "libllama-server-impl.so",
-        "libllama-common.so.1.1.0",
-        "libllama.so.1.1.0",
-        "libggml-base.so.1.1.1",
-        "libggml.so.1.1.1",
-    ];
-    let mut cpu = false;
-    for (file, hash) in binaries {
-        let Some(name) = file.to_str() else {
-            return false;
-        };
-        if name == "llama-server"
-            || ["libllama", "libggml", "libmtmd"]
-                .iter()
-                .any(|prefix| name.starts_with(prefix))
-        {
-            if !PINNED
-                .lines()
-                .filter_map(|line| line.split_once("  "))
-                .any(|(digest, member)| member == name && digest == hash)
-            {
-                return false;
-            }
-            cpu |= name.starts_with("libggml-cpu-");
-        }
-    }
-    cpu && REQUIRED
-        .iter()
-        .all(|name| binaries.iter().any(|(file, _)| file == *name))
+async fn attest_staged_child(http: &OwnedHttp, live: &LiveBackend) -> Result<BackendProof> {
+    let (model, _) = embedding_args(&live.launch_command)?;
+    let checkpoint = http
+        .router
+        .local_checkpoint(model.to_str().context("non-UTF-8 embedding checkpoint")?)?;
+    http.router
+        .attest_backend_with(
+            live.pid,
+            live.backend_url.clone(),
+            live.launch_command.clone(),
+            checkpoint,
+            staged_embedding_model,
+        )
+        .await
+}
+
+fn staged_embedding_model(command: &[String], port: u16) -> Result<&Path> {
+    let (model, _) = embedding_args(command)?;
+    let mut ports = command.windows(2).filter(|pair| pair[0] == "--port");
+    ensure!(
+        ports.next().and_then(|pair| pair[1].parse::<u16>().ok()) == Some(port)
+            && ports.next().is_none(),
+        "embedding child port disagrees with its executing command"
+    );
+    Ok(model)
 }
 
 fn embedding_args(command: &[String]) -> Result<(&Path, Vec<&str>)> {
@@ -469,6 +600,10 @@ fn embedding_args(command: &[String]) -> Result<(&Path, Vec<&str>)> {
     );
     Ok((model, profile))
 }
+
+#[cfg(test)]
+#[path = "embedding_identity/live_transport_tests.rs"]
+mod live_transport_tests;
 
 #[cfg(test)]
 mod tests {
@@ -647,108 +782,6 @@ mod tests {
                 .collect();
             assert!(indexed_fixture_vectors(data, 2, 2).is_err(), "{indices:?}");
         }
-    }
-
-    #[tokio::test]
-    async fn owned_pinned_embedding_transport_loads_probes_and_serves_after_eviction() {
-        use crate::{
-            EMBEDDING_DIMENSIONS,
-            lemonade::{
-                QualityTier, SelectedModel, embedding::admitted::AdmittedEmbedding,
-                serving_admission::SHARED_OWNER_TEST,
-            },
-            queue::{CancellationToken, InferenceError, InferenceQueueBuilder},
-            search::SearchCaller,
-        };
-        let url = require_integration_url!();
-        if std::env::var("UFORGE_REQUIRE_EMBEDDED_LEMONADE").as_deref() != Ok("1") {
-            eprintln!("SKIP: staged transport proof requires the owned Make fixture");
-            return;
-        }
-        let _isolated = SHARED_OWNER_TEST.lock().await;
-        let connection = fixture_connection(&url);
-        let catalog = LemonadeServerCatalog::discover_with_connection(connection.clone())
-            .await
-            .unwrap();
-        let Some(model) = catalog.models.iter().find(|model| {
-            model.downloaded
-                && model.id == "ggml-org/embeddinggemma-300M-GGUF"
-                && model.recipe == "llamacpp"
-        }) else {
-            eprintln!("SKIP: cached EmbeddingGemma GGUF fixture unavailable");
-            return;
-        };
-        if !catalog.backends.iter().any(|backend| {
-            backend.recipe == "llamacpp" && backend.backend == "cpu" && backend.state == "installed"
-        }) {
-            eprintln!("SKIP: CPU llama.cpp fixture unavailable");
-            return;
-        }
-        let selected = SelectedModel {
-            model_id: model.id.clone(),
-            recipe: model.recipe.clone(),
-            checkpoint: model.checkpoint.clone(),
-            backend: Some("cpu".into()),
-            quality_tier: QualityTier::Standard,
-            load_opts: ModelLoadOptions {
-                ctx_size: Some(2048),
-                ..Default::default()
-            },
-            max_context_window: None,
-            tool_capable: false,
-            reasoning_capable: false,
-            diagnostics: vec![],
-        };
-        let token = CancellationToken::new();
-        let provider = AdmittedEmbedding::activate(
-            connection.clone(),
-            &selected,
-            EMBEDDING_DIMENSIONS,
-            &token,
-        )
-        .await
-        .unwrap();
-        let space = provider.embedding_space().unwrap();
-        let queue =
-            InferenceQueueBuilder::admitted_embedding_lane("standard".into(), 100, provider);
-        let text = "A harbor shines beside the reef";
-        let before = queue
-            .submit_search_embedding(text, token.clone(), SearchCaller::User)
-            .await
-            .unwrap();
-        assert_eq!(before.len(), EMBEDDING_DIMENSIONS);
-        // Deliberate private-fixture eviction, not a routing policy. A cold
-        // user search must not load; the next bulk attempt may reactivate the
-        // exact same live space without recursively acquiring admission.
-        unload_model_with_connection(connection.clone(), &selected.model_id)
-            .await
-            .unwrap();
-        assert!(matches!(
-            queue
-                .submit_search_embedding(text, token.clone(), SearchCaller::User)
-                .await,
-            Err(InferenceError::CapabilityUnavailable { .. })
-        ));
-        assert!(
-            live_backend(&connection, &selected.model_id)
-                .await
-                .unwrap()
-                .is_none()
-        );
-        let vectors = queue
-            .embed_bulk_with_cancellation((0..33).map(|_| text.to_string()), token)
-            .await
-            .unwrap();
-        assert_eq!(vectors.len(), 33);
-        assert_eq!(queue.embedding_space(), Some(&space));
-        assert_eq!(queue.stats().counters.succeeded, 3); // search, real batch of 32, unpadded tail
-        assert!(vectors.iter().all(|vector| {
-            vector.len() == before.len()
-                && vector
-                    .iter()
-                    .zip(&before)
-                    .all(|(a, b)| (a - b).abs() <= 1e-5)
-        }));
     }
 
     #[tokio::test]

@@ -11,8 +11,8 @@ use async_openai::types::embeddings::{
     CreateEmbeddingRequest, CreateEmbeddingResponse, EmbeddingInput,
 };
 use async_trait::async_trait;
+use hyper::Method;
 use parking_lot::Mutex;
-use reqwest::{Request, StatusCode, header};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -22,10 +22,11 @@ use crate::{
         EmbeddingModelInfo, EmbeddingProvider, EmbeddingProviderType, EmbeddingSpace,
     },
     lemonade::{
-        LemonadeConnection, LemonadeOwnership, LemonadeServerCatalog, ModelLoadOptions,
-        QualityTier, SelectedModel,
-        embedding_identity::{BoundProcess, EmbeddingIdentity, RouterProof},
+        EmbeddedLemonade, LemonadeConnection, ModelLoadOptions, QualityTier, SelectedModel,
+        embedding_identity::{BoundProcess, EmbeddingIdentity},
         load::LoadRequest,
+        owned_http::{Credential, OwnedHttp, PreparedRequest},
+        owned_native::{OwnedNative, RouterWitness},
         serving_admission::{
             ServingAdmission,
             transport::{OwnedTransport, WireOutcome},
@@ -47,7 +48,7 @@ struct Recovery {
     id: uuid::Uuid,
     route: ExchangeRoute,
     api_base: String,
-    router: Option<Arc<RouterProof>>,
+    router: Option<Arc<RouterWitness>>,
     backend: Option<Arc<BoundProcess>>,
     attempt: AttemptRecovery,
 }
@@ -79,11 +80,10 @@ impl ExchangeRoute {
 struct Target {
     connection: Arc<LemonadeConnection>,
     serving: ServingAdmission,
-    client: reqwest::Client,
     model: String,
     checkpoint: String,
     options: ModelLoadOptions,
-    router: Option<Arc<RouterProof>>, // None is reserved for the HTTP fixture.
+    router: Option<Arc<OwnedHttp>>, // None is reserved for the HTTP fixture.
 }
 
 #[derive(Clone)]
@@ -101,6 +101,7 @@ impl AdmittedEmbedding {
     /// new activation for changed selection/options/credentials, not a hint
     /// derived from a catalog-loaded model name.
     pub(crate) async fn activate(
+        launcher: Arc<EmbeddedLemonade>,
         connection: Arc<LemonadeConnection>,
         selected: &SelectedModel,
         dimensions: usize,
@@ -108,8 +109,8 @@ impl AdmittedEmbedding {
     ) -> InferenceResult<Self> {
         // `/embeddings` itself can implicitly download/load. Do not send
         // either request to an external or unattested target in this adapter.
-        if connection.ownership() != LemonadeOwnership::Embedded
-            || connection.owned_router_pid().is_none()
+        if !Arc::ptr_eq(&connection, &launcher.connection())
+            || !connection.has_api_key()
             || selected.recipe != "llamacpp"
             || selected.backend.as_deref() != Some("cpu")
             || selected
@@ -120,14 +121,11 @@ impl AdmittedEmbedding {
             || selected.quality_tier == QualityTier::NotApplicable
             || selected.checkpoint.is_empty()
             || dimensions == 0
-            || !reqwest::Url::parse(connection.api_base())
-                .is_ok_and(|url| url.scheme() == "http" && url.host_str() == Some("127.0.0.1"))
         {
             return Err(InferenceError::CapabilityUnavailable {
                 capability: "attested embedding",
             });
         }
-        let client = dedicated_client(&connection)?;
         let model = selected.model_id.clone();
         let checkpoint = selected.checkpoint.clone();
         let mut options = selected.load_opts.clone();
@@ -138,21 +136,17 @@ impl AdmittedEmbedding {
                 Box::pin(async move {
                     let router = sequence
                         .prepare(async {
-                            let router = RouterProof::for_owned(&connection)
+                            let router = OwnedNative::attest(launcher)
                                 .await
                                 .map_err(InferenceError::provider)?;
-                            if !router.supports_staged_transport() {
-                                return Err(InferenceError::CapabilityUnavailable {
-                                    capability: "attested embedding transport",
-                                });
-                            }
-                            Ok(Arc::new(router))
+                            OwnedHttp::new(Arc::new(router), connection.clone())
+                                .map(Arc::new)
+                                .map_err(InferenceError::provider)
                         })
                         .await?;
                     let target = Arc::new(Target {
                         serving: connection.serving_admission(),
                         connection,
-                        client,
                         model,
                         checkpoint,
                         options,
@@ -161,7 +155,7 @@ impl AdmittedEmbedding {
                     target.load(sequence).await?;
                     let identity = sequence
                         .prepare(async {
-                            EmbeddingIdentity::attest_with_router(
+                            EmbeddingIdentity::attest_staged(
                                 target.connection.clone(),
                                 &target.model,
                                 dimensions,
@@ -224,11 +218,9 @@ impl AdmittedEmbedding {
             self.target.load(sequence).await?;
             process = sequence.prepare(read()).await?;
         }
-        let process = process
-            .filter(|process| process.supports_staged_transport)
-            .ok_or(InferenceError::CapabilityUnavailable {
-                capability: "resident attested embedding profile",
-            })?;
+        let process = process.ok_or(InferenceError::CapabilityUnavailable {
+            capability: "resident attested embedding profile",
+        })?;
         Ok(Some((identity.clone(), process)))
     }
 
@@ -357,15 +349,20 @@ impl EmbeddingProvider for AdmittedEmbedding {
     }
 }
 
-fn dedicated_client(connection: &LemonadeConnection) -> InferenceResult<reqwest::Client> {
-    reqwest::Client::builder()
-        .no_proxy()
-        .http1_only()
-        .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .connect_timeout(connection.timeouts().connect)
-        .build()
-        .map_err(InferenceError::provider)
+#[derive(Deserialize)]
+struct Models {
+    data: Vec<Model>,
+}
+
+#[derive(Deserialize)]
+struct Model {
+    id: String,
+    recipe: String,
+    checkpoint: String,
+    #[serde(default)]
+    downloaded: bool,
+    #[serde(default)]
+    labels: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -380,69 +377,71 @@ type BackendPin = Option<(Arc<EmbeddingIdentity>, Arc<BoundProcess>)>;
 
 impl Target {
     async fn load<Final: Send>(&self, sequence: &mut OwnedTransport<Final>) -> InferenceResult<()> {
-        if self.router.is_some() {
-            sequence
-                .prepare(async {
-                    // Do not let stale selection turn a private activation into an
-                    // implicit download or activate a changed registration.
-                    let catalog =
-                        LemonadeServerCatalog::discover_with_connection(self.connection.clone())
-                            .await
-                            .map_err(|error| {
-                                InferenceError::classify_timeout(
-                                    error,
-                                    TimeoutClass::ModelActivation,
-                                )
-                            })?;
-                    if catalog.has_installed_backend("llamacpp", "cpu")
-                        && catalog
-                            .downloaded_models_with_label("embeddings")
-                            .iter()
-                            .any(|model| {
-                                model.id == self.model
-                                    && model.recipe == "llamacpp"
-                                    && model.checkpoint == self.checkpoint
-                            })
-                    {
-                        Ok(())
-                    } else {
-                        Err(InferenceError::CapabilityUnavailable {
-                            capability: "selected installed embedding profile",
-                        })
-                    }
-                })
-                .await?;
-        }
         let body = serde_json::to_value(LoadRequest::for_recipe(
             &self.model,
             "llamacpp",
             &self.options,
         ))
         .map_err(InferenceError::provider)?;
-        let key = if body.get("llamacpp_args").is_some() {
-            self.connection
-                .admin_api_key()
-                .ok_or_else(|| {
-                    InferenceError::provider(
-                        "embedding load options require the owned admin credential",
-                    )
-                })?
-                .into()
+        let credential = if body.get("llamacpp_args").is_some() {
+            Credential::Admin
         } else {
-            self.connection.api_key()
+            Credential::Inference
         };
-        let request = self.request(ExchangeRoute::Load, &body, key)?;
-        self.exchange(sequence, ExchangeRoute::Load, request, None, |value| {
-            let result: LoadAck = serde_json::from_value(value)?;
-            ensure!(
-                result.status == "success"
-                    && result.model_name == self.model
-                    && result.recipe == "llamacpp"
-                    && result.checkpoint == self.checkpoint,
-                "load did not acknowledge the selected embedding profile"
-            );
-            Ok(())
-        })
+        credential
+            .key(&self.connection)
+            .map_err(InferenceError::provider)?;
+        if let Some(http) = &self.router {
+            sequence
+                .prepare(async {
+                    // Do not use the general catalog client: the inference key
+                    // must not reach a pooled or unverified metadata listener.
+                    let preflight = async {
+                        let (models, info) = tokio::try_join!(
+                            http.get::<Models>("/models?show_all=true"),
+                            http.get::<Value>("/system-info"),
+                        )?;
+                        let mut models = models.data.iter().filter(|m| m.id == self.model);
+                        ensure!(
+                            models.next().is_some_and(|m| m.downloaded
+                                && m.recipe == "llamacpp"
+                                && m.checkpoint == self.checkpoint
+                                && m.labels
+                                    .iter()
+                                    .any(|label| label.eq_ignore_ascii_case("embeddings")))
+                                && models.next().is_none()
+                                && info
+                                    .pointer("/recipes/llamacpp/backends/cpu/state")
+                                    .and_then(Value::as_str)
+                                    == Some("installed"),
+                            "selected CPU embedding profile is not uniquely installed"
+                        );
+                        http.router.preflight_cpu().await
+                    };
+                    preflight.await.map_err(|e| {
+                        InferenceError::classify_timeout(e, TimeoutClass::ModelActivation)
+                    })
+                })
+                .await?;
+        }
+        self.exchange(
+            sequence,
+            ExchangeRoute::Load,
+            &body,
+            credential,
+            None,
+            |value| {
+                let result: LoadAck = serde_json::from_value(value)?;
+                ensure!(
+                    result.status == "success"
+                        && result.model_name == self.model
+                        && result.recipe == "llamacpp"
+                        && result.checkpoint == self.checkpoint,
+                    "load did not acknowledge the selected embedding profile"
+                );
+                Ok(())
+            },
+        )
         .await
     }
 
@@ -465,8 +464,7 @@ impl Target {
             dimensions: None,
             user: None,
         };
-        let request = self.request(kind, &body, self.connection.api_key())?;
-        self.exchange(sequence, kind, request, pin, |value| {
+        self.exchange(sequence, kind, &body, Credential::Inference, pin, |value| {
             ensure!(
                 value.get("error").is_none()
                     && value["object"] == "list"
@@ -482,44 +480,34 @@ impl Target {
         .map_err(|_| InferenceError::provider("invalid embedding response payload"))
     }
 
-    fn request(
-        &self,
-        kind: ExchangeRoute,
-        body: &impl Serialize,
-        key: Option<&str>,
-    ) -> InferenceResult<Request> {
-        let timeout = match kind {
-            ExchangeRoute::Load => self.connection.timeouts().readiness_load,
-            _ => self.connection.timeouts().non_stream_completion,
-        };
-        let builder = self
-            .client
-            .post(self.connection.api_url(kind.path()))
-            .header(header::ACCEPT_ENCODING, "identity")
-            .timeout(timeout)
-            .json(body);
-        match key {
-            Some(key) => builder.bearer_auth(key),
-            None => builder,
-        }
-        .build()
-        .map_err(InferenceError::provider)
-    }
-
     async fn exchange<T: Send, Final: Send>(
         &self,
         sequence: &mut OwnedTransport<Final>,
         kind: ExchangeRoute,
-        request: Request,
+        body: &(impl Serialize + Sync),
+        credential: Credential,
         pin: BackendPin,
         terminal: impl FnOnce(Value) -> anyhow::Result<T> + Send,
     ) -> InferenceResult<T> {
-        sequence
+        let body = serde_json::to_vec(body).map_err(InferenceError::provider)?;
+        let request = sequence
             .prepare(async {
-                if let Some(router) = &self.router {
-                    router.check_snapshot().map_err(InferenceError::provider)?;
+                let request = PreparedRequest::connect(
+                    &self.connection,
+                    self.router.as_ref().map(|http| http.router.as_ref()),
+                    Method::POST,
+                    kind.path(),
+                    body,
+                    credential,
+                )
+                .await
+                .map_err(|e| InferenceError::classify_timeout(e, kind.timeout_class()))?;
+                if let Some((identity, backend)) = &pin {
+                    identity
+                        .check_staged(backend)
+                        .map_err(InferenceError::provider)?;
                 }
-                Ok(())
+                Ok(request)
             })
             .await?;
         let id = uuid::Uuid::new_v4();
@@ -533,7 +521,7 @@ impl Target {
                     id,
                     route: kind,
                     api_base: self.connection.api_base().into(),
-                    router: self.router.clone(),
+                    router: self.router.as_ref().map(|http| http.router.witness.clone()),
                     backend: pin.as_ref().map(|(_, backend)| backend.clone()),
                     attempt: wire.recovery,
                 });
@@ -574,47 +562,32 @@ impl Target {
     async fn read_terminal<T>(
         &self,
         kind: ExchangeRoute,
-        request: Request,
+        request: PreparedRequest,
         pin: BackendPin,
         terminal: impl FnOnce(Value) -> anyhow::Result<T>,
     ) -> InferenceResult<T> {
-        let transport_error = |error: reqwest::Error| {
-            if error.is_timeout() {
-                InferenceError::TimedOut {
-                    class: kind.timeout_class(),
-                }
-            } else {
-                InferenceError::provider(error.without_url())
-            }
+        let timeout = match kind {
+            ExchangeRoute::Load => self.connection.timeouts().readiness_load,
+            _ => self.connection.timeouts().non_stream_completion,
         };
-        let response = self
-            .client
-            .execute(request)
+        let bytes = tokio::time::timeout(timeout, request.success())
             .await
-            .map_err(transport_error)?;
-        let status = response.status();
-        // No proxy, redirects, automatic retries, or EOF-delimited success.
-        let headers = response.headers();
-        let lengths = headers.get_all(header::CONTENT_LENGTH);
-        let mut lengths = lengths.iter();
-        let length = lengths
-            .next()
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.parse::<usize>().ok());
-        let unambiguous = lengths.next().is_none()
-            && !headers.contains_key(header::TRANSFER_ENCODING)
-            && !headers.contains_key(header::CONTENT_ENCODING);
-        let bytes = response.bytes().await.map_err(transport_error)?;
-        if status != StatusCode::OK || !unambiguous || length != Some(bytes.len()) {
-            return Err(InferenceError::provider(format!(
-                "unconfirmed embedding HTTP terminal (status {status})"
-            )));
-        }
+            .map_err(|_| InferenceError::TimedOut {
+                class: kind.timeout_class(),
+            })?
+            .map_err(InferenceError::provider)?;
         let body = serde_json::from_slice(&bytes)
             .map_err(|_| InferenceError::provider("invalid embedding terminal JSON"))?;
         let result = terminal(body).map_err(InferenceError::provider)?;
-        if let Some(router) = &self.router {
-            router.check_snapshot().map_err(InferenceError::provider)?;
+        if let Some(http) = &self.router {
+            http.router
+                .check_router()
+                .map_err(InferenceError::provider)?;
+            if matches!(kind, ExchangeRoute::Load) {
+                EmbeddingIdentity::confirm_loaded_child(http, &self.model)
+                    .await
+                    .map_err(|e| InferenceError::classify_timeout(e, kind.timeout_class()))?;
+            }
         }
         if let Some((identity, process)) = pin {
             identity
