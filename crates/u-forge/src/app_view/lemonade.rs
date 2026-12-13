@@ -983,21 +983,8 @@ impl AppView {
     fn apply_lemonade_metadata(&mut self, metadata: LemonadeMetadata, cx: &mut Context<Self>) {
         let _phase = self.startup.phase("lemonade_metadata_ui_apply");
         self.state.embedded_lemonade = metadata.embedded;
-        if self._lemonade_signal_task.is_none()
-            && let Some(embedded) = self.state.embedded_lemonade.clone()
-        {
-            self._lemonade_signal_task = Some(self.state.tokio_rt.spawn(async move {
-                match tokio::signal::ctrl_c().await {
-                    Ok(()) => {
-                        tracing::info!("Ctrl-C received; shutting down embedded Lemonade");
-                        embedded.shutdown().await;
-                        std::process::exit(130);
-                    }
-                    Err(error) => {
-                        tracing::warn!(%error, "Could not install the Ctrl-C shutdown handler");
-                    }
-                }
-            }));
+        if self.state.embedded_lemonade.is_some() {
+            self.watch_for_interrupt(cx);
         }
         let chat = prepare_lemonade_chat(
             metadata.connection.clone(),

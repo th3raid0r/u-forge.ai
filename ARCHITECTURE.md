@@ -669,10 +669,19 @@ per-model-type `max_loaded_models` value with `[lemonade].max_loaded_models`
 (default `1`) through Lemonade's atomic runtime configuration API. External
 servers remain operator-owned and are not mutated by this setting.
 
-Owned shutdown first unloads models and requests `lemond` exit, then terminates
-the private Unix process group so backend grandchildren cannot survive. The
-desktop root invokes that path both on application quit and as an idempotent
-entity-drop fallback when the last window closes. The canonical `make test`
+Ordinary owned shutdown requests [`POST /internal/shutdown`](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/docs/api/internal.md#post-internalshutdown)
+once with the admin credential. Lemonade unloads the models before replying;
+`lemond` itself exits later. Cancelling a waiter does not cancel or retry the
+request. On Linux the child must own the accepted socket before credentials
+are sent. The owner waits a bounded time even after a lost reply and retains
+the unreaped leader until private process-group cleanup. An already exited
+router gets no HTTP request. This is not a transport retirement proof.
+External servers receive no shutdown or implicit unload.
+On Ctrl-C, Tokio notifies the GPUI foreground instead of shutting down
+the server itself. The same synchronous quit observer joins chat and stops
+user work before starting owned shutdown, so no new input is dispatched
+while the router responds. Closing the last window also has an idempotent
+entity-drop fallback. The canonical `make test`
 target prebuilds against the same pinned artifact, launches one owned instance
 for all test binaries, exports its private connection rather than probing or
 adopting an external server, and invokes the same awaited shutdown path.

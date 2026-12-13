@@ -12,14 +12,16 @@ container or a previously running server.
 
 - `make test` prebuilds the workspace tests,
   starts one checksum-pinned embedded runtime, exports its private URL and
-  credentials in `require` mode, and unloads models and terminates the owned
-  process group at exit. A developer's `LEMONADE_URL`, `UFORGE_LEMOND_PATH`,
-  or provisioning skip flag must not replace this fixture. Tests share the
-  app's XDG model/backend cache; optional live tests can skip when their
-  required models are not cached.
+  credentials in `require` mode, and requests owned shutdown (which unloads
+  models) with bounded process-group cleanup at exit. A developer's
+  `LEMONADE_URL`, `UFORGE_LEMOND_PATH`, or provisioning skip flag must not
+  replace this fixture. Tests share the app's XDG model/backend cache;
+  optional live tests can skip when their required models are not cached.
 - `make test-ci` disables provisioning, excludes the Lemonade test namespace
   and specific cross-module live tests, forces `UFORGE_INTEGRATION_TESTS=skip`,
   and removes external URLs and credentials from the workspace test process.
+  On Linux, `u-forge-core/tests/owned_shutdown.rs` still exercises the public
+  lifecycle with disposable child processes, not an installed runtime.
 
 Keep `TEST_THREADS=1` (the Make default) for the live suite. Its tests compete
 for GPU/NPU resources on one server. Also use `--test-threads=1` when running
