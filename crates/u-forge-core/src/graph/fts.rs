@@ -1,5 +1,8 @@
 //! Full-text and semantic search methods for KnowledgeGraphStorage.
 
+#[cfg(test)]
+mod tests;
+
 use super::storage::*;
 use anyhow::{Context, Result, anyhow};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -39,7 +42,7 @@ impl KnowledgeGraphStorage {
     /// (`"grey hat"`), and prefix queries (`"wiz*"`) are all supported.
     ///
     /// Returns at most `limit` results as `(ChunkId, ObjectId, content)` triples,
-    /// ordered by FTS5 relevance rank.
+    /// ordered by FTS5 relevance rank (lower is better), then stable chunk ID.
     pub fn search_chunks_fts(
         &self,
         query: &str,
@@ -48,13 +51,11 @@ impl KnowledgeGraphStorage {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(
             "SELECT c.id, c.object_id, c.content
-             FROM chunks c
-             INNER JOIN (
-                 SELECT rowid
-                 FROM   chunks_fts
-                 WHERE  chunks_fts MATCH ?1
-                 LIMIT  ?2
-             ) fts ON c.rowid = fts.rowid",
+             FROM chunks_fts
+             JOIN chunks c ON c.rowid = chunks_fts.rowid
+             WHERE chunks_fts MATCH ?1
+             ORDER BY chunks_fts.rank, c.id
+             LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![query, limit as i64], |row| {
             Ok((
