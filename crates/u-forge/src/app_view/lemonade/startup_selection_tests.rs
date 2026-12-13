@@ -114,6 +114,7 @@ async fn auto_startup_uses_loom_on_gpu_only_and_gufo_with_xdna_without_flm() {
 
 #[tokio::test]
 async fn gpu_startup_diagnoses_conflicting_gguf_pin_without_rewriting_it() {
+    const DEFAULT_CPU: &str = "First-CPU-GGUF";
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("u-forge.toml");
     let saved = format!(
@@ -127,6 +128,8 @@ model = "{GGUF}"
 temperature = 0.25
 [chat.cpu]
 temperature = 0.75
+[models]
+llm_model_preferences = ["{DEFAULT_CPU}", "{GGUF}"]
 [models.load_params]
 "{GGUF}" = {{ ctx_size = 4096, batch_size = 128 }}
 "{LOOM}" = {{ ctx_size = 8192 }}
@@ -135,6 +138,13 @@ temperature = 0.75
     std::fs::write(&path, &saved).unwrap();
     let config = AppConfig::load(&path).unwrap();
     let mut catalog = catalog(false);
+    catalog.models.push(CatalogModel {
+        id: DEFAULT_CPU.into(),
+        recipe: "llamacpp".into(),
+        downloaded: true,
+        labels: ["chat".into()].into(),
+        ..Default::default()
+    });
     // A GPU profile can run only if Loom's weights are present; the pin is
     // runnable on CPU in both cases, and Gufo is ineligible without XDNA.
     for loom_downloaded in [false, true] {
@@ -144,6 +154,15 @@ temperature = 0.75
             .find(|model| model.id == LOOM)
             .unwrap()
             .downloaded = loom_downloaded;
+        if !loom_downloaded {
+            // Without the pin, both startup paths really do prefer the other
+            // CPU model; falling back to the first model cannot pass below.
+            let mut unpinned = config.clone();
+            unpinned.chat.gpu.model = None;
+            for profile in startup_profiles(catalog.clone(), &unpinned).await {
+                assert_eq!(profile.model_id, DEFAULT_CPU);
+            }
+        }
         let (id, recipe, device, temperature, load_options) = if loom_downloaded {
             (
                 LOOM,
