@@ -31,10 +31,16 @@ below and takes precedence over ordinary startup.
   unavailable, without falling through to an unrestricted picker. Choose a
   compatible model, use Setup, or roll back. Setup distinguishes the current
   catalog choice from the model you consent to provision. It won't provision
-  a substitute for a missing pin. Choosing a missing model for download does
-  not prove it can run. Lemonade checks the load profile on actual use.
+  a substitute for a missing pin. Recheck expired choices before saving.
+  Setup checks the requested registration (ID, recipe and checkpoint) again
+  after discovery, even when a different fallback can run. Downloading a
+  model does not prove it can run. A slow retrieval startup does not expire
+  the Assistant selection made at discovery, but a newer catalog can revoke
+  it. Lemonade checks the load profile on actual use.
 - **Restart boundary.** Finish or stop active chat before Save. Conflicting
-  saves leave the draft open. While a manual mode is active or staged,
+  saves leave the draft open. Setup edits only its own fields and refuses
+  competing routing, pin or provisioning changes in Legacy and manual modes.
+  While a manual mode is active or staged,
   inference settings are saved together for the next process, including
   device/pin edits, Setup changes and rollback. The current Assistant,
   queues and reconnects retain the launch policy. Further Settings saves

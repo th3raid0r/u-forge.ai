@@ -1069,6 +1069,23 @@ mod tests {
     use super::*;
 
     impl ChatPanel {
+        pub(crate) fn queue_startup_turn(&mut self, cx: &mut Context<Self>) {
+            self.input_field
+                .update(cx, |field, cx| field.set_content("Hello", cx));
+            self.do_send(cx);
+            assert!(self.queued_send.is_some());
+            assert!(self.stream_completion.is_none());
+        }
+
+        pub(crate) fn assert_startup_dispatch(&mut self, dispatched: bool, cx: &mut Context<Self>) {
+            assert!(self.queued_send.is_none());
+            assert_eq!(self.stream_completion.is_some(), dispatched);
+            assert_eq!(self.has_active_run(), dispatched);
+            // Join before GPUI polls the observer: a Tokio wake on a different
+            // thread would violate the deterministic test scheduler.
+            self.shutdown_run(cx);
+        }
+
         pub(crate) fn assert_send_and_retry_blocked(
             &mut self,
             connecting: bool,

@@ -35,6 +35,7 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
 [dev-dependencies]
+u-forge-core = { path = "../u-forge-core", features = ["catalog-fixture"] }
 async-trait = "0.1.92"
 gpui = { version = "0.3.0", features = ["test-support"] }
 

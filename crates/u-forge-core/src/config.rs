@@ -1355,6 +1355,51 @@ impl AppConfig {
         UserPaths::discover().ok().map(|paths| paths.config_file)
     }
 
+    /// Validate the choices Setup can overwrite and the inputs that determine
+    /// which jobs it starts. Use the same defaults and legacy lane migration
+    /// as startup, but don't deserialize unrelated sections for a narrow edit.
+    fn check_setup_baseline(&self, path: &Path, document: &toml_edit::DocumentMut) -> Result<()> {
+        let mut inputs = document.clone();
+        inputs.as_table_mut().retain(|key, _| {
+            matches!(
+                key,
+                "manual_routing_preference"
+                    | "chat"
+                    | "embedding"
+                    | "reranking"
+                    | "models"
+                    | "lemonade"
+            )
+        });
+        // A missing profile uses AppConfig::default; a present, empty
+        // profile still goes through legacy migration, as in load().
+        let disk = if document.is_empty() && !path.try_exists()? {
+            Self::default()
+        } else {
+            Self::parse_profile(&inputs.to_string())?
+        };
+        if disk.manual_routing_preference != self.manual_routing_preference
+            || disk.chat.routing_preference != self.chat.routing_preference
+            || disk.chat.preferred_device != self.chat.preferred_device
+            || disk.chat.gpu.model != self.chat.gpu.model
+            || disk.chat.cpu.model != self.chat.cpu.model
+            || disk.chat.npu.model != self.chat.npu.model
+            || disk.chat.reasoning_control != self.chat.reasoning_control
+            || disk.embedding.high_quality_embedding != self.embedding.high_quality_embedding
+            || disk.embedding.standard != self.embedding.standard
+            || disk.embedding.high_quality != self.embedding.high_quality
+            || disk.chat.rerank != self.chat.rerank
+            || disk.reranking != self.reranking
+            || disk.models.default_gpu_runtime != self.models.default_gpu_runtime
+            || disk.models.llm_model_preferences != self.models.llm_model_preferences
+            || disk.lemonade.hardware_profile_initialized
+                != self.lemonade.hardware_profile_initialized
+        {
+            bail!("Setup preferences changed on disk. Reload the profile before saving.");
+        }
+        Ok(())
+    }
+
     /// Persist setup choices while preserving comments and unknown keys.
     pub fn persist_lemonade_setup(
         &self,
@@ -1377,8 +1422,9 @@ impl AppConfig {
         } else {
             text.parse::<DocumentMut>()?
         };
+        self.check_setup_baseline(&path, &document)?;
         for section in ["embedding", "chat"] {
-            if document.get(section).is_none_or(|item| !item.is_table()) {
+            if document.get(section).is_none() {
                 document[section] = Item::Table(Table::new());
             }
         }
@@ -1392,10 +1438,7 @@ impl AppConfig {
         // An automatic provisioning target is not a model preference.
         if let Some(pin) = chat_pin {
             let section = if device == "auto" { "gpu" } else { device };
-            if document["chat"]
-                .get(section)
-                .is_none_or(|item| !item.is_table())
-            {
+            if document["chat"].is_table() && document["chat"].get(section).is_none() {
                 document["chat"][section] = Item::Table(Table::new());
             }
             document["chat"][section]["model"] = value(pin);
@@ -1885,6 +1928,77 @@ mod tests {
     }
 
     #[test]
+    fn setup_rejects_competing_profile_edits_before_writing() {
+        use crate::routing_policy::ManualRoutingPreference::{Performance, PowerSaver};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("u-forge.toml");
+        for mode in [None, Some(Performance)] {
+            let mut baseline = AppConfig::default();
+            baseline.lemonade.hardware_profile_initialized = true;
+            baseline.chat.routing_preference = mode;
+            for edit in 0..8 {
+                std::fs::write(&path, toml::to_string(&baseline).unwrap()).unwrap();
+                let stale = AppConfig::load(&path).unwrap();
+                let mut other = stale.clone();
+                match edit {
+                    0 => other.chat.routing_preference = Some(PowerSaver),
+                    1 => other.chat.preferred_device = ChatDevice::Cpu,
+                    2 => other.chat.gpu.model = Some("new".into()),
+                    3 => other.chat.cpu.model = Some("cpu-pin".into()),
+                    4 => other.chat.reasoning_control = ReasoningControl::Reload,
+                    5 => other.embedding.high_quality_embedding = true,
+                    6 => other.models.default_gpu_runtime = GpuRuntimePreference::Vulkan,
+                    _ => other.embedding.standard.llamacpp_device = LlamaCppDevice::Disabled,
+                }
+                stale.persist_settings(&other).unwrap();
+                let before = std::fs::read(&path).unwrap();
+                assert!(
+                    stale
+                        .persist_lemonade_setup(
+                            false,
+                            ChatDevice::Gpu,
+                            Some("old"),
+                            ReasoningControl::Request
+                        )
+                        .is_err(),
+                    "{mode:?} edit {edit}"
+                );
+                assert_eq!(std::fs::read(&path).unwrap(), before);
+            }
+        }
+    }
+
+    #[test]
+    fn setup_keeps_inline_tables_narrow_and_protects_private_opt_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("u-forge.toml");
+        let save = |config: &AppConfig| {
+            config.persist_lemonade_setup(
+                false,
+                ChatDevice::Cpu,
+                Some("selected"),
+                ReasoningControl::Request,
+            )
+        };
+        save(&AppConfig::load(&path).unwrap()).unwrap();
+        let inline = "chat = { routing_preference = 'performance', gpu = { model = 'untouched' } }\nembedding = { gpu_weight = 47 }\n";
+        std::fs::write(&path, inline).unwrap();
+        save(&AppConfig::load(&path).unwrap()).unwrap();
+        let saved = AppConfig::load(&path).unwrap();
+        assert_eq!(saved.chat.cpu.model.as_deref(), Some("selected"));
+        assert_eq!(saved.chat.gpu.model.as_deref(), Some("untouched"));
+        assert_eq!(saved.embedding.gpu_weight, 47);
+        assert!(saved.chat.routing_preference.is_some());
+        let opted_in = format!(
+            "manual_routing_preference = 'power_saver'\n{}",
+            std::fs::read_to_string(&path).unwrap()
+        );
+        std::fs::write(&path, &opted_in).unwrap();
+        assert!(save(&saved).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), opted_in);
+    }
+
+    #[test]
     fn setup_persistence_preserves_comments_and_unknown_keys() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("config.toml");
@@ -1893,12 +2007,15 @@ mod tests {
             "# keep this comment\nunknown = 42\n\n[chat]\npreferred_device = \"cpu\"\n",
         )
         .unwrap();
-        // Persistence is a lossless TOML edit, independent of strict runtime
-        // deserialization (which intentionally rejects unknown config keys).
-        let config = AppConfig {
-            source_path: Some(path.clone()),
-            ..AppConfig::default()
+        // Match the known profile at each Save. An unrelated unknown key
+        // still survives even though full startup parsing would reject it.
+        let load_known = || {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let mut config = AppConfig::parse_profile(&text.replace("unknown = 42", "")).unwrap();
+            config.source_path = Some(path.clone());
+            config
         };
+        let config = load_known();
         let written = config
             .persist_lemonade_setup(
                 true,
@@ -1908,7 +2025,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(written, path);
-        config
+        load_known()
             .persist_lemonade_setup(false, ChatDevice::Auto, None, ReasoningControl::Reload)
             .unwrap();
         let text = std::fs::read_to_string(written).unwrap();

@@ -514,6 +514,7 @@ mod tests {
         let mut config = AppConfig::load(&tmp.path().join("config.toml")).unwrap();
         config.storage.db_path = tmp.path().join("db");
         config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Cpu;
+        config.persist_settings(&config).unwrap();
         let graph = Arc::new(KnowledgeGraph::with_storage_config(&config.storage).unwrap());
         let id = ObjectBuilder::location("Oldbeacon".into())
             .add_to_graph(&graph)
@@ -577,7 +578,11 @@ mod tests {
         view.update(cx, |view, cx| {
             view.do_provision_lemonade(
                 SetupRequested {
-                    chat_model: "Gemma-4-E4B-it-GGUF".into(),
+                    chat_model: crate::setup_panel::SetupChatTarget {
+                        id: "Gemma-4-E4B-it-GGUF".into(),
+                        recipe: "llamacpp".into(),
+                        checkpoint: "Gemma-4-E4B-it-GGUF".into(),
+                    },
                     chat_pin: None,
                     high_quality_embedding: true,
                     preferred_device: ChatDevice::Cpu,

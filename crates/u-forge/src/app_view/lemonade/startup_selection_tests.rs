@@ -59,7 +59,7 @@ async fn startup_pickers(
         assert!(Arc::ptr_eq(provider.gpu.as_ref().unwrap(), &manager));
     }
     let activation = activate_lemonade_capabilities(
-        connection.clone(),
+        early.clone(),
         catalog,
         Arc::new(config.clone()),
         StartupTimeline::default(),
@@ -90,6 +90,96 @@ async fn startup_profiles(
     startup_pickers(catalog, config)
         .await
         .map(|chat| chat.models[chat.preferred_idx].clone())
+}
+
+#[gpui::test]
+fn retrieval_delay_keeps_queued_chat_unless_newer_discovery_revokes_it(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update(crate::UiTheme::init);
+    let server = crate::startup_tests::FakeLemonade::configured();
+    for (mode, replaced) in [
+        ("performance", false),
+        ("power_saver", false),
+        ("performance", true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("u-forge.toml");
+        std::fs::write(&path, format!("[chat]\nrouting_preference = '{mode}'\n[embedding.standard]\nllamacpp_device = 'cpu'\n")).unwrap();
+        let view = server.desktop(&path, cx);
+        let (rt, connection, config) = view.update(cx, |view, _| {
+            (
+                view.state.tokio_rt.clone(),
+                view.state.lemonade_connection.clone().unwrap(),
+                view.state.app_config.clone(),
+            )
+        });
+        let metadata = rt
+            .block_on(super::discover_lemonade_metadata(
+                Some(connection.clone()),
+                None,
+                1,
+                StartupTimeline::default(),
+            ))
+            .unwrap();
+        let mut catalog = metadata.catalog.clone();
+        let early = view.update(cx, |view, cx| {
+            view.publish_catalog(catalog.clone(), cx);
+            view.chat_panel
+                .update(cx, |panel, _| panel.begin_rediscovery());
+            let early = view.apply_lemonade_metadata(metadata, cx);
+            view.chat_panel
+                .update(cx, |panel, cx| panel.queue_startup_turn(cx));
+            early
+        });
+        let gpu = early.provider.as_ref().unwrap().gpu.clone().unwrap();
+        // Simulate the provider taking 31s without a wall-clock sleep. No
+        // new launch may select from this same expired evidence.
+        catalog.topology_observation.expire_for_test();
+        view.update(cx, |view, _| {
+            view.state.lemonade_catalog = Some(catalog.clone())
+        });
+        assert!(
+            prepare_lemonade_chat(connection.clone(), &catalog, &config, gpu.clone())
+                .provider
+                .is_none()
+        );
+        let activation = rt
+            .block_on(activate_lemonade_capabilities(
+                early,
+                catalog,
+                config,
+                StartupTimeline::default(),
+            ))
+            .unwrap();
+        assert!(activation.queue.has_embedding());
+        let provider = activation
+            .chat
+            .provider
+            .as_ref()
+            .expect("lost the metadata-ready picker");
+        assert!(Arc::ptr_eq(provider.gpu.as_ref().unwrap(), &gpu));
+        if replaced {
+            let mut newer = rt
+                .block_on(LemonadeServerCatalog::discover_with_connection(connection))
+                .unwrap();
+            newer
+                .models
+                .iter_mut()
+                .find(|m| m.id == provider.model)
+                .unwrap()
+                .checkpoint = "replacement".into();
+            view.update(cx, |view, cx| view.publish_catalog(newer, cx));
+        }
+        view.update(cx, |view, cx| {
+            view.apply_lemonade_activation(activation, cx);
+            view.chat_panel.update(cx, |panel, cx| {
+                assert_eq!(panel.selected_chat_route().is_some(), !replaced);
+                panel.assert_startup_dispatch(!replaced, cx);
+            });
+        });
+        cx.run_until_parked();
+    }
 }
 
 #[tokio::test]

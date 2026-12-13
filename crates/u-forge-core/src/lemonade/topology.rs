@@ -148,7 +148,14 @@ impl TopologyObservation {
         self
     }
 
-    fn is_stale(&self) -> bool {
+    #[cfg(feature = "catalog-fixture")]
+    pub fn expire_for_test(&mut self) {
+        self.snapshot_started_at = Some(Instant::now() - MAX_SNAPSHOT_AGE - Duration::from_secs(1));
+    }
+
+    /// Whether discovery began long enough ago that its catalog evidence
+    /// must be refreshed, independently of the presence of inventory rows.
+    pub fn is_stale(&self) -> bool {
         self.snapshot_started_at
             .is_some_and(|start| start.elapsed() > MAX_SNAPSHOT_AGE)
     }

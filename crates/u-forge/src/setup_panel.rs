@@ -20,9 +20,52 @@ use crate::ui::components::Tooltip;
 use crate::ui::icons::{Icon, IconName, IconSize};
 use crate::ui::theme::UiTheme;
 
+/// A runnable fallback is not consent to download a different registration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SetupChatTarget {
+    pub(crate) id: String,
+    pub(crate) recipe: String,
+    pub(crate) checkpoint: String,
+}
+
+impl SetupChatTarget {
+    fn capture(catalog: &LemonadeServerCatalog, id: &str) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            !catalog.topology_observation.is_stale(),
+            "Chat choices expired. Recheck before saving Setup."
+        );
+        let mut models = catalog.models.iter().filter(|model| model.id == id);
+        let Some(model) = models.next() else {
+            anyhow::bail!("Selected chat model {id} is no longer listed. Recheck Setup.");
+        };
+        anyhow::ensure!(
+            models.next().is_none() && !id.trim().is_empty(),
+            "Ambiguous chat registration. Recheck Setup."
+        );
+        Ok(Self {
+            id: model.id.clone(),
+            recipe: model.recipe.clone(),
+            checkpoint: model.checkpoint.clone(),
+        })
+    }
+
+    pub(crate) fn validate(&self, catalog: &LemonadeServerCatalog) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            &Self::capture(catalog, &self.id)? == self,
+            "Selected chat registration changed. Recheck Setup."
+        );
+        if let SetupComponentState::Conflict(reason) =
+            u_forge_core::lemonade::chat_component_state(catalog, &self.id)
+        {
+            anyhow::bail!(reason);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct SetupRequested {
-    pub(crate) chat_model: String,
+    pub(crate) chat_model: SetupChatTarget,
     pub(crate) chat_pin: Option<String>,
     pub(crate) high_quality_embedding: bool,
     pub(crate) preferred_device: ChatDevice,
@@ -290,6 +333,17 @@ pub(crate) fn manual_setup_backend(
     let Some(mode) = chat.routing_preference else {
         return Ok(None);
     };
+    anyhow::ensure!(
+        catalog.topology().inventory_status()
+            == u_forge_core::lemonade::topology::InventoryStatus::Reported,
+        "Chat choices changed or expired. Recheck before saving Setup."
+    );
+    anyhow::ensure!(
+        !catalog.models.iter().any(|entry| entry.id == model
+            && !entry.downloaded
+            && entry.checkpoint.trim().is_empty()),
+        "No checkpoint was reported for this download. Recheck before saving Setup."
+    );
     let profiles = ChatProfiles::from_catalog(catalog, config);
     if let Some(profile) = profiles
         .resolve(mode, chat)
@@ -588,37 +642,41 @@ impl SetupPanel {
         false
     }
 
-    pub(crate) fn validate_manual_choice(
+    pub(crate) fn validate_choice(
         &self,
         catalog: &LemonadeServerCatalog,
-    ) -> Result<(), String> {
-        if let Some(mode) = self.config.chat.routing_preference {
-            let current = u_forge_core::lemonade::chat_selection::ChatProfiles::from_catalog(
-                catalog,
-                &self.config,
-            );
-            if self.catalog.base_url != catalog.base_url
-                || current.resolve(mode, &self.config.chat).profile != self.resolved_chat.as_ref()
-            {
-                return Err("Chat choices changed or expired. Recheck before saving Setup.".into());
-            }
-        }
-        Ok(())
-    }
-
-    fn setup_request(&mut self) -> Result<SetupRequested, String> {
-        let model = self
+    ) -> Result<SetupChatTarget, String> {
+        let id = &self
             .selected_model()
             .ok_or_else(|| {
                 self.chat_diagnostic.clone().unwrap_or_else(|| {
                     "No compatible chat models were reported by Lemonade.".into()
                 })
             })?
-            .id
-            .clone();
-        self.validate_manual_choice(&self.catalog)?;
-        manual_setup_backend(&self.config, &self.catalog, &model)
-            .map_err(|error| error.to_string())?;
+            .id;
+        let target = SetupChatTarget::capture(&self.catalog, id).map_err(|e| e.to_string())?;
+        target.validate(catalog).map_err(|e| e.to_string())?;
+        if self.catalog.base_url != catalog.base_url {
+            return Err("Lemonade server changed. Recheck Setup.".into());
+        }
+        if let Some(mode) = self.config.chat.routing_preference {
+            let current = u_forge_core::lemonade::chat_selection::ChatProfiles::from_catalog(
+                catalog,
+                &self.config,
+            );
+            if self.catalog.topology().inventory_status()
+                != u_forge_core::lemonade::topology::InventoryStatus::Reported
+                || current.resolve(mode, &self.config.chat).profile != self.resolved_chat.as_ref()
+            {
+                return Err("Chat choices changed or expired. Recheck before saving Setup.".into());
+            }
+        }
+        manual_setup_backend(&self.config, catalog, id).map_err(|e| e.to_string())?;
+        Ok(target)
+    }
+
+    pub(crate) fn setup_request(&mut self) -> Result<SetupRequested, String> {
+        let model = self.validate_choice(&self.catalog)?;
         if !self.confirm_action(ExternalAction::Provision) {
             return Err("External management will install backends and download models. Click again to confirm this action.".into());
         }
@@ -1820,6 +1878,148 @@ mod tests {
         }
     }
 
+    #[gpui::test]
+    fn conflicting_setup_saves_do_not_provision_or_change_the_running_profile(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use u_forge_core::routing_policy::ManualRoutingPreference::PowerSaver;
+        cx.update(UiTheme::init);
+        let server = crate::startup_tests::FakeLemonade::configured();
+        server.respond(
+            "/v1/system-info",
+            Some(serde_json::json!({
+                "devices": {"cpu": {"available": true}, "nvidia_gpu": [{"available": true}]},
+                "recipes": {"llamacpp": {"backends": {
+                    "cpu": {"state": "installed", "devices": ["cpu"]},
+                    "cuda": {"state": "installed", "devices": ["nvidia_gpu"]}
+                }}}
+            })),
+        );
+        for manual in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("u-forge.toml");
+            let mode = if manual {
+                "routing_preference = 'performance'"
+            } else {
+                ""
+            };
+            let initial =
+                format!("[chat]\n{mode}\n[embedding.standard]\nllamacpp_device = 'cpu'\n");
+            std::fs::write(&path, &initial).unwrap();
+            let view = server.desktop(&path, cx);
+            let panel = view.update(cx, |view, _| view.setup_panel.clone());
+            panel.update(cx, |panel, _| panel.cycle_device()); // Auto -> GPU
+            let original = AppConfig::load(&path).unwrap();
+            let mut other = original.clone();
+            if manual {
+                other.embedding.standard.llamacpp_device = LlamaCppDevice::Disabled;
+            } else {
+                other.chat.routing_preference = Some(PowerSaver);
+            }
+            original.persist_settings(&other).unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            let discoveries = server.request_count("/v1/models?show_all=true");
+            let save = |cx: &mut gpui::TestAppContext| {
+                // A real external request requires the second click.
+                panel.update(cx, |panel, cx| {
+                    panel.request_setup(cx);
+                    panel.request_setup(cx);
+                });
+                cx.run_until_parked();
+            };
+            save(cx);
+            assert!(panel.read_with(cx, |p, _| p.status.contains("changed on disk")));
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            assert_eq!(
+                server.request_count("/v1/models?show_all=true"),
+                discoveries
+            );
+            if manual {
+                // Restoring the baseline allows a narrow save, not a full
+                // settings rewrite or an in-session switch.
+                std::fs::write(&path, format!("{initial}\n[ui]\nfont_size = 19.0\n")).unwrap();
+                save(cx);
+                let saved = AppConfig::load(&path).unwrap();
+                assert_eq!(saved.chat.preferred_device, ChatDevice::Gpu);
+                assert_eq!(saved.ui.font_size, 19.);
+                assert!(!std::fs::read_to_string(&path).unwrap().contains("[models]"));
+                view.update(cx, |view, _| {
+                    assert_eq!(
+                        view.state.app_config.chat.preferred_device,
+                        ChatDevice::Auto
+                    );
+                    assert_eq!(
+                        view.state.management_status.as_deref(),
+                        Some("Provisioning complete. Restart to apply settings.")
+                    );
+                });
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn manual_setup_binds_missing_weights_even_when_the_fallback_does_not_change() {
+        use u_forge_core::routing_policy::ManualRoutingPreference::Performance;
+        let server = crate::startup_tests::FakeLemonade::configured();
+        let mut config = AppConfig::default();
+        config.chat.routing_preference = Some(Performance);
+        for fallback in [false, true] {
+            let mut catalog = LemonadeServerCatalog::discover_with_connection(server.connection())
+                .await
+                .unwrap();
+            if !fallback {
+                catalog.models.clear();
+            }
+            let mut target = chat_model("B", &["tool-calling"], false);
+            target.checkpoint = "original".into();
+            catalog.models.push(target);
+            let mut panel = SetupPanel::new(LemonadeOwnership::Embedded, &catalog, &config);
+            panel.choose_model(panel.chat_models.iter().position(|m| m.id == "B").unwrap());
+            assert_eq!(panel.resolved_chat.is_some(), fallback);
+            assert_eq!(
+                panel.setup_request().unwrap().chat_pin.as_deref(),
+                Some("B")
+            );
+            let mut unidentified = catalog.clone();
+            unidentified.models.last_mut().unwrap().checkpoint.clear();
+            let mut unknown = SetupPanel::new(LemonadeOwnership::Embedded, &unidentified, &config);
+            unknown.choose_model(
+                unknown
+                    .chat_models
+                    .iter()
+                    .position(|m| m.id == "B")
+                    .unwrap(),
+            );
+            assert!(unknown.setup_request().unwrap_err().contains("checkpoint"));
+            for change in 0..4 {
+                let mut changed = catalog.clone();
+                match change {
+                    0 => changed.models.last_mut().unwrap().checkpoint = "substitute".into(),
+                    1 => changed.models.last_mut().unwrap().recipe = "flm".into(),
+                    2 => {
+                        changed.models.pop();
+                    }
+                    _ => changed.models.push(changed.models.last().unwrap().clone()),
+                }
+                assert!(
+                    panel.validate_choice(&changed).is_err(),
+                    "fallback={fallback}, change={change}"
+                );
+            }
+            let mut expired = catalog.clone();
+            expired.topology_observation.expire_for_test();
+            assert!(
+                panel
+                    .validate_choice(&expired)
+                    .unwrap_err()
+                    .contains("expired")
+            );
+            panel.catalog = expired;
+            assert!(panel.setup_request().unwrap_err().contains("expired"));
+            assert!(panel.validate_choice(&catalog).is_err());
+        }
+    }
+
     #[tokio::test]
     async fn manual_setup_follows_downloaded_routes_without_pinning_fallbacks() {
         use u_forge_core::routing_policy::ManualRoutingPreference::{Performance, PowerSaver};
@@ -1843,11 +2043,11 @@ mod tests {
             config.chat.routing_preference = Some(mode);
             let mut panel = SetupPanel::new(LemonadeOwnership::Embedded, &catalog, &config);
             let request = panel.setup_request().unwrap();
-            assert_eq!(request.chat_model, "Gemma-4-E4B-it-GGUF");
+            assert_eq!(request.chat_model.id, "Gemma-4-E4B-it-GGUF");
             assert_eq!(request.preferred_device, ChatDevice::Auto);
             assert_eq!(request.chat_pin, None);
             assert_eq!(
-                manual_setup_backend(&config, &catalog, &request.chat_model)
+                manual_setup_backend(&config, &catalog, &request.chat_model.id)
                     .unwrap()
                     .as_deref(),
                 Some(backend)
@@ -1856,11 +2056,11 @@ mod tests {
             changed
                 .models
                 .iter_mut()
-                .find(|m| m.id == request.chat_model)
+                .find(|m| m.id == request.chat_model.id)
                 .unwrap()
                 .checkpoint
                 .push_str("-new");
-            assert!(panel.validate_manual_choice(&changed).is_err());
+            assert!(panel.validate_choice(&changed).is_err());
         }
 
         config.chat.gpu.model = Some("not-in-catalog".into());
@@ -1917,13 +2117,13 @@ mod tests {
         panel.cycle_device();
         catalog.models.push(chat_model("guest", &[], true));
         panel.refresh_catalog(&catalog);
-        assert_eq!(panel.setup_request().unwrap().chat_model, "guest");
+        assert_eq!(panel.setup_request().unwrap().chat_model.id, "guest");
         catalog.models.pop();
         panel.refresh_catalog(&catalog);
         assert!(panel.setup_request().is_err());
         panel.choose_model(0);
         let replacement = panel.setup_request().unwrap();
-        assert_eq!(replacement.chat_model, "fallback");
+        assert_eq!(replacement.chat_model.id, "fallback");
         assert_eq!(replacement.chat_pin.as_deref(), Some("fallback"));
     }
 
@@ -1985,7 +2185,7 @@ mod tests {
         assert!(auto.setup_request().is_err());
         auto.cycle_device(); // CPU
         assert_eq!(auto.chat_models.len(), 1);
-        assert_eq!(auto.setup_request().unwrap().chat_model, "existing");
+        assert_eq!(auto.setup_request().unwrap().chat_model.id, "existing");
         auto.config.chat.cpu.model = Some("gemma-4-E4B-it-Loom".into());
         auto.refresh_catalog(&catalog);
         assert!(
@@ -2086,7 +2286,7 @@ mod tests {
         let mut panel =
             SetupPanel::new(LemonadeOwnership::Embedded, &catalog, &AppConfig::default());
         assert_eq!(
-            panel.setup_request().unwrap().chat_model,
+            panel.setup_request().unwrap().chat_model.id,
             "gemma-4-E4B-it-Loom"
         );
         assert!(panel.is_complete());
@@ -2102,7 +2302,7 @@ mod tests {
         catalog.backends[0].state = "update_required".into();
         panel.refresh_catalog(&catalog);
         assert_eq!(
-            panel.setup_request().unwrap().chat_model,
+            panel.setup_request().unwrap().chat_model.id,
             "gemma-4-E4B-it-Loom"
         );
         assert!(!panel.is_complete());

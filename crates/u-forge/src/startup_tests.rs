@@ -134,7 +134,35 @@ impl FakeLemonade {
         self.max_in_flight.load(Ordering::Acquire)
     }
 
-    fn request_count(&self, path: &str) -> usize {
+    pub(crate) fn desktop(&self, path: &Path, cx: &mut TestAppContext) -> gpui::Entity<AppView> {
+        use gpui::AppContext;
+        let mut config = AppConfig::load(path).unwrap();
+        config.storage.db_path = path.with_extension("db");
+        let graph = Arc::new(KnowledgeGraph::with_storage_config(&config.storage).unwrap());
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let view = cx.new(|cx| {
+            AppView::new_profiled(
+                u_forge_graph_view::build_snapshot(&graph).unwrap(),
+                graph.clone(),
+                graph.get_schema_manager(),
+                config.data.import_file.clone(),
+                config.data.schema_dir.clone(),
+                Arc::new(config),
+                Arc::new(runtime),
+                StartupTimeline::default(),
+                Some(self.management_connection()),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        view
+    }
+
+    pub(crate) fn request_count(&self, path: &str) -> usize {
         self.requests
             .lock()
             .iter()

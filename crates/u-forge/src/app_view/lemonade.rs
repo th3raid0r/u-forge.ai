@@ -7,6 +7,7 @@ use crate::setup_panel::SetupRoles;
 
 mod provisioning;
 use provisioning::SetupSession;
+use u_forge_core::lemonade::chat_selection::{ChatProfile, ChatProfiles};
 
 #[cfg(test)]
 mod startup_selection_tests;
@@ -25,12 +26,33 @@ struct LemonadeActivation {
     chat: LemonadeChatActivation,
 }
 
+#[derive(Clone)]
 struct LemonadeChatActivation {
+    observed_at: Option<std::time::Instant>,
+    profile: Option<ChatProfile>,
     provider: Option<LemonadeChatProvider>,
     models: Vec<AvailableModel>,
     preferred_idx: usize,
     unavailable: String,
     runtime: Arc<LemonadeRuntime>,
+}
+
+impl LemonadeChatActivation {
+    // Only a newer observation can revoke the launch selection. Never
+    // redirect an already queued turn to a different model or checkpoint.
+    fn superseded(&self, catalog: &LemonadeServerCatalog, config: &AppConfig) -> bool {
+        let Some(mode) = config.chat.routing_preference else {
+            return false;
+        };
+        if catalog.base_url != self.runtime.connection().api_base() {
+            return true;
+        }
+        if catalog.topology().snapshot_started_at() <= self.observed_at {
+            return false;
+        }
+        let profiles = ChatProfiles::from_catalog(catalog, config);
+        profiles.resolve(mode, &config.chat).profile != self.profile.as_ref()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,32 +196,32 @@ fn prepare_lemonade_chat(
     gpu_manager: Arc<GpuResourceManager>,
 ) -> LemonadeChatActivation {
     let selector = ModelSelector::new(catalog, &app_config.models, &app_config.embedding);
-    let (all_llm, preferred_idx, selection_diagnostic) = if let Some(mode) =
-        app_config.chat.routing_preference
-    {
-        // Bind one complete profile for both direct chat and Rig. In particular
-        // don't let an unrestricted picker bypass a deferred Saver decision.
-        let profiles =
-            u_forge_core::lemonade::chat_selection::ChatProfiles::from_catalog(catalog, app_config);
-        let selection = profiles.resolve(mode, &app_config.chat);
-        let selected = selection
-            .profile
-            .and_then(|profile| profile.selected_model(&selector));
-        let diagnostic = if selection.profile.is_some() && selected.is_none() {
-            "Chat profile changed. Reconnect to refresh the catalog."
+    let mut profile = None;
+    let (all_llm, preferred_idx, selection_diagnostic) =
+        if let Some(mode) = app_config.chat.routing_preference {
+            // Bind one complete profile for both direct chat and Rig. In particular
+            // don't let an unrestricted picker bypass a deferred Saver decision.
+            let profiles = ChatProfiles::from_catalog(catalog, app_config);
+            let selection = profiles.resolve(mode, &app_config.chat);
+            profile = selection.profile.cloned();
+            let selected = selection
+                .profile
+                .and_then(|profile| profile.selected_model(&selector));
+            let diagnostic = if selection.profile.is_some() && selected.is_none() {
+                "Chat profile changed. Reconnect to refresh the catalog."
+            } else {
+                selection.reason
+            };
+            (
+                selected.into_iter().collect(),
+                0,
+                Some(format!("{}: {diagnostic}", mode.label())),
+            )
         } else {
-            selection.reason
+            let models = selector.chat_picker_models(&app_config.chat.preferred_device);
+            let (index, diagnostic) = preferred_chat(&models, catalog, &app_config.chat);
+            (models, index, diagnostic)
         };
-        (
-            selected.into_iter().collect(),
-            0,
-            Some(format!("{}: {diagnostic}", mode.label())),
-        )
-    } else {
-        let models = selector.chat_picker_models(&app_config.chat.preferred_device);
-        let (index, diagnostic) = preferred_chat(&models, catalog, &app_config.chat);
-        (models, index, diagnostic)
-    };
     let models = all_llm
         .iter()
         .enumerate()
@@ -255,6 +277,8 @@ fn prepare_lemonade_chat(
         .collect::<Vec<_>>();
     let provider = picker_provider(&connection, all_llm.get(preferred_idx), gpu_manager);
     LemonadeChatActivation {
+        observed_at: catalog.topology().snapshot_started_at(),
+        profile,
         provider,
         models,
         preferred_idx,
@@ -264,12 +288,15 @@ fn prepare_lemonade_chat(
     }
 }
 
+// Carry the exact metadata-ready picker and shared GPU manager across provider
+// awaits. A slow load must not turn one launch into a second, expired selection.
 async fn activate_lemonade_capabilities(
-    connection: Arc<LemonadeConnection>,
+    chat: LemonadeChatActivation,
     catalog: LemonadeServerCatalog,
     app_config: Arc<AppConfig>,
     startup: StartupTimeline,
 ) -> anyhow::Result<LemonadeActivation> {
+    let connection = chat.runtime.connection().clone();
     let selector = {
         let _phase = startup.phase("lemonade_model_selection");
         ModelSelector::new(&catalog, &app_config.models, &app_config.embedding)
@@ -301,7 +328,11 @@ async fn activate_lemonade_capabilities(
         build_specs.push((selected, Capability::Reranking, 100));
     }
 
-    let gpu_manager = GpuResourceManager::new();
+    let gpu_manager = chat
+        .provider
+        .as_ref()
+        .and_then(|p| p.gpu.clone())
+        .unwrap_or_else(GpuResourceManager::new);
     let mut providers = Vec::new();
     // Lemonade's residency limit is per model type and may be one. Build every
     // standard embedding provider in selection order before HQ construction so
@@ -352,7 +383,6 @@ async fn activate_lemonade_capabilities(
         None
     };
 
-    let chat = prepare_lemonade_chat(connection, &catalog, &app_config, gpu_manager);
     tracing::debug!(
         llm_count = chat.models.len(),
         preferred_idx = chat.preferred_idx,
@@ -644,35 +674,41 @@ impl AppView {
             return;
         }
         let manual = next_config.chat.routing_preference.is_some();
-        let save = if manual {
-            // Keep Setup on the same restart boundary. In particular neither
-            // the early embedding callback nor completion may hot-apply a pin.
-            let mut draft = (*next_config).clone();
-            draft.embedding.high_quality_embedding = request.high_quality_embedding;
-            draft.chat.preferred_device = request.preferred_device.clone();
-            draft.chat.reasoning_control = request.reasoning_control;
-            if let Some(pin) = &request.chat_pin {
-                draft.chat.active_device_config_mut().model = Some(pin.clone());
+        let save = (|| -> anyhow::Result<()> {
+            anyhow::ensure!(
+                !manual || self.settings_view.is_none(),
+                "Close Settings before saving Setup."
+            );
+            let selected = self
+                .setup_panel
+                .read(cx)
+                .validate_choice(&catalog)
+                .map_err(anyhow::Error::msg)?;
+            anyhow::ensure!(
+                selected == request.chat_model && connection.api_base() == catalog.base_url,
+                "Chat selection changed. Recheck Setup."
+            );
+            // Both modes edit only Setup fields and compare against the launch
+            // profile under the same lock, before starting any management jobs.
+            next_config.persist_lemonade_setup(
+                request.high_quality_embedding,
+                request.preferred_device.clone(),
+                request.chat_pin.as_deref(),
+                request.reasoning_control,
+            )?;
+            if manual {
+                // Never hot-apply the draft from either provisioning callback.
+                let mut draft = (*next_config).clone();
+                draft.embedding.high_quality_embedding = request.high_quality_embedding;
+                draft.chat.preferred_device = request.preferred_device.clone();
+                draft.chat.reasoning_control = request.reasoning_control;
+                if let Some(pin) = &request.chat_pin {
+                    draft.chat.active_device_config_mut().model = Some(pin.clone());
+                }
+                self.saved_for_restart = Some(draft);
             }
-            if self.settings_view.is_some() {
-                Err(anyhow::anyhow!("Close Settings before saving Setup."))
-            } else if let Err(error) = self.setup_panel.read(cx).validate_manual_choice(&catalog) {
-                Err(anyhow::Error::msg(error))
-            } else {
-                crate::setup_panel::manual_setup_backend(&draft, &catalog, &request.chat_model)
-                    .and_then(|_| next_config.persist_settings(&draft))
-                    .map(|_| self.saved_for_restart = Some(draft))
-            }
-        } else {
-            next_config
-                .persist_lemonade_setup(
-                    request.high_quality_embedding,
-                    request.preferred_device.clone(),
-                    request.chat_pin.as_deref(),
-                    request.reasoning_control,
-                )
-                .map(|_| ())
-        };
+            Ok(())
+        })();
         if let Err(error) = save {
             self.setup_panel.update(cx, |panel, cx| {
                 panel.set_busy(false, format!("Could not save setup choices: {error}"));
@@ -880,34 +916,32 @@ impl AppView {
             let effective_config = Arc::new(effective_config);
             let metadata_for_ui = metadata.clone();
             let config_for_ui = effective_config.clone();
-            if this
-                .update(cx, move |view: &mut AppView, cx| {
-                    if view.lemonade_init_generation != generation {
-                        return;
+            let Ok(Some(chat)) = this.update(cx, move |view: &mut AppView, cx| {
+                if view.lemonade_init_generation != generation {
+                    return None;
+                }
+                if profile_changed {
+                    view.state.apply_inference_config(config_for_ui.clone());
+                    if !pending && let Some(settings) = &view.settings_view {
+                        settings.update(cx, |settings, cx| {
+                            settings.sync_hardware_profile(
+                                &config_for_ui.chat,
+                                &metadata_for_ui.catalog,
+                                cx,
+                            )
+                        });
                     }
-                    if profile_changed {
-                        view.state.apply_inference_config(config_for_ui.clone());
-                        if !pending && let Some(settings) = &view.settings_view {
-                            settings.update(cx, |settings, cx| {
-                                settings.sync_hardware_profile(
-                                    &config_for_ui.chat,
-                                    &metadata_for_ui.catalog,
-                                    cx,
-                                )
-                            });
-                        }
-                    } else {
-                        view.state.app_config = config_for_ui.clone();
-                    }
-                    view.search_panel
-                        .update(cx, |panel, _cx| panel.set_app_config(config_for_ui.clone()));
-                    view.apply_lemonade_metadata(metadata_for_ui, cx);
-                    view.lemonade_init_state = LemonadeInitState::CapabilitiesLoading;
-                })
-                .is_err()
-            {
+                } else {
+                    view.state.app_config = config_for_ui.clone();
+                }
+                view.search_panel
+                    .update(cx, |panel, _cx| panel.set_app_config(config_for_ui.clone()));
+                let chat = view.apply_lemonade_metadata(metadata_for_ui, cx);
+                view.lemonade_init_state = LemonadeInitState::CapabilitiesLoading;
+                Some(chat)
+            }) else {
                 return;
-            }
+            };
             if startup.should_exit_after(StartupMilestone::LemonadeMetadataReady) {
                 return;
             }
@@ -915,14 +949,13 @@ impl AppView {
             let activation_runtime = tokio_rt;
             let activation_config = effective_config;
             let activation_timeline = startup.clone();
-            let activation_connection = metadata.connection.clone();
-            let activation_catalog = metadata.catalog.clone();
+            let activation_catalog = metadata.catalog;
             let activation_result = cx
                 .background_executor()
                 .spawn(
                     async move {
                         activation_runtime.block_on(activate_lemonade_capabilities(
-                            activation_connection,
+                            chat,
                             activation_catalog,
                             activation_config,
                             activation_timeline,
@@ -992,8 +1025,13 @@ impl AppView {
                         let catalog =
                             LemonadeServerCatalog::discover_with_connection(connection.clone())
                                 .await?;
-                        activate_lemonade_capabilities(connection, catalog, app_config, startup)
-                            .await
+                        let chat = prepare_lemonade_chat(
+                            connection,
+                            &catalog,
+                            &app_config,
+                            GpuResourceManager::new(),
+                        );
+                        activate_lemonade_capabilities(chat, catalog, app_config, startup).await
                     })
                 })
                 .await;
@@ -1058,7 +1096,11 @@ impl AppView {
         .detach();
     }
 
-    fn apply_lemonade_metadata(&mut self, metadata: LemonadeMetadata, cx: &mut Context<Self>) {
+    fn apply_lemonade_metadata(
+        &mut self,
+        metadata: LemonadeMetadata,
+        cx: &mut Context<Self>,
+    ) -> LemonadeChatActivation {
         let _phase = self.startup.phase("lemonade_metadata_ui_apply");
         self.state.embedded_lemonade = metadata.embedded;
         if self._lemonade_signal_task.is_none()
@@ -1083,13 +1125,13 @@ impl AppView {
             &self.state.app_config,
             GpuResourceManager::new(),
         );
-        if let Some(provider) = chat.provider {
+        if let Some(provider) = chat.provider.clone() {
             self.chat_panel.update(cx, |panel, cx| {
                 panel.set_provider(
                     provider,
-                    chat.models,
+                    chat.models.clone(),
                     chat.preferred_idx,
-                    chat.runtime,
+                    chat.runtime.clone(),
                     self.state.app_config.chat.reasoning_control,
                 );
                 panel.begin_capability_initialization();
@@ -1150,6 +1192,7 @@ impl AppView {
         {
             cx.quit();
         }
+        chat
     }
 
     fn apply_lemonade_activation(
@@ -1161,8 +1204,14 @@ impl AppView {
         let LemonadeActivation {
             queue,
             hq_queue,
-            chat,
+            mut chat,
         } = activation;
+        if let Some(catalog) = &self.state.lemonade_catalog
+            && chat.superseded(catalog, &self.state.app_config)
+        {
+            chat.provider = None;
+            chat.unavailable = "Chat selection changed. Reconnect to refresh the catalog.".into();
+        }
         let has_embedding =
             queue.has_embedding() || hq_queue.as_ref().is_some_and(|queue| queue.has_embedding());
         self.state
@@ -1386,9 +1435,12 @@ async fn provision_lemonade(
                 Some(u_forge_core::LlamaCppDevice::Disabled) => Vec::new(),
                 None => Vec::new(),
             };
-            session.ensure_backend(&recipe, &preference, false).await?;
+            if session.ensure_backend(&recipe, &preference, false).await? {
+                request.chat_model.validate(&session.catalog)?;
+            }
         }
         if session.pull_component(component, false).await? {
+            request.chat_model.validate(&session.catalog)?;
             jobs_started += 1;
         }
         if Some(index) == readiness_index
