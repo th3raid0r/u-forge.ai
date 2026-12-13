@@ -36,12 +36,12 @@ than waiting with a parent reservation. The driver must check residency under
 admission and revalidate its chat profile before reuse.
 
 Adapter outcomes distinguish confirmed quiescence, confirmed not sent, and
-uncertainty, independent of the client result. The boundary is conservative:
-once it calls the attempt factory, cancellation or task drop is ambiguous
-unless the adapter has already established quiescence or reported `NotSent`.
-The claim turns into a fence before waking conflicting work. The adapter gets
-an opaque recovery handle before each attempt and must retain it with that
-attempt's transport identity when sending, including activation. The owner
+uncertainty, independent of the client result. The generic admission helpers
+conservatively arm at the attempt factory; the staged transport below arms
+only at dispatch eligibility. If an armed attempt ends or is dropped without
+trusted evidence, the claim becomes a fence before conflicting work can enter.
+The adapter gets an opaque recovery handle at arming and must retain it with
+that attempt's transport identity when sending, including activation. The owner
 retains fences across rebuilds. Recovery must use that handle after correlated
 backend completion, validated idle, or proven teardown of the affected serving
 tree. There is no fence discovery or clear by scope. An old handle cannot clear
@@ -71,16 +71,25 @@ serializes unverified hosts and aliases and also propagates an unresolved
 fence across them. It does not coordinate other clients or processes.
 
 The private owned transport driver now exercises that context for one
-exclusive exchange. Before possible dispatch it can cancel read-only
-preparation and report `NotSent`. From the first poll of the exchange its
-route adapter must return trusted terminal evidence or an uncertain outcome;
-the client result is not that evidence. On cancellation or receiver drop the
+exclusive exchange. Read-only preparation and any known local first-send wait
+hold the reservation without arming an attempt. Cancellation, receiver drop,
+panic or runtime task drop there releases the reservation; there is no exchange
+to drain or fence. Readiness yields a dispatch factory. A short permit orders
+the explicit possibly-sent transition with cancellation, and the driver checks
+that the result receiver is still open at handoff. Neither the admission lock
+nor the permit is held through transport calls or polls.
+
+From that handoff, opaque dispatch may have sent even in its synchronous
+factory. The adapter must establish trusted terminal evidence; neither a
+logical result nor first poll is proof. On cancellation or receiver drop the
 owned driver retains the execution claim, signals the adapter to stop publishing
 (including blocked sends), and continues polling the same exchange for up to
-five seconds. This bound is only for cleanup, not a provider timeout. The
-logical caller does not join the drain. No later request, retry, result
-publication or graph write belongs in the drain. An unconfirmed terminal or
-expired drain installs the exact-attempt fence before competing work can enter.
+five seconds for a cooperatively polled exchange. This is a cleanup bound,
+not a provider timeout. The logical caller does not join the drain. Cleanup
+never polls a known local first-send barrier, starts a replacement request or
+retry, publishes a result, or writes to the graph. An unconfirmed terminal,
+expired drain, panic or task drop
+after arming installs the exact-attempt fence before competing work can enter.
 
 Transport adapters must correlate completion with the exact on-wire exchange
 and retain its recovery handle at dispatch. A fully torn-down **owned**

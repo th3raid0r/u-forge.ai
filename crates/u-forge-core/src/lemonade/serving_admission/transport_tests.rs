@@ -6,6 +6,11 @@ use super::*;
 use crate::lemonade::{
     LemonadeConnection, LemonadeOwnership, LemonadeTimeouts, topology::FabricClaim,
 };
+use crate::queue::admission::AttemptOutcome;
+
+fn dispatch_ready<D>(dispatch: D) -> std::future::Ready<InferenceResult<D>> {
+    std::future::ready(Ok(dispatch))
+}
 
 fn serving() -> ServingAdmission {
     let connection = LemonadeConnection::with_credentials(
@@ -47,7 +52,9 @@ async fn cancellation_during_preparation_is_not_sent() {
                     preparing.send(()).unwrap();
                     // The prepare future is still pending and no wire factory exists.
                     pending::<()>().await;
-                    Ok(|_| async { panic!("pre-send cancellation must not dispatch") })
+                    Ok(dispatch_ready(|_| async {
+                        panic!("pre-send cancellation must not dispatch")
+                    }))
                 })
                 .await
         }
@@ -63,15 +70,223 @@ async fn cancellation_during_preparation_is_not_sent() {
 async fn cancellation_between_preparation_and_dispatch_does_not_start_drain() {
     let serving = serving();
     let token = CancellationToken::new();
-    let prepared_token = token.clone();
+    let ready_token = token.clone();
     let result: InferenceResult<()> = serving
         .run_exclusive_transport(&token, || async move {
-            prepared_token.cancel();
-            Ok(|_| async { panic!("an unpolled exchange must not start during cleanup") })
+            Ok(async move {
+                // Select already polled cancellation. The dispatch gate must
+                // still see cancellation by the time readiness yields the factory.
+                ready_token.cancel();
+                Ok(|_| -> std::future::Ready<WireOutcome<()>> {
+                    panic!("an ineligible dispatch factory must not be called")
+                })
+            })
         })
         .await;
     assert!(matches!(result, Err(InferenceError::Cancelled)));
     assert!(probe(&serving).await.is_ok());
+}
+
+#[tokio::test]
+async fn cancellation_cannot_send_after_local_readiness_opens() {
+    let serving = serving();
+    let token = CancellationToken::new();
+    let (waiting, waiting_for_send) = oneshot::channel();
+    let (ready, send_ready) = oneshot::channel();
+    let (sent, mut on_wire) = oneshot::channel();
+    let job = tokio::spawn({
+        let serving = serving.clone();
+        let token = token.clone();
+        async move {
+            serving
+                .run_exclusive_transport(&token, || async move {
+                    // This is the exchange's local send-readiness barrier,
+                    // after prepare. It does not hand off a dispatch factory yet.
+                    Ok(async move {
+                        waiting.send(()).unwrap();
+                        send_ready.await.unwrap();
+                        Ok(|_: OnWire| async move {
+                            sent.send(()).unwrap();
+                            WireOutcome::TrustedCompletion(Ok(()))
+                        })
+                    })
+                })
+                .await
+        }
+    });
+    waiting_for_send.await.unwrap();
+    token.cancel();
+    assert!(matches!(job.await.unwrap(), Err(InferenceError::Cancelled)));
+    // Open the first-send barrier only after observing logical cancellation.
+    // A correct driver might already have dropped the readiness receiver.
+    let _ = ready.send(());
+    assert!(probe(&serving).await.is_ok());
+    assert_eq!(
+        on_wire.try_recv(),
+        Err(oneshot::error::TryRecvError::Closed)
+    );
+}
+
+#[tokio::test]
+async fn preparation_panic_releases_a_reserved_claim() {
+    let serving = serving();
+    let (preparing, entered) = oneshot::channel();
+    let (unwind, panic_now) = oneshot::channel();
+    let job = tokio::spawn({
+        let serving = serving.clone();
+        async move {
+            let result: InferenceResult<()> = serving
+                .run_exclusive_transport(&CancellationToken::new(), || async move {
+                    preparing.send(()).unwrap();
+                    if panic_now.await.is_ok() {
+                        panic!("panic during preparation");
+                    }
+                    Ok(dispatch_ready(|_| async {
+                        panic!("preparation must not dispatch")
+                    }))
+                })
+                .await;
+            result
+        }
+    });
+    entered.await.unwrap();
+    let replacement = probe(&serving);
+    tokio::pin!(replacement);
+    assert!(poll!(replacement.as_mut()).is_pending());
+    unwind.send(()).unwrap();
+    assert!(matches!(
+        job.await.unwrap(),
+        Err(InferenceError::WorkerDropped)
+    ));
+    assert!(replacement.await.is_ok());
+}
+
+#[test]
+fn runtime_drop_during_preparation_releases_a_reserved_claim() {
+    let serving = serving();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let (preparing, entered) = oneshot::channel();
+    let job = runtime.spawn({
+        let serving = serving.clone();
+        async move {
+            let result: InferenceResult<()> = serving
+                .run_exclusive_transport(&CancellationToken::new(), || async move {
+                    preparing.send(()).unwrap();
+                    pending::<()>().await;
+                    Ok(dispatch_ready(|_| async {
+                        panic!("preparation must not dispatch")
+                    }))
+                })
+                .await;
+            result
+        }
+    });
+    runtime.block_on(entered).unwrap();
+    let replacement = probe(&serving);
+    tokio::pin!(replacement);
+    runtime.block_on(async { assert!(poll!(replacement.as_mut()).is_pending()) });
+    drop(runtime);
+
+    let fresh_runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    fresh_runtime.block_on(async {
+        assert!(job.await.unwrap_err().is_cancelled());
+        assert!(replacement.await.is_ok());
+    });
+}
+
+async fn cannot_enter_provider(serving: &ServingAdmission) -> InferenceResult<()> {
+    serving
+        .owner()
+        .run_exclusive(serving.claim(), &CancellationToken::new(), |_| async {
+            panic!("a possibly-sent attempt must fence before competing provider entry")
+        })
+        .await
+}
+
+#[tokio::test]
+async fn panic_after_dispatch_fences_before_provider_entry() {
+    let serving = serving();
+    let (sent, on_wire) = oneshot::channel();
+    let (unwind, panic_now) = oneshot::channel();
+    let job = tokio::spawn({
+        let serving = serving.clone();
+        async move {
+            let result: InferenceResult<()> = serving
+                .run_exclusive_transport(&CancellationToken::new(), || async move {
+                    Ok(dispatch_ready(|wire: OnWire| {
+                        // An opaque adapter can dispatch in its factory, before
+                        // the first poll of its returned exchange.
+                        assert!(sent.send(wire.recovery).is_ok());
+                        async move {
+                            panic_now.await.unwrap();
+                            panic!("panic after dispatch")
+                        }
+                    }))
+                })
+                .await;
+            result
+        }
+    });
+    let recovery = on_wire.await.unwrap();
+    assert!(!recovery.confirm_quiescent()); // evidence before fencing is not a reset
+    let replacement = cannot_enter_provider(&serving);
+    tokio::pin!(replacement);
+    assert!(poll!(replacement.as_mut()).is_pending());
+    unwind.send(()).unwrap();
+    assert!(matches!(
+        job.await.unwrap(),
+        Err(InferenceError::WorkerDropped)
+    ));
+    assert!(matches!(
+        replacement.await,
+        Err(InferenceError::FabricUncertain)
+    ));
+    assert!(recovery.confirm_quiescent()); // correlated mock evidence
+    assert!(probe(&serving).await.is_ok());
+}
+
+#[test]
+fn runtime_drop_after_dispatch_fences_before_provider_entry() {
+    let serving = serving();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let (sent, on_wire) = oneshot::channel();
+    let job = runtime.spawn({
+        let serving = serving.clone();
+        async move {
+            serving
+                .run_exclusive_transport(&CancellationToken::new(), || async move {
+                    Ok(dispatch_ready(|wire: OnWire| async move {
+                        assert!(sent.send(wire.recovery).is_ok());
+                        pending::<WireOutcome<()>>().await
+                    }))
+                })
+                .await
+        }
+    });
+    let recovery = runtime.block_on(on_wire).unwrap();
+    let replacement = cannot_enter_provider(&serving);
+    tokio::pin!(replacement);
+    runtime.block_on(async { assert!(poll!(replacement.as_mut()).is_pending()) });
+    drop(runtime);
+
+    let fresh_runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    fresh_runtime.block_on(async {
+        assert!(job.await.unwrap_err().is_cancelled());
+        assert!(matches!(
+            replacement.await,
+            Err(InferenceError::FabricUncertain)
+        ));
+        assert!(recovery.confirm_quiescent());
+        assert!(probe(&serving).await.is_ok());
+    });
 }
 
 #[tokio::test(start_paused = true)]
@@ -87,14 +302,14 @@ async fn logical_cancel_returns_while_owned_drain_blocks_a_replacement() {
         async move {
             serving
                 .run_exclusive_transport(&token, || async move {
-                    Ok(|wire: OnWire| async move {
+                    Ok(dispatch_ready(|wire: OnWire| async move {
                         sent.send(()).unwrap();
                         // Model a blocked publication that only ends in drain mode.
                         wire.discard_output.cancelled().await;
                         discarding.send(()).unwrap();
                         backend_terminal.await.unwrap();
                         WireOutcome::TrustedCompletion(Ok(42))
-                    })
+                    }))
                 })
                 .await
         }
@@ -131,14 +346,14 @@ async fn receiver_drop_bounds_drain_and_stale_evidence_cannot_clear_new_fence() 
         async move {
             serving
                 .run_exclusive_transport(&CancellationToken::new(), || async move {
-                    Ok(|wire: OnWire| async move {
+                    Ok(dispatch_ready(|wire: OnWire| async move {
                         let _transport = TransportDrop(Some(drop_signal));
                         assert!(sent.send(wire.recovery).is_ok());
                         wire.discard_output.cancelled().await;
                         discarding.send(()).unwrap();
                         // Stopped forwarding; fake backend work is still live.
                         pending::<WireOutcome<()>>().await
-                    })
+                    }))
                 })
                 .await
         }
@@ -165,11 +380,11 @@ async fn receiver_drop_bounds_drain_and_stale_evidence_cannot_clear_new_fence() 
     let (sent, on_wire) = oneshot::channel();
     let result: InferenceResult<()> = serving
         .run_exclusive_transport(&CancellationToken::new(), || async move {
-            Ok(|wire: OnWire| async move {
+            Ok(dispatch_ready(|wire: OnWire| async move {
                 assert!(sent.send(wire.recovery).is_ok());
                 // A proxy disconnect is not backend completion.
                 WireOutcome::Uncertain(InferenceError::WorkerDropped)
-            })
+            }))
         })
         .await;
     assert!(matches!(result, Err(InferenceError::WorkerDropped)));
@@ -188,11 +403,11 @@ async fn a_trusted_terminal_error_releases_the_claim() {
     let serving = serving();
     let result: InferenceResult<()> = serving
         .run_exclusive_transport(&CancellationToken::new(), || async {
-            Ok(|_| async {
+            Ok(dispatch_ready(|_| async {
                 WireOutcome::TrustedCompletion(Err(InferenceError::provider(
                     "backend rejected request",
                 )))
-            })
+            }))
         })
         .await;
     assert!(matches!(result, Err(InferenceError::ProviderFailed { .. })));

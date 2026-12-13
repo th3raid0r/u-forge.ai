@@ -198,6 +198,12 @@ impl CancellationToken {
         Ok(permit)
     }
 
+    /// Order the possibly-sent transition with cancellation. Release immediately
+    /// after arming the attempt, before calling or polling the transport.
+    pub(crate) fn dispatch_permit(&self) -> InferenceResult<parking_lot::MutexGuard<'_, ()>> {
+        self.publication_permit()
+    }
+
     #[cfg(test)]
     pub(crate) fn publication_locked(&self) -> bool {
         self.state.publication.try_lock().is_none()
