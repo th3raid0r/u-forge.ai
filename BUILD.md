@@ -136,7 +136,9 @@ Run inside a loopback-only network namespace when available (for example,
 `unshare -Urn sh -ec 'ip link set lo up; make test-owned-chat'`). The fixture
 disables the backend watchdog so it cannot send probe traffic during the
 drain observation, and pauses only its private llama-server child via a Linux
-pidfd. This is an opt-in staged-route proof, not a replacement for `make test`.
+pidfd. It also proves one real model-emitted `search_hybrid` call, awaited FTS,
+and a result-bearing continuation on the same private CPU child. This is an
+opt-in wire proof, not native Rig or a replacement for `make test`.
 
 ### Private owned Vulkan chat proof (Strix Halo)
 

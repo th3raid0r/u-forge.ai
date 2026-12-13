@@ -265,8 +265,8 @@ impl StagedDirectChat {
     }
 }
 
-// A direct, single-choice completion is currently the only supported wire
-// proof. Rig must not synthesize this handoff from its observable events.
+// Logical output is not the handoff. The pinned wire exchange and same-child
+// confirmation together can acknowledge a turn.
 #[allow(clippy::too_many_arguments)]
 async fn route_turn<T>(
     runtime: &LemonadeRuntime,
@@ -278,6 +278,34 @@ async fn route_turn<T>(
     body: serde_json::Value,
     sink: WeakChatEventSink,
 ) -> InferenceResult<()> {
+    route_chat_exchange(
+        runtime,
+        profile,
+        trust,
+        client,
+        session,
+        proof,
+        |discard_output| {
+            stream_exchange(client, body, sink, discard_output, || {
+                trust.check_before_output(proof)
+            })
+        },
+    )
+    .await
+}
+
+async fn route_chat_exchange<T, U, F>(
+    runtime: &LemonadeRuntime,
+    profile: &DirectProfile,
+    trust: &DirectTrust,
+    client: &LemonadeHttpClient,
+    session: &mut OwnedTransport<'_, T>,
+    proof: Option<&trust::BoundBackend>,
+    exchange: impl FnOnce(tokio_util::sync::CancellationToken) -> F,
+) -> InferenceResult<U>
+where
+    F: std::future::Future<Output = WireOutcome<U>>,
+{
     let service = Instant::now();
     let result = session
         .exchange_chat_turn(|wire| async {
@@ -293,10 +321,7 @@ async fn route_turn<T>(
             runtime.set_direct_model(Some(profile.model()));
             runtime.set_direct_profile(Some(profile.key().clone()));
             trust.retain_recovery(recovery);
-            let outcome = stream_exchange(client, body, sink, discard_output, || {
-                trust.check_before_output(proof)
-            })
-            .await;
+            let outcome = exchange(discard_output).await;
             if matches!(outcome, WireOutcome::TrustedCompletion(_)) {
                 // The SSE protocol is only terminal for this same route. A
                 // crash/reload or differing child is not evidence after SSE.
@@ -316,6 +341,36 @@ async fn route_turn<T>(
     result
 }
 
+const CANONICAL_DONE: &[u8] = b"data: [DONE]\n\n";
+
+async fn open_chat_stream(
+    client: &LemonadeHttpClient,
+    body: &serde_json::Value,
+    deadline: tokio::time::Instant,
+) -> anyhow::Result<reqwest::Response> {
+    let response = tokio::time::timeout_at(deadline, client.post_stream("/chat/completions", body))
+        .await
+        .context("Lemonade first token timeout waiting for headers")??;
+    let headers = response.headers();
+    let transfer_encodings = headers.get_all(header::TRANSFER_ENCODING);
+    let mut encodings = transfer_encodings.iter();
+    // Checking only the first field can disagree with the HTTP decoder
+    // and mistake close-delimited EOF for a complete chunked response.
+    ensure!(
+        response.status() == StatusCode::OK
+            && response.version() == Version::HTTP_11
+            && encodings.next().is_some_and(|value| value == "chunked")
+            && encodings.next().is_none()
+            && !headers.contains_key(header::CONTENT_LENGTH)
+            && headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.split(';').next() == Some("text/event-stream")),
+        "unverified Lemonade chat response framing"
+    );
+    Ok(response)
+}
+
 async fn stream_exchange(
     client: &LemonadeHttpClient,
     body: serde_json::Value,
@@ -326,28 +381,7 @@ async fn stream_exchange(
     let result = async {
         let timeouts = client.connection().timeouts();
         let deadline = tokio::time::Instant::now() + timeouts.first_token;
-        let response =
-            tokio::time::timeout_at(deadline, client.post_stream("/chat/completions", &body))
-                .await
-                .context("Lemonade first token timeout waiting for headers")??;
-        let headers = response.headers();
-        let transfer_encodings = headers.get_all(header::TRANSFER_ENCODING);
-        let mut encodings = transfer_encodings.iter();
-        // Checking only the first field can disagree with the HTTP decoder
-        // and mistake close-delimited EOF for a complete chunked response.
-        ensure!(
-            response.status() == StatusCode::OK
-                && response.version() == Version::HTTP_11
-                && encodings.next().is_some_and(|value| value == "chunked")
-                && encodings.next().is_none()
-                && !headers.contains_key(header::CONTENT_LENGTH)
-                && headers
-                    .get(header::CONTENT_TYPE)
-                    .and_then(|v| v.to_str().ok())
-                    .is_some_and(|v| v.split(';').next() == Some("text/event-stream")),
-            "unverified Lemonade chat response framing"
-        );
-        const CANONICAL_DONE: &[u8] = b"data: [DONE]\n\n";
+        let response = open_chat_stream(client, &body, deadline).await?;
         let mut buffer = Vec::new();
         let mut bytes = response.bytes_stream();
         let mut semantic_seen = false;
