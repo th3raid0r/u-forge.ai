@@ -2,7 +2,8 @@
 //!
 //! This is not the existing queue's dispatcher. Adapters must retain one owner
 //! across replacements and route all contenders through it before relying on
-//! exclusion. No application submitter supplies a priority or physical claim.
+//! exclusion. Keep the policy-selecting owner, turn driver and attempt outcomes
+//! inside core; never hand them to application submitters.
 
 use std::{collections::BTreeMap, future::Future, sync::Arc, time::Duration};
 
@@ -72,7 +73,7 @@ enum Activity {
     Reserved,
     Running,
     Paused,
-    Fenced,
+    Fenced(Ticket),
 }
 
 struct Entry {
@@ -107,9 +108,9 @@ impl State {
     }
 
     fn has_fence(&self, claims: &Claims) -> bool {
-        self.active
-            .values()
-            .any(|entry| entry.activity == Activity::Fenced && entry.claims.conflicts(claims))
+        self.active.values().any(|entry| {
+            matches!(entry.activity, Activity::Fenced(_)) && entry.claims.conflicts(claims)
+        })
     }
 
     fn is_runnable(&self, id: Ticket, waiter: &Waiter) -> bool {
@@ -195,7 +196,7 @@ struct Owner {
 /// One owner for all potentially overlapping serving resources in the app.
 /// Cloning preserves in-flight reservations, wait order, and uncertainty fences.
 #[derive(Clone, Default)]
-pub struct FabricAdmission(Arc<Owner>);
+pub(crate) struct FabricAdmission(Arc<Owner>);
 
 impl FabricAdmission {
     async fn acquire(
@@ -262,11 +263,11 @@ impl FabricAdmission {
     /// Run one exclusive provider attempt (including any activation). The
     /// closure is not called until admitted. It must include the entire busy
     /// lifetime, not return a still-running request/stream as its result.
-    pub async fn run_exclusive<T, Fut>(
+    pub(crate) async fn run_exclusive<T, Fut>(
         &self,
         claim: FabricClaim,
         cancellation: &CancellationToken,
-        attempt: impl FnOnce() -> Fut,
+        attempt: impl FnOnce(AttemptRecovery) -> Fut,
     ) -> InferenceResult<T>
     where
         Fut: Future<Output = AttemptOutcome<T>>,
@@ -282,11 +283,11 @@ impl FabricAdmission {
 
     /// Run an application-owned user-search stage, without speculative overlap.
     /// Queue wait expiry can be mapped to explicit search-stage degradation.
-    pub async fn run_user_search<T, Fut>(
+    pub(crate) async fn run_user_search<T, Fut>(
         &self,
         claim: FabricClaim,
         cancellation: &CancellationToken,
-        attempt: impl FnOnce() -> Fut,
+        attempt: impl FnOnce(AttemptRecovery) -> Fut,
     ) -> InferenceResult<T>
     where
         Fut: Future<Output = AttemptOutcome<T>>,
@@ -303,11 +304,11 @@ impl FabricAdmission {
     /// Run a bounded bulk-embedding job, re-admitting on each explicitly
     /// retryable, confirmed-quiescent failure. The factory is evaluated once
     /// per admitted attempt, where the adapter can revalidate route/readiness.
-    pub async fn run_bulk_embedding<T, Fut>(
+    pub(crate) async fn run_bulk_embedding<T, Fut>(
         &self,
         claim: FabricClaim,
         cancellation: &CancellationToken,
-        attempt: impl FnMut() -> Fut,
+        attempt: impl FnMut(AttemptRecovery) -> Fut,
     ) -> InferenceResult<T>
     where
         Fut: Future<Output = AttemptOutcome<T>>,
@@ -320,7 +321,7 @@ impl FabricAdmission {
         &self,
         claims: Claims,
         cancellation: &CancellationToken,
-        mut attempt: impl FnMut() -> Fut,
+        mut attempt: impl FnMut(AttemptRecovery) -> Fut,
     ) -> InferenceResult<T>
     where
         Fut: Future<Output = AttemptOutcome<T>>,
@@ -349,7 +350,7 @@ impl FabricAdmission {
 
     /// Retain a chat reservation across confirmed and awaited turn boundaries.
     /// Acquire profile correctness separately, before this reservation.
-    pub async fn reserve_generation(
+    pub(crate) async fn reserve_generation(
         &self,
         claim: FabricClaim,
         cancellation: &CancellationToken,
@@ -374,7 +375,7 @@ impl FabricAdmission {
         claims: Claims,
         work: Work,
         cancellation: &CancellationToken,
-        attempt: impl FnOnce() -> Fut,
+        attempt: impl FnOnce(AttemptRecovery) -> Fut,
     ) -> InferenceResult<T>
     where
         Fut: Future<Output = AttemptOutcome<T>>,
@@ -382,29 +383,12 @@ impl FabricAdmission {
         let mut lease = self.acquire(claims, work, cancellation).await?;
         lease.run(cancellation, attempt).await?.into_result()
     }
-
-    /// Fence handles are tied to this owner and a single attempt, including
-    /// attempts abandoned when the local execution future was dropped.
-    pub fn uncertainty_fences(&self) -> Vec<UncertaintyFence> {
-        self.0
-            .state
-            .lock()
-            .active
-            .iter()
-            .filter(|(_, entry)| entry.activity == Activity::Fenced)
-            .map(|(&id, entry)| UncertaintyFence {
-                owner: self.clone(),
-                id,
-                claims: entry.claims.clone(),
-            })
-            .collect()
-    }
 }
 
 /// Adapter's disposition of a provider attempt, independent of the logical
 /// result delivered to the job. A proxy error/EOF is not in itself proof.
 #[must_use]
-pub enum AttemptOutcome<T> {
+pub(crate) enum AttemptOutcome<T> {
     /// Backend completion or quiescence is confirmed, whether success or error.
     Quiescent(InferenceResult<T>),
     /// Rejected before any possibly-sent work, including model activation.
@@ -430,7 +414,7 @@ impl<T> AttemptOutcome<T> {
 /// Held by the chat driver, not exposed as a priority token to submissions.
 /// The mutable borrow across a turn or child prevents concurrent use or
 /// resumption while the child is still in flight.
-pub struct GenerationReservation {
+pub(crate) struct GenerationReservation {
     lease: Lease,
     cancellation: CancellationToken,
 }
@@ -438,7 +422,10 @@ pub struct GenerationReservation {
 impl GenerationReservation {
     /// Span actual backend work (including activation and streaming). Only a
     /// confirmed quiescent turn creates the paused state needed by a child.
-    pub async fn run_turn<T, Fut>(&mut self, turn: impl FnOnce() -> Fut) -> InferenceResult<T>
+    pub(crate) async fn run_turn<T, Fut>(
+        &mut self,
+        turn: impl FnOnce(AttemptRecovery) -> Fut,
+    ) -> InferenceResult<T>
     where
         Fut: Future<Output = AttemptOutcome<T>>,
     {
@@ -452,10 +439,10 @@ impl GenerationReservation {
     /// The adapter must revalidate residency under admission and degrade
     /// rather than load a model that could disrupt the retained chat profile.
     /// No interruption allowance is granted or spent for the paused turn.
-    pub async fn run_awaited_search<T, Fut>(
+    pub(crate) async fn run_awaited_search<T, Fut>(
         &mut self,
         claim: FabricClaim,
-        attempt: impl FnOnce() -> Fut,
+        attempt: impl FnOnce(AttemptRecovery) -> Fut,
     ) -> InferenceResult<T>
     where
         Fut: Future<Output = AttemptOutcome<T>>,
@@ -466,7 +453,7 @@ impl GenerationReservation {
     async fn run_child<T, Fut>(
         &mut self,
         claims: Claims,
-        attempt: impl FnOnce() -> Fut,
+        attempt: impl FnOnce(AttemptRecovery) -> Fut,
     ) -> InferenceResult<T>
     where
         Fut: Future<Output = AttemptOutcome<T>>,
@@ -483,35 +470,29 @@ impl GenerationReservation {
     }
 }
 
-/// A specific attempt left in an uncertain state. Dropping this handle does
-/// not clear the fence, and a stale handle cannot clear another attempt.
-pub struct UncertaintyFence {
+/// Recovery authority for one provider attempt, not for a serving scope.
+/// The adapter receives it before dispatch and must retain it alongside that
+/// attempt's transport identity. Dropping the handle does not clear a fence.
+pub(crate) struct AttemptRecovery {
     owner: FabricAdmission,
-    id: Ticket,
-    claims: Claims,
+    lease_id: Ticket,
+    attempt_id: Ticket,
 }
 
-impl UncertaintyFence {
-    /// Affected serving scope and binding limitation, not evidence of idle.
-    pub fn lemonade_claim(&self) -> Option<&FabricClaim> {
-        match &self.claims {
-            Claims::Lemonade(claim) => Some(claim),
-            #[cfg(test)]
-            Claims::Verified(_) => None,
-        }
-    }
-
-    /// **Recovery adapter only**: invoke after correlated backend completion,
-    /// validated idle or proven teardown of the affected serving process tree.
-    /// Neither a time delay nor an uncorrelated health check qualifies.
-    pub fn confirm_quiescent(self) -> bool {
+impl AttemptRecovery {
+    /// Clear only this attempt's installed fence, after correlated backend
+    /// completion, validated idle or proven teardown of its serving tree.
+    /// A call before fencing (or after the fence is gone) has no effect.
+    /// Recovery racing local termination must retain the evidence and this
+    /// handle until the attempt has finished or its execution was dropped.
+    pub(crate) fn confirm_quiescent(&self) -> bool {
         let mut state = self.owner.0.state.lock();
         if state
             .active
-            .get(&self.id)
-            .is_some_and(|entry| entry.activity == Activity::Fenced)
+            .get(&self.lease_id)
+            .is_some_and(|entry| entry.activity == Activity::Fenced(self.attempt_id))
         {
-            state.active.remove(&self.id);
+            state.active.remove(&self.lease_id);
             drop(state);
             self.owner.0.changed.notify_waiters();
             true
@@ -550,13 +531,12 @@ impl Lease {
             .get_mut(&self.id)
             .expect("live lease")
             .activity = activity;
-        self.owner.0.changed.notify_waiters();
     }
 
     async fn run<T, Fut>(
         &mut self,
         cancellation: &CancellationToken,
-        attempt: impl FnOnce() -> Fut,
+        attempt: impl FnOnce(AttemptRecovery) -> Fut,
     ) -> InferenceResult<AttemptOutcome<T>>
     where
         Fut: Future<Output = AttemptOutcome<T>>,
@@ -575,27 +555,28 @@ impl Lease {
         };
         let mut guard = Execution {
             lease: self,
-            possibly_sent: false,
+            attempt_id: None,
         };
         let outcome = tokio::select! {
             biased;
             _ = cancellation.cancelled() => return Err(cancellation.error()),
             result = async {
                 cancellation.check_cancelled()?;
-                guard.lease.change(Activity::Running);
                 // Arm before invoking even the synchronous part of an adapter.
-                guard.possibly_sent = true;
-                Ok::<_, InferenceError>(attempt().await)
+                let recovery = guard.begin_attempt();
+                Ok::<_, InferenceError>(attempt(recovery).await)
             } => result?,
         };
+        // These transitions retain the same claim and do not change waiter
+        // eligibility. Notify only on fencing or removing the lease.
         match &outcome {
             AttemptOutcome::Quiescent(_) | AttemptOutcome::RetryableQuiescent(_) => {
                 guard.lease.change(Activity::Paused);
-                guard.possibly_sent = false;
+                guard.attempt_id = None;
             }
             AttemptOutcome::NotSent(_) => {
                 guard.lease.change(previous);
-                guard.possibly_sent = false;
+                guard.attempt_id = None;
             }
             AttemptOutcome::Uncertain(_) => {}
         }
@@ -610,7 +591,7 @@ impl Drop for Lease {
         if state
             .active
             .get(&self.id)
-            .is_some_and(|entry| entry.activity != Activity::Fenced)
+            .is_some_and(|entry| !matches!(entry.activity, Activity::Fenced(_)))
         {
             state.active.remove(&self.id);
             drop(state);
@@ -621,14 +602,36 @@ impl Drop for Lease {
 
 struct Execution<'a> {
     lease: &'a mut Lease,
-    possibly_sent: bool,
+    attempt_id: Option<Ticket>,
+}
+
+impl Execution<'_> {
+    fn begin_attempt(&mut self) -> AttemptRecovery {
+        let owner = self.lease.owner.clone();
+        let mut state = owner.0.state.lock();
+        let attempt_id = state.ticket();
+        let lease_id = self.lease.id;
+        state
+            .active
+            .get_mut(&lease_id)
+            .expect("live lease")
+            .activity = Activity::Running;
+        self.attempt_id = Some(attempt_id);
+        drop(state);
+        AttemptRecovery {
+            owner,
+            lease_id,
+            attempt_id,
+        }
+    }
 }
 
 impl Drop for Execution<'_> {
     fn drop(&mut self) {
-        if self.possibly_sent {
+        if let Some(attempt_id) = self.attempt_id {
             // Replace the busy reservation with a fence before waking peers.
-            self.lease.change(Activity::Fenced);
+            self.lease.change(Activity::Fenced(attempt_id));
+            self.lease.owner.0.changed.notify_waiters();
         }
     }
 }
