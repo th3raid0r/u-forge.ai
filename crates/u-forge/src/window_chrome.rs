@@ -112,7 +112,7 @@ fn window_control_button(
         .focus_visible(move |style| style.border_1().border_color(theme.colors.focus))
         .tooltip(Tooltip::text(spec.label))
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-            focus_on_press.focus(window);
+            focus_on_press.focus(window, cx);
             cx.stop_propagation();
         })
         .on_click(move |event, window, cx| {
@@ -361,6 +361,7 @@ impl RenderOnce for ClientWindowFrame {
             .rounded_bl(px(geometry.corners.bottom_left));
         if geometry.draw_shadow {
             body = body.shadow(vec![BoxShadow {
+                inset: false,
                 color: Hsla {
                     h: 0.0,
                     s: 0.0,
@@ -801,14 +802,14 @@ mod tests {
         cx.run_until_parked();
 
         cx.update(|window, app| {
-            window.focus_next();
+            window.focus_next(app);
             assert!(window.focused(app).is_none());
-            harness.read(app).focus.minimize.focus(window);
+            harness.read(app).focus.minimize.clone().focus(window, app);
         });
         cx.simulate_keystrokes("enter");
-        cx.update(|window, app| harness.read(app).focus.maximize.focus(window));
+        cx.update(|window, app| harness.read(app).focus.maximize.clone().focus(window, app));
         cx.simulate_keystrokes("space");
-        cx.update(|window, app| harness.read(app).focus.close.focus(window));
+        cx.update(|window, app| harness.read(app).focus.close.clone().focus(window, app));
         cx.simulate_keystrokes("enter");
 
         assert_eq!(

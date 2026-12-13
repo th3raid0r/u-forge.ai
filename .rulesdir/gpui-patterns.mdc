@@ -4,13 +4,10 @@ globs: crates/u-forge/**/*.rs,crates/u-forge-graph-view/**/*.rs,crates/u-forge-u
 
 # GPUI Patterns for u-forge.ai
 
-Hard-won lessons from building the Alpha desktop UI on GPUI CE 0.3.3
-(crates.io, blade-graphics backend). Violating these causes subtle bugs, silent
-regressions, or hard-to-diagnose perf spikes.
-
-The manifest aliases `gpui-ce = 0.3.3` as `gpui`, so source imports remain
-`gpui::...`. Zed `main` uses a separately evolving
-`gpui_platform`/`gpui_linux`/`gpui_wgpu` structure with a different entry point.
+The desktop uses Zed's `gpui` and `gpui_platform` 0.3.0 from crates.io.
+Start the app with `gpui_platform::application()`. Linux enables both Wayland
+and X11 and renders through `gpui_renderer_wgpu`. Opening a window returns a
+task; dropping it before completion cancels the request.
 
 ---
 
@@ -36,7 +33,7 @@ Wrap heavy sub-views that re-lay-out on every root-view notify with:
 AnyView::from(entity).cached(StyleRefinement::default().size_full())
 ```
 
-How it works (`gpui-ce 0.3.3` `AnyView::prepaint`): stores `bounds`, `content_mask`, and `text_style` as a cache key. On the next frame, if all three match AND `window.dirty_views` does NOT contain this entity's id AND `window.refreshing == false`, GPUI calls `reuse_prepaint()` / `reuse_paint()` — the subtree's `render()`, layout, and paint are **all skipped**.
+GPUI 0.3.0 checks bounds, content mask, text style and opacity during prepaint. With a matching cache key, a clean view and no window refresh, GPUI can reuse prepaint and paint without rendering or laying out the subtree again.
 
 `cx.notify()` **only marks the calling entity** — children are not transitively dirtied. So dragging a sidebar handle notifies `AppView` only; `ChatPanel` is not in `dirty_views` and its `.cached()` hits. Streaming a token notifies one `ChatMessageView`; other panels stay clean.
 
@@ -44,7 +41,7 @@ How it works (`gpui-ce 0.3.3` `AnyView::prepaint`): stores `bounds`, `content_ma
 
 **Required invariant:** the cache-key (bounds) must be stable for the frames you want to be free. If the outer container changes width (e.g. `w(0.)` ↔ `w(400.)` on toggle), bounds change and the cache misses — paying full cold-mount cost on every toggle.
 
-`.cached()` lives on `AnyView`, not `Entity<V>`. Use `AnyView::from(entity).cached(...)` or `entity.to_any().cached(...)`.
+`.cached()` is available on both `Entity<V>` and `AnyView`.
 
 ---
 
@@ -125,7 +122,7 @@ Window-space: window_pos = screen + bounds.origin
 
 **Correct approach (same as Zed's `EditorElement`):**
 1. `window.text_system().shape_line(text, font_size, &[run], None)` (single-line) or `shape_text(text, font_size, &[run], Some(wrap_width), None)` (multiline)
-2. `shaped.paint(origin, line_height, window, cx)` to draw glyphs
+2. `shaped.paint(origin, line_height, TextAlign::Left, None, window, cx)` to draw glyphs
 3. `ShapedLine::x_for_index` / `WrappedLineLayout::position_for_index(byte_idx, line_h)` for pixel-exact cursor position
 4. `ShapedLine::closest_index_for_x` / `WrappedLineLayout::closest_index_for_position(point, line_h)` for click-to-cursor
 
@@ -141,8 +138,8 @@ Required for scroll areas to work correctly inside a flex layout:
 
 - **`overflow_hidden()` on the body container** — without this, flex children that render more content than their computed size grow the parent rather than clip.
 - **`min_h_0()` on flex children with scrollable content** — flex items default to `min-height: auto`, preventing them from shrinking below content height. `min_h_0()` overrides this so the item can shrink to its flex-allocated size and let the inner `overflow_y_scroll()` div take over.
-- **Separate shell div from scroll area div** — outer div (`flex_col`, `flex_none` width, `min_h_0()`) provides the fixed size; inner div (`overflow_y_scroll()`, `flex_grow`) holds scrollable content. Combining them on one div causes layout issues.
-- **`WeakEntity<T>` for drag callbacks** — `on_drag_move` and `on_click` closures receive `&mut App` (no `Context<V>`). Capture `cx.weak_entity()` before building the element tree, then call `handle.update(cx, |view, cx| { … })` inside the closure. This is the GPUI CE 0.3.3 pattern when `cx.listener()` isn't available.
+- **Separate shell div from scroll area div** — outer div (`flex_col`, `flex_none` width, `min_h_0()`) provides the fixed size; inner div (`overflow_y_scroll()`, `flex_grow(1.)`) holds scrollable content. Combining them on one div causes layout issues.
+- **`WeakEntity<T>` for drag callbacks** — `on_drag_move` and `on_click` closures receive `&mut App` (no `Context<V>`). Capture `cx.weak_entity()` before building the element tree, then call `handle.update(cx, |view, cx| { … })` inside the closure. Use this pattern when `cx.listener()` isn't available.
 
 ---
 
@@ -168,12 +165,11 @@ another frame.
 
 1. `tracing` spans confirmed `render()` is fast (~10 µs); the 550 ms gap between consecutive `list_item` close events pointed squarely at GPUI's post-render pipeline.
 2. `samply record cargo run -p u-forge` + `RUST_LOG=off` during a scroll-in of a large message produced a flamegraph: **89 % of samples in `gpui::text_system::shape_text`**, **77 % in `rustybuzz::hb::ot_map::hb_ot_map_builder_t::compile` → `find_language_feature`**.
-3. Root cause: `cosmic-text 0.14.2` calls `rustybuzz::ShapePlan::new(...)` for every word on every cold-cache text shape. Creating a `ShapePlan` parses the font's OpenType layout tables — several ms per call. `gpui`'s `LineLayoutCache` is frame-scoped; any message scrolled out of view has its layouts evicted. On scroll-back, all lines re-shape simultaneously.
+3. Root cause: `cosmic-text 0.14.2` calls `rustybuzz::ShapePlan::new(...)` for every word on every cold-cache text shape. Creating a `ShapePlan` parses the font's OpenType layout tables — several ms per call. GPUI CE evicted off-screen layouts, so all lines re-shaped simultaneously on scroll-back.
 
-The backport and its rationale are described in
-[ARCHITECTURE.md](../ARCHITECTURE.md#cratescosmic-text-patched--shapeplan-cache-backport).
-See [Vendored ShapePlan cache maintenance](#vendored-shapeplan-cache-maintenance)
-below for removal criteria.
+The [upstream caches](../ARCHITECTURE.md#linux-text-shaping) now cover this
+case. Measure [first reveal and scroll-back](#cold-chat-scroll-check)
+separately: the latter may reuse layouts held for hit testing.
 
 **Rules that follow from this:**
 
@@ -259,7 +255,7 @@ Dialog structure: fixed-width `div` (~520 px) with a dark title bar row, a body 
 
 ## Conditional menu item grey-out (no disabled widget)
 
-GPUI CE 0.3.3 has no built-in disabled state. Pattern: build the base element outside an `if/else`, then conditionally attach interactivity.
+For custom div-based items, build the base element outside an `if/else`, then conditionally attach interactivity.
 
 ```rust
 .child({
@@ -288,7 +284,7 @@ The disabled branch omits `.cursor_pointer()`, `.hover()`, and `.on_mouse_down()
 
 ## Context menu — deferred+anchored overlay with comprehensive dismissal
 
-GPUI CE 0.3.3 has no built-in context menu widget. Pattern used in `TextFieldView` and `ChatPanel`:
+Use the custom context menu pattern from `TextFieldView` and `ChatPanel`:
 
 1. Store `context_menu_pos: Option<Point<Pixels>>` in view state.
 2. On right-click (`on_mouse_down(MouseButton::Right, ...)`): set `context_menu_pos = Some(event.position)`, `cx.stop_propagation()`, `cx.notify()`.
@@ -333,15 +329,18 @@ configurations. GNOME X11 is outside the supported configuration set.
 
 ---
 
-## Vendored ShapePlan cache maintenance
+## Cold chat scroll check
 
-`crates/cosmic-text-patched` backports the `(font, direction, script)`
-`ShapePlan` cache from cosmic-text 0.17 to GPUI CE's 0.14 dependency. The crate
-is excluded from workspace resolution, activated by the root Cargo patch, and
-formatted/tested separately by the Makefile.
+On Linux, check the resolved renderer and profile the chat list with real
+platform text shaping:
 
-Before removing it, confirm `cargo tree -p gpui-ce --depth 1 | rg cosmic`
-resolves cosmic-text 0.17 or newer, remove the root patch/exclude and standalone
-Makefile hooks together, run the canonical targets, and profile a cold chat
-scroll. A clean compile alone does not prove the original
-`find_language_feature` hotspot is gone.
+```bash
+cargo tree --locked -i cosmic-text
+cargo test --locked -p u-forge cold_chat_scroll_back -- --nocapture
+```
+
+The headless test scrolls to distinct ~4 KB messages, allows a second frame
+for measured height, scrolls away, then times a return to each row. It checks
+layout stability, not a machine-specific time limit. These are CPU-side
+timings, not GPU presentation times. If shaping regresses, use `samply` to
+check for repeated plan compilation.

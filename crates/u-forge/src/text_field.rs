@@ -1,11 +1,11 @@
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, Corner, ElementInputHandler, EntityInputHandler,
+    Anchor, App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler,
     FocusHandle, Focusable, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, ScrollDelta, ScrollWheelEvent, SharedString, Task, TextAlign,
-    TextRun, UTF16Selection, Window, WrappedLine, anchored, canvas, deferred, div, fill, font,
-    point, prelude::*, px, rgb, rgba, size,
+    MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Task, TextAlign, TextRun,
+    UTF16Selection, Window, WrappedLine, WrappedLineLayout, anchored, canvas, deferred, div, fill,
+    font, point, prelude::*, px, rgb, rgba, size,
 };
 
 use crate::ui::theme::UiTheme;
@@ -28,9 +28,9 @@ pub(crate) struct TextSubmit(pub(crate) String);
 pub(crate) struct TextArrowKey(pub(crate) bool);
 
 /// Cached shaped text layout from the most recent paint, used for click-to-cursor mapping.
-/// One WrappedLine per explicit '\n'-delimited line, paired with the byte offset where
+/// One shared layout per explicit '\n'-delimited line, paired with the byte offset where
 /// that line starts in the content string. All fields use wrapped text for dynamic sizing.
-struct TextFieldLayout(Vec<(usize, WrappedLine)>);
+struct TextFieldLayout(Vec<(usize, Arc<WrappedLineLayout>)>);
 
 struct PreparedTextLine {
     byte_start: usize,
@@ -188,12 +188,10 @@ impl TextFieldView {
                     .await;
                 match this.upgrade() {
                     Some(entity) => {
-                        entity
-                            .update(cx, |this, cx| {
-                                this.cursor_visible = !this.cursor_visible;
-                                cx.notify();
-                            })
-                            .ok();
+                        entity.update(cx, |this, cx| {
+                            this.cursor_visible = !this.cursor_visible;
+                            cx.notify();
+                        });
                     }
                     None => break,
                 }
@@ -696,7 +694,7 @@ impl Render for TextFieldView {
                 let mut byte_offset: usize = 0;
                 let mut y_acc = px(0.0);
 
-                let mut stored_lines: Vec<(usize, WrappedLine)> = Vec::new();
+                let mut stored_lines = Vec::new();
                 let mut prepared_lines = Vec::new();
 
                 // Normalised selection range (start <= end).
@@ -737,7 +735,7 @@ impl Render for TextFieldView {
                                 }
 
                                 let visual_rows = (wl.wrap_boundaries().len() + 1) as f32;
-                                stored_lines.push((byte_offset, wl.clone()));
+                                stored_lines.push((byte_offset, Arc::clone(&wl)));
                                 prepared_lines.push(PreparedTextLine {
                                     byte_start: byte_offset,
                                     byte_len: raw_line.len(),
@@ -769,7 +767,7 @@ impl Render for TextFieldView {
                             None,
                         ) {
                             for wl in wrapped {
-                                stored_lines.push((byte_offset, wl.clone()));
+                                stored_lines.push((byte_offset, Arc::clone(&wl)));
                                 prepared_lines.push(PreparedTextLine {
                                     byte_start: byte_offset,
                                     byte_len: 0,
@@ -934,7 +932,7 @@ impl Render for TextFieldView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    window.focus(&this.focus);
+                    window.focus(&this.focus, cx);
                     // Any left click inside the field dismisses an open context menu.
                     this.context_menu_pos = None;
                     // Convert window coordinates to text-area-local coordinates.
@@ -976,7 +974,7 @@ impl Render for TextFieldView {
                     if !has_any_item {
                         return;
                     }
-                    window.focus(&this.focus);
+                    window.focus(&this.focus, cx);
                     this.context_menu_pos = Some(event.position);
                     cx.stop_propagation();
                     cx.notify();
@@ -1040,7 +1038,7 @@ impl Render for TextFieldView {
                     cx.notify();
                 }),
             )
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _window, cx| {
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _window, cx| {
                 if !this.multiline || this.read_only {
                     return;
                 }
@@ -1190,7 +1188,7 @@ impl Render for TextFieldView {
                 let has_selection = self.selection.as_ref().is_some_and(|s| s.start != s.end);
                 let is_read_only = self.read_only;
                 el.child(deferred(
-                    anchored().position(pos).anchor(Corner::TopLeft).child(
+                    anchored().position(pos).anchor(Anchor::TopLeft).child(
                         div()
                             .id("tf-ctx-menu")
                             .w(px(140.0))

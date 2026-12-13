@@ -1,7 +1,7 @@
 use std::{rc::Rc, time::Instant};
 
 use gpui::{
-    AnyElement, AnyView, App, ClickEvent, Context, Corner, FocusHandle, MouseButton,
+    Anchor, AnyElement, AnyView, App, ClickEvent, Context, FocusHandle, MouseButton,
     MouseDownEvent, Render, StyleRefinement, Window, anchored, canvas, deferred, div, point,
     prelude::*, px, relative,
 };
@@ -98,7 +98,7 @@ fn action_menu_entries(
                         cx.notify();
                     })
                     .ok();
-                action_focus.focus(window);
+                action_focus.focus(window, cx);
                 window.dispatch_action(action.boxed_clone(), cx);
             });
         }
@@ -394,12 +394,12 @@ impl Render for AppView {
                                 MouseButton::Left,
                                 cx.listener(|this, _: &MouseDownEvent, window, cx| {
                                     this.remember_current_region_focus(window, cx);
-                                    this.file_menu_button_focus.focus(window);
+                                    this.file_menu_button_focus.focus(window, cx);
                                     this.file_menu_open = !this.file_menu_open;
                                     this.view_menu_open = false;
                                     if this.file_menu_open {
                                         let focus = this.file_menu_focus.clone();
-                                        window.defer(cx, move |window, _cx| focus.focus(window));
+                                        window.defer(cx, move |window, cx| focus.focus(window, cx));
                                     }
                                     cx.notify();
                                 }),
@@ -427,12 +427,12 @@ impl Render for AppView {
                                 MouseButton::Left,
                                 cx.listener(|this, _: &MouseDownEvent, window, cx| {
                                     this.remember_current_region_focus(window, cx);
-                                    this.view_menu_button_focus.focus(window);
+                                    this.view_menu_button_focus.focus(window, cx);
                                     this.view_menu_open = !this.view_menu_open;
                                     this.file_menu_open = false;
                                     if this.view_menu_open {
                                         let focus = this.view_menu_focus.clone();
-                                        window.defer(cx, move |window, _cx| focus.focus(window));
+                                        window.defer(cx, move |window, cx| focus.focus(window, cx));
                                     }
                                     cx.notify();
                                 }),
@@ -1116,7 +1116,7 @@ impl Render for AppView {
                 root.child(deferred(
                     anchored()
                         .position(file_menu_position)
-                        .anchor(Corner::TopLeft)
+                        .anchor(Anchor::TopLeft)
                         .child(
                             Menu::new(
                                 "file-dropdown",
@@ -1149,7 +1149,7 @@ impl Render for AppView {
                 root.child(deferred(
                     anchored()
                         .position(view_menu_position)
-                        .anchor(Corner::TopLeft)
+                        .anchor(Anchor::TopLeft)
                         .child(
                             Menu::new(
                                 "view-dropdown",

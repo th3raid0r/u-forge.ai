@@ -195,7 +195,7 @@ impl Render for SettingsView {
                 .items_center()
                 .justify_between()
                 .gap(px(theme.metrics.space_4))
-                .child(div().flex_grow().child(label))
+                .child(div().flex_grow(1.).child(label))
                 .child(control)
         };
         let stepper = |id: &'static str,

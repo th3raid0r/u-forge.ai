@@ -740,7 +740,7 @@ impl NodeEditorPanel {
         self.dropdown_open = None;
 
         let filter_entity = cx.new(|cx| TextFieldView::new(false, "search nodes\u{2026}", cx));
-        window.focus(&filter_entity.read(cx).focus);
+        filter_entity.read(cx).focus_handle(cx).focus(window, cx);
 
         let sub = cx.subscribe(&filter_entity, {
             move |this: &mut Self, _tf, event: &TextChanged, cx| {

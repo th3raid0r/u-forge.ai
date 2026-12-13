@@ -4,10 +4,7 @@
 //! module owns the user-facing contract so keybindings, native and in-app
 //! menus, tooltips, context entries, and status toggles cannot drift apart.
 
-use gpui::{
-    Action, DummyKeyboardMapper, KeyBinding, KeyBindingContextPredicate, Menu,
-    MenuItem as NativeMenuItem,
-};
+use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem as NativeMenuItem};
 
 use crate::ui::icons::IconName;
 
@@ -673,7 +670,7 @@ pub fn descriptor(id: ActionId) -> &'static ActionDescriptor {
         .expect("every ActionId must have a descriptor")
 }
 
-pub fn action_key_bindings() -> Vec<KeyBinding> {
+pub fn action_key_bindings(cx: &App) -> Vec<KeyBinding> {
     ACTION_DESCRIPTORS
         .iter()
         .filter_map(|descriptor| {
@@ -690,7 +687,7 @@ pub fn action_key_bindings() -> Vec<KeyBinding> {
                     context_predicate,
                     false,
                     None,
-                    &DummyKeyboardMapper,
+                    cx,
                 )
                 .expect("action descriptor shortcut must use valid GPUI syntax"),
             )
@@ -722,11 +719,13 @@ pub fn native_menus(context: &ActionContext) -> Vec<Menu> {
                     action: descriptor.action(),
                     os_action: None,
                     checked: descriptor.is_selected(context),
+                    disabled: !descriptor.is_enabled(context),
                 });
                 previous_section = Some(placement.section);
             }
             Menu {
                 name: menu_kind.title().into(),
+                disabled: false,
                 items,
             }
         })

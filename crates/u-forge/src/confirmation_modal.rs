@@ -73,17 +73,17 @@ impl ConfirmationModal {
     }
 
     fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.return_focus.focus(window);
+        self.return_focus.focus(window, cx);
         cx.emit(ConfirmationAccepted);
     }
 
     fn choose_alternative(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.return_focus.focus(window);
+        self.return_focus.focus(window, cx);
         cx.emit(ConfirmationAlternative);
     }
 
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.return_focus.focus(window);
+        self.return_focus.focus(window, cx);
         cx.emit(ConfirmationCancelled);
     }
 }
@@ -94,7 +94,7 @@ impl Render for ConfirmationModal {
         if self.focus_pending {
             self.focus_pending = false;
             let focus = self.focus.clone();
-            window.defer(cx, move |window, _cx| focus.focus(window));
+            window.defer(cx, move |window, cx| focus.focus(window, cx));
         }
 
         let accept = cx.weak_entity();
@@ -176,7 +176,7 @@ mod tests {
         cx.update(UiTheme::init);
         let (modal, cx) = cx.add_window_view(|window, cx| {
             let return_focus = cx.focus_handle();
-            return_focus.focus(window);
+            return_focus.focus(window, cx);
             ConfirmationModal::new(
                 "Confirm".into(),
                 "Continue?".into(),

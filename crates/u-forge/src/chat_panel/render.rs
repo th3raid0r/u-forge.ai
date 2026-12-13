@@ -1057,7 +1057,7 @@ impl Render for ChatPanel {
         // ── Right-click context menu overlay ─────────────────────────────────
         let root = root.when_some(ctx_pos, |root, pos| {
             root.child(deferred(
-                anchored().position(pos).anchor(Corner::TopLeft).child(
+                anchored().position(pos).anchor(Anchor::TopLeft).child(
                     div()
                         .id("ctx-menu")
                         .w(px(140.0))

@@ -639,14 +639,14 @@ impl RenderOnce for Popover {
             popover = popover
                 .on_mouse_down_out(move |_: &MouseDownEvent, window, cx| {
                     if let Some(return_focus) = &return_on_click_out {
-                        return_focus.focus(window);
+                        return_focus.focus(window, cx);
                     }
                     dismiss_on_click_out(window, cx);
                 })
                 .on_key_down(move |event: &KeyDownEvent, window, cx| {
                     if event.keystroke.key == "escape" {
                         if let Some(return_focus) = &return_focus {
-                            return_focus.focus(window);
+                            return_focus.focus(window, cx);
                         }
                         on_dismiss(window, cx);
                         cx.stop_propagation();
@@ -950,7 +950,7 @@ impl RenderOnce for Dialog {
             dialog = dialog.on_key_down(move |event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
                     if let Some(return_focus) = &return_focus {
-                        return_focus.focus(window);
+                        return_focus.focus(window, cx);
                     }
                     on_dismiss(window, cx);
                     cx.stop_propagation();
@@ -967,7 +967,7 @@ mod tests {
     use std::{cell::Cell, rc::Rc};
 
     use gpui::{
-        Context, Corner, FocusHandle, KeyUpEvent, Keystroke, Modifiers, MouseButton,
+        Anchor, Context, FocusHandle, KeyUpEvent, Keystroke, Modifiers, MouseButton,
         MouseDownEvent, Render, TestAppContext, Window, actions, anchored, deferred, div, point,
         prelude::*, px,
     };
@@ -1028,7 +1028,7 @@ mod tests {
                     root.child(deferred(
                         anchored()
                             .position(point(px(0.0), px(0.0)))
-                            .anchor(Corner::TopLeft)
+                            .anchor(Anchor::TopLeft)
                             .child(Menu::new(
                                 "pointer-test-menu",
                                 div()
@@ -1114,7 +1114,7 @@ mod tests {
         });
 
         cx.update(|window, app| {
-            harness.read(app).focus.focus(window);
+            harness.read(app).focus.clone().focus(window, app);
             window.refresh();
         });
         cx.run_until_parked();
@@ -1122,10 +1122,13 @@ mod tests {
         // Disabled controls are omitted from tab order, so the first tab stop
         // is the enabled action-backed button.
         cx.update(|window, app| {
-            harness.read(app).action_focus.focus(window);
+            harness.read(app).action_focus.clone().focus(window, app);
             window.refresh();
         });
         cx.run_until_parked();
+        // GPUI only activates on release after a press with unchanged focus.
+        cx.simulate_keystrokes("enter");
+        assert_eq!(activations.get(), 0);
         cx.simulate_event(KeyUpEvent {
             keystroke: Keystroke::parse("enter").unwrap(),
         });
@@ -1134,7 +1137,7 @@ mod tests {
         // The next tab stop is the menu item. Escape bubbles through the item
         // to the menu's shared dismissal handler.
         cx.update(|window, app| {
-            harness.read(app).menu_focus.focus(window);
+            harness.read(app).menu_focus.clone().focus(window, app);
             window.refresh();
         });
         cx.run_until_parked();
@@ -1148,7 +1151,7 @@ mod tests {
         // Dialogs use the same Escape contract but do not dismiss on outside
         // presses, leaving modal backdrop policy to their owner.
         cx.update(|window, app| {
-            harness.read(app).dialog_focus.focus(window);
+            harness.read(app).dialog_focus.clone().focus(window, app);
             window.refresh();
         });
         cx.run_until_parked();

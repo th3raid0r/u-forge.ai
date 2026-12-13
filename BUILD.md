@@ -17,12 +17,12 @@ Hardware guidance is separate from compiler and packaging requirements; see
 
 Install the stable Rust toolchain from [rustup.rs](https://rustup.rs), GNU Make,
 a C compiler, `curl`, `sha256sum`, and `tar`. Debian and Ubuntu also need the
-native libraries used by GPUI:
+native libraries and a fallback font for GPUI, including its headless text tests:
 
 ```bash
 sudo apt-get update
 sudo apt-get install --yes \
-  build-essential curl make pkg-config tar \
+  build-essential curl fonts-dejavu-core make pkg-config tar \
   libasound2-dev libfontconfig1-dev libudev-dev libwayland-dev \
   libx11-xcb-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev
 ```
@@ -66,9 +66,9 @@ make clippy
 make test
 ```
 
-`make test` builds the workspace and the patched `cosmic-text` crate, provisions
-one checksum-pinned embedded Lemonade server for the complete serial suite, and
-tears down the owned process tree afterward. It requires x86_64 GNU/Linux and
+`make test` builds the workspace, provisions one checksum-pinned embedded
+Lemonade server for the complete serial suite, and tears down the owned process
+tree afterward. It requires x86_64 GNU/Linux and
 either network access or a cached copy of the pinned runtime. Keep the default
 serial execution for the shared runtime; a focused Cargo test does not replace
 this full gate after substantial code changes.

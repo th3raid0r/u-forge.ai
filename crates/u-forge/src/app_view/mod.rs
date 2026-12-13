@@ -301,7 +301,12 @@ impl AppView {
         cx.notify();
     }
 
-    fn apply_dock_focus_intent(&mut self, intent: DockFocusIntent, window: &mut Window, cx: &App) {
+    fn apply_dock_focus_intent(
+        &mut self,
+        intent: DockFocusIntent,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         match intent {
             DockFocusIntent::Panel(panel) => {
                 self.focus_region(FocusRegion::Panel(panel), window, cx)
@@ -420,15 +425,15 @@ impl AppView {
         }
     }
 
-    fn focus_region(&mut self, region: FocusRegion, window: &mut Window, cx: &App) {
+    fn focus_region(&mut self, region: FocusRegion, window: &mut Window, cx: &mut App) {
         self.remember_current_region_focus(window, cx);
         let root_focus = self.region_focus_handle(region, cx);
         if let Some(previous) = self.last_region_focus.get(&region)
             && root_focus.contains(previous, window)
         {
-            previous.focus(window);
+            previous.focus(window, cx);
         } else {
-            root_focus.focus(window);
+            root_focus.focus(window, cx);
         }
     }
 
@@ -502,13 +507,16 @@ impl AppView {
             .expect("settings entity was just created")
             .read(cx)
             .focus_handle(cx);
-        window.defer(cx, move |window, _cx| focus.focus(window));
+        window.defer(cx, move |window, cx| focus.focus(window, cx));
         cx.notify();
     }
 
     pub(crate) fn show_connections(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.active_world_canvas_view = WorldCanvasViewId::Connections;
-        self.graph_canvas.read(cx).focus_handle(cx).focus(window);
+        self.graph_canvas
+            .read(cx)
+            .focus_handle(cx)
+            .focus(window, cx);
         cx.notify();
     }
 
@@ -526,7 +534,10 @@ impl AppView {
         };
         if !settings.read(cx).is_dirty() {
             self.close_settings_now(cx);
-            self.graph_canvas.read(cx).focus_handle(cx).focus(window);
+            self.graph_canvas
+                .read(cx)
+                .focus_handle(cx)
+                .focus(window, cx);
             return;
         }
 
@@ -1212,7 +1223,6 @@ impl AppView {
                         Err(_) => break,
                     }
                 }
-                let Some(this) = this.upgrade() else { return };
                 if this
                     .update(cx, |view: &mut AppView, cx| {
                         let lagged_messages = batch.lagged_messages;
@@ -1260,7 +1270,6 @@ impl AppView {
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                 };
-                let Some(this) = this.upgrade() else { return };
                 if this
                     .update(cx, |view: &mut AppView, cx| {
                         if event.is_terminal() {
@@ -1548,7 +1557,7 @@ impl AppView {
         } else {
             self.node_editor
                 .update(cx, |editor, cx| editor.close_tab(index, cx));
-            self.node_editor.read(cx).focus_handle(cx).focus(window);
+            self.node_editor.read(cx).focus_handle(cx).focus(window, cx);
         }
     }
 
@@ -1916,7 +1925,12 @@ impl AppView {
         });
 
         // Focus the text field so the user can start typing immediately.
-        window.focus(&modal.read(cx).path_field.read(cx).focus);
+        modal
+            .read(cx)
+            .path_field
+            .read(cx)
+            .focus_handle(cx)
+            .focus(window, cx);
 
         self.path_picker = Some((kind, modal));
         self._path_picker_subs = vec![confirm_sub, cancel_sub];
@@ -2292,7 +2306,6 @@ impl AppView {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(500))
                     .await;
-                let Some(this) = this.upgrade() else { return };
                 let snap = progress_state.lock().clone();
                 let keep_running = this
                     .update(cx, |view: &mut AppView, cx| {

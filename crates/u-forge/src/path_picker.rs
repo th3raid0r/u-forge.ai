@@ -100,7 +100,7 @@ impl PathPickerModal {
                 return;
             };
             let path_str = path.to_string_lossy().into_owned();
-            let Some(this) = this.upgrade() else { return };
+
             this.update(cx, |modal, cx| {
                 if modal.browse_generation != generation {
                     return;
@@ -116,13 +116,13 @@ impl PathPickerModal {
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.invalidate_browse();
         let path = PathBuf::from(self.path_field.read(cx).content.clone());
-        self.return_focus.focus(window);
+        self.return_focus.focus(window, cx);
         cx.emit(PathConfirmed(path));
     }
 
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.invalidate_browse();
-        self.return_focus.focus(window);
+        self.return_focus.focus(window, cx);
         cx.emit(PathCancelled);
     }
 

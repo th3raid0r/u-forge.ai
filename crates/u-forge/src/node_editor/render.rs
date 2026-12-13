@@ -1,6 +1,6 @@
 use gpui::{
-    Context, Corner, MouseButton, MouseDownEvent, Render, SharedString, Window, anchored, canvas,
-    deferred, div, prelude::*, px, relative, rgb, rgba,
+    Anchor, Context, Focusable, MouseButton, MouseDownEvent, Render, SharedString, Window,
+    anchored, canvas, deferred, div, prelude::*, px, relative, rgb, rgba,
 };
 
 use crate::actions::{
@@ -167,7 +167,7 @@ impl Render for NodeEditorPanel {
                     cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
                         let focus = cx.focus_handle();
-                        focus.focus(window);
+                        focus.focus(window, cx);
                         this.tab_context_menu = Some(TabContextMenuState {
                             position: event.position,
                             index: i,
@@ -250,7 +250,7 @@ impl Render for NodeEditorPanel {
                             this.close_tab(i, cx);
                             cx.notify();
                         }
-                        this.focus.focus(window);
+                        this.focus.focus(window, cx);
                     })
                     .ok();
             });
@@ -764,7 +764,7 @@ impl Render for NodeEditorPanel {
                                             let entity = cx.new(|cx| {
                                                 TextFieldView::new(false, "new item", cx)
                                             });
-                                            window.focus(&entity.read(cx).focus);
+                                            entity.read(cx).focus_handle(cx).focus(window, cx);
                                             // Subscribe: on Enter, commit the value.
                                             let sub = cx.subscribe(&entity, {
                                                 move |this: &mut Self,
@@ -997,7 +997,7 @@ impl Render for NodeEditorPanel {
                                 }
                                 _ => unreachable!("Details menu contains only Details actions"),
                             }
-                            panel.focus.focus(window);
+                            panel.focus.focus(window, cx);
                         });
                     });
                 }
@@ -1007,7 +1007,7 @@ impl Render for NodeEditorPanel {
             root.child(deferred(
                 anchored()
                     .position(menu.position)
-                    .anchor(Corner::TopLeft)
+                    .anchor(Anchor::TopLeft)
                     .child(
                         ContextMenu::new("details-tab-context-menu", menu_body)
                             .focus_handle(menu.focus)

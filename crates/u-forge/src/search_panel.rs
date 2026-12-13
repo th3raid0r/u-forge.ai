@@ -671,7 +671,7 @@ impl Render for SearchPanel {
                         MouseButton::Left,
                         move |_event: &MouseDownEvent, window, cx: &mut App| {
                             select_entity.update(cx, |panel, cx| {
-                                panel.focus.focus(window);
+                                panel.focus.focus(window, cx);
                                 panel.selection.update(cx, |selection, cx| {
                                     selection.select_by_id(Some(node_id), cx);
                                 });

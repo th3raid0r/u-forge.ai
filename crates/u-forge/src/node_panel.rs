@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use gpui::{
-    App, Context, Corner, Entity, FocusHandle, Focusable, ListAlignment, ListState, MouseButton,
+    Anchor, App, Context, Entity, FocusHandle, Focusable, ListAlignment, ListState, MouseButton,
     MouseDownEvent, Pixels, Point, Window, anchored, deferred, div, list, point, prelude::*, px,
     relative, rgb, rgba,
 };
@@ -213,7 +213,7 @@ impl NodePanel {
             None => return,
         };
         let focus = cx.focus_handle();
-        focus.focus(window);
+        focus.focus(window, cx);
         self.context_menu = Some(WorldContextMenuState {
             position: point(px(24.0), px(52.0)),
             target,
@@ -365,9 +365,9 @@ impl Render for NodePanel {
                                 move |event: &MouseDownEvent, window, cx: &mut App| {
                                     context_entity.update(cx, |panel, cx| {
                                         panel.cursor_index = Some(index);
-                                        panel.focus.focus(window);
+                                        panel.focus.focus(window, cx);
                                         let focus = cx.focus_handle();
-                                        focus.focus(window);
+                                        focus.focus(window, cx);
                                         panel.context_menu = Some(WorldContextMenuState {
                                             position: event.position,
                                             target: WorldContextTarget::Group(context_name.clone()),
@@ -406,7 +406,7 @@ impl Render for NodePanel {
                                 move |_event: &MouseDownEvent, window, cx: &mut App| {
                                     select_entity.update(cx, |panel, cx| {
                                         panel.cursor_index = Some(index);
-                                        panel.focus.focus(window);
+                                        panel.focus.focus(window, cx);
                                         panel.selection.update(cx, |selection, cx| {
                                             selection.select_by_id(Some(node_id), cx);
                                         });
@@ -418,12 +418,12 @@ impl Render for NodePanel {
                                 move |event: &MouseDownEvent, window, cx: &mut App| {
                                     context_entity.update(cx, |panel, cx| {
                                         panel.cursor_index = Some(index);
-                                        panel.focus.focus(window);
+                                        panel.focus.focus(window, cx);
                                         panel.selection.update(cx, |selection, cx| {
                                             selection.select_by_id(Some(node_id), cx);
                                         });
                                         let focus = cx.focus_handle();
-                                        focus.focus(window);
+                                        focus.focus(window, cx);
                                         panel.context_menu = Some(WorldContextMenuState {
                                             position: event.position,
                                             target: WorldContextTarget::Item(node_id),
@@ -572,7 +572,7 @@ impl Render for NodePanel {
                                             ),
                                         }
                                         panel.context_menu = None;
-                                        panel.focus.focus(window);
+                                        panel.focus.focus(window, cx);
                                         cx.notify();
                                     });
                                 }),
@@ -603,7 +603,7 @@ impl Render for NodePanel {
                                                 panel.selection.update(cx, |selection, cx| {
                                                     selection.select_by_id(Some(node_id), cx);
                                                 });
-                                                panel.focus.focus(window);
+                                                panel.focus.focus(window, cx);
                                             }
                                             ContextActionId::DeleteWorldItem => {
                                                 cx.emit(DeleteNodeRequest(node_id));
@@ -622,7 +622,7 @@ impl Render for NodePanel {
             };
             let dismiss_entity = entity.clone();
             root.child(deferred(
-                anchored().position(position).anchor(Corner::TopLeft).child(
+                anchored().position(position).anchor(Anchor::TopLeft).child(
                     ContextMenu::new("world-context-menu", menu_body)
                         .focus_handle(menu_focus)
                         .return_focus(self.focus.clone())

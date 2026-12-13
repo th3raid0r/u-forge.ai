@@ -3,9 +3,9 @@ use std::{cell::Cell, rc::Rc, sync::Arc};
 use glam::Vec2;
 use gpui::{
     Bounds, Context, Entity, FocusHandle, Focusable, Font, Hsla, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, ScrollDelta, ScrollWheelEvent,
-    SharedString, Subscription, TextRun, Window, canvas, div, fill, font, point, prelude::*, px,
-    rgb, rgba, size,
+    MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, ScrollDelta, ScrollEvent,
+    SharedString, Subscription, TextAlign, TextRun, Window, canvas, div, fill, font, point,
+    prelude::*, px, rgb, rgba, size,
 };
 use parking_lot::RwLock;
 use u_forge_core::{KnowledgeGraph, ObjectId};
@@ -193,7 +193,7 @@ impl Render for GraphCanvas {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    this.focus.focus(window);
+                    this.focus.focus(window, cx);
                     this.last_mouse = event.position;
 
                     let (canvas_size, origin) = this.canvas_metrics();
@@ -286,7 +286,7 @@ impl Render for GraphCanvas {
                     cx.notify();
                 }
             }))
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _window, cx| {
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _window, cx| {
                 let factor = match event.delta {
                     ScrollDelta::Pixels(delta) => 1.0 + f32::from(delta.y) * 0.002,
                     ScrollDelta::Lines(delta) => 1.0 + delta.y * 0.1,
@@ -437,7 +437,14 @@ impl Render for GraphCanvas {
                             let line_height = font_size * 1.2;
                             let tx = label.position.x + ox - f32::from(shaped.width) / 2.0;
                             let ty = label.position.y + oy - f32::from(line_height) / 2.0;
-                            let _ = shaped.paint(point(px(tx), px(ty)), line_height, window, cx);
+                            let _ = shaped.paint(
+                                point(px(tx), px(ty)),
+                                line_height,
+                                TextAlign::Left,
+                                None,
+                                window,
+                                cx,
+                            );
                         }
 
                         // ── Color legend (bottom-right of canvas pane) ───────────────
@@ -496,8 +503,14 @@ impl Render for GraphCanvas {
                                 );
                                 let text_x = lx + pad + swatch + 6.0;
                                 let text_y = center_y - f32::from(line_h) / 2.0;
-                                let _ =
-                                    shaped.paint(point(px(text_x), px(text_y)), line_h, window, cx);
+                                let _ = shaped.paint(
+                                    point(px(text_x), px(text_y)),
+                                    line_h,
+                                    TextAlign::Left,
+                                    None,
+                                    window,
+                                    cx,
+                                );
                             }
                         }
                     },

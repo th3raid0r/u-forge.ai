@@ -558,38 +558,24 @@ and server-decorated Linux; GNOME X11 is unsupported.
 | `async-trait` | 0.1.91 | Trait-object async methods |
 | `tracing` / `tracing-subscriber` | 0.1.44 / 0.3.23 | Structured logging |
 | `rig` | 0.41.0 | LLM agent framework facade (`u-forge-agent`) |
-| `gpui-ce` | 0.3.3 | GPU-accelerated UI framework (imported as `gpui`) |
+| `gpui`, `gpui_platform` | 0.3.0 | Zed’s UI framework and native platform selection (Wayland and X11 on Linux) |
 | `glam` | 0.33.3 | Vector math (`u-forge-graph-view`, `u-forge-ui-traits`) |
 | `rstar` | 0.13.0 | R-tree spatial index (`u-forge-graph-view`) |
 | `tempfile` | 3.27.0 | Test isolation (dev/test) |
 
 ---
 
-## Patched / Vendored Dependencies
+## Linux text shaping
 
-### `crates/cosmic-text-patched` — ShapePlan cache backport
+GPUI’s Linux backend uses `gpui_renderer_wgpu` with upstream `cosmic-text
+0.19.0`. Its HarfRust shape-plan cache replaces the local Rustybuzz backport
+previously needed to avoid a ~550 ms stall when scrolling back to a 4 KB
+assistant message. GPUI also retains line layouts while a view holds them.
+`TextFieldView` shares the wrapped layouts for hit testing and keeps the
+decorated lines only through paint.
 
-**What:** A local copy of `cosmic-text 0.14.2` (the version required by
-`gpui-ce 0.3.3`) with a single targeted fix backported from `cosmic-text
-0.17.1`. It is excluded from workspace resolution but activated via
-`[patch.crates-io]` in the root `Cargo.toml`, so `gpui` picks it up
-transparently. The root Makefile formats and tests the vendored manifest
-separately.
-
-**Why it exists:** `cosmic-text 0.14.2` creates a new `rustybuzz::ShapePlan` on every word of every cold-cache text shape call. A `ShapePlan` compiles the font's OpenType layout tables (GSUB/GPOS feature lookup via `hb_ot_map_builder_t::compile` → `find_language_feature`) — an operation costing several milliseconds per call. With `gpui`'s frame-scoped `LineLayoutCache`, any message that scrolls off-screen has its line layouts evicted; on scroll-back every line re-shapes, paying this cost for every word on every line simultaneously. A 4 KB assistant message (~87 lines × ~8 words each) produced a measured ~550 ms freeze confirmed via `samply` flamegraph (89% of samples in `shape_text`, 77% in `find_language_feature`).
-
-**The fix** (`crates/cosmic-text-patched/src/shape.rs`):
-- Added `shape_plan_cache: VecDeque<(fontdb::ID, rustybuzz::Direction, rustybuzz::Script, rustybuzz::ShapePlan)>` to `ShapeBuffer`.
-- `shape_fallback` checks the cache (keyed on font + direction + script) before calling `ShapePlan::new`. Plans are reused across all lines sharing the same font/direction/script combination. Cache is capped at 6 entries (FIFO eviction).
-- No public API changes — the patch is invisible to `gpui`.
-
-**Why `cosmic-text 0.17.1` fixes it:** Version 0.17.1 (used by Zed's internal
-GPUI) introduced the same `VecDeque` plan cache. GPUI CE 0.3.3 still depends on
-the 0.14 line, so the local backport remains active.
-
-The removal criteria and profiling procedure live in
-`.rulesdir/gpui-patterns.mdc` beside the rendering rules that depend on the
-patch.
+See the [cold chat scroll check](.rulesdir/gpui-patterns.mdc#cold-chat-scroll-check)
+when updating the renderer or text dependencies.
 
 ---
 

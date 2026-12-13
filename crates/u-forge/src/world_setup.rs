@@ -126,7 +126,7 @@ impl WorldSetupModal {
             let Some(path) = paths.into_iter().next() else {
                 return;
             };
-            let Some(this) = this.upgrade() else { return };
+
             this.update(cx, |modal, cx| {
                 if modal.browse_generation != generation {
                     return;

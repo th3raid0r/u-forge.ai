@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{
-    App, ClipboardItem, Context, Corner, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
+    Anchor, App, ClipboardItem, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
     ListAlignment, ListState, MouseButton, MouseDownEvent, Pixels, Point, Window, anchored,
     deferred, div, linear_color_stop, linear_gradient, list, prelude::*, px, relative, rgb, rgba,
 };
@@ -658,7 +658,6 @@ impl ChatPanel {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(350))
                     .await;
-                let Some(this) = this.upgrade() else { return };
                 let keep_running = this
                     .update(cx, |view: &mut ChatPanel, cx| {
                         let Some(pending) = view.pending_assistant.as_ref() else {
@@ -975,6 +974,67 @@ mod tests {
         let replaced = runtime_for_provider_refresh(Some(&current), other.clone());
 
         assert!(Arc::ptr_eq(&replaced, &other));
+    }
+
+    // GPUI's default TestAppContext uses a no-op text system. Exercise Linux's
+    // real shaper and report wall time without a machine-dependent CI limit.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cold_chat_scroll_back() {
+        const SPACERS: usize = 40;
+        let platform = gpui_platform::current_platform(true);
+        let mut app = TestAppContext::build_with_text_system(
+            gpui::TestDispatcher::new(0),
+            None,
+            platform.text_system(),
+        );
+        app.update(UiTheme::init);
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let (panel, cx) = app.add_window_view(|_, cx| {
+            let mut panel = ChatPanel::new("Test".into(), dir.path(), runtime, false, cx);
+            // Distinct lines prevent cross-message hits in GPUI's layout cache.
+            for message in 0..5 {
+                let text = (0..87)
+                    .map(|i| format!("{message}:{i} The road winds through the old forest.\n"))
+                    .collect();
+                panel.push_text_message(ChatMessageRole::Assistant, text, cx);
+                // Separate the large rows by more than the viewport and overdraw.
+                for i in 0..SPACERS {
+                    panel.push_text_message(ChatMessageRole::User, format!("Next {i}"), cx);
+                }
+            }
+            panel
+        });
+        let list = cx.update(|_, app| panel.read(app).list_state.clone());
+        let mut redraw = || {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        };
+        for item_ix in (0..list.item_count()).step_by(SPACERS + 1) {
+            let offset = gpui::ListOffset {
+                item_ix,
+                offset_in_item: px(0.),
+            };
+            assert!(list.bounds_for_item(item_ix).is_none());
+            let start = Instant::now();
+            list.scroll_to(offset);
+            redraw();
+            redraw(); // Apply the body height measured during the first prepaint.
+            let cold = start.elapsed();
+            let height = list.bounds_for_item(item_ix).unwrap().size.height;
+            assert!(height > list.viewport_bounds().size.height);
+
+            list.scroll_to_end();
+            redraw();
+            assert!(list.bounds_for_item(item_ix).is_none());
+            let start = Instant::now();
+            list.scroll_to(offset);
+            redraw();
+            eprintln!("first reveal: {cold:?}, scroll-back: {:?}", start.elapsed());
+            assert_eq!(list.bounds_for_item(item_ix).unwrap().size.height, height);
+        }
+        app.quit();
     }
 
     #[gpui::test]

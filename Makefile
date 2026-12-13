@@ -4,7 +4,6 @@ CARGO ?= cargo
 TEST_THREADS ?= 1
 FABRIC_CONFIG ?= benchmarks/inference-fabric.toml
 CARGO_CLIPPY_FLAGS := --workspace --no-deps
-COSMIC_TEXT_MANIFEST := crates/cosmic-text-patched/Cargo.toml
 CI_LEMONADE_TEST_FILTERS := \
 	--skip lemonade \
 	--skip startup_tests::fresh_start_measures_until_setup_is_painted \
@@ -69,7 +68,7 @@ help:
 	@printf '%s\n' 'u-forge.ai development targets'
 	@printf '%s\n' '  make build      Build the workspace'
 	@printf '%s\n' '  make release    Build the x86_64 AppImage and checksum in dist/'
-	@printf '%s\n' '  make clean      Remove workspace and vendored crate build outputs'
+	@printf '%s\n' '  make clean      Remove workspace build outputs'
 	@printf '%s\n' '  make check      Check required targets and run workspace clippy'
 	@printf '%s\n' '  make test       Test serially with one pinned embedded Lemonade server'
 	@printf '%s\n' '  make test-ci    Test serially without provisioning or Lemonade tests'
@@ -91,7 +90,6 @@ release:
 
 clean:
 	$(call run_silent,workspace clean,$(CARGO) clean)
-	$(call run_silent,cosmic-text clean,$(CARGO) clean --manifest-path $(COSMIC_TEXT_MANIFEST))
 
 check:
 	$(call run_silent,u-forge-core check,$(CARGO) check -p u-forge-core)
@@ -102,25 +100,20 @@ check:
 
 test:
 	$(call run_silent,workspace test build,env -u UFORGE_SKIP_EMBEDDED_LEMONADE -u UFORGE_LEMOND_PATH UFORGE_REQUIRE_EMBEDDED_LEMONADE=1 $(CARGO) test --workspace --no-run)
-	$(call run_silent,cosmic-text test build,$(CARGO) test --manifest-path $(COSMIC_TEXT_MANIFEST) --no-run)
 	@env -u UFORGE_LEMOND_PATH $(CARGO) run --quiet -p u-forge-core --example with_embedded_lemonade -- $(MAKE) --no-print-directory _test-with-embedded-lemonade
 
 test-ci:
 	$(call run_tests,workspace,$(CI_OFFLINE_ENV) $(CARGO) test --workspace -- --test-threads=$(TEST_THREADS) $(CI_LEMONADE_TEST_FILTERS))
-	$(call run_tests,cosmic-text,$(CARGO) test --manifest-path $(COSMIC_TEXT_MANIFEST) -- --test-threads=$(TEST_THREADS))
 
 _test-with-embedded-lemonade:
 	@test "$${UFORGE_INTEGRATION_TESTS:-}" = require || { printf '%s\n' 'internal test target requires the embedded Lemonade runner' >&2; exit 2; }
 	$(call run_tests,workspace,$(CARGO) test --workspace -- --test-threads=$(TEST_THREADS))
-	$(call run_tests,cosmic-text,$(CARGO) test --manifest-path $(COSMIC_TEXT_MANIFEST) -- --test-threads=$(TEST_THREADS))
 
 fmt:
 	$(call run_silent,workspace format,$(CARGO) fmt --all)
-	$(call run_silent,cosmic-text format,$(CARGO) fmt --manifest-path $(COSMIC_TEXT_MANIFEST) --all)
 
 fmt-check:
 	$(call run_silent,workspace format check,$(CARGO) fmt --all -- --check)
-	$(call run_silent,cosmic-text format check,$(CARGO) fmt --manifest-path $(COSMIC_TEXT_MANIFEST) --all -- --check)
 
 clippy:
 	$(call run_silent,workspace clippy,$(CARGO) clippy $(CARGO_CLIPPY_FLAGS) -- -D warnings)

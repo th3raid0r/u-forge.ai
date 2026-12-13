@@ -1,8 +1,6 @@
 use std::sync::Arc;
 
-use gpui::{
-    App, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size,
-};
+use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
 #[cfg(target_os = "linux")]
 use gpui::{WindowBackgroundAppearance, WindowDecorations};
 use u_forge::{
@@ -38,11 +36,11 @@ fn main() {
     let graph = prepared.graph;
     let schema_mgr = prepared.schema_manager;
 
-    let application = Application::new().with_assets(Assets);
+    let application = gpui_platform::application().with_assets(Assets);
     application.run(move |cx: &mut App| {
-        let _phase = startup.phase("gpui_application_start");
+        let launch_phase = startup.phase("gpui_application_start");
         UiTheme::init(cx);
-        cx.bind_keys(action_key_bindings());
+        cx.bind_keys(action_key_bindings(cx));
 
         // Register native application menu (macOS menu bar; no-op on Linux).
         cx.set_menus(native_menus(&ActionContext {
@@ -67,7 +65,7 @@ fn main() {
             window_options.window_decorations = Some(WindowDecorations::Client);
             window_options.window_background = WindowBackgroundAppearance::Transparent;
         }
-        cx.open_window(window_options, |window, cx| {
+        let opening = cx.open_window(window_options, move |window, cx| {
             window.set_window_title(APPLICATION_NAME);
             window.set_app_id(APPLICATION_ID);
             let view = cx.new(|cx| {
@@ -81,7 +79,13 @@ fn main() {
                     .unwrap_or(true)
             });
             view
+        });
+        // Keep startup timing and failure reporting tied to the first window,
+        // not just to enqueueing the asynchronous request.
+        cx.spawn(async move |_| {
+            opening.await.expect("failed to open the main window");
+            drop(launch_phase);
         })
-        .unwrap();
+        .detach();
     });
 }
