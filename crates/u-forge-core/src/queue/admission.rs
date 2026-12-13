@@ -62,6 +62,11 @@ struct Waiter {
     bypassed: bool,
 }
 
+enum Admission {
+    Waiting,
+    Granted { bypass_changed: bool },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Activity {
     Reserved,
@@ -120,13 +125,13 @@ impl State {
             })
     }
 
-    fn try_admit(&mut self, id: Ticket) -> InferenceResult<bool> {
+    fn try_admit(&mut self, id: Ticket) -> InferenceResult<Admission> {
         let waiter = &self.waiting[&id];
         if self.has_fence(&waiter.claims) {
             return Err(InferenceError::FabricUncertain);
         }
         if !self.is_runnable(id, waiter) {
-            return Ok(false);
+            return Ok(Admission::Waiting);
         }
         // Give already-pending generation first choice at the next bulk
         // boundary, independent of which future wakes first. A conflicting
@@ -142,16 +147,18 @@ impl State {
                         && self.is_runnable(younger_id, younger)
                 })
         {
-            return Ok(false);
+            return Ok(Admission::Waiting);
         }
         let waiter = self.waiting.remove(&id).expect("registered waiter");
+        let mut bypass_changed = false;
         for (_, older) in self.waiting.range_mut(..id) {
-            if older.claims.conflicts(&waiter.claims) {
+            if !older.bypassed && older.claims.conflicts(&waiter.claims) {
                 older.bypassed = true;
+                bypass_changed = true;
             }
         }
         self.insert_reservation(id, waiter.claims);
-        Ok(true)
+        Ok(Admission::Granted { bypass_changed })
     }
 
     fn try_awaited_child(&mut self, parent_id: Ticket, claims: Claims) -> InferenceResult<Ticket> {
@@ -230,13 +237,18 @@ impl FabricAdmission {
                     class: TimeoutClass::QueueWait,
                 });
             }
-            if self.0.state.lock().try_admit(id)? {
-                // A waiter may mark an older waiter bypassed, but never frees a
-                // resource here. Lease drop will notify others on release.
-                return Ok(Lease {
+            let admission = self.0.state.lock().try_admit(id)?;
+            if let Admission::Granted { bypass_changed } = admission {
+                let lease = Lease {
                     owner: self.clone(),
                     id,
-                });
+                };
+                // A grant can exhaust a bulk waiter's bypass, making another
+                // generation ineligible and unblocking bulk on a disjoint claim.
+                if bypass_changed {
+                    self.0.changed.notify_waiters();
+                }
+                return Ok(lease);
             }
             tokio::select! {
                 biased;
@@ -516,7 +528,8 @@ struct Pending<'a> {
 
 impl Drop for Pending<'_> {
     fn drop(&mut self) {
-        if self.owner.0.state.lock().waiting.remove(&self.id).is_some() {
+        let removed = self.owner.0.state.lock().waiting.remove(&self.id).is_some();
+        if removed {
             self.owner.0.changed.notify_waiters();
         }
     }

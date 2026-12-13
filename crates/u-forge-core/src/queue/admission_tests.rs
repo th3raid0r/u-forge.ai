@@ -1,4 +1,9 @@
-use std::{cell::Cell, future::pending};
+use std::{
+    cell::Cell,
+    future::pending,
+    sync::atomic::{AtomicUsize, Ordering},
+    task::{Context, Wake, Waker},
+};
 
 use futures::poll;
 use tokio::sync::oneshot;
@@ -400,6 +405,82 @@ async fn one_generation_handoff_then_conflicting_bulk_progresses() {
     bulk.await.unwrap();
     drop(younger.await.unwrap());
     assert_eq!(probe.peak.get(), 1);
+}
+
+#[tokio::test]
+async fn disjoint_grant_wakes_bulk_waiter_when_bypass_changes_eligibility() {
+    struct BulkWake {
+        owner: FabricAdmission,
+        count: AtomicUsize,
+    }
+
+    impl Wake for BulkWake {
+        fn wake(self: Arc<Self>) {
+            self.wake_by_ref();
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            assert!(
+                self.owner.0.state.try_lock().is_some(),
+                "wake outside state lock"
+            );
+            self.count.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let owner = FabricAdmission::default();
+    let token = CancellationToken::new();
+    let hold = owner
+        .acquire(verified(&["x", "y"]), Work::Exclusive, &token)
+        .await
+        .unwrap();
+    let probe = Probe::default();
+    let (release, gate) = oneshot::channel();
+    let mut gate = Some(gate);
+    // Register B1(x), B2(x,y), Gx(x), Gy(y) in that order. B1 has a
+    // separate waker so waking any other waiter cannot satisfy the test.
+    let mut b1 = Box::pin(owner.run_bulk(verified(&["x"]), &token, || {
+        probe.serve(gate.take().unwrap())
+    }));
+    let wake = Arc::new(BulkWake {
+        owner: owner.clone(),
+        count: AtomicUsize::new(0),
+    });
+    let waker = Waker::from(wake.clone());
+    let mut cx = Context::from_waker(&waker);
+    assert!(b1.as_mut().poll(&mut cx).is_pending());
+    let mut b2 = Box::pin(
+        owner.run_bulk::<(), _>(verified(&["x", "y"]), &token, || async {
+            panic!("B2 must not enter while Gy holds y")
+        }),
+    );
+    assert!(poll!(b2.as_mut()).is_pending());
+    let mut gx = Box::pin(owner.reserve(verified(&["x"]), &token));
+    assert!(poll!(gx.as_mut()).is_pending());
+    let mut gy = Box::pin(owner.reserve(verified(&["y"]), &token));
+    assert!(poll!(gy.as_mut()).is_pending());
+
+    drop(hold);
+    assert!(wake.count.load(Ordering::Relaxed) > 0);
+    assert!(b1.as_mut().poll(&mut cx).is_pending(), "B1 yields to Gx");
+    assert_eq!(probe.entries.get(), 0);
+    wake.count.store(0, Ordering::Relaxed);
+
+    // Gy marks B2 bypassed, blocking Gx behind B2 and letting B1 run on x.
+    // Do not start a turn or release Gy: the grant itself must wake B1.
+    let std::task::Poll::Ready(Ok(gy_reservation)) = poll!(gy.as_mut()) else {
+        panic!("Gy must be granted on y");
+    };
+    assert!(
+        wake.count.load(Ordering::Relaxed) > 0,
+        "Gy's grant must wake B1"
+    );
+    assert!(poll!(gx.as_mut()).is_pending());
+    assert!(b1.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(probe.active.get(), 1, "B1 enters while Gy holds y");
+    release.send(()).unwrap();
+    b1.await.unwrap();
+    drop(gy_reservation);
 }
 
 #[tokio::test]

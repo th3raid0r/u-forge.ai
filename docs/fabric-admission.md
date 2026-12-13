@@ -13,6 +13,8 @@ one conflict table. A complete claim is granted or not granted under one short
 state lock. The lock is never held across I/O. FIFO applies among conflicting
 waiters except that pending generation may pass each older bulk waiter once
 at a released batch/attempt boundary. It cannot preempt an active attempt.
+Grants that consume a bulk bypass wake waiters after unlocking: a different,
+now-ineligible generation may no longer be holding up disjoint bulk work.
 Verified disjoint claim sets can progress independently in fixtures; there is
 no production constructor for them. Different URLs, worker names and candidate
 placement sets cannot narrow a Lemonade claim.
