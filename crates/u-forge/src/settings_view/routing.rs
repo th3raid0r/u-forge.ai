@@ -1,16 +1,14 @@
 //! Settings presentation for the attached admitted routing operation.
 
 use gpui::{div, prelude::*, px};
-use u_forge_core::routing_policy::{
-    DeviceStatus, PinStatus, RouteClass, SaverDeferral, SelectionReason,
-};
-
-use crate::{
-    app_view::routing_activation::{
+use u_forge_core::{
+    routing_activation::{
         ActiveRoute, RoutingControl, RoutingMode, RoutingOperation, RoutingPhase, RoutingStatus,
     },
-    ui::{components::Button, theme::UiTheme},
+    routing_policy::{DeviceStatus, PinStatus, RouteClass, SaverDeferral, SelectionReason},
 };
+
+use crate::ui::{components::Button, theme::UiTheme};
 
 const CHOICES: [(RoutingMode, &str); 3] = [
     (RoutingMode::Legacy, "settings-routing-legacy"),

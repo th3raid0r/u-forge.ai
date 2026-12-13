@@ -1,6 +1,5 @@
 mod lemonade;
 mod render;
-pub(crate) mod routing_activation;
 mod state;
 
 #[cfg(test)]

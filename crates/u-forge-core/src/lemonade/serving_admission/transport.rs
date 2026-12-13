@@ -9,10 +9,23 @@ use tokio_util::sync::CancellationToken as DrainSignal;
 use tracing::Instrument;
 
 use super::ServingAdmission;
-use crate::queue::{
-    CancellationToken, InferenceError, InferenceResult,
-    admission::{AttemptRecovery, ExclusiveAttempt},
+use crate::{
+    queue::{
+        CancellationToken, InferenceError, InferenceResult,
+        admission::{AttemptRecovery, ExclusiveAttempt},
+    },
+    routing_activation::{
+        AdmittedProfile, HandoffFailed, PossiblySentRoute, PreparedRoute, ProfileGeneration,
+    },
 };
+
+/// Bind a revocable policy claim to identity supplied by the exact adapter,
+/// rather than the route the policy caller expected it to use.
+pub(crate) struct PolicyDispatch {
+    pub(crate) prepared: PreparedRoute,
+    pub(crate) target_id: String,
+    pub(crate) generation: ProfileGeneration,
+}
 
 // A cleanup bound, not a request deadline or an overlap allowance.
 const DRAIN_LIMIT: Duration = Duration::from_secs(5);
@@ -75,6 +88,18 @@ impl ServingAdmission {
         + Send
         + 'static,
     ) -> InferenceResult<T> {
+        self.run_owned_exclusive_with_policy(cancellation, None, drive)
+            .await
+    }
+
+    pub(crate) async fn run_owned_exclusive_with_policy<T: Send + 'static>(
+        &self,
+        cancellation: &CancellationToken,
+        policy: Option<PolicyDispatch>,
+        drive: impl for<'a> FnOnce(&'a mut OwnedTransport<T>) -> BoxFuture<'a, InferenceResult<T>>
+        + Send
+        + 'static,
+    ) -> InferenceResult<T> {
         cancellation.check_cancelled()?;
         let serving = self.clone();
         let driver_token = cancellation.clone();
@@ -94,11 +119,18 @@ impl ServingAdmission {
                     return;
                 }
             };
-            let mut session = OwnedTransport { finished, cancellation: driver_token, attempt };
+            let mut session = OwnedTransport {
+                finished, cancellation: driver_token, attempt, policy, policy_claim: None,
+                quiescent: true,
+            };
             let outcome = drive(&mut session).await;
             // Publish once, after updating admission, if the client is still
             // here. Cancellation is reported independently by the waiter.
             drop(session.attempt);
+            if session.quiescent && let Some(claim) = session.policy_claim.take() {
+                claim.confirm_completion();
+            }
+            drop(session.policy_claim);
             let _ = session.finished.send(outcome);
         }.instrument(tracing::debug_span!("lemonade_transport")));
         let outcome = tokio::select! {
@@ -115,9 +147,16 @@ pub(crate) struct OwnedTransport<T> {
     finished: oneshot::Sender<InferenceResult<T>>,
     cancellation: CancellationToken,
     attempt: ExclusiveAttempt,
+    policy: Option<PolicyDispatch>,
+    policy_claim: Option<PossiblySentRoute>,
+    quiescent: bool,
 }
 
 impl<T> OwnedTransport<T> {
+    pub(crate) fn awaiting_policy_handoff(&self) -> bool {
+        self.policy.is_some()
+    }
+
     pub(crate) async fn prepare<U>(
         &mut self,
         read_only: impl Future<Output = InferenceResult<U>>,
@@ -141,6 +180,9 @@ impl<T> OwnedTransport<T> {
             finished,
             cancellation,
             attempt,
+            policy,
+            policy_claim,
+            quiescent,
         } = self;
         let (execution, recovery) = {
             // Readiness can win select while cancellation or receiver drop is
@@ -151,7 +193,32 @@ impl<T> OwnedTransport<T> {
             if finished.is_closed() {
                 return Err(InferenceError::Cancelled);
             }
-            attempt.begin_dispatch()?
+            let armed = match policy.take() {
+                Some(PolicyDispatch {
+                    prepared,
+                    target_id,
+                    generation,
+                }) => {
+                    let admitted = AdmittedProfile {
+                        target_id: &target_id,
+                        generation,
+                    };
+                    let (claim, armed) = prepared
+                        .first_handoff(admitted, || attempt.begin_dispatch())
+                        .map_err(|error| match error {
+                            HandoffFailed::Revoked => InferenceError::Superseded,
+                            HandoffFailed::ProfileMismatch => InferenceError::provider(
+                                "admitted chat profile differs from the routing decision",
+                            ),
+                            HandoffFailed::NotArmed(error) => error,
+                        })?;
+                    *policy_claim = Some(claim);
+                    armed
+                }
+                None => attempt.begin_dispatch()?,
+            };
+            *quiescent = false;
+            armed
         };
         let discard_output = DrainSignal::new();
         let outcome = {
@@ -187,6 +254,7 @@ impl<T> OwnedTransport<T> {
         let result = match outcome {
             WireOutcome::TrustedCompletion(result) => {
                 execution.confirm_quiescent();
+                *quiescent = true;
                 result
             }
             WireOutcome::Uncertain(error) => Err(error),

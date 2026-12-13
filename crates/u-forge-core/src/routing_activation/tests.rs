@@ -1,11 +1,11 @@
 mod handoff;
 
 use super::*;
-use std::{cell::Cell, task::Poll};
-use u_forge_core::{
+use crate::{
     ChunkType, EMBEDDING_DIMENSIONS, EmbeddingSpace, EmbeddingTarget,
     HIGH_QUALITY_EMBEDDING_DIMENSIONS, KnowledgeGraph, ObjectMetadata,
 };
+use std::{cell::Cell, task::Poll};
 
 fn target(id: &str, model: &str, class: RouteClass) -> RouteTarget {
     RouteTarget {
