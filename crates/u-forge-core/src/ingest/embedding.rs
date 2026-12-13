@@ -555,6 +555,7 @@ pub async fn embed_all_chunks_with_cancellation(
 /// - HQ embedding is disabled in config
 /// - No suitable HQ embedding model is downloaded
 /// - The model fails to load
+/// - There is no additional embedding residency slot for HQ.
 /// - The model's dimensions don't match [`HIGH_QUALITY_EMBEDDING_DIMENSIONS`]
 pub async fn build_hq_embed_queue(
     catalog: &LemonadeServerCatalog,
@@ -580,14 +581,16 @@ pub async fn build_hq_embed_queue_with_connection(
         .into_iter()
         .find(|s| s.quality_tier == QualityTier::High)?;
 
+    // An optional startup probe must not evict the standard model just
+    // activated by the caller. Capacity is a residency bound, not evidence
+    // of parallel execution. Unknown capacity conservatively means one.
+    if catalog.capacity_for("embedding") < 2 {
+        info!("HQ embedding deferred: no additional embedding residency slot");
+        return None;
+    }
+
     let hq_model_id = hq_model.model_id.clone();
     info!(model = %hq_model_id, "Loading HQ embedding model");
-
-    let already_loaded: Vec<String> = catalog
-        .loaded
-        .iter()
-        .map(|m| m.model_name.clone())
-        .collect();
 
     let weight = if crate::lemonade::selector::is_gpu_backend(hq_model.backend.as_deref()) {
         app_cfg.embedding.gpu_weight
@@ -600,7 +603,7 @@ pub async fn build_hq_embed_queue_with_connection(
         connection,
         weight,
         None,
-        &already_loaded,
+        &[],
     )
     .await
     {

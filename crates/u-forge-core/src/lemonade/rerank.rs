@@ -233,6 +233,9 @@ mod tests {
 
     #[tokio::test]
     async fn rerank_uses_the_canonical_endpoint() {
+        let _guard = crate::lemonade::serving_admission::SHARED_OWNER_TEST
+            .lock()
+            .await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {

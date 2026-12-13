@@ -67,6 +67,18 @@ impl Service {
         InferenceQueueBuilder::new().with_provider(provider).build()
     }
 
+    async fn waiting(&self) {
+        let serving = self.connection().serving_admission();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while serving.owner().pending_count() == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("no contender reached the serving owner");
+        assert!(futures::poll!(Box::pin(self.0.accept())).is_pending());
+    }
+
     async fn next(&self, method_path: &str) -> Request {
         let (socket, _) = tokio::time::timeout(Duration::from_secs(5), self.0.accept())
             .await
@@ -114,9 +126,130 @@ impl Request {
         ).as_bytes()).await.unwrap();
     }
 
+    async fn vector(self, model: &str, value: f32) {
+        self.reply(json!({"model": model, "object": "list",
+            "data":[{"index":0, "object":"embedding", "embedding":[value]}],
+            "usage":{"prompt_tokens":1, "total_tokens":1}}))
+            .await;
+    }
+
     async fn loaded(self, model: &str, recipe: &str) {
         self.reply(json!({"status":"success", "model_name":model, "recipe":recipe, "checkpoint":"weights"})).await;
     }
+}
+
+#[tokio::test]
+async fn hq_probe_needs_an_additional_residency_slot_and_waits_for_standard() {
+    use crate::{
+        config::AppConfig,
+        lemonade::catalog::{CatalogModel, LemonadeServerCatalog},
+    };
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    let service = Service::new().await;
+    let mut config = AppConfig::default();
+    config.embedding.high_quality_embedding = true;
+    config.embedding.high_quality.npu_enabled = true;
+    config.models.high_quality_embedding_models = vec!["hq".into()];
+    let mut catalog = LemonadeServerCatalog {
+        models: vec![CatalogModel {
+            id: "hq".into(),
+            recipe: "flm".into(),
+            downloaded: true,
+            labels: ["embeddings".to_owned()].into_iter().collect(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    catalog.max_models.insert("embedding".into(), 1);
+    let build = |catalog: &LemonadeServerCatalog| {
+        let config = config.clone();
+        let connection = service.connection();
+        let catalog = catalog.clone();
+        async move { crate::build_hq_embed_queue_with_connection(&catalog, &config, connection).await }
+    };
+    assert!(matches!(
+        futures::poll!(Box::pin(build(&catalog))),
+        std::task::Poll::Ready(None)
+    ));
+
+    catalog.max_models.insert("embedding".into(), 2);
+    let mut standard = Box::pin(crate::LemonadeProvider::from_connection(
+        service.connection(),
+        "standard",
+    ));
+    assert!(futures::poll!(&mut standard).is_pending());
+    let probe = service.next("POST /v1/embeddings").await;
+    let mut hq = Box::pin(build(&catalog));
+    assert!(futures::poll!(&mut hq).is_pending());
+    service.waiting().await;
+    probe.vector("standard", 1.0).await;
+    standard.await.unwrap();
+    service
+        .next("POST /v1/load")
+        .await
+        .loaded("hq", "flm")
+        .await;
+    let probe = service.next("POST /v1/embeddings").await;
+    assert_eq!(probe.body["model"], "hq");
+    probe.reply(json!({"model":"hq", "object":"list",
+        "data":[{"index":0, "object":"embedding", "embedding":vec![1.0;crate::HIGH_QUALITY_EMBEDDING_DIMENSIONS]}],
+        "usage":{"prompt_tokens":1,"total_tokens":1}})).await;
+    assert!(hq.await.unwrap().has_embedding());
+}
+
+#[tokio::test]
+async fn factory_load_and_probe_keep_one_grant_across_connections() {
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    let service = Service::new().await;
+    let mut build = Box::pin(service.queue(Capability::Embedding, "embed", "flm"));
+    assert!(futures::poll!(&mut build).is_pending());
+    let load = service.next("POST /v1/load").await;
+    assert_eq!(load.body, json!({"model_name":"embed", "ctx_size":2048}));
+    let mut other = Box::pin(crate::LemonadeProvider::from_connection(
+        service.connection(),
+        "other",
+    ));
+    assert!(futures::poll!(&mut other).is_pending());
+    service.waiting().await;
+    load.loaded("embed", "flm").await;
+    let probe = service.next("POST /v1/embeddings").await;
+    assert_eq!(
+        probe.body,
+        json!({"model":"embed","input":["dimension probe"]})
+    );
+    service.waiting().await;
+    probe.vector("embed", 1.0).await;
+    let queue = build.await;
+    assert!(queue.has_embedding());
+    assert!(
+        queue.embedding_space().is_none(),
+        "HTTP alone cannot attest a space"
+    );
+    let next = service.next("POST /v1/embeddings").await;
+    assert_eq!(next.body["model"], "other");
+    next.vector("other", 2.0).await;
+    other.await.unwrap();
+}
+
+#[tokio::test]
+async fn abandoned_load_drains_without_issuing_a_probe() {
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    let service = Service::new().await;
+    let mut build = Box::pin(service.queue(Capability::Embedding, "old", "flm"));
+    assert!(futures::poll!(&mut build).is_pending());
+    let load = service.next("POST /v1/load").await;
+    drop(build);
+    let mut replacement = Box::pin(crate::LemonadeProvider::from_connection(
+        service.connection(),
+        "new",
+    ));
+    assert!(futures::poll!(&mut replacement).is_pending());
+    service.waiting().await;
+    load.loaded("old", "flm").await;
+    let probe = service.next("POST /v1/embeddings").await;
+    assert_eq!(probe.body["model"], "new");
+    probe.vector("new", 2.0).await;
+    replacement.await.unwrap();
 }
 
 #[tokio::test]
