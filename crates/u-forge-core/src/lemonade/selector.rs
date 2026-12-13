@@ -120,8 +120,8 @@ fn model_device_slot(sel: &SelectedModel) -> String {
         .to_owned()
 }
 
-/// Canonical runtime device for a chat recipe. Loom and Gufo execute on the
-/// GPU; the XDNA condition for recommending Gufo does not make it an NPU load.
+/// Legacy chat picker/worker grouping, not the physical execution resource.
+/// Gufo is grouped under GPU but its Qwen4 route needs AMD GPU and XDNA NPU.
 pub fn chat_device_slot(recipe: &str, backend: Option<&str>) -> Option<&'static str> {
     match recipe {
         "flm" => Some("npu"),
@@ -884,6 +884,32 @@ mod tests {
         let results = ModelSelector::new(&catalog, &cfg, &emb).select_llm_models();
 
         assert_eq!(results[0].backend.as_deref(), Some("vulkan"));
+    }
+
+    #[test]
+    fn startup_embedding_does_not_cold_load_llamacpp_gpu_with_an_optional_update() {
+        let mut vulkan = installed_backend("llamacpp", "vulkan", &["amd_gpu"]);
+        vulkan.state = "update_available".into();
+        let mut catalog = catalog_with(
+            vec![model("embed-GGUF", "llamacpp", &["embeddings"])],
+            vec![vulkan, installed_backend("llamacpp", "cpu", &["cpu"])],
+        );
+        let config = ModelConfig {
+            default_gpu_runtime: GpuRuntimePreference::Vulkan,
+            ..Default::default()
+        };
+        let mut embedding = default_embedding_cfg();
+        embedding.standard.llamacpp_device = LlamaCppDevice::Gpu;
+        let selected_backend = |catalog: &LemonadeServerCatalog| {
+            ModelSelector::new(catalog, &config, &embedding)
+                .select_embedding_models()
+                .remove(0)
+                .backend
+        };
+        assert!(catalog.loaded.is_empty());
+        assert_eq!(selected_backend(&catalog).as_deref(), Some("cpu"));
+        catalog.backends[0].state = "installed".into();
+        assert_eq!(selected_backend(&catalog).as_deref(), Some("vulkan"));
     }
 
     #[test]

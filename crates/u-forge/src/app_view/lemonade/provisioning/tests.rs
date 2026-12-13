@@ -8,10 +8,12 @@ const JOB: &str = "backend:gufo:rocm";
 
 struct ServerState {
     backend: &'static str,
+    xdna_available: bool,
     downloaded: bool,
     cached_after_install: bool,
     hide_guest: bool,
     install_event: &'static str,
+    state_after_install: &'static str,
     job: Option<Value>,
     posts: Vec<(String, Value)>,
 }
@@ -27,7 +29,7 @@ impl ServerState {
                         json!({"recipe":"gufo","backend":"rocm","stream":true,"subscribe":true})
                     );
                     if self.install_event == "complete" {
-                        self.backend = "installed";
+                        self.backend = self.state_after_install;
                         self.downloaded = self.cached_after_install;
                     }
                     return format!(
@@ -36,7 +38,7 @@ impl ServerState {
                     );
                 }
                 "/v1/pull" => {
-                    assert_eq!(self.backend, "installed");
+                    assert!(matches!(self.backend, "installed" | "update_available"));
                     assert!(!self.downloaded);
                     assert_eq!(
                         body,
@@ -59,7 +61,7 @@ impl ServerState {
             "/v1/models?show_all=true" if self.hide_guest && self.backend != "installed" => json!({"data":[]}),
             "/v1/models?show_all=true" => json!({"data":[{"id":MODEL,"labels":["chat"],"recipe":"gufo","downloaded":self.downloaded}]}),
             "/v1/health" => json!({"status":"ok"}),
-            "/v1/system-info" => json!({"devices":{"amd_gpu":[{"available":true,"family":"gfx1151"}]},"recipes":{"gufo":{"backends":{"rocm":{"state":self.backend,"format":"container","message":"Account cannot open GPU devices","action":"untrusted server text"}}}}}),
+            "/v1/system-info" => json!({"devices":{"amd_gpu":[{"available":true,"family":"gfx1151","integrated":true}],"amd_npu":{"available":self.xdna_available,"family":"XDNA2"}},"recipes":{"gufo":{"backends":{"rocm":{"state":self.backend,"format":"container","message":"Account cannot open GPU devices","action":"untrusted server text"}}}}}),
             "/v1/downloads" => json!(self.job.iter().collect::<Vec<_>>()),
             _ => panic!("unexpected read {path}"),
         }.to_string()
@@ -83,10 +85,12 @@ impl Fixture {
     async fn new(ownership: LemonadeOwnership) -> Self {
         let state = Arc::new(Mutex::new(ServerState {
             backend: "action_required",
+            xdna_available: true,
             downloaded: false,
             cached_after_install: false,
             hide_guest: false,
             install_event: "complete",
+            state_after_install: "installed",
             job: None,
             posts: vec![],
         }));
@@ -203,8 +207,73 @@ async fn recheck_install_and_pull_only_when_still_missing() {
     }
 }
 
+fn startup_lists_gufo(catalog: &LemonadeServerCatalog) -> bool {
+    let config = AppConfig::default();
+    u_forge_core::lemonade::ModelSelector::new(catalog, &config.models, &config.embedding)
+        .select_all_llm_models()
+        .iter()
+        .any(|model| model.model_id == MODEL)
+}
+
 #[tokio::test]
-async fn incompatible_device_never_installs_or_pulls_a_gpu_only_chat_model() {
+async fn optional_backend_update_does_not_install_or_block_chat_provisioning() {
+    use u_forge_core::{
+        ChatDevice,
+        lemonade::chat_selection::{ChatPhase, recommend_chat},
+    };
+
+    let f = Fixture::new(LemonadeOwnership::Embedded).await;
+    f.state.lock().backend = "update_available";
+    let snapshot = SetupSession::discover(&f.connection).await.unwrap();
+    assert_eq!(
+        recommend_chat(&snapshot, ChatPhase::Setup, &ChatDevice::Auto, None).model,
+        Some(MODEL)
+    );
+    assert!(f.paths().is_empty());
+
+    // A user can download missing weights without updating the engine.
+    assert!(f.provision().await.unwrap());
+    let snapshot = SetupSession::discover(&f.connection).await.unwrap();
+    assert_eq!(
+        recommend_chat(&snapshot, ChatPhase::Activation, &ChatDevice::Auto, None).model,
+        Some(MODEL)
+    );
+    assert!(startup_lists_gufo(&snapshot));
+    assert!(!f.provision().await.unwrap());
+    assert_eq!(f.paths(), ["/v1/pull"]);
+}
+
+#[tokio::test]
+async fn required_backend_update_blocks_activation_until_explicitly_provisioned() {
+    use u_forge_core::{
+        ChatDevice,
+        lemonade::chat_selection::{ChatPhase, recommend_chat},
+    };
+
+    let f = Fixture::new(LemonadeOwnership::Embedded).await;
+    {
+        let mut s = f.state.lock();
+        s.backend = "update_required";
+        s.downloaded = true;
+        s.cached_after_install = true;
+        s.state_after_install = "update_available";
+    }
+    let snapshot = SetupSession::discover(&f.connection).await.unwrap();
+    assert_eq!(
+        recommend_chat(&snapshot, ChatPhase::Setup, &ChatDevice::Auto, None).model,
+        Some(MODEL)
+    );
+    assert!(!startup_lists_gufo(&snapshot));
+    assert!(f.paths().is_empty());
+
+    assert!(!f.provision().await.unwrap());
+    let snapshot = SetupSession::discover(&f.connection).await.unwrap();
+    assert!(startup_lists_gufo(&snapshot));
+    assert_eq!(f.paths(), ["/v1/install"]);
+}
+
+#[tokio::test]
+async fn cpu_or_npu_picker_never_installs_or_pulls_gufo() {
     use u_forge_core::ChatDevice;
     let f = Fixture::new(LemonadeOwnership::Embedded).await;
     f.state.lock().backend = "installable";
@@ -216,6 +285,24 @@ async fn incompatible_device_never_installs_or_pulls_a_gpu_only_chat_model() {
             .unwrap_err();
         assert!(error.to_string().contains("cannot run"));
     }
+    assert!(f.paths().is_empty());
+}
+
+#[tokio::test]
+async fn gufo_does_not_install_or_pull_without_xdna_hardware() {
+    let f = Fixture::new(LemonadeOwnership::Embedded).await;
+    {
+        let mut state = f.state.lock();
+        state.backend = "installable";
+        state.xdna_available = false;
+    }
+    assert!(
+        f.provision()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("not a supported chat model")
+    );
     assert!(f.paths().is_empty());
 }
 
