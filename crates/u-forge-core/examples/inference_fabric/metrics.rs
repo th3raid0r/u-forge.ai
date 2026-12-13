@@ -99,6 +99,10 @@ impl EmbeddingProvider for Metered<LemonadeProvider> {
         self.inner.max_tokens()
     }
 
+    fn embedding_space(&self) -> Option<u_forge_core::EmbeddingSpace> {
+        self.inner.embedding_space()
+    }
+
     fn model_info(&self) -> Option<EmbeddingModelInfo> {
         self.inner.model_info()
     }

@@ -63,7 +63,7 @@ impl KnowledgeGraphStorage {
                 }
             }
         }
-        cancellation.check_cancelled()?;
+        let _permit = cancellation.publication_permit()?;
         tx.commit()?;
         Ok(written)
     }
@@ -79,7 +79,10 @@ impl KnowledgeGraphStorage {
     /// The three triggers (`chunks_ai`, `chunks_ad`, `chunks_au`) keep
     /// `chunks_fts` synchronised automatically.
     pub fn upsert_chunk(&self, chunk: TextChunk) -> Result<()> {
-        let conn = self.conn.lock();
+        Self::upsert_chunk_on(&self.conn.lock(), &chunk)
+    }
+
+    pub(super) fn upsert_chunk_on(conn: &rusqlite::Connection, chunk: &TextChunk) -> Result<()> {
         conn.execute(
             "INSERT INTO chunks
                  (id, object_id, chunk_type, content, token_count, created_at)
@@ -135,20 +138,22 @@ impl KnowledgeGraphStorage {
 
     /// Return all text chunks associated with `node_id`.
     pub fn get_chunks_for_node(&self, node_id: ObjectId) -> Result<Vec<TextChunk>> {
-        let conn = self.conn.lock();
-        let id_str = node_id.hyphenated().to_string();
-        let mut stmt = conn.prepare(
-            "SELECT id, object_id, chunk_type, content, token_count, created_at
-             FROM chunks
-             WHERE object_id = ?1",
-        )?;
-        let rows = stmt.query_map(params![id_str], RawChunkRow::from_row)?;
+        Self::chunk_rows_for_node_on(&self.conn.lock(), node_id)?
+            .into_iter()
+            .map(RawChunkRow::into_chunk)
+            .collect()
+    }
 
-        let mut chunks = Vec::new();
-        for row in rows {
-            chunks.push(row?.into_chunk()?);
-        }
-        Ok(chunks)
+    pub(super) fn chunk_rows_for_node_on(
+        conn: &rusqlite::Connection,
+        node_id: ObjectId,
+    ) -> Result<Vec<RawChunkRow>> {
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, object_id, chunk_type, content, token_count, created_at
+             FROM chunks WHERE object_id = ?1 ORDER BY rowid",
+        )?;
+        let rows = stmt.query_map([node_id.to_string()], RawChunkRow::from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Delete all text chunks belonging to `node_id`.
@@ -157,8 +162,8 @@ impl KnowledgeGraphStorage {
     /// `chunks_vec_ad` / `chunks_vec_hq_ad` triggers automatically clean up
     /// the corresponding FTS5 and vector-index entries.
     ///
-    /// Used by the rechunk-on-save path to replace stale chunks with freshly
-    /// flattened content.
+    /// Explicit graph deletion is independent of vector compatibility.
+    /// Derived rechunk publication uses a separate guarded transaction.
     pub fn delete_chunks_for_node(&self, node_id: ObjectId) -> Result<usize> {
         let conn = self.conn.lock();
         let id_str = node_id.hyphenated().to_string();

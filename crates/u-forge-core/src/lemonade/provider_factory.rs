@@ -231,7 +231,9 @@ impl ProviderFactory {
             already_loaded,
         )
         .await?;
-        let provider = LemonadeProvider::from_connection(connection.clone(), model_id).await?;
+        let provider =
+            LemonadeProvider::from_connection_for_lane(connection.clone(), model_id, load_opts)
+                .await?;
         info!(model = model_id, name, dimensions = ?provider.dimensions(), "Embedding provider built");
         Ok(ProviderSlot::Embedding(Arc::new(provider)))
     }

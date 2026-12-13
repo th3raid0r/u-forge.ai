@@ -134,13 +134,26 @@ async fn unchanged_location_does_not_append_chunks() {
         .add_text_chunk(harbor, "Handwritten".into(), ChunkType::UserNote)
         .unwrap()[0];
     // Counting stand-in for an embedder: fill both pending lanes once.
+    let fixture = |dimensions| u_forge_core::EmbeddingSpace {
+        model: "import test fixture".into(),
+        checkpoint_revision: "fixture:v1".into(),
+        preprocessing: "none".into(),
+        output_transform: "constant".into(),
+        implementation: "fixture:f32".into(),
+        dimensions,
+    };
+    let (standard, hq) = (fixture(4), fixture(8));
     let mut calls = 0;
     for c in graph.get_unembedded_chunks().unwrap() {
-        graph.upsert_chunk_embedding(c.id, &[1.0; 4]).unwrap();
+        graph
+            .upsert_chunk_embedding(&standard, c.id, &[1.0; 4])
+            .unwrap();
         calls += 1;
     }
     for c in graph.get_unembedded_chunks_hq().unwrap() {
-        graph.upsert_chunk_embedding_hq(c.id, &[1.0; 8]).unwrap();
+        graph
+            .upsert_chunk_embedding_hq(&hq, c.id, &[1.0; 8])
+            .unwrap();
         calls += 1;
     }
     assert_eq!(calls, 2002);

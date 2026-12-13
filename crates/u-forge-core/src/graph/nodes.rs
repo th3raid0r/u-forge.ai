@@ -85,7 +85,13 @@ impl KnowledgeGraphStorage {
 
     /// Retrieve a node by its UUID.  Returns `Ok(None)` when the ID is unknown.
     pub fn get_node(&self, id: ObjectId) -> Result<Option<ObjectMetadata>> {
-        let conn = self.conn.lock();
+        Self::get_node_on(&self.conn.lock(), id)
+    }
+
+    pub(super) fn get_node_on(
+        conn: &rusqlite::Connection,
+        id: ObjectId,
+    ) -> Result<Option<ObjectMetadata>> {
         let result = conn
             .query_row(
                 "SELECT id, object_type, schema_name, name, properties, created_at, updated_at

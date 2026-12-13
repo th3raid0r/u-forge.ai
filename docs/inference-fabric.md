@@ -83,7 +83,7 @@ mechanics, not for speed, memory bandwidth, or energy claims.
 
 | Case | What to compare |
 | --- | --- |
-| `single` | Each configured CPU, GPU and supported NPU separately. A different package/precision/space (such as GGUF vs FLM) is a standalone datapoint, **not** a matched comparison. |
+| `single` | Each configured, verified route separately. A different package/precision/space (such as GGUF vs FLM) is a standalone datapoint, **not** a matched comparison. |
 | `weighted` | One production `InferenceQueue` with the selected eligible resident providers, configured weights, and one graph. This is today's weighted backfill path. |
 | `overlap` | Same corpus, partitioned across one actual `embed_all_chunks` sweep per target. Each does its own SQLite transaction; unlike weighted, all targets have forced work. Use returned batch counts and request overlap to reject cases that didn't exercise both providers. |
 | One batched request | Repeat the matrix with `chunks = 32`. A single target has one 32-input call with engine-owned parallelism; partitioned overlap splits those same 32 inputs. Weighted may use just one provider on this case; do not interpret it as simultaneous. |
