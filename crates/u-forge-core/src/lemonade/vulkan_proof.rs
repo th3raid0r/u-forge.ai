@@ -4,79 +4,11 @@
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 
+use super::vulkan_trust::{CONTEXT, MAX_TOKENS};
+
 mod live;
 
-const PCI: &str = "0000:c3:00.0";
-const DEVICE: &str = "Vulkan0";
-const CONTEXT: u64 = 2048;
-const MAX_TOKENS: u64 = 96;
 const FINGERPRINT: &str = "b12973-59b716523";
-
-#[derive(Clone, Copy, Debug)]
-struct ComputeSample {
-    client: u64,
-    ns: u64,
-}
-
-impl ComputeSample {
-    // Call only on fdinfo for the executing child's independently verified
-    // render node. Neither BDF nor host-wide GPU telemetry is a work witness.
-    fn parse(fdinfo: &str) -> Result<Self> {
-        let field = |name: &str| -> Result<&str> {
-            let mut values = fdinfo.lines().filter_map(|line| {
-                let (key, value) = line.split_once(':')?;
-                (key == name).then(|| value.trim())
-            });
-            let value = values.next().with_context(|| format!("missing {name}"))?;
-            ensure!(values.next().is_none(), "duplicate {name}");
-            Ok(value)
-        };
-        ensure!(field("drm-driver")? == "amdgpu" && field("drm-pdev")? == PCI);
-        let client = field("drm-client-id")?.parse()?;
-        let ns = field("drm-engine-compute")?
-            .strip_suffix(" ns")
-            .context("unrecognized amdgpu compute unit")?
-            .parse()?;
-        Ok(Self { client, ns })
-    }
-
-    fn work_since(self, previous: Self) -> Result<u64> {
-        ensure!(self.client == previous.client, "render client changed");
-        self.ns
-            .checked_sub(previous.ns)
-            .filter(|&n| n > 0)
-            .context("no positive compute delta for the bound rendering client")
-    }
-}
-
-fn loaded_offload(log: &[String]) -> Result<()> {
-    // The private test launches only one cold load in this router. A stamped
-    // executable and even a Vulkan mapping alone do not imply offload.
-    for (signature, expected) in [
-        (
-            "llama_prepare_model_devices: using device ",
-            "Vulkan0 (AMD Radeon 8060S Graphics (RADV STRIX_HALO)) (0000:c3:00.0) - ",
-        ),
-        ("load_tensors: offloaded ", "43/43 layers to GPU"),
-        ("new slot, n_ctx = ", "2048"),
-    ] {
-        let mut entries = log.iter().filter_map(|line| {
-            let (prefix, detail) = line.split_once(signature)?;
-            prefix.contains("(Process)").then_some(detail)
-        });
-        let actual = entries.next().context("missing child load evidence")?;
-        let matches = if expected.ends_with(" - ") {
-            actual.starts_with(expected)
-        } else {
-            actual == expected
-        };
-        ensure!(
-            matches && entries.next().is_none(),
-            "ambiguous or wrong child load evidence: {signature}"
-        );
-    }
-    Ok(())
-}
 
 #[derive(Default)]
 struct ChatFrames {
@@ -196,67 +128,6 @@ impl ChatFrames {
         );
         self.usage.context("no usage on complete SSE stream")
     }
-}
-
-#[test]
-fn positive_compute_requires_same_amdgpu_client_and_engine() {
-    let before = format!(
-        "drm-driver:\tamdgpu\ndrm-client-id:\t5\ndrm-pdev:\t{PCI}\ndrm-engine-compute:\t42 ns\n"
-    );
-    let sample = ComputeSample::parse(&before).unwrap();
-    let after = before.replace("42 ns", "56 ns");
-    assert_eq!(
-        ComputeSample::parse(&after)
-            .unwrap()
-            .work_since(sample)
-            .unwrap(),
-        14
-    );
-    for unbound in [
-        after.replace(PCI, "0000:c4:00.0"),
-        after.replace("compute", "gfx"),
-        after.replace("56 ns", "56 us"),
-        format!("{after}drm-engine-compute: 99 ns\n"),
-    ] {
-        assert!(ComputeSample::parse(&unbound).is_err());
-    }
-    for no_delta in [
-        before.clone(),
-        before.replace("42 ns", "41 ns"),
-        after.replace("id:\t5", "id:\t6"),
-    ] {
-        assert!(
-            ComputeSample::parse(&no_delta)
-                .unwrap()
-                .work_since(sample)
-                .is_err()
-        );
-    }
-}
-
-#[test]
-fn offload_needs_explicit_device_positive_layers_and_exact_context() {
-    let good = [
-        format!(
-            "[Info] (Process) llama_prepare_model_devices: using device {DEVICE} (AMD Radeon 8060S Graphics (RADV STRIX_HALO)) ({PCI}) - 120000 MiB free"
-        ),
-        "[Info] (Process) load_tensors: offloaded 43/43 layers to GPU".into(),
-        format!("[Info] (Process) slot load_model: new slot, n_ctx = {CONTEXT}"),
-    ];
-    loaded_offload(&good).unwrap();
-    assert!(loaded_offload(&good[..1]).is_err());
-    for (i, from, to) in [
-        (0, DEVICE, "Vulkan1"),
-        (1, "43/43", "0/43"),
-        (2, "2048", "1024"),
-    ] {
-        let mut drift = good.clone();
-        drift[i] = drift[i].replace(from, to);
-        assert!(loaded_offload(&drift).is_err());
-    }
-    let mut ambiguous = good.to_vec();
-    ambiguous.push(good[0].clone());
-    assert!(loaded_offload(&ambiguous).is_err());
 }
 
 #[test]

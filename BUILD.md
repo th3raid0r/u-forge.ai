@@ -140,9 +140,11 @@ pidfd. This is an opt-in staged-route proof, not a replacement for `make test`.
 
 ### Private owned Vulkan chat proof (Strix Halo)
 
-The next trust slice ([#160](https://github.com/th3raid0r/u-forge.ai/issues/160))
-uses this exact cohort as a verification gate. A passed laboratory proof is not
-routing eligibility; Settings, activation and defaults remain unchanged.
+The staged core trust slice ([#160](https://github.com/th3raid0r/u-forge.ai/issues/160))
+uses this exact cohort as a verification gate. It distinguishes pinned cache
+artifacts, an exact idle loaded child, and a sealed observation of positive
+GPU work on that child. None is a routing capability or a recovery receipt.
+Settings, activation and defaults remain unchanged.
 
 `make test-owned-vulkan-chat` qualifies one fixed x86-64 Linux laboratory
 profile. It is test-only: it cannot activate an application route, override a
@@ -171,8 +173,11 @@ compute time on the same render descriptor **after** streamed text has
 begun. It pauses the bound child, verifies logical cancel cannot admit a
 contender before the same framed stream drains, and checks that both process
 handles exit and both listeners close before a replacement completes the
-same profile. A missing observation fails the test, rather than qualifying
-from device inventory or falling back to another model.
+same profile. Another run abandons an active body before terminal and checks
+that competing admission fails closed until exact tree retirement. The `/load`
+and chat POST use separate possibly-sent attempts under the **same**
+server-exclusive reservation. A missing observation fails the test, rather
+than qualifying from device inventory or falling back to another model.
 `make test-owned-vulkan-fixtures` checks rejection paths without hardware.
 These proofs do not replace `make test`.
 

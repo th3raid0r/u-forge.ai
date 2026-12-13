@@ -159,6 +159,42 @@ route has an explicit teardown handoff, described below. Without proof,
 callers must fail closed/degrade, not use an external health or residency
 snapshot, a PID change, proxy EOF, disconnect, or elapsed time as a substitute.
 
+## Staged Strix Halo Vulkan trust (#160)
+
+The Linux x86-64 `lemonade::vulkan_trust` module compiles outside tests but
+has no application caller. It checks the exact owned 2026.50.10 router and
+its pinned release manifest, the full installed b12973 archive layout and
+member digests, and the Gemma-4-E4B-it Q4_K_M GGUF digest and file identity.
+The manifest pins the archive; the private test verifies that archive before
+unpacking it. A version marker, matching filename or GPU inventory never
+qualifies an artifact. The host kernel and system Vulkan loader/RADV ICD
+remain in the local platform trust base.
+
+Preflight is distinct from resident readiness. The idle health row must
+match the exact model and checkpoint, Vulkan0, 2048 context and single-slot
+load profile. It must name the actual pinned child, executable and mapped
+libraries in the launcher's private session, plus its exact listener and
+argv. An observed candidate additionally requires the selected RADV Strix
+Halo/`amdgpu` render device (`0000:c3:00.0`), explicit device and 43/43-layer
+cold-load evidence, an established caller/router/child path while serving,
+and a positive compute delta on the same child render descriptor/client.
+An external endpoint, CPU fallback, changed owner, profile or process, or
+missing evidence does not qualify. A sealed candidate is not a terminal
+receipt or permission to send another request.
+
+The cache-only harness still owns the prompt, stop/resume barriers, SSE
+terminal validation and private runtime orchestration. It uses a single
+server-exclusive admission reservation for both load and chat. It drains a
+logically cancelled request to the same validated terminal, or keeps a
+fence until exact isolated tree retirement when the terminal is unknown.
+A future route must own the same lifecycle end to end: constrain launch and
+model registration, establish attributable offload and per-request GPU work
+without laboratory process stops or reliance on a shared diagnostic ring,
+fit real requests before send, and own correlated transport terminal and
+retirement. Until those invariants are proven, do not offer this candidate to
+routing or silently choose a different model/device. This says nothing about
+Gufo, performance, energy or overlapping work.
+
 ## Staged embedding HTTP and activation (#112)
 
 The crate-internal `AdmittedEmbedding` path takes one selected CPU profile at
