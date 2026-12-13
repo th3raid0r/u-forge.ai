@@ -45,6 +45,10 @@ use tracing::info;
 
 use crate::lemonade::load::ModelLoadOptions;
 
+#[cfg(test)]
+#[path = "config/routing_tests.rs"]
+mod routing_tests;
+
 const DEFAULTS_REVISION: u32 = 1;
 
 /// Canonical per-user paths used by the desktop application.
