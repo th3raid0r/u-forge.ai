@@ -51,7 +51,41 @@ pub struct ChatEventSink {
     cancellation: CancellationToken,
 }
 
+// A detached wire drain must not own the logical event channel. Convert to
+// this staged publisher before giving the transport task access to events.
+#[allow(dead_code)]
+pub(super) struct WeakChatEventSink {
+    tx: mpsc::WeakSender<ChatEvent>,
+    cancellation: CancellationToken,
+}
+
+#[allow(dead_code)]
+impl WeakChatEventSink {
+    pub(super) async fn send(&self, event: ChatEvent) -> Result<(), ChatRunError> {
+        let tx = self.tx.upgrade().ok_or(ChatRunError::ReceiverClosed)?;
+        let slot = tokio::select! {
+            biased;
+            _ = self.cancellation.cancelled() => return Err(ChatRunError::Interrupted(self.cancellation.error())),
+            slot = tx.reserve() => slot.map_err(|_| ChatRunError::ReceiverClosed)?,
+        };
+        let _publish = self
+            .cancellation
+            .dispatch_permit()
+            .map_err(ChatRunError::Interrupted)?;
+        slot.send(event);
+        Ok(())
+    }
+}
+
 impl ChatEventSink {
+    #[allow(dead_code)]
+    pub(super) fn downgrade(self) -> WeakChatEventSink {
+        WeakChatEventSink {
+            tx: self.tx.downgrade(),
+            cancellation: self.cancellation,
+        }
+    }
+
     pub fn check_open(&self) -> Result<(), ChatRunError> {
         self.cancellation
             .check_cancelled()

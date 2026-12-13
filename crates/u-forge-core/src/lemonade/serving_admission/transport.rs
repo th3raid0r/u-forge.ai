@@ -1,8 +1,13 @@
 //! Own a possibly-sent operation through completion or bounded cleanup.
 //! This boundary does not infer quiescence from HTTP status, EOF, or health.
 
-use std::{future::Future, task::Poll, time::Duration};
+use std::{
+    future::Future,
+    task::Poll,
+    time::{Duration, Instant},
+};
 
+use futures::future::BoxFuture;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken as DrainSignal;
 use tracing::Instrument;
@@ -10,7 +15,7 @@ use tracing::Instrument;
 use super::ServingAdmission;
 use crate::queue::{
     CancellationToken, InferenceError, InferenceResult,
-    admission::{AttemptRecovery, ExclusiveAttempt},
+    admission::{AttemptRecovery, EmbeddingOrigin, ExclusiveAttempt},
 };
 
 // A cleanup bound, not a request deadline or an overlap allowance.
@@ -55,6 +60,50 @@ impl ServingAdmission {
         Dispatch: FnOnce(OnWire) -> Wire + Send,
         Wire: Future<Output = WireOutcome<T>> + Send,
     {
+        self.run_owned_exclusive(cancellation, move |session| {
+            Box::pin(async move {
+                let dispatch = session.prepare(async { prepare().await?.await }).await?;
+                session.exchange(dispatch).await
+            })
+        })
+        .await
+    }
+
+    /// Hold one exclusive claim through sequential prepared exchanges. The
+    /// adapter may do read-only preparation between exchanges, but each
+    /// possibly-sent mutation or inference needs its own `exchange` handoff.
+    pub(crate) async fn run_owned_exclusive<T: Send + 'static>(
+        &self,
+        cancellation: &CancellationToken,
+        drive: impl for<'a> FnOnce(&'a mut OwnedTransport<T>) -> BoxFuture<'a, InferenceResult<T>>
+        + Send
+        + 'static,
+    ) -> InferenceResult<T> {
+        self.run_owned_transport(None, cancellation, drive).await
+    }
+
+    /// Use the same transport lifetime and per-exchange handoff, but acquire
+    /// the policy selected by the typed embedding producer.
+    pub(crate) async fn run_embedding_sequence<T: Send + 'static>(
+        &self,
+        origin: EmbeddingOrigin,
+        cancellation: &CancellationToken,
+        drive: impl for<'a> FnOnce(&'a mut OwnedTransport<T>) -> BoxFuture<'a, InferenceResult<T>>
+        + Send
+        + 'static,
+    ) -> InferenceResult<T> {
+        self.run_owned_transport(Some(origin), cancellation, drive)
+            .await
+    }
+
+    async fn run_owned_transport<T: Send + 'static>(
+        &self,
+        embedding: Option<EmbeddingOrigin>,
+        cancellation: &CancellationToken,
+        drive: impl for<'a> FnOnce(&'a mut OwnedTransport<T>) -> BoxFuture<'a, InferenceResult<T>>
+        + Send
+        + 'static,
+    ) -> InferenceResult<T> {
         cancellation.check_cancelled()?;
         let serving = self.clone();
         let driver_token = cancellation.clone();
@@ -62,18 +111,35 @@ impl ServingAdmission {
         // The transport task (and its claim), not the result future or worker
         // generation, owns physical execution. Receiver drop must not abort it.
         tokio::spawn(async move {
+            let started = Instant::now();
             let admission = tokio::select! {
                 biased;
                 _ = finished.closed() => return,
-                admission = serving.owner().admit_exclusive(serving.claim(), &driver_token) => admission,
+                admission = async {
+                    match embedding {
+                        Some(origin) => serving.owner().admit_embedding(serving.claim(), origin, &driver_token).await,
+                        None => serving.owner().admit_exclusive(serving.claim(), &driver_token).await,
+                    }
+                } => admission,
             };
-            let outcome = match admission {
-                Ok(attempt) => drive_wire(&mut finished, &driver_token, prepare, attempt).await,
-                Err(error) => Err(error),
+            if let Some(origin) = embedding {
+                tracing::debug!(?origin, fabric = "lemonade_exclusive", target = serving.claim().server().api_base(),
+                    active_on_grant = u8::from(admission.is_ok()), wait_us = started.elapsed().as_micros() as u64,
+                    "Lemonade embedding admission");
+            }
+            let attempt = match admission {
+                Ok(attempt) => attempt,
+                Err(error) => {
+                    let _ = finished.send(Err(error));
+                    return;
+                }
             };
+            let mut session = OwnedTransport { finished, cancellation: driver_token, attempt };
+            let outcome = drive(&mut session).await;
             // Publish once, after updating admission, if the client is still
             // here. Cancellation is reported independently by the waiter.
-            let _ = finished.send(outcome);
+            drop(session.attempt);
+            let _ = session.finished.send(outcome);
         }.instrument(tracing::debug_span!("lemonade_transport")));
         let outcome = tokio::select! {
             biased;
@@ -85,72 +151,93 @@ impl ServingAdmission {
     }
 }
 
-async fn drive_wire<T, Prepare, Ready, Dispatch, Wire>(
-    finished: &mut oneshot::Sender<InferenceResult<T>>,
-    cancellation: &CancellationToken,
-    prepare: impl FnOnce() -> Prepare,
+pub(crate) struct OwnedTransport<T> {
+    finished: oneshot::Sender<InferenceResult<T>>,
+    cancellation: CancellationToken,
     attempt: ExclusiveAttempt,
-) -> InferenceResult<T>
-where
-    Prepare: Future<Output = InferenceResult<Ready>>,
-    Ready: Future<Output = InferenceResult<Dispatch>>,
-    Dispatch: FnOnce(OnWire) -> Wire,
-    Wire: Future<Output = WireOutcome<T>>,
-{
-    let dispatch = tokio::select! {
-        biased;
-        _ = cancellation.cancelled() => return Err(cancellation.error()),
-        _ = finished.closed() => return Err(InferenceError::Cancelled),
-        ready = async { prepare().await?.await } => ready?,
-    };
-    let (execution, recovery) = {
-        // Readiness can win select while cancellation or receiver drop is
-        // racing on another thread. Order cancellation against arming under
-        // the token's lock; the receiver's open observation orders its drop
-        // against this same handoff. Hold neither lock nor permit over I/O.
-        let _permit = cancellation.dispatch_permit()?;
-        if finished.is_closed() {
-            return Err(InferenceError::Cancelled);
+}
+
+impl<T> OwnedTransport<T> {
+    pub(crate) async fn prepare<U>(
+        &mut self,
+        read_only: impl Future<Output = InferenceResult<U>>,
+    ) -> InferenceResult<U> {
+        tokio::select! {
+            biased;
+            _ = self.cancellation.cancelled() => Err(self.cancellation.error()),
+            _ = self.finished.closed() => Err(InferenceError::Cancelled),
+            ready = read_only => ready,
         }
-        attempt.begin_dispatch()
-    };
-    let discard_output = DrainSignal::new();
-    let outcome = {
-        let wire = dispatch(OnWire {
-            discard_output: discard_output.clone(),
-            recovery,
-        });
-        tokio::pin!(wire);
-        // Hand off now that eligibility is committed. Never first poll the
-        // opaque exchange in cleanup; only further polls belong to drain.
-        match futures::poll!(wire.as_mut()) {
-            Poll::Ready(outcome) => outcome,
-            Poll::Pending => {
-                let interrupted = tokio::select! {
-                    biased;
-                    _ = cancellation.cancelled() => Err(cancellation.error()),
-                    _ = finished.closed() => Err(InferenceError::Cancelled),
-                    outcome = &mut wire => Ok(outcome),
-                };
-                match interrupted {
-                    Ok(outcome) => outcome,
-                    Err(error) => {
-                        discard_output.cancel();
-                        match tokio::time::timeout(DRAIN_LIMIT, wire).await {
-                            Ok(outcome) => outcome,
-                            Err(_) => WireOutcome::Uncertain(error),
+    }
+
+    pub(crate) async fn exchange<U, Wire>(
+        &mut self,
+        dispatch: impl FnOnce(OnWire) -> Wire,
+    ) -> InferenceResult<U>
+    where
+        Wire: Future<Output = WireOutcome<U>>,
+    {
+        let Self {
+            finished,
+            cancellation,
+            attempt,
+        } = self;
+        let (execution, recovery) = {
+            // Readiness can win select while cancellation or receiver drop is
+            // racing on another thread. Order cancellation against arming under
+            // the token's lock; the receiver's open observation orders its drop
+            // against this same handoff. Hold neither lock nor permit over I/O.
+            let _permit = cancellation.dispatch_permit()?;
+            if finished.is_closed() {
+                return Err(InferenceError::Cancelled);
+            }
+            attempt.begin_dispatch()?
+        };
+        let discard_output = DrainSignal::new();
+        let outcome = {
+            let wire = dispatch(OnWire {
+                discard_output: discard_output.clone(),
+                recovery,
+            });
+            tokio::pin!(wire);
+            // Hand off now that eligibility is committed. Never first poll the
+            // opaque exchange in cleanup; only further polls belong to drain.
+            match futures::poll!(wire.as_mut()) {
+                Poll::Ready(outcome) => outcome,
+                Poll::Pending => {
+                    let interrupted = tokio::select! {
+                        biased;
+                        _ = cancellation.cancelled() => Err(cancellation.error()),
+                        _ = finished.closed() => Err(InferenceError::Cancelled),
+                        outcome = &mut wire => Ok(outcome),
+                    };
+                    match interrupted {
+                        Ok(outcome) => outcome,
+                        Err(error) => {
+                            discard_output.cancel();
+                            match tokio::time::timeout(DRAIN_LIMIT, wire).await {
+                                Ok(outcome) => outcome,
+                                Err(_) => WireOutcome::Uncertain(error),
+                            }
                         }
                     }
                 }
             }
+        }; // Tear down the local exchange before settling (or fencing) execution.
+        let result = match outcome {
+            WireOutcome::TrustedCompletion(result) => {
+                execution.confirm_quiescent();
+                result
+            }
+            WireOutcome::Uncertain(error) => Err(error),
+        };
+        // Prevent a sequence from treating a drained success as permission to
+        // continue after its caller has gone away.
+        cancellation.check_cancelled()?;
+        if finished.is_closed() {
+            return Err(InferenceError::Cancelled);
         }
-    }; // Tear down the local exchange before settling (or fencing) execution.
-    match outcome {
-        WireOutcome::TrustedCompletion(result) => {
-            execution.confirm_quiescent();
-            result
-        }
-        WireOutcome::Uncertain(error) => Err(error),
+        result
     }
 }
 

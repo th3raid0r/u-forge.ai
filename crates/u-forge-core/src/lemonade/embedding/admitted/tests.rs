@@ -429,21 +429,19 @@ async fn embedding_load_uses_admin_and_drains_without_starting_probe() {
             target
                 .serving
                 .clone()
-                .run_embedding_sequence(
-                    EmbeddingOrigin::AdHoc,
-                    &token,
-                    move |mut sequence| async move {
-                        target.load(&mut sequence).await?;
+                .run_embedding_sequence(EmbeddingOrigin::AdHoc, &token, move |sequence| {
+                    Box::pin(async move {
+                        target.load(sequence).await?;
                         target
                             .vectors(
-                                &mut sequence,
+                                sequence,
                                 ExchangeRoute::Probe,
                                 vec!["dimension probe".into()],
                                 None,
                             )
                             .await
-                    },
-                )
+                    })
+                })
                 .await
         }
     });

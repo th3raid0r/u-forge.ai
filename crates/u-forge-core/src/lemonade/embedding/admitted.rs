@@ -27,7 +27,8 @@ use crate::{
         embedding_identity::{BoundProcess, EmbeddingIdentity, RouterProof},
         load::LoadRequest,
         serving_admission::{
-            ServingAdmission, embedding_sequence::EmbeddingSequence, transport::WireOutcome,
+            ServingAdmission,
+            transport::{OwnedTransport, WireOutcome},
         },
     },
     queue::{
@@ -133,10 +134,8 @@ impl AdmittedEmbedding {
         options.llamacpp_backend = Some("cpu".into());
         let serving = connection.serving_admission();
         serving
-            .run_embedding_sequence(
-                EmbeddingOrigin::AdHoc,
-                cancellation,
-                move |mut sequence| async move {
+            .run_embedding_sequence(EmbeddingOrigin::AdHoc, cancellation, move |sequence| {
+                Box::pin(async move {
                     let router = sequence
                         .prepare(async {
                             let router = RouterProof::for_owned(&connection)
@@ -159,7 +158,7 @@ impl AdmittedEmbedding {
                         options,
                         router: Some(router.clone()),
                     });
-                    target.load(&mut sequence).await?;
+                    target.load(sequence).await?;
                     let identity = sequence
                         .prepare(async {
                             EmbeddingIdentity::attest_with_router(
@@ -186,11 +185,11 @@ impl AdmittedEmbedding {
                         #[cfg(test)]
                         fixture_space: None,
                     };
-                    let pin = adapter.pin(&mut sequence, false).await?;
+                    let pin = adapter.pin(sequence, false).await?;
                     let data = adapter
                         .target
                         .vectors(
-                            &mut sequence,
+                            sequence,
                             ExchangeRoute::Probe,
                             vec!["dimension probe".into()],
                             pin,
@@ -200,16 +199,16 @@ impl AdmittedEmbedding {
                         &single_vector(data.data).map_err(InferenceError::provider)?,
                     )?;
                     Ok(adapter)
-                },
-            )
+                })
+            })
             .await
     }
 
-    async fn pin(
+    async fn pin<Final: Send>(
         &self,
-        sequence: &mut EmbeddingSequence,
+        sequence: &mut OwnedTransport<Final>,
         may_activate: bool,
-    ) -> InferenceResult<Option<(Arc<EmbeddingIdentity>, Arc<BoundProcess>)>> {
+    ) -> InferenceResult<BackendPin> {
         let Some(identity) = &self.identity else {
             return Ok(None);
         };
@@ -251,10 +250,12 @@ impl AdmittedEmbedding {
         let adapter = self.clone();
         self.target
             .serving
-            .run_embedding_sequence(origin, cancellation, move |mut sequence| async move {
-                adapter
-                    .singleton(&mut sequence, text, origin != EmbeddingOrigin::UserSearch)
-                    .await
+            .run_embedding_sequence(origin, cancellation, move |sequence| {
+                Box::pin(async move {
+                    adapter
+                        .singleton(sequence, text, origin != EmbeddingOrigin::UserSearch)
+                        .await
+                })
             })
             .await
     }
@@ -267,14 +268,12 @@ impl AdmittedEmbedding {
         let adapter = self.clone();
         self.target
             .serving
-            .run_embedding_sequence(
-                EmbeddingOrigin::Bulk,
-                cancellation,
-                move |mut sequence| async move {
-                    let pin = adapter.pin(&mut sequence, true).await?;
+            .run_embedding_sequence(EmbeddingOrigin::Bulk, cancellation, move |sequence| {
+                Box::pin(async move {
+                    let pin = adapter.pin(sequence, true).await?;
                     let response = adapter
                         .target
-                        .vectors(&mut sequence, ExchangeRoute::Embeddings, texts.clone(), pin)
+                        .vectors(sequence, ExchangeRoute::Embeddings, texts.clone(), pin)
                         .await?;
                     if let Some(vectors) = order_batch_response(response.data, texts.len()) {
                         for vector in &vectors {
@@ -290,17 +289,17 @@ impl AdmittedEmbedding {
                     for text in texts {
                         // The sequence is still reserved as bulk. Each singleton both
                         // revalidates its pin and must separately win send eligibility.
-                        vectors.push(adapter.singleton(&mut sequence, text, false).await?);
+                        vectors.push(adapter.singleton(sequence, text, false).await?);
                     }
                     Ok(vectors)
-                },
-            )
+                })
+            })
             .await
     }
 
-    async fn singleton(
+    async fn singleton<Final: Send>(
         &self,
-        sequence: &mut EmbeddingSequence,
+        sequence: &mut OwnedTransport<Final>,
         text: String,
         may_activate: bool,
     ) -> InferenceResult<Vec<f32>> {
@@ -380,7 +379,7 @@ struct LoadAck {
 type BackendPin = Option<(Arc<EmbeddingIdentity>, Arc<BoundProcess>)>;
 
 impl Target {
-    async fn load(&self, sequence: &mut EmbeddingSequence) -> InferenceResult<()> {
+    async fn load<Final: Send>(&self, sequence: &mut OwnedTransport<Final>) -> InferenceResult<()> {
         if self.router.is_some() {
             sequence
                 .prepare(async {
@@ -447,9 +446,9 @@ impl Target {
         .await
     }
 
-    async fn vectors(
+    async fn vectors<Final: Send>(
         &self,
-        sequence: &mut EmbeddingSequence,
+        sequence: &mut OwnedTransport<Final>,
         kind: ExchangeRoute,
         texts: Vec<String>,
         pin: BackendPin,
@@ -507,9 +506,9 @@ impl Target {
         .map_err(InferenceError::provider)
     }
 
-    async fn exchange<T: Send>(
+    async fn exchange<T: Send, Final: Send>(
         &self,
-        sequence: &mut EmbeddingSequence,
+        sequence: &mut OwnedTransport<Final>,
         kind: ExchangeRoute,
         request: Request,
         pin: BackendPin,
@@ -526,8 +525,9 @@ impl Target {
         let id = uuid::Uuid::new_v4();
         let start = Instant::now();
         let mut armed = false;
+        let mut confirmed = false;
         let result = sequence
-            .exchange(|attempt| {
+            .exchange(|wire| {
                 armed = true;
                 *RECOVERY.lock() = Some(Recovery {
                     id,
@@ -535,29 +535,36 @@ impl Target {
                     api_base: self.connection.api_base().into(),
                     router: self.router.clone(),
                     backend: pin.as_ref().map(|(_, backend)| backend.clone()),
-                    attempt,
+                    attempt: wire.recovery,
                 });
+                // The owned driver may report cancellation even when the
+                // exact exchange finished during drain. Keep physical and
+                // logical outcomes separate when retiring recovery metadata.
+                let confirmed = &mut confirmed;
                 async move {
                     match self.read_terminal(kind, request, pin, terminal).await {
-                        Ok(result) => WireOutcome::TrustedCompletion(Ok(result)),
+                        Ok(result) => {
+                            *confirmed = true;
+                            WireOutcome::TrustedCompletion(Ok(result))
+                        }
                         Err(error) => WireOutcome::Uncertain(error),
                     }
                 }
             })
             .await;
-        if result.is_ok() {
+        if confirmed {
             let mut pending = RECOVERY.lock();
             if pending.as_ref().is_some_and(|exchange| exchange.id == id) {
                 pending.take();
             }
         }
-        if armed && result.is_err() {
+        if armed && !confirmed {
             tracing::warn!(exchange = %id, ?kind, "Unconfirmed Lemonade embedding exchange fenced");
         }
         tracing::debug!(
             ?kind,
             armed,
-            terminal_confirmed = result.is_ok(),
+            terminal_confirmed = confirmed,
             elapsed_us = start.elapsed().as_micros() as u64,
             "Lemonade embedding wire exchange"
         );
@@ -587,13 +594,18 @@ impl Target {
             .map_err(transport_error)?;
         let status = response.status();
         // No proxy, redirects, automatic retries, or EOF-delimited success.
-        let length = response
-            .headers()
-            .get(header::CONTENT_LENGTH)
+        let headers = response.headers();
+        let lengths = headers.get_all(header::CONTENT_LENGTH);
+        let mut lengths = lengths.iter();
+        let length = lengths
+            .next()
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.parse::<usize>().ok());
+        let unambiguous = lengths.next().is_none()
+            && !headers.contains_key(header::TRANSFER_ENCODING)
+            && !headers.contains_key(header::CONTENT_ENCODING);
         let bytes = response.bytes().await.map_err(transport_error)?;
-        if status != StatusCode::OK || length != Some(bytes.len()) {
+        if status != StatusCode::OK || !unambiguous || length != Some(bytes.len()) {
             return Err(InferenceError::provider(format!(
                 "unconfirmed embedding HTTP terminal (status {status})"
             )));

@@ -25,6 +25,7 @@ pub mod ingest;
 pub mod lemonade;
 pub mod mutation;
 pub mod queue;
+pub mod routing_policy;
 pub mod schema;
 pub mod search;
 pub(crate) mod text;

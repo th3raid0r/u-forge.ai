@@ -6,7 +6,6 @@ use std::sync::LazyLock;
 use super::{LemonadeConnection, topology::FabricClaim};
 use crate::queue::admission::FabricAdmission;
 
-pub(crate) mod embedding_sequence;
 pub(crate) mod transport;
 
 // Until serving hosts can be proven independent, every Lemonade connection in
@@ -40,6 +39,15 @@ impl ServingAdmission {
 
     pub(crate) fn claim(&self) -> FabricClaim {
         self.claim.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(connection: &LemonadeConnection, owner: FabricAdmission) -> Self {
+        // Keep intentionally unrecoverable fixture fences off the process owner.
+        Self {
+            owner,
+            claim: FabricClaim::for_connection(connection),
+        }
     }
 }
 
