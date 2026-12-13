@@ -138,8 +138,8 @@ impl LemonadeProvider {
         lane: Option<ModelLoadOptions>,
     ) -> InferenceResult<Self> {
         let client = LemonadeHttpClient::from_connection(connection.clone());
-        let alias = if let Some(profile) = &profile {
-            profile.activate(session, &client, &model).await?
+        let expected = if let Some(profile) = &profile {
+            Some(profile.activate(session, &client, &model).await?)
         } else {
             None
         };
@@ -148,7 +148,7 @@ impl LemonadeProvider {
             session,
             "probe",
             TimeoutClass::ModelActivation,
-            post_inference(&client, "/embeddings", &body, alias.as_deref()),
+            post_inference(&client, "/embeddings", &body, expected.as_deref()),
         )
         .await?;
         let dimensions = single_vector(response.data)
@@ -194,7 +194,7 @@ impl LemonadeProvider {
         session: &mut OwnedTransport<'_, T>,
         texts: &[String],
         first: bool,
-        alias: Option<&str>,
+        expected: Option<&str>,
     ) -> InferenceResult<Vec<Embedding>> {
         // A changed live space is a hard failure. Only absence permits a
         // reload, and the replacement must prove the same space before POST.
@@ -230,7 +230,7 @@ impl LemonadeProvider {
             session,
             if first { "embeddings" } else { "bulk_fallback" },
             TimeoutClass::Provider,
-            post_inference(&self.client, "/embeddings", &body, alias),
+            post_inference(&self.client, "/embeddings", &body, expected),
         )
         .await?;
         #[cfg(target_os = "linux")]
@@ -287,15 +287,17 @@ impl LemonadeProvider {
                     let verified = provider.identity.is_some();
                     #[cfg(not(target_os = "linux"))]
                     let verified = false;
-                    let alias = if !verified && let Some(profile) = &provider.profile {
-                        profile
-                            .activate(session, &provider.client, &provider.model)
-                            .await?
+                    let expected = if !verified && let Some(profile) = &provider.profile {
+                        Some(
+                            profile
+                                .activate(session, &provider.client, &provider.model)
+                                .await?,
+                        )
                     } else {
                         None
                     };
                     let data = provider
-                        .request(session, &texts, true, alias.as_deref())
+                        .request(session, &texts, true, expected.as_deref())
                         .await?;
                     let vectors = if origin != EmbeddingOrigin::Bulk {
                         vec![single_vector(data).map_err(InferenceError::provider)?]
@@ -315,7 +317,7 @@ impl LemonadeProvider {
                                     session,
                                     std::slice::from_ref(text),
                                     false,
-                                    alias.as_deref(),
+                                    expected.as_deref(),
                                 )
                                 .await?;
                             vectors.push(single_vector(data).map_err(InferenceError::provider)?);

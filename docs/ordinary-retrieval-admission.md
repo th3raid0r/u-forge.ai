@@ -12,8 +12,15 @@ This contract does not replace the stricter staged native CPU protocols.
   Concrete profiles use the [ordinary alias and registration checks](ordinary-generation-admission.md)
   when the selected name is absent. Keep the request ID, check the public
   health row, and use a verified canonical alias target for load replies and
-  automatic-load refusals only within this reservation. Without that evidence
-  require the requested name. No alias lookup establishes a vector space.
+  automatic-load refusals only within this reservation. For a qualified
+  `builtin.X` alias target, check the downloaded `/models/builtin.X` row,
+  recipe and checkpoint. The [pin uses the bare cache key](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/server/models/entry_identity.cpp#L65-L83)
+  `X` in replies even when a shadowed built-in appears as `builtin.X` in health.
+  Direct constructors have no catalog checkpoint. When a load acknowledgement
+  or a typed refusal names a different model, verify the alias chain and target
+  registration before settling the exchange. This adds no metadata requests
+  to ordinary successful batches. Without that evidence require the requested
+  name. No alias lookup establishes a vector space.
   Lemonade owns backend selection at load, busy protection and residency.
   Before a cold HQ load, check live embedding occupancy under that same claim.
   Require a free slot rather than predicting an eviction; a pinned occupant

@@ -182,6 +182,11 @@ pub(super) async fn ordinary_alias_target(
     name: &str,
     recipe: &str,
 ) -> Option<String> {
+    let (target, actual_recipe) = ordinary_alias(client, name).await?;
+    (actual_recipe == recipe).then_some(target)
+}
+
+async fn ordinary_alias(client: &LemonadeHttpClient, name: &str) -> Option<(String, String)> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Aliases {
@@ -206,38 +211,89 @@ pub(super) async fn ordinary_alias_target(
         }
         current = &row.target;
         if !listing.aliases.iter().any(|other| other.alias == current) {
-            return (row.downloaded && row.recipe == recipe).then(|| row.target.clone());
+            return (row.downloaded && !row.recipe.is_empty())
+                .then(|| (row.target.clone(), row.recipe.clone()));
         }
     }
     None
 }
 
-/// The pin's GET /models/{id} returns the winning public name for a
-/// registry key, but echoes the queried id for an alias. Probe only the
-/// user registration namespace and require that round trip, not just a
-/// matching suffix or checkpoint.
+#[derive(serde::Deserialize)]
+struct Registration {
+    id: String,
+    recipe: String,
+    checkpoint: String,
+    downloaded: bool,
+}
+
+/// Resolve a registry key, not just a matching suffix or checkpoint. A
+/// qualified built-in always uses the bare cache key; its public id is
+/// qualified only when another registration shadows it. A winning user
+/// registration instead has a qualified key and a bare public id.
+async fn registration(client: &LemonadeHttpClient, target: &str) -> Option<(String, Registration)> {
+    if let Some(bare) = target.strip_prefix("builtin.") {
+        let row: Registration = client.get_model_json(target).await.ok()?;
+        return (!bare.is_empty() && (row.id == bare || row.id == target))
+            .then(|| (bare.to_owned(), row));
+    }
+    let public = target.strip_prefix("user.").unwrap_or(target);
+    let canonical = format!("user.{public}");
+    let row: Registration = client.get_model_json(&canonical).await.ok()?;
+    (!public.is_empty() && row.id == public).then_some((canonical, row))
+}
+
 pub(super) async fn ordinary_registration(
     client: &LemonadeHttpClient,
     target: &str,
     recipe: &str,
     checkpoint: &str,
 ) -> Option<(String, String)> {
-    #[derive(serde::Deserialize)]
-    struct Model {
-        id: String,
-        recipe: String,
-        checkpoint: String,
-        downloaded: bool,
-    }
-    let public = target.strip_prefix("user.").unwrap_or(target);
-    let canonical = format!("user.{public}");
-    let model: Model = client.get_model_json(&canonical).await.ok()?;
-    (model.downloaded
-        && !public.is_empty()
-        && model.id == public
-        && model.recipe == recipe
-        && model.checkpoint == checkpoint)
+    let (canonical, model) = registration(client, target).await?;
+    (model.downloaded && model.recipe == recipe && model.checkpoint == checkpoint)
         .then_some((canonical, model.id))
+}
+
+/// A selected profile has already resolved its expected wire name. Direct
+/// requests lack that catalog evidence. Only a different reply name needs
+/// metadata, still inside the exchange holding the serving grant.
+#[derive(Clone, Copy)]
+pub(super) enum ReplyName<'a> {
+    Exact(&'a str),
+    Direct(&'a LemonadeHttpClient, &'a str),
+}
+
+impl ReplyName<'_> {
+    pub(super) async fn matches(self, reported: &str, ack: Option<&serde_json::Value>) -> bool {
+        let (client, requested) = match self {
+            Self::Exact(expected) => return reported == expected,
+            Self::Direct(_, requested) if reported == requested => return true,
+            Self::Direct(client, requested) => (client, requested),
+        };
+        let Some((target, recipe)) = ordinary_alias(client, requested).await else {
+            return false;
+        };
+        let (canonical, row) = match registration(client, &target).await {
+            Some(registration) => registration,
+            None if !target.starts_with("builtin.") && !target.starts_with("user.") => {
+                // No selected checkpoint: verify even an unqualified target
+                // against its own model row, not the alias copy or reply.
+                let Ok(row) = client.get_model_json::<Registration>(&target).await else {
+                    return false;
+                };
+                if row.id != target {
+                    return false;
+                }
+                (target, row)
+            }
+            None => return false,
+        };
+        reported == canonical
+            && row.downloaded
+            && row.recipe == recipe
+            && !row.checkpoint.is_empty()
+            && ack
+                .is_none_or(|body| body["recipe"] == recipe && body["checkpoint"] == row.checkpoint)
+    }
 }
 
 pub(super) enum OrdinaryLoad {
@@ -288,9 +344,14 @@ impl LoadRequest<'_> {
             return Ok(OrdinaryLoad::Acknowledged);
         }
 
-        validate_load_refusal(response, &url, reply_name, self.has_backend_args())
-            .await
-            .map(OrdinaryLoad::Refused)
+        validate_load_refusal(
+            response,
+            &url,
+            ReplyName::Exact(reply_name),
+            self.has_backend_args(),
+        )
+        .await
+        .map(OrdinaryLoad::Refused)
     }
 }
 
@@ -300,7 +361,7 @@ impl LoadRequest<'_> {
 pub(super) async fn validate_load_refusal(
     mut response: reqwest::Response,
     url: &str,
-    model: &str,
+    model: ReplyName<'_>,
     backend_args: bool,
 ) -> Result<String> {
     #[derive(serde::Deserialize)]
@@ -355,8 +416,7 @@ pub(super) async fn validate_load_refusal(
 
     let Envelope { error }: Envelope<ModelRefusal> = serde_json::from_slice(&bytes)?;
     anyhow::ensure!(
-        error.requested_model == model
-            && error.param == "model"
+        error.param == "model"
             && error.r#type == error.code
             && !error.message.trim().is_empty()
             && matches!(
@@ -364,7 +424,8 @@ pub(super) async fn validate_load_refusal(
                 (404, "model_not_found" | "model_not_supported")
                     | (409, "router_residency_conflict" | "slots_pinned_error")
                     | (400, "model_load_refused")
-            ),
+            )
+            && model.matches(&error.requested_model, None).await,
         "Unverified Lemonade load refusal"
     );
     Ok(format!("Lemonade load refused ({status} {})", error.code))
