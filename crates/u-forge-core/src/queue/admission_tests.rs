@@ -121,7 +121,7 @@ async fn generations_and_endpoint_aliases_share_actual_execution_exclusion() {
 }
 
 #[tokio::test]
-async fn vulkan_ingress_close_removes_a_queued_waiter_without_granting_it() {
+async fn ingress_close_removes_a_queued_waiter_without_granting_it() {
     // Both wake orders: close while the incumbent remains reserved, and
     // close with the incumbent already released before the next grant poll.
     for release_before_poll in [false, true] {
@@ -157,7 +157,7 @@ async fn vulkan_ingress_close_removes_a_queued_waiter_without_granting_it() {
 }
 
 #[tokio::test]
-async fn vulkan_ingress_grant_that_wins_before_close_stays_owned() {
+async fn ingress_grant_that_wins_before_close_stays_owned() {
     let owner = FabricAdmission::default();
     let token = CancellationToken::new();
     let gate = AdmissionGate::default();

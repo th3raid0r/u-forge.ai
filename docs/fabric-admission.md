@@ -6,21 +6,24 @@ hosts. Keep one admission owner above the serving queue generations and do not
 use a target, a provider, or a queue handle as an independent admission domain.
 Routing admission is separate from model residency and the chat profile lock.
 
-## Bulk producer demand (#112, first slice)
+## Bulk producer demand (#112)
 
-`InferenceQueue::embed_bulk_with_cancellation` drives standard and HQ sweeps
-and edit/rechunk. The persistent lane first checks the verified embedding
-space (#110); a matching dimension, worker name or recipe is not proof.
+`InferenceQueue::embed_many`, standard and HQ sweeps, and edit/rechunk all
+use `embed_bulk_with_cancellation`. Persistent lanes first check the verified
+embedding space (#110); a matching dimension, worker name or recipe is not proof.
 Lemonade has no proven independent compatible pools. All bulk producers share
 one process-local submission slot across lanes, endpoints and queue rebuilds.
 Other adapters without topology evidence use the same conservative bound.
-`embed_many` also uses that bound for its individual jobs; interactive single
-embeddings and other capabilities still use their existing paths.
+Interactive single embeddings and other capabilities keep their existing paths.
 
 A producer takes demand before constructing the next request from its text
-snapshot. A healthy sweep sends 32 ordered inputs per batch (including 32
-provider requests for 1,024 inputs), plus an unpadded tail if needed. The
-snapshot and completed vectors remain staged for the existing atomic lane
+snapshot. A healthy producer sends 32 ordered inputs per batch (32 provider
+requests for 1,024 inputs), plus an unpadded tail if needed. Even a one-input
+`embed_many` is a bulk batch. Queue counters and service times count one job
+per batch, not per text or fallback request. Batch timings do not train the
+legacy single-request EWMA.
+
+Persistent lanes stage the snapshot and completed vectors for atomic
 publication rather than writing each batch. Standard completes before HQ in
 a sweep; a rechunk publishes the replacement text, FTS and eligible vectors
 together. A malformed Lemonade batch index/count can fall back to sequential
@@ -158,73 +161,6 @@ remains best-effort and does not certify the tree. The staged native CPU chat
 route has an explicit teardown handoff, described below. Without proof,
 callers must fail closed/degrade, not use an external health or residency
 snapshot, a PID change, proxy EOF, disconnect, or elapsed time as a substitute.
-
-## Staged owned Strix Halo Vulkan chat (#160)
-
-`lemonade::vulkan_chat` compiles outside tests on x86-64 Linux but has no
-application caller. It launches a private offline 2026.50.10 router from
-verified files, with a generated catalog/configuration and exclusive serving
-claim. It publishes neither credentials nor a general connection. The
-adapter verifies single-UID-owned network and PID namespaces, loopback-only
-networking, and procfs matching the PID namespace. The cached live runner
-creates these without elevated host privileges and owns namespace init as a
-process-crash backstop. The trust base includes the host kernel, system
-Vulkan loader and RADV ICD, stable private files and a cooperating runner
-with no other clients inside its namespace. It is not containment against
-hostile same-UID code with access to that namespace (in particular, the
-native child listener).
-
-- **Artifacts and residency:** #161's static checks pin the release manifest,
-  full b12973 Vulkan archive layout and Gemma-4-E4B-it Q4_K_M GGUF. One
-  acknowledged `/load` under the claim binds the private model entry to
-  Vulkan0, 2048 context, one resident model and one execution slot. Health
-  corroborates the loaded row; argv, executing bytes, mappings, the exact
-  listener and explicit device / 43-of-43-layer cold-load diagnostics must
-  also agree. A descriptor on the pinned Strix Halo `amdgpu` render node
-  (`0000:c3:00.0`) and its DRM client bind the allocation. Preflight and
-  residence are not evidence of work. CPU fallback, stale profile, changed
-  owner, child or allocation do not qualify; the owner never reloads a
-  replacement behind its caller.
-- **One exchange:** the claim spans cold load and first chat, with a separate
-  possibly-sent attempt for each POST. Each chat preconnects a fresh
-  single-use HTTP/1 socket, verifies the exact router's accepted peer and
-  rejects residual child connections before the inference-authenticated
-  POST. No caller-provided
-  model, overrides, tools, or history are accepted. A single plain ASCII
-  user message is capped at 512 bytes with a 96-token completion limit;
-  the framed usage must fit the pinned context.
-- **Work and terminal:** the exact response's first non-whitespace text
-  requires the still-owned caller socket to be the sole established caller,
-  the owned forward to the same child, and a fresh per-client compute
-  sample. On that body's exact final choice, usage, `[DONE]` and clean
-  chunked HTTP completion, require increased compute time on the same
-  descriptor/client and revalidate resident identity. This does not rely on
-  a stop signal or reuse GPU work from load, another chat or an abandoned
-  exchange. The API buffers bounded text and returns it only after the full
-  witness; requests too short to observe live compute fail closed. It does
-  not offer token-by-token application delivery or a reusable work seal.
-- **Cancellation and recovery:** one private supervisor drives startup,
-  transport and exact retirement independently of the caller's executor.
-  Cancellation or loss of the reply waiter discards text, but the owned task
-  retains the profile guard and admission through the same bounded drain.
-  Retirement closes ingress at the same gate used to grant a Vulkan fabric
-  reservation and arm each load or chat POST. If close wins, queued calls
-  leave without a reservation, and even a previously granted call cannot arm
-  another POST. If arm wins, the exchange stays owned through completion or
-  bounded drain; closure is not request cancellation. Retirement waits for
-  the profile guard. The ingress gate protects only synchronous transitions,
-  never I/O. Missing work/terminal or identity after possible dispatch is
-  conservatively uncertain. No retry, healthy replacement, socket close or
-  unconfirmed retirement clears the fence. The private launcher retains only
-  the exact attempt's recovery handle and can settle it after confirmed
-  retirement of its owned serving tree. A new launch must qualify itself.
-
-Before an application opt-in, establish equivalent caller exclusion on the
-real serving environment, verify attribution without relying on a dedicated
-cooperating lab namespace, and fit/support real chat inputs and delivery.
-The private stage makes no changes to activation, Settings, dispatch, pins,
-Legacy/default behavior or Rig, and says nothing about Gufo, performance,
-energy or overlapping work.
 
 ## Staged embedding HTTP and activation (#112)
 

@@ -24,12 +24,7 @@ use super::weighted::WeightedEmbedDispatcher;
 
 /// On a 1,024-chunk Lemonade CPU fixture, throughput plateaued around 16–32
 /// inputs. Use 32 to halve the request count again without doubling payloads to 64.
-const BACKFILL_BATCH_SIZE: usize = 32;
-
-enum EmbeddingSubmission {
-    AdHoc,
-    Bulk(SemaphorePermit<'static>),
-}
+const BULK_BATCH_SIZE: usize = 32;
 
 // One independently admitted user-search stage may wait or run across all
 // staged lanes. Contention degrades instead of building a predispatch queue.
@@ -136,15 +131,6 @@ impl InferenceQueue {
         self.submit_embed_with_cancellation(text, CancellationToken::new())
     }
 
-    /// Submit an embedding job governed by an existing parent token.
-    pub fn submit_embed_with_cancellation(
-        &self,
-        text: impl Into<String>,
-        cancellation: CancellationToken,
-    ) -> InferenceJob<Vec<f32>> {
-        self.submit_embed_job(text, cancellation, EmbeddingSubmission::AdHoc)
-    }
-
     pub(crate) fn submit_search_embedding(
         &self,
         query: &str,
@@ -186,14 +172,14 @@ impl InferenceQueue {
                 },
             );
         }
-        self.submit_embed_job(query, cancellation, EmbeddingSubmission::AdHoc)
+        self.submit_embed_with_cancellation(query, cancellation)
     }
 
-    fn submit_embed_job(
+    /// Submit an embedding job governed by an existing parent token.
+    pub fn submit_embed_with_cancellation(
         &self,
         text: impl Into<String>,
         cancellation: CancellationToken,
-        submission: EmbeddingSubmission,
     ) -> InferenceJob<Vec<f32>> {
         let span = tracing::Span::current();
         let t0 = std::time::Instant::now();
@@ -203,21 +189,13 @@ impl InferenceQueue {
             cancellation,
             Arc::clone(&self.metrics),
             |context, response| {
-                use super::admission::EmbeddingOrigin;
-                let (context, origin) = match submission {
-                    EmbeddingSubmission::AdHoc => (context, EmbeddingOrigin::AdHoc),
-                    EmbeddingSubmission::Bulk(demand) => (
-                        context.with_bulk_embedding_demand(demand),
-                        EmbeddingOrigin::Bulk,
-                    ),
-                };
                 let text = text.into();
                 span.record("text_len", text.len());
                 span.record("pending_jobs", self.embed_dispatcher.pending());
                 EmbedJob::Single {
                     context,
                     text,
-                    origin,
+                    origin: super::admission::EmbeddingOrigin::AdHoc,
                     response,
                 }
             },
@@ -247,8 +225,8 @@ impl InferenceQueue {
         Ok(None)
     }
 
-    /// Embed multiple texts as individual jobs, returning results in input order.
-    /// Uses the conservative shared bulk demand bound, not the worker count.
+    /// Embed texts in ordered provider batches under the shared bulk demand bound.
+    /// Each batch, including a one-text tail, counts as one queue job.
     pub async fn embed_many(&self, texts: Vec<String>) -> InferenceResult<Vec<Vec<f32>>> {
         self.embed_many_with_cancellation(texts, CancellationToken::new())
             .await
@@ -266,22 +244,8 @@ impl InferenceQueue {
             });
         }
 
-        let _mode = self.begin_bulk_publication()?;
-        let mut vectors = Vec::with_capacity(texts.len());
-        for text in texts {
-            let demand =
-                acquire_bulk_embedding_demand(&self.embed_dispatcher, &cancellation).await?;
-            vectors.push(
-                self.submit_embed_job(
-                    text,
-                    cancellation.clone(),
-                    EmbeddingSubmission::Bulk(demand),
-                )
-                .await?,
-            );
-        }
-        cancellation.check_cancelled()?;
-        Ok(vectors)
+        self.embed_bulk_with_cancellation(texts.into_iter(), cancellation)
+            .await
     }
 
     /// Submit ordered provider batches under the shared bulk demand bound.
@@ -298,7 +262,7 @@ impl InferenceQueue {
         while texts.peek().is_some() {
             let demand =
                 acquire_bulk_embedding_demand(&self.embed_dispatcher, &cancellation).await?;
-            let texts = texts.by_ref().take(BACKFILL_BATCH_SIZE).collect();
+            let texts = texts.by_ref().take(BULK_BATCH_SIZE).collect();
             let batch = submit_one_shot(
                 self.has_embedding(),
                 "embedding",
@@ -694,7 +658,7 @@ impl std::fmt::Debug for InferenceQueue {
 mod tests {
     use std::sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     };
 
     use anyhow::Result;
@@ -924,6 +888,10 @@ mod tests {
     // ── Helper: build a queue wired to mock providers ─────────────────────────
 
     fn build_mock_queue() -> InferenceQueue {
+        build_mock_queue_with_ewma().0
+    }
+
+    fn build_mock_queue_with_ewma() -> (InferenceQueue, Arc<AtomicU64>) {
         // We bypass the builder's device constructors and create the queue
         // internals directly so we can inject mock providers without a server.
         //
@@ -943,7 +911,7 @@ mod tests {
             embed_q,
             EmbeddingWorker::Legacy(provider),
             "mock-npu".to_string(),
-            embed_ewma,
+            Arc::clone(&embed_ewma),
             Arc::clone(&embed_dispatcher),
         );
 
@@ -959,7 +927,7 @@ mod tests {
             });
         }
 
-        InferenceQueue {
+        let queue = InferenceQueue {
             embed_dispatcher,
             transcribe_queue,
             synthesize_queue,
@@ -973,7 +941,8 @@ mod tests {
             tts_workers: 0,
             llm_workers: 0,
             reranking_workers: 0,
-        }
+        };
+        (queue, embed_ewma)
     }
 
     // ── Unit tests (no server required) ──────────────────────────────────────
@@ -1102,6 +1071,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn embed_many_counts_batches_without_training_single_request_ewma() {
+        let (queue, ewma) = build_mock_queue_with_ewma();
+        ewma.store(1_000_000, Ordering::Relaxed);
+        let texts = (0..33).map(|i| "x".repeat(i)).collect();
+        let vectors = queue.embed_many(texts).await.unwrap();
+        assert_eq!(vectors.len(), 33);
+        for (i, vector) in vectors.iter().enumerate() {
+            assert_eq!(vector[0], i as f32 / 1000.0);
+        }
+        let counters = queue.stats().counters;
+        assert_eq!(counters.submitted, 2);
+        assert_eq!(counters.succeeded, 2);
+        assert_eq!(counters.service_time.samples, 2);
+        assert_eq!(counters.retries, 0);
+        assert_eq!(ewma.load(Ordering::Relaxed), 1_000_000);
+    }
+
+    #[tokio::test]
+    async fn embed_many_checks_capability_and_cancellation_even_for_empty_input() {
+        let empty = InferenceQueueBuilder::new().build();
+        for texts in [vec![], vec!["one".into()]] {
+            assert!(matches!(
+                empty.embed_many(texts).await,
+                Err(InferenceError::CapabilityUnavailable {
+                    capability: "embedding"
+                })
+            ));
+        }
+        let queue = build_mock_queue();
+        assert!(queue.embed_many(vec![]).await.unwrap().is_empty());
+        let token = CancellationToken::new();
+        token.supersede();
+        assert!(matches!(
+            queue.embed_many_with_cancellation(vec![], token).await,
+            Err(InferenceError::Superseded)
+        ));
+        assert_eq!(queue.stats().counters.submitted, 0);
+    }
+
+    #[tokio::test]
     async fn cancelled_pending_job_never_invokes_provider() {
         let calls = Arc::new(AtomicUsize::new(0));
         let started = Arc::new(Semaphore::new(0));
@@ -1176,7 +1185,7 @@ mod tests {
         let cancellation = CancellationToken::new();
         let result = queue
             .embed_bulk_with_cancellation(
-                std::iter::repeat_n("fixture".to_owned(), BACKFILL_BATCH_SIZE * 5),
+                std::iter::repeat_n("fixture".to_owned(), BULK_BATCH_SIZE * 5),
                 cancellation.clone(),
             )
             .await;
@@ -1480,7 +1489,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn parent_cancellation_stops_embedding_fanout() {
+    async fn parent_cancellation_stops_embed_many_before_the_tail() {
         let calls = Arc::new(AtomicUsize::new(0));
         let started = Arc::new(Semaphore::new(0));
         let cancellation = CancellationToken::new();
@@ -1495,7 +1504,7 @@ mod tests {
             async move {
                 queue
                     .embed_many_with_cancellation(
-                        vec!["a".into(), "b".into(), "c".into(), "d".into()],
+                        vec!["fixture".into(); BULK_BATCH_SIZE + 1],
                         cancellation,
                     )
                     .await
@@ -1507,8 +1516,18 @@ mod tests {
             task.await.unwrap(),
             Err(InferenceError::Cancelled)
         ));
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while queue.stats().counters.cancelled_active == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("worker did not retire the cancelled batch");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let counters = queue.stats().counters;
+        assert_eq!(counters.submitted, 1);
+        assert_eq!(counters.succeeded, 0);
+        assert_eq!(counters.retries, 0);
     }
 
     #[tokio::test]

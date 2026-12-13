@@ -127,7 +127,6 @@ async fn cancellation_cannot_send_after_local_readiness_opens() {
     );
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 async fn close_at_ready_boundary(after_load: bool) {
     let serving = serving();
     let gate = AdmissionGate::default();
@@ -164,21 +163,18 @@ async fn close_at_ready_boundary(after_load: bool) {
     );
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[tokio::test]
-async fn vulkan_ingress_close_before_load_arm() {
+async fn ingress_close_before_load_arm() {
     close_at_ready_boundary(false).await;
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[tokio::test]
-async fn vulkan_ingress_close_before_chat_arm_after_a_settled_load() {
+async fn ingress_close_before_chat_arm_after_a_settled_load() {
     close_at_ready_boundary(true).await;
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[tokio::test]
-async fn vulkan_ingress_close_after_arm_preserves_the_exchange() {
+async fn ingress_close_after_arm_preserves_the_exchange() {
     let serving = serving();
     let gate = AdmissionGate::default();
     let (armed, on_wire) = oneshot::channel();
