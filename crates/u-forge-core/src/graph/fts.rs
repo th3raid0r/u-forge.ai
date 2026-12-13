@@ -181,7 +181,9 @@ impl KnowledgeGraphStorage {
                 params![rowid, bytes],
             )?;
         }
-        check_cancelled()?;
+        let _permit = cancellation
+            .map(CancellationToken::publication_permit)
+            .transpose()?;
         tx.commit()?;
         Ok(())
     }

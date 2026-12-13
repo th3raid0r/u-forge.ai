@@ -63,7 +63,7 @@ impl KnowledgeGraphStorage {
                 }
             }
         }
-        cancellation.check_cancelled()?;
+        let _permit = cancellation.publication_permit()?;
         tx.commit()?;
         Ok(written)
     }

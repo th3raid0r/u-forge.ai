@@ -310,6 +310,65 @@ mod tests {
     }
 
     #[test]
+    fn supersession_and_sqlite_commit_use_the_same_publication_gate() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = open(dir.path());
+        let observer = open(dir.path());
+        let chunk = insert_chunk(&storage);
+        let space = EmbeddingSpace::fixture("first", 2);
+        let different = EmbeddingSpace::fixture("other", 2);
+        let access = storage.prepare_embedding_lane(TARGET, &space).unwrap();
+
+        // Supersede from another thread after the only vector and its lane
+        // binding have been staged, but before the writer requests COMMIT.
+        let cancelled_first = CancellationToken::new();
+        let superseder = cancelled_first.clone();
+        let rows = [(chunk, VECTOR)].into_iter().chain(std::iter::from_fn(|| {
+            std::thread::scope(|scope| scope.spawn(|| superseder.supersede()).join().unwrap());
+            None
+        }));
+        assert!(matches!(
+            storage
+                .write_embeddings(&access, rows, Some(&cancelled_first))
+                .unwrap_err()
+                .downcast_ref::<crate::queue::InferenceError>(),
+            Some(crate::queue::InferenceError::Superseded)
+        ));
+        assert_eq!(observer.get_stats().unwrap().embedded_count, 0);
+        observer.check_embedding_space(TARGET, &different).unwrap();
+
+        // Conversely, inspect the permit from SQLite's actual commit hook
+        // (after staging and after any final token poll, before publication).
+        // Without the permit here, a racing supersede could win in this gap.
+        let commit_first = CancellationToken::new();
+        let at_commit = commit_first.clone();
+        let (send, receive) = std::sync::mpsc::channel();
+        storage
+            .conn
+            .lock()
+            .commit_hook(Some(move || {
+                let _ = send.send(at_commit.publication_locked() && !at_commit.is_cancelled());
+                false
+            }))
+            .unwrap();
+        storage
+            .write_embeddings(&access, [(chunk, VECTOR)], Some(&commit_first))
+            .unwrap();
+        assert!(
+            receive.try_recv().unwrap(),
+            "SQLite COMMIT ran outside the cancellation gate"
+        );
+        commit_first.supersede();
+        assert_eq!(observer.get_stats().unwrap().embedded_count, 1);
+        assert!(
+            observer
+                .check_embedding_space(TARGET, &different)
+                .unwrap_err()
+                .is::<EmbeddingSpaceMismatch>()
+        );
+    }
+
+    #[test]
     fn failed_batch_cannot_bind_or_partially_replace_vectors() {
         let dir = tempfile::tempdir().unwrap();
         let storage = open(dir.path());

@@ -129,6 +129,7 @@ impl CancellationReason {
 struct CancellationState {
     token: tokio_util::sync::CancellationToken,
     reason: AtomicU8,
+    publication: parking_lot::Mutex<()>,
 }
 
 /// Cloneable parent token shared by an operation and every queue job it owns.
@@ -146,6 +147,7 @@ impl CancellationToken {
             state: Arc::new(CancellationState {
                 token: tokio_util::sync::CancellationToken::new(),
                 reason: AtomicU8::new(0),
+                publication: parking_lot::Mutex::new(()),
             }),
         }
     }
@@ -183,7 +185,22 @@ impl CancellationToken {
         CancellationReason::decode(self.state.reason.load(Ordering::Acquire)).error()
     }
 
+    /// Order publication with cancellation. Acquire only after staging the
+    /// transaction and hold through COMMIT; never hold over inference or await.
+    /// If cancellation got the lock first, the caller must roll back instead.
+    pub(crate) fn publication_permit(&self) -> InferenceResult<parking_lot::MutexGuard<'_, ()>> {
+        let permit = self.state.publication.lock();
+        self.check_cancelled()?;
+        Ok(permit)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn publication_locked(&self) -> bool {
+        self.state.publication.try_lock().is_none()
+    }
+
     fn cancel_with(&self, reason: CancellationReason) {
+        let _permit = self.state.publication.lock();
         let _ = self.state.reason.compare_exchange(
             0,
             reason.encode(),
