@@ -28,6 +28,26 @@ placement, user-search overlap or a performance improvement. The stricter
    work. There is no ordinary automatic fence reset: a fresh connection,
    health response or elapsed time cannot establish recovery.
 
+### Live profile evidence
+
+Catalog discovery and activation decode the same `/health` rows. Discovery
+can browse `/models` without health; its loaded IDs are hints only. Activation
+requires a fresh `ok` response with a residency list. Reuse requires one
+serving row with the requested identity, exact device classes and explicit
+options, including the backend and generated llama.cpp arguments. `gpu|npu`
+and legacy `npu gpu` describe the same set, not two slots or a qualified
+GPU-only profile. Unknown or missing classes cannot satisfy a device
+requirement. Inventory eligibility, native-process qualification and stored
+embedding identity remain separate checks.
+
+If the first read is unavailable or does not match, the ordinary path can
+still issue one [declarative load](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/server/routes/lemonade/load/load.cpp#L292-L305).
+Lemonade owns same-name replacement, including CPU ↔ GPU. An acknowledgement
+settles that POST and preserves release ownership, but does not report the
+effective options. After a change, read health again under the same grant
+before publishing the profile or continuing a tool run. Missing or conflicting
+evidence fails activation without a second load or an inference request.
+
 A synchronous service response must be complete and decoded. The pinned
 `/load` route's exact pre-load `403 admin_required` denial of backend arguments
 and model-correlated refusals (missing or unsupported model, pinned capacity,

@@ -174,6 +174,117 @@ const ACK: &str =
     r#"{"status":"success","model_name":"A","recipe":"llamacpp","checkpoint":"org/story:Q4"}"#;
 const WARM: &str = r#"{"status":"ok","all_models_loaded":[{"model_name":"A","recipe":"llamacpp","checkpoint":"org/story:Q4","device":"cpu","recipe_options":{"llamacpp_backend":"cpu"}}]}"#;
 
+#[tokio::test]
+async fn combined_profile_reuses_only_complete_live_evidence() {
+    timeout(WAIT, async {
+        let (listener, runtime) = fixture().await;
+        let requested = profile("A").with_backend_profile("combined", None, Some("gpu|npu".into()));
+        let row = |status: &str, device: &str| {
+            json!({
+                "status": status, "all_models_loaded": [{
+                    "model_name":"A", "recipe":"combined", "device":device
+                }]
+            })
+            .to_string()
+        };
+        for (status, device, load) in [
+            ("ok", "gpu|npu", false),
+            ("ok", "gpu", true),
+            ("degraded", "gpu|npu", true),
+            ("ok", "npu gpu", false),
+        ] {
+            let (attempt, ()) = tokio::join!(runtime.acquire(&requested), async {
+                health(&listener, &row(status, device)).await;
+                if load {
+                    let body = reply(
+                        &listener,
+                        "/v1/load",
+                        "200 OK",
+                        r#"{"status":"success","model_name":"A","recipe":"combined"}"#,
+                        0,
+                    )
+                    .await;
+                    assert_eq!(body, json!({"model_name":"A"}));
+                    health(&listener, &row("ok", "npu|gpu")).await;
+                }
+            });
+            let lease = attempt.unwrap();
+            assert_eq!(lease.reload_performed, load);
+            assert_eq!(lease.degraded_authority.is_some(), status == "degraded");
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn acknowledgement_is_not_proof_of_replacement() {
+    timeout(WAIT, async {
+        let requested = profile("A").with_backend_profile(
+            "llamacpp",
+            Some("vulkan".into()),
+            Some("gpu".into()),
+        );
+        let gpu = WARM
+            .replace(r#""device":"cpu""#, r#""device":"gpu""#)
+            .replace(
+                r#""llamacpp_backend":"cpu""#,
+                r#""llamacpp_backend":"vulkan""#,
+            );
+        for after in [
+            WARM,
+            B,
+            r#"{"status":"ok"}"#,
+            &gpu.replace("ok", "degraded"),
+        ] {
+            let (listener, runtime) = fixture().await;
+            let (attempt, ()) = tokio::join!(runtime.acquire(&requested), async {
+                health(&listener, WARM).await;
+                let load = reply(&listener, "/v1/load", "200 OK", ACK, 0).await;
+                assert_eq!(load, json!({"model_name":"A","llamacpp_backend":"vulkan"}));
+                health(&listener, after).await;
+            });
+            assert!(attempt.is_err(), "{after}");
+            assert!(runtime.active_profile().is_none());
+            // The POST settled. A subsequent caller can use new evidence;
+            // neither an extra POST nor a fresh serving owner is required.
+            let (warm, ()) = tokio::join!(runtime.activate(&requested), health(&listener, &gpu));
+            assert!(!warm.unwrap());
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn cancelling_post_load_verification_never_publishes_or_loads_twice() {
+    timeout(WAIT, async {
+        let (listener, runtime) = fixture().await;
+        let target =
+            profile("A").with_backend_profile("llamacpp", Some("cpu".into()), Some("cpu".into()));
+        let cancellation = CancellationToken::new();
+        let (attempt, ()) = tokio::join!(
+            runtime.acquire_with_cancellation(&target, &cancellation),
+            async {
+                health(&listener, COLD).await;
+                reply(&listener, "/v1/load", "200 OK", ACK, 0).await;
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0u8; 15];
+                socket.read_exact(&mut request).await.unwrap();
+                assert_eq!(&request, b"GET /v1/health ");
+                assert!(runtime.active_profile().is_none());
+                cancellation.cancel();
+            }
+        );
+        assert!(matches!(attempt, Err(InferenceError::Cancelled)));
+        assert!(runtime.active_profile().is_none());
+        let (warm, ()) = tokio::join!(runtime.activate(&target), health(&listener, WARM));
+        assert!(!warm.unwrap());
+    })
+    .await
+    .unwrap();
+}
+
 async fn aliases(listener: &TcpListener, body: &str) {
     reply(listener, "/internal/aliases", "200 OK", body, 0).await;
 }
@@ -210,6 +321,7 @@ async fn cold_picker_alias_reuses_and_releases_only_the_canonical_slot() {
             no_registration(&listener, "A").await;
             let request = reply(&listener, "/v1/load", "200 OK", ACK, 0).await;
             assert_eq!(request["model_name"], "story");
+            health(&listener, WARM).await;
         });
         assert!(cold.unwrap());
         assert_eq!(runtime.active_profile().unwrap().model_id, "A");
@@ -244,6 +356,7 @@ async fn cold_picker_alias_reuses_and_releases_only_the_canonical_slot() {
                 0,
             )
             .await;
+            health(&listener, B).await;
         });
         assert!(switched.unwrap());
         assert_eq!(runtime.active_profile().unwrap().model_id, "B");
@@ -287,6 +400,7 @@ async fn registered_picker_reuses_public_health_and_releases_the_canonical_slot(
                 let ack = ACK.replace("\"A\"", &format!("\"{reply_name}\""));
                 let request = reply(&listener, "/v1/load", "200 OK", &ack, 0).await;
                 assert_eq!(request["model_name"], selected);
+                health(&listener, &warm).await;
             });
             assert!(cold.unwrap());
             assert_eq!(runtime.active_profile().unwrap().model_id, "user.Writer");
@@ -322,6 +436,7 @@ async fn registered_picker_reuses_public_health_and_releases_the_canonical_slot(
                     0,
                 )
                 .await;
+                health(&listener, B).await;
             });
             assert!(switched.unwrap());
         }
@@ -540,6 +655,7 @@ async fn raced_eviction_only_retires_the_correlated_slot() {
                     )
                     .await;
                     assert_eq!(load["model_name"], "B");
+                    health(&listener, B).await;
                 }
             });
             if name == "A" {
@@ -590,6 +706,7 @@ async fn complete_backend_argument_refusal_allows_a_permitted_load() {
             )
             .await;
             assert_eq!(request, json!({"model_name":"B"}));
+            health(&listener, B).await;
         });
         assert!(result.unwrap());
         assert_eq!(runtime.active_profile().unwrap().model_id, "B");

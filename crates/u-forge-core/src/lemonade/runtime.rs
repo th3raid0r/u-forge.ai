@@ -191,12 +191,22 @@ pub struct LemonadeRuntimeLease {
 struct ActiveProfile {
     key: LoadedProfileKey,
     health_id: String,
+    // An acknowledged load owns the release slot even during cancellation
+    // drain. Only observed effective state may be published as active.
+    verified: bool,
+}
+
+impl ActiveProfile {
+    fn matches(&self, live: &LemonadeHealth) -> bool {
+        health_matches_named(&live.all_models_loaded, &self.health_id, &self.key)
+    }
 }
 
 impl From<LoadedProfileKey> for ActiveProfile {
     fn from(key: LoadedProfileKey) -> Self {
         Self {
             health_id: key.model_id.clone(),
+            verified: true,
             key,
         }
     }
@@ -241,7 +251,8 @@ impl LemonadeRuntime {
 
     /// Acquire the runtime through response completion. If live health cannot
     /// establish the requested profile, explicitly reload rather than trusting
-    /// the local cache or an `already_loaded` list.
+    /// the local cache or an `already_loaded` list. Verify the effective
+    /// profile again after a mutation, before handing off the grant.
     pub async fn acquire(
         self: &Arc<Self>,
         profile: &LemonadeRuntimeProfile,
@@ -307,6 +318,9 @@ impl LemonadeRuntime {
                 {
                     *active = None;
                 }
+                if let Some(old) = active.as_mut() {
+                    old.verified &= old.matches(&health);
+                }
                 let matches = health_matches(&health.all_models_loaded, &key);
                 // Selecting an already resident public row directly skips
                 // discovery. Keep its verified release name across reuse or
@@ -348,6 +362,7 @@ impl LemonadeRuntime {
             .as_ref()
             .filter(|active| active.health_id != slot.health_id)
             .map(|active| active.key.model_id.clone());
+        let released = previous_model.is_some();
         if let Some(previous_model) = previous_model {
             let client = client.clone();
             let model = previous_model.clone();
@@ -369,16 +384,18 @@ impl LemonadeRuntime {
                 })?;
         }
 
+        slot.verified = live_matches && !released;
         if live_matches {
             *self.active.lock().expect("runtime state mutex poisoned") = Some(slot);
         } else {
+            let load_client = client.clone();
             let model = profile.model_id.clone();
             let recipe = profile.recipe.clone();
             let runtime = self.clone();
             session
                 .exchange(cancellation, move |_| async move {
                     let body = LoadRequest::for_recipe(&model, &recipe, &load_options);
-                    match body.post_ordinary(&client, &slot.key, via_alias).await {
+                    match body.post_ordinary(&load_client, &slot.key, via_alias).await {
                         Ok(OrdinaryLoad::Acknowledged) => {
                             // Acknowledgement during drain still owns the slot.
                             *runtime.active.lock().expect("runtime state mutex poisoned") =
@@ -396,6 +413,28 @@ impl LemonadeRuntime {
                     format!("failed to activate Lemonade profile {}", profile.model_id)
                 })?;
         }
+        if !live_matches || released {
+            // The pinned /load ack identifies the model, not the effective
+            // backend or options. This read is not another physical attempt.
+            // A mismatch fails this caller, never loops or fences a settled POST.
+            let health = tokio::select! {
+                biased;
+                _ = cancellation.cancelled() => return Err(cancellation.error().into()),
+                result = LemonadeHealth::fetch_with_client(&client) => result
+                    .context("failed to verify the activated Lemonade profile")?,
+            };
+            cancellation.check_cancelled()?;
+            let mut active = self.active.lock().expect("runtime state mutex poisoned");
+            let slot = active
+                .as_mut()
+                .context("Lemonade slot was released during activation")?;
+            anyhow::ensure!(
+                slot.matches(&health),
+                "Lemonade did not activate the requested profile for {}",
+                profile.model_id
+            );
+            slot.verified = true;
+        }
         Ok((!live_matches, degraded_authority))
     }
 
@@ -407,6 +446,7 @@ impl LemonadeRuntime {
         cancellation: &crate::queue::CancellationToken,
     ) -> crate::queue::InferenceResult<LemonadeRuntimeLease> {
         tokio::select! {
+            biased;
             _ = cancellation.cancelled() => Err(cancellation.error()),
             result = self.acquire_inner(profile, cancellation) => result.map_err(|error| {
                 if let Some(cause) = error.downcast_ref::<crate::queue::InferenceError>()
@@ -434,14 +474,17 @@ impl LemonadeRuntime {
             .lock()
             .expect("runtime state mutex poisoned")
             .as_ref()
+            .filter(|slot| slot.verified)
             .map(|slot| slot.key.clone())
     }
 }
 
 pub(super) fn health_matches(models: &[LoadedModelEntry], key: &LoadedProfileKey) -> bool {
-    let mut named = models
-        .iter()
-        .filter(|loaded| loaded.model_name == key.model_id);
+    health_matches_named(models, &key.model_id, key)
+}
+
+fn health_matches_named(models: &[LoadedModelEntry], name: &str, key: &LoadedProfileKey) -> bool {
+    let mut named = models.iter().filter(|loaded| loaded.model_name == name);
     let Some(loaded) = named.next() else {
         return false;
     };
@@ -614,12 +657,17 @@ mod tests {
                         let request_body: serde_json::Value =
                             serde_json::from_slice(&request[header_end..]).unwrap();
                         let model_name = request_body["model_name"].as_str().unwrap();
-                        lifecycle.lock().await.push(format!("load:{model_name}"));
+                        let backend = request_body["llamacpp_backend"].as_str().unwrap();
+                        assert_eq!(request_body["llamacpp_args"], "--ubatch-size 4096");
+                        lifecycle
+                            .lock()
+                            .await
+                            .push(format!("load:{model_name}:{backend}"));
                         reloads.fetch_add(1, Ordering::SeqCst);
                         *loaded.lock().await = Some(serde_json::json!({
                             "model_name": request_body["model_name"],
                             "recipe": "llamacpp",
-                            "device": "gpu",
+                            "device": if backend == "cpu" { "cpu" } else { "gpu" },
                             "recipe_options": {
                                 "ctx_size": request_body["ctx_size"],
                                 "llamacpp_backend": request_body["llamacpp_backend"],
@@ -675,21 +723,30 @@ mod tests {
         let unchanged = runtime.acquire(&profile).await.unwrap();
         assert!(!unchanged.reload_performed);
 
-        let waiting_runtime = runtime.clone();
-        let waiting_profile = profile.clone();
-        let waiter = tokio::spawn(async move { waiting_runtime.acquire(&waiting_profile).await });
-        assert!(
-            tokio::time::timeout(Duration::from_millis(30), async {
-                while !waiter.is_finished() {
-                    tokio::task::yield_now().await
-                }
-            })
-            .await
-            .is_err()
+        // A device switch waits for the old response. The server replaces
+        // the same GGUF on one /load; there is no explicit /unload here.
+        let cpu = profile.clone().with_backend_profile(
+            "llamacpp",
+            Some("cpu".into()),
+            Some("cpu".into()),
         );
+        let switch = runtime.acquire(&cpu);
+        tokio::pin!(switch);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), &mut switch)
+                .await
+                .is_err()
+        );
+        assert_eq!(reloads.load(Ordering::SeqCst), 1);
         drop(unchanged);
-        let acquired = waiter.await.unwrap().unwrap();
-        drop(acquired);
+        assert!(switch.await.unwrap().reload_performed);
+        assert!(!runtime.acquire(&cpu).await.unwrap().reload_performed);
+        assert!(runtime.acquire(&profile).await.unwrap().reload_performed);
+        assert!(!runtime.acquire(&profile).await.unwrap().reload_performed);
+        assert_eq!(
+            lifecycle.lock().await.as_slice(),
+            ["load:model:rocm", "load:model:cpu", "load:model:rocm"]
+        );
 
         let replacement_profile = LemonadeRuntimeProfile::new(
             "replacement-model",
@@ -706,7 +763,13 @@ mod tests {
         drop(replacement);
         assert_eq!(
             lifecycle.lock().await.as_slice(),
-            ["load:model", "unload:model", "load:replacement-model"]
+            [
+                "load:model:rocm",
+                "load:model:cpu",
+                "load:model:rocm",
+                "unload:model",
+                "load:replacement-model:rocm",
+            ]
         );
 
         *loaded.lock().await = Some(serde_json::json!({
@@ -715,14 +778,16 @@ mod tests {
         let external_change = runtime.acquire(&replacement_profile).await.unwrap();
         assert!(external_change.reload_performed);
         drop(external_change);
-        assert_eq!(reloads.load(Ordering::SeqCst), 3);
+        assert_eq!(reloads.load(Ordering::SeqCst), 5);
         assert_eq!(
             lifecycle.lock().await.as_slice(),
             [
-                "load:model",
+                "load:model:rocm",
+                "load:model:cpu",
+                "load:model:rocm",
                 "unload:model",
-                "load:replacement-model",
-                "load:replacement-model",
+                "load:replacement-model:rocm",
+                "load:replacement-model:rocm",
             ]
         );
         server.abort();
