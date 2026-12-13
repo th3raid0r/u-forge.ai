@@ -435,6 +435,11 @@ impl SchemaManager {
         self.storage.list_schemas()
     }
 
+    /// Only after the graph reset commits, before notifying observers.
+    pub(crate) fn forget_cleared_schemas(&self) {
+        self.schema_cache.write().clear();
+    }
+
     /// Delete a schema
     pub fn delete_schema(&self, name: &str) -> Result<()> {
         self.storage.delete_schema(name)?;

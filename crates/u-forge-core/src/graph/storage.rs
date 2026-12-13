@@ -623,15 +623,18 @@ impl KnowledgeGraphStorage {
     pub fn clear_all(&self) -> Result<()> {
         let standard = self.vector_lane(VectorLane::Standard);
         let high_quality = self.vector_lane(VectorLane::HighQuality);
-        let conn = self.conn.lock();
-        conn.execute_batch(&format!(
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        tx.execute_batch(&format!(
             "DELETE FROM nodes;
              DELETE FROM schemas;
              DELETE FROM {};
              DELETE FROM {};",
             standard.table, high_quality.table
         ))
-        .context("Failed to clear knowledge graph")
+        .context("Failed to clear knowledge graph")?;
+        tx.commit()
+            .context("Failed to commit knowledge graph reset")
     }
 
     /// Delete all node data (nodes, edges via cascade, chunks, vectors) but leave schemas intact.

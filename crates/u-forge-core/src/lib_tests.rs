@@ -70,6 +70,71 @@ fn reopen_enforces_all_persisted_schemas_before_the_first_write() {
 }
 
 #[test]
+fn clearing_a_reopened_world_retires_its_cached_rules() {
+    let (graph, tmp) = create_test_graph();
+    graph
+        .get_schema_manager()
+        .save_schema(&SchemaDefinition::create_default())
+        .unwrap();
+    drop(graph);
+
+    let graph = KnowledgeGraph::new(tmp.path()).unwrap();
+    let manager = graph.get_schema_manager();
+    let mut changes = graph.subscribe_changes();
+    graph.clear_all().unwrap();
+    assert!(matches!(changes.try_recv(), Ok(GraphChange::AllCleared)));
+    assert!(manager.list_schemas().unwrap().is_empty());
+    ObjectBuilder::custom("oath".into(), "Promise".into())
+        .add_to_graph(&graph)
+        .unwrap();
+
+    let mut world = SchemaDefinition::new("world".into(), "1".into(), String::new());
+    world.add_object_type(
+        "oath".into(),
+        ObjectTypeSchema::new("oath".into(), String::new()),
+    );
+    manager.save_schema(&world).unwrap();
+    let rejected = ObjectBuilder::character("Stale".into()).build();
+    let error = graph.add_object(rejected.clone()).unwrap_err().to_string();
+    drop(manager);
+    drop(graph);
+    let reopened = KnowledgeGraph::new(tmp.path()).unwrap();
+    assert_eq!(
+        reopened.add_object(rejected).unwrap_err().to_string(),
+        error
+    );
+}
+
+#[test]
+fn failed_clear_preserves_data_rules_and_observers() {
+    let (graph, tmp) = create_test_graph();
+    graph
+        .get_schema_manager()
+        .save_schema(&SchemaDefinition::create_default())
+        .unwrap();
+    ObjectBuilder::character("First".into())
+        .add_to_graph(&graph)
+        .unwrap();
+    rusqlite::Connection::open(tmp.path().join("knowledge.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER interrupt_reset AFTER DELETE ON schemas
+             BEGIN SELECT RAISE(ABORT, 'stop reset'); END;",
+        )
+        .unwrap();
+    let mut changes = graph.subscribe_changes();
+    assert!(graph.clear_all().is_err());
+    assert_eq!(graph.get_stats().unwrap().node_count, 1);
+    assert_eq!(graph.list_schemas().unwrap(), ["default"]);
+    let invalid = ObjectBuilder::custom("oath".into(), "Promise".into()).build();
+    assert!(graph.add_object(invalid).is_err());
+    assert!(matches!(
+        changes.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
+}
+
+#[test]
 fn reopen_without_definitions_still_accepts_open_properties() {
     let (graph, tmp) = create_test_graph();
     drop(graph);

@@ -271,6 +271,7 @@ impl KnowledgeGraph {
     /// Delete all data from the graph (nodes, edges, chunks, schemas, vectors).
     pub fn clear_all(&self) -> Result<()> {
         self.storage.clear_all()?;
+        self.schema_manager.forget_cleared_schemas();
         self.emit_change(GraphChange::AllCleared);
         Ok(())
     }
