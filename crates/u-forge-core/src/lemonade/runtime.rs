@@ -158,7 +158,7 @@ pub struct LoadedProfileKey {
 
 /// RAII proof that one loaded-profile conflict domain is reserved.
 pub struct LemonadeRuntimeLease {
-    _guard: OwnedMutexGuard<()>,
+    pub(super) _guard: OwnedMutexGuard<()>,
     pub(super) session: ServiceSession,
     pub reload_performed: bool,
     pub degraded_authority: Option<String>,
@@ -310,10 +310,10 @@ impl LemonadeRuntime {
         tokio::select! {
             _ = cancellation.cancelled() => Err(cancellation.error()),
             result = self.acquire_inner(profile, cancellation) => result.map_err(|error| {
-                if let Some(cause) = error.downcast_ref::<crate::queue::InferenceError>() {
-                    if !matches!(cause, crate::queue::InferenceError::ProviderFailed { .. }) {
-                        return cause.clone();
-                    }
+                if let Some(cause) = error.downcast_ref::<crate::queue::InferenceError>()
+                    && !matches!(cause, crate::queue::InferenceError::ProviderFailed { .. })
+                {
+                    return cause.clone();
                 }
                 crate::queue::InferenceError::classify_timeout(
                     error,

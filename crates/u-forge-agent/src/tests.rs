@@ -1,3 +1,5 @@
+mod ordinary;
+
 use super::tools::validation::{self, validate_tool_args};
 use super::tools::{
     first_matched_search_content, format_search_response, preflight_edge_contract,
@@ -66,14 +68,30 @@ async fn tool_catalog_matches_validation_budget_and_rig_registration() {
     let graph_agent =
         GraphAgent::new("http://127.0.0.1:13305/api/v1", graph, queue, None, "test").unwrap();
     let (budget, _) = graph_agent.prepare_budget("test", &[], &params);
-    let rig_agent = graph_agent.build_agent_with_params(
-        "test-model",
-        u_forge_core::ReasoningPolicy::Default,
-        &params,
-        CancellationToken::new(),
-        budget,
-    );
-    assert_eq!(rig_agent.tool_definitions(None).await.unwrap(), definitions);
+    let run = u_forge_core::lemonade::ChatRunContext {
+        profile: None,
+        gpu: None,
+        cancellation: CancellationToken::new(),
+    }
+    .start(move |mut sink, _| async move {
+        let chat = sink
+            .agent_chat(graph_agent.connection.clone(), "test-model")
+            .await
+            .unwrap();
+        let rig_agent = graph_agent
+            .build_agent_with_params(
+                "test-model",
+                u_forge_core::ReasoningPolicy::Default,
+                &params,
+                &Default::default(),
+                budget,
+                chat,
+            )
+            .unwrap();
+        assert_eq!(rig_agent.tool_definitions(None).await.unwrap(), definitions);
+        Ok(None)
+    });
+    run.completion.await.unwrap();
 }
 
 struct CountingEmbeddingProvider {

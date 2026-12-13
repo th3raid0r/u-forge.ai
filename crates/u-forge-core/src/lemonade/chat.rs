@@ -31,6 +31,9 @@ use crate::queue::CancellationToken;
 #[cfg(target_os = "linux")]
 pub(super) mod direct_admission;
 
+mod agent_turn;
+pub use agent_turn::AgentChat;
+
 // ── Wire types ────────────────────────────────────────────────────────────────
 
 /// Serialised body sent to `POST /chat/completions`.
@@ -648,6 +651,7 @@ fn direct_event(token: StreamToken) -> Option<ChatEvent> {
 enum StreamPublisher {
     Direct(WeakChatEventSink),
     Queue(mpsc::WeakSender<Result<StreamToken>>, CancellationToken),
+    Agent(mpsc::Sender<Vec<u8>>),
 }
 
 impl StreamPublisher {
@@ -658,6 +662,7 @@ impl StreamPublisher {
                     sink.send(event).await.map_err(|_| ())?;
                 }
             }
+            Self::Agent(_) => {} // Rig receives the original event, including tool deltas.
             Self::Queue(tx, cancellation) => {
                 let tx = tx.upgrade().ok_or(())?;
                 let permit = tx.reserve().await.map_err(|_| ())?;
@@ -695,7 +700,7 @@ async fn stream_response(
     while let Some(chunk) =
         read_stream_chunk(&mut bytes, &timeouts, first_token_deadline, semantic_seen).await?
     {
-        for event in decoder.push(&chunk) {
+        for mut event in decoder.push(&chunk) {
             match decode_sse_event(&event)? {
                 SseEvent::Done => {
                     anyhow::ensure!(finished && !done, "Unexpected chat stream terminator");
@@ -716,7 +721,7 @@ async fn stream_response(
                             StreamToken::Usage(_) => {}
                             _ => anyhow::ensure!(!finished, "Chat data after final choice"),
                         }
-                        if publish {
+                        if publish && !matches!(publisher, StreamPublisher::Agent(_)) {
                             publish = tokio::select! {
                                 biased;
                                 _ = wire.discard_output.cancelled() => false,
@@ -725,6 +730,17 @@ async fn stream_response(
                         }
                     }
                 }
+            }
+            if publish && let StreamPublisher::Agent(tx) = &publisher {
+                // Rig correlates and executes tools. Don't turn its logical
+                // finish into physical completion: its body stays open until
+                // the transport has consumed and validated the entire response.
+                event.extend_from_slice(b"\n\n");
+                publish = tokio::select! {
+                    biased;
+                    _ = wire.discard_output.cancelled() => false,
+                    result = tx.send(event) => result.is_ok(),
+                };
             }
         }
     }

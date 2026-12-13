@@ -10030,6 +10030,7 @@ version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-trait",
+ "bytes",
  "futures",
  "jsonschema",
  "rig",

@@ -49,8 +49,9 @@ pub struct ChatRunHandle {
 
 pub struct ChatEventSink {
     pub(super) session: Option<ServiceSession>,
+    pub(super) profile: Option<(Arc<LemonadeRuntime>, LemonadeRuntimeProfile)>,
     tx: mpsc::Sender<ChatEvent>,
-    cancellation: CancellationToken,
+    pub(super) cancellation: CancellationToken,
 }
 
 // A detached wire drain must not own the logical event channel. Convert to
@@ -128,18 +129,20 @@ impl ChatRunContext {
         let parent = cancellation.clone();
         let driver = tokio::spawn(async move {
             let operation = async {
-                let lease = match self.profile {
-                    Some((runtime, profile)) => Some(
-                        runtime
-                            .acquire_with_cancellation(&profile, &parent)
+                let (_profile_guard, session) = match &self.profile {
+                    Some((runtime, profile)) => {
+                        let lease = runtime
+                            .acquire_with_cancellation(profile, &parent)
                             .await
-                            .map_err(|e| ChatRunError::Runtime(format!("{e:#}")))?,
-                    ),
-                    None => None,
+                            .map_err(|e| ChatRunError::Runtime(format!("{e:#}")))?;
+                        (Some(lease._guard), Some(lease.session))
+                    }
+                    None => (None, None),
                 };
                 drive(
                     ChatEventSink {
-                        session: lease.as_ref().map(|lease| lease.session.clone()),
+                        session,
+                        profile: self.profile,
                         tx: tx.clone(),
                         cancellation: parent.clone(),
                     },

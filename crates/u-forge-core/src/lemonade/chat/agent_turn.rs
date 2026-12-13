@@ -1,0 +1,98 @@
+//! Keep Rig's serialized requests and SSE events, not a second tool loop.
+use super::{
+    CancellationToken, LemonadeConnection, LemonadeHttpClient, ServiceSession, StreamPublisher,
+    stream_response,
+};
+use crate::lemonade::{ChatEventSink, LemonadeRuntime, LemonadeRuntimeProfile};
+use anyhow::{Result, ensure};
+use futures::{Stream, StreamExt, stream};
+use std::sync::Arc;
+use tokio::sync::{Mutex, mpsc};
+
+/// Bound to one ordinary agent run. No raw admission or settlement authority
+/// crosses the crate boundary. Only the service adapter issues requests.
+#[derive(Clone)]
+pub struct AgentChat {
+    client: LemonadeHttpClient,
+    model: String,
+    session: ServiceSession,
+    profile: Option<(Arc<LemonadeRuntime>, LemonadeRuntimeProfile)>,
+    cancellation: CancellationToken,
+    subsequent: Arc<Mutex<bool>>,
+}
+
+impl ChatEventSink {
+    /// Transfer the generation grant to Rig, retaining the profile lock in
+    /// the joined driver. Unprofiled clients still require generation admission.
+    pub async fn agent_chat(
+        &mut self,
+        connection: Arc<LemonadeConnection>,
+        model: &str,
+    ) -> Result<AgentChat> {
+        if let Some((runtime, profile)) = &self.profile {
+            ensure!(
+                runtime.connection().api_base() == connection.api_base()
+                    && profile.model_id == model,
+                "agent does not match the acquired chat profile"
+            );
+        }
+        let session = match self.session.take() {
+            Some(session) => session,
+            None => {
+                ServiceSession::generation(&connection.serving_admission(), &self.cancellation)
+                    .await?
+            }
+        };
+        Ok(AgentChat {
+            client: LemonadeHttpClient::from_connection(connection),
+            model: model.into(),
+            session,
+            profile: self.profile.clone(),
+            cancellation: self.cancellation.clone(),
+            subsequent: Arc::new(Mutex::new(false)),
+        })
+    }
+}
+
+impl AgentChat {
+    /// Poll the exchange alongside its bounded feed. Dropping Rig drops the
+    /// waiter, not the on-wire HTTP future; EOF waits for both settlement and
+    /// consumption of the last buffered event. No detached Rig/tool producer.
+    pub fn stream(
+        &self,
+        body: serde_json::Value,
+    ) -> impl Stream<Item = Result<Vec<u8>>> + Send + 'static {
+        let run = self.clone();
+        let (tx, rx) = mpsc::channel(1);
+        let events = stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|event| (Ok(event), rx))
+        });
+        let terminal = stream::once(async move { run.turn(body, tx).await.err().map(Err) })
+            .filter_map(std::future::ready);
+        stream::select(events, terminal)
+    }
+
+    async fn turn(&self, body: serde_json::Value, tx: mpsc::Sender<Vec<u8>>) -> Result<()> {
+        ensure!(
+            body["model"] == self.model && body["stream"] == true,
+            "unexpected agent completion request"
+        );
+        let mut subsequent = self.subsequent.lock().await;
+        self.cancellation.check_cancelled()?;
+        if *subsequent && let Some((runtime, profile)) = &self.profile {
+            // Health is authoritative again after tools; never reacquire our
+            // own profile or generation reservation to check it.
+            runtime
+                .ensure_profile(profile, &self.session, &self.cancellation)
+                .await?;
+        }
+        *subsequent = true;
+        let client = self.client.clone();
+        self.session
+            .request(&self.cancellation, move |wire| async move {
+                stream_response(&client, &body, StreamPublisher::Agent(tx), wire).await
+            })
+            .await?;
+        Ok(())
+    }
+}
