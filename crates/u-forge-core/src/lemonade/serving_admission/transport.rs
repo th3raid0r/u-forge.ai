@@ -113,7 +113,14 @@ where
     };
     // Keep construction of the exchange lazy too. A cancellation that wins
     // before the first poll must not cause a new send in the cleanup path.
-    let wire = async { prepared(control).await };
+    let wire = async {
+        // Recheck in case the logical token changed on another thread after
+        // select polled it. Once the factory is entered, treat dispatch as possible.
+        match cancellation.check_cancelled() {
+            Ok(()) => disposition(prepared(control).await),
+            Err(error) => AttemptOutcome::NotSent(error),
+        }
+    };
     tokio::pin!(wire);
     let mut started = false;
     let interrupted = tokio::select! {
@@ -123,7 +130,7 @@ where
         outcome = poll_fn(|cx| {
             started = true;
             wire.as_mut().poll(cx)
-        }) => return disposition(outcome),
+        }) => return outcome,
     };
     if !started {
         return AttemptOutcome::NotSent(interrupted);
@@ -131,7 +138,7 @@ where
 
     discard_output.cancel();
     match tokio::time::timeout(DRAIN_LIMIT, wire).await {
-        Ok(outcome) => disposition(outcome),
+        Ok(outcome) => outcome,
         Err(_) => AttemptOutcome::Uncertain(interrupted),
     }
 }

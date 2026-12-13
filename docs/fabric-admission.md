@@ -60,6 +60,39 @@ The bulk helper retries only explicitly retryable quiescent failures, at most
 three total attempts (100/200 ms backoff). It releases before each backoff and
 re-admits for every attempt. This does not establish exactly-once execution.
 
+## Staged serving context and transport drain
+
+`LemonadeConnection::serving_admission()` derives an exclusive claim from the
+connection's normalized API base and returns a handle on the process-wide
+Lemonade conflict table. The API base describes the route; it never keys a
+separate pool. Replacing or dropping all connections, changing credentials or
+switching to an embedded port does not reset the owner. This deliberately
+serializes unverified hosts and aliases and also propagates an unresolved
+fence across them. It does not coordinate other clients or processes.
+
+The private owned transport driver now exercises that context for one
+exclusive exchange. Before possible dispatch it can cancel read-only
+preparation and report `NotSent`. From the first poll of the exchange its
+route adapter must return trusted terminal evidence or an uncertain outcome;
+the client result is not that evidence. On cancellation or receiver drop the
+owned driver retains the execution claim, signals the adapter to stop publishing
+(including blocked sends), and continues polling the same exchange for up to
+five seconds. This bound is only for cleanup, not a provider timeout. The
+logical caller does not join the drain. No later request, retry, result
+publication or graph write belongs in the drain. An unconfirmed terminal or
+expired drain installs the exact-attempt fence before competing work can enter.
+
+Transport adapters must correlate completion with the exact on-wire exchange
+and retain its recovery handle at dispatch. A fully torn-down **owned**
+serving tree can be evidence for the attempts known to belong to that tree;
+it is not authority to reset the conflict table. The existing embedded
+shutdown is best-effort and does not certify the tree, so this slice does not
+clear on shutdown, a PID change, or the `Embedded` ownership flag. There is
+no live recovery adapter or verified completion rule for Lemonade HTTP/SSE in
+this slice. Without proof, cutover callers must fail closed/degrade, not use
+an external health or residency snapshot, proxy EOF, disconnect, or elapsed
+time as a substitute. The included barriers use mock exchanges only.
+
 ## Added-stream-stall policy
 
 The 25 ms per-operation and 50 ms semantic-plus-rerank limits are estimates
@@ -78,13 +111,30 @@ interrupt other streams. See the [paired baseline](inference-fabric.md#calibrate
 ## Deferred integration
 
 The existing dispatch, worker selection, batching, startup, direct chat and
-Rig paths are unchanged. Integrate the #110/#138 worker set, attach the owner
-above queue generations, and move real adapters to it before claiming
-app-wide exclusion. #112/#113 own the caller and chat/profile wiring,
-residency/capacity decisions, and STT fail-fast behavior. Wire transport-specific
-drain under the claim where supported (independent of logical cancellation),
-bounded cleanup, and correlated recovery; no live transport proof or recovery
-adapter is included here. Report admission wait, activation and provider
-service separately with content-free route/policy/active-count diagnostics at
-that cutover. No calibrated overlap, live performance/batching regression
-verification or production routing change is included.
+Rig paths are unchanged. Before claiming app-wide exclusion, adapt all of
+these paths and any load/unload/picker activation that can race with them:
+
+- **#112 (standard/HQ, backfill and search):** consume the same connection
+  context across worker generations, including build-time probes. Adapt the
+  transport driver to the existing bulk and user-search admission paths, not
+  a nested exclusive acquire. Keep real engine batches and the bulk label
+  through retry and singleton fallback; re-admit between retry attempts, not
+  during an in-flight drain. Verify residency and embedding attestation under
+  admission and keep publication gated on the current logical job. If load and
+  inference must share one claim, don't release it between the exchanges.
+- **#113 (direct chat and Rig):** keep the run's profile lock separate. Take
+  it before admission, recheck the live profile, and run activation/turns
+  under owned execution. `run_exclusive_transport` is a single-exchange
+  staging boundary, not a chat-run or reservation wrapper. Carry its split
+  logical/physical lifetime into the retained reservation and awaited child;
+  allow borrowing only at a trusted paused turn boundary, never just because
+  the client got a terminal. Revalidate on resume. The direct SSE and Rig
+  adapters must establish route-specific terminal evidence and be able to
+  drain without publishing through a blocked or closed sink. Joining a local
+  chat driver proves local teardown, not remote quiescence. STT still needs
+  fail-fast admission before contending for conflicting execution.
+
+At cutover report admission wait, activation and provider service separately
+with content-free route/policy/active-count diagnostics. No calibrated overlap,
+live performance/batching regression verification, or production routing
+change is included.

@@ -59,6 +59,21 @@ async fn cancellation_during_preparation_is_not_sent() {
     assert!(probe(&serving).await.is_ok());
 }
 
+#[tokio::test]
+async fn cancellation_between_preparation_and_dispatch_does_not_start_drain() {
+    let serving = serving();
+    let token = CancellationToken::new();
+    let prepared_token = token.clone();
+    let result: InferenceResult<()> = serving
+        .run_exclusive_transport(&token, || async move {
+            prepared_token.cancel();
+            Ok(|_| async { panic!("an unpolled exchange must not start during cleanup") })
+        })
+        .await;
+    assert!(matches!(result, Err(InferenceError::Cancelled)));
+    assert!(probe(&serving).await.is_ok());
+}
+
 #[tokio::test(start_paused = true)]
 async fn logical_cancel_returns_while_owned_drain_blocks_a_replacement() {
     let serving = serving();
