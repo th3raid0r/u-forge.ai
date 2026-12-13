@@ -57,6 +57,15 @@ enum Work {
     UserSearch,
 }
 
+/// The typed embedding producer determines policy before a worker sees inputs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EmbeddingOrigin {
+    AdHoc,
+    UserSearch,
+    UnboundSearch,
+    Bulk,
+}
+
 struct Waiter {
     claims: Claims,
     work: Work,
@@ -291,6 +300,27 @@ impl FabricAdmission {
         self.acquire(Claims::Lemonade(claim), Work::Exclusive, cancellation)
             .await
             .map(ExclusiveAttempt)
+    }
+
+    /// A sequence retains one claim for activation and its dependent requests;
+    /// each on-wire exchange is armed separately within that claim.
+    pub(crate) async fn admit_embedding(
+        &self,
+        claim: FabricClaim,
+        origin: EmbeddingOrigin,
+        cancellation: &CancellationToken,
+    ) -> InferenceResult<EmbeddingReservation> {
+        let work = match origin {
+            EmbeddingOrigin::AdHoc => Work::Exclusive,
+            EmbeddingOrigin::UserSearch => Work::UserSearch,
+            EmbeddingOrigin::Bulk => Work::BulkEmbedding,
+            // A search without caller provenance may be waiting on its own
+            // parent chat reservation. It cannot borrow or wait behind it.
+            EmbeddingOrigin::UnboundSearch => return Err(InferenceError::FabricBusy),
+        };
+        self.acquire(Claims::Lemonade(claim), work, cancellation)
+            .await
+            .map(EmbeddingReservation)
     }
 
     /// Run an application-owned user-search stage, without speculative overlap.
@@ -534,6 +564,35 @@ impl AttemptRecovery {
         } else {
             false
         }
+    }
+}
+
+/// Only the owned embedding sequence may re-arm a retained embedding grant.
+pub(crate) struct EmbeddingReservation(Lease);
+
+impl EmbeddingReservation {
+    pub(crate) fn begin_exchange(
+        &mut self,
+    ) -> InferenceResult<(EmbeddingExchange<'_>, AttemptRecovery)> {
+        let state = self.0.owner.0.state.lock();
+        if !state
+            .active
+            .get(&self.0.id)
+            .is_some_and(|entry| entry.activity == Activity::Reserved)
+        {
+            return Err(InferenceError::FabricUncertain);
+        }
+        drop(state);
+        let (execution, recovery) = Execution::begin(&self.0);
+        Ok((EmbeddingExchange(execution), recovery))
+    }
+}
+
+pub(crate) struct EmbeddingExchange<'a>(Execution<&'a Lease>);
+
+impl EmbeddingExchange<'_> {
+    pub(crate) fn confirm_quiescent(mut self) {
+        self.0.settle(Activity::Reserved);
     }
 }
 

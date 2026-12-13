@@ -257,6 +257,7 @@ mod tests {
                     Arc::new(QueueMetrics::default()),
                 ),
                 text: "test".into(),
+                origin: crate::queue::admission::EmbeddingOrigin::AdHoc,
                 response: tx,
             },
             rx,

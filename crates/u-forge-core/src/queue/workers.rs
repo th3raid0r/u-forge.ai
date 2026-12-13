@@ -24,12 +24,14 @@ use crate::lemonade::{
     CoordinatedChatProvider, LemonadeTtsProvider, ReasoningPolicy, RerankProvider,
 };
 
+use super::admission::EmbeddingOrigin;
 use super::jobs::{
     EmbedJob, GenerateJob, GenerateStreamJob, JobContext, RerankJob, SynthesizeJob, TranscribeJob,
     WorkQueue,
 };
 use super::lifecycle::{
-    InferenceError, InferenceResult, OneShotReporter, StreamingReporter, TimeoutClass,
+    CancellationToken, InferenceError, InferenceResult, OneShotReporter, StreamingReporter,
+    TimeoutClass,
 };
 use super::weighted::WeightedEmbedDispatcher;
 
@@ -302,18 +304,75 @@ pub(super) async fn run_rerank_worker(
     .await;
 }
 
-/// Run a provider request with the same retry and terminal reporting for both job types.
+pub(super) enum EmbeddingWorker {
+    Legacy(Arc<dyn EmbeddingProvider>),
+    #[cfg(target_os = "linux")]
+    Admitted(Arc<crate::lemonade::embedding::admitted::AdmittedEmbedding>),
+}
+
+impl EmbeddingWorker {
+    pub(super) fn provider(&self) -> &dyn EmbeddingProvider {
+        match self {
+            Self::Legacy(provider) => provider.as_ref(),
+            #[cfg(target_os = "linux")]
+            Self::Admitted(provider) => provider.as_ref(),
+        }
+    }
+
+    async fn single(
+        &self,
+        text: &str,
+        _origin: EmbeddingOrigin,
+        _token: CancellationToken,
+    ) -> InferenceResult<Vec<f32>> {
+        match self {
+            Self::Legacy(provider) => provider
+                .embed(text)
+                .await
+                .map_err(|error| InferenceError::classify_timeout(error, TimeoutClass::Provider)),
+            #[cfg(target_os = "linux")]
+            Self::Admitted(provider) => provider.single(text.into(), _origin, &_token).await,
+        }
+    }
+
+    async fn batch(
+        &self,
+        texts: &[String],
+        _token: CancellationToken,
+    ) -> InferenceResult<Vec<Vec<f32>>> {
+        match self {
+            Self::Legacy(provider) => request_embedding_batch(provider.as_ref(), texts)
+                .await
+                .map_err(|error| InferenceError::classify_timeout(error, TimeoutClass::Provider)),
+            #[cfg(target_os = "linux")]
+            Self::Admitted(provider) => provider.batch(texts.to_vec(), &_token).await,
+        }
+    }
+}
+
+struct EmbedWorkerReporting<'a> {
+    input_bytes: usize,
+    single_ewma: Option<&'a AtomicU64>,
+    max_attempts: u32,
+}
+
+/// Both job types share terminal reporting. Only legacy providers may use
+/// the worker's retry loop; admitted adapters own disposition/retry policy.
 async fn execute_embed_job<T, F>(
     context: JobContext,
     response: tokio::sync::oneshot::Sender<InferenceResult<T>>,
     device_name: &str,
     stolen: bool,
-    input_bytes: usize,
-    single_ewma: Option<&AtomicU64>,
-    mut request: impl FnMut() -> F,
+    reporting: EmbedWorkerReporting<'_>,
+    mut request: impl FnMut(CancellationToken) -> F,
 ) where
-    F: std::future::Future<Output = anyhow::Result<T>>,
+    F: std::future::Future<Output = InferenceResult<T>>,
 {
+    let EmbedWorkerReporting {
+        input_bytes,
+        single_ewma,
+        max_attempts,
+    } = reporting;
     let Some(mut reporter) =
         OneShotReporter::begin(context, response, "embedding", device_name, stolen)
     else {
@@ -322,14 +381,12 @@ async fn execute_embed_job<T, F>(
     let cancellation = reporter.cancellation().clone();
     let span = reporter.span().clone();
     let final_result = async {
-        for attempt in 1..=EMBED_MAX_ATTEMPTS {
+        for attempt in 1..=max_attempts {
             let attempt_result = tokio::select! {
                 biased;
-                _ = cancellation.cancelled() => Err(cancellation.error()),
-                error = reporter.receiver_closed() => Err(error),
-                result = request() => result.map_err(|error| {
-                    InferenceError::classify_timeout(error, TimeoutClass::Provider)
-                }),
+                _ = cancellation.cancelled() => return Err(cancellation.error()),
+                error = reporter.receiver_closed() => return Err(error),
+                result = request(cancellation.clone()) => result,
             };
             match attempt_result {
                 Ok(vector) => return Ok(vector),
@@ -338,19 +395,17 @@ async fn execute_embed_job<T, F>(
                     | InferenceError::Superseded
                     | InferenceError::TimedOut { .. }),
                 ) => return Err(error),
+                Err(error) if attempt == max_attempts => return Err(error),
                 Err(error) => {
                     let delay_ms = EMBED_RETRY_BASE_MS * (1 << (attempt - 1));
                     debug!(
                         device = %device_name,
                         attempt,
-                        EMBED_MAX_ATTEMPTS,
+                        max_attempts,
                         delay_ms,
                         error = %error,
                         "Embed attempt failed — retrying"
                     );
-                    if attempt == EMBED_MAX_ATTEMPTS {
-                        return Err(error);
-                    }
                     reporter.record_retry(attempt);
                     tokio::select! {
                         biased;
@@ -430,7 +485,7 @@ async fn request_embedding_batch(
 /// Spawn a worker with its retirement guard already in the task future.
 pub(super) fn spawn_embed_worker(
     queue: Arc<WorkQueue<EmbedJob>>,
-    provider: Arc<dyn EmbeddingProvider>,
+    provider: EmbeddingWorker,
     device_name: String,
     ewma_us: Arc<AtomicU64>,
     dispatcher: Arc<WeightedEmbedDispatcher>,
@@ -457,11 +512,13 @@ pub(super) fn spawn_embed_worker(
 /// empty, eliminating the "GPU idle while NPU backlog burns" scenario.
 async fn run_embed_worker(
     queue: Arc<WorkQueue<EmbedJob>>,
-    provider: Arc<dyn EmbeddingProvider>,
+    provider: EmbeddingWorker,
     device_name: String,
     ewma_us: Arc<AtomicU64>,
     dispatcher: Arc<WeightedEmbedDispatcher>,
 ) {
+    let legacy = matches!(provider, EmbeddingWorker::Legacy(_));
+    let max_attempts = if legacy { EMBED_MAX_ATTEMPTS } else { 1 };
     loop {
         let job = {
             // Register both waiters before queue checks, but destroy them before
@@ -493,6 +550,7 @@ async fn run_embed_worker(
                 EmbedJob::Single {
                     context,
                     text,
+                    origin,
                     response,
                 } => {
                     execute_embed_job(
@@ -500,9 +558,12 @@ async fn run_embed_worker(
                         response,
                         &device_name,
                         stolen,
-                        text.len(),
-                        Some(&ewma_us),
-                        || provider.embed(&text),
+                        EmbedWorkerReporting {
+                            input_bytes: text.len(),
+                            single_ewma: legacy.then_some(&ewma_us),
+                            max_attempts,
+                        },
+                        |cancellation| provider.single(&text, origin, cancellation),
                     )
                     .await;
                 }
@@ -517,9 +578,12 @@ async fn run_embed_worker(
                         response,
                         &device_name,
                         stolen,
-                        input_bytes,
-                        None,
-                        || request_embedding_batch(provider.as_ref(), &texts),
+                        EmbedWorkerReporting {
+                            input_bytes,
+                            single_ewma: None,
+                            max_attempts,
+                        },
+                        |cancellation| provider.batch(&texts, cancellation),
                     )
                     .await;
                 }

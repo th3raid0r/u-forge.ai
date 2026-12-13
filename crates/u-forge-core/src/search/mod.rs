@@ -411,7 +411,37 @@ pub async fn search_hybrid_response(
     .await
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum SearchCaller {
+    User,
+    Unbound,
+}
+
+/// Search from the desktop's independent user query. Unlike a tool search,
+/// it never borrows an active chat reservation.
+pub async fn search_user_hybrid_response_with_cancellation(
+    graph: &KnowledgeGraph,
+    queue: &InferenceQueue,
+    hq_queue: Option<&InferenceQueue>,
+    query: &str,
+    config: &HybridSearchConfig,
+    cancellation: CancellationToken,
+) -> Result<SearchResponse> {
+    tracing::Span::current().record("query", query);
+    pipeline::execute(pipeline::SearchRequest::new(
+        graph,
+        queue,
+        hq_queue,
+        query,
+        config,
+        cancellation,
+        SearchCaller::User,
+    ))
+    .await
+}
+
 /// Run the complete search pipeline under one parent cancellation token.
+/// This entry point grants neither user overlap nor an awaited-chat borrow.
 pub async fn search_hybrid_response_with_cancellation(
     graph: &KnowledgeGraph,
     queue: &InferenceQueue,
@@ -428,6 +458,7 @@ pub async fn search_hybrid_response_with_cancellation(
         query,
         config,
         cancellation,
+        SearchCaller::Unbound,
     ))
     .await
 }

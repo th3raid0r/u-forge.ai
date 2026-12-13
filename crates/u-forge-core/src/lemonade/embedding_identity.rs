@@ -38,13 +38,28 @@ const VERIFIED_ROUTERS: [(&str, &str); 2] = [
 ];
 const ROUTER_CONTRACT: &str = "lemond:openai-embedding-forward:v1";
 
-struct RouterProof {
+pub(super) struct RouterProof {
     pid: u32,
     version: &'static str,
     snapshot: ProcessSnapshot,
 }
 
 impl RouterProof {
+    pub(super) async fn for_owned(connection: &LemonadeConnection) -> Result<Self> {
+        ensure!(
+            connection.ownership() == LemonadeOwnership::Embedded,
+            "embedding provenance requires the owned Lemonade runtime"
+        );
+        let pid = connection
+            .owned_router_pid()
+            .context("no owned Lemonade router process to attest")?;
+        tokio::task::spawn_blocking(move || Self::attest(pid)).await?
+    }
+
+    pub(super) fn supports_staged_transport(&self) -> bool {
+        self.version == "2026.50.10"
+    }
+
     fn attest(pid: u32) -> Result<Self> {
         let proc = PathBuf::from(format!("/proc/{pid}"));
         let environment = fs::read(proc.join("environ"))?;
@@ -88,7 +103,7 @@ impl RouterProof {
         Ok(proof)
     }
 
-    fn check_snapshot(&self) -> Result<()> {
+    pub(super) fn check_snapshot(&self) -> Result<()> {
         ensure!(
             process_snapshot(self.pid)? == self.snapshot,
             "Lemonade router process or its artifacts changed"
@@ -130,7 +145,7 @@ pub(super) struct EmbeddingIdentity {
     pub(super) space: EmbeddingSpace,
     connection: Arc<LemonadeConnection>,
     load_opts: ModelLoadOptions,
-    router: RouterProof,
+    router: Arc<RouterProof>,
     process: Mutex<Arc<BoundProcess>>,
 }
 
@@ -138,6 +153,7 @@ pub(super) struct EmbeddingIdentity {
 pub(super) struct BoundProcess {
     backend: LiveBackend,
     snapshot: ProcessSnapshot,
+    pub(super) supports_staged_transport: bool,
 }
 
 impl EmbeddingIdentity {
@@ -145,21 +161,24 @@ impl EmbeddingIdentity {
         connection: Arc<LemonadeConnection>,
         model: &str,
         dimensions: usize,
-        mut load_opts: ModelLoadOptions,
+        load_opts: ModelLoadOptions,
     ) -> Result<Self> {
-        ensure!(
-            connection.ownership() == LemonadeOwnership::Embedded,
-            "embedding provenance requires the owned Lemonade runtime"
-        );
-        let pid = connection
-            .owned_router_pid()
-            .context("no owned Lemonade router process to attest")?;
-        let router = tokio::task::spawn_blocking(move || RouterProof::attest(pid)).await??;
+        let router = Arc::new(RouterProof::for_owned(&connection).await?);
+        Self::attest_with_router(connection, model, dimensions, load_opts, router).await
+    }
+
+    pub(super) async fn attest_with_router(
+        connection: Arc<LemonadeConnection>,
+        model: &str,
+        dimensions: usize,
+        mut load_opts: ModelLoadOptions,
+        router: Arc<RouterProof>,
+    ) -> Result<Self> {
         let (version, backend) = live_backend(&connection, model)
             .await?
             .context("embedding model is not resident")?;
         router.check_version(&version)?;
-        let (process, space) = attest_process(pid, backend, dimensions).await?;
+        let (process, space) = attest_process(router.pid, backend, dimensions).await?;
         // Only use this target when reactivating a previously proven profile.
         load_opts.llamacpp_backend = Some("cpu".into());
         let identity = Self {
@@ -176,24 +195,29 @@ impl EmbeddingIdentity {
     }
 
     pub(super) async fn begin(&self) -> Result<Arc<BoundProcess>> {
+        if let Some(process) = self.resident().await? {
+            return Ok(process);
+        }
+        load_model_for_recipe_with_connection(
+            self.connection.clone(),
+            &self.space.model,
+            "llamacpp",
+            &self.load_opts,
+            &[],
+        )
+        .await?;
+        self.resident()
+            .await?
+            .context("embedding model is not resident after loading")
+    }
+
+    /// Read-only pin/revalidation. The admitted adapter must own any load
+    /// separately so cancellation cannot drop a possibly-sent activation.
+    pub(super) async fn resident(&self) -> Result<Option<Arc<BoundProcess>>> {
         let mut bound = self.process.lock().await;
         self.router.check_snapshot()?;
-        let name = &self.space.model;
-        let live = match live_backend(&self.connection, name).await? {
-            Some(live) => live,
-            None => {
-                load_model_for_recipe_with_connection(
-                    self.connection.clone(),
-                    name,
-                    "llamacpp",
-                    &self.load_opts,
-                    &[],
-                )
-                .await?;
-                live_backend(&self.connection, name)
-                    .await?
-                    .context("embedding model is not resident after loading")?
-            }
+        let Some(live) = live_backend(&self.connection, &self.space.model).await? else {
+            return Ok(None);
         };
         self.router.check_version(&live.0)?;
         if live.1 == bound.backend {
@@ -210,7 +234,7 @@ impl EmbeddingIdentity {
             self.confirm(&process).await?;
             *bound = Arc::new(process);
         }
-        Ok(bound.clone())
+        Ok(Some(bound.clone()))
     }
 
     pub(super) async fn confirm(&self, bound: &BoundProcess) -> Result<()> {
@@ -331,6 +355,7 @@ fn attest_process_blocking(
     // The child binaries/arguments prove the execution profile. The
     // separately verified router provides the text and float forwarding
     // contract. Equivalent routers do not alter a proven child profile.
+    let supports_staged_transport = staged_backend_is_pinned(&binaries);
     let profile = serde_json::to_vec(&(args, binaries))?;
     let space = EmbeddingSpace {
         model: backend.model_name.clone(),
@@ -343,9 +368,40 @@ fn attest_process_blocking(
         ),
         dimensions,
     };
-    let process = BoundProcess { backend, snapshot };
+    let process = BoundProcess {
+        backend,
+        snapshot,
+        supports_staged_transport,
+    };
     process.check_snapshot()?;
     Ok((process, space))
+}
+
+// Terminal ordering is reviewed for the Linux CPU b12973 route only.
+fn staged_backend_is_pinned(binaries: &[(std::ffi::OsString, String)]) -> bool {
+    const REQUIRED: [(&str, &str); 4] = [
+        (
+            "llama-server",
+            "77f9ee8f8e11940991a8fca51ec7ed339407860d68d762bef9d7be10495a8eaa",
+        ),
+        (
+            "libllama-server-impl.so",
+            "0b7a025f42dc8d2ec7a2600d43e884c02f36333fe8fa84551c0d79c87c190359",
+        ),
+        (
+            "libllama-common.so.1.1.0",
+            "54a6ecb110a957d47154cd79173e99a2f30190699d928fac23e4f1940a86a5a8",
+        ),
+        (
+            "libllama.so.1.1.0",
+            "c0378cb5d9be4859089884d0e959bbd96476527e18203e01da8b31100942ac38",
+        ),
+    ];
+    REQUIRED.iter().all(|(name, expected)| {
+        binaries
+            .iter()
+            .any(|(file, hash)| file == *name && hash == expected)
+    })
 }
 
 fn embedding_args(command: &[String]) -> Result<(&Path, Vec<&str>)> {

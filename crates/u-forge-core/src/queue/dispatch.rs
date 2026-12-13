@@ -26,6 +26,13 @@ use super::weighted::WeightedEmbedDispatcher;
 /// inputs. Use 32 to halve the request count again without doubling payloads to 64.
 const BACKFILL_BATCH_SIZE: usize = 32;
 
+enum EmbeddingSubmission {
+    AdHoc,
+    UserSearch,
+    UnboundSearch,
+    Bulk(SemaphorePermit<'static>),
+}
+
 // Lemonade exposes only a server-exclusive fabric claim; neither recipe slots
 // nor endpoint aliases prove independent capacity. Until routing can prove
 // disjoint compatible pools, all bulk producers share a single submission slot,
@@ -132,14 +139,27 @@ impl InferenceQueue {
         text: impl Into<String>,
         cancellation: CancellationToken,
     ) -> InferenceJob<Vec<f32>> {
-        self.submit_embed_job(text, cancellation, None)
+        self.submit_embed_job(text, cancellation, EmbeddingSubmission::AdHoc)
+    }
+
+    pub(crate) fn submit_search_embedding(
+        &self,
+        query: &str,
+        cancellation: CancellationToken,
+        caller: crate::search::SearchCaller,
+    ) -> InferenceJob<Vec<f32>> {
+        let submission = match caller {
+            crate::search::SearchCaller::User => EmbeddingSubmission::UserSearch,
+            crate::search::SearchCaller::Unbound => EmbeddingSubmission::UnboundSearch,
+        };
+        self.submit_embed_job(query, cancellation, submission)
     }
 
     fn submit_embed_job(
         &self,
         text: impl Into<String>,
         cancellation: CancellationToken,
-        bulk_demand: Option<SemaphorePermit<'static>>,
+        submission: EmbeddingSubmission,
     ) -> InferenceJob<Vec<f32>> {
         let span = tracing::Span::current();
         let t0 = std::time::Instant::now();
@@ -149,9 +169,15 @@ impl InferenceQueue {
             cancellation,
             Arc::clone(&self.metrics),
             |context, response| {
-                let context = match bulk_demand {
-                    Some(demand) => context.with_bulk_embedding_demand(demand),
-                    None => context,
+                use super::admission::EmbeddingOrigin;
+                let (context, origin) = match submission {
+                    EmbeddingSubmission::AdHoc => (context, EmbeddingOrigin::AdHoc),
+                    EmbeddingSubmission::UserSearch => (context, EmbeddingOrigin::UserSearch),
+                    EmbeddingSubmission::UnboundSearch => (context, EmbeddingOrigin::UnboundSearch),
+                    EmbeddingSubmission::Bulk(demand) => (
+                        context.with_bulk_embedding_demand(demand),
+                        EmbeddingOrigin::Bulk,
+                    ),
                 };
                 let text = text.into();
                 span.record("text_len", text.len());
@@ -159,6 +185,7 @@ impl InferenceQueue {
                 EmbedJob::Single {
                     context,
                     text,
+                    origin,
                     response,
                 }
             },
@@ -202,8 +229,12 @@ impl InferenceQueue {
             let demand =
                 acquire_bulk_embedding_demand(&self.embed_dispatcher, &cancellation).await?;
             vectors.push(
-                self.submit_embed_job(text, cancellation.clone(), Some(demand))
-                    .await?,
+                self.submit_embed_job(
+                    text,
+                    cancellation.clone(),
+                    EmbeddingSubmission::Bulk(demand),
+                )
+                .await?,
             );
         }
         cancellation.check_cancelled()?;
@@ -632,7 +663,7 @@ mod tests {
     use super::super::builder::InferenceQueueBuilder;
     use super::super::jobs::{TranscribeJob, WorkQueue};
     use super::super::weighted::WeightedEmbedDispatcher;
-    use super::super::workers::{run_transcribe_worker, spawn_embed_worker};
+    use super::super::workers::{EmbeddingWorker, run_transcribe_worker, spawn_embed_worker};
     use super::*;
 
     /// Build a minimal valid mono 16-bit 16 kHz PCM WAV file of silence.
@@ -866,7 +897,7 @@ mod tests {
         let embed_dispatcher = Arc::new(embed_dispatcher);
         spawn_embed_worker(
             embed_q,
-            provider,
+            EmbeddingWorker::Legacy(provider),
             "mock-npu".to_string(),
             embed_ewma,
             Arc::clone(&embed_dispatcher),
@@ -1633,7 +1664,7 @@ mod tests {
         let embed_dispatcher = Arc::new(embed_dispatcher);
         spawn_embed_worker(
             q,
-            provider,
+            EmbeddingWorker::Legacy(provider),
             "slow-npu".to_string(),
             ewma,
             Arc::clone(&embed_dispatcher),

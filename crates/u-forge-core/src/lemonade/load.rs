@@ -140,7 +140,7 @@ pub struct ModelLoadOptions {
 
 /// Serialised request body for `POST /api/v1/load`.
 #[derive(Serialize)]
-struct LoadRequest<'a> {
+pub(super) struct LoadRequest<'a> {
     model_name: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     ctx_size: Option<usize>,
@@ -151,7 +151,11 @@ struct LoadRequest<'a> {
 }
 
 impl<'a> LoadRequest<'a> {
-    fn for_recipe(model_name: &'a str, recipe: &str, opts: &'a ModelLoadOptions) -> Self {
+    pub(super) fn for_recipe(
+        model_name: &'a str,
+        recipe: &str,
+        opts: &'a ModelLoadOptions,
+    ) -> Self {
         let llama = recipe == "llamacpp";
         Self {
             model_name,
