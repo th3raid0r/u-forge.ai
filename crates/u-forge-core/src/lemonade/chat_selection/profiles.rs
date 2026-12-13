@@ -4,9 +4,8 @@ use super::{ChatPhase, recommend_chat};
 use crate::{
     AppConfig, ChatConfig, ChatDevice,
     lemonade::{
-        Capability, LemonadeServerCatalog, ModelSelector,
-        selector::is_gpu_backend,
-        topology::{BackendState, DeviceKind},
+        Capability, LemonadeServerCatalog, ModelSelector, selector::is_gpu_backend,
+        topology::DeviceKind,
     },
     routing_policy::{
         EligibleRoute, ManualRoutingPreference, RouteClass, RouteDecision, RoutePreferences,
@@ -75,8 +74,10 @@ impl ChatProfiles {
                     continue;
                 }
                 let report = topology.assess(&model.model_id, Capability::TextGeneration, backend);
-                if report.backend_state != BackendState::Installed || !report.eligible_for_serial()
-                {
+                // Topology accepts optional updates, never required ones.
+                // Only assess the backend the picker actually resolved above:
+                // optional CPU updates cannot force GGUF off an installed GPU.
+                if !report.eligible_for_serial() {
                     continue;
                 }
                 // A multi-device backend can match just the host CPU. Require

@@ -124,6 +124,70 @@ fn presets_honor_per_device_pins_and_combined_requirements() {
 }
 
 #[test]
+fn optional_updates_follow_picker_resolution_but_required_updates_block_choices() {
+    let mut config = AppConfig::default();
+    config.chat.npu.model = Some("C".into());
+    let mut catalog = fixture(true, true, true);
+    catalog.models.push(model(super::super::GUFO, "gufo"));
+    catalog.models.push(model(super::super::LOOM, "loom"));
+    for backend in &mut catalog.backends {
+        backend.state = "update_available".into();
+    }
+    let profiles = ChatProfiles::from_catalog(&catalog, &config);
+    for recipe in ["flm", "gufo", "loom"] {
+        assert!(
+            profiles.choices().iter().any(|p| p.recipe == recipe),
+            "{recipe}"
+        );
+    }
+    assert_eq!(
+        profiles.recommend(PowerSaver, &config.chat).unwrap().model,
+        "C"
+    );
+    for backend in &mut catalog.backends {
+        backend.state = "update_required".into();
+    }
+    assert!(
+        ChatProfiles::from_catalog(&catalog, &config)
+            .choices()
+            .is_empty()
+    );
+}
+
+#[test]
+fn optional_cpu_update_only_offers_gguf_when_the_picker_would_use_cpu() {
+    for (gpu, expected) in [(false, "cpu"), (true, "vulkan")] {
+        let mut config = AppConfig::default();
+        config.chat.preferred_device = ChatDevice::Cpu;
+        config.chat.cpu.model = Some("A".into());
+        let mut catalog = fixture(true, gpu, false);
+        catalog.backends.retain(|b| b.backend != "vulkan" || gpu);
+        catalog
+            .backends
+            .iter_mut()
+            .find(|b| b.backend == "cpu")
+            .unwrap()
+            .state = "update_available".into();
+        let profiles = ChatProfiles::from_catalog(&catalog, &config);
+        let saver = profiles.recommend(PowerSaver, &config.chat);
+        assert_eq!(saver.map(|p| p.model.as_str()), (!gpu).then_some("A"));
+        let selected = ModelSelector::new(&catalog, &config.models, &config.embedding)
+            .chat_picker_models(&config.chat.preferred_device)
+            .into_iter()
+            .find(|m| Some(&m.model_id) == config.chat.active_device_config().model.as_ref())
+            .unwrap();
+        assert_eq!(selected.backend.as_deref(), Some(expected));
+        assert!(
+            profiles
+                .choices()
+                .iter()
+                .filter(|p| p.model == "A")
+                .all(|p| p.backend == expected)
+        );
+    }
+}
+
+#[test]
 fn no_guesses_from_weights_slots_or_expired_inventory() {
     let config = AppConfig::default();
     let empty = |catalog| {
