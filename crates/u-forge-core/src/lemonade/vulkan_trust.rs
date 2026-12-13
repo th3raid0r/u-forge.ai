@@ -22,6 +22,7 @@ use super::{
 
 mod artifacts;
 use artifacts::Artifacts;
+pub(super) use artifacts::verify_router_package;
 
 pub(super) const PCI: &str = "0000:c3:00.0";
 pub(super) const DEVICE: &str = "Vulkan0";
@@ -289,6 +290,10 @@ impl BoundVulkan {
         &self.pinned.artifacts.model
     }
 
+    pub(super) fn pid(&self) -> u32 {
+        self.row.pid
+    }
+
     #[cfg(test)]
     pub(super) fn process(&self) -> (u32, u64, SocketAddrV4) {
         (self.row.pid, self.listener, self.row.address)
@@ -299,9 +304,26 @@ impl BoundVulkan {
         self.handle.exited()
     }
 
+    /// Reject residual or unrelated forward connections before dispatch.
+    pub(super) fn check_no_forwarding_sockets(&self) -> Result<()> {
+        ensure!(
+            self.forwarding_sockets()? == 0,
+            "Vulkan child already has an established caller"
+        );
+        Ok(())
+    }
+
     /// Verify one established pair held by the bound router and child.
     /// Socket ownership alone does not identify the forwarded request.
     pub(super) fn check_forwarding_sockets(&self) -> Result<()> {
+        ensure!(
+            self.forwarding_sockets()? == 1,
+            "missing or ambiguous router-to-Vulkan forwarding"
+        );
+        Ok(())
+    }
+
+    fn forwarding_sockets(&self) -> Result<usize> {
         let prefix = format!("0100007F:{:04X}", self.row.address.port());
         let mut matches = 0;
         for line in fs::read_to_string(format!("/proc/{}/net/tcp", self.row.pid))?
@@ -326,11 +348,7 @@ impl BoundVulkan {
             );
             matches += 1;
         }
-        ensure!(
-            matches == 1,
-            "missing or ambiguous router-to-Vulkan forwarding"
-        );
-        Ok(())
+        Ok(matches)
     }
 }
 

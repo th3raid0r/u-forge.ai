@@ -159,45 +159,62 @@ route has an explicit teardown handoff, described below. Without proof,
 callers must fail closed/degrade, not use an external health or residency
 snapshot, a PID change, proxy EOF, disconnect, or elapsed time as a substitute.
 
-## Staged Strix Halo Vulkan trust (#160)
+## Staged owned Strix Halo Vulkan chat (#160)
 
-The Linux x86-64 `lemonade::vulkan_trust` module compiles outside tests but
-has no application caller. It checks the exact owned 2026.50.10 router and
-its pinned release manifest, the full installed b12973 archive layout and
-member digests, and the Gemma-4-E4B-it Q4_K_M GGUF digest and file identity.
-The manifest pins the archive; the private test verifies that archive before
-unpacking it. A version marker, matching filename or GPU inventory never
-qualifies an artifact. The host kernel and system Vulkan loader/RADV ICD
-remain in the local platform trust base.
+`lemonade::vulkan_chat` compiles outside tests on x86-64 Linux but has no
+application caller. It launches a private offline 2026.50.10 router from
+verified files, with a generated catalog/configuration and exclusive serving
+claim. It publishes neither credentials nor a general connection. The
+adapter verifies a single-UID-owned loopback-only network namespace; the
+cached live runner creates that dedicated namespace without elevated host
+privileges. The trust base includes the host kernel, system Vulkan loader and
+RADV ICD, stable private files and a cooperating runner with no other clients
+inside its namespace. It is not containment against hostile same-UID code
+with access to that namespace (in particular, the native child listener).
 
-Preflight is distinct from resident readiness. The idle health row must
-match the exact model and checkpoint, Vulkan0, 2048 context and single-slot
-load profile. It must name the actual pinned child, executable and mapped
-libraries in the launcher's private session, plus its exact listener and
-argv, backed by explicit device and 43/43-layer cold-load diagnostics.
-An external endpoint, CPU fallback, changed owner, profile or process, or
-missing evidence does not qualify. Established sockets are topology,
-not work or terminal evidence.
+- **Artifacts and residency:** #161's static checks pin the release manifest,
+  full b12973 Vulkan archive layout and Gemma-4-E4B-it Q4_K_M GGUF. One
+  acknowledged `/load` under the claim binds the private model entry to
+  Vulkan0, 2048 context, one resident model and one execution slot. Health
+  corroborates the loaded row; argv, executing bytes, mappings, the exact
+  listener and explicit device / 43-of-43-layer cold-load diagnostics must
+  also agree. A descriptor on the pinned Strix Halo `amdgpu` render node
+  (`0000:c3:00.0`) and its DRM client bind the allocation. Preflight and
+  residence are not evidence of work. CPU fallback, stale profile, changed
+  owner, child or allocation do not qualify; the owner never reloads a
+  replacement behind its caller.
+- **One exchange:** the claim spans cold load and first chat, with a separate
+  possibly-sent attempt for each POST. Each chat preconnects a fresh
+  single-use HTTP/1 socket, verifies the exact router's accepted peer and
+  rejects residual child connections before the inference-authenticated
+  POST. No caller-provided
+  model, overrides, tools, or history are accepted. A single plain ASCII
+  user message is capped at 512 bytes with a 96-token completion limit;
+  the framed usage must fit the pinned context.
+- **Work and terminal:** the exact response's first non-whitespace text
+  requires the still-owned caller socket to be the sole established caller,
+  the owned forward to the same child, and a fresh per-client compute
+  sample. On that body's exact final choice, usage, `[DONE]` and clean
+  chunked HTTP completion, require increased compute time on the same
+  descriptor/client and revalidate resident identity. This does not rely on
+  a stop signal or reuse GPU work from load, another chat or an abandoned
+  exchange. The API buffers bounded text and returns it only after the full
+  witness; requests too short to observe live compute fail closed. It does
+  not offer token-by-token application delivery or a reusable work seal.
+- **Cancellation and recovery:** logical cancellation discards text but the
+  owned task still holds the profile guard and admission through the same
+  bounded drain. Missing work/terminal or identity after possible dispatch
+  is conservatively uncertain. No retry, healthy replacement or socket close
+  clears the fence. The private launcher retains only the exact attempt's
+  recovery handle and can settle it after confirmed retirement of its owned
+  serving tree. A new launch must qualify itself.
 
-The cache-only harness owns the fresh chat socket, exact POST and framed
-response in one armed attempt under the same server-exclusive reservation
-as load. At the first text barrier, it requires that socket to be the sole
-established caller and verifies the owned forward to the paused child. It
-requires the selected RADV Strix Halo/`amdgpu` render node (`0000:c3:00.0`) and
-checks for positive compute on the same child descriptor/client after that
-same HTTP/SSE terminal, before reporting completion. No probe or reusable
-positive-work candidate leaves the harness. It drains a logically cancelled
-request to the same validated terminal, or keeps a fence until exact
-isolated tree retirement when the terminal is unknown.
-
-A future route must bind admission, request, attributable work and correlated
-transport terminal to one owned exchange without laboratory stops or reliance
-on a shared diagnostic ring. It must also constrain launch/model registration,
-fit real requests before send and own exact retirement. Until then, these
-facts cannot activate Vulkan routing or justify choosing another model/device.
-They say nothing about Gufo, performance, energy or overlapping work.
-The next bounded integration is a private direct chat exchange, not a
-Settings, default routing, or device-selection change.
+Before an application opt-in, establish equivalent caller exclusion on the
+real serving environment, verify attribution without relying on a dedicated
+cooperating lab namespace, and fit/support real chat inputs and delivery.
+The private stage makes no changes to activation, Settings, dispatch, pins,
+Legacy/default behavior or Rig, and says nothing about Gufo, performance,
+energy or overlapping work.
 
 ## Staged embedding HTTP and activation (#112)
 

@@ -1,32 +1,34 @@
-//! Test-only evidence for one exact cached native Vulkan chat profile (#114).
-//! None of these observations can activate a provider or routing policy.
+//! Strict SSE envelope for the pinned, single-choice native text exchange.
 
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 
-use super::vulkan_trust::CONTEXT;
+use super::{super::vulkan_trust::CONTEXT, MAX_TOKENS};
 
-mod live;
-
-const MAX_TOKENS: u64 = 96;
-const FINGERPRINT: &str = "b12973-59b716523";
+pub(super) const FINGERPRINT: &str = "b12973-59b716523";
+const MAX_WIRE_BYTES: usize = 128 * 1024;
 
 #[derive(Default)]
-struct ChatFrames {
+pub(super) struct ChatFrames {
     buffer: Vec<u8>,
+    remaining: Option<usize>,
     id: Option<String>,
-    text_frames: u64,
-    finish: bool,
+    pub(super) text_frames: u64,
+    pub(super) finish: bool,
+    text: String,
     usage: Option<(u64, u64)>,
     done: bool,
 }
 
 impl ChatFrames {
-    fn push(&mut self, bytes: &[u8], checkpoint: &str) -> Result<()> {
-        ensure!(
-            self.buffer.len() + bytes.len() <= 128 * 1024,
-            "oversized SSE response frame"
-        );
+    pub(super) fn push(&mut self, bytes: &[u8], checkpoint: &str, discard: bool) -> Result<()> {
+        let remaining = self.remaining.get_or_insert(MAX_WIRE_BYTES);
+        *remaining = remaining
+            .checked_sub(bytes.len())
+            .context("oversized SSE body")?;
+        if discard {
+            self.discard();
+        }
         self.buffer.extend_from_slice(bytes);
         while let Some(end) = self.buffer.windows(2).position(|p| p == b"\n\n") {
             let rest = self.buffer.split_off(end + 2);
@@ -34,13 +36,13 @@ impl ChatFrames {
             let data = frame[..end]
                 .strip_prefix(b"data: ")
                 .context("not a data frame")?;
-            self.frame(data, checkpoint)?;
+            self.frame(data, checkpoint, discard)?;
         }
         ensure!(!self.done || self.buffer.is_empty(), "bytes after terminal");
         Ok(())
     }
 
-    fn frame(&mut self, data: &[u8], checkpoint: &str) -> Result<()> {
+    fn frame(&mut self, data: &[u8], checkpoint: &str, discard: bool) -> Result<()> {
         ensure!(!self.done, "duplicate or trailing SSE frame");
         if data == b"[DONE]" {
             ensure!(
@@ -98,14 +100,17 @@ impl ChatFrames {
                         .keys()
                         .all(|key| matches!(key.as_str(), "role" | "content"))
                 );
-                if let Some(content) = delta.get("content").filter(|v| !v.is_null())
-                    && !content
-                        .as_str()
-                        .context("invalid text delta")?
-                        .trim()
-                        .is_empty()
-                {
-                    self.text_frames += 1;
+                if let Some(role) = delta.get("role") {
+                    ensure!(role == "assistant", "unexpected role in text stream");
+                }
+                if let Some(content) = delta.get("content").filter(|v| !v.is_null()) {
+                    let content = content.as_str().context("invalid text delta")?;
+                    if !content.trim().is_empty() {
+                        self.text_frames += 1;
+                    }
+                    if !discard {
+                        self.text.push_str(content);
+                    }
                 }
                 match choice.get("finish_reason") {
                     Some(Value::Null) => {}
@@ -121,14 +126,38 @@ impl ChatFrames {
         Ok(())
     }
 
+    pub(super) fn discard(&mut self) {
+        self.text = String::new();
+    }
+
     // Called only after a successful, explicitly chunk-framed HTTP body end.
-    fn complete(self) -> Result<(u64, u64)> {
+    pub(super) fn complete(self) -> Result<(String, (u64, u64))> {
         ensure!(
             self.done && self.buffer.is_empty(),
             "no complete SSE terminal"
         );
-        self.usage.context("no usage on complete SSE stream")
+        Ok((
+            self.text,
+            self.usage.context("no usage on complete SSE stream")?,
+        ))
     }
+}
+
+#[test]
+fn chat_bounds_total_sse_bytes_even_when_each_frame_fits() {
+    let frame = format!(
+        "data: {{\"model\":\"/fixture.gguf\",\"id\":\"valid\",\"object\":\"chat.completion.chunk\",\"system_fingerprint\":\"{FINGERPRINT}\",\"choices\":[{{\"index\":0,\"finish_reason\":null,\"delta\":{{\"content\":\"{}\"}}}}]}}\n\n",
+        "a".repeat(65536)
+    );
+    let mut stream = ChatFrames::default();
+    stream
+        .push(frame.as_bytes(), "/fixture.gguf", false)
+        .unwrap();
+    assert!(
+        stream
+            .push(frame.as_bytes(), "/fixture.gguf", false)
+            .is_err()
+    );
 }
 
 #[test]
@@ -149,9 +178,9 @@ fn chat_rejects_wrong_model_wrong_generation_and_incomplete_terminal() {
     let check = |wire: &str| -> Result<(u64, u64)> {
         let mut stream = ChatFrames::default();
         for chunk in wire.as_bytes().chunks(31) {
-            stream.push(chunk, "/fixture.gguf")?;
+            stream.push(chunk, "/fixture.gguf", false)?;
         }
-        stream.complete()
+        stream.complete().map(|(_, usage)| usage)
     };
     assert_eq!(check(&good).unwrap(), (37, 1));
     for rejected in [
