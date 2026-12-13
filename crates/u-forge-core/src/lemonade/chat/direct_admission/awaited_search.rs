@@ -1,5 +1,8 @@
 //! Native CPU seam for a single awaited graph search. Not hooked to Rig or
-//! desktop: only the direct pinned transport can mark a terminal today.
+//! desktop: only the owned pinned transport can authorize the handoff.
+
+#[cfg(test)]
+mod tool_call;
 
 use super::{StagedDirectChat, trust::BoundBackend};
 use crate::{
@@ -18,10 +21,9 @@ impl StagedDirectChat {
     /// The caller owns the profile lock and this exact transport throughout
     /// the chat run. Only a source-verified terminal from its last exchange
     /// makes this call possible. No caller gets a detachable priority token.
-    pub(super) async fn awaited_graph_search<T: Send>(
+    async fn awaited_graph_search<T: Send>(
         &self,
         session: &mut OwnedTransport<'_, T>,
-        incumbent: Option<&BoundBackend>,
         graph: &KnowledgeGraph,
         standard: Option<&AdmittedEmbedding>,
         query: &str,
@@ -59,7 +61,14 @@ impl StagedDirectChat {
         // Do not turn uncertainty into a successful continuation just because
         // FTS produced results. A child fence blocks the very next chat send.
         session.check_resumable()?;
-        let response = result.map_err(InferenceError::provider)?;
+        result.map_err(InferenceError::provider)
+    }
+
+    async fn revalidate_chat_resume<T>(
+        &self,
+        session: &mut OwnedTransport<'_, T>,
+        incumbent: Option<&BoundBackend>,
+    ) -> InferenceResult<()> {
         let verified = session
             .prepare(async {
                 self.profile
@@ -74,12 +83,11 @@ impl StagedDirectChat {
             self.runtime.set_direct_profile(None);
         }
         verified?;
-        session.check_resumable()?;
-        Ok(response)
+        session.check_resumable()
     }
 
-    /// Stand-in for the missing Rig orchestration, used by both the actual
-    /// pinned transport proof and the deterministic loopback barriers.
+    /// Bounded, test-only bridge, not a Rig runner: one model-emitted search
+    /// call and one answer. Only this driver can see the paused reservation.
     #[cfg(test)]
     pub(super) fn start_search_proof(
         &self,
@@ -89,8 +97,12 @@ impl StagedDirectChat {
         super::ChatRunHandle,
         tokio::sync::oneshot::Receiver<SearchResponse>,
     ) {
-        use super::{ChatRequest, ChatRunContext, ChatRunError, route_turn};
-        use crate::{lemonade::ChatMessage, queue::CancellationToken};
+        use super::{ChatRequest, ChatRunContext, ChatRunError, route_chat_exchange};
+        use crate::{
+            lemonade::{ChatEvent, ChatMessage},
+            queue::CancellationToken,
+        };
+        use tool_call::{CompletedTurn, Turn, declare_search, read_turn};
 
         let route = self.clone();
         let (report, search) = tokio::sync::oneshot::channel();
@@ -102,13 +114,12 @@ impl StagedDirectChat {
             cancellation,
         }
         .start(move |sink, _| async move {
-            let publisher = sink.downgrade();
             let guard = route
                 .runtime
                 .lock_direct_profile(&token)
                 .await
                 .map_err(ChatRunError::Interrupted)?;
-            route
+            let (result, answer) = route
                 .serving
                 .clone()
                 .run_owned_exclusive(&token, move |session| {
@@ -121,59 +132,51 @@ impl StagedDirectChat {
                         let proof = session
                             .prepare(route.trust.bind_backend(&route.client, route.profile.key()))
                             .await?;
-                        let body = |input: &str| {
-                            serde_json::to_value(
-                                route.provider.stream_body(&ChatRequest {
-                                    model: Some(route.profile.model().to_owned()),
-                                    ..ChatRequest::new(vec![ChatMessage::user(input)])
-                                        .with_max_tokens(24)
-                                        .with_thinking(false)
-                                }),
-                            )
-                            .unwrap()
+                        let mut body = serde_json::to_value(route.provider.stream_body(&ChatRequest {
+                            model: Some(route.profile.model().to_owned()),
+                            ..ChatRequest::new(vec![ChatMessage::user(
+                                "Use search_hybrid with the query reef. Then answer with the location name from the tool result.",
+                            )]).with_max_tokens(96).with_temperature(0.0).with_thinking(false)
+                        })).map_err(InferenceError::provider)?;
+                        declare_search(&mut body);
+                        let response_model = match &route.trust {
+                            // With no child --alias override, the pinned b12973
+                            // child emits its executing checkpoint path rather
+                            // than the Lemonade catalog ID.
+                            super::DirectTrust::Owned(_) => route.profile.key().checkpoint.as_deref()
+                                .ok_or_else(|| InferenceError::provider("missing native chat model checkpoint"))?,
+                            super::DirectTrust::Fixture(_) => route.profile.model(),
                         };
-                        route_turn(
-                            &route.runtime,
-                            &route.profile,
-                            &route.trust,
-                            &route.client,
-                            session,
-                            proof.as_ref(),
-                            body("Name two animals."),
-                            publisher.clone(),
-                        )
-                        .await?;
-                        let result = route
-                            .awaited_graph_search(
-                                session,
-                                proof.as_ref(),
-                                &graph,
-                                standard.as_ref(),
-                                "reef",
-                            )
-                            .await?;
-                        let name = result
-                            .results
-                            .first()
-                            .map(|hit| hit.node.name.clone())
-                            .unwrap_or_default();
-                        let _ = report.send(result);
-                        route_turn(
-                            &route.runtime,
-                            &route.profile,
-                            &route.trust,
-                            &route.client,
-                            session,
-                            proof.as_ref(),
-                            body(&name),
-                            publisher,
-                        )
-                        .await?;
-                        Ok(None)
+                        let CompletedTurn { call, text, .. } = route_chat_exchange(
+                            &route.runtime, &route.profile, &route.trust, &route.client,
+                            session, proof.as_ref(), |_| read_turn(&route.client, &body, response_model, Turn::Search),
+                        ).await?;
+                        let call = call.ok_or_else(|| InferenceError::provider("missing native search tool call"))?;
+                        let result = route.awaited_graph_search(
+                            session, &graph, standard.as_ref(), call.query(),
+                        ).await?;
+                        call.continue_with(&mut body, text, &result).map_err(InferenceError::provider)?;
+                        // Revalidate the original child on this reservation
+                        // and profile guard just before the new wire handoff.
+                        route.revalidate_chat_resume(session, proof.as_ref()).await?;
+                        let answer = route_chat_exchange(
+                            &route.runtime, &route.profile, &route.trust, &route.client,
+                            session, proof.as_ref(), |_| read_turn(&route.client, &body, response_model, Turn::Answer),
+                        ).await?;
+                        Ok((result, answer))
                     })
                 })
                 .await
-                .map_err(|err| ChatRunError::Provider(err.to_string()))
+                .map_err(|err| ChatRunError::Provider(err.to_string()))?;
+            if !answer.text.is_empty() {
+                sink.send(ChatEvent::TextDelta(answer.text)).await?;
+            }
+            if let Some(usage) = answer.usage {
+                sink.send(ChatEvent::Usage(usage)).await?;
+            }
+            sink.check_open()?;
+            let _ = report.send(result);
+            Ok(None)
         });
         (run, search)
     }

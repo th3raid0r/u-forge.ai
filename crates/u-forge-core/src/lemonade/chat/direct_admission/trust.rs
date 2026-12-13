@@ -140,7 +140,7 @@ impl DirectTrust {
             .await
             .map_err(InferenceError::provider),
             #[cfg(test)]
-            Self::Fixture(_) => Ok(()),
+            Self::Fixture(_) => self.check_router().map_err(InferenceError::provider),
         }
     }
 

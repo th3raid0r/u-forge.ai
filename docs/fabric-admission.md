@@ -376,17 +376,36 @@ binary tests rejection at executing-child binding, independently of that
 preflight. See [BUILD.md](../BUILD.md#private-owned-cpu-chat-proof) for the
 offline fixture.
 
-## Staged native CPU awaited-search seam (#113)
+## Staged native CPU model tool-call bridge (#113)
 
-This is a **turn-boundary proof, not a native Rig feature**. The existing
-private direct transport is the only source of an acknowledged chat boundary.
-`route_turn` reports one only after the full ordered SSE/HTTP terminal above
-and a recheck of the exact executing child. An activation acknowledgement,
-a trusted error or a request known not sent is not a chat boundary.
+This is a **test-only native wire proof, not a Rig feature**. The proof uses
+`GraphAgent`'s existing tool name, `search_hybrid`, but advertises only the
+required `query` string; it does not use the Rig tool registry or accept other
+search options. The pinned CPU reader assembles one choice at index 0 and one
+function call at index 0. Following [b12973's call-delta formatter](https://github.com/ggml-org/llama.cpp/blob/59b716523/tools/server/server-task.cpp#L159-L228),
+it requires the first call delta to contain the complete ID, function type,
+and exact name. Argument bytes may begin with that identity or follow in
+argument-only deltas. Repeated IDs/names and arguments before identity are not
+accepted. The reader bounds the SSE body, retained argument bytes, and query.
+
+The validated call is not handed to search unless the stream provides the
+pinned `tool_calls` final choice (empty delta), optional trailing usage,
+`[DONE]`, and complete chunked HTTP framing. No application output is allowed
+after `[DONE]`; the same one duplicate canonical marker exception applies.
+The pinned CPU child can report its executing GGUF path as the streamed model
+tag, not the router's catalog ID; the proof matches that path and a stable
+SSE completion ID. The owned transport also reconfirms the exact executing
+child before acknowledging the turn. A clean, same-child terminal with a
+bad argument object or invalid query releases the fabric without lending or
+resuming. A framed `length` terminal is a truncation error on either turn,
+not a successful call or answer. An uncorrelated envelope, unsupported turn
+state, incomplete framing, or lost child proof still fences. Load
+acknowledgement, a Rig callback, a trusted error and a request known not sent
+cannot open this handoff.
 
 The proof driver holds the chat profile lock and the same fabric reservation
-across two direct turns and their intervening awaited graph search. One
-acknowledged turn can lend once. The child borrows the parent in the owned
+across the tool-call turn, its awaited graph search, and the answer turn.
+The validated call lends once. The child borrows the parent in the owned
 transport task and takes only its execution opportunity (not a new queue job).
 Bulk and independent search cannot use the opening. The child fails fast on
 other blockers or an uncertainty fence. It can only use the isolated launch's
@@ -402,21 +421,30 @@ Both exchanges use the existing possibly-sent handoff and bounded owned drain.
 Logical cancellation/receiver closure cannot publish a tool result or resume
 chat, even if the child subsequently drains successfully. A child fence also
 blocks chat resume; a successful FTS result does not excuse uncertainty.
-Before continuation, check effective chat residency and the original executing
-child again while still holding the reservation. Fail rather than loading a
-replacement in this seam. Health is only a residency check, never terminal
-or recovery evidence.
+The continuation preserves the original messages and the assistant tool call,
+and adds the graph result and explicit stage outcomes as a tool message with
+the matching ID. The answer turn does not accept another tool. Before that
+POST, check effective chat residency and the original executing child again
+while still holding the reservation. Fail rather than loading a replacement.
+Health is a residency check, never terminal or recovery evidence.
 
-`make test-native-cpu-turn-seam` runs deterministic loopback tests using the
-real owned transport, bulk submission, graph SQLite FTS/ANN and admission
-owner; the HTTP replies and process attestation are fixtures. It holds the
-final HTTP chunk to distinguish a completed choice/[DONE] from a trusted
-terminal, holds the child response and resume check to show bulk and the
-profile waiter blocked, and covers one-slot degradation, changed profile,
-cancellation/disconnect, an unrelated active stream, and uncertainty.
-`make test-owned-chat` additionally drives two actual direct responses with
-an awaited keyword search and revalidates the same pinned private CPU child;
-it does not qualify a live tool-call completion or resident vector child.
+`make test-native-cpu-turn-seam` uses real loopback HTTP, the owned transport,
+bulk submission, SQLite FTS/ANN and the admission owner; HTTP replies and
+process attestation are fixtures. Tests fragment SSE records and argument
+bytes independently, hold the final HTTP chunk after `tool_calls` and
+`[DONE]`, and verify the next request's call/result history. They distinguish
+clean rejected turns that release to bulk from ambiguous turns that must
+fence before any follow-up connection. They also cover one-slot FTS, a stale
+same-model profile, cancellation/drain in both tool turn and child search,
+and unrelated chat, user search and bulk work.
+
+`make test-owned-chat` also runs the actual pinned Gemma-4-E4B-it Q4_K_M
+checkpoint on the private CPU child. With one required search and thinking
+disabled, it observes a real `tool_calls` terminal, searches the test graph
+using FTS, and requires the answer on the same child to name a distinctive
+location known only from the graph result. This does
+not qualify arbitrary tool selection, other models or templates, a live
+co-resident semantic tool call, or native Rig.
 
 **Remaining Rig handoff:** `GraphAgent::start_run` currently creates the normal
 Rig OpenAI-compatible agent; `drive_turns` observes its logical events. Rig
@@ -425,15 +453,15 @@ Rig OpenAI-compatible agent; `drive_turns` observes its logical events. Rig
 validated HTTP framing or backend lifetime. The current `RankedSearchContext`
 uses the unbound search entry. None of these can mark the native pause. Wire a
 native-only Rig completion adapter or explicit per-turn bridge that owns the
-same pinned HTTP exchange, including tool-call serialization and typed tool
-call parsing. Verify the pinned backend's exact tool-call final-choice shape,
-ordering, framing, executing child, and cancellation/drain before returning a
-completed choice to the runner. Bind validated `hybrid_search` input to the
-same retained native run (no public priority/lease parameter), serialize its
-awaited search, and revalidate immediately before the next generation dispatch.
-Qualify that path against the private live runtime before opt-in. Do not infer
-quiescence from Rig future/end hooks, tool-call text, socket close, or `/health`.
-The existing desktop CPU pilot, default Rig, Gufo and external paths are unchanged.
+same pinned HTTP exchange. Such an adapter must return a tool to Rig only
+from the proved boundary; correlate the Rig turn/tool identity to that run's
+single validated `search_hybrid` handoff, and own every continuation without
+a bypass. Preserve GraphAgent's context budget, validated tool registry,
+repeat controls and cancellation/error semantics. The proof's fixed query-only
+schema and bounded response are not a replacement for those contracts. Do not
+infer quiescence from Rig future/end hooks, tool-call text, socket close, or
+`/health`. Qualify that integration before opt-in. The existing desktop CPU
+pilot, default Rig, Gufo and external paths are unchanged.
 
 ## Added-stream-stall policy
 
@@ -462,9 +490,8 @@ and any load/unload/picker activation that can race with them:
   pinned CPU protocol test is not a latency or throughput calibration.
 - **#113 (direct chat and Rig):** keep the run's profile lock separate. Take
   it before admission, recheck the live profile, and run activation/turns
-  under owned execution. The owned direct transport sequence does not lend
-  execution. Carry its split logical/physical lifetime into the retained Rig
-  reservation and awaited child;
+  under owned execution. Carry the split logical/physical lifetime and the
+  staged native wire proof into the retained Rig reservation and awaited child;
   allow borrowing only at a trusted paused turn boundary, never just because
   the client got a terminal. Revalidate on resume. The direct SSE and Rig
   adapters must establish route-specific terminal evidence and be able to
