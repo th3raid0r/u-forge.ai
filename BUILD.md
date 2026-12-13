@@ -83,6 +83,22 @@ That target disables embedded provisioning and skips live Lemonade tests. Use
 `make fmt` to apply Rust formatting and `make help` to list the remaining
 targets.
 
+### Offline graph checkpoint and recovery drill
+
+`make test-graph-checkpoint` exercises the [graph-only checkpoint](docs/graph-checkpoint.md)
+in disposable directories. To take a checkpoint and restore a separate copy,
+provide explicit paths (absolute paths recommended) and cached Cargo dependencies:
+
+```bash
+make graph-checkpoint ACTION=backup SOURCE_DIR=/path/to/world DEST_DIR=/backups/pre-change
+make graph-checkpoint ACTION=restore SOURCE_DIR=/backups/pre-change DEST_DIR=/scratch/recovered
+```
+
+Both destinations **must not exist**, and their parents must exist outside
+the source. Neither operation selects, modifies or activates a desktop profile.
+See the [recovery contract](docs/graph-checkpoint.md) before using the result:
+chat and dock state are **not** included.
+
 ### Lemonade pin review
 
 ```bash
