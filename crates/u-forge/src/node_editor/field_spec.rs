@@ -77,6 +77,14 @@ pub(crate) fn values_equal(a: &serde_json::Value, b: &serde_json::Value) -> bool
     a_str == b_str
 }
 
+// Missing properties can acquire blank text inputs or the empty tags array
+// seeded by from_metadata. Neither represents an edit; false and zero do.
+fn is_empty_control(key: &str, value: &serde_json::Value) -> bool {
+    value.is_null()
+        || value.as_str().is_some_and(str::is_empty)
+        || (key == "tags" && value.as_array().is_some_and(Vec::is_empty))
+}
+
 // ── Edge editing types ────────────────────────────────────────────────────────
 
 /// An edge being edited in the node editor.
@@ -298,86 +306,23 @@ impl EditorTab {
 
         let name_changed = vals.get("name").and_then(|v| v.as_str()) != Some(orig.name.as_str());
 
-        // Treat empty string the same as None for description comparison.
-        let edited_desc = vals
-            .get("description")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty());
-        let orig_desc = orig
-            .properties
-            .get("description")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty());
-        let desc_changed = edited_desc != orig_desc;
-
-        let mut props_changed = false;
-        if let Some(orig_obj) = orig.properties.as_object() {
-            for (k, v) in vals.iter() {
-                if k == "name" || k == "description" || k == "tags" {
-                    continue;
+        // Only name lives outside the property map. Even tags and description
+        // can be arbitrary typed properties in the selected schema.
+        let props_changed = vals.iter().any(|(key, edited)| {
+            key != "name"
+                && match orig.properties.get(key) {
+                    None | Some(serde_json::Value::Null) => !is_empty_control(key, edited),
+                    Some(original) => !values_equal(original, edited),
                 }
-                // Treat empty string as equivalent to missing/null.
-                let edited_empty = v.as_str().is_some_and(|s| s.is_empty()) || v.is_null();
-                match orig_obj.get(k) {
-                    Some(orig_v) if values_equal(orig_v, v) => {}
-                    None | Some(&serde_json::Value::Null) if edited_empty => {}
-                    _ => {
-                        props_changed = true;
-                        break;
-                    }
-                }
-            }
-            // Check if original has keys not present in edited_values
-            // (skip keys whose original value is null/empty — they match absence).
-            if !props_changed {
-                for (k, v) in orig_obj.iter() {
-                    if vals.contains_key(k) {
-                        continue;
-                    }
-                    let orig_empty = v.as_str().is_some_and(|s| s.is_empty()) || v.is_null();
-                    if !orig_empty {
-                        props_changed = true;
-                        break;
-                    }
-                }
-            }
-        }
+        });
+        let props_removed = orig.properties.as_object().is_some_and(|properties| {
+            properties
+                .iter()
+                .any(|(key, original)| !vals.contains_key(key) && !is_empty_control(key, original))
+        });
 
-        let tags_changed = {
-            let edited_tags: Vec<String> = vals
-                .get("tags")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(String::from))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let orig_tags: Vec<String> = orig
-                .properties
-                .get("tags")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(String::from))
-                        .collect()
-                })
-                .unwrap_or_default();
-            edited_tags != orig_tags
-        };
-
-        // ── Edge dirty check ──────────────────────────────────────────────
-
-        let edges_changed = self.are_edges_dirty();
-
-        // ── New-node tabs are always dirty so they participate in save. ───
-
-        self.dirty = self.is_new
-            || name_changed
-            || desc_changed
-            || props_changed
-            || tags_changed
-            || edges_changed;
+        self.dirty =
+            self.is_new || name_changed || props_changed || props_removed || self.are_edges_dirty();
         if self.dirty {
             self.pinned = true;
         }

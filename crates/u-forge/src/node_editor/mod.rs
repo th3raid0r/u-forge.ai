@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod dirty_tests;
 pub(crate) mod field_spec;
 mod render;
 

@@ -472,6 +472,7 @@ impl Render for NodeEditorPanel {
                         let key = spec.key.clone();
                         div()
                             .id(SharedString::from(format!("bool-{}", spec.key)))
+                            .debug_selector(|| format!("bool-{}", spec.key))
                             .flex()
                             .flex_row()
                             .items_center()
