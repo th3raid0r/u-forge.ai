@@ -172,8 +172,26 @@ impl KnowledgeGraph {
         .patch())
     }
 
-    /// No inference, projection, or layout writes. A cancelled or failed
-    /// attempt leaves the caller's draft intact and publishes nothing.
+    /// Commit the node and its explicit edge diff, without inference, projection
+    /// or layout writes. A failed attempt leaves the draft intact and publishes
+    /// nothing. Once COMMIT wins the cancellation permit the result is success.
+    ///
+    /// A patch protects the original node and each submitted relationship key
+    /// (including expected absence). Retyping also protects and validates every
+    /// retained incident edge. Unrelated edits are merged into the returned
+    /// snapshot; omitted edges are never interpreted as deletions.
+    ///
+    /// # Legacy repair
+    ///
+    /// A schema-invalid legacy relationship may contain useful evidence. A GM
+    /// can defer repair and edit unrelated fields without touching that row.
+    /// On retype, [EditError::PreexistingViolation] distinguishes a retained
+    /// violation from one introduced by the edit. Show the original directed
+    /// edge and payload from [GraphEdit::original] alongside the proposed rules;
+    /// let the GM cancel, correct an endpoint type (preserving the exact row),
+    /// or explicitly remove that key and put a confirmed replacement together.
+    /// Do not reconstruct a relationship from prose or discard omitted rows.
+    /// Every new or changed edge and the result of a retype must be valid.
     pub fn commit_edit(
         &self,
         edit: &GraphEdit,

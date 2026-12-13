@@ -224,3 +224,181 @@ fn failure_and_cancellation_after_staging_leave_no_delta_or_event() -> anyhow::R
     assert_eq!(retry.changes.len(), 3);
     Ok(())
 }
+
+#[test]
+fn another_writer_cannot_lose_a_node_edit_or_resurrect_a_deleted_node() -> anyhow::Result<()> {
+    let (dir, graph) = world()?;
+    let old = ownership(&graph)?;
+    let other = KnowledgeGraph::new(dir.path())?;
+    let mut events = graph.subscribe_changes();
+    let mut stale = graph.begin_patch(old.from)?;
+    stale.node.name = "Stale draft".into();
+    let mut latest = other.get_object(old.from)?.unwrap();
+    latest.name = "Other author".into();
+    other.update_object(latest.clone())?;
+    assert!(matches!(commit(&graph, &stale), Err(EditError::NodeChanged(id)) if id == old.from));
+    assert_eq!(graph.get_object(old.from)?.unwrap().name, latest.name);
+    let patch = graph.begin_patch(old.from)?;
+    other.delete_object(old.from)?;
+    assert!(matches!(commit(&graph, &patch), Err(EditError::Deleted(id)) if id == old.from));
+    assert!(graph.update_object(latest).is_err());
+    assert!(graph.get_object(old.from)?.is_none());
+    assert!(graph.get_all_edges()?.is_empty());
+    quiet(&mut events);
+    Ok(())
+}
+
+#[test]
+fn touched_edge_revisions_include_payload_and_absence_but_not_unrelated_edits() -> anyhow::Result<()>
+{
+    let (dir, graph) = world()?;
+    let old = ownership(&graph)?;
+    let team = graph.add_object(node("Team", "Another team"))?;
+    let other = KnowledgeGraph::new(dir.path())?;
+    let mut events = graph.subscribe_changes();
+    let mut edit = graph.begin_patch(old.from)?;
+    edit.node.name = "Rename".into();
+    edit.edges.push(EdgeEdit::Remove((&old).into()));
+
+    // Even a replacement that preserves created_at conflicts.
+    let changed = old.clone().with_weight(0.5);
+    other.apply_mutation(crate::GraphMutation::UpsertEdge(changed.clone()))?;
+    assert!(
+        matches!(commit(&graph, &edit), Err(EditError::EdgeChanged(key)) if key == (&old).into())
+    );
+    assert_eq!(graph.get_all_edges()?, [changed.clone()]);
+    assert_eq!(graph.get_object(old.from)?.unwrap().name, "Store");
+
+    let mut insert = graph.begin_patch(old.from)?;
+    let new = edge(old.from, "owned_by", team);
+    insert.edges.push(EdgeEdit::Put(new.clone()));
+    other.connect_objects_str(old.from, team, "owned_by")?;
+    assert!(
+        matches!(commit(&graph, &insert), Err(EditError::EdgeChanged(key)) if key == (&new).into())
+    );
+
+    let mut vanished = graph.begin_patch(old.from)?;
+    vanished.edges.push(EdgeEdit::Remove((&old).into()));
+    other.delete_edge(old.from, old.to, "owned_by")?;
+    assert!(matches!(
+        commit(&graph, &vanished),
+        Err(EditError::EdgeChanged(_))
+    ));
+    quiet(&mut events);
+
+    let mut rename = graph.begin_patch(old.from)?;
+    rename.node.name = "Renamed".into();
+    let mut unrelated = other.get_object(old.to)?.unwrap();
+    unrelated.name = "Unrelated edit".into();
+    other.update_object(unrelated)?;
+    other.connect_objects_str(old.from, old.from, "depends_on")?;
+    let receipt = commit(&graph, &rename)?;
+    assert_eq!(receipt.affected_ids, HashSet::from([old.from, team]));
+    assert_eq!(receipt.committed.edges().len(), 2);
+    assert_eq!(
+        events.try_recv()?,
+        GraphChange::ObjectUpserted {
+            id: old.from,
+            created: false
+        }
+    );
+    quiet(&mut events);
+    assert_eq!(graph.get_object(old.to)?.unwrap().name, "Unrelated edit");
+    Ok(())
+}
+
+#[test]
+fn retype_protects_both_directions_and_new_incident_edges() -> anyhow::Result<()> {
+    let (dir, graph) = world()?;
+    let old = ownership(&graph)?;
+    let other = KnowledgeGraph::new(dir.path())?;
+    let mut events = graph.subscribe_changes();
+    for id in [old.from, old.to] {
+        let mut edit = graph.begin_patch(id)?;
+        edit.node.object_type = "Project".into();
+        assert!(
+            matches!(commit(&graph, &edit), Err(EditError::InvalidEdge { key, .. }) if key == (&old).into())
+        );
+        assert!(graph.update_object(edit.node).is_err());
+    }
+    let mut retype = graph.begin_patch(old.to)?;
+    retype.node.object_type = "Project".into();
+    retype.edges.push(EdgeEdit::Remove((&old).into()));
+    let another = other.add_object(node("Service", "Compute"))?;
+    other.connect_objects_str(another, old.to, "owned_by")?;
+    assert!(
+        matches!(commit(&graph, &retype), Err(EditError::EdgeChanged(key)) if key.from == another)
+    );
+    assert_eq!(graph.get_object(old.to)?.unwrap().object_type, "Team");
+    assert_eq!(graph.get_all_edges()?.len(), 2);
+    quiet(&mut events);
+    Ok(())
+}
+
+#[test]
+fn persisted_definitions_not_cache_or_version_strings_guard_commit() -> anyhow::Result<()> {
+    let (dir, graph) = world()?;
+    let old = ownership(&graph)?;
+    let other = KnowledgeGraph::new(dir.path())?;
+    let mut edit = graph.begin_patch(old.from)?;
+    edit.node.name = "Stale ontology".into();
+    let create = graph.begin_create(node("Service", "Not created"));
+    let mut events = graph.subscribe_changes();
+    let mut replacement = edit.ontology().edge("owned_by").unwrap().schema.clone();
+    // Neither the namespace UUID, version nor timestamp changes.
+    replacement.edge_types.remove("owned_by");
+    other.get_schema_manager().save_schema(&replacement)?;
+    assert!(matches!(
+        commit(&graph, &edit),
+        Err(EditError::OntologyChanged)
+    ));
+    assert!(matches!(
+        commit(&graph, &create),
+        Err(EditError::OntologyChanged)
+    ));
+    assert!(graph.get_object(create.node.id)?.is_none());
+    assert_eq!(graph.get_object(old.from)?.unwrap().name, "Store");
+    assert_eq!(graph.get_all_edges()?, [old]);
+    quiet(&mut events);
+    Ok(())
+}
+
+#[test]
+fn legacy_violation_can_be_deferred_then_repaired_without_erasing_edge_evidence()
+-> anyhow::Result<()> {
+    let dir = tempdir()?;
+    let graph = KnowledgeGraph::new(dir.path())?;
+    let from = graph.add_object(node("Project", "Store"))?;
+    let to = graph.add_object(node("Team", "Accounts"))?;
+    graph.connect_objects_weighted_str(from, to, "owned_by", 0.75)?;
+    let evidence = graph.get_all_edges()?.pop().unwrap();
+    graph.get_schema_manager().save_schema(&schema())?;
+    let graph = KnowledgeGraph::new(dir.path())?;
+    let mut rename = graph.begin_patch(from)?;
+    rename.node.name = "Confirmed name".into();
+    let saved = commit(&graph, &rename)?;
+    assert_eq!(saved.committed.edges()[&(&evidence).into()], evidence);
+    let mut events = graph.subscribe_changes();
+    let mut repair = saved.committed.patch();
+    repair.node.object_type = "Team".into();
+    assert!(
+        matches!(commit(&graph, &repair), Err(EditError::PreexistingViolation { key, .. }) if key == (&evidence).into())
+    );
+    assert_eq!(graph.get_all_edges()?, [evidence.clone()]);
+    quiet(&mut events);
+
+    // The GM confirms a corrected source type. No reconstructed edge, guessed
+    // target or delete: its full original payload and timestamp survive.
+    repair.node.object_type = "Service".into();
+    let receipt = commit(&graph, &repair)?;
+    assert_eq!(
+        receipt.changes,
+        [GraphChange::ObjectUpserted {
+            id: from,
+            created: false
+        }]
+    );
+    assert_eq!(graph.get_all_edges()?, [evidence]);
+    assert_eq!(graph.get_object(from)?.unwrap().object_type, "Service");
+    Ok(())
+}
