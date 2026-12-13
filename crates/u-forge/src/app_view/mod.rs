@@ -850,7 +850,12 @@ impl AppView {
                 .as_ref()
                 .is_some_and(|connection| connection.ownership() == LemonadeOwnership::External);
         // A new policy must never be paired with a running queue or stream.
-        let defer_inference = backend || self.saved_for_restart.is_some() || restart_required;
+        let running = &self.state.app_config.chat;
+        let agent_changed = next_config.chat.system_prompt != running.system_prompt
+            || next_config.chat.max_tool_turns != running.max_tool_turns
+            || next_config.chat.agent.repeated_call_limit != running.agent.repeated_call_limit;
+        let defer_inference =
+            backend || self.saved_for_restart.is_some() || restart_required || agent_changed;
         match self.saved_settings().persist_settings(&next_config) {
             Ok(path) => {
                 self.ui_font_size = next_config.ui.font_size.clamp(10.0, 28.0);
@@ -2025,6 +2030,16 @@ impl AppView {
         if let Some(data_file) = &request.data_file {
             next_config.data.import_file = data_file.clone();
         }
+        if self.settings_view.as_ref().is_some_and(|settings| {
+            settings
+                .read(cx)
+                .world_paths_conflict(self.saved_settings(), &next_config)
+        }) {
+            modal.update(cx, |modal, cx| {
+                modal.set_busy(false, "World paths conflict with unsaved edits. Close this dialog and save or discard the path edits in Application Settings first.", cx)
+            });
+            return;
+        }
         if !self.uses_cpu_routing()
             && let Err(error) = self.saved_settings().persist_settings(&next_config)
         {
@@ -2032,6 +2047,11 @@ impl AppView {
                 modal.set_busy(false, format!("Could not save world paths: {error}"), cx)
             });
             return;
+        }
+        if let Some(settings) = &self.settings_view {
+            settings.update(cx, |view, cx| {
+                view.rebase_world_paths(self.saved_settings(), &next_config, cx)
+            });
         }
         self.state.schema_dir = request.schema_dir.clone();
         if let Some(data_file) = &request.data_file {

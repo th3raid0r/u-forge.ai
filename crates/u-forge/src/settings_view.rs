@@ -259,6 +259,50 @@ impl SettingsView {
         }
     }
 
+    pub(crate) fn world_paths_conflict(&self, saved: &AppConfig, next: &AppConfig) -> bool {
+        let draft = &self.draft.data;
+        let old = &saved.data;
+        let new = &next.data;
+        (old.schema_dir != new.schema_dir
+            && draft.schema_dir != old.schema_dir
+            && draft.schema_dir != new.schema_dir)
+            || (old.import_file != new.import_file
+                && draft.import_file != old.import_file
+                && draft.import_file != new.import_file)
+    }
+
+    // Called only after conflict checking and a successful world save. Leave
+    // unrelated edits (including an omitted import path) and dirty flags alone.
+    pub(crate) fn rebase_world_paths(
+        &mut self,
+        saved: &AppConfig,
+        next: &AppConfig,
+        cx: &mut Context<Self>,
+    ) {
+        for (draft, old, new, field) in [
+            (
+                &mut self.draft.data.schema_dir,
+                &saved.data.schema_dir,
+                &next.data.schema_dir,
+                &self.schema_dir,
+            ),
+            (
+                &mut self.draft.data.import_file,
+                &saved.data.import_file,
+                &next.data.import_file,
+                &self.import_file,
+            ),
+        ] {
+            if old != new {
+                draft.clone_from(new);
+                field.update(cx, |field, cx| {
+                    field.set_content(&new.to_string_lossy(), cx)
+                });
+            }
+        }
+        cx.notify();
+    }
+
     pub(crate) fn discard(&mut self, saved: &AppConfig, cx: &mut Context<Self>) {
         if self.backend {
             self.draft = self.candidate(saved, false);

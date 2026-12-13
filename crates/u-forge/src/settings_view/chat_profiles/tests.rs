@@ -113,6 +113,96 @@ fn open_existing<'a>(
 }
 
 #[gpui::test]
+fn first_run_settings_font_save_keeps_world_paths(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = FakeLemonade::configured();
+    let (app, settings, cx) = open(cx, &server, &path);
+    let setup = app.read_with(cx, |app, _| app.setup_panel.clone());
+    setup.update(cx, |_, cx| {
+        cx.emit(crate::setup_panel::SetupClosed::ContinueOffline)
+    });
+    let modal = app.read_with(cx, |app, _| app.world_setup.clone().unwrap());
+    let schema = temp.path().join("schemas");
+    let import = temp.path().join("world.jsonl");
+    modal.update(cx, |_, cx| {
+        cx.emit(crate::world_setup::WorldCreateRequested {
+            schema_dir: schema.clone(),
+            data_file: Some(import.clone()),
+        })
+    });
+    assert_eq!(AppConfig::load(&path).unwrap().data.schema_dir, schema);
+    cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
+    settings.update(cx, |view, cx| {
+        view.draft.ui.font_size = 19.0;
+        view.mark_dirty(cx);
+        cx.emit(SettingsSaveRequested);
+    });
+    let saved = AppConfig::load(&path).unwrap();
+    assert_eq!(saved.ui.font_size, 19.0);
+    assert_eq!(saved.data.schema_dir, schema);
+    assert_eq!(saved.data.import_file, import);
+    settings.read_with(cx, |view, cx| {
+        assert_eq!(view.schema_dir.read(cx).content, schema.to_str().unwrap());
+        assert_eq!(view.import_file.read(cx).content, import.to_str().unwrap());
+    });
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.state.schema_dir, schema);
+        assert_eq!(app.state.data_file, import);
+    });
+}
+
+#[gpui::test]
+fn first_run_settings_conflict_requires_resolving_the_draft(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = FakeLemonade::configured();
+    let (app, settings, cx) = open(cx, &server, &path);
+    cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
+    let draft = temp.path().join("draft");
+    settings.update(cx, |view, cx| {
+        view.draft.data.schema_dir = draft.clone();
+        view.draft.ui.font_size = 19.0;
+        view.mark_dirty(cx);
+    });
+    let setup = app.read_with(cx, |app, _| app.setup_panel.clone());
+    setup.update(cx, |_, cx| {
+        cx.emit(crate::setup_panel::SetupClosed::ContinueOffline)
+    });
+    let modal = app.read_with(cx, |app, _| app.world_setup.clone().unwrap());
+    let before = std::fs::read(&path).unwrap();
+    modal.update(cx, |_, cx| {
+        cx.emit(crate::world_setup::WorldCreateRequested {
+            schema_dir: temp.path().join("world"),
+            data_file: None,
+        })
+    });
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    settings.read_with(cx, |view, _| {
+        assert_eq!(view.draft.data.schema_dir, draft);
+        assert_eq!(view.draft.ui.font_size, 19.0);
+        assert!(view.is_dirty());
+    });
+}
+
+#[gpui::test]
+fn first_run_settings_agent_edits_require_restart(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = FakeLemonade::configured();
+    let (app, settings, cx) = open(cx, &server, &path);
+    cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
+    settings.update(cx, |view, cx| {
+        view.draft.chat.system_prompt.push_str(" Test");
+        view.mark_dirty(cx);
+        cx.emit(SettingsSaveRequested);
+    });
+    settings.read_with(cx, |view, _| {
+        assert!(view.status.as_deref().unwrap().contains("Restart to apply"));
+    });
+}
+
+#[gpui::test]
 fn preview_apply_and_save_reopen_the_exact_preference(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("u-forge.toml");
