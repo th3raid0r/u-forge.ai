@@ -17,7 +17,8 @@ sqlite-vec = "0.1.9"
 
 # Serialization
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
+# Numeric node revisions and schema bounds must compare exactly after persistence.
+serde_json = { version = "1.0.151", features = ["float_roundtrip"] }
 
 # Async runtime
 tokio = { version = "1.53.1", features = ["full"] }

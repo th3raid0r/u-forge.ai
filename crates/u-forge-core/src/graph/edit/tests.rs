@@ -95,6 +95,59 @@ fn create_with_assigned_id_and_self_loop_publishes_once_then_noop_is_silent() ->
     Ok(())
 }
 
+// The closest f64 below 1.0 must remain distinct from 1.0 in stored revisions.
+const RATIO: f64 = 0.9999999999999999;
+
+#[test]
+fn numeric_receipt_can_be_reused_without_a_spurious_node_conflict() -> anyhow::Result<()> {
+    let dir = tempdir()?;
+    let graph = KnowledgeGraph::new(dir.path())?;
+    let mut create = graph.begin_create(node("Service", "Cache"));
+    create.node.properties = serde_json::json!({"ratio": RATIO});
+    let receipt = commit(&graph, &create)?;
+    let id = create.node.id;
+    assert_eq!(receipt.committed.node(), &graph.get_object(id)?.unwrap());
+
+    let mut rename = receipt.committed.patch();
+    rename.node.name = "Store".into();
+    commit(&graph, &rename)?;
+    let saved = graph.get_object(id)?.unwrap();
+    assert_eq!(saved.name, "Store");
+    assert_eq!(saved.properties["ratio"].as_f64(), Some(RATIO));
+    Ok(())
+}
+
+#[test]
+fn numeric_schema_bound_survives_commit_and_reopen() -> anyhow::Result<()> {
+    use crate::{PropertySchema, schema::ValidationRule};
+
+    let dir = tempdir()?;
+    let graph = KnowledgeGraph::new(dir.path())?;
+    let mut definition = schema();
+    let bound = ValidationRule::new().with_value_range(None, Some(RATIO));
+    definition.add_object_type(
+        "Meter".into(),
+        ObjectTypeSchema::new("Meter".into(), String::new()).with_property(
+            "ratio".into(),
+            PropertySchema::number("Ratio").with_validation(bound),
+        ),
+    );
+    graph.get_schema_manager().save_schema(&definition)?;
+    let mut create = graph.begin_create(node("Meter", "Rate"));
+    create.node.properties = serde_json::json!({"ratio": RATIO});
+    commit(&graph, &create)?;
+    drop(graph);
+
+    let graph = KnowledgeGraph::new(dir.path())?;
+    let mut patch = graph.begin_patch(create.node.id)?;
+    patch.node.properties = serde_json::json!({"ratio": 1.0});
+    assert!(matches!(
+        commit(&graph, &patch),
+        Err(EditError::InvalidNode(_))
+    ));
+    Ok(())
+}
+
 #[test]
 fn replacement_commits_only_the_diff_and_keeps_layout_notes_and_cascades() -> anyhow::Result<()> {
     let (dir, graph) = world()?;
