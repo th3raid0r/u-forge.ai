@@ -103,7 +103,9 @@ pub struct EmbeddedLemonade {
     data_root: PathBuf,
     shutting_down: Arc<AtomicBool>,
     shutdown_complete: AtomicBool,
-    shutdown_lock: tokio::sync::Mutex<()>,
+    // Serializes ordinary shutdown with staged retirement. Only the ordinary
+    // path installs a task; aborting a waiter must not abort or resend it.
+    shutdown_lock: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     // The outer Option identifies isolated launches even after retirement
     // takes their snapshot. An idle adapter can retain this launcher, not
     // the retired files.
@@ -314,7 +316,7 @@ impl EmbeddedLemonade {
                         data_root,
                         shutting_down,
                         shutdown_complete: AtomicBool::new(false),
-                        shutdown_lock: tokio::sync::Mutex::new(()),
+                        shutdown_lock: tokio::sync::Mutex::new(None),
                         private_snapshot: private_snapshot
                             .map(|snapshot| Mutex::new(Some(Arc::new(snapshot)))),
                         #[cfg(target_os = "linux")]
@@ -524,7 +526,7 @@ impl EmbeddedLemonade {
             }
             return;
         }
-        let _shutdown = self.shutdown_lock.lock().await;
+        let mut shutdown = self.shutdown_lock.lock().await;
         #[cfg(target_os = "linux")]
         if self.direct_teardown_started.load(Ordering::Acquire) {
             return;
@@ -532,13 +534,19 @@ impl EmbeddedLemonade {
         if self.shutdown_complete.load(Ordering::Acquire) {
             return;
         }
-        self.shutting_down.store(true, Ordering::Release);
-        shutdown_parts(
-            self.connection.clone(),
-            self.child.clone(),
-            self.process_group_id,
-        )
-        .await;
+        let task = shutdown.get_or_insert_with(|| {
+            self.shutting_down.store(true, Ordering::Release);
+            tokio::spawn(shutdown_parts(
+                self.connection.clone(),
+                self.child.clone(),
+                self.process_group_id,
+            ))
+        });
+        // Await by reference: a subsequent caller joins this same task even
+        // if the Ctrl-C waiter was cancelled by the desktop quit handler.
+        if let Err(error) = task.await {
+            tracing::error!(%error, "Embedded Lemonade shutdown task failed");
+        }
         self.shutdown_complete.store(true, Ordering::Release);
     }
 }
@@ -582,7 +590,9 @@ impl Drop for EmbeddedLemonade {
             // proof must not fall back to blind port/PGID-based cleanup.
             return;
         }
-        if self.shutdown_complete.load(Ordering::Acquire) {
+        if self.shutdown_lock.get_mut().is_some() {
+            // Completed, or still running without a waiter. Dropping the
+            // JoinHandle detaches that owner rather than sending again.
             return;
         }
         let connection = self.connection.clone();

@@ -44,9 +44,27 @@ fn owned_shutdown() {
 
 #[tokio::main(flavor = "current_thread")]
 async fn owner() {
-    let launch = EmbeddedLemonade::launch().await.unwrap();
-    tokio::join!(launch.shutdown(), launch.shutdown());
-    launch.shutdown().await;
+    use tokio::time::{sleep, timeout};
+    let launch = timeout(Duration::from_secs(10), EmbeddedLemonade::launch())
+        .await
+        .unwrap()
+        .unwrap();
+    // Quit can abort the Ctrl-C waiter while the admin request is in flight.
+    timeout(Duration::from_secs(5), async {
+        tokio::select! {
+            _ = launch.shutdown() => panic!("shutdown did not wait for the router"),
+            _ = async {
+                while !std::path::Path::new("requested").exists() {
+                    sleep(Duration::from_millis(5)).await;
+                }
+            } => {}
+        }
+        fs::write("reply", "").unwrap();
+        tokio::join!(launch.shutdown(), launch.shutdown());
+        launch.shutdown().await;
+    })
+    .await
+    .expect("shutdown did not finish");
     assert_eq!(
         fs::read_to_string("events").unwrap(),
         "GET /live\nPOST /internal/shutdown\nexiting\n"
@@ -88,6 +106,10 @@ fn router() {
                             && value.trim() == format!("Bearer {key}")
                     })
             );
+            fs::write("requested", "").unwrap();
+            while !std::path::Path::new("reply").exists() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
         socket
             .get_mut()
@@ -96,6 +118,11 @@ fn router() {
         if shutdown {
             drop(socket);
             std::thread::sleep(Duration::from_millis(150));
+            listener.set_nonblocking(true).unwrap();
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
             writeln!(events, "exiting").unwrap();
             return;
         }
