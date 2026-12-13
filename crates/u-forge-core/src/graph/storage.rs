@@ -556,7 +556,10 @@ impl KnowledgeGraphStorage {
 
     /// Read the entire ontology in one SQLite snapshot. Never return a partial set.
     pub(crate) fn load_schemas(&self) -> Result<Vec<SchemaDefinition>> {
-        let conn = self.conn.lock();
+        Self::load_schemas_on(&self.conn.lock())
+    }
+
+    pub(super) fn load_schemas_on(conn: &Connection) -> Result<Vec<SchemaDefinition>> {
         let mut stmt = conn
             .prepare("SELECT name, definition FROM schemas ORDER BY name")
             .context("Failed to prepare persisted schema lookup")?;

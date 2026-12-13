@@ -63,6 +63,15 @@ impl EffectiveOntology {
         self.schemas.get(name).cloned()
     }
 
+    /// IDs, versions and timestamps can all be reused on replacement. Compare
+    /// the complete namespace set and definitions, independent of map order.
+    pub(crate) fn matches_definitions(&self, definitions: &[SchemaDefinition]) -> bool {
+        definitions.len() == self.schemas.len()
+            && definitions
+                .iter()
+                .all(|schema| self.schemas.get(&schema.name).map(Arc::as_ref) == Some(schema))
+    }
+
     /// Even an empty persisted namespace enforces strict writes.
     pub fn is_empty(&self) -> bool {
         self.schemas.is_empty()
