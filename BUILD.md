@@ -83,6 +83,28 @@ That target disables embedded provisioning and skips live Lemonade tests. Use
 `make fmt` to apply Rust formatting and `make help` to list the remaining
 targets.
 
+### Private owned CPU chat proof
+
+`make test-owned-chat` runs the staged admission path in a disposable Linux
+loopback `EmbeddedLemonade` runtime. It does not use or modify a running server
+or download models/backends. Supply paths to three already-cached inputs:
+
+- `UFORGE_CHAT_PROOF_ROUTER_ARCHIVE`: `lemonade-embeddable-2026.50.10-ubuntu-x64.tar.gz`
+- `UFORGE_CHAT_PROOF_CPU_ARCHIVE`: `llama-b12973-bin-ubuntu-x64.tar.gz`
+- `UFORGE_CHAT_PROOF_GGUF`: `gemma-4-E4B-it-Q4_K_M.gguf`, revision
+  `bfc15c382204943c3a8fff0c750b94ae2364d7a3`
+
+The target makes private copies of both archives, verifies the SHA-256 pins,
+and only extracts those copies. It also reflinks and verifies the GGUF. Set
+`UFORGE_CHAT_PROOF_TMPDIR` to a writable directory on the GGUF's filesystem if
+the default XDG cache directory cannot reflink it. Use `CARGO_BUILD_JOBS=8`
+(or fewer) to limit builds; Cargo runs offline and needs cached dependencies.
+Run inside a loopback-only network namespace when available (for example,
+`unshare -Urn sh -ec 'ip link set lo up; make test-owned-chat'`). The fixture
+disables the backend watchdog so it cannot send probe traffic during the
+drain observation, and pauses only its private llama-server child via a Linux
+pidfd. This is an opt-in staged-route proof, not a replacement for `make test`.
+
 ### Live inference fabric baseline
 
 `make inference-fabric-test` checks the measurement logic offline.

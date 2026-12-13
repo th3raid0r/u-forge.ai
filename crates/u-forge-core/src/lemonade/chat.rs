@@ -23,6 +23,7 @@ use super::runtime::LemonadeRuntimeLease;
 
 // This adapter cannot be enabled alongside other live paths that bypass fabric admission.
 #[allow(dead_code)]
+#[cfg(target_os = "linux")]
 pub(super) mod direct_admission;
 
 // ── Wire types ────────────────────────────────────────────────────────────────
