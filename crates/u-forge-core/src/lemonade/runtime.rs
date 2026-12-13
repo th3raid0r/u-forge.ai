@@ -118,6 +118,7 @@ impl LemonadeRuntimeProfile {
 
     fn loaded_key_and_options(&self) -> Result<(LoadedProfileKey, ModelLoadOptions)> {
         let mut options = self.load_options.clone();
+        options.ctx_size = self.load_options.ctx_size_for_recipe(&self.recipe);
         let reload_reasoning = self.reasoning_control == ReasoningControl::Reload
             && self.reasoning_capable
             && self.recipe == "llamacpp";
@@ -509,11 +510,42 @@ fn health_matches_named(models: &[LoadedModelEntry], name: &str, key: &LoadedPro
             &loaded.recipe_options,
             &["llamacpp_backend", "backend"],
         )
-        && option_matches(
-            key.load_options.llamacpp_args.as_deref(),
-            &loaded.recipe_options,
-            &["llamacpp_args"],
-        )
+        && llamacpp_args_match(key, &loaded.recipe_options)
+}
+
+fn llamacpp_args_match(key: &LoadedProfileKey, options: &serde_json::Value) -> bool {
+    let Some(expected) = key.load_options.llamacpp_args.as_deref() else {
+        return true;
+    };
+    let Some(actual) = options["llamacpp_args"].as_str() else {
+        return false;
+    };
+
+    // The pin appends one slot unless --parallel (alias -np) overrides it.
+    // Keep the entire requested string intact, including quoted template JSON:
+    // no subset matching, reordering, or stripping overrides from live args.
+    let explicit_parallel = expected.split_ascii_whitespace().any(|arg| {
+        let flag = arg
+            .split('=')
+            .next()
+            .unwrap_or_default()
+            .trim_matches(['\'', '"']);
+        matches!(flag, "--parallel" | "-np")
+    });
+    if key.recipe != "llamacpp" || explicit_parallel {
+        return actual == expected;
+    }
+    let with_default = if expected.is_empty() {
+        actual == "--parallel 1"
+    } else {
+        actual.strip_suffix(" --parallel 1") == Some(expected)
+    };
+    match options.get("merge_args") {
+        Some(serde_json::Value::Bool(true)) => with_default,
+        Some(serde_json::Value::Bool(false)) => actual == expected,
+        None => actual == expected || with_default, // legacy rows omit merge_args
+        Some(_) => false,
+    }
 }
 
 // A legacy spelling can supply missing evidence, never override or hide
@@ -660,7 +692,8 @@ mod tests {
                             "recipe_options": {
                                 "ctx_size": request_body["ctx_size"],
                                 "llamacpp_backend": request_body["llamacpp_backend"],
-                                "llamacpp_args": request_body["llamacpp_args"],
+                                "merge_args": true,
+                                "llamacpp_args": "--ubatch-size 4096 --parallel 1",
                             }
                         }));
                         serde_json::json!({"status":"success","model_name":model_name})
