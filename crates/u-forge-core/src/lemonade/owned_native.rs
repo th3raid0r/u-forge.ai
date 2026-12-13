@@ -51,7 +51,8 @@ impl OwnedNative {
     /// Called only after matching the launcher's exact connection, not an
     /// address, enum flag or PID imported through the general client API.
     pub(super) async fn attest(launcher: Arc<EmbeddedLemonade>) -> Result<Self> {
-        tokio::task::spawn_blocking(move || {
+        let owner = launcher.clone();
+        let attest = move || {
             let pid = launcher.owned_router_pid().context("no spawned router")?;
             let origin = reqwest::Url::parse(launcher.connection().origin())?;
             ensure!(origin.scheme() == "http" && origin.host_str() == Some("127.0.0.1"));
@@ -87,8 +88,8 @@ impl OwnedNative {
             };
             proof.check_router()?;
             Ok(proof)
-        })
-        .await?
+        };
+        owner.with_snapshot_in_blocking(attest).await
     }
 
     pub(super) fn check_router(&self) -> Result<()> {
@@ -135,7 +136,7 @@ impl OwnedNative {
     /// the router. In particular a matching version.txt proves nothing alone.
     pub(super) async fn preflight_cpu(self: &Arc<Self>) -> Result<()> {
         let owned = self.clone();
-        tokio::task::spawn_blocking(move || {
+        let verify = move || {
             ensure!(owned.cpu_dir.canonicalize()? == owned.cpu_dir);
             ensure!(fs::read_to_string(owned.cpu_dir.join("version.txt"))?.trim() == "b12973");
             for (digest, name) in cpu_members() {
@@ -146,8 +147,8 @@ impl OwnedNative {
                 );
             }
             owned.check_router()
-        })
-        .await?
+        };
+        self.launcher.with_snapshot_in_blocking(verify).await
     }
 
     /// Resolve the actual single-file GGUF already installed in this owned
@@ -186,10 +187,11 @@ impl OwnedNative {
         model_arg: fn(&[String], u16) -> Result<&Path>,
     ) -> Result<BackendProof> {
         let owned = self.clone();
-        tokio::task::spawn_blocking(move || {
-            owned.attest_backend_blocking(pid, &backend_url, &command, &checkpoint, model_arg)
-        })
-        .await?
+        self.launcher
+            .with_snapshot_in_blocking(move || {
+                owned.attest_backend_blocking(pid, &backend_url, &command, &checkpoint, model_arg)
+            })
+            .await
     }
 
     fn attest_backend_blocking(

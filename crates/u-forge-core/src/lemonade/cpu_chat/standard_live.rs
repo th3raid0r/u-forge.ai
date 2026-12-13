@@ -44,13 +44,35 @@ async fn desktop_native_cpu_embedding_joint_drain() {
     .catch_unwind()
     .await;
     cpu.shutdown().await.unwrap();
-    match run {
+    let (queue, snapshot) = match run {
         Ok(result) => result.unwrap(),
         Err(panic) => std::panic::resume_unwind(panic),
-    }
+    };
+    drop(cpu);
+    // Send through the weighted worker, not just the per-search shortcut.
+    // This also gives the spawned session Drop fallback a chance to run.
+    assert!(matches!(
+        timeout(
+            Duration::from_secs(2),
+            queue.embed("stale after retirement")
+        )
+        .await
+        .unwrap(),
+        Err(InferenceError::FabricUncertain)
+    ));
+    assert!(
+        !snapshot.exists(),
+        "the confirmed retired snapshot survived with the old queue and executor still alive"
+    );
+    assert!(queue.embedding_space().is_some());
 }
 
-async fn exercise(cpu: &CpuChat, graph: &Arc<KnowledgeGraph>, profile: &Path, original: &str) {
+async fn exercise(
+    cpu: &CpuChat,
+    graph: &Arc<KnowledgeGraph>,
+    profile: &Path,
+    original: &str,
+) -> (InferenceQueue, PathBuf) {
     let before = graph.search_chunks_fts("tidebeacon", 64).unwrap();
     assert_eq!(before.len(), 33);
     let queue = cpu
@@ -83,6 +105,9 @@ async fn exercise(cpu: &CpuChat, graph: &Arc<KnowledgeGraph>, profile: &Path, or
     let (chat_pid, chat_port) = backend(MODEL);
     let (embed_pid, embed_port) = backend(EMBEDDING);
     assert_ne!(chat_pid, embed_pid);
+    let snapshot = cpu.inner.launcher.data_root().parent().unwrap().to_owned();
+    let router_binary = snapshot.join("runtime/lemond");
+    assert!(router_binary.is_file());
     let router = cpu.inner.launcher.owned_router_pid().unwrap();
     let request = || ChatRequest::new(vec![ChatMessage::user("Say hello.")]).with_max_tokens(20);
 
@@ -132,6 +157,10 @@ async fn exercise(cpu: &CpuChat, graph: &Arc<KnowledgeGraph>, profile: &Path, or
         status.borrow().phase,
         RoutingPhase::Draining,
         "logical cancellation is not a trusted drain"
+    );
+    assert!(
+        router_binary.is_file(),
+        "the active transport still needs its evidence"
     );
     assert_eq!(fs::read_to_string(profile).unwrap(), original);
     assert_eq!(graph.get_stats().unwrap().embedded_count, 0);
@@ -227,6 +256,10 @@ async fn exercise(cpu: &CpuChat, graph: &Arc<KnowledgeGraph>, profile: &Path, or
     .unwrap();
     let fabric = connection.serving_admission();
     assert!(cpu.inner.launcher.has_fenced_native_attempt());
+    assert!(
+        router_binary.is_file(),
+        "a fenced attempt still needs its evidence"
+    );
     assert!(matches!(
         fabric
             .owner()
@@ -262,4 +295,5 @@ async fn exercise(cpu: &CpuChat, graph: &Arc<KnowledgeGraph>, profile: &Path, or
     ));
     assert_eq!(graph.get_stats().unwrap().embedded_count, 33);
     assert_eq!(graph.search_chunks_fts("tidebeacon", 64).unwrap(), before);
+    (queue.clone(), snapshot)
 }

@@ -110,8 +110,10 @@ and isolated scratch space here (no host permissions or device changes).
 
 The target checks same-launch chat and embedding exclusion in both directions,
 real 32+1 bulk dispatch, active mode deferral, no writes after cancellation,
-exact-attempt retirement, and GPUI startup indexing and FTS degradation.
-Mock tests exercise first-send revocation and rejection of a queued tail.
+exact-attempt retirement with snapshot cleanup despite a retained queue,
+and GPUI startup indexing and FTS degradation. Offline fixtures check
+first-send revocation, rejection of a queued tail, snapshot lifetime through
+the last reader, and preservation if retirement is unconfirmed.
 This is not the broader owned-runtime suite or a performance calibration.
 
 ### Private owned CPU chat proof

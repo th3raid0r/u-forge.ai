@@ -221,7 +221,12 @@ impl IdentityRouter {
         backend: LiveBackend,
         dimensions: usize,
     ) -> Result<(BoundProcess, EmbeddingSpace)> {
-        let (mut process, space) = attest_process(self.pid(), backend, dimensions).await?;
+        let pid = self.pid();
+        let attest = move || attest_process_blocking(pid, backend, dimensions);
+        let (mut process, space) = match self {
+            Self::Legacy(_) => tokio::task::spawn_blocking(attest).await?,
+            Self::Staged(http) => http.router.launcher.with_snapshot_in_blocking(attest).await,
+        }?;
         if let Self::Staged(http) = self {
             process.transport = Some(attest_staged_child(http, &process.backend).await?);
             process.check(self)?;
@@ -445,15 +450,6 @@ fn matching_backend(
         "no verified CPU llama.cpp embedding profile"
     );
     Ok(Some((version.to_owned(), backend)))
-}
-
-async fn attest_process(
-    router_pid: u32,
-    backend: LiveBackend,
-    dimensions: usize,
-) -> Result<(BoundProcess, EmbeddingSpace)> {
-    tokio::task::spawn_blocking(move || attest_process_blocking(router_pid, backend, dimensions))
-        .await?
 }
 
 fn attest_process_blocking(
