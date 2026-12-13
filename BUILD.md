@@ -96,6 +96,24 @@ search on a semantic-only profile, saved mode change and rollback, exact
 retirement, and first-send refusal. It does not qualify embeddings, Rig or
 accelerator routing, and does not replace the canonical `make test` gate.
 
+### Desktop CPU embedding pilot proof
+
+`make test-desktop-cpu-embedding` adds the independently requested
+[standard lane](docs/native-cpu-embedding.md) to the private desktop proof.
+Set the same three cached CPU routing inputs plus
+`UFORGE_CPU_EMBEDDING_GGUF` to the pinned EmbeddingGemma Q8_0 GGUF below.
+Use `CARGO_NET_OFFLINE=true` and `CARGO_BUILD_JOBS=8` or fewer. A loopback-only
+network namespace with no accelerator devices is sufficient. For example,
+when Bubblewrap is available, run the target with
+`bwrap --unshare-net --bind / / --dev /dev --proc /proc -- make test-desktop-cpu-embedding`
+and isolated scratch space here (no host permissions or device changes).
+
+The target checks same-launch chat and embedding exclusion in both directions,
+real 32+1 bulk dispatch, active mode deferral, no writes after cancellation,
+exact-attempt retirement, and GPUI startup indexing and FTS degradation.
+Mock tests exercise first-send revocation and rejection of a queued tail.
+This is not the broader owned-runtime suite or a performance calibration.
+
 ### Private owned CPU chat proof
 
 `make test-owned-chat` runs the staged admission path in a disposable Linux

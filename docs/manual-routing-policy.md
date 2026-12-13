@@ -53,7 +53,7 @@ Ordinary compatible CPU work must continue when no eligible NPU exists.
 ## Desktop opt-in and rollback
 
 The supported profile is x86-64 Linux, with a regular XDG `u-forge.toml` and
-one exact local model. Close the app first. Add the top-level mode before
+one exact local chat model. Close the app first. Add the top-level mode before
 any table headers and edit the existing `[chat]` and `[chat.cpu]` tables:
 
 ```toml
@@ -88,16 +88,18 @@ Inputs are read-only sources. Startup copies and verifies only the required
 files in a fresh private directory, constructs its own offline config/catalog
 without downloads or shared credentials, and attests the owned listener and
 native child. It does not borrow the packaged runtime, ordinary cache or
-existing host service. No visual projector, other model, or raw endpoint is
-part of this session.
+existing host service. No visual projector or raw endpoint is part of this
+session. A separate [standard embedding opt-in](native-cpu-embedding.md) is
+the only way to add a second model.
 
 The live **Inference routing** selector is exposed only after admitted
 activation. It shows requested and effective modes and reports previous/draining
 policy, unavailable or unconfirmed state, and save errors. Both modes select
 the same exact CPU profile in this cohort. A change revokes a preparation that
-has not sent; after first send it waits for trusted drain and coalesces to the
-latest request. The owner stages only this TOML key and revalidates the router
-immediately before the atomic replacement. Evidence lost before that check
+has not sent, then waits for trusted drain and for any optional standard-lane
+bulk producer to finish atomic publication or abandon it. Changes coalesce to
+the latest request. The owner stages only this TOML key and revalidates the
+router immediately before the atomic replacement. Evidence lost before that check
 leaves the profile alone. If rename commits but the router is lost by the
 post-save check, Settings reports the saved mode for restart without making
 it effective for the current session. A file-save rejection leaves the
@@ -214,9 +216,12 @@ policy design, not pilot capabilities.
 
 The desktop branches **before** ordinary discovery or provisioning. The
 private launcher escapes only as typed `CpuChat` operations; no connection,
-queue, management client or mutable residency handle is available to desktop
-callers. The fixed model is displayed only after verification; a picker/reload
-or thinking switch is unavailable. Send and retry both use the same admitted
+general capability queue, management client or mutable residency handle is
+available to desktop callers. The separate
+[standard embedding opt-in](native-cpu-embedding.md) can publish a single
+attested lane under the same first-send and physical admission boundaries.
+The fixed chat model is displayed only after verification; a picker/reload or
+thinking switch is unavailable. Send and retry both use the same admitted
 controller and do not fall through on busy, cancellation or error. On quit,
 stop new work, join the UI run, then let admitted transport release its profile
 guard through drain (or fence) before confirming exact native tree retirement.
@@ -226,7 +231,7 @@ There is no generic HTTP unload/shutdown or automatic retry after a fence.
 | --- | --- |
 | Legacy discovery, setup/load/probe, downloads, external management, capacity changes | Never constructed for an opted launch. Lemonade Setup points to the pilot status instead. Ordinary Settings save and vector reset are not available. |
 | Model switches, reasoning reload, Rig, speech, other model families including Gufo | Not selectable or dispatched in the pilot. Legacy behavior is unchanged outside it. |
-| Standard/HQ backfill and query, rerank | No inference queues; Best Match uses FTS even on previously semantic-only profiles. Graph data and vector identity/coverage are untouched by route changes. #146 attests an embedding transport, not a desktop mode-switch boundary for startup, query and writes. |
+| Unrequested/incompatible standard lane; HQ and rerank | No providers for these operations; Best Match preserves FTS even on previously semantic-only profiles. Existing vector identity and coverage are untouched by route changes. |
 
 The proof exercises a pending change with an actual request observed at the
 paused native CPU child and reuse of that child after drain, along with saved

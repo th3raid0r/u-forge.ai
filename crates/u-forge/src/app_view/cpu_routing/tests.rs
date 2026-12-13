@@ -2,9 +2,9 @@
 use std::time::Duration;
 use std::{fs, path::Path};
 
-#[cfg(target_os = "linux")]
-use gpui::Modifiers;
 use gpui::TestAppContext;
+#[cfg(target_os = "linux")]
+use gpui::{AppContext, Modifiers};
 use u_forge_core::{
     AppConfig, KnowledgeGraph,
     lemonade::{LemonadeConnection, cpu_chat::MODEL},
@@ -17,6 +17,19 @@ use u_forge_core::{
 
 use super::*;
 use crate::{UiTheme, startup::StartupTimeline, startup_tests::FakeLemonade};
+
+fn request_standard(config: &AppConfig) -> AppConfig {
+    let path = config.source_path.as_ref().unwrap();
+    let text = fs::read_to_string(path).unwrap();
+    fs::write(
+        path,
+        format!("{text}native_cpu_standard_model = 'ggml-org/embeddinggemma-300M-GGUF'\n[embedding.standard]\nllamacpp_device = 'cpu'\n"),
+    )
+    .unwrap();
+    let mut requested = AppConfig::load(path).unwrap();
+    requested.storage.db_path = config.storage.db_path.clone();
+    requested
+}
 
 fn profile(root: &Path) -> AppConfig {
     let path = root.join("u-forge.toml");
@@ -121,8 +134,14 @@ fn no_legacy(view: &AppView) {
 fn opted_profile_rejects_external_without_even_discovering_it(cx: &mut TestAppContext) {
     cx.update(UiTheme::init);
     let root = tempfile::tempdir().unwrap();
-    let config = profile(root.path());
+    let config = request_standard(&profile(root.path()));
     let graph = Arc::new(KnowledgeGraph::with_storage_config(&config.storage).unwrap());
+    let id = u_forge_core::ObjectBuilder::location("Harbor".into())
+        .add_to_graph(&graph)
+        .unwrap();
+    graph
+        .add_text_chunk(id, "Tidebeacon".into(), u_forge_core::ChunkType::UserNote)
+        .unwrap();
     let external = FakeLemonade::configured();
     let (view, cx) = cx.add_window_view(|_, cx| {
         app(
@@ -147,6 +166,10 @@ fn opted_profile_rejects_external_without_even_discovering_it(cx: &mut TestAppCo
     });
     cx.run_until_parked();
     assert!(cx.debug_bounds("settings-inference-routing").is_none());
+    let panel = view.read_with(cx, |view, _| view.search_panel.clone());
+    panel.update(cx, |panel, cx| panel.submit_test_query("tidebeacon", cx));
+    cx.run_until_parked();
+    assert!(panel.read_with(cx, |panel, _| panel.has_test_result(id)));
     assert!(!external.saw_any_request());
 }
 
@@ -257,4 +280,108 @@ fn desktop_native_cpu_chat_settings_and_search(cx: &mut TestAppContext) {
             .is_err()
     );
     assert!(serving.changes().is_none());
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+#[ignore = "run make test-desktop-cpu-embedding with verified cached inputs"]
+fn desktop_native_cpu_embedding_index_and_search(cx: &mut TestAppContext) {
+    cx.background_executor.allow_parking();
+    cx.update(UiTheme::init);
+    let root = tempfile::tempdir().unwrap();
+    let config = request_standard(&profile(root.path()));
+    let graph = Arc::new(KnowledgeGraph::with_storage_config(&config.storage).unwrap());
+    let node = ObjectBuilder::location("Private harbor".into())
+        .add_to_graph(&graph)
+        .unwrap();
+    graph
+        .add_text_chunk(node, "Secret tidebeacon".into(), ChunkType::UserNote)
+        .unwrap();
+    let before = graph.search_chunks_fts("tidebeacon", 5).unwrap();
+    let rt = runtime();
+    let (view, cx) = cx.add_window_view(|_, cx| app(config, graph.clone(), rt.clone(), None, cx));
+    let launch = view.read_with(cx, |view, _| {
+        view.cpu_launch.as_ref().unwrap().result.clone()
+    });
+    let serving = rt.block_on(launch).unwrap();
+    // The production app owns an awaited shutdown. Keep that guarantee even
+    // if a fixture assertion unwinds before the explicit retirement below.
+    struct Retire<'a>(&'a tokio::runtime::Runtime, &'a CpuChat);
+    impl Drop for Retire<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.block_on(self.1.shutdown());
+        }
+    }
+    let _retire = Retire(&rt, &serving);
+    assert!(serving.standard_embeddings().unwrap().is_some());
+    cx.run_until_parked();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while graph.get_stats().unwrap().embedded_count == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "startup did not index the graph"
+        );
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    view.read_with(cx, |view, _| {
+        assert!(view.state.lemonade_connection.is_none());
+        assert!(view.state.embedded_lemonade.is_none());
+        assert!(view.state.lemonade_catalog.is_none());
+        assert!(view.state.hq_queue.is_none());
+        assert!(view.state.inference_queue.as_ref().unwrap().has_embedding());
+        assert!(Arc::ptr_eq(&serving, view.cpu_chat.as_ref().unwrap()));
+    });
+    let panel = view.read_with(cx, |view, _| view.search_panel.clone());
+    panel.update(cx, |panel, cx| panel.submit_test_query("tidebeacon", cx));
+    cx.run_until_parked();
+    assert!(
+        panel.read_with(cx, |panel, _| panel.test_standard_semantics_applied()
+            && panel.has_test_result(node))
+    );
+
+    // Reuse the verified, resident route with an unbound graph as after an
+    // aborted first sweep. The panel alone cannot populate that graph.
+    let empty_graph = Arc::new(KnowledgeGraph::new(root.path().join("empty-index")).unwrap());
+    let unindexed = ObjectBuilder::location("Unindexed harbor".into())
+        .add_to_graph(&empty_graph)
+        .unwrap();
+    empty_graph
+        .add_text_chunk(unindexed, "Old watchtower".into(), ChunkType::UserNote)
+        .unwrap();
+    let empty_panel = view.update(cx, |view, cx| {
+        let selection = view.selection.clone();
+        let config = view.state.app_config.clone();
+        let queue = view.state.inference_queue.clone().unwrap();
+        cx.new(|cx| {
+            let mut panel = crate::search_panel::SearchPanel::new(
+                selection,
+                empty_graph.clone(),
+                config,
+                rt.clone(),
+                cx,
+            );
+            panel.use_cpu_standard_queue(queue);
+            panel
+        })
+    });
+    empty_panel.update(cx, |panel, cx| panel.submit_test_query("watchtower", cx));
+    cx.run_until_parked();
+    assert!(empty_panel.read_with(cx, |panel, _| {
+        panel.test_used_words_without_standard_semantics() && panel.has_test_result(unindexed)
+    }));
+    assert_eq!(empty_graph.get_stats().unwrap().embedded_count, 0);
+
+    // A retired lane still referenced by a panel must degrade to FTS, even
+    // when Best Match has a saved pure-semantic weight. Never attach legacy.
+    rt.block_on(serving.shutdown()).unwrap();
+    panel.update(cx, |panel, cx| panel.submit_test_query("tidebeacon", cx));
+    cx.run_until_parked();
+    assert!(
+        panel.read_with(cx, |panel, _| !panel.test_standard_semantics_applied()
+            && panel.has_test_result(node))
+    );
+    assert_eq!(graph.search_chunks_fts("tidebeacon", 5).unwrap(), before);
+    assert_eq!(graph.get_stats().unwrap().embedded_count, 1);
+    view.update(cx, |view, _| view.shutdown_for_exit());
 }

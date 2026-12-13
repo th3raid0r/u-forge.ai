@@ -157,6 +157,7 @@ pub(crate) struct SearchPanel {
     inference_queue: Option<InferenceQueue>,
     hq_queue: Option<InferenceQueue>,
     compatible_semantic_lane: Option<EmbeddingTarget>,
+    native_cpu_standard: bool,
     app_config: Arc<AppConfig>,
     tokio_rt: Arc<tokio::runtime::Runtime>,
     #[allow(dead_code)]
@@ -199,14 +200,21 @@ impl SearchPanel {
             inference_queue: None,
             hq_queue: None,
             compatible_semantic_lane: None,
+            native_cpu_standard: false,
             app_config,
             tokio_rt,
             submit_sub,
         }
     }
 
+    pub(crate) fn use_cpu_standard_queue(&mut self, queue: InferenceQueue) {
+        self.set_queues(Some(queue), None);
+        self.native_cpu_standard = true;
+    }
+
     /// Update the InferenceQueue references after Lemonade initializes.
     pub(crate) fn set_queues(&mut self, queue: Option<InferenceQueue>, hq: Option<InferenceQueue>) {
+        self.native_cpu_standard = false;
         self.inference_queue = queue;
         self.hq_queue = hq;
         self.refresh_semantic_lane();
@@ -267,6 +275,23 @@ impl SearchPanel {
         self.results.iter().any(|result| result.node_id == id)
     }
 
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn test_standard_semantics_applied(&self) -> bool {
+        self.stage_outcomes.as_ref().is_some_and(|outcomes| {
+            outcomes.standard_semantic.status == SearchStageStatus::Applied
+                && outcomes.high_quality_semantic.status != SearchStageStatus::Applied
+                && outcomes.reranking.status != SearchStageStatus::Applied
+        })
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn test_used_words_without_standard_semantics(&self) -> bool {
+        self.stage_outcomes.as_ref().is_some_and(|outcomes| {
+            outcomes.fts.status == SearchStageStatus::Applied
+                && outcomes.standard_semantic.status == SearchStageStatus::Unavailable
+        })
+    }
+
     /// Execute a search using the current query and mode.
     pub(crate) fn do_search(&mut self, cx: &mut Context<Self>) {
         let query = self.query_field.read(cx).content.clone();
@@ -275,7 +300,8 @@ impl SearchPanel {
         }
 
         // Validate queue availability for modes that need it.
-        let keyword_only = self.app_config.manual_routing_preference.is_some();
+        let native_cpu = self.app_config.manual_routing_preference.is_some();
+        let keyword_only = native_cpu && !self.native_cpu_standard;
         if self.mode == SearchMode::Semantic
             && (keyword_only || self.compatible_semantic_lane.is_none())
         {
@@ -343,7 +369,7 @@ impl SearchPanel {
                                 SearchMode::Fts5 => (0.0, false),
                                 SearchMode::Semantic => (1.0, false),
                                 SearchMode::Hybrid => {
-                                    (app_config.chat.alpha, app_config.chat.rerank)
+                                    (app_config.chat.alpha, !native_cpu && app_config.chat.rerank)
                                 }
                             };
                             debug_assert!(mode != SearchMode::Semantic || semantic_available);
@@ -355,15 +381,43 @@ impl SearchPanel {
                                 limit,
                                 hq_semantic_boost: app_config.chat.hq_semantic_boost,
                             };
-                            let response = search_user_hybrid_response_with_cancellation(
+                            let mut response = search_user_hybrid_response_with_cancellation(
                                 &graph,
                                 queue,
                                 hq_queue.as_ref(),
                                 &query,
                                 &config,
-                                cancellation,
+                                cancellation.clone(),
                             )
                             .await?;
+                            // Best Match must still find Words when the native
+                            // semantic lane is busy, incompatible, or yielded
+                            // no usable results (e.g. after an aborted first sweep).
+                            if native_cpu && mode == SearchMode::Hybrid && alpha >= 1.0
+                                && (response.outcomes.standard_semantic.status
+                                    != SearchStageStatus::Applied || response.results.is_empty())
+                            {
+                                let semantic = &mut response.outcomes.standard_semantic;
+                                if semantic.status == SearchStageStatus::Applied {
+                                    semantic.status = SearchStageStatus::Unavailable;
+                                    semantic.diagnostic = Some("No usable standard semantic results; showing keyword matches.".into());
+                                }
+                                let lexical = search_user_hybrid_response_with_cancellation(
+                                    &graph,
+                                    queue,
+                                    None,
+                                    &query,
+                                    &HybridSearchConfig {
+                                        alpha: 0.0,
+                                        rerank: false,
+                                        ..config
+                                    },
+                                    cancellation,
+                                )
+                                .await?;
+                                response.results = lexical.results;
+                                response.outcomes.fts = lexical.outcomes.fts;
+                            }
                             Ok(CompletedSearch {
                                 node_ids: response
                                     .results

@@ -162,6 +162,14 @@ impl OwnedChatRouting {
         self.policy.control()
     }
 
+    pub(in crate::lemonade) fn fixed_companion(
+        &self,
+        target: RouteTarget,
+        generation: ProfileGeneration,
+    ) -> crate::routing_activation::FixedCompanion {
+        self.policy.fixed_companion(target, generation)
+    }
+
     pub(in crate::lemonade) fn start_run(
         &self,
         request: ChatRequest,

@@ -10,7 +10,7 @@ use parking_lot::Mutex;
 use serde_json::json;
 use tokio::net::TcpListener;
 
-use super::*;
+use super::{standard, *};
 use crate::lemonade::{
     EmbeddedLemonade, ModelLoadOptions, ProviderFactory, QualityTier, SelectedModel,
     chat::direct_admission::routing::OwnedChatRouting,
@@ -27,12 +27,14 @@ pub(super) struct Session {
     launcher: Arc<EmbeddedLemonade>,
     routing: Mutex<Option<Arc<OwnedChatRouting>>>,
     executor: tokio::runtime::Handle,
+    pub(super) standard: Result<Option<InferenceQueue>, String>,
 }
 
 impl Session {
     pub(super) async fn launch(
         mode: RoutingMode,
         config: AppConfig,
+        graph: Option<Arc<KnowledgeGraph>>,
         cancellation: CancellationToken,
     ) -> Result<Self> {
         ensure!(
@@ -47,12 +49,25 @@ impl Session {
         let inputs = cache.with_file_name("cpu-routing-inputs");
         let ws = TcpListener::bind("127.0.0.1:0").await?;
         let websocket_port = ws.local_addr()?.port();
-        let (mut preference, (root, router, data, checkpoint)) =
+        let (mut preference, (root, router, data, checkpoint), embedding) =
             tokio::task::spawn_blocking(move || {
-                Ok::<_, anyhow::Error>((
-                    super::preference::PreferenceFile::open(&config)?,
-                    snapshot_inputs(&inputs, websocket_port)?,
-                ))
+                let preference = super::preference::PreferenceFile::open(&config)?;
+                let snapshot = snapshot_inputs(&inputs, websocket_port)?;
+                let embedding = (|| {
+                    ensure!(
+                        preference.standard_unchanged,
+                        "the standard embedding request changed on disk; restart to qualify it"
+                    );
+                    standard::select(&config)?
+                        .map(|options| {
+                            let graph =
+                                graph.context("no graph available to verify the standard lane")?;
+                            let selected = standard::stage(&inputs, &snapshot.2, options, &graph)?;
+                            Ok((graph, selected))
+                        })
+                        .transpose()
+                })();
+                Ok::<_, anyhow::Error>((preference, snapshot, embedding))
             })
             .await??;
         cancellation.check_cancelled()?;
@@ -79,11 +94,12 @@ impl Session {
             reasoning_capable: false,
             diagnostics: Vec::new(),
         };
-        let session = Self {
+        let mut session = Self {
             launcher: EmbeddedLemonade::launch_isolated(router, data, port, root, &cancellation)
                 .await?,
             routing: Mutex::new(None),
             executor: tokio::runtime::Handle::current(),
+            standard: Ok(None),
         };
         let activation = async {
             let route =
@@ -99,13 +115,35 @@ impl Session {
                 })),
             )
             .await?;
+            let standard = match embedding {
+                Ok(Some((graph, selected))) => standard::activate(
+                    session.launcher.clone(),
+                    &routing,
+                    &graph,
+                    &selected,
+                    &cancellation,
+                )
+                .await
+                .map(Some),
+                Ok(None) => Ok(None),
+                Err(error) => Err(error),
+            };
             cancellation.check_cancelled()?;
-            Ok(routing)
+            ensure!(
+                !session.launcher.has_fenced_native_attempt(),
+                "standard embedding qualification could not confirm backend completion: {}",
+                standard
+                    .as_ref()
+                    .err()
+                    .map_or_else(|| "unknown attempt".into(), |error| format!("{error:#}"))
+            );
+            Ok((routing, standard.map_err(|error| format!("{error:#}"))))
         }
         .await;
         match activation {
-            Ok(routing) => {
+            Ok((routing, standard)) => {
                 *session.routing.lock() = Some(routing);
+                session.standard = standard;
                 Ok(session)
             }
             Err(error) => {
@@ -226,8 +264,9 @@ fn snapshot_inputs(
             false,
         )?;
     }
-    // No built-in or user catalog is copied. The isolated router discovers
-    // only this exact local file; it has no other weights to activate.
+    // Do not copy either catalog. The router may still advertise built-in
+    // definitions from the executable, but only explicitly staged weights
+    // exist in its isolated offline model roots.
     fs::write(resources.join("server_models.json"), "{}")?;
     for (hash, name) in cpu_members() {
         copy_verified(
@@ -261,6 +300,10 @@ fn snapshot_inputs(
     )?;
     Ok((root, router, data, checkpoint))
 }
+
+#[cfg(test)]
+#[path = "standard_live.rs"]
+mod standard_live;
 
 #[cfg(test)]
 mod tests {
@@ -496,7 +539,12 @@ mod tests {
     }
 }
 
-fn copy_verified(source: &Path, target: &Path, hash: &str, executable: bool) -> Result<()> {
+pub(super) fn copy_verified(
+    source: &Path,
+    target: &Path,
+    hash: &str,
+    executable: bool,
+) -> Result<()> {
     // Verify the independent private copy, never the mutable source path.
     ensure!(
         source.is_file(),

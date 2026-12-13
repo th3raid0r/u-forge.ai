@@ -172,10 +172,12 @@ physical execution and recovery. Existing workers do not use that owner yet.
 The [manual routing policy](docs/manual-routing-policy.md) ranks eligible
 targets. One explicit XDG profile opt-in uses it for isolated native CPU
 direct chat. That startup path owns an offline private runtime and never
-publishes a general connection, capability queue or Rig agent. Its Settings
-changes cross the same first-send gate as chat and persist at trusted drain;
-keyword search stays independent of the pilot. Default profiles use the
-ordinary selection flow above.
+publishes a general connection or Rig agent. A separate explicit
+[standard embedding request](docs/native-cpu-embedding.md) can add one
+attested CPU-only lane to the same owner without changing the chat-only
+default. Settings changes share the first-send gate across both paths and
+persist at trusted drain. Keyword search stays independent of the pilot.
+Default profiles use the ordinary selection flow above.
 
 **`already_loaded`:** catalog IDs are only a warm-start optimization. LLM requests acquire a runtime lease, compare their effective loaded profile against live health, and reload when live state differs. The lease remains held through direct stream completion or the complete Rig tool loop.
 

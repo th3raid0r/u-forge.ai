@@ -81,6 +81,50 @@ fn a_late_rename_updates_saved_intent_without_reopening_an_unsaved_incumbent() {
 }
 
 #[test]
+fn persistent_switch_waits_for_both_embedding_drain_and_publication() {
+    for wire_finishes_first in [false, true] {
+        let driver = RoutingActivation::for_persistent_chat(RoutingMode::Performance);
+        driver.settle(|| Ok(cpu_and_gpu()));
+        let control = driver.control();
+        let companion = driver.fixed_companion(
+            target("standard", "standard-model", RouteClass::Cpu),
+            ProfileGeneration(1),
+        );
+        let publication = companion.begin_bulk_publication().unwrap();
+        let wire = admit_for_test(companion.try_prepare().unwrap(), "standard");
+        control.request(RoutingMode::PowerSaver);
+        assert_eq!(driver.begin_persistent_change(), None);
+
+        // A physical terminal can precede SQLite publication; cancellation
+        // can also drop the producer while the transport is still draining.
+        let assert_still_draining = || {
+            assert_eq!(control.status().phase, RoutingPhase::Draining);
+            assert_eq!(driver.begin_persistent_change(), None);
+        };
+        if wire_finishes_first {
+            wire.confirm_completion();
+            assert_still_draining();
+            drop(publication);
+        } else {
+            drop(publication);
+            assert_still_draining();
+            wire.confirm_completion();
+        }
+        assert_eq!(
+            driver.begin_persistent_change(),
+            Some((RoutingMode::PowerSaver, true))
+        );
+        assert_eq!(
+            companion.try_prepare().err(),
+            Some(DispatchBlocked::Switching)
+        );
+        driver.settle_persistent_change(RoutingMode::PowerSaver, Ok(cpu_and_gpu()), Some(Ok(())));
+        assert_eq!(control.status().saved_mode(), Some(RoutingMode::PowerSaver));
+        assert!(companion.try_prepare().is_ok());
+    }
+}
+
+#[test]
 fn a_batch_or_stream_holds_the_old_route_then_applies_one_latest_request() {
     for operation in [RoutingOperation::StandardEmbedding, RoutingOperation::Chat] {
         let driver = RoutingActivation::for_admitted_operation(operation);

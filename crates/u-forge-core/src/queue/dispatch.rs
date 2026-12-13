@@ -237,6 +237,16 @@ impl InferenceQueue {
         self.embedding_space.as_deref()
     }
 
+    pub(crate) fn begin_bulk_publication(
+        &self,
+    ) -> InferenceResult<Option<crate::routing_activation::BulkPublication>> {
+        #[cfg(target_os = "linux")]
+        if let Some(provider) = self.embed_dispatcher.admitted_search.as_ref() {
+            return provider.begin_bulk_publication();
+        }
+        Ok(None)
+    }
+
     /// Embed multiple texts as individual jobs, returning results in input order.
     /// Uses the conservative shared bulk demand bound, not the worker count.
     pub async fn embed_many(&self, texts: Vec<String>) -> InferenceResult<Vec<Vec<f32>>> {
@@ -256,6 +266,7 @@ impl InferenceQueue {
             });
         }
 
+        let _mode = self.begin_bulk_publication()?;
         let mut vectors = Vec::with_capacity(texts.len());
         for text in texts {
             let demand =
@@ -281,6 +292,7 @@ impl InferenceQueue {
         texts: impl Iterator<Item = String>,
         cancellation: CancellationToken,
     ) -> InferenceResult<Vec<Vec<f32>>> {
+        let _mode = self.begin_bulk_publication()?;
         let mut vectors = Vec::with_capacity(texts.size_hint().0);
         let mut texts = texts.peekable();
         while texts.peek().is_some() {

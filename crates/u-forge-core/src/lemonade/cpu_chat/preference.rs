@@ -16,6 +16,7 @@ const KEY: &str = "manual_routing_preference";
 pub(in crate::lemonade) struct PreferenceFile {
     path: PathBuf,
     text: String,
+    pub(super) standard_unchanged: bool,
 }
 
 impl PreferenceFile {
@@ -29,13 +30,20 @@ impl PreferenceFile {
             "Routing preference needs a regular profile file"
         );
         let text = fs::read_to_string(&path)?;
-        let on_disk = toml::from_str::<AppConfig>(&text)?;
+        let on_disk = AppConfig::parse_profile(&text)?;
         super::validate(&on_disk)?;
         ensure!(
             on_disk.manual_routing_preference == config.manual_routing_preference,
             "Routing preference changed on disk; restart to requalify it"
         );
-        Ok(Self { path, text })
+        let standard_unchanged = config.embedding.native_cpu_standard_model
+            == on_disk.embedding.native_cpu_standard_model
+            && super::standard::select(config).ok() == super::standard::select(&on_disk).ok();
+        Ok(Self {
+            path,
+            text,
+            standard_unchanged,
+        })
     }
 
     pub(in crate::lemonade) fn commit(

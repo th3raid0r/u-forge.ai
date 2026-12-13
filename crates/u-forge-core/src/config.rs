@@ -358,6 +358,11 @@ pub struct EmbeddingDeviceConfig {
     #[serde(default = "default_true", skip_serializing)]
     pub cpu_enabled: bool,
 
+    /// Exact model requested for the native CPU routing pilot only. Absent
+    /// means chat-only in that cohort; ordinary routing ignores this key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_cpu_standard_model: Option<String>,
+
     /// Standard 768-dimensional embedding lane.
     #[serde(default)]
     pub standard: EmbeddingLaneConfig,
@@ -393,6 +398,7 @@ impl Default for EmbeddingDeviceConfig {
             npu_enabled: true,
             gpu_enabled: true,
             cpu_enabled: true,
+            native_cpu_standard_model: None,
             standard: EmbeddingLaneConfig::default(),
             high_quality: default_hq_lane(),
             high_quality_embedding: false,
@@ -1220,8 +1226,15 @@ impl AppConfig {
         }
 
         let text = std::fs::read_to_string(path)?;
-        let document = toml::from_str::<toml::Value>(&text)?;
-        let mut config: Self = toml::from_str(&text)?;
+        let mut config = Self::parse_profile(&text)?;
+        config.source_path = Some(path.to_path_buf());
+        info!(path = %path.display(), "AppConfig loaded");
+        Ok(config)
+    }
+
+    pub(crate) fn parse_profile(text: &str) -> Result<Self> {
+        let document = toml::from_str::<toml::Value>(text)?;
+        let mut config: Self = toml::from_str(text)?;
         let has_lane_config = document
             .get("embedding")
             .and_then(toml::Value::as_table)
@@ -1259,10 +1272,6 @@ impl AppConfig {
         {
             config.models.default_gpu_runtime = GpuRuntimePreference::Vulkan;
         }
-        config.source_path = Some(path.to_path_buf());
-
-        info!(path = %path.display(), "AppConfig loaded");
-
         Ok(config)
     }
 
