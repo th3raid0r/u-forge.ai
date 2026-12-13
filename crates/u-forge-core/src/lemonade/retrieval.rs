@@ -7,8 +7,8 @@ use super::{
     LoadedModelEntry, ModelLoadOptions, QualityTier, SelectedModel,
     client::LemonadeHttpClient,
     load::{
-        LoadRequest, ReplyName, build_llamacpp_args, inferred_recipe, ordinary_alias_target,
-        ordinary_registration, validate_load_refusal,
+        LoadRequest, ReplyName, build_llamacpp_args, inferred_recipe, resolve_alias,
+        validate_load_refusal,
     },
     runtime::{LoadedProfileKey, health_matches},
     selector::chat_device_slot,
@@ -20,6 +20,17 @@ use crate::queue::{InferenceError, InferenceResult, TimeoutClass};
 pub(super) struct RetrievalProfile {
     key: LoadedProfileKey,
     high_quality: bool,
+    origin: Origin,
+}
+
+#[derive(Debug, Clone)]
+enum Origin {
+    Selected,
+    // Preserve the original options until the recipe is known. In particular
+    // a llama.cpp alias can itself be spelled with a non-llama suffix.
+    Inferred(ModelLoadOptions),
+    // An expected /load reply, never evidence of current residency.
+    Direct { wire: String },
 }
 
 /// Unlike discovery, an omitted resident list cannot mean an empty server.
@@ -75,7 +86,10 @@ impl RetrievalProfile {
     }
 
     pub(super) fn inferred(model: &str, options: &ModelLoadOptions) -> Self {
-        Self::new(model, inferred_recipe(model), "", options.clone(), false)
+        Self {
+            origin: Origin::Inferred(options.clone()),
+            ..Self::new(model, inferred_recipe(model), "", Default::default(), false)
+        }
     }
 
     // #110 has already established the recipe and exact options here. Do
@@ -126,27 +140,49 @@ impl RetrievalProfile {
             load_options: options,
             reasoning: None,
         };
-        Self { key, high_quality }
+        Self {
+            key,
+            high_quality,
+            origin: Origin::Selected,
+        }
     }
 
-    /// Only a verified alias changes the expected reply name. Keep that
-    /// evidence local to this reservation, including any automatic reload
-    /// before a probe, inference or singleton fallback.
+    /// Resolve direct constructors once, under the initial grant. Pin their
+    /// expected reply tuple, not service state: every later alias batch must
+    /// get its own matching declarative load acknowledgement.
     pub(super) async fn activate<T: Send>(
-        &self,
+        &mut self,
         session: &mut OwnedTransport<'_, T>,
         client: &LemonadeHttpClient,
         model: &str,
     ) -> InferenceResult<String> {
-        let mut key = self.key.clone();
-        if model != key.model_id {
+        if model != self.key.model_id {
             return Err(InferenceError::provider(
                 "retrieval model changed after selection",
             ));
         }
+        if let Origin::Inferred(options) = &self.origin {
+            let alias = session
+                .prepare(async { Ok(resolve_alias(client, model).await) })
+                .await?;
+            let (wire, recipe, checkpoint) = match alias {
+                Some(alias) => (alias.wire, alias.recipe, alias.checkpoint),
+                None => (model.to_owned(), self.key.recipe.clone(), String::new()),
+            };
+            *self = Self {
+                origin: Origin::Direct { wire },
+                ..Self::new(model, &recipe, &checkpoint, options.clone(), false)
+            };
+        }
+        let mut key = self.key.clone();
+        let mut reply = match &self.origin {
+            Origin::Direct { wire } => wire.as_str(),
+            _ => model,
+        };
         // A catalog ID never authorizes reuse. When options are omitted the
         // declarative load reconciles defaults (a no-op for a matching model).
-        let can_reuse = key.load_options.ctx_size.is_some() && key.device.is_some();
+        let can_reuse =
+            reply == model && key.load_options.ctx_size.is_some() && key.device.is_some();
         let live = if can_reuse || self.high_quality {
             session
                 .prepare(async { Ok(client.get_json::<LiveResidency>("/health").await.ok()) })
@@ -154,9 +190,9 @@ impl RetrievalProfile {
         } else {
             None
         };
-        let mut alias = None;
-        if let Some(checkpoint) = key.checkpoint.as_deref()
-            && !key.recipe.is_empty()
+        let alias;
+        if matches!(self.origin, Origin::Selected)
+            && let Some(checkpoint) = key.checkpoint.as_deref()
             && !live.as_ref().is_some_and(|health| {
                 health
                     .all_models_loaded
@@ -164,23 +200,21 @@ impl RetrievalProfile {
                     .any(|m| m.model_name == model)
             })
             && let Some(target) = session
-                .prepare(async { Ok(ordinary_alias_target(client, model, &key.recipe).await) })
+                .prepare(async { Ok(resolve_alias(client, model).await) })
                 .await?
         {
-            // The pin rewrites aliases only. Health names the public row;
-            // a winning user registration changes the wire name, not the
-            // requested id or the evidence required for a persisted lane.
-            let registration = session
-                .prepare(async {
-                    Ok(ordinary_registration(client, &target, &key.recipe, checkpoint).await)
-                })
-                .await?;
-            if let Some((canonical, public)) = registration {
-                key.model_id = public;
-                alias = Some(canonical);
-            } else if !target.starts_with("builtin.") {
-                key.model_id = target.clone();
-                alias = Some(target);
+            // An explicitly selected profile cannot switch recipes. In
+            // particular, never forward its llama.cpp options to a new FLM
+            // target if the alias was changed after catalog selection.
+            if target.recipe != key.recipe {
+                return Err(InferenceError::CapabilityUnavailable {
+                    capability: "selected retrieval recipe",
+                });
+            }
+            if target.checkpoint == checkpoint {
+                key.model_id = target.public;
+                alias = target.wire;
+                reply = &alias;
             }
         }
         if can_reuse
@@ -195,23 +229,18 @@ impl RetrievalProfile {
             })
         {
             tracing::debug!(model, "Reusing live retrieval profile");
-            return Ok(alias.unwrap_or(key.model_id));
+            return Ok(reply.to_owned());
         }
         if self.high_quality && !live.is_some_and(|health| health.has_room_for_hq(&key)) {
             return Err(InferenceError::CapabilityUnavailable {
                 capability: "spare HQ embedding residency",
             });
         }
-        let reply_name = if key.checkpoint.is_some() {
-            ReplyName::Exact(alias.as_deref().unwrap_or(model))
-        } else {
-            ReplyName::Direct(client, model)
-        };
         let body = LoadRequest::for_recipe(model, &key.recipe, &key.load_options);
         exchange(session, "load", TimeoutClass::ModelActivation, async {
             let response: serde_json::Value = model_response(
                 client.post_model_load_response(&body).await?,
-                reply_name,
+                ReplyName::Exact(reply),
                 body.has_backend_args(),
             )
             .await?;
@@ -226,7 +255,7 @@ impl RetrievalProfile {
                         .as_ref()
                         .is_none_or(|id| response["checkpoint"] == *id)
                     && response.get("error").is_none()
-                    && reply_name.matches(reported, Some(&response)).await,
+                    && reported == reply,
                 "Lemonade did not acknowledge the selected retrieval profile"
             );
             Ok(reported.to_owned())
@@ -340,6 +369,22 @@ mod tests {
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    async fn reply(
+        listener: &tokio::net::TcpListener,
+        path: &str,
+        status: &str,
+        body: serde_json::Value,
+    ) {
+        let (mut peer, _) = listener.accept().await.unwrap();
+        let mut input = vec![0; path.len()];
+        peer.read_exact(&mut input).await.unwrap();
+        assert_eq!(input, path.as_bytes());
+        let body = body.to_string();
+        peer.write_all(format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()
+            ).as_bytes()).await.unwrap();
+    }
+
     #[tokio::test]
     async fn uncorrelated_or_incomplete_load_errors_still_fence_replacements() {
         let refusal = serde_json::json!({"error":{
@@ -423,8 +468,17 @@ mod tests {
                 })
             }));
             assert!(futures::poll!(&mut request).is_pending());
-            let (mut peer, _) = listener.accept().await.unwrap();
             let path = if route == "plain" { "load" } else { route };
+            if path == "load" {
+                reply(
+                    &listener,
+                    "GET /internal/aliases ",
+                    "403 Forbidden",
+                    serde_json::json!({}),
+                )
+                .await;
+            }
+            let (mut peer, _) = listener.accept().await.unwrap();
             let expected = format!("POST /v1/{path} ");
             let mut input = vec![0; expected.len()];
             peer.read_exact(&mut input).await.unwrap();
@@ -457,32 +511,35 @@ mod tests {
         use serde_json::{Value, json};
         use tokio::net::TcpListener;
 
-        async fn reply(listener: &TcpListener, path: &str, status: &str, body: Value) {
-            let (mut peer, _) = listener.accept().await.unwrap();
-            let mut input = vec![0; path.len()];
-            peer.read_exact(&mut input).await.unwrap();
-            assert_eq!(input, path.as_bytes());
-            let body = body.to_string();
-            peer.write_all(format!(
-                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()
-            ).as_bytes()).await.unwrap();
-        }
-
         enum Route {
             Selected,
             Direct,
             Automatic,
         }
         use Route::*;
-        for (route, field, value, reported) in [
-            (Selected, "id", json!("Other"), "Ranker"),
-            (Selected, "checkpoint", json!("different"), "Ranker"),
-            (Selected, "downloaded", json!(false), "Ranker"),
-            (Direct, "checkpoint", json!("different"), "Ranker"),
-            (Direct, "id", json!("Ranker"), "Other"),
-            (Automatic, "recipe", json!("flm"), "Ranker"),
-            (Automatic, "id", json!("Other"), "Ranker"),
-            (Automatic, "id", json!("Ranker"), "Other"),
+        let builtin = "builtin.Ranker";
+        let extra = "extra.Ranker";
+        for (route, target, field, value, reported) in [
+            (Selected, builtin, "id", json!("Other"), "Ranker"),
+            (
+                Selected,
+                builtin,
+                "checkpoint",
+                json!("different"),
+                "Ranker",
+            ),
+            (Selected, builtin, "downloaded", json!(false), "Ranker"),
+            (Direct, builtin, "checkpoint", json!("different"), "Ranker"),
+            (Direct, builtin, "id", json!("Ranker"), "Other"),
+            (Automatic, builtin, "recipe", json!("flm"), "Ranker"),
+            (Automatic, builtin, "id", json!("Other"), "Ranker"),
+            (Automatic, builtin, "id", json!("Ranker"), "Other"),
+            (Direct, extra, "source", json!("huggingface"), extra),
+            (Automatic, extra, "id", json!("Other"), extra),
+            (Automatic, extra, "id", json!("Ranker"), "Ranker"),
+            (Selected, "user.Ranker", "id", json!("Ranker"), extra),
+            // A bare alias cannot name a shadowed registration.
+            (Automatic, "Ranker", "id", json!(extra), extra),
         ] {
             let selected = matches!(route, Selected);
             let automatic = matches!(route, Automatic);
@@ -510,23 +567,59 @@ mod tests {
                         .await
                         .map(|_| ());
                     }
-                    let checkpoint = if selected { "weights" } else { "" };
-                    RetrievalProfile::new("rank", "llamacpp", checkpoint, Default::default(), false)
-                        .activate(session, &client, "rank")
-                        .await
-                        .map(|_| ())
+                    let mut profile = if selected {
+                        RetrievalProfile::new(
+                            "rank",
+                            "llamacpp",
+                            "weights",
+                            Default::default(),
+                            false,
+                        )
+                    } else {
+                        RetrievalProfile::inferred("rank", &Default::default())
+                    };
+                    profile.activate(session, &client, "rank").await.map(|_| ())
                 })
             });
             let metadata = async || {
-                reply(&listener, "GET /internal/aliases ", "200 OK", json!({"aliases":[{
-                    "alias":"rank", "target":"builtin.Ranker", "recipe":"llamacpp", "downloaded":true
-                }]})).await;
+                reply(
+                    &listener,
+                    "GET /internal/aliases ",
+                    "200 OK",
+                    json!({"aliases":[{
+                        "alias":"rank", "target":target, "recipe":"llamacpp", "downloaded":true
+                    }]}),
+                )
+                .await;
                 let mut row = json!({"id":"Ranker", "checkpoint":"weights", "recipe":"llamacpp", "downloaded":true});
+                let lookup = if target == "Ranker" {
+                    reply(
+                        &listener,
+                        "GET /v1/models/user.Ranker ",
+                        "404 Not Found",
+                        json!({}),
+                    )
+                    .await;
+                    extra
+                } else {
+                    target
+                };
+                row["source"] = json!(if lookup == extra {
+                    "extra_models_dir"
+                } else {
+                    "huggingface"
+                });
                 row[field] = value.clone();
-                reply(&listener, "GET /v1/models/builtin.Ranker ", "200 OK", row).await;
+                reply(
+                    &listener,
+                    &format!("GET /v1/models/{lookup} "),
+                    "200 OK",
+                    row,
+                )
+                .await;
             };
             let server = async {
-                if selected {
+                if !automatic {
                     metadata().await;
                 }
                 if automatic {
@@ -539,7 +632,7 @@ mod tests {
                         "status":"success", "model_name":reported, "checkpoint":"weights", "recipe":"llamacpp"
                     })).await;
                 }
-                if !selected {
+                if automatic {
                     metadata().await;
                 }
             };

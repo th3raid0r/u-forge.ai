@@ -441,7 +441,10 @@ impl LemonadeHttpClient {
 
     /// A model id is one opaque path parameter, not a relative URL. A
     /// redirected lookup cannot establish the identity of the requested id.
-    pub(super) async fn get_model_json<Resp: DeserializeOwned>(&self, id: &str) -> Result<Resp> {
+    pub(super) async fn get_model_json<Resp: DeserializeOwned>(
+        &self,
+        id: &str,
+    ) -> Result<Option<Resp>> {
         let mut url = reqwest::Url::parse(&self.connection.api_url("/models"))?;
         url.path_segments_mut().expect("HTTP API base").push(id);
         let response = self
@@ -449,7 +452,12 @@ impl LemonadeHttpClient {
             .send()
             .await?;
         anyhow::ensure!(response.url() == &url, "redirected Lemonade model lookup");
-        parse_json_response(response, "GET", url.as_str()).await
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        parse_json_response(response, "GET", url.as_str())
+            .await
+            .map(Some)
     }
 
     pub async fn get_origin_json<Resp: DeserializeOwned>(&self, path: &str) -> Result<Resp> {

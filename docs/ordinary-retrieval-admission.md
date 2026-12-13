@@ -9,18 +9,27 @@ This contract does not replace the stricter staged native CPU protocols.
 - Hold one reservation from live profile inspection through dependent load,
   probe or inference. Do not use the catalog's `already_loaded` IDs as profile
   evidence. Neither a routing handoff nor a completed batch unloads a model.
-  Concrete profiles use the [ordinary alias and registration checks](ordinary-generation-admission.md)
-  when the selected name is absent. Keep the request ID, check the public
-  health row, and use a verified canonical alias target for load replies and
-  automatic-load refusals only within this reservation. For a qualified
-  `builtin.X` alias target, check the downloaded `/models/builtin.X` row,
-  recipe and checkpoint. The [pin uses the bare cache key](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/server/models/entry_identity.cpp#L65-L83)
-  `X` in replies even when a shadowed built-in appears as `builtin.X` in health.
-  Direct constructors have no catalog checkpoint. When a load acknowledgement
-  or a typed refusal names a different model, verify the alias chain and target
-  registration before settling the exchange. This adds no metadata requests
-  to ordinary successful batches. Without that evidence require the requested
-  name. No alias lookup establishes a vector space.
+  Keep the requested ID on the wire. For a concrete alias, verify the
+  [alias chain](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/server/routes/internal/aliases_list.cpp#L64-L85)
+  against a downloaded, checkpoint-bearing registration with the same recipe.
+  The [pin's registration order](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/include/lemon/canonical_id.h#L13-L29)
+  is `user.`, `extra.`, then `builtin.`. For a bare target, only a qualified
+  lookup returning the bare public winner counts; only a 404 advances to the
+  next source. Explicit qualification selects that registration even when
+  shadowed. Require [import metadata](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/include/lemon/models/scan_catalog.h#L15-L17)
+  for `extra.` models. Use the [public ID](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/server/models/entry_identity.cpp#L57-L83)
+  for health. [Alias load replies](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/server/model_manager.cpp#L767-L770)
+  and automatic-load refusals instead name the cache key: `user.X`, `extra.X`
+  or bare `X` for a built-in. A prefix alone proves nothing.
+- Direct explicit loads resolve under admission **before** forming backend
+  options. Confirmed alias recipes override suffix inference, never a catalog
+  selection. A direct embedding provider retains the expected name, recipe and
+  checkpoint, not authority to reuse a resident alias. Each subsequent alias
+  batch must still receive a matching declarative load acknowledgement,
+  without repeating discovery. Direct inference without a load checks a
+  changed refusal name under the same grant; successful batches need no
+  lookup. Without proof require the requested name. No alias establishes a
+  vector space.
   Lemonade owns backend selection at load, busy protection and residency.
   Before a cold HQ load, check live embedding occupancy under that same claim.
   Require a free slot rather than predicting an eviction; a pinned occupant

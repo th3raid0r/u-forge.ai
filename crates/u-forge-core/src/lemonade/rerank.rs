@@ -91,7 +91,7 @@ impl LemonadeRerankProvider {
     ///
     /// Catalog IDs are hints only. Reconcile with the live service instead.
     pub async fn load(&self, opts: &ModelLoadOptions, _already_loaded: &[String]) -> Result<()> {
-        let profile = RetrievalProfile::inferred(&self.model, opts);
+        let mut profile = RetrievalProfile::inferred(&self.model, opts);
         let provider = self.clone();
         self.client
             .connection()
@@ -159,7 +159,7 @@ impl LemonadeRerankProvider {
             results: Vec<RerankResponseItem>,
         }
 
-        let provider = self.clone();
+        let mut provider = self.clone();
         // Reuse the bounded, non-overlapping search admission class. Never
         // wait indefinitely on a reservation retained by an awaiting tool.
         let resp: RerankResponse = self
@@ -168,7 +168,7 @@ impl LemonadeRerankProvider {
             .serving_admission()
             .run_embedding_sequence(EmbeddingOrigin::UserSearch, cancellation, move |session| {
                 Box::pin(async move {
-                    let expected = if let Some(profile) = &provider.profile {
+                    let expected = if let Some(profile) = &mut provider.profile {
                         Some(
                             profile
                                 .activate(session, &provider.client, &provider.model)

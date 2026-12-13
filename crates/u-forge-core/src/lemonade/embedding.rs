@@ -134,11 +134,11 @@ impl LemonadeProvider {
         session: &mut OwnedTransport<'_, Self>,
         connection: Arc<LemonadeConnection>,
         model: String,
-        profile: Option<RetrievalProfile>,
+        mut profile: Option<RetrievalProfile>,
         lane: Option<ModelLoadOptions>,
     ) -> InferenceResult<Self> {
         let client = LemonadeHttpClient::from_connection(connection.clone());
-        let expected = if let Some(profile) = &profile {
+        let expected = if let Some(profile) = &mut profile {
             Some(profile.activate(session, &client, &model).await?)
         } else {
             None
@@ -208,7 +208,7 @@ impl LemonadeProvider {
             let read = || async { identity.resident().await.map_err(InferenceError::provider) };
             let mut process = session.prepare(read()).await?;
             if process.is_none() && first {
-                let profile = RetrievalProfile::for_attested_reload(
+                let mut profile = RetrievalProfile::for_attested_reload(
                     self.profile.as_ref(),
                     &self.model,
                     identity.reload_options(),
@@ -277,7 +277,7 @@ impl LemonadeProvider {
         origin: EmbeddingOrigin,
         cancellation: &CancellationToken,
     ) -> InferenceResult<Vec<Vec<f32>>> {
-        let provider = self.clone();
+        let mut provider = self.clone();
         self.client
             .connection()
             .serving_admission()
@@ -287,7 +287,7 @@ impl LemonadeProvider {
                     let verified = provider.identity.is_some();
                     #[cfg(not(target_os = "linux"))]
                     let verified = false;
-                    let expected = if !verified && let Some(profile) = &provider.profile {
+                    let expected = if !verified && let Some(profile) = &mut provider.profile {
                         Some(
                             profile
                                 .activate(session, &provider.client, &provider.model)

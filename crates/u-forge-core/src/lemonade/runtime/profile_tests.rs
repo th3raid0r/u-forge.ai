@@ -179,14 +179,16 @@ async fn writer_metadata(listener: &TcpListener) {
 }
 
 async fn no_registration(listener: &TcpListener, name: &str) {
-    reply(
-        listener,
-        &format!("/v1/models/user.{name}"),
-        "404 Not Found",
-        "{}",
-        0,
-    )
-    .await;
+    for namespace in ["user", "extra", "builtin"] {
+        reply(
+            listener,
+            &format!("/v1/models/{namespace}.{name}"),
+            "404 Not Found",
+            "{}",
+            0,
+        )
+        .await;
+    }
 }
 
 #[tokio::test]

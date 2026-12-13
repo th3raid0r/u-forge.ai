@@ -221,25 +221,88 @@ async fn ordinary_alias(client: &LemonadeHttpClient, name: &str) -> Option<(Stri
 #[derive(serde::Deserialize)]
 struct Registration {
     id: String,
+    source: Option<String>,
     recipe: String,
     checkpoint: String,
     downloaded: bool,
 }
 
-/// Resolve a registry key, not just a matching suffix or checkpoint. A
-/// qualified built-in always uses the bare cache key; its public id is
-/// qualified only when another registration shadows it. A winning user
-/// registration instead has a qualified key and a bare public id.
-async fn registration(client: &LemonadeHttpClient, target: &str) -> Option<(String, Registration)> {
-    if let Some(bare) = target.strip_prefix("builtin.") {
-        let row: Registration = client.get_model_json(target).await.ok()?;
-        return (!bare.is_empty() && (row.id == bare || row.id == target))
-            .then(|| (bare.to_owned(), row));
+/// canonical_id.h and models/entry_identity.cpp in the pinned server.
+/// A qualified lookup selects one source even when another owns the bare
+/// name. On an unqualified lookup the returned public id must prove a win.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Registered,
+    Imported,
+    Builtin,
+}
+
+impl Source {
+    const PRECEDENCE: [Self; 3] = [Self::Registered, Self::Imported, Self::Builtin];
+
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Registered => "user.",
+            Self::Imported => "extra.",
+            Self::Builtin => "builtin.",
+        }
     }
-    let public = target.strip_prefix("user.").unwrap_or(target);
-    let canonical = format!("user.{public}");
-    let row: Registration = client.get_model_json(&canonical).await.ok()?;
-    (!public.is_empty() && row.id == public).then_some((canonical, row))
+}
+
+pub(super) struct ResolvedAlias {
+    pub wire: String,
+    pub public: String,
+    pub recipe: String,
+    pub checkpoint: String,
+}
+
+async fn registration(client: &LemonadeHttpClient, target: &str) -> Option<ResolvedAlias> {
+    let explicit = Source::PRECEDENCE
+        .into_iter()
+        .find(|s| target.starts_with(s.prefix()));
+    let bare = explicit.map_or(target, |s| &target[s.prefix().len()..]);
+    if bare.trim().is_empty() {
+        return None;
+    }
+    for source in Source::PRECEDENCE {
+        if explicit.is_some_and(|selected| selected != source) {
+            continue;
+        }
+        let qualified = format!("{}{bare}", source.prefix());
+        // Only absence permits trying the next registration. An unavailable
+        // or malformed winner is not evidence that a lower source won.
+        let Some(row) = client
+            .get_model_json::<Registration>(&qualified)
+            .await
+            .ok()?
+        else {
+            continue;
+        };
+        let shadowed = explicit.is_some() && source != Source::Registered && row.id == qualified;
+        // ScanCatalog entries are local GGUFs, not arbitrary models
+        // with an extra.*-looking id (see models/scan_catalog.h).
+        let imported =
+            row.source.as_deref() == Some("extra_models_dir") && row.recipe == "llamacpp";
+        if (row.id != bare && !shadowed)
+            || !row.downloaded
+            || row.recipe.trim().is_empty()
+            || row.checkpoint.trim().is_empty()
+            || (source == Source::Imported && !imported)
+        {
+            return None;
+        }
+        return Some(ResolvedAlias {
+            wire: if source == Source::Builtin {
+                bare.to_owned()
+            } else {
+                qualified
+            },
+            public: row.id,
+            recipe: row.recipe,
+            checkpoint: row.checkpoint,
+        });
+    }
+    None
 }
 
 pub(super) async fn ordinary_registration(
@@ -248,14 +311,21 @@ pub(super) async fn ordinary_registration(
     recipe: &str,
     checkpoint: &str,
 ) -> Option<(String, String)> {
-    let (canonical, model) = registration(client, target).await?;
-    (model.downloaded && model.recipe == recipe && model.checkpoint == checkpoint)
-        .then_some((canonical, model.id))
+    let model = registration(client, target).await?;
+    (model.recipe == recipe && model.checkpoint == checkpoint).then_some((model.wire, model.public))
 }
 
-/// A selected profile has already resolved its expected wire name. Direct
-/// requests lack that catalog evidence. Only a different reply name needs
-/// metadata, still inside the exchange holding the serving grant.
+/// The alias list and the concrete registration must agree. Neither a
+/// suffix nor the server's response to our POST is registration evidence.
+pub(super) async fn resolve_alias(
+    client: &LemonadeHttpClient,
+    name: &str,
+) -> Option<ResolvedAlias> {
+    let (target, recipe) = ordinary_alias(client, name).await?;
+    let model = registration(client, &target).await?;
+    (model.recipe == recipe).then_some(model)
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum ReplyName<'a> {
     Exact(&'a str),
@@ -263,36 +333,16 @@ pub(super) enum ReplyName<'a> {
 }
 
 impl ReplyName<'_> {
-    pub(super) async fn matches(self, reported: &str, ack: Option<&serde_json::Value>) -> bool {
-        let (client, requested) = match self {
-            Self::Exact(expected) => return reported == expected,
-            Self::Direct(_, requested) if reported == requested => return true,
-            Self::Direct(client, requested) => (client, requested),
-        };
-        let Some((target, recipe)) = ordinary_alias(client, requested).await else {
-            return false;
-        };
-        let (canonical, row) = match registration(client, &target).await {
-            Some(registration) => registration,
-            None if !target.starts_with("builtin.") && !target.starts_with("user.") => {
-                // No selected checkpoint: verify even an unqualified target
-                // against its own model row, not the alias copy or reply.
-                let Ok(row) = client.get_model_json::<Registration>(&target).await else {
-                    return false;
-                };
-                if row.id != target {
-                    return false;
-                }
-                (target, row)
+    async fn matches(self, reported: &str) -> bool {
+        match self {
+            Self::Exact(expected) => reported == expected,
+            Self::Direct(client, requested) => {
+                reported == requested
+                    || resolve_alias(client, requested)
+                        .await
+                        .is_some_and(|alias| alias.wire == reported)
             }
-            None => return false,
-        };
-        reported == canonical
-            && row.downloaded
-            && row.recipe == recipe
-            && !row.checkpoint.is_empty()
-            && ack
-                .is_none_or(|body| body["recipe"] == recipe && body["checkpoint"] == row.checkpoint)
+        }
     }
 }
 
@@ -425,7 +475,7 @@ pub(super) async fn validate_load_refusal(
                     | (409, "router_residency_conflict" | "slots_pinned_error")
                     | (400, "model_load_refused")
             )
-            && model.matches(&error.requested_model, None).await,
+            && model.matches(&error.requested_model).await,
         "Unverified Lemonade load refusal"
     );
     Ok(format!("Lemonade load refused ({status} {})", error.code))

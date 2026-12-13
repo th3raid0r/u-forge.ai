@@ -1265,17 +1265,25 @@ async fn verified_alias_correlates_explicit_and_automatic_loads_without_changing
 }
 
 #[tokio::test]
-async fn qualified_builtin_alias_verifies_the_public_health_row_and_bare_reply_key() {
+async fn qualified_alias_uses_the_exact_registration_and_its_public_health_row() {
     let _guard = SHARED_OWNER_TEST.lock().await;
     let service = Service::new().await;
     let rank = service
         .queue(Capability::Reranking, "rank", "llamacpp")
         .await;
     let bare = "bge-reranker-v2-m3-GGUF";
-    let target = format!("builtin.{bare}");
-    // A shadowed built-in keeps its qualified name in health, but both
-    // registrations have the bare cache key on the alias load route.
-    for public in [bare, &target] {
+    // A shadowed model keeps its qualified id in health. On the wire,
+    // only built-ins use the bare cache key, regardless of shadowing.
+    let builtin = format!("builtin.{bare}");
+    let extra = format!("extra.{bare}");
+    let user = format!("user.{bare}");
+    for (target, public, wire, source) in [
+        (&builtin, bare, bare, "huggingface"),
+        (&builtin, builtin.as_str(), bare, "huggingface"),
+        (&extra, bare, extra.as_str(), "extra_models_dir"),
+        (&extra, extra.as_str(), extra.as_str(), "extra_models_dir"),
+        (&user, bare, user.as_str(), "huggingface"),
+    ] {
         for warm in [false, true] {
             let job = rank.submit_rerank("term", vec!["doc".into()], None);
             let models = if warm {
@@ -1292,17 +1300,19 @@ async fn qualified_builtin_alias_verifies_the_public_health_row_and_bare_reply_k
                 .await
                 .reply(json!({"all_models_loaded":models}))
                 .await;
-            service.alias("rank", &target).await;
-            service.registration(&target, public).await;
+            service.alias("rank", target).await;
+            service.next(&format!("GET /v1/models/{target}")).await.reply(json!({
+                "id":public,"recipe":"llamacpp","downloaded":true,"checkpoint":"weights","source":source
+            })).await;
             if !warm {
                 let load = service.next("POST /v1/load").await;
                 assert_eq!(load.body["model_name"], "rank");
-                load.loaded(bare, "llamacpp").await;
+                load.loaded(wire, "llamacpp").await;
             }
             let request = service.next("POST /v1/rerank").await;
             assert_eq!(request.body["model"], "rank");
             if warm {
-                request.pinned(bare).await;
+                request.pinned(wire).await;
                 assert!(matches!(
                     job.await,
                     Err(InferenceError::CapabilityUnavailable { .. })
@@ -1319,42 +1329,202 @@ async fn qualified_builtin_alias_verifies_the_public_health_row_and_bare_reply_k
 }
 
 #[tokio::test]
+async fn selected_embedding_does_not_follow_alias_to_another_recipe() {
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    let service = Service::new().await;
+    let selected = SelectedModel {
+        model_id: "embed".into(),
+        recipe: "llamacpp".into(),
+        backend: Some("cpu".into()),
+        checkpoint: "weights".into(),
+        quality_tier: QualityTier::Standard,
+        load_opts: ModelLoadOptions {
+            ctx_size: Some(2048),
+            ..Default::default()
+        },
+        tool_capable: false,
+        reasoning_capable: false,
+        max_context_window: None,
+        diagnostics: Vec::new(),
+    };
+    let build = ProviderFactory::build_with_connection(
+        &selected,
+        Capability::Embedding,
+        service.connection(),
+        1,
+        None,
+        &[],
+    );
+    let (result, ()) = tokio::join!(build, async {
+        service
+            .next("GET /v1/health")
+            .await
+            .reply(json!({"all_models_loaded":[]}))
+            .await;
+        service
+            .next("GET /internal/aliases")
+            .await
+            .reply(json!({"aliases":[
+                {"alias":"embed","target":"user.Embed","recipe":"flm","downloaded":true}
+            ]}))
+            .await;
+        service
+            .next("GET /v1/models/user.Embed")
+            .await
+            .reply(json!({
+                "id":"Embed","recipe":"flm","checkpoint":"weights","downloaded":true
+            }))
+            .await;
+    });
+    assert!(matches!(
+        result.err().unwrap().downcast_ref::<InferenceError>(),
+        Some(InferenceError::CapabilityUnavailable { .. })
+    ));
+    service.unrelated_batch().await;
+}
+
+#[tokio::test]
 async fn direct_embedding_alias_correlates_load_probe_and_later_automatic_refusal() {
+    direct_alias_round_trip(
+        "nomic-embed-text-v1-GGUF",
+        "llamacpp",
+        "builtin",
+        "nomic-embed-text-v1-GGUF",
+        "nomic-ai/nomic-embed-text-v1-GGUF:Q8_0",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn direct_alias_flm_load_and_automatic_refusal_settle() {
+    direct_alias_round_trip(
+        "embed-gemma-300m-FLM",
+        "flm",
+        "builtin",
+        "embed-gemma-300m-FLM",
+        "embed-gemma:300m",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn direct_alias_import_load_and_automatic_refusal_settle() {
+    direct_alias_round_trip(
+        "LocalEmbed",
+        "llamacpp",
+        "extra",
+        "extra.LocalEmbed",
+        "/models/embeddings/LocalEmbed.gguf",
+    )
+    .await;
+}
+
+async fn direct_alias_round_trip(
+    target: &str,
+    recipe: &str,
+    source: &str,
+    wire: &str,
+    checkpoint: &str,
+) {
     use crate::{EmbeddingProvider, LemonadeProvider};
     let _guard = SHARED_OWNER_TEST.lock().await;
     let service = Service::new().await;
     let url = format!("http://{}/v1", service.0.local_addr().unwrap());
-    let target = "nomic-embed-text-v1-GGUF";
-    let resolve = async || {
-        service.alias("embed", target).await;
-        service
-            .next(&format!("GET /v1/models/user.{target}"))
-            .await
-            .reply_status("404 Not Found", json!({}))
-            .await;
-        service.registration(target, target).await;
+    let origin = if source == "extra" {
+        "extra_models_dir"
+    } else {
+        "huggingface"
     };
-    let opts = ModelLoadOptions::default();
-    let (provider, ()) = tokio::join!(
-        LemonadeProvider::new_with_load(&url, "embed", &opts, &[]),
-        async {
-            let load = service.next("POST /v1/load").await;
-            assert_eq!(load.body, json!({"model_name":"embed"}));
-            load.loaded(target, "llamacpp").await;
-            resolve().await;
-            let probe = service.next("POST /v1/embeddings").await;
-            assert_eq!(probe.body["model"], "embed");
-            probe.vector(target, 1.0).await;
+    let metadata = async |alias: &str| {
+        service
+            .next("GET /internal/aliases")
+            .await
+            .reply(json!({"aliases":[
+                {"alias":alias,"target":target,"recipe":recipe,"downloaded":true}
+            ]}))
+            .await;
+        for namespace in ["user", "extra", "builtin"] {
+            let name = format!("{namespace}.{target}");
+            let request = service.next(&format!("GET /v1/models/{name}")).await;
+            if namespace == source {
+                request
+                    .reply(json!({
+                        "id":target, "recipe":recipe, "checkpoint":checkpoint,
+                        "downloaded":true, "source":origin
+                    }))
+                    .await;
+                break;
+            }
+            request
+                .reply_status(
+                    "404 Not Found",
+                    json!({"error":{
+                        "message":"Model not found", "param":"model", "requested_model":name,
+                        "type":"model_not_found", "code":"model_not_found"
+                    }}),
+                )
+                .await;
         }
-    );
-    assert_eq!(provider.unwrap().dimensions().unwrap(), 1);
-    service.unrelated_batch().await;
+    };
+    // Reproduce the cold loads, then force the suffix to disagree with the
+    // target in both directions, with options that affect the request.
+    let options = ModelLoadOptions {
+        ctx_size: Some(2048),
+        llamacpp_backend: Some("cpu".into()),
+        llamacpp_args: Some("--threads 4".into()),
+        ..Default::default()
+    };
+    let (alias, expected) = if recipe == "flm" {
+        ("embed", json!({"model_name":"embed", "ctx_size":2048}))
+    } else {
+        (
+            "embed-FLM",
+            json!({"model_name":"embed-FLM","ctx_size":2048,
+            "llamacpp_backend":"cpu","llamacpp_args":"--threads 4 --ubatch-size 2048"}),
+        )
+    };
+    for (name, opts, payload) in [
+        (
+            "embed",
+            ModelLoadOptions::default(),
+            json!({"model_name":"embed"}),
+        ),
+        (alias, options, expected),
+    ] {
+        let infer = async {
+            let provider = LemonadeProvider::new_with_load(&url, name, &opts, &[])
+                .await
+                .unwrap();
+            assert_eq!(provider.dimensions().unwrap(), 1);
+            assert_eq!(
+                provider.embed_batch(vec!["tail".into()]).await.unwrap(),
+                vec![vec![1.0]]
+            );
+        };
+        let serve = async {
+            metadata(name).await;
+            // No additional discovery per batch. Reconcile each load anyway.
+            for text in ["dimension probe", "tail"] {
+                let load = service.next("POST /v1/load").await;
+                assert_eq!(load.body, payload);
+                load.reply(json!({
+                    "status":"success", "model_name":wire, "recipe":recipe, "checkpoint":checkpoint
+                }))
+                .await;
+                let request = service.next("POST /v1/embeddings").await;
+                assert_eq!(request.body, json!({"model":name,"input":[text]}));
+                request.vector(wire, 1.0).await;
+            }
+        };
+        tokio::join!(infer, serve);
+        service.unrelated_batch().await;
+    }
 
     let (failed, ()) = tokio::join!(LemonadeProvider::new(&url, "embed"), async {
         let probe = service.next("POST /v1/embeddings").await;
         assert_eq!(probe.body["model"], "embed");
-        probe.pinned(target).await;
-        resolve().await;
+        probe.pinned(wire).await;
+        metadata("embed").await;
     });
     assert!(matches!(
         failed.err().unwrap().downcast_ref::<InferenceError>(),
@@ -1366,17 +1536,13 @@ async fn direct_embedding_alias_correlates_load_probe_and_later_automatic_refusa
         service
             .next("POST /v1/embeddings")
             .await
-            .vector(target, 1.0)
+            .vector(wire, 1.0)
             .await;
     });
     let provider = provider.unwrap();
     let (failed, ()) = tokio::join!(provider.embed_batch(vec!["next".into()]), async {
-        service
-            .next("POST /v1/embeddings")
-            .await
-            .pinned(target)
-            .await;
-        resolve().await;
+        service.next("POST /v1/embeddings").await.pinned(wire).await;
+        metadata("embed").await;
     });
     assert!(matches!(
         failed.unwrap_err().downcast_ref::<InferenceError>(),
@@ -1407,6 +1573,7 @@ async fn exact_direct_loads_need_no_alias_round_trip_per_batch() {
         }
     };
     let serve = async {
+        service.no_alias().await;
         for text in ["dimension probe", "tail", "tail"] {
             service
                 .next("POST /v1/load")
@@ -1433,20 +1600,20 @@ async fn direct_rerank_alias_correlates_explicit_and_automatic_activation() {
     };
     let opts = ModelLoadOptions::default();
     let (loaded, ()) = tokio::join!(rank.load(&opts, &[]), async {
+        resolve().await;
         let request = service.next("POST /v1/load").await;
         assert_eq!(request.body["model_name"], "rank");
         request.loaded("user.Ranker", "llamacpp").await;
-        resolve().await;
     });
     loaded.unwrap();
     service.unrelated_batch().await;
     let (refused, ()) = tokio::join!(rank.load(&opts, &[]), async {
+        resolve().await;
         service
             .next("POST /v1/load")
             .await
             .pinned("user.Ranker")
             .await;
-        resolve().await;
     });
     assert!(matches!(
         refused.unwrap_err().downcast_ref::<InferenceError>(),
