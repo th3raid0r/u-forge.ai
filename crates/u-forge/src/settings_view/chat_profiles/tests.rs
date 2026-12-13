@@ -50,7 +50,6 @@ fn open<'a>(
     Entity<SettingsView>,
     &'a mut VisualTestContext,
 ) {
-    cx.update(UiTheme::init);
     std::fs::write(
         path,
         r#"[lemonade]
@@ -65,6 +64,19 @@ model = "keep"
 "#,
     )
     .unwrap();
+    open_existing(cx, server, path)
+}
+
+fn open_existing<'a>(
+    cx: &'a mut TestAppContext,
+    server: &FakeLemonade,
+    path: &std::path::Path,
+) -> (
+    Entity<AppView>,
+    Entity<SettingsView>,
+    &'a mut VisualTestContext,
+) {
+    cx.update(UiTheme::init);
     let mut config = AppConfig::load(path).unwrap();
     config.storage.db_path = path.with_extension("db");
     let graph = Arc::new(KnowledgeGraph::with_storage_config(&config.storage).unwrap());
@@ -132,6 +144,97 @@ fn preview_apply_and_save_reopen_the_exact_preference(cx: &mut TestAppContext) {
     assert_eq!(restarted.chat.npu.model.as_deref(), Some("keep"));
     assert_eq!(restarted.manual_routing_preference, None);
     assert!(app.read_with(cx, |app, _| app.settings_view.is_some()));
+}
+
+#[gpui::test]
+fn recovered_inventory_uses_first_startup_policy_for_preview_and_save(cx: &mut TestAppContext) {
+    use u_forge_core::lemonade::ModelSelector;
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    std::fs::write(
+        &path,
+        "[lemonade]\nhardware_profile_initialized = false\n[models]\ndefault_gpu_runtime = \"vulkan\"\n",
+    )
+    .unwrap();
+    let server = FakeLemonade::configured();
+    server.respond("/v1/system-info", None);
+    let (_, settings, cx) = open_existing(cx, &server, &path);
+    assert!(cx.debug_bounds("chat-exact").is_none());
+    let before = std::fs::read(&path).unwrap();
+    let recover = |cpu_state| {
+        server.respond(
+            "/v1/system-info",
+            Some(serde_json::json!({
+                "devices": {
+                    "cpu": {"available": true},
+                    "nvidia_gpu": [{"available": true}]
+                },
+                "recipes": {"llamacpp": {"backends": {
+                    "cpu": {"state": cpu_state, "devices": ["cpu"]},
+                    "cuda": {"state": "installed", "devices": ["nvidia_gpu"]}
+                }}}
+            })),
+        );
+    };
+
+    // Only exact installed CPU can force this GGUF off CUDA.
+    recover("installed");
+    click(cx, "refresh-chat-profiles");
+    click(cx, "chat-saver");
+    recover("update_available");
+    click(cx, "refresh-chat-profiles");
+    settings.read_with(cx, |view, _| {
+        let catalog = view.chooser.catalog.as_ref().unwrap();
+        assert_eq!(view.draft.chat.preferred_device, ChatDevice::Cpu);
+        assert_eq!(
+            view.draft.models.default_gpu_runtime,
+            GpuRuntimePreference::Vulkan
+        );
+        let mut startup = view.draft.clone();
+        assert!(startup.initialize_hardware_profile(catalog));
+        assert_eq!(
+            startup.models.default_gpu_runtime,
+            GpuRuntimePreference::Vendor
+        );
+        let picker = ModelSelector::new(catalog, &startup.models, &startup.embedding)
+            .chat_picker_models(&startup.chat.preferred_device);
+        assert_eq!(picker[0].backend.as_deref(), Some("cuda"));
+        assert_eq!(Some(&picker[0].model_id), startup.chat.cpu.model.as_ref());
+        assert_eq!(
+            view.chat_choices().unwrap().choices(),
+            ChatProfiles::from_catalog(catalog, &startup).choices()
+        );
+
+        // An already initialized profile keeps an explicit Vulkan preference.
+        startup.models.default_gpu_runtime = GpuRuntimePreference::Vulkan;
+        let initialized = ChatProfiles::from_catalog(catalog, &startup);
+        assert_eq!(
+            initialized
+                .recommend(PowerSaver, &startup.chat)
+                .unwrap()
+                .device(),
+            ChatDevice::Cpu
+        );
+    });
+    assert!(cx.debug_bounds("chat-saver").is_none());
+    assert!(cx.debug_bounds("chat-performance").is_some());
+    click(cx, "settings-save");
+    assert!(settings.read_with(cx, |view, _| view.is_dirty()
+        && view.status.as_deref().unwrap().contains("expired")));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+
+    recover("installed");
+    click(cx, "refresh-chat-profiles");
+    click(cx, "settings-save");
+    let saved = AppConfig::load(&path).unwrap();
+    assert!(saved.lemonade.hardware_profile_initialized);
+    assert_eq!(
+        saved.models.default_gpu_runtime,
+        GpuRuntimePreference::Vendor
+    );
+    assert_eq!(saved.chat.preferred_device, ChatDevice::Cpu);
+    assert_eq!(saved.chat.cpu.model.as_deref(), Some("Gemma-4-E4B-it-GGUF"));
 }
 
 #[gpui::test]

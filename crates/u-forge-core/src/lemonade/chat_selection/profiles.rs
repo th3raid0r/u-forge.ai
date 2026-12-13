@@ -39,7 +39,12 @@ pub struct ChatProfiles(Vec<ChatProfile>);
 
 impl ChatProfiles {
     pub fn from_catalog(catalog: &LemonadeServerCatalog, config: &AppConfig) -> Self {
-        let selector = ModelSelector::new(catalog, &config.models, &config.embedding);
+        // A refresh can be the first successful system-info observation.
+        // Match startup's one-time GPU policy for both preview and Save
+        // without initializing the draft or persisting anything here.
+        let mut effective = config.clone();
+        effective.initialize_hardware_profile(catalog);
+        let selector = ModelSelector::new(catalog, &effective.models, &effective.embedding);
         let topology = catalog.topology();
         let mut profiles = Vec::new();
         // Resolve both ways, as at startup. An installed GPU must not hide
