@@ -14,7 +14,9 @@ use std::{
 use gpui::TestAppContext;
 use parking_lot::Mutex;
 use tempfile::TempDir;
-use u_forge_core::{AppConfig, KnowledgeGraph, lemonade::LemonadeConnection};
+use u_forge_core::{
+    AppConfig, KnowledgeGraph, ObjectBuilder, SchemaDefinition, lemonade::LemonadeConnection,
+};
 
 use crate::{
     AppView, UiTheme,
@@ -390,6 +392,88 @@ fn event_index(timeline: &StartupTimeline, phase: &str) -> usize {
         .unwrap_or_else(|| panic!("startup event {phase:?} was not recorded"))
 }
 
+#[test]
+fn desktop_reopen_rejects_the_same_write_as_core_without_changing_schemas() {
+    let temp = TempDir::new().unwrap();
+    let timeline = StartupTimeline::default();
+    let config = load_test_config(temp.path(), true, &timeline);
+    let graph = KnowledgeGraph::new(&config.storage.db_path).unwrap();
+    let manager = graph.get_schema_manager();
+    manager
+        .save_schema(&SchemaDefinition::create_default())
+        .unwrap();
+    manager
+        .save_schema(&SchemaDefinition::new(
+            "world".into(),
+            "1".into(),
+            String::new(),
+        ))
+        .unwrap();
+    drop(manager);
+    drop(graph);
+
+    let invalid = ObjectBuilder::character("Hardin".into())
+        .with_property("undeclared".into(), "value".into())
+        .build();
+    let core = KnowledgeGraph::new(&config.storage.db_path).unwrap();
+    let expected = core.add_object(invalid.clone()).unwrap_err().to_string();
+    assert!(expected.contains("undeclared"), "{expected}");
+    drop(core);
+
+    let prepared = prepare_app(&config, &timeline).unwrap();
+    assert_eq!(
+        prepared.graph.add_object(invalid).unwrap_err().to_string(),
+        expected
+    );
+    assert_eq!(prepared.graph.list_schemas().unwrap(), ["default", "world"]);
+    assert!(prepared.schema_manager.is_valid_object_type("character"));
+}
+
+#[test]
+fn desktop_reopen_preserves_schema_less_world() {
+    let temp = TempDir::new().unwrap();
+    let timeline = StartupTimeline::default();
+    let config = load_test_config(temp.path(), false, &timeline);
+    drop(KnowledgeGraph::new(&config.storage.db_path).unwrap());
+
+    let prepared = prepare_app(&config, &timeline).unwrap();
+    assert!(prepared.graph.list_schemas().unwrap().is_empty());
+    ObjectBuilder::custom("oath".into(), "Promise".into())
+        .with_property("undeclared".into(), "value".into())
+        .add_to_graph(&prepared.graph)
+        .unwrap();
+}
+
+#[test]
+fn desktop_reopen_fails_before_snapshot_on_malformed_schema() {
+    let temp = TempDir::new().unwrap();
+    let timeline = StartupTimeline::default();
+    let config = load_test_config(temp.path(), true, &timeline);
+    drop(KnowledgeGraph::new(&config.storage.db_path).unwrap());
+    let conn = rusqlite::Connection::open(config.storage.db_path.join("knowledge.db")).unwrap();
+    conn.execute(
+        "INSERT INTO schemas (name, definition) VALUES ('world', '{')",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+
+    let error = prepare_app(&config, &timeline)
+        .err()
+        .expect("must reject broken schema");
+    let message = error.to_string();
+    assert!(
+        message.contains("world") && message.contains("repair or restore"),
+        "{message}"
+    );
+    assert!(
+        !timeline
+            .events()
+            .iter()
+            .any(|event| event.phase == "graph_snapshot_build")
+    );
+}
+
 #[gpui::test]
 fn fresh_start_measures_until_setup_is_painted(cx: &mut TestAppContext) {
     cx.update(UiTheme::init);
@@ -401,7 +485,7 @@ fn fresh_start_measures_until_setup_is_painted(cx: &mut TestAppContext) {
         let _phase = timeline.phase("tokio_runtime_create");
         Arc::new(tokio::runtime::Runtime::new().unwrap())
     };
-    let prepared = prepare_app(&config, &runtime, &timeline).unwrap();
+    let prepared = prepare_app(&config, &timeline).unwrap();
     let data_file = config.data.import_file.clone();
     let schema_dir = config.data.schema_dir.clone();
     let connection = server.connection();
@@ -440,13 +524,15 @@ fn configured_start_measures_metadata_before_activation(cx: &mut TestAppContext)
     let temp = TempDir::new().unwrap();
     let server = FakeLemonade::configured();
 
-    // Pre-existing config, graph DB, schema cache, and chat DB are fixture setup,
+    // Pre-existing config, graph DB, persisted schema, and chat DB are fixture setup,
     // deliberately outside the measured interval.
     let preseed_timeline = StartupTimeline::new(StartupScenario::Normal);
     let preseed_config = load_test_config(temp.path(), true, &preseed_timeline);
-    let preseed_runtime = Arc::new(tokio::runtime::Runtime::new().unwrap());
-    drop(prepare_app(&preseed_config, &preseed_runtime, &preseed_timeline).unwrap());
-    drop(KnowledgeGraph::with_storage_config(&preseed_config.storage).unwrap());
+    KnowledgeGraph::with_storage_config(&preseed_config.storage)
+        .unwrap()
+        .get_schema_manager()
+        .save_schema(&SchemaDefinition::create_default())
+        .unwrap();
     drop(ChatHistoryStore::open(&preseed_config.storage.db_path).unwrap());
 
     let timeline = StartupTimeline::new(StartupScenario::Configured);
@@ -455,7 +541,7 @@ fn configured_start_measures_metadata_before_activation(cx: &mut TestAppContext)
         let _phase = timeline.phase("tokio_runtime_create");
         Arc::new(tokio::runtime::Runtime::new().unwrap())
     };
-    let prepared = prepare_app(&config, &runtime, &timeline).unwrap();
+    let prepared = prepare_app(&config, &timeline).unwrap();
     let data_file = config.data.import_file.clone();
     let schema_dir = config.data.schema_dir.clone();
     let connection = server.connection();
