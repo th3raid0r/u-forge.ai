@@ -83,6 +83,7 @@ help:
 	@printf '%s\n' '  make test-owned-embedding        Run private cached CPU embedding proof (see BUILD.md)'
 	@printf '%s\n' '  make test-owned-vulkan-chat      Run cached Strix Halo Vulkan chat proof (see BUILD.md)'
 	@printf '%s\n' '  make test-owned-vulkan-fixtures  Test Vulkan evidence rejection offline'
+	@printf '%s\n' '  make test-desktop-cpu-search     Run the private staged desktop Rig search proof'
 	@printf '%s\n' '  make test-desktop-cpu-chat       Run private cached desktop CPU routing proof (see BUILD.md)'
 	@printf '%s\n' '  make test-desktop-cpu-embedding  Run the combined private cached desktop CPU proof'
 	@printf '%s\n' '  make test-native-cpu-turn-seam  Test staged CPU chat and tool/search framing offline'
@@ -141,6 +142,10 @@ test-desktop-cpu-chat:
 	$(call run_tests,desktop private CPU chat,bash scripts/test-desktop-cpu-chat.sh $(CARGO) test --offline --locked -p u-forge-core -p u-forge --lib desktop_native_cpu_chat -- --ignored --test-threads=1)
 	$(call run_tests,first-send routing rejection,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --lib lemonade::chat::direct_admission::tests::policy)
 	$(call run_tests,legacy desktop startup,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge --lib startup_tests:: -- --test-threads=1)
+
+.PHONY: test-desktop-cpu-search
+test-desktop-cpu-search:
+	$(call run_tests,desktop private staged CPU search,bash scripts/test-desktop-cpu-chat.sh $(CARGO) test --offline --locked -p u-forge --lib desktop_staged_cpu_search -- --ignored --test-threads=1)
 
 .PHONY: test-desktop-cpu-embedding
 test-desktop-cpu-embedding: test-isolated-retirement

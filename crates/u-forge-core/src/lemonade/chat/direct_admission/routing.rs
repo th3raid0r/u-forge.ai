@@ -16,6 +16,7 @@ pub(in crate::lemonade) struct OwnedChatRouting {
     policy: RoutingActivation,
     target: RouteTarget,
     generation: ProfileGeneration,
+    retirement: CancellationToken,
     // Retire notification driving when the last owner drops. The task itself
     // only borrows this owner weakly, including while waiting for a signal.
     _updates: tokio::task::AbortHandle,
@@ -34,6 +35,7 @@ enum CommitAborted {
 
 impl Drop for OwnedChatRouting {
     fn drop(&mut self) {
+        self.retirement.cancel();
         self._updates.abort();
     }
 }
@@ -93,6 +95,7 @@ impl OwnedChatRouting {
                 policy,
                 target,
                 generation,
+                retirement: CancellationToken::new(),
                 _updates: updates.abort_handle(),
             }
         }))
@@ -156,6 +159,7 @@ impl OwnedChatRouting {
 
     pub(in crate::lemonade) fn detach(&self) {
         self.policy.detach();
+        self.retirement.cancel();
     }
 
     pub(in crate::lemonade) fn control(&self) -> RoutingControl {
@@ -168,6 +172,19 @@ impl OwnedChatRouting {
         generation: ProfileGeneration,
     ) -> crate::routing_activation::FixedCompanion {
         self.policy.fixed_companion(target, generation)
+    }
+
+    pub(in crate::lemonade) fn prepare_native_search(
+        &self,
+    ) -> InferenceResult<awaited_search::rig_bridge::StagedNativeSearch> {
+        let prepared = self.policy.try_prepare(None).map_err(blocked)?;
+        Ok(
+            awaited_search::rig_bridge::StagedNativeSearch::for_active_cpu(
+                self.route.clone(),
+                prepared,
+                self.retirement.clone(),
+            ),
+        )
     }
 
     pub(in crate::lemonade) fn start_run(

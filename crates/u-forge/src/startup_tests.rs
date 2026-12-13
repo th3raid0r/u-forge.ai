@@ -419,7 +419,15 @@ fn configured_start_measures_metadata_before_activation(cx: &mut TestAppContext)
         "Lemonade connected — capabilities discovered"
     );
     assert!(timeline.contains(StartupMilestone::LemonadeMetadataReady));
-    assert!(!cx.read(|app| view.read(app).setup_open));
+    cx.read(|app| {
+        let view = view.read(app);
+        assert!(!view.setup_open);
+        let staged = view.start_staged_cpu_search(
+            "Find a harbor".into(),
+            u_forge_core::queue::CancellationToken::new(),
+        );
+        assert!(matches!(staged, Err(error) if error.to_string().contains("unsupported")));
+    });
     assert!(
         event_index(&timeline, StartupMilestone::LemonadeMetadataReady.as_str())
             < event_index(&timeline, "standard_inference_queue_build")

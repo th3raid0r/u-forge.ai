@@ -149,6 +149,13 @@ impl CpuChat {
         }
     }
 
+    /// Stage one keyword-only Rig search on this exact active owner. This is
+    /// a separate action, not a consequence of a routing mode or chat send.
+    #[cfg(target_os = "linux")]
+    pub fn prepare_native_search(&self) -> InferenceResult<super::StagedNativeSearch> {
+        self.inner.prepare_native_search()
+    }
+
     pub async fn shutdown(&self) -> Result<()> {
         #[cfg(target_os = "linux")]
         {

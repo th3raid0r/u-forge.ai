@@ -52,12 +52,9 @@ impl StagedDirectChat {
                 lend: turn.permits_search(),
             },
             |_| async {
-                // Confirm the incumbent at the answer's first wire poll as
-                // well as during read-only resume preparation. Lost proof
-                // here means no POST, not an uncertain exchange to drain.
-                if !turn.permits_search()
-                    && let Err(error) = self.trust.check_before_output(proof)
-                {
+                // Confirm the incumbent at the first wire poll as well as
+                // during preparation. Lost proof here means no POST.
+                if let Err(error) = self.trust.check_before_output(proof) {
                     self.runtime.set_direct_profile(None);
                     return WireOutcome::TrustedCompletion(Err(InferenceError::provider(error)));
                 }

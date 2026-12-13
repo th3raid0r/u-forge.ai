@@ -8,8 +8,15 @@ use futures::{
     future::{BoxFuture, Shared},
 };
 use gpui::Context;
+#[cfg(target_os = "linux")]
+use u_forge_agent::{AgentParams, AgentRunRequest, GraphAgent};
+#[cfg(target_os = "linux")]
+use u_forge_core::{ReasoningPolicy, lemonade::ChatRunContext};
 use u_forge_core::{
-    lemonade::cpu_chat::{CpuChat, CpuChatLaunchError},
+    lemonade::{
+        ChatRunHandle,
+        cpu_chat::{CpuChat, CpuChatLaunchError},
+    },
     queue::CancellationToken,
 };
 
@@ -61,6 +68,68 @@ impl CpuLaunch {
 }
 
 impl AppView {
+    /// Explicit staging entry point; no UI action or ordinary chat path calls
+    /// this. One validated read-only search and answer, with keyword retrieval
+    /// only. No history, edits, preference changes, or provider fallback.
+    #[cfg(target_os = "linux")]
+    pub fn start_staged_cpu_search(
+        &self,
+        prompt: String,
+        cancellation: CancellationToken,
+    ) -> anyhow::Result<ChatRunHandle> {
+        cancellation.check_cancelled()?;
+        anyhow::ensure!(!prompt.trim().is_empty(), "A search prompt is required");
+        let owner = self.cpu_chat.as_ref().ok_or_else(|| {
+            anyhow::anyhow!(
+                "Staged CPU search unsupported: a verified native CPU session is not active"
+            )
+        })?;
+        let stage = owner.prepare_native_search()?;
+        let max_tool_turns = 2;
+        let params = AgentParams {
+            max_tokens: Some(96),
+            temperature: Some(0.0),
+            max_tool_turns,
+            budget: self
+                .state
+                .app_config
+                .chat
+                .agent
+                .reconcile(stage.context_tokens(), max_tool_turns)?,
+            ..AgentParams::default()
+        };
+        let model_id = stage.model().to_owned();
+        let _runtime = self.state.tokio_rt.enter();
+        GraphAgent::start_native_search(
+            self.state.graph.clone(),
+            stage,
+            "You help explore a world graph. Use keyword retrieval only. You cannot edit \
+             the graph; do not claim to have taken any action other than read-only search."
+                .into(),
+            AgentRunRequest {
+                model_id,
+                prompt,
+                history: Vec::new(),
+                reasoning: ReasoningPolicy::Disabled,
+                params,
+                context: ChatRunContext {
+                    gpu: None,
+                    profile: None,
+                    cancellation,
+                },
+            },
+        )
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn start_staged_cpu_search(
+        &self,
+        _prompt: String,
+        _cancellation: CancellationToken,
+    ) -> anyhow::Result<ChatRunHandle> {
+        anyhow::bail!("Staged CPU search unsupported on this platform")
+    }
+
     pub(super) fn uses_cpu_routing(&self) -> bool {
         self.state.app_config.manual_routing_preference.is_some()
     }
