@@ -141,6 +141,10 @@ retrying are disabled and your unsent text stays in the input. If discovery
 fails, use **Connect** to retry. Refreshing choices alone does not reconnect
 chat. Graph editing needs no chat model.
 
+Switching a GGUF between CPU and GPU requires unloading and reloading it.
+See [recipes and device selection](docs/lemonade-topology.md#recipes-and-device-selection)
+for how Lemonade handles multiple instances.
+
 ## Support u-forge
 
 If u-forge helps you build better worlds, you can support its continued
