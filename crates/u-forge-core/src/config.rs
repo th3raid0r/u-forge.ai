@@ -379,15 +379,15 @@ pub struct EmbeddingDeviceConfig {
     #[serde(default)]
     pub high_quality_embedding: bool,
 
-    /// Dispatch weight for the NPU worker.  Higher weight → preferred when idle.
+    /// Legacy NPU dispatch weight. Not a routing mode or permission to use a device.
     #[serde(default = "default_npu_weight")]
     pub npu_weight: u32,
 
-    /// Dispatch weight for the GPU embedding worker.
+    /// Legacy GPU dispatch weight. Ignored by manual retrieval.
     #[serde(default = "default_gpu_weight")]
     pub gpu_weight: u32,
 
-    /// Dispatch weight for the CPU embedding worker.
+    /// Legacy CPU dispatch weight. Ignored by manual retrieval.
     #[serde(default = "default_cpu_weight")]
     pub cpu_weight: u32,
 }
@@ -438,7 +438,7 @@ impl Default for RerankingConfig {
 /// "embed-gemma-300m-FLM"    = { ctx_size = 2048 }
 /// "bge-reranker-v2-m3-GGUF" = { ctx_size = 8192, batch_size = 512, ubatch_size = 512 }
 /// ```
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ModelLoadParams {
     /// Context window size in tokens passed to `POST /api/v1/load`.
@@ -1405,6 +1405,9 @@ impl AppConfig {
         if disk.manual_routing_preference != self.manual_routing_preference
             || disk.chat.routing_preference != self.chat.routing_preference
             || disk.chat.route_retrieval != self.chat.route_retrieval
+            || disk.models.load_params != self.models.load_params
+            || disk.lemonade.max_loaded_models != self.lemonade.max_loaded_models
+            || disk.embedding.native_cpu_standard_model != self.embedding.native_cpu_standard_model
             || disk.models.embedding_model_preferences != self.models.embedding_model_preferences
             || disk.models.high_quality_embedding_models
                 != self.models.high_quality_embedding_models
@@ -1935,7 +1938,7 @@ mod tests {
             let mut baseline = AppConfig::default();
             baseline.lemonade.hardware_profile_initialized = true;
             baseline.chat.routing_preference = mode;
-            for edit in 0..8 {
+            for edit in 0..14 {
                 std::fs::write(&path, toml::to_string(&baseline).unwrap()).unwrap();
                 let stale = AppConfig::load(&path).unwrap();
                 let mut other = stale.clone();
@@ -1947,7 +1950,21 @@ mod tests {
                     4 => other.chat.reasoning_control = ReasoningControl::Reload,
                     5 => other.embedding.high_quality_embedding = true,
                     6 => other.models.default_gpu_runtime = GpuRuntimePreference::Vulkan,
-                    _ => other.embedding.standard.llamacpp_device = LlamaCppDevice::Disabled,
+                    7 => other.embedding.standard.llamacpp_device = LlamaCppDevice::Disabled,
+                    8 => other.chat.route_retrieval = true,
+                    9 => other.models.embedding_model_preferences = vec!["replacement".into()],
+                    10 => other.embedding.gpu_weight = 777,
+                    11 => other.lemonade.max_loaded_models = 9,
+                    12 => other.embedding.native_cpu_standard_model = Some("keep".into()),
+                    _ => {
+                        other.models.load_params.insert(
+                            "custom".into(),
+                            ModelLoadParams {
+                                ctx_size: Some(2048),
+                                ..Default::default()
+                            },
+                        );
+                    }
                 }
                 stale.persist_settings(&other).unwrap();
                 let before = std::fs::read(&path).unwrap();

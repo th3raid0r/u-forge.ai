@@ -250,6 +250,16 @@ llamacpp_device = "gpu"
     .unwrap();
     cx.update(crate::UiTheme::init);
     let server = crate::startup_tests::FakeLemonade::configured();
+    server.respond(
+        "/v1/system-info",
+        Some(serde_json::json!({
+            "devices": {"cpu": {"available": true}, "nvidia_gpu": [{"available": true}]},
+            "recipes": {"llamacpp": {"backends": {
+                "cpu": {"state": "installed", "devices": ["cpu"]},
+                "cuda": {"state": "installed", "devices": ["nvidia_gpu"]}
+            }}}
+        })),
+    );
     let view = server.desktop(&path, cx);
     view.read_with(cx, |view, _| {
         assert!(view.world_import_ready());
@@ -259,10 +269,27 @@ llamacpp_device = "gpu"
         let status = view.state.retrieval_status.as_deref().unwrap();
         assert!(status.contains("Standard: GPU deferred"));
         assert!(status.contains("HQ indexing and search: GPU deferred"));
+        assert!(status.contains("Reranking: GPU deferred"));
     });
     for path in ["/v1/load", "/v1/embeddings", "/v1/rerank", "/v1/pull"] {
         assert_eq!(server.request_count(path), 0, "{path}");
     }
+
+    // Same confirmed hardware, different launch policy. Performance can
+    // register the GPU reranker but cannot infer a GPU vector-space proof.
+    let restart = tmp.path().join("performance.toml");
+    let profile = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("power_saver", "performance");
+    std::fs::write(&restart, profile).unwrap();
+    let performance = server.desktop(&restart, cx);
+    performance.read_with(cx, |view, _| {
+        let queue = view.state.inference_queue.as_ref().unwrap();
+        assert!(!queue.has_embedding() && queue.has_reranking());
+        let status = view.state.retrieval_status.as_deref().unwrap();
+        assert!(status.contains("Reranking: bge-reranker-v2-m3-GGUF on cuda"));
+        assert!(!status.contains("deferred"));
+    });
 }
 
 #[cfg(target_os = "linux")]
