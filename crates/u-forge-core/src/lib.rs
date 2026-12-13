@@ -706,35 +706,6 @@ impl KnowledgeGraph {
     pub fn list_schemas(&self) -> Result<Vec<String>> {
         self.schema_manager.list_schemas()
     }
-
-    /// Merge every persisted schema into one virtual definition.
-    ///
-    /// The agent consumes this structured form so bounded summaries select
-    /// whole object and edge records instead of slicing serialized text.
-    pub fn merged_schema_definition(&self) -> Result<Option<crate::schema::SchemaDefinition>> {
-        let names = self.storage.list_schemas()?;
-        if names.is_empty() {
-            return Ok(None);
-        }
-
-        // Merge all schemas into one virtual SchemaDefinition for the summary.
-        let mut merged = crate::schema::SchemaDefinition::new(
-            "merged".to_string(),
-            "0.0.0".to_string(),
-            String::new(),
-        );
-        for name in &names {
-            if let Ok(Some(schema)) = self.storage.get_schema(name) {
-                for (k, v) in schema.object_types {
-                    merged.object_types.insert(k, v);
-                }
-                for (k, v) in schema.edge_types {
-                    merged.edge_types.insert(k, v);
-                }
-            }
-        }
-        Ok(Some(merged))
-    }
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────

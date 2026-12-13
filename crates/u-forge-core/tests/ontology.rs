@@ -112,11 +112,42 @@ async fn collisions_keep_strict_bindings_and_unbound_import_precedence() {
     assert_eq!(api.schema_name.as_deref(), Some("imported_schemas"));
     assert_eq!(api.properties, json!({"replicas": 3.0}));
 
-    // Before cutover the Assistant's last-in-name-order merge disagrees
-    // with both the bound edit and the unbound create above.
-    let prompt = graph.merged_schema_definition().unwrap().unwrap();
-    assert_eq!(prompt.object_types["Service"].description, "zeta");
-    assert_eq!(prompt.edge_types["owned_by"].description, "zeta");
+    // The bounded prompt can represent every binding without overwriting
+    // the strict unbound selection, even when the last name sorts later.
+    assert_eq!(
+        ontology
+            .object_variants("Service")
+            .map(|s| s.schema.name.as_str())
+            .collect::<Vec<_>>(),
+        ["imported_schemas", "default", "alpha", "zeta"]
+    );
+    assert_eq!(
+        ontology.edge("owned_by").unwrap().definition.description,
+        "imported_schemas"
+    );
+}
+
+#[tokio::test]
+async fn reused_importer_selects_the_active_revision_once_per_file() {
+    let temp = TempDir::new().unwrap();
+    let graph = KnowledgeGraph::new(temp.path()).unwrap();
+    let mut import = DataIngestion::new(&graph);
+    let file = temp.path().join("services.jsonl");
+    for (name, field) in [("First", "capacity"), ("Second", "latency")] {
+        graph
+            .get_schema_manager()
+            .save_schema(&services("ops", field))
+            .unwrap();
+        let row = json!({
+            "entitytype": "node", "id": "00000000-0000-0000-0000-000000000001",
+            "nodetype": "Service", "properties": {"name": name, (field): "5"}
+        });
+        std::fs::write(&file, row.to_string()).unwrap();
+        import.import_json_data(&file).await.unwrap();
+        let stored = graph.find_by_name("Service", name).unwrap().pop().unwrap();
+        assert_eq!(stored.schema_name.as_deref(), Some("ops"));
+        assert_eq!(stored.properties, json!({(field): 5.0}));
+    }
 }
 
 #[test]

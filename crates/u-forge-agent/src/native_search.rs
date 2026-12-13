@@ -63,7 +63,7 @@ impl GraphAgent {
         let definitions = [json!({"type":"function", "function":spec.definition()}).to_string()];
         let budget = BudgetController::new(
             params.budget.clone(),
-            graph.merged_schema_definition()?,
+            graph.ontology(),
             system_prompt,
             "Use search_hybrid once to look up relevant facts, then answer from the result.".into(),
             request.prompt.clone(),

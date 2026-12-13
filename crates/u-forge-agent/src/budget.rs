@@ -13,7 +13,7 @@ use rig::agent::{
 use rig::completion::message::{AssistantContent, Message, UserContent};
 use tiktoken_rs::CoreBPE;
 use u_forge_core::lemonade::AgentBudgetDiagnostics;
-use u_forge_core::{EffectiveAgentBudget, SchemaDefinition};
+use u_forge_core::{EffectiveAgentBudget, EffectiveOntology, ObjectTypeSchema};
 
 use crate::{HistoryMessage, tools::validation};
 
@@ -158,13 +158,14 @@ fn omission_notice(objects: usize, edges: usize) -> String {
 }
 
 /// Select whole object/edge records in deterministic priority order.
+/// All bindings of one object label form one indivisible record.
 pub fn bounded_schema_summary(
-    schema: &SchemaDefinition,
+    ontology: &EffectiveOntology,
     context: SchemaPriorityContext<'_>,
     token_budget: usize,
 ) -> BoundedSchemaSummary {
-    let total_objects = schema.object_types.len();
-    let total_edges = schema.edge_types.len();
+    let total_objects = ontology.object_names().len();
+    let total_edges = ontology.edge_names().len();
     if token_budget == 0 {
         return empty_schema_summary(total_objects, total_edges);
     }
@@ -184,44 +185,35 @@ pub fn bounded_schema_summary(
     };
     let mut records = Vec::new();
 
-    for (name, object) in &schema.object_types {
+    for name in ontology.object_names() {
         #[cfg(test)]
         record_work(|work| work.schema_records += 1);
-        let mut properties = object.properties.iter().collect::<Vec<_>>();
-        properties.sort_by_key(|(name, _)| name.as_str());
-        let property_text = properties
-            .into_iter()
-            .map(|(property_name, property)| {
-                let required = if object.required_properties.contains(property_name) {
-                    ", required"
-                } else {
-                    ""
-                };
-                format!(
-                    "`{property_name}` ({kind}{required}): {description}",
-                    kind = property.property_type.name(),
-                    description = property.description
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("; ");
-        let text = if property_text.is_empty() {
-            format!("- object `{name}`: {}\n", object.description)
-        } else {
-            format!(
-                "- object `{name}`: {}\n  properties: {property_text}\n",
-                object.description
-            )
-        };
+        let variants = ontology.object_variants(name);
+        let ambiguous = variants.len() > 1;
+        let mut text = String::new();
+        for (index, selected) in variants.enumerate() {
+            let qualifier = if !ambiguous {
+                String::new()
+            } else if index == 0 {
+                format!(" (new/unbound or bound to {:?})", selected.schema.name)
+            } else {
+                format!(" (bound to {:?} only)", selected.schema.name)
+            };
+            append_object(&mut text, name, &qualifier, selected.definition);
+        }
+        if ambiguous {
+            text.push_str("  For updates, check the search result's Schema binding (absent = unbound); never combine these rules.\n");
+        }
         records.push(SchemaRecord {
             kind: SchemaRecordKind::Object,
-            name: name.clone(),
+            name: name.to_owned(),
             text,
             priority: priority(name),
         });
     }
 
-    for (name, edge) in &schema.edge_types {
+    for name in ontology.edge_names() {
+        let edge = ontology.edge(name).expect("indexed edge").definition;
         #[cfg(test)]
         record_work(|work| work.schema_records += 1);
         let mut sources = edge.allowed_source_types.clone();
@@ -244,7 +236,7 @@ pub fn bounded_schema_summary(
         );
         records.push(SchemaRecord {
             kind: SchemaRecordKind::Edge,
-            name: name.clone(),
+            name: name.to_owned(),
             text,
             priority: priority(name),
         });
@@ -314,6 +306,31 @@ pub fn bounded_schema_summary(
         }
         summary
     })
+}
+
+fn append_object(text: &mut String, name: &str, qualifier: &str, object: &ObjectTypeSchema) {
+    text.push_str(&format!(
+        "- object `{name}`{qualifier}: {}\n",
+        object.description
+    ));
+    let mut properties = object.properties.iter().collect::<Vec<_>>();
+    properties.sort_by_key(|(name, _)| name.as_str());
+    for (index, (key, property)) in properties.into_iter().enumerate() {
+        text.push_str(if index == 0 { "  properties: " } else { "; " });
+        let required = if object.required_properties.contains(key) {
+            ", required"
+        } else {
+            ""
+        };
+        text.push_str(&format!(
+            "`{key}` ({}{required}): {}",
+            property.property_type.name(),
+            property.description
+        ));
+    }
+    if !object.properties.is_empty() {
+        text.push('\n');
+    }
 }
 
 fn empty_schema_summary(objects: usize, edges: usize) -> BoundedSchemaSummary {
@@ -451,7 +468,7 @@ pub(crate) enum BudgetTermination {
 #[derive(Clone)]
 pub(crate) struct BudgetController {
     inner: Arc<Mutex<BudgetState>>,
-    schema: Option<SchemaDefinition>,
+    ontology: Arc<EffectiveOntology>,
     base_prompt: String,
     tool_guidance: String,
     current_request: String,
@@ -496,7 +513,7 @@ impl BudgetController {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         limits: EffectiveAgentBudget,
-        schema: Option<SchemaDefinition>,
+        ontology: Arc<EffectiveOntology>,
         base_prompt: String,
         tool_guidance: String,
         current_request: String,
@@ -515,7 +532,7 @@ impl BudgetController {
                 tracked_call: None,
                 recent_tool_results: VecDeque::new(),
             })),
-            schema,
+            ontology,
             base_prompt,
             tool_guidance,
             current_request,
@@ -812,33 +829,32 @@ impl BudgetController {
         let base = input.fit(self.base_preamble(), 0, context_tokens);
         let base_fallback = base.estimate.used_fallback;
         let available_schema = context_tokens.saturating_sub(base.estimate.tokens);
-        let fitted = match &self.schema {
-            Some(schema) if available_schema > 0 => {
-                let recent = self
-                    .lock()
-                    .recent_tool_results
-                    .iter()
-                    .map(String::as_str)
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let summary = bounded_schema_summary(
-                    schema,
-                    SchemaPriorityContext {
-                        current_request: &self.current_request,
-                        retained_history: &self.retained_history,
-                        recent_tool_results: &recent,
-                    },
-                    available_schema,
-                );
-                if summary.text.is_empty() {
-                    base
-                } else {
-                    let preamble =
-                        compose_preamble(&self.base_prompt, &self.tool_guidance, &summary.text);
-                    input.fit(preamble, base.history_start, context_tokens)
-                }
+        let fitted = if !self.ontology.is_empty() && available_schema > 0 {
+            let recent = self
+                .lock()
+                .recent_tool_results
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join("\n");
+            let summary = bounded_schema_summary(
+                &self.ontology,
+                SchemaPriorityContext {
+                    current_request: &self.current_request,
+                    retained_history: &self.retained_history,
+                    recent_tool_results: &recent,
+                },
+                available_schema,
+            );
+            if summary.text.is_empty() {
+                base
+            } else {
+                let preamble =
+                    compose_preamble(&self.base_prompt, &self.tool_guidance, &summary.text);
+                input.fit(preamble, base.history_start, context_tokens)
             }
-            _ => base,
+        } else {
+            base
         };
 
         let mut state = self.lock();
@@ -969,9 +985,9 @@ mod tests {
     use rig::OneOrMany;
     use rig::completion::message::{ToolCall as MessageToolCall, ToolFunction};
     use serde_json::json;
-    use u_forge_core::{EdgeTypeSchema, ObjectTypeSchema, PropertySchema};
+    use u_forge_core::{EdgeTypeSchema, PropertySchema, SchemaDefinition};
 
-    fn schema() -> SchemaDefinition {
+    fn schema() -> EffectiveOntology {
         let mut schema = SchemaDefinition::new("test".into(), "1".into(), String::new());
         schema.add_object_type(
             "character".into(),
@@ -992,7 +1008,7 @@ mod tests {
                 .with_source_types(vec!["character".into()])
                 .with_target_types(vec!["location".into()]),
         );
-        schema
+        schema.into()
     }
 
     fn measure_fit<T>(fit: impl FnOnce() -> T) -> (T, FitWork) {
@@ -1001,13 +1017,13 @@ mod tests {
         (result, FIT_WORK.take())
     }
 
-    fn controller(schema: Option<SchemaDefinition>, context_tokens: usize) -> BudgetController {
+    fn controller(schema: Option<EffectiveOntology>, context_tokens: usize) -> BudgetController {
         BudgetController::new(
             EffectiveAgentBudget {
                 context_tokens,
                 ..EffectiveAgentBudget::default()
             },
-            schema,
+            Arc::new(schema.unwrap_or_default()),
             "system".into(),
             "guidance".into(),
             "now".into(),
@@ -1027,6 +1043,98 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn each_run_keeps_its_own_complete_binding_rules() {
+        use crate::{AgentParams, GraphAgent, tools::FtsSearchTool};
+        use rig::tool::{Tool, ToolContext};
+        use u_forge_core::{
+            ChunkType, KnowledgeGraph, ObjectMetadata, queue::InferenceQueueBuilder,
+        };
+
+        let temp = tempfile::TempDir::new().unwrap();
+        let graph = Arc::new(KnowledgeGraph::new(temp.path()).unwrap());
+        // No definitions at agent construction; no model calls in this test.
+        let agent = GraphAgent::new(
+            "http://127.0.0.1:13305/api/v1",
+            graph.clone(),
+            Arc::new(InferenceQueueBuilder::new().build()),
+            None,
+            "test",
+        )
+        .unwrap();
+        let save = |namespace: &str, field: &str| {
+            let mut schema = SchemaDefinition::new(namespace.into(), "1".into(), String::new());
+            schema.add_object_type(
+                "Service".into(),
+                ObjectTypeSchema::new("Service".into(), namespace.into())
+                    .with_property(field.into(), PropertySchema::number(field))
+                    .with_required_property(field.into()),
+            );
+            schema.add_edge_type(
+                "depends_on".into(),
+                EdgeTypeSchema::new("depends_on".into(), format!("edge from {namespace}"))
+                    .with_source_types(vec!["Service".into()])
+                    .with_target_types(vec!["Service".into()]),
+            );
+            graph.get_schema_manager().save_schema(&schema).unwrap();
+        };
+        save("imported_schemas", "replicas");
+        save("zeta", "timeout");
+        let bound = ObjectMetadata::new("Service".into(), "Worker".into())
+            .with_schema("zeta".into())
+            .with_json_property("timeout".into(), json!(2));
+        let id = graph.add_object(bound).unwrap();
+        graph
+            .add_text_chunk(id, "Worker".into(), ChunkType::Description)
+            .unwrap();
+        let output = FtsSearchTool::new(graph.clone())
+            .call(&mut ToolContext::new(), json!({"query":"Worker"}))
+            .await
+            .unwrap();
+        assert!(output.contains("Schema binding: \"zeta\""), "{output}");
+
+        let run = || {
+            agent
+                .prepare_budget("Service", &[], &AgentParams::default())
+                .0
+        };
+        let render = |budget: &BudgetController| {
+            let prompt = Message::user("Service");
+            let CompletionCallAction::Patch(patch) =
+                budget.completion_call(request_event(&prompt, &[]))
+            else {
+                panic!("expected a fitted request");
+            };
+            patch.preamble.unwrap()
+        };
+        let first = run();
+        save("imported_schemas", "capacity");
+        let before = render(&first);
+        assert!(before.contains("new/unbound or bound to \"imported_schemas\""));
+        assert!(before.contains("`replicas` (number, required)"));
+        assert!(before.contains("bound to \"zeta\" only"));
+        assert!(before.contains("`timeout` (number, required)"));
+        assert!(before.contains("Schema binding (absent = unbound)"));
+        assert!(before.contains("edge from imported_schemas"));
+        assert!(!before.contains("edge from zeta"));
+        let after = render(&run());
+        assert!(after.contains("`capacity` (number, required)"));
+        assert!(!after.contains("`replicas`"));
+        assert_eq!(before, render(&first));
+
+        let summary = |limit| {
+            bounded_schema_summary(&first.ontology, SchemaPriorityContext::default(), limit)
+        };
+        let full = summary(usize::MAX);
+        assert_eq!(summary(full.estimated_tokens), full);
+        // Even when one variant alone would fit, show both or neither.
+        let tight = summary(full.estimated_tokens / 2);
+        assert!(tight.estimated_tokens <= full.estimated_tokens / 2);
+        assert_eq!(tight.omitted_object_types, 1);
+        assert!(!tight.text.contains("`replicas`") && !tight.text.contains("`timeout`"));
+        assert!(tight.text.contains("omitted 1 object type"));
+    }
+
     #[test]
     fn schema_fitting_avoids_repeated_prefix_work() {
         let mut schema = SchemaDefinition::new("test".into(), "1".into(), String::new());
@@ -1037,6 +1145,7 @@ mod tests {
                 ObjectTypeSchema::new(name, "Description".into()),
             );
         }
+        let schema = EffectiveOntology::from(schema);
         let (empty, zero_work) =
             measure_fit(|| bounded_schema_summary(&schema, SchemaPriorityContext::default(), 0));
         let full = bounded_schema_summary(&schema, SchemaPriorityContext::default(), usize::MAX);
@@ -1178,11 +1287,11 @@ mod tests {
         )));
         assert_eq!(
             first.included_object_types + first.omitted_object_types,
-            schema.object_types.len()
+            schema.object_names().len()
         );
         assert_eq!(
             first.included_edge_types + first.omitted_edge_types,
-            schema.edge_types.len()
+            schema.edge_names().len()
         );
         assert!(
             !first.text.contains("`魔法`") || first.text.contains("- object `魔法`: 多字节描述\n")
