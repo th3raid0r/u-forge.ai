@@ -14,7 +14,7 @@ use crate::lemonade::{
     ChatCompletionResponse, ChatRequest, KokoroVoice, RerankDocument, StreamToken,
 };
 
-use super::lifecycle::{CancellationToken, InferenceError, InferenceResult};
+use super::lifecycle::{CancellationToken, InferenceError, InferenceResult, OneShotReporter};
 use super::telemetry::QueueMetrics;
 
 static NEXT_JOB_ID: AtomicU64 = AtomicU64::new(1);
@@ -39,7 +39,7 @@ impl JobContext {
         }
     }
 
-    /// Count this submission until the worker retires it, not just until the
+    /// Count this submission until it retires locally, not just until the
     /// producer stops awaiting it. This is local demand, not a backend lease.
     pub(super) fn with_bulk_embedding_demand(mut self, demand: SemaphorePermit<'static>) -> Self {
         self.bulk_embedding_demand = Some(demand);
@@ -75,6 +75,23 @@ pub(super) enum EmbedJob {
         texts: Vec<String>,
         response: oneshot::Sender<InferenceResult<Vec<Vec<f32>>>>,
     },
+}
+
+impl EmbedJob {
+    pub(super) fn retire_pending(self) {
+        match self {
+            Self::Single {
+                context, response, ..
+            } => {
+                OneShotReporter::retire_pending(context, response, "embedding");
+            }
+            Self::Batch {
+                context, response, ..
+            } => {
+                OneShotReporter::retire_pending(context, response, "embedding");
+            }
+        }
+    }
 }
 
 /// A single audio transcription job.
@@ -140,8 +157,13 @@ impl<T> WorkQueue<T> {
 
     /// Push a job and wake **one** waiting worker.
     pub(super) fn push(&self, job: T) {
-        self.queue.lock().push_back(job);
+        self.enqueue(job);
         self.notify.notify_one();
+    }
+
+    /// Push without waking a worker; the dispatcher notifies after unlocking.
+    pub(super) fn enqueue(&self, job: T) {
+        self.queue.lock().push_back(job);
     }
 
     /// Try to pop the next job without blocking.

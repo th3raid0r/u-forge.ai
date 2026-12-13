@@ -25,11 +25,13 @@ publication rather than writing each batch. Standard completes before HQ in
 a sweep; a rechunk publishes the replacement text, FTS and eligible vectors
 together. A malformed Lemonade batch index/count can fall back to sequential
 single requests in the same bulk job. Per-job retry limits are unchanged.
-Dropping or cancelling a producer doesn't free its outstanding demand slot
-until the queue worker retires the job locally.
+Dropping or cancelling a producer doesn't free its outstanding demand slot.
+A worker retires the job locally, or the last worker to exit closes the
+embedding dispatcher and retires any pending jobs, even if old queue handles
+are retained. While a worker survives, it can still steal pending work.
 
-**This is an enqueue bound, not a fabric lease.** It does not guarantee backend
-idle on cancellation, timeout, error or receiver drop. It does not admit
+**This is an enqueue bound, not a fabric lease.** Local job or worker
+retirement does not establish backend quiescence. It does not admit
 work against ongoing chat/search, activate providers differently, or enable
 app-wide exclusion. The integration below concerns that physical routing and
 transport boundary, not the local producer limit.
