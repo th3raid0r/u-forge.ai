@@ -425,8 +425,47 @@ mod tests {
         assert!(!rolled_back.contains("manual_routing_preference"));
         assert_eq!(without_key(&rolled_back), without_key(&profile));
         // Removing opt-in doesn't create a legacy connection in this launch.
-        complete(restarted.start_run(request(), token.clone()).unwrap()).await;
-        restarted.shutdown().await.unwrap();
+        // Exercise shutdown while the child still owns a real wire attempt.
+        let router = restarted.inner.launcher.owned_router_pid().unwrap();
+        let (pid, port) = backend(&restarted).await;
+        let pause = Paused::new(pid, router);
+        pause.wait_stopped(pid).await;
+        let run = restarted.start_run(request(), token.clone()).unwrap();
+        timeout(
+            Duration::from_secs(10),
+            pause.wait_for_queued_request(pid, port),
+        )
+        .await
+        .unwrap();
+        let mut shutdown = Box::pin(restarted.shutdown());
+        assert!(futures::poll!(shutdown.as_mut()).is_pending());
+        assert_eq!(status.borrow().phase, RoutingPhase::Detached);
+        assert!(
+            restarted
+                .start_run(request(), CancellationToken::new())
+                .is_err()
+        );
+        run.cancellation.cancel();
+        assert!(matches!(
+            timeout(Duration::from_secs(2), run.completion)
+                .await
+                .unwrap(),
+            Err(crate::lemonade::ChatRunError::Interrupted(
+                InferenceError::Cancelled
+            ))
+        ));
+        assert!(
+            futures::poll!(shutdown.as_mut()).is_pending(),
+            "logical cancellation must not complete exact retirement"
+        );
+        assert!(Path::new(&format!("/proc/{pid}")).exists());
+        drop(pause);
+        timeout(Duration::from_secs(30), shutdown)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!Path::new(&format!("/proc/{router}")).exists());
+        assert!(!Path::new(&format!("/proc/{pid}")).exists());
     }
 }
 

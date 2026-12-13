@@ -121,6 +121,9 @@ fn opted_profile_rejects_external_without_even_discovering_it(cx: &mut TestAppCo
 #[gpui::test]
 #[ignore = "run make test-desktop-cpu-chat with verified cached artifacts"]
 fn desktop_native_cpu_chat_settings_and_search(cx: &mut TestAppContext) {
+    // The real Tokio worker and file/socket I/O wake the GPUI test dispatcher.
+    // Keep the normal deterministic restriction in all graph-only tests.
+    cx.background_executor.allow_parking();
     cx.update(UiTheme::init);
     let root = tempfile::tempdir().unwrap();
     let config = profile(root.path());

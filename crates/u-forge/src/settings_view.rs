@@ -246,6 +246,15 @@ impl Render for SettingsView {
                     session.request_mode(mode)
                 })
             });
+            let waiting_for_qualification = self.cpu_routing.is_none();
+            let requested = self.draft.manual_routing_preference.map(|mode| match mode {
+                u_forge_core::routing_policy::ManualRoutingPreference::Performance => {
+                    "Requested: Performance"
+                }
+                u_forge_core::routing_policy::ManualRoutingPreference::PowerSaver => {
+                    "Requested: Power saver"
+                }
+            });
             return div()
                 .id("settings-view")
                 .track_focus(&self.focus)
@@ -254,6 +263,7 @@ impl Render for SettingsView {
                 .text_size(theme.typography.label).text_color(theme.colors.text)
                 .child(div().text_size(theme.typography.body).child("Native CPU routing pilot"))
                 .child(status.clone())
+                .when(waiting_for_qualification, |el| el.children(requested).child("Effective: no qualified route"))
                 .child(crate::app_view::CPU_ROUTING_LIMITATIONS)
                 .child("Ordinary Settings and index rebuild are disabled in this launch. Close the app before editing the profile.")
                 .when_some(section, |el, section| el.child(section))

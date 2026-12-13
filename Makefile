@@ -133,6 +133,7 @@ inference-fabric-test:
 test-desktop-cpu-chat:
 	$(call run_tests,desktop private CPU chat,bash scripts/test-desktop-cpu-chat.sh $(CARGO) test --offline --locked -p u-forge-core -p u-forge --lib desktop_native_cpu_chat -- --ignored --test-threads=1)
 	$(call run_tests,first-send routing rejection,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --lib lemonade::chat::direct_admission::tests::policy)
+	$(call run_tests,legacy desktop startup,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge --lib startup_tests:: -- --test-threads=1)
 
 .PHONY: test-owned-chat
 test-owned-chat:
