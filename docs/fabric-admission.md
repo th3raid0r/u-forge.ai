@@ -161,7 +161,7 @@ snapshot, a PID change, proxy EOF, disconnect, or elapsed time as a substitute.
 
 ## Staged direct-chat adapter (#113)
 
-`StagedDirectChat` is private, with no user/config opt-in. The root
+`StagedDirectChat` and its routed controller are private, with no user/config opt-in. The root
 `ProviderFactory::prepare_llm` builds its profile without I/O; the candidate
 activation-only method (for startup, the picker and root warming) and direct
 stream use the same profile revalidation and load path. The profile lock is
@@ -213,16 +213,11 @@ residency never substitute for that evidence.
   and stream drains, bounded-sink cancellation, HTTP truncation, the duplicate
   marker, eviction races, and override removal.
 
-**Cutover still required:** replace `ChatPanel` direct `start_run` and picker
-`runtime.activate`, wire desktop startup/queue construction through prepared
-profiles rather than eager loads, and migrate or explicitly exclude all work
-that still bypasses the owner (old/rebuilt queues, Rig including tool turns,
-embedding probes and work, rerank, speech and standalone load/unload). Queued
-streaming currently shares SSE serialization, not the chat run/queue terminal
-contracts; queued non-streaming generation uses a different response format.
-Neither queued route is switched by this patch. The native CPU proof does not
-qualify another route or authorize mixing admitted and legacy callers. No
-application-wide exclusion or interactive overlap is claimed.
+**Cutover still required:** current desktop construction distributes a single
+serving connection to callers that do not use the admission owner. See the
+[desktop caller inventory and exclusion requirements](manual-routing-policy.md#native-cpu-controller-and-desktop-cutover-blockers).
+The native CPU proof does not qualify another route or authorize mixing admitted
+and legacy callers. No application-wide exclusion or interactive overlap is claimed.
 
 ### Owned runtime proof boundary
 

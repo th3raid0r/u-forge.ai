@@ -46,6 +46,7 @@ async fn revoked_preparation_does_not_load_or_chat_then_new_mode_drains_real_str
     );
     assert!(poll!(Box::pin(http.listener.accept())).is_pending());
     assert_eq!(control.status().phase, RoutingPhase::Pending);
+    assert!(route.runtime.active_profile().is_none());
 
     settle(&gate, &route);
     let mut current = routed(&gate, &route);
@@ -100,6 +101,7 @@ async fn warm_profile_mismatch_sends_nothing_and_truncated_stream_fences() {
         "{failure:?}"
     );
     assert!(poll!(Box::pin(http.listener.accept())).is_pending());
+    assert!(current.runtime.active_profile().is_none());
 
     gate.invalidate();
     settle(&gate, &current);
@@ -121,6 +123,32 @@ async fn warm_profile_mismatch_sends_nothing_and_truncated_stream_fences() {
     let contender = activation(&current, CancellationToken::new());
     assert!(matches!(
         contender.await.unwrap(),
+        Err(InferenceError::FabricUncertain)
+    ));
+    assert!(poll!(Box::pin(http.listener.accept())).is_pending());
+}
+
+#[tokio::test]
+async fn startup_does_not_issue_a_control_after_an_unconfirmed_load() {
+    use super::super::routing::OwnedChatRouting;
+
+    let http = Http::new().await;
+    let route = http.route(http.runtime(), "one");
+    let startup = tokio::spawn({
+        let route = route.clone();
+        async move {
+            OwnedChatRouting::activate(route, RoutingMode::PowerSaver, &CancellationToken::new())
+                .await
+        }
+    });
+    http.health(None).await;
+    let mut load = http.next("POST /v1/load HTTP/1.1").await;
+    assert_eq!(load.body["model_name"], "one");
+    load.json(load_ack("wrong-model")).await;
+    assert!(startup.await.unwrap().is_err());
+    assert!(route.runtime.active_profile().is_none());
+    assert!(matches!(
+        route.activate(&CancellationToken::new()).await,
         Err(InferenceError::FabricUncertain)
     ));
     assert!(poll!(Box::pin(http.listener.accept())).is_pending());

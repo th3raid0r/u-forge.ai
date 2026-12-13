@@ -506,6 +506,29 @@ async fn private_pinned_owned_chat_proof() {
     )
     .await;
     clean_cancel_before_terminal(&stage, &launcher, &routing).await;
+    // Roll back the preference, not the admission boundary or profile.
+    let before = backend_pid(&backend_health(&client).await);
+    let control = routing.control();
+    let mut statuses = control.changes();
+    control.request(RoutingMode::Legacy);
+    timeout(
+        WATCHDOG,
+        statuses.wait_for(|status| {
+            status
+                .effective()
+                .is_some_and(|route| route.mode == RoutingMode::Legacy)
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    completed(
+        routing
+            .start_run(chat_request(24), CancellationToken::new())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(backend_pid(&backend_health(&client).await), before);
 
     let independent = launch(&binary, &root.join("independent")).await;
     let other_route = route(&independent, &model).await;
