@@ -621,6 +621,52 @@ mod tests {
         );
     }
 
+    // Validate the wire response itself. Using the provider's batch method here
+    // would hide missing and duplicate items behind its singleton fallback.
+    fn indexed_fixture_vectors(
+        mut data: Vec<async_openai::types::embeddings::Embedding>,
+        inputs: usize,
+        dimensions: usize,
+    ) -> Result<Vec<Vec<f32>>> {
+        anyhow::ensure!(
+            data.len() == inputs,
+            "expected {inputs} batch items, got {}",
+            data.len()
+        );
+        data.sort_unstable_by_key(|item| item.index);
+        data.into_iter()
+            .enumerate()
+            .map(|(index, item)| {
+                anyhow::ensure!(
+                    item.index as usize == index,
+                    "expected batch index {index}, got {}",
+                    item.index
+                );
+                anyhow::ensure!(
+                    item.embedding.len() == dimensions
+                        && item.embedding.iter().all(|value| value.is_finite()),
+                    "invalid vector at batch index {index}"
+                );
+                Ok(item.embedding)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn raw_batch_fixture_rejects_missing_duplicate_and_out_of_range_indices() {
+        for indices in [vec![0], vec![0, 0], vec![0, 2], vec![0, 1, 2]] {
+            let data = indices
+                .iter()
+                .map(|&index| async_openai::types::embeddings::Embedding {
+                    index,
+                    object: "embedding".into(),
+                    embedding: vec![1.0, 0.0],
+                })
+                .collect();
+            assert!(indexed_fixture_vectors(data, 2, 2).is_err(), "{indices:?}");
+        }
+    }
+
     #[tokio::test]
     async fn owned_cpu_profile_survives_backend_restart_and_retrieves_the_same_fixture() {
         let url = require_integration_url!();
@@ -692,13 +738,8 @@ mod tests {
             "  A lighthouse shines beside the harbor — at night!\n",
             "A dragon sleeps beneath the forest.\t",
         ];
-        let vectors = provider
-            .embed_batch(texts.map(str::to_owned).to_vec())
-            .await
-            .unwrap();
-        // Compare the router path with the same request shape against its
-        // owned child. This checks ordering, text and float output, not just
-        // that the router advertises an expected version.
+        // Compare raw router and child responses for the exact same input arrays.
+        // Neither path may retry with singleton requests to repair a bad batch.
         let (_, backend) = live_backend(&connection, model).await.unwrap().unwrap();
         let port = backend
             .launch_command
@@ -707,33 +748,42 @@ mod tests {
             .unwrap()[1]
             .parse::<u16>()
             .unwrap();
-        let direct = reqwest::Client::builder().no_proxy().build().unwrap();
-        for (inputs, routed) in [
-            (&texts[..], vectors.clone()),
-            (&texts[..1], vec![provider.embed(texts[0]).await.unwrap()]),
-        ] {
-            let response = direct
+        use async_openai::types::embeddings::CreateEmbeddingResponse;
+
+        let direct = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let router = LemonadeHttpClient::from_connection(connection.clone());
+        let mut vectors = Vec::new();
+        for inputs in [&texts[..1], &texts[..]] {
+            let body = serde_json::json!({ "model": model, "input": inputs });
+            let routed: CreateEmbeddingResponse =
+                router.post_json("/embeddings", &body).await.unwrap();
+            let child: CreateEmbeddingResponse = direct
                 .post(format!("http://127.0.0.1:{port}/v1/embeddings"))
                 .timeout(std::time::Duration::from_secs(30))
-                .json(&serde_json::json!({ "model": model, "input": inputs }))
+                .json(&body)
                 .send()
                 .await
                 .unwrap()
                 .error_for_status()
                 .unwrap()
-                .json::<async_openai::types::embeddings::CreateEmbeddingResponse>()
+                .json()
                 .await
                 .unwrap();
-            assert_eq!(response.data.len(), inputs.len());
-            for output in response.data {
-                let expected = &routed[output.index as usize];
-                assert_eq!(output.embedding.len(), expected.len());
+            vectors = indexed_fixture_vectors(routed.data, inputs.len(), space.dimensions)
+                .expect("router must return one vector per input index");
+            let child = indexed_fixture_vectors(child.data, inputs.len(), space.dimensions)
+                .expect("child must return one vector per input index");
+            for (index, (routed, direct)) in vectors.iter().zip(&child).enumerate() {
                 assert!(
-                    output
-                        .embedding
+                    routed
                         .iter()
-                        .zip(expected)
-                        .all(|(a, b)| (a - b).abs() <= 1e-6)
+                        .zip(direct)
+                        .all(|(a, b)| (a - b).abs() <= 1e-6),
+                    "router changed vector for input {index}"
                 );
             }
         }
