@@ -22,8 +22,7 @@ use super::{
 };
 use crate::{
     lemonade::{
-        EmbeddedLemonade, GpuResourceManager, LemonadeRuntime, LemonadeRuntimeProfile,
-        LoadedProfileKey,
+        EmbeddedLemonade, LemonadeRuntime, LemonadeRuntimeProfile, LoadedProfileKey,
         chat_run::WeakChatEventSink,
         client::LemonadeHttpClient,
         owned_native::{BackendProof, OwnedNative as OwnedChat},
@@ -126,16 +125,15 @@ impl StagedDirectChat {
         &self,
         token: &CancellationToken,
     ) -> InferenceResult<bool> {
-        self.run(token, None, None, None).await
+        self.run(token, None, None).await
     }
 
     pub(in crate::lemonade) fn start_run(
         &self,
         request: ChatRequest,
-        gpu: Option<Arc<GpuResourceManager>>,
         cancellation: CancellationToken,
     ) -> ChatRunHandle {
-        self.start_routed_run(request, gpu, cancellation, None)
+        self.start_routed_run(request, cancellation, None)
     }
 
     async fn activate_routed(
@@ -143,7 +141,7 @@ impl StagedDirectChat {
         token: &CancellationToken,
         policy: PreparedRoute,
     ) -> InferenceResult<bool> {
-        self.run(token, None, None, Some(policy)).await
+        self.run(token, None, Some(policy)).await
     }
 
     fn identity(&self) -> (RouteTarget, ProfileGeneration) {
@@ -160,7 +158,6 @@ impl StagedDirectChat {
     pub(in crate::lemonade) fn start_routed_run(
         &self,
         request: ChatRequest,
-        gpu: Option<Arc<GpuResourceManager>>,
         cancellation: CancellationToken,
         policy: Option<PreparedRoute>,
     ) -> ChatRunHandle {
@@ -169,13 +166,12 @@ impl StagedDirectChat {
         // The joined caller driver handles event closure and exactly one
         // terminal. The actual profile guard is moved into the transport task.
         ChatRunContext {
-            gpu,
             profile: None,
             cancellation,
         }
-        .start(move |sink, gpu| async move {
+        .start(move |sink| async move {
             route
-                .run(&token, gpu, Some((request, sink.downgrade())), policy)
+                .run(&token, Some((request, sink.downgrade())), policy)
                 .await
                 .map_err(|e| ChatRunError::Provider(e.to_string()))?;
             Ok(None)
@@ -185,7 +181,6 @@ impl StagedDirectChat {
     async fn run(
         &self,
         token: &CancellationToken,
-        gpu: Option<Arc<GpuResourceManager>>,
         stream: Option<(ChatRequest, WeakChatEventSink)>,
         policy: Option<PreparedRoute>,
     ) -> InferenceResult<bool> {
@@ -207,11 +202,6 @@ impl StagedDirectChat {
             })
             .transpose()?;
         let guard = self.runtime.lock_direct_profile(token).await?;
-        let gpu = tokio::select! {
-            biased;
-            _ = token.cancelled() => return Err(token.error()),
-            guard = async { match gpu { Some(gpu) => Some(gpu.begin_llm().await), None => None } } => guard,
-        };
         let runtime = self.runtime.clone();
         let profile = self.profile.clone();
         let trust = self.trust.clone();
@@ -225,7 +215,7 @@ impl StagedDirectChat {
         self.serving
             .run_owned_exclusive_with_policy(token, policy, move |session| {
                 Box::pin(async move {
-                    let (_profile, _gpu) = (guard, gpu);
+                    let _profile = guard;
                     tracing::debug!(
                         role = "direct_chat",
                         policy = "server_exclusive",

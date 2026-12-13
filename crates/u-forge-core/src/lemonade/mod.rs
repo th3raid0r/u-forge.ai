@@ -11,16 +11,8 @@
 //! | [`LemonadeSttProvider`]      | GPU      | `Whisper-Large-v3-Turbo`    |
 //! | [`LemonadeChatProvider`]     | GPU/NPU  | llamacpp / FLM models       |
 //!
-//! # GPU Sharing Policy
-//!
-//! Both [`LemonadeSttProvider`] and [`LemonadeChatProvider`] share the same GPU and use
-//! a [`GpuResourceManager`] to enforce the following rules:
-//!
-//! * **STT invoked while LLM is active** → returns an error immediately.
-//! * **LLM invoked while STT is active** → the future is suspended and resumes when STT completes.
-//! * **LLM invoked while another LLM is active** → same queuing behaviour.
-//!
-//! RAII guards ([`SttGuard`], [`LlmGuard`]) automatically release the GPU when dropped.
+//! Service admission serializes inference across devices. At provider entry,
+//! whispercpp fails fast on contention; generation and other speech wait.
 
 use std::sync::Arc;
 
@@ -35,7 +27,6 @@ pub mod embedded;
 pub mod embedding;
 #[cfg(target_os = "linux")]
 mod embedding_identity;
-pub mod gpu_manager;
 pub mod health;
 #[cfg(target_os = "linux")]
 mod listener;
@@ -92,7 +83,6 @@ pub use client::{
 pub use duplicate_guard::DuplicateGuard;
 pub use embedded::{EmbeddedLemonade, EmbeddedRuntimeError};
 pub use embedding::LemonadeProvider;
-pub use gpu_manager::{GpuResourceManager, GpuWorkload, LlmGuard, SttGuard};
 pub use health::{LemonadeHealth, LoadedModelEntry};
 pub use load::{
     ModelLoadOptions, load_model, load_model_for_recipe_with_connection,

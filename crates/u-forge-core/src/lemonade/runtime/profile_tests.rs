@@ -508,7 +508,7 @@ fn picker_profile(runtime: &LemonadeRuntime, name: &str, public: &str) -> Lemona
     let selected = ModelSelector::new(&catalog, &Default::default(), &Default::default())
         .model_by_id(name, QualityTier::Standard)
         .unwrap();
-    ProviderFactory::prepare_llm(runtime.connection(), &selected, None).profile
+    ProviderFactory::prepare_llm(runtime.connection(), &selected).profile
 }
 
 #[tokio::test]

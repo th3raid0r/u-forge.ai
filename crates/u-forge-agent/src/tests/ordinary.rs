@@ -11,9 +11,9 @@ use tokio::{
 use u_forge_core::{
     ReasoningPolicy,
     lemonade::{
-        ChatEvent, ChatRunContext, ChatRunError, ChatRunHandle, GpuResourceManager,
-        LemonadeConnection, LemonadeOwnership, LemonadeRuntime, LemonadeRuntimeProfile,
-        LemonadeSttProvider, LemonadeTimeouts,
+        ChatEvent, ChatRunContext, ChatRunError, ChatRunHandle, LemonadeConnection,
+        LemonadeOwnership, LemonadeRuntime, LemonadeRuntimeProfile, LemonadeSttProvider,
+        LemonadeTimeouts,
     },
     queue::InferenceError,
 };
@@ -107,7 +107,6 @@ fn start_with_connection(
                 Arc::new(LemonadeRuntime::from_connection(connection)),
                 profile(),
             )),
-            gpu: Some(GpuResourceManager::new()),
             cancellation: Default::default(),
         },
     })
@@ -156,7 +155,7 @@ async fn rig_retains_the_slot_across_tools_and_revalidates_before_resuming() {
         assert_eq!(graph.get_relationships(guardian).unwrap().len(), 1);
 
         // No parent release or self-acquire while waiting for live health.
-        let stt = LemonadeSttProvider::new(&url, "whisper", GpuResourceManager::new());
+        let stt = LemonadeSttProvider::new(&url, "whisper");
         let error = stt.transcribe(vec![1], "test.wav").await.unwrap_err();
         assert!(matches!(error.downcast_ref::<InferenceError>(), Some(InferenceError::FabricBusy)));
         // Same name, wrong device: the next call must reload, not send a
@@ -177,6 +176,80 @@ async fn rig_retains_the_slot_across_tools_and_revalidates_before_resuming() {
         assert_eq!(run.completion.await.unwrap().as_deref(), Some("ready"));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }).await.unwrap();
+}
+
+#[tokio::test]
+async fn interrupted_rig_batch_never_lends_admission_or_resumes() {
+    for drop_receiver in [false, true] {
+        timeout(WAIT, async {
+            let (graph, _temp, ..) = graph_with_edge_contract();
+            let (queue, calls) = counting_embedding_queue();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/v1", listener.local_addr().unwrap());
+            let mut run = start(&url, graph, queue);
+            health(&listener, WARM).await;
+            let (mut socket, _) = receive(&listener, "/v1/chat/completions").await;
+            // Fill the bounded event channel through the first tool result.
+            // Rig cannot poll into resume while the second result is blocked.
+            let prefix = run.events.max_capacity() - 3;
+            let body = delta(json!({"content":"x"}), Value::Null).repeat(prefix)
+                + &delta(
+                    json!({"tool_calls":[
+                        call(0,"search_hybrid",json!({"query":"Guardian"})),
+                        call(1,"search_semantic",json!({"query":"Sanctum"})),
+                    ]}),
+                    Value::Null,
+                )
+                + &delta(json!({}), json!("tool_calls"))
+                + "data: [DONE]\n\n";
+            reply(&mut socket, "text/event-stream", &body, 0).await;
+            while run.events.capacity() != 0 {
+                tokio::task::yield_now().await;
+            }
+            let stt = LemonadeSttProvider::new(&url, "whisper");
+            let error = stt.transcribe(vec![1], "test.wav").await.unwrap_err();
+            assert!(matches!(
+                error.downcast_ref::<InferenceError>(),
+                Some(InferenceError::FabricBusy)
+            ));
+            assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+            if drop_receiver {
+                drop(run.events);
+                assert!(matches!(
+                    run.completion.await,
+                    Err(ChatRunError::ReceiverClosed)
+                ));
+                assert!(run.cancellation.is_cancelled());
+            } else {
+                run.cancellation.cancel();
+                assert!(matches!(
+                    run.completion.await,
+                    Err(ChatRunError::Interrupted(InferenceError::Cancelled))
+                ));
+                for _ in 0..prefix {
+                    assert!(matches!(
+                        run.events.recv().await,
+                        Some(ChatEvent::TextDelta(_))
+                    ));
+                }
+                for _ in 0..2 {
+                    assert!(matches!(
+                        run.events.recv().await,
+                        Some(ChatEvent::ToolCallStart { .. })
+                    ));
+                }
+                assert!(matches!(
+                    run.events.recv().await,
+                    Some(ChatEvent::ToolResult { .. })
+                ));
+                assert!(run.events.recv().await.is_none());
+            }
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+            assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+        })
+        .await
+        .unwrap();
+    }
 }
 
 #[tokio::test]

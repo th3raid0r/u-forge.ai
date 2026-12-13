@@ -197,7 +197,6 @@ fn prepare_lemonade_chat(
     connection: Arc<LemonadeConnection>,
     catalog: &LemonadeServerCatalog,
     app_config: &AppConfig,
-    gpu_manager: Arc<GpuResourceManager>,
 ) -> LemonadeChatActivation {
     let selector = ModelSelector::new(catalog, &app_config.models, &app_config.embedding);
     let mut profile = None;
@@ -279,7 +278,7 @@ fn prepare_lemonade_chat(
             )
         })
         .collect::<Vec<_>>();
-    let provider = picker_provider(&connection, all_llm.get(preferred_idx), gpu_manager);
+    let provider = picker_provider(&connection, all_llm.get(preferred_idx));
     LemonadeChatActivation {
         observed_at: catalog.topology().snapshot_started_at(),
         profile,
@@ -292,7 +291,7 @@ fn prepare_lemonade_chat(
     }
 }
 
-// Carry the exact metadata-ready picker and shared GPU manager across provider
+// Carry the exact metadata-ready picker across provider
 // awaits. A slow load must not turn one launch into a second, expired selection.
 async fn activate_lemonade_capabilities(
     chat: LemonadeChatActivation,
@@ -340,11 +339,6 @@ async fn activate_lemonade_capabilities(
         }
     }
 
-    let gpu_manager = chat
-        .provider
-        .as_ref()
-        .and_then(|p| p.gpu.clone())
-        .unwrap_or_else(GpuResourceManager::new);
     let mut providers = Vec::new();
     // Standard is the baseline. HQ remains additive and can only follow it.
     let mut standard_failure = None;
@@ -359,7 +353,6 @@ async fn activate_lemonade_capabilities(
                 capability,
                 connection.clone(),
                 weight,
-                Some(gpu_manager.clone()),
                 &already_loaded,
             )
             .await
@@ -483,16 +476,12 @@ fn route_status(
     }
 }
 
-// The picker may switch devices after discovery. Keep the shared manager
-// available regardless of the preferred model; select the guard per run.
 fn picker_provider(
     connection: &Arc<LemonadeConnection>,
     preferred: Option<&u_forge_core::lemonade::SelectedModel>,
-    gpu: Arc<GpuResourceManager>,
 ) -> Option<LemonadeChatProvider> {
-    preferred.map(|model| {
-        LemonadeChatProvider::from_connection(connection.clone(), &model.model_id, Some(gpu))
-    })
+    preferred
+        .map(|model| LemonadeChatProvider::from_connection(connection.clone(), &model.model_id))
 }
 
 fn standard_embedding_models(
@@ -1116,12 +1105,7 @@ impl AppView {
                         let catalog =
                             LemonadeServerCatalog::discover_with_connection(connection.clone())
                                 .await?;
-                        let chat = prepare_lemonade_chat(
-                            connection,
-                            &catalog,
-                            &app_config,
-                            GpuResourceManager::new(),
-                        );
+                        let chat = prepare_lemonade_chat(connection, &catalog, &app_config);
                         activate_lemonade_capabilities(chat, catalog, app_config, &graph, startup)
                             .await
                     })
@@ -1205,7 +1189,6 @@ impl AppView {
             metadata.connection.clone(),
             &metadata.catalog,
             &self.state.app_config,
-            GpuResourceManager::new(),
         );
         if let Some(provider) = chat.provider.clone() {
             self.chat_panel.update(cx, |panel, cx| {
@@ -1616,8 +1599,7 @@ mod tests {
         let activation = |catalog: &LemonadeServerCatalog, config: &AppConfig| {
             let connection =
                 Arc::new(LemonadeConnection::external("http://127.0.0.1:1/v1").unwrap());
-            let chat =
-                prepare_lemonade_chat(connection, catalog, config, GpuResourceManager::new());
+            let chat = prepare_lemonade_chat(connection, catalog, config);
             chat.models[chat.preferred_idx].clone()
         };
         // Installed AMD software is not evidence of usable AMD hardware.
@@ -1703,12 +1685,11 @@ mod tests {
     }
 
     #[test]
-    fn preferred_npu_keeps_shared_device_available_for_gpu_selection() {
+    fn picker_uses_preferred_npu_model() {
         let connection = Arc::new(LemonadeConnection::external("http://127.0.0.1:1/v1").unwrap());
-        let manager = GpuResourceManager::new();
         let npu = selected("npu", "flm", None);
-        let picker = picker_provider(&connection, Some(&npu), manager.clone()).unwrap();
-        assert!(Arc::ptr_eq(&manager, picker.gpu.as_ref().unwrap()));
+        let picker = picker_provider(&connection, Some(&npu)).unwrap();
+        assert_eq!(picker.model, npu.model_id);
     }
 
     #[test]

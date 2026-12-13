@@ -75,7 +75,6 @@ impl Service {
             capability,
             self.connection(),
             1,
-            None,
             &[model.into()],
         )
         .await
@@ -571,7 +570,7 @@ async fn ordinary_chat_holds_the_batch_boundary_through_http_end_and_bounds_user
             capability: Capability::TextGeneration,
             weight: 1,
             provider: ProviderSlot::Chat(Box::new(CoordinatedChatProvider {
-                provider: LemonadeChatProvider::from_connection(connection.clone(), "writer", None),
+                provider: LemonadeChatProvider::from_connection(connection.clone(), "writer"),
                 runtime: Arc::new(LemonadeRuntime::from_connection(connection)),
                 profile: LemonadeRuntimeProfile::new("writer", false, Default::default())
                     .with_backend_profile("gufo", None, None),
@@ -1461,7 +1460,6 @@ async fn selected_embedding_does_not_follow_alias_to_another_recipe() {
         Capability::Embedding,
         service.connection(),
         1,
-        None,
         &[],
     );
     let (result, ()) = tokio::join!(build, async {

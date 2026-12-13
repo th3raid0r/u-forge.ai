@@ -35,8 +35,6 @@ pub type ChatRunOutcome = Result<Option<String>, ChatRunError>;
 pub type ChatRunCompletion = Shared<BoxFuture<'static, ChatRunOutcome>>;
 
 pub struct ChatRunContext {
-    /// The shared manager for this run's selected device, not the picker default.
-    pub gpu: Option<Arc<super::GpuResourceManager>>,
     pub profile: Option<(Arc<LemonadeRuntime>, LemonadeRuntimeProfile)>,
     pub cancellation: CancellationToken,
 }
@@ -117,11 +115,11 @@ impl ChatEventSink {
 
 impl ChatRunContext {
     /// The outer select interrupts *all* waits, including a backpressured send,
-    /// a tool future, and device (re)acquisition. Joining the driver witnesses
+    /// a tool future, and profile activation. Joining the driver witnesses
     /// destruction of its futures and guards, not just a protocol finish tag.
     pub fn start<F, Fut>(self, drive: F) -> ChatRunHandle
     where
-        F: FnOnce(ChatEventSink, Option<Arc<super::GpuResourceManager>>) -> Fut + Send + 'static,
+        F: FnOnce(ChatEventSink) -> Fut + Send + 'static,
         Fut: Future<Output = ChatRunOutcome> + Send + 'static,
     {
         let (tx, events) = mpsc::channel(64);
@@ -139,15 +137,12 @@ impl ChatRunContext {
                     }
                     None => (None, None),
                 };
-                drive(
-                    ChatEventSink {
-                        session,
-                        profile: self.profile,
-                        tx: tx.clone(),
-                        cancellation: parent.clone(),
-                    },
-                    self.gpu,
-                )
+                drive(ChatEventSink {
+                    session,
+                    profile: self.profile,
+                    tx: tx.clone(),
+                    cancellation: parent.clone(),
+                })
                 .await
             };
             let outcome = tokio::select! {
