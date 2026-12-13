@@ -1,4 +1,20 @@
-# Owned Lemonade embedding attestation
+# Ordinary standard retrieval versus owned embedding attestation
+
+For ordinary standard retrieval (#208), the interoperability boundary is
+Lemonade's model contract, not a claim about the executing binary. Accept
+`embed-gemma:300m` via FLM and `ggml-org/embeddinggemma-300M-GGUF:Q8_0`
+via llama.cpp for the same literal input, 768-component cosine space. Keep
+the selected serving ID separate from this durable identity. A matching
+width, a similar alias or an arbitrary replacement checkpoint is insufficient.
+This policy trusts a user-selected local Lemonade service to truthfully report
+its models; it is not proof of physical placement, residency or throughput.
+
+A compatible device switch should index missing chunks, not reset either lane.
+Unknown legacy vectors must not be relabeled by inference. Keep them intact
+and retain lexical search until a safe replacement can be published. HQ and
+the staged native pilot do not inherit this equivalence rule.
+
+## Owned Lemonade embedding attestation
 
 The persisted vector lane verifies two different things:
 
