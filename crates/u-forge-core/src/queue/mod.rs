@@ -74,7 +74,19 @@
 //! let audio = queue.synthesize("Welcome, adventurer!", None).await?;
 //! # Ok(()) }
 //! ```
+//!
+//! Fabric admission policy and recovery are internal to the adapters. Queue
+//! submitters cannot acquire leases or claim a provider is quiescent:
+//!
+//! ```compile_fail,E0603
+//! use u_forge_core::queue::admission::FabricAdmission;
+//! ```
 
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "staged for #112/#113 adapter wiring")
+)]
+pub(crate) mod admission;
 mod builder;
 mod dispatch;
 mod jobs;
