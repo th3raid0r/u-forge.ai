@@ -1,6 +1,7 @@
 //! SQLite-backed knowledge graph storage.
 mod chunks;
 mod edges;
+pub(crate) mod edit;
 mod fts;
 mod nodes;
 mod positions;

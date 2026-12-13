@@ -297,7 +297,14 @@ impl SchemaManager {
     /// Worlds without definitions intentionally accept schema-less writes.
     /// Otherwise, unknown types and undeclared properties are hard errors.
     pub fn validate_object_cached_strict(&self, object: &ObjectMetadata) -> Result<()> {
-        let ontology = self.ontology();
+        self.validate_object_strict(&self.ontology(), object)
+    }
+
+    pub(crate) fn validate_object_strict(
+        &self,
+        ontology: &EffectiveOntology,
+        object: &ObjectMetadata,
+    ) -> Result<()> {
         if ontology.is_empty() {
             return Ok(());
         }
@@ -336,7 +343,16 @@ impl SchemaManager {
         source: &ObjectMetadata,
         target: &ObjectMetadata,
     ) -> Result<()> {
-        let ontology = self.ontology();
+        self.validate_edge_strict(&self.ontology(), edge, source, target)
+    }
+
+    pub(crate) fn validate_edge_strict(
+        &self,
+        ontology: &EffectiveOntology,
+        edge: &Edge,
+        source: &ObjectMetadata,
+        target: &ObjectMetadata,
+    ) -> Result<()> {
         if ontology.is_empty() {
             return Ok(());
         }

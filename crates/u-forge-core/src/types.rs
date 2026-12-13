@@ -122,7 +122,7 @@ impl Edge {
 /// inside `properties`. Use [`ObjectMetadata::get_property`] /
 /// [`ObjectMetadata::get_json_property`] to read them, or write directly into
 /// `properties` for mutation.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ObjectMetadata {
     pub id: ObjectId,
     pub object_type: String,

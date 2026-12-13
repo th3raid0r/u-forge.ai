@@ -1,10 +1,34 @@
 //! Edge CRUD methods for KnowledgeGraphStorage.
 
+use super::edit::{check_ontology, endpoint};
 use super::storage::*;
 use anyhow::{Context, Result};
-use rusqlite::params;
+use rusqlite::{Connection, TransactionBehavior, params};
 
-use crate::types::{Edge, ObjectId};
+use crate::{Edge, KnowledgeGraph, ObjectId};
+
+impl KnowledgeGraph {
+    /// Standalone edges and the import edge phase must not race a retype or
+    /// validate against an old cache after a second connection changed rules.
+    pub(crate) fn write_validated_edges(&self, edges: &[Edge], index: bool) -> Result<()> {
+        let ontology = self.ontology();
+        let mut conn = self.storage.conn.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        check_ontology(&tx, &ontology)?;
+        for edge in edges {
+            let source = endpoint(&tx, edge.from)?;
+            let target = endpoint(&tx, edge.to)?;
+            self.schema_manager
+                .validate_edge_strict(&ontology, edge, &source, &target)?;
+            KnowledgeGraphStorage::upsert_edge_on(&tx, edge)?;
+            if index {
+                mark_import_index(&tx, edge.from)?;
+                mark_import_index(&tx, edge.to)?;
+            }
+        }
+        tx.commit().context("Failed to commit validated edges")
+    }
+}
 
 impl KnowledgeGraphStorage {
     pub(super) fn edge_lines_on(conn: &rusqlite::Connection, id: ObjectId) -> Result<Vec<String>> {
@@ -26,34 +50,10 @@ impl KnowledgeGraphStorage {
 
     /// Atomically insert or update a batch of edges.
     pub fn upsert_edges(&self, edges: &[Edge]) -> Result<()> {
-        self.write_import_edges(edges, false)
-    }
-
-    pub(crate) fn write_import_edges(&self, edges: &[Edge], index: bool) -> Result<()> {
         let mut conn = self.conn.lock();
         let tx = conn.transaction().context("Failed to begin edge batch")?;
-        {
-            let mut statement = tx.prepare(
-                "INSERT OR REPLACE INTO edges
-                     (source_id, target_id, edge_type, weight, metadata, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            )?;
-            for edge in edges {
-                let metadata = serde_json::to_string(&edge.metadata)
-                    .context("Failed to serialise edge metadata")?;
-                statement.execute(params![
-                    edge.from.hyphenated().to_string(),
-                    edge.to.hyphenated().to_string(),
-                    edge.edge_type.as_str(),
-                    edge.weight as f64,
-                    metadata,
-                    edge.created_at.to_rfc3339(),
-                ])?;
-                if index {
-                    mark_import_index(&tx, edge.from)?;
-                    mark_import_index(&tx, edge.to)?;
-                }
-            }
+        for edge in edges {
+            Self::upsert_edge_on(&tx, edge)?;
         }
         tx.commit().context("Failed to commit edge batch")?;
         Ok(())
@@ -69,23 +69,29 @@ impl KnowledgeGraphStorage {
     /// `EdgeType` is stored via `as_str()` and read back via `EdgeType::new(s)`,
     /// which round-trips correctly.
     pub fn upsert_edge(&self, edge: Edge) -> Result<()> {
-        let conn = self.conn.lock();
+        Self::upsert_edge_on(&self.conn.lock(), &edge)
+    }
+
+    pub(super) fn upsert_edge_on(conn: &Connection, edge: &Edge) -> Result<()> {
+        anyhow::ensure!(edge.weight.is_finite(), "Edge weight must be finite");
         let meta_json =
             serde_json::to_string(&edge.metadata).context("Failed to serialise edge metadata")?;
-        conn.execute(
-            "INSERT OR REPLACE INTO edges
+        let written = conn
+            .prepare_cached(
+                "INSERT OR REPLACE INTO edges
                  (source_id, target_id, edge_type, weight, metadata, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
+            )?
+            .execute(params![
                 edge.from.hyphenated().to_string(),
                 edge.to.hyphenated().to_string(),
                 edge.edge_type.as_str(),
                 edge.weight as f64,
                 meta_json,
                 edge.created_at.to_rfc3339(),
-            ],
-        )
-        .context("Failed to upsert edge")?;
+            ])
+            .context("Failed to upsert edge")?;
+        anyhow::ensure!(written == 1, "Edge write was ignored");
         Ok(())
     }
 
@@ -95,7 +101,14 @@ impl KnowledgeGraphStorage {
     /// direction as stored; the caller should check both fields when the
     /// direction matters.
     pub fn get_edges(&self, node_id: ObjectId) -> Result<Vec<Edge>> {
-        let conn = self.conn.lock();
+        Self::get_edges_on(&self.conn.lock(), node_id, RawEdgeRow::into_edge)
+    }
+
+    pub(super) fn get_edges_on(
+        conn: &Connection,
+        node_id: ObjectId,
+        decode: fn(RawEdgeRow) -> Result<Edge>,
+    ) -> Result<Vec<Edge>> {
         let id_str = node_id.hyphenated().to_string();
         let mut stmt = conn.prepare(
             "SELECT source_id, target_id, edge_type, weight, metadata, created_at
@@ -106,7 +119,7 @@ impl KnowledgeGraphStorage {
 
         let mut edges = Vec::new();
         for row in rows {
-            edges.push(row?.into_edge()?);
+            edges.push(decode(row?)?);
         }
         Ok(edges)
     }
@@ -161,7 +174,16 @@ impl KnowledgeGraphStorage {
     ///
     /// Returns `Ok(())` even if the edge did not exist (idempotent delete).
     pub fn delete_edge(&self, from: ObjectId, to: ObjectId, edge_type: &str) -> Result<()> {
-        let conn = self.conn.lock();
+        Self::delete_edge_on(&self.conn.lock(), from, to, edge_type)?;
+        Ok(())
+    }
+
+    pub(super) fn delete_edge_on(
+        conn: &Connection,
+        from: ObjectId,
+        to: ObjectId,
+        edge_type: &str,
+    ) -> Result<usize> {
         conn.execute(
             "DELETE FROM edges WHERE source_id = ?1 AND target_id = ?2 AND edge_type = ?3",
             params![
@@ -170,7 +192,6 @@ impl KnowledgeGraphStorage {
                 edge_type,
             ],
         )
-        .context("Failed to delete edge")?;
-        Ok(())
+        .context("Failed to delete edge")
     }
 }

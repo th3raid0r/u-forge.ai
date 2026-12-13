@@ -46,6 +46,7 @@ pub use config::{
     RerankingConfig, StorageConfig, UiConfig, UserPaths,
 };
 pub use error::{EmbeddingDimensionMismatch, EmbeddingSpaceMismatch, UnidentifiedEmbeddingSpace};
+pub use graph::edit::{EdgeEdit, EdgeKey, EditError, EditReceipt, EditSnapshot, GraphEdit};
 pub use graph::{
     DEFAULT_EMBEDDING_CONTEXT_TOKENS, EMBEDDING_DIMENSIONS, GraphStats,
     HIGH_QUALITY_EMBEDDING_DIMENSIONS, KnowledgeGraphStorage, MAX_CHUNK_TOKENS,
@@ -160,11 +161,9 @@ impl KnowledgeGraph {
     /// event boundary used by the convenience CRUD methods.
     pub fn apply_mutation(&self, mutation: GraphMutation) -> Result<GraphChange> {
         match mutation {
-            GraphMutation::UpsertObject(metadata) => {
-                let id = metadata.id;
-                let created = self.get_object(id)?.is_none();
-                self.add_object(metadata)?;
-                Ok(GraphChange::ObjectUpserted { id, created })
+            GraphMutation::CreateObject(metadata) => {
+                let id = self.add_object(metadata)?;
+                Ok(GraphChange::ObjectUpserted { id, created: true })
             }
             GraphMutation::DeleteObject(id) => {
                 self.delete_object(id)?;
@@ -205,13 +204,9 @@ impl KnowledgeGraph {
 
     /// Persist a new object, returning its [`ObjectId`].
     pub fn add_object(&self, metadata: ObjectMetadata) -> Result<ObjectId> {
-        let id = metadata.id;
-        self.schema_manager
-            .validate_object_cached_strict(&metadata)?;
-        let created = self.storage.get_node(id)?.is_none();
-        self.storage.upsert_node(metadata)?;
-        self.emit_change(GraphChange::ObjectUpserted { id, created });
-        Ok(id)
+        let edit = self.begin_create(metadata);
+        self.commit_edit(&edit, &queue::CancellationToken::new())?;
+        Ok(edit.node.id)
     }
 
     #[cfg(test)]
@@ -249,15 +244,13 @@ impl KnowledgeGraph {
         self.storage.get_all_objects()
     }
 
-    /// Overwrite an existing object's metadata (updates `updated_at`).
-    pub fn update_object(&self, mut metadata: ObjectMetadata) -> Result<()> {
-        self.schema_manager
-            .validate_object_cached_strict(&metadata)?;
-        let id = metadata.id;
-        let created = self.storage.get_node(id)?.is_none();
-        metadata.touch();
-        self.storage.upsert_node(metadata)?;
-        self.emit_change(GraphChange::ObjectUpserted { id, created });
+    /// Overwrite an existing object, never create one. This convenience call
+    /// captures its baseline now; long-lived drafts must use [Self::begin_patch]
+    /// at read time and [Self::commit_edit] at save time.
+    pub fn update_object(&self, metadata: ObjectMetadata) -> Result<()> {
+        let mut edit = self.begin_patch(metadata.id)?;
+        edit.node = metadata;
+        self.commit_edit(&edit, &queue::CancellationToken::new())?;
         Ok(())
     }
 
@@ -306,10 +299,7 @@ impl KnowledgeGraph {
     }
 
     fn import_edges(&self, edges: Vec<Edge>, index: bool) -> Result<()> {
-        for edge in &edges {
-            self.validate_edge_for_mutation(edge)?;
-        }
-        self.storage.write_import_edges(&edges, index)?;
+        self.write_validated_edges(&edges, index)?;
         for edge in edges {
             self.emit_change(GraphChange::EdgeUpserted(edge));
         }
@@ -340,22 +330,8 @@ impl KnowledgeGraph {
         )
     }
 
-    fn validate_edge_for_mutation(&self, edge: &Edge) -> Result<()> {
-        let source = self
-            .storage
-            .get_node(edge.from)?
-            .ok_or_else(|| anyhow::anyhow!("Edge source node '{}' does not exist", edge.from))?;
-        let target = self
-            .storage
-            .get_node(edge.to)?
-            .ok_or_else(|| anyhow::anyhow!("Edge target node '{}' does not exist", edge.to))?;
-        self.schema_manager
-            .validate_edge_cached_strict(edge, &source, &target)
-    }
-
     fn upsert_edge_validated(&self, edge: Edge) -> Result<()> {
-        self.validate_edge_for_mutation(&edge)?;
-        self.storage.upsert_edge(edge.clone())?;
+        self.write_validated_edges(std::slice::from_ref(&edge), false)?;
         self.emit_change(GraphChange::EdgeUpserted(edge));
         Ok(())
     }

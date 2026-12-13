@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 /// Schema definition for a complete TTRPG system
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SchemaDefinition {
     pub id: Uuid,
     pub name: String,
@@ -81,7 +81,7 @@ impl SchemaDefinition {
 }
 
 /// Schema definition for a specific object type
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ObjectTypeSchema {
     pub name: String,
     pub description: String,
@@ -287,7 +287,7 @@ impl ObjectTypeSchema {
 }
 
 /// Schema definition for a property within an object type
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PropertySchema {
     pub property_type: PropertyType,
     pub description: String,
@@ -356,7 +356,7 @@ impl PropertySchema {
 }
 
 /// Types of properties that can be stored
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum PropertyType {
     String,
     Text, // Longer text content
@@ -384,7 +384,7 @@ impl PropertyType {
 }
 
 /// Validation rules for property values
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ValidationRule {
     pub min_length: Option<usize>,
     pub max_length: Option<usize>,
@@ -447,7 +447,7 @@ impl ValidationRule {
 }
 
 /// Relationship definition for properties that create edges
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RelationshipDefinition {
     pub edge_type: String,
     pub target_type: Option<String>,
@@ -477,7 +477,7 @@ impl RelationshipDefinition {
 }
 
 /// Cardinality constraints for relationships
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Cardinality {
     OneToOne,
     OneToMany,
@@ -486,7 +486,7 @@ pub enum Cardinality {
 }
 
 /// Schema definition for edge types
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EdgeTypeSchema {
     pub name: String,
     pub description: String,

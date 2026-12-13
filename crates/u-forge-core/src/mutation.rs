@@ -5,7 +5,7 @@ use crate::{ObjectId, types::Edge};
 /// Schema-authoritative write commands accepted by [`crate::KnowledgeGraph`].
 #[derive(Debug, Clone)]
 pub enum GraphMutation {
-    UpsertObject(crate::ObjectMetadata),
+    CreateObject(crate::ObjectMetadata),
     DeleteObject(ObjectId),
     UpsertEdge(Edge),
     DeleteEdge {
