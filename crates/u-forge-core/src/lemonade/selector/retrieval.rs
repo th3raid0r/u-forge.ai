@@ -93,7 +93,11 @@ impl RetrievalPlan {
         } else {
             space.model == model.model_id
         };
-        if !matches || graph.check_embedding_space(target, space).is_err() {
+        if !matches
+            || (graph.check_embedding_space(target, space).is_err()
+                && !(target == EmbeddingTarget::Standard
+                    && graph.needs_standard_rebuild(space).unwrap_or(false)))
+        {
             return Err(Skip::Incompatible);
         }
         for &role in roles {
@@ -173,10 +177,9 @@ impl ModelSelector<'_> {
                 continue;
             }
             if model.standard_gemma() {
-                if stored
-                    .as_ref()
-                    .is_some_and(|space| space != &EmbeddingSpace::standard_gemma())
-                {
+                if stored.as_ref().is_some_and(|space| {
+                    space != &EmbeddingSpace::standard_gemma() && !space.legacy_cpu_gemma()
+                }) {
                     continue;
                 }
             } else if !owned_cpu

@@ -100,7 +100,11 @@ impl SelectedModel {
 }
 
 impl RetrievalProfile {
-    pub(super) fn selected(selected: &SelectedModel, options: ModelLoadOptions) -> Self {
+    pub(super) fn selected(selected: &SelectedModel, mut options: ModelLoadOptions) -> Self {
+        let standard_gemma = selected.standard_gemma();
+        if standard_gemma {
+            options.ctx_size = Some(2048);
+        }
         let mut profile = Self::new(
             &selected.model_id,
             &selected.recipe,
@@ -108,7 +112,7 @@ impl RetrievalProfile {
             options,
             selected.quality_tier == QualityTier::High,
         );
-        profile.standard_gemma = selected.standard_gemma();
+        profile.standard_gemma = standard_gemma;
         profile
     }
 

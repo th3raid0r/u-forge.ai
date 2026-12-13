@@ -94,13 +94,23 @@ async fn standard_gemma_mixed_device_backfill_and_bidirectional_ann() {
         let space = queue.embedding_space().unwrap();
         let i = queues.len();
         if i < 2 {
-            graph
+            let chunk = graph
                 .add_text_chunk(
                     node,
                     ["Seldon Vault", "Terminus"][i].into(),
                     ChunkType::UserNote,
                 )
-                .unwrap();
+                .unwrap()[0];
+            if i == 0 {
+                // Complete before startup: ordinary missing-count logic alone
+                // would never schedule the required legacy replacement.
+                let old = crate::EmbeddingSpace::old_cpu_fixture();
+                graph
+                    .upsert_chunk_embedding(&old, chunk, &[0.25; 768])
+                    .unwrap();
+                assert!(graph.needs_standard_rebuild(space).unwrap());
+                assert!(graph.check_embedding_space(standard, space).is_err());
+            }
             let (sweep, ()) = tokio::join!(embed_all_chunks(&graph, &queue, standard), respond(i));
             assert_eq!(sweep.unwrap().stored, 1);
         }

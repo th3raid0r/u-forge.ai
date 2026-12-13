@@ -408,6 +408,10 @@ fn verified_space(
     ))
 }
 
+fn clone_rebuild_input(input: &(crate::ChunkId, String)) -> String {
+    input.1.clone()
+}
+
 fn clone_chunk_content(chunk: &crate::TextChunk) -> String {
     chunk.content.clone()
 }
@@ -451,6 +455,31 @@ pub async fn embed_all_chunks_with_cancellation(
             stats.embedded_count,
             stats.chunk_count
         );
+    }
+    if target == EmbeddingTarget::Standard
+        && graph.needs_standard_rebuild(verified_space(queue, target)?)?
+    {
+        let snapshot = graph.storage.prepare_standard_rebuild()?;
+        let total = snapshot.inputs.len();
+        let _mode = queue.begin_bulk_publication()?;
+        let vectors = if total == 0 {
+            Vec::new()
+        } else {
+            queue
+                .embed_bulk_with_cancellation(
+                    snapshot.inputs.iter().map(clone_rebuild_input),
+                    cancellation.clone(),
+                )
+                .await?
+        };
+        graph
+            .storage
+            .publish_standard_rebuild(snapshot, vectors, &cancellation)?;
+        return Ok(EmbeddingResult {
+            stored: total,
+            skipped: 0,
+            total,
+        });
     }
     let access = prepare_lane(graph, queue, target)?;
 

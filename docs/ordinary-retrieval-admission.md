@@ -59,8 +59,8 @@ This contract does not replace the stricter staged native CPU protocols.
   to interrupt a stream. Independent queries and unbound tool searches get no
   speculative overlap and no right to borrow a paused chat reservation. Limit
   admission wait and preserve lexical/RRF results on unavailable stages.
-- Scheduler eligibility is not embedding identity. Require the existing live
-  attestation and lane checks before persistent publication or ANN. Unknown
+- Scheduler eligibility is not embedding identity. Require [service identity or native proof](embedding-attestation.md)
+  and transactional lane checks before persistent publication or ANN. Unknown
   spaces remain available only for ad-hoc inference. Keep standard-before-HQ,
   ordered batch assembly and cancellation-ordered atomic lane publication.
 

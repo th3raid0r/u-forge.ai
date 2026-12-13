@@ -14,6 +14,20 @@ Unknown legacy vectors must not be relabeled by inference. Keep them intact
 and retain lexical search until a safe replacement can be published. HQ and
 the staged native pilot do not inherit this equivalence rule.
 
+One exception to manual repair: a typed owned CPU v2 EmbedGemma GGUF
+profile records launch options only inside a hash. We cannot recover its
+input limits. Recompute once instead of reinterpreting the vectors. Keep
+old rows readable under their own identity while running batches, then
+recheck generation, IDs and input text and publish with the cancellation
+permit. All inputs and results must fit in memory, and SQLite needs room
+for the transaction. A failed or interrupted sweep retries on a later
+activation; it never clears lore, FTS or HQ. Other unknown or incompatible
+models, width changes and broad repair remain outside this policy (#129/#130).
+
+The [#208 live check](https://github.com/th3raid0r/u-forge.ai/issues/208)
+compares FLM, Vulkan and CPU on a disposable 24-pair corpus. This is evidence
+for the approved pair, not bitwise equivalence or a general transfer rule.
+
 ## Owned Lemonade embedding attestation
 
 The persisted vector lane verifies two different things:
