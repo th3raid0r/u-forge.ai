@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
-    Capability, LemonadeOwnership, LemonadeServerCatalog,
+    Capability, LemonadeConnection, LemonadeOwnership, LemonadeServerCatalog,
     catalog::CatalogModel,
     chat_selection::amd_chat_gpu_supported,
     system_info::{AmdDevices, SystemDeviceInfo},
@@ -257,6 +257,14 @@ pub enum FabricClaim {
 }
 
 impl FabricClaim {
+    /// Before catalog discovery, the normalized route is known but binding is not.
+    pub(super) fn for_connection(connection: &LemonadeConnection) -> Self {
+        Self::ServerExclusive {
+            server: ServerScope(connection.api_base().to_owned()),
+            limitation: BindingLimitation::UnverifiedServerContract,
+        }
+    }
+
     pub fn server(&self) -> &ServerScope {
         match self {
             Self::ServerExclusive { server, .. } => server,
