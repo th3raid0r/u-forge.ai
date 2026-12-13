@@ -118,10 +118,16 @@ test-ci:
 	$(call run_tests,workspace,$(CI_OFFLINE_ENV) $(CARGO) test --workspace -- --test-threads=$(TEST_THREADS) $(CI_LEMONADE_TEST_FILTERS))
 
 .PHONY: graph-checkpoint test-graph-checkpoint
+# Export literal paths: recursive Make expansion would turn Campaign$2 into Campaign.
+graph-checkpoint: override export SOURCE_DIR := $(value SOURCE_DIR)
+graph-checkpoint: override export DEST_DIR := $(value DEST_DIR)
 graph-checkpoint:
 	@$(CI_OFFLINE_ENV) $(CARGO) run --offline --locked --quiet -p u-forge-core --example graph_checkpoint -- "$${ACTION:?set ACTION=backup or restore}" "$${SOURCE_DIR:?set SOURCE_DIR}" "$${DEST_DIR:?set DEST_DIR}"
 
 test-graph-checkpoint:
+	@args="$$( $(MAKE) --no-print-directory graph-checkpoint ACTION=backup \
+		SOURCE_DIR='Campaign$$2' DEST_DIR='Backup $$1' "CARGO=printf '%s\n'" )" && \
+		test "$$(tail -n 2 <<<"$$args")" = "$$(printf '%s\n' 'Campaign$$2' 'Backup $$1')"
 	$(call run_tests,offline graph checkpoint,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --example graph_checkpoint)
 	$(call run_silent,graph checkpoint lint,$(CI_OFFLINE_ENV) $(CARGO) clippy --offline --locked -p u-forge-core --example graph_checkpoint -- -D warnings)
 
