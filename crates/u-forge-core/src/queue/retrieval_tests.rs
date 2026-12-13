@@ -27,7 +27,7 @@ impl Service {
             LemonadeConnection::with_credentials(
                 &format!("http://{}/v1", self.0.local_addr().unwrap()),
                 LemonadeOwnership::External,
-                None,
+                Some("inference-only".into()),
                 None,
                 LemonadeTimeouts::default(),
             )
@@ -36,19 +36,35 @@ impl Service {
     }
 
     async fn queue(&self, capability: Capability, model: &str, recipe: &str) -> InferenceQueue {
-        let selected = SelectedModel {
-            model_id: model.into(),
-            recipe: recipe.into(),
-            backend: (recipe == "llamacpp").then(|| "vulkan".into()),
-            checkpoint: "weights".into(),
-            quality_tier: QualityTier::Standard,
-            load_opts: ModelLoadOptions {
+        self.queue_with_options(
+            capability,
+            model,
+            recipe,
+            ModelLoadOptions {
                 ctx_size: Some(2048),
                 batch_size: Some(128),
                 ubatch_size: Some(16),
                 llamacpp_args: Some("--threads 6 --ubatch-size 8".into()),
                 ..Default::default()
             },
+        )
+        .await
+    }
+
+    async fn queue_with_options(
+        &self,
+        capability: Capability,
+        model: &str,
+        recipe: &str,
+        load_opts: ModelLoadOptions,
+    ) -> InferenceQueue {
+        let selected = SelectedModel {
+            model_id: model.into(),
+            recipe: recipe.into(),
+            backend: (recipe == "llamacpp").then(|| "vulkan".into()),
+            checkpoint: "weights".into(),
+            quality_tier: QualityTier::Standard,
+            load_opts,
             tool_capable: false,
             reasoning_capable: false,
             max_context_window: None,
@@ -107,12 +123,16 @@ impl Service {
         reader.read_line(&mut line).await.unwrap();
         assert_eq!(line.trim(), format!("{method_path} HTTP/1.1"));
         let mut length = 0;
+        let mut inference_key = false;
         loop {
             line.clear();
             assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
             if line == "\r\n" {
                 break;
             }
+            inference_key |= line
+                .trim()
+                .eq_ignore_ascii_case("authorization: Bearer inference-only");
             if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
                 length = n.trim().parse().unwrap();
             }
@@ -127,6 +147,7 @@ impl Service {
         Request {
             socket: reader.into_inner(),
             body,
+            inference_key,
         }
     }
 }
@@ -134,6 +155,7 @@ impl Service {
 struct Request {
     socket: TcpStream,
     body: Value,
+    inference_key: bool,
 }
 
 impl Request {
@@ -794,6 +816,63 @@ async fn refused_automatic_load_on_model_routes_never_runs_bulk_fallback_or_fenc
         Err(InferenceError::CapabilityUnavailable { .. })
     ));
     service.embedding("standard").await;
+}
+
+#[tokio::test]
+async fn admin_denial_of_cold_rerank_does_not_disable_plain_embedding_batches() {
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    let service = Service::new().await;
+    let standard = service.embedding("standard").await;
+    let model = "bge-reranker-v2-m3-GGUF";
+    let config: crate::config::AppConfig =
+        toml::from_str(include_str!("../../../../defaults/config/u-forge.toml")).unwrap();
+    let rank = service
+        .queue_with_options(
+            Capability::Reranking,
+            model,
+            "llamacpp",
+            config.models.load_options_for(model),
+        )
+        .await;
+    let job = rank.submit_rerank("query", vec!["doc".into()], None);
+    service
+        .next("GET /v1/health")
+        .await
+        .reply(json!({"all_models_loaded":[]}))
+        .await;
+    let load = service.next("POST /v1/load").await;
+    assert!(load.inference_key);
+    assert_eq!(load.body["model_name"], model);
+    assert_eq!(
+        load.body["llamacpp_args"],
+        "--ubatch-size 2048 --batch-size 2048"
+    );
+    load.reply_status("403 Forbidden", json!({"error":{
+        "message":"Admin authorization is required to change backend arguments or collection manifest sources",
+        "type":"invalid_request_error", "code":"admin_required"
+    }})).await;
+    let result = job.await;
+    assert!(
+        matches!(result, Err(InferenceError::CapabilityUnavailable { .. })),
+        "{result:?}"
+    );
+    assert_eq!(rank.stats().counters.unavailable, 1);
+    assert_eq!(rank.stats().counters.retries, 0);
+    drop(rank);
+
+    let queue = InferenceQueueBuilder::new().with_provider(standard).build();
+    let mut bulk = Box::pin(queue.embed_many(vec!["a".into(), "b".into()]));
+    assert!(futures::poll!(&mut bulk).is_pending());
+    let batch = service.next("POST /v1/embeddings").await;
+    assert!(batch.inference_key);
+    assert_eq!(batch.body, json!({"model":"standard", "input":["a","b"]}));
+    batch
+        .reply(json!({"model":"standard", "object":"list", "data":[
+        {"index":1,"object":"embedding","embedding":[2.0]},
+        {"index":0,"object":"embedding","embedding":[1.0]}
+    ], "usage":{"prompt_tokens":2,"total_tokens":2}}))
+        .await;
+    assert_eq!(bulk.await.unwrap(), vec![vec![1.0], vec![2.0]]);
 }
 
 #[tokio::test]

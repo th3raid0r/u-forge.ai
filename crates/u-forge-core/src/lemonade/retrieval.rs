@@ -5,8 +5,8 @@ use std::time::Instant;
 
 use super::{
     LoadedModelEntry, ModelLoadOptions, QualityTier, SelectedModel,
-    client::{LemonadeHttpClient, MAX_ERROR_BODY_BYTES},
-    load::{LoadRequest, build_llamacpp_args, inferred_recipe},
+    client::LemonadeHttpClient,
+    load::{LoadRequest, build_llamacpp_args, inferred_recipe, validate_load_refusal},
     runtime::{LoadedProfileKey, health_matches},
     selector::chat_device_slot,
     serving_admission::transport::{OwnedTransport, WireOutcome},
@@ -163,8 +163,12 @@ impl RetrievalProfile {
         }
         let body = LoadRequest::for_recipe(model, &key.recipe, &key.load_options);
         exchange(session, "load", TimeoutClass::ModelActivation, async {
-            let response: serde_json::Value =
-                model_response(client.post_model_load_response(&body).await?, model).await?;
+            let response: serde_json::Value = model_response(
+                client.post_model_load_response(&body).await?,
+                model,
+                body.has_backend_args(),
+            )
+            .await?;
             anyhow::ensure!(
                 response["status"] == "success"
                     && response["model_name"] == model
@@ -196,58 +200,20 @@ pub(super) async fn post_inference<U: serde::de::DeserializeOwned>(
     let model = body["model"]
         .as_str()
         .ok_or_else(|| anyhow::anyhow!("missing model"))?;
-    model_response(client.post_json_response(path, body).await?, model).await
+    model_response(client.post_json_response(path, body).await?, model, false).await
 }
 
 async fn model_response<U: serde::de::DeserializeOwned>(
     (response, url): (reqwest::Response, String),
     model: &str,
+    backend_args: bool,
 ) -> anyhow::Result<U> {
     if response.status().is_success() {
+        anyhow::ensure!(response.url() == &reqwest::Url::parse(&url)?);
         return Ok(response.json().await?);
     }
-    anyhow::ensure!(response.url() == &reqwest::Url::parse(&url)?);
-    validate_load_refusal(response, model).await?;
+    validate_load_refusal(response, &url, model, backend_args).await?;
     Err(LoadRefused.into())
-}
-
-/// Lemonade v2026.50.10 ModelLoader::write_load_error. Neither a generic
-/// OpenAI error nor a load *failure* establishes pre-execution refusal.
-async fn validate_load_refusal(mut response: reqwest::Response, model: &str) -> anyhow::Result<()> {
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Envelope {
-        error: Refusal,
-    }
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Refusal {
-        requested_model: String,
-        param: String,
-        r#type: String,
-        code: String,
-        message: String,
-    }
-
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
-        anyhow::ensure!(chunk.len() <= MAX_ERROR_BODY_BYTES - bytes.len());
-        bytes.extend_from_slice(&chunk);
-    }
-    let Envelope { error } = serde_json::from_slice(&bytes)?;
-    anyhow::ensure!(
-        error.requested_model == model
-            && error.param == "model"
-            && error.r#type == error.code
-            && !error.message.is_empty()
-            && matches!(
-                (response.status().as_u16(), error.code.as_str()),
-                (404, "model_not_found" | "model_not_supported")
-                    | (409, "router_residency_conflict" | "slots_pinned_error")
-                    | (400, "model_load_refused")
-            )
-    );
-    Ok(())
 }
 
 /// One dispatch arm per synchronous POST. Only a decoded operation response
@@ -311,7 +277,7 @@ mod tests {
     use super::*;
     use crate::{
         lemonade::{
-            LemonadeConnection, LemonadeOwnership, LemonadeTimeouts,
+            LemonadeConnection, LemonadeOwnership, LemonadeTimeouts, client::MAX_ERROR_BODY_BYTES,
             serving_admission::ServingAdmission,
         },
         queue::{CancellationToken, admission::FabricAdmission},
@@ -333,14 +299,25 @@ mod tests {
         failed["error"]["code"] = "model_load_error".into();
         let mut oversized = refusal.clone();
         oversized["error"]["message"] = "x".repeat(MAX_ERROR_BODY_BYTES).into();
-        for (status, body, truncated) in [
-            ("500 Internal Server Error", failed, false),
-            ("404 Not Found", oversized, false),
-            ("404 Not Found", other, false),
-            ("404 Not Found", ambiguous, false),
-            ("502 Bad Gateway", refusal.clone(), false),
+        let admin = serde_json::json!({"error":{
+            "message":"Admin authorization is required to change backend arguments or collection manifest sources",
+            "type":"invalid_request_error", "code":"admin_required"
+        }});
+        let mut generic = admin.clone();
+        generic["error"]["message"] = "Admin authorization is required".into();
+        for (route, status, body, truncated) in [
+            ("load", "500 Internal Server Error", failed, false),
+            ("load", "404 Not Found", oversized, false),
+            ("load", "404 Not Found", other, false),
+            ("load", "404 Not Found", ambiguous, false),
+            ("load", "502 Bad Gateway", refusal.clone(), false),
+            ("load", "403 Forbidden", generic, false),
+            ("plain", "403 Forbidden", admin.clone(), false),
+            ("rerank", "403 Forbidden", admin.clone(), false),
+            ("embeddings", "403 Forbidden", admin.clone(), false),
             // Even a syntactically complete prefix is not the complete body.
-            ("404 Not Found", refusal, true),
+            ("load", "403 Forbidden", admin, true),
+            ("load", "404 Not Found", refusal, true),
         ] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let connection = Arc::new(
@@ -359,19 +336,39 @@ mod tests {
             let token = CancellationToken::new();
             let mut request = Box::pin(serving.run_owned_exclusive(&token, move |session| {
                 Box::pin(async move {
-                    RetrievalProfile::inferred("user.rank", &ModelLoadOptions::default())
+                    if matches!(route, "rerank" | "embeddings") {
+                        return exchange(
+                            session,
+                            route,
+                            TimeoutClass::Provider,
+                            post_inference::<serde_json::Value>(
+                                &client,
+                                &format!("/{route}"),
+                                &serde_json::json!({"model":"user.rank"}),
+                            ),
+                        )
+                        .await
+                        .map(|_| ());
+                    }
+                    let opts = ModelLoadOptions {
+                        ctx_size: (route == "load").then_some(2048),
+                        ..Default::default()
+                    };
+                    RetrievalProfile::inferred("user.rank", &opts)
                         .activate(session, &client, "user.rank")
                         .await
                 })
             }));
             assert!(futures::poll!(&mut request).is_pending());
             let (mut peer, _) = listener.accept().await.unwrap();
-            let mut input = [0; b"POST /v1/load ".len()];
+            let path = if route == "plain" { "load" } else { route };
+            let expected = format!("POST /v1/{path} ");
+            let mut input = vec![0; expected.len()];
             peer.read_exact(&mut input).await.unwrap();
-            assert_eq!(&input, b"POST /v1/load ");
+            assert_eq!(input, expected.as_bytes());
             let length = body.to_string().len() + usize::from(truncated);
             let reply = format!(
-                "HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
             );
             peer.write_all(reply.as_bytes()).await.unwrap();
             drop(peer);

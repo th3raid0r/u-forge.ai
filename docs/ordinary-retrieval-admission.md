@@ -56,8 +56,12 @@ bounded retry/fallback. A complete, correlated [Lemonade load refusal](https://g
 pre-start refusal) makes that model unavailable without retry or fencing.
 Require the expected status, error type, code, model parameter and requested
 model on the same exchange. This includes [automatic loading before inference](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/server/core/api_route.cpp#L736-L756)
-on embeddings and rerank. Other non-success or undecodable responses
-remain unconfirmed and fence conflicting service. A connection failure
+on embeddings and rerank. The shared [ordinary load contract](ordinary-generation-admission.md)
+also accepts the pin's exact `403 admin_required` denial **only** on `/load`
+with explicit or generated `llamacpp_args`. The server rejects those arguments
+before resolving a model. Do not retry without the requested options. A generic
+403, the same denial on an inference route, or an incomplete or oversized body
+remains unconfirmed and fences conflicting service. A connection failure
 before dispatch does not require a drain. The ordinary
 adapter has no authoritative recovery signal for an ambiguous on-wire request;
 it does not clear a fence on a health read, queue rebuild or timer.

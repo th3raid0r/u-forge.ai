@@ -246,6 +246,10 @@ pub(super) enum OrdinaryLoad {
 }
 
 impl LoadRequest<'_> {
+    pub(super) fn has_backend_args(&self) -> bool {
+        self.llamacpp_args.is_some()
+    }
+
     pub(super) async fn post_ordinary(
         &self,
         client: &LemonadeHttpClient,
@@ -284,7 +288,7 @@ impl LoadRequest<'_> {
             return Ok(OrdinaryLoad::Acknowledged);
         }
 
-        validate_load_refusal(response, &url, reply_name, self.llamacpp_args.is_some())
+        validate_load_refusal(response, &url, reply_name, self.has_backend_args())
             .await
             .map(OrdinaryLoad::Refused)
     }
