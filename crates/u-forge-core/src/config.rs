@@ -837,15 +837,9 @@ pub struct ChatConfig {
     #[serde(default)]
     pub preferred_device: ChatDevice,
 
-    /// Optional ordinary chat policy. Unlike the top-level private CPU pilot
-    /// key, this never changes which runtime owns the desktop connection.
+    /// Ordinary desktop policy. Omission means Performance, not a different selector.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routing_preference: Option<crate::routing_policy::ManualRoutingPreference>,
-
-    /// Also apply the ordinary chat preference to indexing and retrieval.
-    /// Off by default, including for existing manual chat profiles.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub route_retrieval: bool,
 
     /// Whether reasoning is request-scoped or part of loaded-model identity.
     #[serde(default)]
@@ -927,10 +921,14 @@ pub struct ChatConfig {
 }
 
 impl ChatConfig {
-    /// Legacy chat has no policy to extend. The private CPU pilot does not
-    /// use the ordinary desktop activation path.
+    pub fn mode(&self) -> crate::routing_policy::ManualRoutingPreference {
+        self.routing_preference
+            .unwrap_or(crate::routing_policy::ManualRoutingPreference::Performance)
+    }
+
+    /// Compatibility with the optional plan API; all ordinary profiles participate.
     pub fn retrieval_preference(&self) -> Option<crate::routing_policy::ManualRoutingPreference> {
-        self.routing_preference.filter(|_| self.route_retrieval)
+        Some(self.mode())
     }
 
     /// Return the device config that matches the current `preferred_device`.
@@ -998,7 +996,7 @@ impl Default for ChatConfig {
         Self {
             preferred_device: ChatDevice::Auto,
             routing_preference: None,
-            route_retrieval: false,
+
             reasoning_control: ReasoningControl::Request,
             gpu: ChatDeviceConfig::default(),
             npu: ChatDeviceConfig::default(),
@@ -1203,6 +1201,10 @@ pub struct AppConfig {
     #[serde(skip)]
     pub source_path: Option<PathBuf>,
 
+    /// An interrupted first run must not reseed user-edited hardware choices.
+    #[serde(skip)]
+    pub custom_hardware_profile: bool,
+
     /// Explicit opt-in to isolated native CPU chat. Absence uses ordinary chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manual_routing_preference: Option<crate::routing_policy::ManualRoutingPreference>,
@@ -1263,7 +1265,19 @@ impl AppConfig {
 
     pub(crate) fn parse_profile(text: &str) -> Result<Self> {
         let document = toml::from_str::<toml::Value>(text)?;
-        let mut config: Self = toml::from_str(text)?;
+        // Retired opt-in; accept old XDG profiles without relaxing unknown-key checks.
+        let mut current = document.clone();
+        if let Some(chat) = current.get_mut("chat").and_then(toml::Value::as_table_mut) {
+            chat.remove("route_retrieval");
+        }
+        let mut config: Self = current.try_into()?;
+        if !config.lemonade.hardware_profile_initialized {
+            let factory: toml::Value =
+                toml::from_str(include_str!("../../../defaults/config/u-forge.toml"))?;
+            config.custom_hardware_profile = ["models", "embedding", "reranking"]
+                .into_iter()
+                .any(|key| document.get(key).is_some() && document.get(key) != factory.get(key));
+        }
         let has_lane_config = document
             .get("embedding")
             .and_then(toml::Value::as_table)
@@ -1321,9 +1335,9 @@ impl AppConfig {
         if self.lemonade.hardware_profile_initialized || catalog.diagnostics.system_info.is_some() {
             return false;
         }
-        // Opting into retrieval makes the current lane and backend choices
-        // authoritative even before discovery has initialized this profile.
-        if self.chat.retrieval_preference().is_some() {
+        // Never reseed an existing custom profile, even if first discovery
+        // was interrupted before its initialized marker was persisted.
+        if self.chat.routing_preference.is_some() || self.custom_hardware_profile {
             self.lemonade.hardware_profile_initialized = true;
             return true;
         }
@@ -1412,7 +1426,6 @@ impl AppConfig {
         };
         if disk.manual_routing_preference != self.manual_routing_preference
             || disk.chat.routing_preference != self.chat.routing_preference
-            || disk.chat.route_retrieval != self.chat.route_retrieval
             || disk.models.load_params != self.models.load_params
             || disk.lemonade.max_loaded_models != self.lemonade.max_loaded_models
             || disk.embedding.native_cpu_standard_model != self.embedding.native_cpu_standard_model
@@ -1620,9 +1633,7 @@ impl AppConfig {
             if settings.chat.routing_preference.is_none() {
                 chat.remove("routing_preference");
             }
-            if !settings.chat.route_retrieval {
-                chat.remove("route_retrieval");
-            }
+            chat.remove("route_retrieval");
         }
         // Serde omits None, so merging the serialized tables alone can't
         // clear a pin (notably the GPU pin used by Auto).
@@ -1959,7 +1970,7 @@ mod tests {
                     5 => other.embedding.high_quality_embedding = true,
                     6 => other.models.default_gpu_runtime = GpuRuntimePreference::Vulkan,
                     7 => other.embedding.standard.llamacpp_device = LlamaCppDevice::Disabled,
-                    8 => other.chat.route_retrieval = true,
+                    8 => other.chat.npu.model = Some("npu-pin".into()),
                     9 => other.models.embedding_model_preferences = vec!["replacement".into()],
                     10 => other.embedding.gpu_weight = 777,
                     11 => other.lemonade.max_loaded_models = 9,
@@ -2133,29 +2144,19 @@ llamacpp_device = "disabled"
 [chat]
 routing_preference = "performance"
 "#;
-        // Editing only the scope in TOML leaves the legacy flags in place.
-        // Settings instead migrates them to lane tables on the first save.
-        for settings in [true, false] {
-            std::fs::write(&path, profile).unwrap();
-            for enabled in [true, false] {
-                if settings {
-                    let saved = AppConfig::load(&path).unwrap();
-                    let mut draft = saved.clone();
-                    draft.chat.route_retrieval = enabled;
-                    saved.persist_settings(&draft).unwrap();
-                } else {
-                    let flag = if enabled {
-                        "route_retrieval = true"
-                    } else {
-                        ""
-                    };
-                    std::fs::write(&path, format!("{profile}{flag}")).unwrap();
+        for flag in ["route_retrieval = true", "route_retrieval = false", ""] {
+            std::fs::write(&path, format!("{profile}{flag}")).unwrap();
+            let mut previous = None;
+            for _ in 0..2 {
+                let saved = AppConfig::load(&path).unwrap();
+                saved.persist_settings(&saved).unwrap();
+                let text = std::fs::read_to_string(&path).unwrap();
+                assert!(!text.contains("route_retrieval"));
+                if let Some(previous) = previous.replace(text.clone()) {
+                    assert_eq!(previous, text);
                 }
                 let restarted = AppConfig::load(&path).unwrap();
-                assert_eq!(
-                    restarted.chat.retrieval_preference(),
-                    enabled.then_some(Performance)
-                );
+                assert_eq!(restarted.chat.retrieval_preference(), Some(Performance));
                 assert_eq!(
                     restarted.embedding.standard.llamacpp_device,
                     LlamaCppDevice::Cpu
@@ -2201,7 +2202,7 @@ llamacpp_device = "disabled"
     }
 
     #[test]
-    fn retrieval_requires_a_separate_opt_in_and_locked_save() {
+    fn omitted_mode_uses_performance_and_stale_saves_are_rejected() {
         use crate::routing_policy::ManualRoutingPreference::{Performance, PowerSaver};
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("config.toml");
@@ -2209,7 +2210,7 @@ llamacpp_device = "disabled"
             &path,
             r#"# preserve
 [chat]
-routing_preference = "performance"
+route_retrieval = false
 [models]
 default_gpu_runtime = "vulkan"
 [embedding]
@@ -2222,9 +2223,10 @@ hardware_profile_initialized = false
         )
         .unwrap();
         let chat_only = AppConfig::load(&path).unwrap();
-        assert_eq!(chat_only.chat.retrieval_preference(), None);
+        assert_eq!(chat_only.chat.mode(), Performance);
+        assert_eq!(chat_only.chat.retrieval_preference(), Some(Performance));
         let mut draft = chat_only.clone();
-        draft.chat.route_retrieval = true;
+        draft.chat.routing_preference = Some(Performance);
         chat_only.persist_settings(&draft).unwrap();
         let mut active = AppConfig::load(&path).unwrap();
         assert_eq!(active.chat.retrieval_preference(), Some(Performance));
@@ -2253,8 +2255,7 @@ hardware_profile_initialized = false
         let saved = AppConfig::load(&path).unwrap();
         assert_eq!(saved.chat.retrieval_preference(), Some(PowerSaver));
         active.chat.routing_preference = None;
-        assert_eq!(active.chat.retrieval_preference(), None);
-        active.chat.route_retrieval = false;
+        assert_eq!(active.chat.retrieval_preference(), Some(Performance));
         saved.persist_settings(&active).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("# preserve") && text.contains("gpu_weight = 91"));

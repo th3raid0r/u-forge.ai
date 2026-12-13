@@ -62,7 +62,7 @@ fn fixture() -> (LemonadeServerCatalog, AppConfig) {
     config.reranking.llamacpp_device = LlamaCppDevice::Gpu;
     config.models.default_gpu_runtime = GpuRuntimePreference::Vulkan;
     config.chat.routing_preference = Some(Performance);
-    config.chat.route_retrieval = true;
+
     (catalog, config)
 }
 
@@ -98,11 +98,9 @@ fn explicit_devices_no_legacy_cpu_substitution_or_gpu_wake() {
     for operation in [disabled.rerank, disabled.standard, disabled.hq] {
         assert_eq!(operation.unwrap_err(), Skip::Disabled);
     }
-    config.chat.route_retrieval = false;
-    assert!(RetrievalPlan::for_startup(&catalog, &config, &graph).is_none());
-    config.chat.route_retrieval = true;
     config.chat.routing_preference = None;
-    assert!(RetrievalPlan::for_startup(&catalog, &config, &graph).is_none());
+    let default_plan = RetrievalPlan::for_startup(&catalog, &config, &graph).unwrap();
+    assert_eq!(default_plan.standard.unwrap_err(), Skip::Disabled);
 }
 
 #[cfg(target_os = "linux")]
