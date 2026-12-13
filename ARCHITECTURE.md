@@ -63,6 +63,29 @@ path-like argument. Creates `<db_path>/knowledge.db` automatically.
 
 Single SQLite database file via `rusqlite` with the `bundled` feature — no system SQLite required. `parking_lot::Mutex` wraps the connection; no async locking.
 
+### Opening and upgrading a world
+
+SQLite `user_version` belongs to `rusqlite_migration` for `knowledge.db`.
+An empty version-zero database starts at the frozen baseline. An existing
+version-zero world must match one of two complete catalogs: released
+**v0.1.1** (`31acc767`) or the later development baseline (`35eac3e`). The
+only difference is `pending_import_index`: step 1 creates an empty journal
+for the release and preserves existing development tickets. Both require
+matching triggers, FTS, both vec0 definitions and both stored widths.
+The baseline step (1) and explicit chunk identity/ownership step (2) commit
+together. Only version 2 with the recognized catalog can reopen as current.
+Unknown, incomplete or newer schemas stop without attempted repair.
+Connection pragmas, sqlite-vec registration and embedding compatibility
+are separate from ordered DDL.
+
+Before upgrading, follow the [offline recovery drill](docs/graph-checkpoint.md)
+with this checkout; v0.1.1 did not include the tool. Keep the original and
+its sealed checkpoint. Upgrade only a disposable restored copy. To roll back,
+use `restore-original` on the **pre-upgrade** checkpoint and open that fresh
+copy with the source build. Never open upgraded data with older code.
+The migration copies chunk rowids verbatim and does not rebuild indexes
+or repair any pre-existing inconsistency.
+
 ### Tables
 
 **`nodes`**
@@ -84,9 +107,10 @@ UNIQUE(source_id, target_id, edge_type)
 
 **`chunks`**
 ```
-id TEXT PRIMARY KEY, object_id TEXT REFERENCES nodes(id) ON DELETE CASCADE,
-chunk_type TEXT NOT NULL, content TEXT NOT NULL, token_count INTEGER DEFAULT 0,
-created_at TEXT NOT NULL
+rowid INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE,
+object_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+chunk_type TEXT NOT NULL, content TEXT NOT NULL, token_count INTEGER NOT NULL,
+created_at TEXT NOT NULL, projection_slot INTEGER, UNIQUE(object_id, projection_slot)
 ```
 
 **`schemas`** — `name TEXT PRIMARY KEY, definition TEXT NOT NULL` (JSON)
@@ -126,7 +150,7 @@ equal widths alone do not make existing vectors reusable.
 
 - `ON DELETE CASCADE` on both `edges` and `chunks` — node deletion is a single `DELETE FROM nodes WHERE id = ?`; the database removes all dependent rows automatically. O(log N), not O(N).
 - Edge uniqueness `UNIQUE(source_id, target_id, edge_type)` replaces old manual adjacency-list deduplication.
-- `ON CONFLICT DO UPDATE` on `chunks` — preserves the implicit SQLite `rowid` that `chunks_fts` references. Do not use `INSERT OR REPLACE` on chunks.
+- `ON CONFLICT DO UPDATE` on `chunks` — preserves the explicit SQLite `rowid` that `chunks_fts` and both vector lanes reference. Do not use `INSERT OR REPLACE` on chunks.
 - `ON CONFLICT(id) DO UPDATE` on `nodes` preserves dependent edges and chunks. Do not use `INSERT OR REPLACE`: SQLite deletes the conflicting row before inserting its replacement, so the delete activates foreign-key cascades even though dependents reference the node by UUID rather than rowid.
 - Chunk size: `add_text_chunk` splits at word boundaries into ≤350-token pieces (`MAX_CHUNK_TOKENS`). Uses `len.div_ceil(3)` heuristic (≈ 1,050 chars per chunk). Guards against the llamacpp 512-token batch limit.
 - All complex fields (tags, properties, metadata) stored as JSON text. UUIDs as hyphenated `TEXT`. Datetimes as RFC 3339 `TEXT`.
@@ -450,7 +474,25 @@ writes.
 - `clear_schemas()` — iterates `SchemaManager::list_schemas()` and calls `delete_schema` for each; node data intact. Used by "Clear Schema".
 - `clear_all()` — still exists; wipes everything. Not exposed in the UI.
 
-**Per-node re-chunking** (`embedding.rs`): `rechunk_and_embed(graph, queue, hq_queue, object_id)` snapshots the source text (including resolved incident edges) and current chunks, then embeds replacements outside SQLite. The write transaction rechecks the source, chunk snapshot, and lane access before atomically replacing chunks, FTS, and vectors. An unavailable or incompatible HQ writer does not block a node with no HQ rows to delete. Agent writes and desktop saves share this commit fence even when their cancellation tokens are independent.
+**Search projection** (`graph/projection.rs`): only the projector sets a
+non-null `projection_slot` (the piece ordinal within one object's document).
+Public upserts clear ownership. All legacy chunks, including `Imported` and
+`Description`, remain independent text even if they look generated. This can
+retain stale legacy terms; guessing which prose to delete would risk data loss.
+
+Indexed imports record fresh random tickets in `pending_import_index` within
+the node/edge transaction. On import or populated setup, the offline projector
+replays pending work without a provider. Both replay and per-node enrichment
+snapshot the existing flattened text, chunks, ownership and ticket. Publication
+rechecks that snapshot, retires only changed/removed owned slots, and consumes
+only the matching ticket in one transaction. FTS and vector cleanup run via
+the existing triggers. Unchanged slots retain their UUID, rowid and vectors.
+No other mutations start journaling work here.
+
+**Per-node enrichment** (`embedding.rs`): `rechunk_and_embed` uses the same
+projection and stages only missing standard and eligible HQ vectors outside
+SQLite. The transaction also rechecks both lane guards and coverage. Agent
+writes and desktop saves share this fence even with independent cancellation.
 
 `EmbeddingPlan` is the declarative UI entry point:
 `EmbeddingPlan::rechunk(ids)` performs per-node re-chunk + embed and

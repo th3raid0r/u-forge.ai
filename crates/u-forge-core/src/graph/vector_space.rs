@@ -3,13 +3,15 @@
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::fts::RechunkSource;
+use std::collections::HashSet;
+
+use super::projection::{Projection, ProjectionSource};
 use super::storage::{KnowledgeGraphStorage, VectorLane, VectorLaneDescriptor};
 use crate::error::{
     EmbeddingDimensionMismatch, EmbeddingLaneChanged, EmbeddingSpaceMismatch,
     UnidentifiedEmbeddingSpace,
 };
-use crate::{EmbeddingSpace, EmbeddingTarget, ObjectId};
+use crate::{ChunkId, ChunkType, EmbeddingSpace, EmbeddingTarget, ObjectId, TextChunk};
 
 /// Preflight for operations that await inference. The checks are repeated in the
 /// same SQLite transaction as ANN or publication; no lock spans inference.
@@ -20,18 +22,57 @@ pub(crate) struct EmbeddingLaneAccess {
     generation: Option<String>,
 }
 
-/// Rechunking deletes old chunks and thus can touch both vector lanes.
+/// Missing rows are lane-specific. A repeat must not submit or overwrite a
+/// compatible vector, including one filled by a concurrent backfill.
+#[derive(Default, PartialEq, Eq)]
+struct Coverage {
+    standard: HashSet<ChunkId>,
+    hq: HashSet<ChunkId>,
+}
+
+impl Coverage {
+    fn read(conn: &Connection, node: ObjectId) -> Result<Self> {
+        let mut coverage = Self::default();
+        let mut stmt = conn.prepare_cached(
+            "SELECT c.id, v.rowid IS NOT NULL, h.rowid IS NOT NULL FROM chunks c
+             LEFT JOIN chunks_vec v ON v.rowid = c.rowid
+             LEFT JOIN chunks_vec_hq h ON h.rowid = c.rowid
+             WHERE c.object_id = ?1 AND c.projection_slot IS NOT NULL",
+        )?;
+        let mut rows = stmt.query([node.to_string()])?;
+        while let Some(row) = rows.next()? {
+            let id = ChunkId::parse_str(&row.get::<_, String>(0)?)?;
+            if row.get(1)? {
+                coverage.standard.insert(id);
+            }
+            if row.get(2)? {
+                coverage.hq.insert(id);
+            }
+        }
+        Ok(coverage)
+    }
+}
+
+/// Retiring old projection slots can touch both vector lanes.
 pub(crate) struct RechunkAccess {
     pub(super) node: ObjectId,
-    pub(super) source: RechunkSource,
+    pub(super) projection: Projection,
+    coverage: Coverage,
     pub(super) standard: EmbeddingLaneAccess,
     pub(super) hq: Option<EmbeddingLaneAccess>,
     hq_generation: Option<String>,
 }
 
 impl RechunkAccess {
-    pub(crate) fn text(&self) -> &str {
-        &self.source.text
+    pub(crate) fn missing(&self, target: EmbeddingTarget) -> impl Iterator<Item = &TextChunk> {
+        let present = match target {
+            EmbeddingTarget::Standard => &self.coverage.standard,
+            EmbeddingTarget::HighQuality => &self.coverage.hq,
+        };
+        self.projection
+            .chunks
+            .iter()
+            .filter(|chunk| !present.contains(&chunk.id))
     }
 
     pub(crate) fn has_hq_writer(&self) -> bool {
@@ -205,10 +246,15 @@ impl KnowledgeGraphStorage {
         if hq.is_none() {
             self.require_node_without_hq_vectors(&tx, node)?;
         }
+        let source =
+            ProjectionSource::read(&tx, node)?.with_context(|| format!("Node {node} not found"))?;
+        let coverage = Coverage::read(&tx, node)?;
+        drop(tx);
+        drop(conn);
         Ok(RechunkAccess {
             node,
-            source: RechunkSource::read(&tx, node)?
-                .with_context(|| format!("Node {node} not found"))?,
+            projection: source.plan(ChunkType::Description)?,
+            coverage,
             standard,
             hq,
             hq_generation,
@@ -222,6 +268,10 @@ impl KnowledgeGraphStorage {
         replacing_hq: bool,
     ) -> Result<()> {
         self.validate_embedding_access(conn, &access.standard)?;
+        anyhow::ensure!(
+            Coverage::read(conn, access.node)? == access.coverage,
+            "Projection vector coverage changed during rechunking"
+        );
         let hq = self.vector_lane(VectorLane::HighQuality);
         if let Some(hq_access) = &access.hq {
             self.validate_embedding_access(conn, hq_access)?;

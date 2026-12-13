@@ -74,7 +74,7 @@ help:
 	@printf '%s\n' '  make test-ci    Test serially without provisioning or Lemonade tests'
 	@printf '%s\n' '  make check-lemonade-routes       Check the owned runtime pin (see BUILD.md)'
 	@printf '%s\n' '  make test-route-contract         Test pin comparison offline'
-	@printf '%s\n' '  make graph-checkpoint            ACTION=backup|restore SOURCE_DIR=... DEST_DIR=... (see BUILD.md)'
+	@printf '%s\n' '  make graph-checkpoint            ACTION=backup|restore|restore-original SOURCE_DIR=... DEST_DIR=... (see BUILD.md)'
 	@printf '%s\n' '  make test-graph-checkpoint       Drill offline recovery in disposable directories'
 	@printf '%s\n' '  make fmt        Format the workspace'
 	@printf '%s\n' '  make fmt-check  Verify workspace formatting'

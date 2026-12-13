@@ -14,7 +14,7 @@ use std::{
     path::Path,
 };
 use tempfile::{NamedTempFile, TempPath};
-use u_forge_core::{KnowledgeGraph, StorageConfig};
+use u_forge_core::{KnowledgeGraph, KnowledgeGraphStorage, StorageConfig};
 
 const GRAPH: &str = "knowledge.db";
 const IMAGE: &str = "snapshot.sqlite";
@@ -49,18 +49,31 @@ impl Widths {
 pub enum Action {
     Backup,
     Restore,
+    /// Verify and publish the source format without invoking a migrating opener.
+    RestoreOriginal,
+}
+
+#[derive(PartialEq)]
+struct Snapshot {
+    widths: Widths,
+    has_import_journal: bool,
 }
 
 // Recompute the entire allowlist on restore. No path or setting from JSON is
 // ever passed to SQLite, and no desktop configuration is serialized.
-fn manifest(image: &Path, settings: &Widths) -> Result<Value> {
+fn manifest(image: &Path, snapshot: &Snapshot) -> Result<Value> {
+    let pending_work: &[&str] = if snapshot.has_import_journal {
+        &["pending_import_index"]
+    } else {
+        &[]
+    };
     let mut digest = Sha256::new();
     io::copy(&mut File::open(image)?, &mut digest)?;
     Ok(json!({
         "version": 1,
         "graph": {"file": IMAGE, "sha256": format!("{:x}", digest.finalize()),
-                  "authoritative": AUTHORITATIVE, "pending_work": ["pending_import_index"]},
-        "storage": settings,
+                  "authoritative": AUTHORITATIVE, "pending_work": pending_work},
+        "storage": snapshot.widths,
         "derived_indexes": {"copied": INDEXES, "rebuilt": []},
         "sidecars": {
             "included": [],
@@ -71,7 +84,7 @@ fn manifest(image: &Path, settings: &Widths) -> Result<Value> {
     }))
 }
 
-fn verify_checkpoint(directory: &Path) -> Result<Widths> {
+fn verify_checkpoint(directory: &Path) -> Result<Snapshot> {
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
         ensure!(
@@ -84,28 +97,20 @@ fn verify_checkpoint(directory: &Path) -> Result<Widths> {
     ensure!(declared["version"] == 1, "unsupported checkpoint format");
     let widths =
         serde_json::from_value(declared["storage"].clone()).context("missing storage settings")?;
+    let snapshot = Snapshot {
+        widths,
+        has_import_journal: declared["graph"]["pending_work"] == json!(["pending_import_index"]),
+    };
     // Verify the sealed bytes before SQLite opens the file. In particular, do
     // not close an independent file descriptor over a SQLite read transaction.
     ensure!(
-        declared == manifest(&directory.join(IMAGE), &widths)?,
+        declared == manifest(&directory.join(IMAGE), &snapshot)?,
         "checkpoint digest or manifest mismatch"
     );
-    Ok(widths)
+    Ok(snapshot)
 }
 
-fn settings(db: &Connection) -> Result<Widths> {
-    for table in AUTHORITATIVE
-        .iter()
-        .chain(INDEXES)
-        .chain([&"pending_import_index"])
-    {
-        db.query_row(
-            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1",
-            [table],
-            |_| Ok(()),
-        )
-        .with_context(|| format!("missing graph table {table}"))?;
-    }
+fn settings(db: &rusqlite::Transaction<'_>) -> Result<Snapshot> {
     let width = |key: &str| -> Result<usize> {
         let value: String = db
             .query_row(
@@ -118,36 +123,46 @@ fn settings(db: &Connection) -> Result<Widths> {
         ensure!(width > 0, "invalid {key}");
         Ok(width)
     };
-    Ok(Widths {
+    let widths = Widths {
         embedding_dimensions: width("chunks_vec_dims")?,
         high_quality_embedding_dimensions: width("chunks_vec_hq_dims")?,
+    };
+    let has_import_journal = KnowledgeGraphStorage::validate_checkpoint_catalog(
+        db,
+        widths.embedding_dimensions,
+        widths.high_quality_embedding_dimensions,
+    )?;
+    Ok(Snapshot {
+        widths,
+        has_import_journal,
     })
 }
 
 fn transfer(
     source: &Path,
     stage: &Path,
-    expected: Option<Widths>,
+    expected: Option<Snapshot>,
     mut on_progress: impl FnMut() -> Result<()>,
-) -> Result<Widths> {
+) -> Result<Snapshot> {
     let mut input = Connection::open_with_flags(
         source,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
     .context("open existing source read-only")?;
-    let mut output = Connection::open(stage.join(GRAPH))?;
-    let widths;
+    let mut output;
+    let actual;
     {
         // Pin a single read snapshot, including committed WAL frames. Never
         // checkpoint the writer or restart indefinitely if another lock wins.
         let snapshot = input.transaction()?;
-        widths = settings(&snapshot)?;
+        actual = settings(&snapshot)?;
         if let Some(expected) = expected {
             ensure!(
-                expected == widths,
-                "checkpoint settings differ from graph metadata"
+                expected == actual,
+                "checkpoint settings or pending work differ from graph"
             );
         }
+        output = Connection::open(stage.join(GRAPH))?;
         let backup = Backup::new(&snapshot, &mut output)?;
         loop {
             match backup.step(32)? {
@@ -167,7 +182,7 @@ fn transfer(
         !output.prepare("PRAGMA foreign_key_check")?.exists([])?,
         "graph contains broken foreign keys"
     );
-    Ok(widths)
+    Ok(actual)
 }
 
 // Reserve a *new* directory atomically. An interrupted operation may leave
@@ -202,16 +217,18 @@ pub fn run(
     let source = source.canonicalize().context("missing source directory")?;
     let (input, output, expected) = match action {
         Action::Backup => (GRAPH, IMAGE, None),
-        Action::Restore => (IMAGE, GRAPH, Some(verify_checkpoint(&source)?)),
+        Action::Restore | Action::RestoreOriginal => {
+            (IMAGE, GRAPH, Some(verify_checkpoint(&source)?))
+        }
     };
     reserve_destination(&source, destination)?;
     let stage = tempfile::tempdir_in(destination.canonicalize()?)?;
-    let widths = transfer(&source.join(input), stage.path(), expected, on_progress)?;
+    let snapshot = transfer(&source.join(input), stage.path(), expected, on_progress)?;
     let staged = TempPath::try_from_path(stage.path().join(GRAPH))?;
     if matches!(action, Action::Restore) {
         // Only the isolated restore can go through the ordinary graph opener.
         // Never invoke CREATE IF NOT EXISTS against the original or checkpoint.
-        let graph = widths.open(stage.path())?;
+        let graph = snapshot.widths.open(stage.path())?;
         graph.get_stats()?;
         graph.search_chunks_fts("checkpoint", 1)?;
         drop(graph);
@@ -226,11 +243,11 @@ pub fn run(
     stage.close()?;
     if matches!(action, Action::Backup) {
         let mut marker = NamedTempFile::new_in(destination)?;
-        serde_json::to_writer_pretty(&mut marker, &manifest(&published, &widths)?)?;
+        serde_json::to_writer_pretty(&mut marker, &manifest(&published, &snapshot)?)?;
         marker.as_file().sync_all()?;
         marker.persist_noclobber(destination.join(MANIFEST))?;
     }
-    Ok(widths)
+    Ok(snapshot.widths)
 }
 
 #[cfg(test)]

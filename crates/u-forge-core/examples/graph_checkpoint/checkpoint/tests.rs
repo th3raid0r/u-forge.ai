@@ -1,8 +1,8 @@
+mod legacy;
+
 use super::*;
 use tempfile::tempdir;
-use u_forge_core::{
-    ChunkType, Edge, EdgeType, KnowledgeGraphStorage, ObjectBuilder, SchemaDefinition, TextChunk,
-};
+use u_forge_core::{ChunkType, Edge, EdgeType, ObjectBuilder, SchemaDefinition, TextChunk};
 
 #[test]
 fn committed_wal_edit_restores_with_identity_and_offline_fts() -> Result<()> {

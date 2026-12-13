@@ -7,7 +7,8 @@ use checkpoint::Action;
 use std::{env, path::Path};
 
 fn main() -> Result<()> {
-    const USAGE: &str = "usage: graph_checkpoint backup|restore SOURCE_DIR DEST_DIR";
+    const USAGE: &str =
+        "usage: graph_checkpoint backup|restore|restore-original SOURCE_DIR DEST_DIR";
     let args: Vec<_> = env::args_os().skip(1).collect();
     let [action, source, destination] = args.as_slice() else {
         bail!(USAGE);
@@ -15,6 +16,7 @@ fn main() -> Result<()> {
     let action = match action.to_str() {
         Some("backup") => Action::Backup,
         Some("restore") => Action::Restore,
+        Some("restore-original") => Action::RestoreOriginal,
         _ => bail!(USAGE),
     };
     let settings = checkpoint::run(action, Path::new(source), Path::new(destination), || Ok(()))?;

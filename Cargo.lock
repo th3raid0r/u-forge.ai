@@ -8389,6 +8389,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusqlite_migration"
+version = "2.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "03451d4dc523c0a96d9e412c574670b3f5f184c3988b77a435876be25477bbd3"
+dependencies = [
+ "log",
+ "rusqlite",
+]
+
+[[package]]
 name = "rust-stemmers"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10064,6 +10074,7 @@ dependencies = [
  "regex",
  "reqwest 0.13.4",
  "rusqlite",
+ "rusqlite_migration",
  "serde",
  "serde_json",
  "sha2 0.10.9",
