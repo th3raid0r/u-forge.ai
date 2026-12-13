@@ -42,6 +42,36 @@ fn reject_unknown_or_incomplete_worlds_without_adopting_them() -> Result<()> {
 }
 
 #[test]
+fn concurrent_first_open_cannot_skip_the_width_guard() -> Result<()> {
+    let root = tempdir()?;
+    let mut first = Connection::open(root.path().join("knowledge.db"))?;
+    let observed = Baseline::read(&first)?;
+    assert!(observed == Baseline::Empty);
+    // Another opener wins after our empty check but before to_latest, which
+    // now has no steps to run. Its dimensions still govern the world.
+    let winner = KnowledgeGraphStorage::new_with_embedding_dimensions(root.path(), 4, 8)?;
+    assert!(observed.migrate(&mut first, 16, 8).is_err());
+    assert_eq!(winner.get_stats()?.node_count, 0);
+    Ok(())
+}
+
+#[test]
+fn stale_empty_observation_must_not_complete_a_partial_schema() -> Result<()> {
+    let (root, legacy) = unversioned()?;
+    let mut first = Connection::open(root.path().join("race.db"))?;
+    let observed = Baseline::read(&first)?;
+    let nodes: String = legacy.query_row(
+        "SELECT sql FROM sqlite_schema WHERE name='nodes'",
+        [],
+        |r| r.get(0),
+    )?;
+    first.execute_batch(&nodes)?;
+    assert!(observed.migrate(&mut first, 4, 8).is_err());
+    assert_eq!(catalog(&first)?, [nodes]);
+    Ok(())
+}
+
+#[test]
 fn failure_after_table_copy_rolls_back_catalog_content_and_version() -> Result<()> {
     let (root, mut conn) = unversioned()?;
     conn.execute_batch(

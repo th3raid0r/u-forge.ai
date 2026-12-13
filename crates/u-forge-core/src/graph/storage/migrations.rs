@@ -43,29 +43,33 @@ impl Baseline {
         // shadow tables. No CREATE IF NOT EXISTS against a populated world.
         let reference = Connection::open_in_memory()?;
         reference.execute_batch(&legacy)?;
-        if self == Self::Current {
-            reference.execute_batch(OWNED_CHUNKS)?;
-            ensure!(
-                catalog(conn)? == catalog(&reference)?,
-                "Unrecognized graph schema"
-            );
-            return Ok(());
+        if self != Self::Current {
+            let expected = catalog(&reference)?;
+            Migrations::new(vec![
+                // Check *inside* the same transaction as the table copy and version
+                // write. No guessing how to complete an unfamiliar partial schema.
+                M::up_with_hook("", move |tx: &Transaction| {
+                    if self == Self::Empty {
+                        if tx.prepare("SELECT 1 FROM sqlite_schema")?.exists([])? {
+                            return Err(HookError::Hook("Graph changed during creation".into()));
+                        }
+                        tx.execute_batch(&legacy)?;
+                    } else if catalog(tx)? != expected {
+                        return Err(HookError::Hook("Unrecognized legacy graph schema".into()));
+                    }
+                    Ok(())
+                }),
+                M::up(OWNED_CHUNKS).foreign_key_check(),
+            ])
+            .to_latest(conn)?;
         }
-
-        let expected = catalog(&reference)?;
-        let bootstrap = if self == Self::Empty { &legacy } else { "" };
-        Migrations::new(vec![
-            // Check *inside* the same transaction as the table copy and version
-            // write. No guessing how to complete an unfamiliar partial schema.
-            M::up_with_hook(bootstrap, move |tx: &Transaction| {
-                if catalog(tx)? != expected {
-                    return Err(HookError::Hook("Unrecognized legacy graph schema".into()));
-                }
-                Ok(())
-            }),
-            M::up(OWNED_CHUNKS).foreign_key_check(),
-        ])
-        .to_latest(conn)?;
+        // A concurrent opener can initialize the world after our empty check,
+        // making to_latest a no-op. Verify the actual DDL, including vec0 widths.
+        reference.execute_batch(OWNED_CHUNKS)?;
+        ensure!(
+            catalog(conn)? == catalog(&reference)?,
+            "Unrecognized graph schema or vector table dimensions"
+        );
         Ok(())
     }
 }
