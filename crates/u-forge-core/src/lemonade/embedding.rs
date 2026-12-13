@@ -345,8 +345,13 @@ mod tests {
             texts[32..].to_vec(),
         ];
         expected.extend(texts[32..].iter().map(|text| vec![text.clone()]));
+        // Repeat the same wire sequence through the public embed_many API.
+        expected.extend_from_within(1..);
+        let full = (0..1024).map(|i| i.to_string()).collect::<Vec<_>>();
+        expected.extend(full.chunks(32).map(<[_]>::to_vec));
         // Last request checks the error path for a malformed singleton, which
         // is never a valid ordered fallback result.
+        let bad_singleton = expected.len();
         expected.push(vec!["35".into()]);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -380,10 +385,12 @@ mod tests {
                     .enumerate()
                     .rev() // Backends need not send results in input order.
                     .map(|(index, text)| {
-                        let index = match call {
-                            2 => 0, // Tail response has duplicate indexes.
-                            6 => 1, // Invalid index on a singleton.
-                            _ => index,
+                        let index = if input.len() == 3 {
+                            0 // Tail response has duplicate indexes.
+                        } else if call == bad_singleton {
+                            1 // Invalid index on a singleton.
+                        } else {
+                            index
                         };
                         let value = text.parse::<f32>().unwrap_or(0.0);
                         json!({"object": "embedding", "index": index, "embedding": [value]})
@@ -413,11 +420,20 @@ mod tests {
                 })
                 .build();
             let vectors = queue
-                .embed_bulk_with_cancellation(texts.into_iter(), CancellationToken::new())
+                .embed_bulk_with_cancellation(texts.iter().cloned(), CancellationToken::new())
                 .await
                 .unwrap();
             assert_eq!(vectors, (0..35).map(|i| vec![i as f32]).collect::<Vec<_>>());
             assert_eq!(queue.stats().counters.succeeded, 2);
+            assert_eq!(queue.embed_many(texts).await.unwrap(), vectors);
+            assert_eq!(queue.stats().counters.succeeded, 4);
+            let vectors = queue.embed_many(full).await.unwrap();
+            assert_eq!(
+                vectors,
+                (0..1024).map(|i| vec![i as f32]).collect::<Vec<_>>()
+            );
+            assert_eq!(queue.stats().counters.succeeded, 4 + 32);
+            assert_eq!(queue.stats().counters.retries, 0);
             assert!(provider.embed("35").await.is_err());
         };
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
