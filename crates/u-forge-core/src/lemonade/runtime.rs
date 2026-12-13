@@ -504,40 +504,29 @@ fn health_matches_named(models: &[LoadedModelEntry], name: &str, key: &LoadedPro
             &loaded.recipe_options,
             &["ctx_size", "context_size", "n_ctx"],
         )
-        && string_option_matches(
+        && option_matches(
             key.backend.as_deref(),
             &loaded.recipe_options,
             &["llamacpp_backend", "backend"],
         )
-        && string_option_matches(
+        && option_matches(
             key.load_options.llamacpp_args.as_deref(),
             &loaded.recipe_options,
             &["llamacpp_args"],
         )
 }
 
-fn option_matches(expected: Option<usize>, object: &serde_json::Value, names: &[&str]) -> bool {
+// A legacy spelling can supply missing evidence, never override or hide
+// contrary evidence. JSON equality keeps numeric and string options distinct.
+fn option_matches<T>(expected: Option<T>, object: &serde_json::Value, names: &[&str]) -> bool
+where
+    serde_json::Value: PartialEq<T>,
+{
     let Some(expected) = expected else {
         return true;
     };
-    names
-        .iter()
-        .find_map(|name| object.get(name).and_then(serde_json::Value::as_u64))
-        .is_some_and(|actual| actual == expected as u64)
-}
-
-fn string_option_matches(
-    expected: Option<&str>,
-    object: &serde_json::Value,
-    names: &[&str],
-) -> bool {
-    let Some(expected) = expected else {
-        return true;
-    };
-    names
-        .iter()
-        .find_map(|name| object.get(name).and_then(serde_json::Value::as_str))
-        == Some(expected)
+    let mut values = names.iter().filter_map(|name| object.get(name)).peekable();
+    values.peek().is_some() && values.all(|actual| *actual == expected)
 }
 
 #[cfg(test)]

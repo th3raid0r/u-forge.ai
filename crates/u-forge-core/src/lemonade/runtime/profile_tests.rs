@@ -83,6 +83,19 @@ fn effective_options_and_unambiguous_serving_evidence_are_required_for_reuse() {
     let live: LoadedModelEntry = serde_json::from_value(row.clone()).unwrap();
     assert!(health_matches(std::slice::from_ref(&live), &key));
     assert!(!health_matches(&[live.clone(), live], &key));
+    // A legacy spelling must not mask malformed or contradictory options.
+    for (field, value) in [
+        ("ctx_size", json!("4096")),
+        ("context_size", json!(2048)),
+        ("llamacpp_backend", json!(false)),
+    ] {
+        let mut ambiguous = row.clone();
+        ambiguous["recipe_options"][field] = value;
+        assert!(
+            !health_matches(&[serde_json::from_value(ambiguous).unwrap()], &key),
+            "{field}"
+        );
+    }
     for (field, stale) in [
         ("/model_name", json!("B")),
         ("/checkpoint", json!("org/story:Q8")),
