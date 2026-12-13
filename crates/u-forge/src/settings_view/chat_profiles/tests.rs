@@ -708,6 +708,17 @@ fn retrieval_opt_in_stays_staged_across_saves_and_rolls_back_without_discovery(
             "recipe":"llamacpp", "checkpoint":"ggml-org/embeddinggemma-300M-GGUF:Q8_0"
         })),
     );
+    let probe = |model: &str| {
+        server.respond(
+            "/v1/embeddings",
+            Some(serde_json::json!({
+                "object":"list","model":model,
+                "data":[{"object":"embedding","index":0,"embedding":vec![0.1_f32;768]}],
+                "usage":{"prompt_tokens":1,"total_tokens":1}
+            })),
+        )
+    };
+    probe("ggml-org/embeddinggemma-300M-GGUF");
     std::fs::write(
         &path,
         r#"[chat]
@@ -764,8 +775,10 @@ default_gpu_runtime = "vulkan"
 
     let restart = tmp.path().join("restart.toml");
     std::fs::copy(&path, &restart).unwrap();
+    probe("unrelated-model");
     let before = server.request_count("/v1/embeddings");
     let (app, settings, cx) = open_existing(cx, &server, &restart);
+    assert_eq!(server.request_count("/v1/embeddings"), before + 1);
     settings.read_with(cx, |view, _| {
         assert!(view.chooser.session_retrieval);
         let status = view.retrieval_status.as_ref().unwrap();
@@ -773,7 +786,7 @@ default_gpu_runtime = "vulkan"
         assert!(status.contains("Reranking: disabled"));
         assert!(status.contains("Keyword search"));
     });
-    // External fixtures cannot prove a space. Best Match must still find
+    // An unrelated probe cannot prove a space. Best Match must still find
     // authored text even with the slider at the semantic-only endpoint.
     let (panel, graph) = app.read_with(cx, |app, _| {
         (app.search_panel.clone(), app.state.graph.clone())
@@ -787,7 +800,7 @@ default_gpu_runtime = "vulkan"
     panel.update(cx, |panel, cx| panel.submit_test_query("Vault", cx));
     cx.run_until_parked();
     assert!(panel.read_with(cx, |panel, _| panel.has_test_result(id)));
-    assert_eq!(server.request_count("/v1/embeddings"), before);
+    assert_eq!(server.request_count("/v1/embeddings"), before + 1);
     app.update(cx, |app, _| app.state.lemonade_catalog = None);
     settings.update(cx, |view, cx| view.set_chat_catalog(None, cx));
     click(cx, "policy-retrieval");
