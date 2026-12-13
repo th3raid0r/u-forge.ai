@@ -8,6 +8,9 @@ use crate::setup_panel::SetupRoles;
 mod provisioning;
 use provisioning::SetupSession;
 
+#[cfg(test)]
+mod startup_selection_tests;
+
 #[derive(Clone)]
 struct LemonadeMetadata {
     connection: Arc<LemonadeConnection>,
