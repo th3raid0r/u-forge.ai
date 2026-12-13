@@ -156,10 +156,77 @@ serving tree can be evidence for the attempts known to belong to that tree;
 it is not authority to reset the conflict table. The existing embedded
 shutdown is best-effort and does not certify the tree, so this slice does not
 clear on shutdown, a PID change, or the `Embedded` ownership flag. There is
-no live recovery adapter or verified completion rule for Lemonade HTTP/SSE in
-this slice. Without proof, cutover callers must fail closed/degrade, not use
-an external health or residency snapshot, proxy EOF, disconnect, or elapsed
-time as a substitute. The included barriers use mock exchanges only.
+no live recovery adapter. Without proof, cutover callers must fail
+closed/degrade, not use an external health or residency snapshot, proxy EOF,
+disconnect, or elapsed time as a substitute. The core transport barriers use
+mock exchanges; the staged direct route below uses real HTTP/SSE over loopback.
+
+## Staged direct-chat adapter (#113)
+
+`StagedDirectChat` is private, with no user/config opt-in. The root
+`ProviderFactory::prepare_llm` builds its profile without I/O; the candidate
+activation-only method (for startup, the picker and root warming) and direct
+stream use the same profile revalidation and load path. The profile lock is
+acquired before admission and moved into the owned driver. One exclusive claim
+covers health, any model-specific unload/load, verification, and generation;
+there is no re-admission gap after activation. Each possibly-sent exchange has
+its own dispatch permit and fence identity. Health is for residency only. A
+cancelled caller cannot start the next exchange after an acknowledged drain.
+Bounded event delivery keeps backpressure while the caller is present; the
+wire driver cannot keep the logical event channel alive while it drains.
+
+**Source-verified scope:** the pinned [Lemonade 2026.50.10 router at `25e9884`](https://github.com/lemonade-sdk/lemonade/tree/25e9884683b17591bf9c3c55cecde5b3dab16adc)
+and the [manifest's CPU llama.cpp `b12973`](https://github.com/lemonade-sdk/lemonade/blob/25e9884683b17591bf9c3c55cecde5b3dab16adc/src/cpp/resources/backend_versions.json#L494-L503),
+not an arbitrary OpenAI-compatible endpoint. The constructor only accepts an
+embedded numeric loopback connection and a concrete CPU llama.cpp profile;
+version and residency checks do **not** attest either running executable.
+
+- [`/load`](https://github.com/lemonade-sdk/lemonade/blob/25e9884683b17591bf9c3c55cecde5b3dab16adc/src/cpp/server/routes/lemonade/load/load.cpp#L292-L308)
+  returns concrete model/recipe/checkpoint success JSON after a synchronous
+  router load; [model-specific `/unload`](https://github.com/lemonade-sdk/lemonade/blob/25e9884683b17591bf9c3c55cecde5b3dab16adc/src/cpp/server/routes/lemonade/load/unload.cpp#L63-L96)
+  returns its own model acknowledgement. Match those bodies, not merely 2xx.
+  Skip unloading a previous model absent from live residency. If eviction races
+  the unload, only the pinned route's exact `404` / `Model not loaded: <model>`
+  acknowledgement is a trusted no-op. Neither observation clears a fence.
+  Omitted context or engine arguments require a declarative load so a previous
+  request's transient options cannot masquerade as defaults. A load ack records
+  slot ownership even during drain; the profile key is published only after
+  health verifies the resident model, route and explicit options (including
+  synthesized args). Virtual collection acknowledgements do not count.
+- For normal, single-choice chat, llama.cpp [queues the final result when the
+  stop condition has ended generation and releases its slot](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/tools/server/server-context.cpp#L4882-L4891).
+  Its [final choice](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/tools/server/server-task.cpp#L454-L496)
+  carries `stop` or `length`, with usage optionally following. Its [SSE
+  writer](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/tools/server/server-context.cpp#L5496-L5545)
+  emits `[DONE]` after consuming the results. The [Lemonade proxy](https://github.com/lemonade-sdk/lemonade/blob/25e9884683b17591bf9c3c55cecde5b3dab16adc/src/cpp/server/streaming_proxy.cpp#L265-L452)
+  may forward `[DONE]` or append it after a clean upstream transfer. Its detection
+  is per upstream write callback, so a split marker can yield two consecutive
+  canonical markers. Allow exactly that duplicated suffix, but no other bytes
+  after `[DONE]`. The proxy may terminate HTTP framing on error or abort on
+  downstream disconnect, so still require the ordered final choice and clean
+  end of the HTTP/1.1 chunked response with no protocol/error event. This is
+  evidence of completed generation, not proof that router bookkeeping or
+  watchdog maintenance has stopped, and not a general SSE rule.
+- Missing/mismatched acks, SSE errors, unfinished framing and timeouts are
+  uncertain. The adapter has no late backend acknowledgement endpoint and
+  deliberately installs no fence-clear path (including for embedded shutdown
+  or healthy-looking replacements). Cleanup expiry fences instead of admitting
+  the next operation. Loopback barriers cover pre-send cancellation, held load
+  and stream drains, bounded-sink cancellation, HTTP truncation, the duplicate
+  marker, eviction races, and override removal. They do not certify a live
+  engine.
+
+**Cutover still required:** replace `ChatPanel` direct `start_run` and picker
+`runtime.activate`, wire desktop startup/queue construction through prepared
+profiles rather than eager loads, and migrate or explicitly exclude all work
+that still bypasses the owner (old/rebuilt queues, Rig including tool turns,
+embedding probes and work, rerank, speech and standalone load/unload). Queued
+streaming currently shares SSE serialization, not the chat run/queue terminal
+contracts; queued non-streaming generation uses a different response format.
+Neither queued route is switched by this patch. Establish the packaged router
+and actual backend identity and validate success, truncation and owned teardown
+on the chosen live route before enabling it. No application-wide exclusion or
+interactive overlap is claimed.
 
 ## Added-stream-stall policy
 
@@ -192,9 +259,9 @@ these paths and any load/unload/picker activation that can race with them:
   inference must share one claim, don't release it between the exchanges.
 - **#113 (direct chat and Rig):** keep the run's profile lock separate. Take
   it before admission, recheck the live profile, and run activation/turns
-  under owned execution. `run_exclusive_transport` is a single-exchange
-  staging boundary, not a chat-run or reservation wrapper. Carry its split
-  logical/physical lifetime into the retained reservation and awaited child;
+  under owned execution. The owned direct transport sequence does not lend
+  execution. Carry its split logical/physical lifetime into the retained Rig
+  reservation and awaited child;
   allow borrowing only at a trusted paused turn boundary, never just because
   the client got a terminal. Revalidate on resume. The direct SSE and Rig
   adapters must establish route-specific terminal evidence and be able to

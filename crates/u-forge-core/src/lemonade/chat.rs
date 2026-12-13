@@ -21,6 +21,10 @@ use super::client::{LemonadeConnection, LemonadeHttpClient};
 use super::gpu_manager::GpuResourceManager;
 use super::runtime::LemonadeRuntimeLease;
 
+// This adapter cannot be enabled alongside other live paths that bypass fabric admission.
+#[allow(dead_code)]
+pub(super) mod direct_admission;
+
 // ── Wire types ────────────────────────────────────────────────────────────────
 
 /// Serialised body sent to `POST /chat/completions`.
@@ -509,31 +513,7 @@ impl LemonadeChatProvider {
             Some(gpu) => Some(gpu.begin_llm().await),
             None => None,
         };
-        let max_tokens = req.max_tokens.unwrap_or(self.default_max_tokens);
-        let temperature = req.temperature.unwrap_or(self.default_temperature);
-        let model = req.model.as_deref().unwrap_or(&self.model).to_string();
-
-        let body = LemonadeChatReq {
-            model: &model,
-            messages: &req.messages,
-            max_completion_tokens: max_tokens,
-            temperature,
-            top_p: req.top_p,
-            top_k: req.top_k,
-            min_p: req.min_p,
-            frequency_penalty: req.frequency_penalty,
-            presence_penalty: req.presence_penalty,
-            repeat_penalty: req.repetition_penalty,
-            seed: req.seed,
-            stop: req.stop.as_deref(),
-            enable_thinking: req.enable_thinking,
-            stream: true,
-            // FastFlowLM no longer sends streaming usage unless requested.
-            stream_options: Some(StreamOptions {
-                include_usage: true,
-            }),
-        };
-
+        let body = self.stream_body(&req);
         let timeouts = self.client.connection().timeouts();
         let first_token_deadline = tokio::time::Instant::now() + timeouts.first_token;
         let response = tokio::time::timeout(
@@ -547,29 +527,11 @@ impl LemonadeChatProvider {
         let mut bytes = response.bytes_stream();
         let mut semantic_seen = false;
         loop {
-            let deadline = if semantic_seen {
-                timeouts.stream_idle
-            } else {
-                first_token_deadline.saturating_duration_since(tokio::time::Instant::now())
-            };
-            if deadline.is_zero() {
-                return Err(anyhow!(
-                    "Lemonade first token timeout after {:?}",
-                    timeouts.first_token
-                ));
-            }
-            let chunk = tokio::time::timeout(deadline, bytes.next())
-                .await
-                .map_err(|_| {
-                    let phase = if semantic_seen {
-                        "stream idle"
-                    } else {
-                        "first token"
-                    };
-                    anyhow!("Lemonade {phase} timeout after {deadline:?}")
-                })?;
+            let chunk =
+                read_stream_chunk(&mut bytes, &timeouts, first_token_deadline, semantic_seen)
+                    .await?;
             let Some(chunk) = chunk else { break };
-            for event in decoder.push(&chunk.context("Stream read error")?) {
+            for event in decoder.push(&chunk) {
                 match decode_sse_event(&event)? {
                     SseEvent::Done => return Ok(finished),
                     SseEvent::Tokens(tokens) => {
@@ -589,6 +551,29 @@ impl LemonadeChatProvider {
             "Lemonade SSE stream ended with an incomplete event"
         );
         Ok(finished)
+    }
+
+    fn stream_body<'a>(&'a self, req: &'a ChatRequest) -> LemonadeChatReq<'a> {
+        LemonadeChatReq {
+            model: req.model.as_deref().unwrap_or(&self.model),
+            messages: &req.messages,
+            max_completion_tokens: req.max_tokens.unwrap_or(self.default_max_tokens),
+            temperature: req.temperature.unwrap_or(self.default_temperature),
+            top_p: req.top_p,
+            top_k: req.top_k,
+            min_p: req.min_p,
+            frequency_penalty: req.frequency_penalty,
+            presence_penalty: req.presence_penalty,
+            repeat_penalty: req.repetition_penalty,
+            seed: req.seed,
+            stop: req.stop.as_deref(),
+            enable_thinking: req.enable_thinking,
+            stream: true,
+            // FastFlowLM no longer sends streaming usage unless requested.
+            stream_options: Some(StreamOptions {
+                include_usage: true,
+            }),
+        }
     }
 
     /// Send a list of messages with provider defaults, queuing if GPU is busy.
@@ -615,14 +600,42 @@ impl LemonadeChatProvider {
     }
 }
 
-async fn send_direct_event(sink: &ChatEventSink, token: StreamToken) -> Result<(), ChatRunError> {
-    let event = match token {
-        StreamToken::FinishReason(_) => return Ok(()),
+async fn read_stream_chunk<B>(
+    bytes: &mut (impl futures::Stream<Item = Result<B, reqwest::Error>> + Unpin),
+    timeouts: &super::LemonadeTimeouts,
+    first_token_deadline: tokio::time::Instant,
+    semantic_seen: bool,
+) -> Result<Option<B>> {
+    let (deadline, phase) = if semantic_seen {
+        (timeouts.stream_idle, "stream idle")
+    } else {
+        (
+            first_token_deadline.saturating_duration_since(tokio::time::Instant::now()),
+            "first token",
+        )
+    };
+    anyhow::ensure!(!deadline.is_zero(), "Lemonade {phase} timeout");
+    tokio::time::timeout(deadline, bytes.next())
+        .await
+        .map_err(|_| anyhow!("Lemonade {phase} timeout after {deadline:?}"))?
+        .transpose()
+        .context("Stream read error")
+}
+
+fn direct_event(token: StreamToken) -> Option<ChatEvent> {
+    Some(match token {
+        StreamToken::FinishReason(_) => return None,
         StreamToken::Usage(usage) => ChatEvent::Usage(usage),
         StreamToken::Thinking(text) => ChatEvent::ReasoningDelta(text),
         StreamToken::Content(text) => ChatEvent::TextDelta(text),
-    };
-    sink.send(event).await
+    })
+}
+
+async fn send_direct_event(sink: &ChatEventSink, token: StreamToken) -> Result<(), ChatRunError> {
+    if let Some(event) = direct_event(token) {
+        sink.send(event).await?;
+    }
+    Ok(())
 }
 
 #[derive(Default)]

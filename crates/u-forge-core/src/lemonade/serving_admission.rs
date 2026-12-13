@@ -37,6 +37,15 @@ impl ServingAdmission {
     pub(crate) fn claim(&self) -> FabricClaim {
         self.claim.clone()
     }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(connection: &LemonadeConnection, owner: FabricAdmission) -> Self {
+        // Keep intentionally unrecoverable fixture fences off the process owner.
+        Self {
+            owner,
+            claim: FabricClaim::for_connection(connection),
+        }
+    }
 }
 
 #[cfg(test)]
