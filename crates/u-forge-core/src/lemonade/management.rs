@@ -1001,10 +1001,12 @@ mod tests {
         let ready = select_setup_backend(&catalog, "llamacpp", &[]).unwrap();
         assert_eq!(ready.backend, "rocm");
         assert!(!ready.needs_install());
-        assert!(catalog.has_installed_backend("llamacpp", "rocm"));
+        assert!(catalog.has_ready_backend("llamacpp", "rocm"));
+        assert!(!catalog.has_installed_backend("llamacpp", "rocm"));
 
         let required = select_setup_backend(&catalog, "llamacpp", &["vulkan".into()]).unwrap();
         assert!(required.needs_install());
+        assert!(!catalog.has_ready_backend("llamacpp", "vulkan"));
         assert!(!catalog.has_installed_backend("llamacpp", "vulkan"));
     }
 
