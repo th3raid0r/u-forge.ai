@@ -158,7 +158,7 @@ pub struct LoadedProfileKey {
 
 /// RAII proof that one loaded-profile conflict domain is reserved.
 pub struct LemonadeRuntimeLease {
-    pub(super) _guard: OwnedMutexGuard<()>,
+    pub(super) profile_guard: OwnedMutexGuard<()>,
     pub(super) session: ServiceSession,
     pub reload_performed: bool,
     pub degraded_authority: Option<String>,
@@ -223,7 +223,7 @@ impl LemonadeRuntime {
         let (reload_performed, degraded_authority) =
             self.ensure_profile(profile, &session, cancellation).await?;
         Ok(LemonadeRuntimeLease {
-            _guard: guard,
+            profile_guard: guard,
             session,
             reload_performed,
             degraded_authority,
@@ -231,7 +231,7 @@ impl LemonadeRuntime {
     }
 
     pub(super) async fn ensure_profile(
-        &self,
+        self: &Arc<Self>,
         profile: &LemonadeRuntimeProfile,
         session: &ServiceSession,
         cancellation: &CancellationToken,
@@ -264,40 +264,49 @@ impl LemonadeRuntime {
         if let Some(previous_model) = previous_model {
             let client = LemonadeHttpClient::from_connection(self.connection.clone());
             let model = previous_model.clone();
-            session.request(cancellation, move |_| async move {
-                let ack = client.post_json_load("/unload", &serde_json::json!({"model_name": model})).await?;
-                check_ack(&ack, &model)
-            }).await
+            let runtime = self.clone();
+            session
+                .request(cancellation, move |_| async move {
+                    let body = serde_json::json!({"model_name": model});
+                    let ack = client.post_json_load("/unload", &body).await?;
+                    check_ack(&ack, &model)?;
+                    // A cancelled caller no longer publishes or dispatches,
+                    // but an acknowledged unload still retired our slot.
+                    *runtime.active.lock().expect("runtime state mutex poisoned") = None;
+                    Ok(())
+                })
+                .await
                 .with_context(|| {
                     format!(
                         "failed to release previous Lemonade model {previous_model} before activating {}",
                         profile.model_id
                     )
                 })?;
-            *self.active.lock().expect("runtime state mutex poisoned") = None;
         }
 
-        let reload_performed = if live_matches {
-            false
+        if live_matches {
+            *self.active.lock().expect("runtime state mutex poisoned") = Some(key);
         } else {
             let client = LemonadeHttpClient::from_connection(self.connection.clone());
             let model = profile.model_id.clone();
             let recipe = profile.recipe.clone();
+            let runtime = self.clone();
             session
                 .request(cancellation, move |_| async move {
                     let body = LoadRequest::for_recipe(&model, &recipe, &load_options);
                     let ack = client.post_model_load(&body).await?;
-                    check_ack(&ack, &model)
+                    check_ack(&ack, &model)?;
+                    // Remember the physical slot even when the reply arrived
+                    // during drain. This never substitutes for live health.
+                    *runtime.active.lock().expect("runtime state mutex poisoned") = Some(key);
+                    Ok(())
                 })
                 .await
                 .with_context(|| {
                     format!("failed to activate Lemonade profile {}", profile.model_id)
                 })?;
-            true
-        };
-
-        *self.active.lock().expect("runtime state mutex poisoned") = Some(key);
-        Ok((reload_performed, degraded_authority))
+        }
+        Ok((!live_matches, degraded_authority))
     }
 
     /// Acquire or activate a profile while allowing the owning operation to

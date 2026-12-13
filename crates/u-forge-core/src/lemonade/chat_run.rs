@@ -135,7 +135,7 @@ impl ChatRunContext {
                             .acquire_with_cancellation(profile, &parent)
                             .await
                             .map_err(|e| ChatRunError::Runtime(format!("{e:#}")))?;
-                        (Some(lease._guard), Some(lease.session))
+                        (Some(lease.profile_guard), Some(lease.session))
                     }
                     None => (None, None),
                 };

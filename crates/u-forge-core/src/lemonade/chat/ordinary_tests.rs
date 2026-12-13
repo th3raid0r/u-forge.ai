@@ -168,6 +168,123 @@ async fn queued_stream_holds_through_http_end_then_allows_queued_completion() {
 }
 
 #[tokio::test]
+async fn superseded_unload_drains_without_loading_or_unloading_twice() {
+    let _serial = SHARED_OWNER_TEST.lock().await;
+    timeout(WAIT, async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let chat = provider(&listener);
+        let (first, ()) = tokio::join!(
+            chat.runtime.activate(&chat.profile),
+            json(&listener, "/v1/health", WARM)
+        );
+        assert!(!first.unwrap());
+        let mut replacement = chat.profile.clone();
+        replacement.model_id = "replacement".into();
+        let cancellation = CancellationToken::new();
+        let attempt = tokio::spawn({
+            let runtime = chat.runtime.clone();
+            let cancellation = cancellation.clone();
+            let profile = replacement.clone();
+            async move { runtime.acquire_with_cancellation(&profile, &cancellation).await }
+        });
+        json(&listener, "/v1/health", WARM).await;
+        let mut unload = request(&listener, "/v1/unload").await;
+        cancellation.supersede();
+        assert!(matches!(attempt.await.unwrap(), Err(InferenceError::Superseded)));
+        let next = chat.runtime.activate(&replacement);
+        tokio::pin!(next);
+        assert!(poll!(&mut next).is_pending());
+        let ack = r#"{"status":"success","model_name":"model"}"#;
+        unload.write_all(format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ack}",
+            ack.len()
+        ).as_bytes()).await.unwrap();
+        let (loaded, ()) = tokio::join!(next, async {
+            json(&listener, "/v1/health", r#"{"all_models_loaded":[]}"#).await;
+            json(&listener, "/v1/load", r#"{"status":"success","model_name":"replacement"}"#).await;
+        });
+        assert!(loaded.unwrap());
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn stopped_backpressured_direct_stream_discards_until_terminal() {
+    let _serial = SHARED_OWNER_TEST.lock().await;
+    timeout(WAIT, async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let chat = provider(&listener);
+        let serving = chat.runtime.connection().serving_admission();
+        let mut run = chat.provider.start_run(
+            prompt(),
+            ChatRunContext {
+                profile: Some((chat.runtime, chat.profile)),
+                gpu: None,
+                cancellation: Default::default(),
+            },
+        );
+        let mut socket = streaming(&listener, &DELTA.repeat(70), FINAL).await;
+        while run.events.len() < 64 {
+            tokio::task::yield_now().await;
+        }
+        run.cancellation.cancel();
+        assert!(matches!(
+            run.completion.await,
+            Err(ChatRunError::Interrupted(InferenceError::Cancelled))
+        ));
+        let token = CancellationToken::new();
+        let waiter = serving.owner().admit_exclusive(serving.claim(), &token);
+        tokio::pin!(waiter);
+        assert!(poll!(&mut waiter).is_pending());
+        socket.write_all(FINAL.as_bytes()).await.unwrap();
+        drop(waiter.await.unwrap());
+        assert_eq!(run.events.len(), 64);
+        for _ in 0..64 {
+            assert_eq!(
+                run.events.recv().await,
+                Some(ChatEvent::TextDelta("first".into()))
+            );
+        }
+        assert!(run.events.recv().await.is_none());
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn abandoned_gpu_transcription_holds_off_speech_and_generation_until_body_end() {
+    let _serial = SHARED_OWNER_TEST.lock().await;
+    timeout(WAIT, async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let chat = provider(&listener);
+        let connection = chat.runtime.connection().clone();
+        let stt = LemonadeSttProvider::from_connection(connection.clone(), "whisper", GpuResourceManager::new());
+        let job = tokio::spawn(async move { stt.transcribe(vec![1], "test.wav").await });
+        let mut socket = request(&listener, "/v1/audio/transcriptions").await;
+        job.abort();
+        assert!(job.await.unwrap_err().is_cancelled());
+        let tts = crate::lemonade::LemonadeTtsProvider::from_connection(connection, "kokoro");
+        let speech = tts.synthesize_default("test");
+        let activate = chat.runtime.activate(&chat.profile);
+        tokio::pin!(speech, activate);
+        assert!(poll!(&mut speech).is_pending());
+        assert!(poll!(&mut activate).is_pending());
+        assert!(poll!(Box::pin(listener.accept())).is_pending());
+        let response = r#"{"text":"discard"}"#;
+        socket.write_all(format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+            response.len()
+        ).as_bytes()).await.unwrap();
+        let (bytes, ()) = tokio::join!(speech, async {
+            let mut socket = request(&listener, "/v1/audio/speech").await;
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: 4\r\nConnection: close\r\n\r\nRIFF").await.unwrap();
+        });
+        assert_eq!(bytes.unwrap(), b"RIFF");
+        let (loaded, ()) = tokio::join!(activate, json(&listener, "/v1/health", WARM));
+        assert!(!loaded.unwrap());
+    }).await.unwrap();
+}
+
+#[tokio::test]
 async fn truncated_stream_fences_the_exact_fixture_instead_of_admitting_a_retry() {
     let (provider, server) = super::tests::mock_stream_provider(
         vec![(Duration::ZERO, DELTA.as_bytes())],
