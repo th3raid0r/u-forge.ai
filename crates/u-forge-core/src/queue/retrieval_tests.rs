@@ -1363,37 +1363,41 @@ async fn qualified_alias_uses_the_exact_registration_and_its_public_health_row()
 #[tokio::test]
 async fn direct_embedding_rejects_shadowed_builtin_alias_before_load_or_probe() {
     let _guard = SHARED_OWNER_TEST.lock().await;
-    let service = Service::new().await;
-    let url = format!("http://{}/v1", service.0.local_addr().unwrap());
-    let options = ModelLoadOptions::default();
-    let mut build = Box::pin(crate::LemonadeProvider::new_with_load(
-        &url,
-        "embed",
-        &options,
-        &[],
-    ));
-    assert!(futures::poll!(&mut build).is_pending());
-    let target = "builtin.nomic-embed-text-v1-GGUF";
-    service.alias("embed", target).await;
-    service.no_registration("embed").await;
-    // The import /models/embeddings/nomic-embed-text-v1-GGUF.gguf owns the
-    // bare id. The built-in's public id therefore retains its prefix.
-    service
-        .next(&format!("GET /v1/models/{target}"))
-        .await
-        .reply(json!({
-            "id":target, "recipe":"llamacpp", "downloaded":true, "source":"huggingface",
-            "checkpoint":"nomic-ai/nomic-embed-text-v1-GGUF:Q8_0"
-        }))
-        .await;
-    tokio::select! {
-        result = build => assert!(matches!(
-            result.err().unwrap().downcast_ref::<InferenceError>(),
-            Some(InferenceError::CapabilityUnavailable { .. })
-        )),
-        _ = service.0.accept() => panic!("unexpected dispatch after ambiguous alias lookup"),
+    // The alias listing checks the downloaded import at the bare name, not
+    // the qualified built-in. Its answer stays true in both cases.
+    for downloaded in [true, false] {
+        let service = Service::new().await;
+        let url = format!("http://{}/v1", service.0.local_addr().unwrap());
+        let options = ModelLoadOptions::default();
+        let mut build = Box::pin(crate::LemonadeProvider::new_with_load(
+            &url,
+            "embed",
+            &options,
+            &[],
+        ));
+        assert!(futures::poll!(&mut build).is_pending());
+        let target = "builtin.nomic-embed-text-v1-GGUF";
+        service.alias("embed", target).await;
+        service.no_registration("embed").await;
+        // The import /models/embeddings/nomic-embed-text-v1-GGUF.gguf owns the
+        // bare id. The built-in's public id therefore retains its prefix.
+        service
+            .next(&format!("GET /v1/models/{target}"))
+            .await
+            .reply(json!({
+                "id":target, "recipe":"llamacpp", "downloaded":downloaded, "source":"huggingface",
+                "checkpoint":"nomic-ai/nomic-embed-text-v1-GGUF:Q8_0"
+            }))
+            .await;
+        tokio::select! {
+            result = build => assert!(matches!(
+                result.err().unwrap().downcast_ref::<InferenceError>(),
+                Some(InferenceError::CapabilityUnavailable { .. })
+            )),
+            _ = service.0.accept() => panic!("unexpected dispatch after ambiguous alias lookup"),
+        }
+        service.unrelated_batch().await;
     }
-    service.unrelated_batch().await;
 }
 
 #[tokio::test]

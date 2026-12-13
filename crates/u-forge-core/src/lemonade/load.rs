@@ -258,6 +258,7 @@ pub(super) struct ModelNames {
 
 pub(super) struct ResolvedModel {
     shadowed_builtin: bool,
+    downloaded: bool,
     pub names: ModelNames,
     pub recipe: String,
     pub checkpoint: String,
@@ -286,7 +287,6 @@ async fn registration(client: &LemonadeHttpClient, target: &str) -> Result<Optio
             row.source.as_deref() == Some("extra_models_dir") && row.recipe == "llamacpp";
         anyhow::ensure!(
             (row.id == bare || shadowed)
-                && row.downloaded
                 && !row.recipe.trim().is_empty()
                 && !row.checkpoint.trim().is_empty()
                 && (source != Source::Imported || imported),
@@ -294,6 +294,7 @@ async fn registration(client: &LemonadeHttpClient, target: &str) -> Result<Optio
         );
         return Ok(Some(ResolvedModel {
             shadowed_builtin: source == Source::Builtin && shadowed,
+            downloaded: row.downloaded,
             names: ModelNames {
                 // ModelManager::canonical_for_request uses the cache key only
                 // for aliases. Router::unload_model resolves its argument anew.
@@ -329,12 +330,12 @@ async fn lookup(
     // when /internal/aliases still lists this spelling. A bare GET would
     // echo an alias too. Only qualified 404s establish snapshot absence.
     match registration(client, requested).await {
-        Ok(Some(mut model)) => {
+        Ok(Some(mut model)) if model.downloaded => {
             model.names.wire = requested.to_owned();
             return Ok(Lookup::Registered(model));
         }
         Ok(None) => {}
-        Err(_) => return Ok(Lookup::Unverified),
+        Ok(Some(_)) | Err(_) => return Ok(Lookup::Unverified),
     }
     let Some(alias) = alias.filter(|row| row.downloaded && !row.recipe.is_empty()) else {
         return Ok(Lookup::Unverified);
@@ -342,11 +343,15 @@ async fn lookup(
     match registration(client, &alias.target).await {
         // The pin rewrites an alias to the cache key, then resolves it again.
         // A public id of builtin.X proves bare X belongs to another model.
+        // Check this before download eligibility: the alias listing can
+        // report the bare winner as downloaded even when builtin.X isn't.
         // Direct builtin.X above is never rewritten and remains addressable.
         Ok(Some(model)) if model.shadowed_builtin => Err(InferenceError::CapabilityUnavailable {
             capability: "alias to a shadowed Lemonade built-in",
         }),
-        Ok(Some(model)) if model.recipe == alias.recipe => Ok(Lookup::Registered(model)),
+        Ok(Some(model)) if model.downloaded && model.recipe == alias.recipe => {
+            Ok(Lookup::Registered(model))
+        }
         Ok(None) => Ok(Lookup::AliasOnly(alias)),
         _ => Ok(Lookup::Unverified),
     }

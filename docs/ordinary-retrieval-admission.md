@@ -28,9 +28,10 @@ This contract does not replace the stricter staged native CPU protocols.
   If the public ID of an alias target is `builtin.X`, the pin rewrites the
   alias to `X` and [resolves it again](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/server/routes/lemonade/load/load.cpp#L190-L206)
   to the [public winner](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/server/models/store.cpp#L110-L116),
-  not the selected built-in. Reject that alias as unavailable before reuse or
-  dispatch. If discovered only after a POST, this ambiguity cannot verify a
-  changed reply name.
+  not the selected built-in. Reject that alias before reuse or dispatch even
+  when the built-in isn't downloaded: the alias listing can report the bare
+  winner's download state. If discovered only after a POST, this ambiguity
+  cannot verify a changed reply name.
 - Direct explicit loads resolve under admission **before** forming backend
   options. Confirmed recipes override suffix inference, never a catalog
   selection. A direct embedding provider retains the expected name, recipe and
