@@ -161,6 +161,14 @@ this slice. Without proof, cutover callers must fail closed/degrade, not use
 an external health or residency snapshot, proxy EOF, disconnect, or elapsed
 time as a substitute. The included barriers use mock exchanges only.
 
+## Combined cutover gate (#112 / #113)
+
+Do not enable admission for only the desktop embedding queues while direct
+chat, Rig turns, or picker/startup activation can still send to the same
+serving tree without a claim. Queue replacement is not a recovery event.
+Embedding transport work can land as a crate-internal staging path without
+changing desktop construction, external-server behavior, or runtime defaults.
+
 ## Added-stream-stall policy
 
 The 25 ms per-operation and 50 ms semantic-plus-rerank limits are estimates
