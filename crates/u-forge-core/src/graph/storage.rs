@@ -62,13 +62,23 @@ pub const MAX_CHUNK_TOKENS: usize = DEFAULT_EMBEDDING_CONTEXT_TOKENS / 2;
 /// the standard [`EMBEDDING_DIMENSIONS`] index.
 pub const HIGH_QUALITY_EMBEDDING_DIMENSIONS: usize = 4096;
 
-/// Guards the one-time sqlite-vec auto-extension registration.
-///
-/// `sqlite3_auto_extension` is a **process-wide** side-effect; it must be
-/// called before the first `Connection::open` and should fire exactly once.
-/// Using `Once` makes the intent explicit and prevents redundant FFI calls
-/// in tests that spin up many `KnowledgeGraphStorage` instances in sequence.
-pub(super) static SQLITE_VEC_INIT: Once = Once::new();
+/// Register sqlite-vec once per process, before opening any connection
+/// that needs vec0 (including the in-memory reference catalog).
+fn register_sqlite_vec() {
+    static SQLITE_VEC_INIT: Once = Once::new();
+    SQLITE_VEC_INIT.call_once(|| unsafe {
+        use rusqlite::ffi::sqlite3_auto_extension;
+        use sqlite_vec::sqlite3_vec_init;
+        sqlite3_auto_extension(Some(std::mem::transmute::<
+            *const (),
+            unsafe extern "C" fn(
+                *mut rusqlite::ffi::sqlite3,
+                *mut *mut i8,
+                *const rusqlite::ffi::sqlite3_api_routines,
+            ) -> i32,
+        >(sqlite3_vec_init as *const ())));
+    });
+}
 
 // ─── Public types ─────────────────────────────────────────────────────────────
 
@@ -407,23 +417,7 @@ impl KnowledgeGraphStorage {
         std::fs::create_dir_all(db_path).context("Failed to create database directory")?;
         let directory_duration_us = directory_start.elapsed().as_micros() as u64;
 
-        // Register sqlite-vec as a process-wide SQLite auto-extension so that
-        // every subsequent Connection::open automatically gets the vec0
-        // virtual-table module.  The Once guard ensures the unsafe FFI call
-        // fires exactly once per process — safe even in multi-threaded tests
-        // that each create their own KnowledgeGraphStorage on a TempDir.
-        SQLITE_VEC_INIT.call_once(|| unsafe {
-            use rusqlite::ffi::sqlite3_auto_extension;
-            use sqlite_vec::sqlite3_vec_init;
-            sqlite3_auto_extension(Some(std::mem::transmute::<
-                *const (),
-                unsafe extern "C" fn(
-                    *mut rusqlite::ffi::sqlite3,
-                    *mut *mut i8,
-                    *const rusqlite::ffi::sqlite3_api_routines,
-                ) -> i32,
-            >(sqlite3_vec_init as *const ())));
-        });
+        register_sqlite_vec();
 
         let db_file = db_path.join("knowledge.db");
         let open_start = std::time::Instant::now();

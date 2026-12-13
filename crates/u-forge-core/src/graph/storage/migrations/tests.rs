@@ -3,17 +3,22 @@ use crate::KnowledgeGraphStorage;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use tempfile::{TempDir, tempdir};
 
-fn unversioned() -> Result<(TempDir, Connection)> {
+const RELEASE: &str = include_str!("../../../../tests/fixtures/v0.1.1.sql");
+
+fn unversioned(schema: &str) -> Result<(TempDir, Connection)> {
     let root = tempdir()?;
-    // Register vec0 on a separate, freshly created world.
-    KnowledgeGraphStorage::new(&root.path().join("fresh"))?;
+    super::super::register_sqlite_vec();
     let conn = Connection::open(root.path().join("knowledge.db"))?;
-    conn.execute_batch(&format!(
+    conn.execute_batch(schema)?;
+    Ok((root, conn))
+}
+
+fn development() -> String {
+    format!(
         include_str!("001.sql"),
         embedding_dimensions = 4,
         high_quality_embedding_dimensions = 8,
-    ))?;
-    Ok((root, conn))
+    )
 }
 
 #[test]
@@ -24,20 +29,35 @@ fn reject_unknown_or_incomplete_worlds_without_adopting_them() -> Result<()> {
         "PRAGMA user_version=3",
         "ALTER TABLE nodes ADD COLUMN unknown TEXT",
         "DROP TRIGGER chunks_ad",
-        "DROP TABLE pending_import_index",
+        "ALTER TABLE pending_import_index ADD COLUMN unknown TEXT",
         "DELETE FROM schema_metadata WHERE key='chunks_vec_dims'",
         "UPDATE schema_metadata SET value='12' WHERE key='chunks_vec_hq_dims'",
     ] {
-        let (root, conn) = unversioned()?;
-        conn.execute_batch(change)?;
-        drop(conn);
-        let before = std::fs::read(root.path().join("knowledge.db"))?;
-        assert!(
-            KnowledgeGraphStorage::new_with_embedding_dimensions(root.path(), 4, 8).is_err(),
-            "accepted {change}"
-        );
-        assert_eq!(std::fs::read(root.path().join("knowledge.db"))?, before);
+        reject(&development(), change)?;
     }
+    for change in [
+        "DROP INDEX idx_nodes_name_only",
+        "DROP TRIGGER chunks_vec_hq_ad",
+        "CREATE TABLE extra (id TEXT)",
+        "PRAGMA user_version=2",
+        "PRAGMA user_version=3",
+        "DELETE FROM schema_metadata WHERE key='chunks_vec_hq_dims'",
+    ] {
+        reject(RELEASE, change)?;
+    }
+    Ok(())
+}
+
+fn reject(schema: &str, change: &str) -> Result<()> {
+    let (root, conn) = unversioned(schema)?;
+    conn.execute_batch(change)?;
+    drop(conn);
+    let before = std::fs::read(root.path().join("knowledge.db"))?;
+    assert!(
+        KnowledgeGraphStorage::new_with_embedding_dimensions(root.path(), 4, 8).is_err(),
+        "accepted {change}"
+    );
+    assert_eq!(std::fs::read(root.path().join("knowledge.db"))?, before);
     Ok(())
 }
 
@@ -57,7 +77,7 @@ fn concurrent_first_open_cannot_skip_the_width_guard() -> Result<()> {
 
 #[test]
 fn stale_empty_observation_must_not_complete_a_partial_schema() -> Result<()> {
-    let (root, legacy) = unversioned()?;
+    let (root, legacy) = unversioned(&development())?;
     let mut first = Connection::open(root.path().join("race.db"))?;
     let observed = Baseline::read(&first)?;
     let nodes: String = legacy.query_row(
@@ -73,12 +93,19 @@ fn stale_empty_observation_must_not_complete_a_partial_schema() -> Result<()> {
 
 #[test]
 fn failure_after_table_copy_rolls_back_catalog_content_and_version() -> Result<()> {
-    let (root, mut conn) = unversioned()?;
+    check_rollback_and_retry(RELEASE, false)?;
+    check_rollback_and_retry(&development(), true)
+}
+
+fn check_rollback_and_retry(schema: &str, has_ticket: bool) -> Result<()> {
+    let (root, mut conn) = unversioned(schema)?;
     conn.execute_batch(
         "INSERT INTO nodes VALUES ('a','location',NULL,'Town','{}','now','now');
-         INSERT INTO chunks VALUES ('b','a','description','Manuscript',1,'now');
-         INSERT INTO pending_import_index VALUES ('a',x'01');",
+         INSERT INTO chunks VALUES ('b','a','description','Manuscript',1,'now');",
     )?;
+    if has_ticket {
+        conn.execute_batch("INSERT INTO pending_import_index VALUES ('a',x'01');")?;
+    }
     let original = catalog(&conn)?;
     conn.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
         AuthAction::CreateTrigger {
@@ -95,15 +122,22 @@ fn failure_after_table_copy_rolls_back_catalog_content_and_version() -> Result<(
         conn.prepare("SELECT 1 FROM chunks_fts WHERE chunks_fts MATCH 'Manuscript'")?
             .exists([])?
     );
-    assert!(
-        conn.prepare("SELECT 1 FROM pending_import_index WHERE ticket=x'01'")?
-            .exists([])?
-    );
+    if has_ticket {
+        assert!(
+            conn.prepare("SELECT 1 FROM pending_import_index WHERE ticket=x'01'")?
+                .exists([])?
+        );
+    }
     drop(conn);
     let open = || KnowledgeGraphStorage::new_with_embedding_dimensions(root.path(), 4, 8);
     let storage = open()?;
     let conn = storage.conn.lock();
     assert!(Baseline::read(&conn)? == Baseline::Current);
+    assert_eq!(
+        conn.prepare("SELECT 1 FROM pending_import_index")?
+            .exists([])?,
+        has_ticket
+    );
     let version = || conn.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0));
     let before = version()?;
     let again = open()?;

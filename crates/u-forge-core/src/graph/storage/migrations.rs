@@ -1,4 +1,4 @@
-//! The first ordered upgrade adopts the exact unversioned graph schema.
+//! The first ordered upgrade adopts either exact unversioned graph catalog.
 //! Version 1 is the baseline step, never committed on its own.
 
 use anyhow::{Result, bail, ensure};
@@ -34,17 +34,10 @@ impl Baseline {
         embedding_dimensions: usize,
         high_quality_embedding_dimensions: usize,
     ) -> Result<()> {
-        let legacy = format!(
-            include_str!("migrations/001.sql"),
-            embedding_dimensions = embedding_dimensions,
-            high_quality_embedding_dimensions = high_quality_embedding_dimensions,
-        );
-        // Let the pinned SQLite and extensions canonicalize DDL, including
-        // shadow tables. No CREATE IF NOT EXISTS against a populated world.
-        let reference = Connection::open_in_memory()?;
-        reference.execute_batch(&legacy)?;
+        let (reference, legacy) =
+            reference_schema(embedding_dimensions, high_quality_embedding_dimensions)?;
         if self != Self::Current {
-            let expected = catalog(&reference)?;
+            let expected = LegacyCatalog::new(&reference)?;
             Migrations::new(vec![
                 // Check *inside* the same transaction as the table copy and version
                 // write. No guessing how to complete an unfamiliar partial schema.
@@ -54,8 +47,11 @@ impl Baseline {
                             return Err(HookError::Hook("Graph changed during creation".into()));
                         }
                         tx.execute_batch(&legacy)?;
-                    } else if catalog(tx)? != expected {
-                        return Err(HookError::Hook("Unrecognized legacy graph schema".into()));
+                    } else if let Some(journal) = expected
+                        .journal_to_add(tx)
+                        .map_err(|err| HookError::Hook(err.to_string()))?
+                    {
+                        tx.execute_batch(journal)?;
                     }
                     Ok(())
                 }),
@@ -65,12 +61,91 @@ impl Baseline {
         }
         // A concurrent opener can initialize the world after our empty check,
         // making to_latest a no-op. Verify the actual DDL, including vec0 widths.
-        reference.execute_batch(OWNED_CHUNKS)?;
-        ensure!(
-            catalog(conn)? == catalog(&reference)?,
-            "Unrecognized graph schema or vector table dimensions"
-        );
-        Ok(())
+        verify_current(conn, &reference)
+    }
+}
+
+impl super::KnowledgeGraphStorage {
+    /// Validate a pinned snapshot without upgrading it. Returns whether the
+    /// import journal is present; only the exact v0.1.1 catalog lacks it.
+    pub fn validate_checkpoint_catalog(
+        snapshot: &Transaction<'_>,
+        standard: usize,
+        high_quality: usize,
+    ) -> Result<bool> {
+        let baseline = Baseline::read(snapshot)?;
+        super::register_sqlite_vec();
+        let (reference, _) = reference_schema(standard, high_quality)?;
+        match baseline {
+            Baseline::Empty => bail!("Empty graph cannot be checkpointed"),
+            Baseline::Legacy => Ok(LegacyCatalog::new(&reference)?
+                .journal_to_add(snapshot)?
+                .is_none()),
+            Baseline::Current => {
+                verify_current(snapshot, &reference)?;
+                Ok(true)
+            }
+        }
+    }
+}
+
+fn reference_schema(
+    embedding_dimensions: usize,
+    high_quality_embedding_dimensions: usize,
+) -> Result<(Connection, String)> {
+    let legacy = format!(
+        include_str!("migrations/001.sql"),
+        embedding_dimensions = embedding_dimensions,
+        high_quality_embedding_dimensions = high_quality_embedding_dimensions,
+    );
+    // Let the pinned SQLite and extensions canonicalize DDL, including
+    // shadow tables. No CREATE IF NOT EXISTS against a populated world.
+    let reference = Connection::open_in_memory()?;
+    reference.execute_batch(&legacy)?;
+    Ok((reference, legacy))
+}
+
+fn verify_current(conn: &Connection, reference: &Connection) -> Result<()> {
+    reference.execute_batch(OWNED_CHUNKS)?;
+    ensure!(
+        catalog(conn)? == catalog(reference)?,
+        "Unrecognized graph schema or vector table dimensions"
+    );
+    Ok(())
+}
+
+#[derive(Clone)]
+struct LegacyCatalog {
+    full: Vec<String>,
+    journal: String,
+}
+
+impl LegacyCatalog {
+    fn new(reference: &Connection) -> rusqlite::Result<Self> {
+        Ok(Self {
+            full: catalog(reference)?,
+            journal: reference.query_row(
+                "SELECT sql FROM sqlite_schema WHERE type='table' AND name='pending_import_index'",
+                [],
+                |r| r.get(0),
+            )?,
+        })
+    }
+
+    // 31acc767 and 35eac3e differ by exactly this one definition. Compare
+    // the entire catalog in either case; SQL to execute comes only from 001.
+    fn journal_to_add(&self, conn: &Connection) -> Result<Option<&str>> {
+        let actual = catalog(conn)?;
+        if actual == self.full {
+            Ok(None)
+        } else {
+            let release = self.full.iter().filter(|sql| **sql != self.journal);
+            ensure!(
+                actual.iter().eq(release),
+                "Unrecognized legacy graph schema"
+            );
+            Ok(Some(&self.journal))
+        }
     }
 }
 

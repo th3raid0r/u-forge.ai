@@ -67,20 +67,24 @@ Single SQLite database file via `rusqlite` with the `bundled` feature — no sys
 
 SQLite `user_version` belongs to `rusqlite_migration` for `knowledge.db`.
 An empty version-zero database starts at the frozen baseline. An existing
-version-zero world must match the complete `35eac3e` catalog, including the
-pending-import journal, triggers, FTS and both vec0 definitions, and have
-both stored widths. Missing metadata is not inferred. The baseline step (1)
-and explicit chunk identity/ownership step (2) commit together. Only version
-2 with the recognized catalog can reopen as current. Unknown, incomplete or
-newer schemas stop without attempted repair. Connection pragmas, sqlite-vec
-registration and embedding compatibility are separate from ordered DDL.
+version-zero world must match one of two complete catalogs: released
+**v0.1.1** (`31acc767`) or the later development baseline (`35eac3e`). The
+only difference is `pending_import_index`: step 1 creates an empty journal
+for the release and preserves existing development tickets. Both require
+matching triggers, FTS, both vec0 definitions and both stored widths.
+The baseline step (1) and explicit chunk identity/ownership step (2) commit
+together. Only version 2 with the recognized catalog can reopen as current.
+Unknown, incomplete or newer schemas stop without attempted repair.
+Connection pragmas, sqlite-vec registration and embedding compatibility
+are separate from ordered DDL.
 
 Before upgrading, follow the [offline recovery drill](docs/graph-checkpoint.md)
-with the old build. Keep the original and its sealed checkpoint. Open only a
-disposable restored copy with the new build. Roll back by restoring with the
-old build to another fresh directory, **not** by opening upgraded data with
-older code. The migration copies chunk rowids verbatim and does not rebuild
-indexes or repair any pre-existing inconsistency.
+with this checkout; v0.1.1 did not include the tool. Keep the original and
+its sealed checkpoint. Upgrade only a disposable restored copy. To roll back,
+use `restore-original` on the **pre-upgrade** checkpoint and open that fresh
+copy with the source build. Never open upgraded data with older code.
+The migration copies chunk rowids verbatim and does not rebuild indexes
+or repair any pre-existing inconsistency.
 
 ### Tables
 

@@ -94,8 +94,10 @@ make graph-checkpoint ACTION=backup SOURCE_DIR=/path/to/world DEST_DIR=/backups/
 make graph-checkpoint ACTION=restore SOURCE_DIR=/backups/pre-change DEST_DIR=/scratch/recovered
 ```
 
-Both destinations **must not exist**, and their parents must exist outside
-the source. Neither operation selects, modifies or activates a desktop profile.
+Use this checkout for v0.1.1 worlds. `restore` upgrades the copy; for rollback,
+use `ACTION=restore-original` on the **pre-upgrade** checkpoint with a new
+destination. All destinations **must not exist**, and their parents must exist
+outside the source. No operation selects, modifies or activates a desktop profile.
 See the [recovery contract](docs/graph-checkpoint.md) before using the result:
 chat and dock state are **not** included.
 
