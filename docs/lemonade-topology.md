@@ -16,6 +16,14 @@ identity, or graph-only operation.
 | `/system-info` device records | Candidate host-memory and discrete-VRAM domains when explicit IDs and memory type are present | Placement of weights, KV cache, scratch buffers, CPU offload, or staging during load |
 | `/health` resident model and recipe options | A point-in-time name-scoped resident profile and configured per-type slot limit | A durable lease, placement trace, selectable inference instance, or concurrent bandwidth |
 
+For FLM chat, compare the **same chat model** on each server. Check its
+`chat` label and `downloaded` flag in `/models?show_all=true`, then the
+`flm:npu` backend and available `amd_npu` device in `/system-info`. A private
+runtime and an external server may see different weights. Neither an installed
+engine nor a successful FLM embedding proves that chat weights are present.
+If inventory is incomplete, refresh it before diagnosing missing hardware.
+Only a successful load and chat request verify inference on that server.
+
 CPU, explicitly integrated AMD GPU, XDNA, and Apple Silicon Metal map to the
 same host-RAM fabric. A reported discrete adapter with a PCI bus ID or vendor
 UUID can identify a *candidate* VRAM fabric. ROCm and Vulkan read the same
