@@ -190,10 +190,18 @@ async fn uncalibrated_search_times_out_only_while_queued_and_never_enters() {
     end.send(()).unwrap();
     turn.await.unwrap();
     drop(chat);
-    owner
-        .run_user_search(claim("search"), &token, || async { done() })
-        .await
-        .unwrap();
+    let (end_search, search_gate) = oneshot::channel();
+    let mut search =
+        Box::pin(owner.run_user_search(claim("search"), &token, || probe.serve(search_gate)));
+    assert!(poll!(search.as_mut()).is_pending());
+    assert_eq!(probe.active.get(), 1);
+    tokio::time::sleep(SEARCH_WAIT).await;
+    assert!(
+        poll!(search.as_mut()).is_pending(),
+        "queue wait limit is not a provider timeout"
+    );
+    end_search.send(()).unwrap();
+    search.await.unwrap();
 }
 
 #[tokio::test]
@@ -307,7 +315,7 @@ async fn paused_chat_lends_to_awaited_tool_not_to_bulk_and_uncertainty_blocks_re
     chat.run_turn(|| async { done() }).await.unwrap();
 
     let mut dropped_tool =
-        Box::pin(chat.run_awaited_search(claim("tool"), || pending::<AttemptOutcome<()>>()));
+        Box::pin(chat.run_awaited_search(claim("tool"), pending::<AttemptOutcome<()>>));
     assert!(poll!(dropped_tool.as_mut()).is_pending());
     drop(dropped_tool);
     assert!(matches!(
@@ -327,15 +335,14 @@ async fn paused_chat_cannot_lend_an_unrelated_busy_fabric() {
     parent.run_turn(|| async { done() }).await.unwrap();
     let probe = Probe::default();
     let (end, gate) = oneshot::channel();
-    let mut other = Box::pin(owner.run(verified(&["b"]), Work::Exclusive, &token, || {
-        probe.serve(gate)
-    }));
+    let mut unrelated_chat = owner.reserve(verified(&["b"]), &token).await.unwrap();
+    let mut other = Box::pin(unrelated_chat.run_turn(|| probe.serve(gate)));
     assert!(poll!(other.as_mut()).is_pending());
     assert_eq!(probe.active.get(), 1);
     assert!(matches!(
         parent
             .run_child::<(), _>(verified(&["a", "b"]), || async {
-                panic!("child would overlap an unrelated active workload")
+                panic!("child would overlap an unrelated active stream")
             })
             .await,
         Err(InferenceError::FabricBusy)
@@ -436,6 +443,28 @@ async fn retry_releases_during_backoff_then_readmits_and_remains_cancellable() {
         .run_exclusive(claim("other"), &live, || async { done() })
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn explicit_presend_and_quiescent_errors_release_without_fencing() {
+    let owner = FabricAdmission::default();
+    let token = CancellationToken::new();
+    for disposition in [
+        AttemptOutcome::<()>::NotSent(provider_error()),
+        AttemptOutcome::Quiescent(Err(provider_error())),
+    ] {
+        assert!(matches!(
+            owner
+                .run_exclusive(claim("failed"), &token, || async { disposition })
+                .await,
+            Err(InferenceError::ProviderFailed { .. })
+        ));
+        assert!(owner.uncertainty_fences().is_empty());
+        owner
+            .run_exclusive(claim("next"), &token, || async { done() })
+            .await
+            .unwrap();
+    }
 }
 
 #[tokio::test]

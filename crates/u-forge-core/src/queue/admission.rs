@@ -159,7 +159,7 @@ impl State {
             .active
             .get(&parent_id)
             .ok_or(InferenceError::FabricUncertain)?;
-        if parent.activity == Activity::Fenced || self.has_fence(&claims) {
+        if self.has_fence(&parent.claims) || self.has_fence(&claims) {
             return Err(InferenceError::FabricUncertain);
         }
         if parent.activity != Activity::Paused
@@ -568,11 +568,12 @@ impl Lease {
             biased;
             _ = cancellation.cancelled() => return Err(cancellation.error()),
             result = async {
+                cancellation.check_cancelled()?;
                 guard.lease.change(Activity::Running);
                 // Arm before invoking even the synchronous part of an adapter.
                 guard.possibly_sent = true;
-                attempt().await
-            } => result,
+                Ok::<_, InferenceError>(attempt().await)
+            } => result?,
         };
         match &outcome {
             AttemptOutcome::Quiescent(_) | AttemptOutcome::RetryableQuiescent(_) => {

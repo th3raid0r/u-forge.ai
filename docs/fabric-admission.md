@@ -6,14 +6,66 @@ hosts. Keep one admission owner above the serving queue generations and do not
 use a target, a provider, or a queue handle as an independent admission domain.
 Routing admission is separate from model residency and the chat profile lock.
 
-The initial slice adds a reusable core boundary, not production activation.
-A cancelled or dropped request is not proof of backend idle: if work may have
-been sent, keep the claim until confirmed quiescence or fence conflicting work.
-Reconnect, queue replacement, elapsed time, and ordinary ready/resident health
-snapshots do not clear that fence.
+## Implemented core behavior
 
-The 25 ms added-stream-stall target and 50 ms aggregate search/stream allowance
-are **not** request timeouts. No conflicting user search overlaps generation
-without calibration. A confirmed paused parent can instead authorize its own
-awaited child without giving unrelated work access to its reservation. Transport,
-profile/residency checks, and caller wiring remain separate integration work.
+`queue::admission::FabricAdmission` is cloned across adapters; each clone uses
+one conflict table. A complete claim is granted or not granted under one short
+state lock. The lock is never held across I/O. FIFO applies among conflicting
+waiters except that pending generation may pass each older bulk waiter once
+at a released batch/attempt boundary. It cannot preempt an active attempt.
+Verified disjoint claim sets can progress independently in fixtures; there is
+no production constructor for them. Different URLs, worker names and candidate
+placement sets cannot narrow a Lemonade claim.
+
+The trusted adapter entry points distinguish exclusive work, bulk embedding,
+user-search stages, and chat reservations. Public queue submitters do not pass
+claims, priorities, estimates, or an agent exemption. Jobs served as bulk stay
+bulk even if split into singleton requests. The 250 ms user-search limit is
+only a per-stage **queue-wait** deadline; the caller may degrade that stage to
+FTS/RRF. Provider timeouts and cancellation remain separate. A confirmed turn
+boundary lets the chat driver lend execution to a single awaited search stage
+while retaining its reservation. The child only ignores its own paused
+parent, never an unrelated blocker or uncertainty fence, and fails fast rather
+than waiting with a parent reservation. The driver must check residency under
+admission and revalidate its chat profile before reuse.
+
+Adapter outcomes distinguish confirmed quiescence, confirmed not sent, and
+uncertainty, independent of the client result. The boundary is conservative:
+once it calls the attempt factory, cancellation or task drop is ambiguous
+unless the adapter has already established quiescence or reported `NotSent`.
+The claim turns into a fence before waking conflicting work. A fence is tied
+to one attempt and retained by the same owner across rebuilds. Clear it only
+after correlated backend completion, validated idle, or proven serving-tree
+teardown; ordinary health, disconnect and elapsed time are not evidence. The
+bulk helper retries only explicitly retryable quiescent failures, at most
+three total attempts (100/200 ms backoff). It releases before each backoff and
+re-admits for every attempt. This does not establish exactly-once execution.
+
+## Added-stream-stall policy
+
+The 25 ms per-operation and 50 ms semantic-plus-rerank limits are estimates
+of **added stream stall**, not provider timeouts. The current executable
+allowance for conflicting user-search overlap is **zero**. When a calibrated
+path is considered, in addition to the 25/50 ms per-stage/per-search bounds,
+cap the cumulative charge across **all** callers at 50 ms per retained chat
+reservation. Allow at most one overlapping stage at a time, and do not reset
+the allowance on the next query, retry, turn, or pause. A charge must include
+expected retries and any activation; require matched warm route/shape evidence,
+measured input/candidate caps, and unchanged residency. Missing or stale evidence
+means wait/degrade, not an assumed zero estimate. An awaited child is not an
+interruption of its own confirmed-paused stream; this gives it no authority to
+interrupt other streams. See the [paired baseline](inference-fabric.md#calibrate-the-user-search-interruption-budget).
+
+## Deferred integration
+
+The existing dispatch, worker selection, batching, startup, direct chat and
+Rig paths are unchanged. Integrate the #110/#138 worker set, attach the owner
+above queue generations, and move real adapters to it before claiming
+app-wide exclusion. #112/#113 own the caller and chat/profile wiring,
+residency/capacity decisions, and STT fail-fast behavior. Wire transport-specific
+drain under the claim where supported (independent of logical cancellation),
+bounded cleanup, and correlated recovery; no live transport proof or recovery
+adapter is included here. Report admission wait, activation and provider
+service separately with content-free route/policy/active-count diagnostics at
+that cutover. No calibrated overlap, live performance/batching regression
+verification or production routing change is included.
