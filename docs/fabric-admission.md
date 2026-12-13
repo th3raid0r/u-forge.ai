@@ -546,6 +546,15 @@ private launch has no embedding companion; the co-resident semantic path is
 exercised by fixtures, not qualified live in Rig. There is no claim about
 arbitrary tool choice, other models, route/picker cutover, or app-wide exclusion.
 
+### Desktop staging boundary (#113)
+
+The desktop staging contract is one explicit, isolated read-only search and
+answer from the already active native CPU owner. It must not be selected by
+ordinary chat send, a routing mode, a missing key, or model selection. The
+baseline is FTS only; the desktop's optional indexing lane is not evidence of
+qualified resident semantic search for this tool. No full Rig, direct chat or
+other provider may replay a failed staged request.
+
 ## Added-stream-stall policy
 
 The 25 ms per-operation and 50 ms semantic-plus-rerank limits are estimates
