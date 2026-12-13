@@ -1,0 +1,118 @@
+//! Admission context carried by a normalized Lemonade connection. Queue and
+//! provider generations borrow or clone this context, not the other way around.
+
+use std::sync::LazyLock;
+
+use super::{LemonadeConnection, topology::FabricClaim};
+use crate::queue::admission::FabricAdmission;
+
+pub(crate) mod transport;
+
+// Until serving hosts can be proven independent, every Lemonade connection in
+// this process shares the same conflict table. A strong process-lifetime owner
+// also preserves uncertainty when the last client handle is dropped. Neither
+// fresh credentials nor a different URL establishes a new admission domain.
+static LEMONADE_ADMISSION: LazyLock<FabricAdmission> = LazyLock::new(FabricAdmission::default);
+
+#[derive(Clone)]
+pub(crate) struct ServingAdmission {
+    owner: FabricAdmission,
+    claim: FabricClaim,
+}
+
+impl LemonadeConnection {
+    pub(crate) fn serving_admission(&self) -> ServingAdmission {
+        ServingAdmission {
+            owner: LEMONADE_ADMISSION.clone(),
+            claim: FabricClaim::for_connection(self),
+        }
+    }
+}
+
+impl ServingAdmission {
+    pub(crate) fn owner(&self) -> &FabricAdmission {
+        &self.owner
+    }
+
+    pub(crate) fn claim(&self) -> FabricClaim {
+        self.claim.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use futures::poll;
+    use tokio::sync::oneshot;
+
+    use super::*;
+    use crate::{
+        lemonade::{LemonadeOwnership, LemonadeTimeouts},
+        queue::{CancellationToken, InferenceError, admission::AttemptOutcome},
+    };
+
+    fn connect(url: &str) -> LemonadeConnection {
+        LemonadeConnection::with_credentials(
+            url,
+            LemonadeOwnership::External,
+            None,
+            None,
+            LemonadeTimeouts::default(),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn replacement_connections_conflict_and_cannot_forget_a_fence() {
+        let old = connect("http://localhost:8080/").serving_admission();
+        assert_eq!(old.claim().server().api_base(), "http://localhost:8080/v1");
+        let (sent, seen) = oneshot::channel();
+        let (fail, failed) = oneshot::channel();
+        let attempt = tokio::spawn(async move {
+            old.owner()
+                .run_exclusive(old.claim(), &CancellationToken::new(), |recovery| async {
+                    assert!(sent.send(recovery).is_ok());
+                    failed.await.unwrap();
+                    AttemptOutcome::<()>::Uncertain(InferenceError::WorkerDropped)
+                })
+                .await
+        });
+        let recovery = seen.await.unwrap();
+
+        let token = CancellationToken::new();
+        {
+            // Distinct endpoint, port and API prefix; none prove physical
+            // independence. Poll the contender while old work is live.
+            let alias = connect("http://127.0.0.1:8081/api/v0/").serving_admission();
+            let waiting = alias
+                .owner()
+                .run_exclusive(alias.claim(), &token, |_| async {
+                    panic!("replacement must not enter while old work runs or is uncertain");
+                });
+            tokio::pin!(waiting);
+            assert!(poll!(waiting.as_mut()).is_pending());
+            fail.send(()).unwrap();
+            assert!(matches!(
+                attempt.await.unwrap(),
+                Err(InferenceError::WorkerDropped)
+            ));
+            let result: Result<(), _> = waiting.await;
+            assert!(matches!(result, Err(InferenceError::FabricUncertain)));
+        }
+
+        let fresh = connect("http://localhost:8080/v1").serving_admission();
+        let probe = || async {
+            fresh
+                .owner()
+                .run_exclusive(fresh.claim(), &token, |_| async {
+                    AttemptOutcome::Quiescent(Ok(()))
+                })
+                .await
+        };
+        assert!(matches!(
+            probe().await,
+            Err(InferenceError::FabricUncertain)
+        ));
+        assert!(recovery.confirm_quiescent()); // mock correlated backend proof
+        assert!(probe().await.is_ok());
+    }
+}
