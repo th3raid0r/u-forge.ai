@@ -837,6 +837,11 @@ pub struct ChatConfig {
     #[serde(default)]
     pub preferred_device: ChatDevice,
 
+    /// Optional ordinary chat policy. Unlike the top-level private CPU pilot
+    /// key, this never changes which runtime owns the desktop connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing_preference: Option<crate::routing_policy::ManualRoutingPreference>,
+
     /// Whether reasoning is request-scoped or part of loaded-model identity.
     #[serde(default)]
     pub reasoning_control: ReasoningControl,
@@ -981,6 +986,7 @@ impl Default for ChatConfig {
     fn default() -> Self {
         Self {
             preferred_device: ChatDevice::Auto,
+            routing_preference: None,
             reasoning_control: ReasoningControl::Request,
             gpu: ChatDeviceConfig::default(),
             npu: ChatDeviceConfig::default(),
@@ -1523,8 +1529,33 @@ impl AppConfig {
         } else {
             existing.parse::<DocumentMut>()?
         };
-        // Setup can change the device without touching any pin. Compare both
-        // while holding the same lock as the atomic write.
+        // Check both routing keys under the write lock. Don't accidentally
+        // opt in to a private launch or overwrite a concurrently saved mode.
+        let read_mode = |item: Option<&Item>| -> Result<_> {
+            item.map(|item| {
+                let name = item
+                    .as_str()
+                    .context("expected a routing preference string")?;
+                Ok(toml::Value::String(name.into())
+                    .try_into::<crate::routing_policy::ManualRoutingPreference>()?)
+            })
+            .transpose()
+        };
+        if read_mode(document.get("manual_routing_preference"))? != self.manual_routing_preference
+            || read_mode(
+                document
+                    .get("chat")
+                    .and_then(|chat| chat.get("routing_preference")),
+            )? != self.chat.routing_preference
+        {
+            bail!("The routing preference changed on disk. Reload the profile before saving.");
+        }
+        if settings.chat.routing_preference.is_none()
+            && let Some(chat) = document.get_mut("chat").and_then(Item::as_table_like_mut)
+        {
+            chat.remove("routing_preference");
+        }
+        // Setup can change the device without touching any pin.
         let device = document
             .get("chat")
             .and_then(|chat| chat.get("preferred_device"))
@@ -1939,6 +1970,65 @@ mod tests {
         assert_eq!(reloaded.chat.fts_limit, 35);
         assert_eq!(reloaded.chat.semantic_limit, 45);
         assert!(!reloaded.chat.rerank);
+    }
+
+    #[test]
+    fn ordinary_chat_policy_round_trips_without_migrating_weights_or_opt_in() {
+        use crate::routing_policy::ManualRoutingPreference::{Performance, PowerSaver};
+
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.toml");
+        std::fs::write(
+            &path,
+            r#"# custom
+[embedding]
+gpu_weight = 77
+gpu_enabled = false
+cpu_enabled = false
+npu_enabled = false
+[models]
+default_gpu_runtime = "vulkan"
+[lemonade]
+hardware_profile_initialized = true
+[chat.gpu]
+model = "keep"
+"#,
+        )
+        .unwrap();
+        let original = AppConfig::load(&path).unwrap();
+        assert_eq!(original.chat.routing_preference, None);
+        for mode in [Some(Performance), Some(PowerSaver), None] {
+            let previous = AppConfig::load(&path).unwrap();
+            let mut desired = previous.clone();
+            desired.chat.routing_preference = mode;
+            previous.persist_settings(&desired).unwrap();
+            let saved = AppConfig::load(&path).unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            assert_eq!(saved.chat.routing_preference, mode);
+            assert_eq!(saved.manual_routing_preference, None);
+            assert_eq!(saved.chat.gpu.model.as_deref(), Some("keep"));
+            assert_eq!(
+                saved.models.default_gpu_runtime,
+                GpuRuntimePreference::Vulkan
+            );
+            assert!(saved.lemonade.hardware_profile_initialized);
+            assert_eq!(saved.embedding.gpu_weight, 77);
+            assert!(!saved.embedding.standard.npu_enabled);
+            assert_eq!(
+                saved.embedding.standard.llamacpp_device,
+                LlamaCppDevice::Disabled
+            );
+            assert!(previous.persist_settings(&previous).is_err());
+            saved.persist_settings(&saved).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("# custom"));
+        assert!(!text.contains("routing_preference"));
+        let pilot = format!("manual_routing_preference = 'performance'\n{text}");
+        std::fs::write(&path, &pilot).unwrap();
+        assert!(original.persist_settings(&original).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), pilot);
     }
 
     #[test]
