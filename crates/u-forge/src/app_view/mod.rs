@@ -2249,7 +2249,7 @@ impl AppView {
         let tokio_rt = self.state.tokio_rt.clone();
         let Some(space) = queue.embedding_space() else {
             self.state.embedding_status = Some(
-                "Semantic indexing requires a verified standard embedding model. Check Settings or use keyword search.".into()
+                "Semantic indexing requires a verified standard model. Select a compatible owned CPU GGUF profile or use keyword search.".into()
             );
             cx.notify();
             return;

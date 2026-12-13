@@ -278,6 +278,13 @@ mod tests {
         );
         assert_eq!(storage.get_stats().unwrap().embedded_count, 0);
         assert_eq!(storage.search_chunks_fts("reef", 5).unwrap().len(), 1);
+        let after_cancel = open(dir.path());
+        assert!(
+            after_cancel
+                .check_embedding_space(TARGET, &EmbeddingSpace::fixture("another model", 2))
+                .unwrap_err()
+                .is::<EmbeddingSpaceMismatch>()
+        );
         reset
             .upsert_chunk_embedding(&space, chunk, OTHER_VECTOR)
             .unwrap();

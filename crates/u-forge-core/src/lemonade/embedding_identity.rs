@@ -516,7 +516,7 @@ mod tests {
             chunks.push(chunk);
         }
         drop(graph);
-        unload_model_with_connection(connection, model)
+        unload_model_with_connection(connection.clone(), model)
             .await
             .unwrap();
         // Same function across backend processes and single/batch request shapes.
@@ -533,5 +533,25 @@ mod tests {
             results[0].3
         );
         assert!(results[1].3 > results[0].3 + 0.01);
+
+        // The same alias, artifact and width with a different effective
+        // profile does not inherit permission to query or write.
+        unload_model_with_connection(connection.clone(), model)
+            .await
+            .unwrap();
+        let changed = ModelLoadOptions {
+            llamacpp_args: Some("--threads 1".into()),
+            ..opts
+        };
+        load_model_for_recipe_with_connection(connection, model, "llamacpp", &changed, &[])
+            .await
+            .unwrap();
+        let error = provider.embed(texts[0]).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("does not match its verified space"),
+            "{error:#}"
+        );
     }
 }

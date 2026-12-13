@@ -377,11 +377,11 @@ pub async fn rechunk_and_embed_with_cancellation(
 
     embed_rechunked(graph, queue, &standard, &chunks, &cancellation).await?;
 
-    if let Some((queue, access)) = &hq {
-        if let Err(error) = embed_rechunked(graph, queue, access, &chunks, &cancellation).await {
-            cancellation.check_cancelled()?;
-            warn!(%error, "Could not store optional HQ vectors");
-        }
+    if let Some((queue, access)) = &hq
+        && let Err(error) = embed_rechunked(graph, queue, access, &chunks, &cancellation).await
+    {
+        cancellation.check_cancelled()?;
+        warn!(%error, "Could not store optional HQ vectors");
     }
 
     tracing::info!(
