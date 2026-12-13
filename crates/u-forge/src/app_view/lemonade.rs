@@ -452,14 +452,12 @@ impl AppView {
     pub(crate) fn do_refresh_lemonade_setup(&mut self, cx: &mut Context<Self>) {
         let Some(connection) = self.state.lemonade_connection.clone() else {
             self.setup_panel.update(cx, |panel, cx| {
-                panel.set_busy(
-                    false,
-                    "Lemonade is not connected; retry the connection first.",
-                );
+                panel.set_busy(false, "Offline. Use Connect in Assistant to retry.");
                 cx.notify();
             });
             return;
         };
+        let generation = self.lemonade_init_generation;
         let tokio_rt = self.state.tokio_rt.clone();
         self.setup_panel.update(cx, |panel, cx| {
             panel.set_busy(true, "Refreshing catalog and durable downloads…");
@@ -479,6 +477,7 @@ impl AppView {
                 })
                 .await;
             this.update(cx, |view, cx| match result {
+                _ if generation!=view.lemonade_init_generation => {},
                 Ok((catalog, downloads)) => {
                     let catalog = view.publish_catalog(catalog, cx);
 
@@ -490,8 +489,10 @@ impl AppView {
                                 panel.set_downloads(&value);
                                 if let Some(error) = &catalog.diagnostics.system_info {
                                     format!("Cannot recheck backend prerequisites: {error}")
+                                } else if catalog.diagnostics.health.is_some() {
+                                    "Inventory refreshed. Health unavailable; check the service and retry.".to_owned()
                                 } else if complete {
-                                    "Setup is complete.".to_owned()
+                                    "Required components available. Loading is checked on use.".to_owned()
                                 } else {
                                     "Rechecked. Review the current backend and model states."
                                         .to_owned()
@@ -723,6 +724,12 @@ impl AppView {
                 .as_ref()
                 .is_some_and(|s| s.read(cx).is_dirty())
             {
+                if let Some(settings) = &backend_editor {
+                    settings
+                        .read(cx)
+                        .validate_setup_draft(self.saved_settings(), &catalog)
+                        .map_err(anyhow::Error::msg)?;
+                }
                 self.saved_settings().persist_settings(&next_config)?;
             } else {
                 self.saved_settings().persist_lemonade_setup(
@@ -861,6 +868,13 @@ impl AppView {
                         }
                         eprintln!("Lemonade init skipped: {error}");
                         view.lemonade_init_state = LemonadeInitState::Failed;
+                        view.setup_panel.update(cx, |panel, cx| {
+                            panel.set_busy(
+                                false,
+                                "Discovery failed. Check Lemonade, then use Connect in Assistant.",
+                            );
+                            cx.notify();
+                        });
                         view.chat_panel.update(cx, |panel, cx| {
                             panel.set_connect_failed(&format!("{error}. Use Connect to retry."));
                             cx.notify();

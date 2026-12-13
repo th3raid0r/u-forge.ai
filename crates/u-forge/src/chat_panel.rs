@@ -131,8 +131,7 @@ pub(crate) struct ChatPanel {
     available_models: Vec<AvailableModel>,
     /// Index into `available_models` for the currently selected model.
     selected_model_idx: usize,
-    /// Whether the model selector dropdown is open.
-    model_dropdown_open: bool,
+
     /// Whether the compact Assistant toolbar overflow menu is open.
     toolbar_menu_open: bool,
     /// The active chat provider for direct streaming (None until Lemonade is discovered).
@@ -189,7 +188,7 @@ pub(crate) struct ChatPanel {
     context_menu: Option<ContextMenuState>,
 }
 
-/// A simplified model entry for the UI dropdown.
+/// One resolved Assistant profile, including the sampling settings for its device.
 #[derive(Debug, Clone)]
 pub(crate) struct AvailableModel {
     pub(crate) model_id: String,
@@ -390,7 +389,7 @@ impl ChatPanel {
             streaming_tool_calls: HashMap::new(),
             available_models: Vec::new(),
             selected_model_idx: 0,
-            model_dropdown_open: false,
+
             toolbar_menu_open: false,
             chat_provider: None,
             cpu_only: false,
@@ -577,9 +576,8 @@ impl ChatPanel {
         }
     }
 
-    /// Activate the currently selected model/reasoning profile. Model-picker
-    /// changes call this eagerly so loading overlaps the user's think time;
-    /// the send path still acquires the profile authoritatively before use.
+    /// Reload this session’s profile (for example, to change reasoning).
+    /// Backend Settings changes take effect only on a fresh launch.
     fn reload_selected_profile(&mut self, cx: &mut Context<Self>) {
         if self.cpu_only || self.controls_locked() {
             return;
@@ -594,13 +592,12 @@ impl ChatPanel {
         };
         let Some(profile) = self.selected_runtime_profile() else {
             self.profile_reload_state = ProfileReloadState::Failed(
-                "No Assistant model is selected. Run Setup and choose a model.".to_string(),
+                "No Assistant model is selected. Choose one in Backend Settings.".to_string(),
             );
             cx.notify();
             return;
         };
 
-        self.model_dropdown_open = false;
         self.toolbar_menu_open = false;
         self.profile_reload_state = ProfileReloadState::Reloading;
         let tokio_rt = self.tokio_rt.clone();
@@ -665,13 +662,13 @@ impl ChatPanel {
 
     /// Retire both send paths before rediscovery. Keep the shared runtime
     /// lease for same-connection refreshes, but never reuse the old profile
-    /// if discovery fails: Connect must retry with the saved settings.
+    /// if discovery fails: Connect retries with this session’s launch settings.
     pub(crate) fn begin_rediscovery(&mut self) {
         self.chat_provider = None;
         self.agent = None;
         self.available_models.clear();
         self.selected_model_idx = 0;
-        self.model_dropdown_open = false;
+
         self.supersede_profile_reload();
         self.profile_reload_state = ProfileReloadState::Ready;
         self.set_connecting(true);
@@ -862,7 +859,6 @@ impl ChatPanel {
     /// spawns the agent or direct stream. Used by both `do_send` and
     /// `retry_message`.
     fn send_with_text(&mut self, text: String, cx: &mut Context<Self>) {
-        self.model_dropdown_open = false;
         self.history_dropdown_open = false;
         self.toolbar_menu_open = false;
         if let Some(previous) = self.stream_cancellation.take() {
@@ -1231,7 +1227,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn model_selector_press_is_not_closed_by_the_input_area(cx: &mut TestAppContext) {
+    fn model_selector_never_activates_an_unreviewed_profile(cx: &mut TestAppContext) {
         cx.update(UiTheme::init);
         let temp_dir = tempfile::tempdir().unwrap();
         let db_path = temp_dir.path().to_path_buf();
@@ -1253,8 +1249,9 @@ mod tests {
         cx.simulate_mouse_down(selector.center(), MouseButton::Left, Modifiers::none());
         cx.run_until_parked();
 
-        assert!(cx.update(|_window, app| panel.read(app).model_dropdown_open));
-        assert!(cx.debug_bounds("model-dropdown").is_some());
+        assert!(cx.debug_bounds("model-dropdown").is_none());
+        assert!(panel.read_with(cx, |p, _| p.profile_reload_task.is_none()
+            && p.selected_model_idx == 0));
     }
 
     #[gpui::test]
@@ -1302,7 +1299,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn model_option_click_eagerly_starts_profile_activation(cx: &mut TestAppContext) {
+    fn explicit_profile_reload_reports_missing_runtime(cx: &mut TestAppContext) {
         cx.update(UiTheme::init);
         let temp_dir = tempfile::tempdir().unwrap();
         let db_path = temp_dir.path().to_path_buf();
@@ -1323,17 +1320,16 @@ mod tests {
         cx.update(|window, _app| window.refresh());
         cx.run_until_parked();
 
-        let selector = cx.debug_bounds("model-selector-btn").unwrap();
-        cx.simulate_mouse_down(selector.center(), MouseButton::Left, Modifiers::none());
-        cx.run_until_parked();
-        let replacement = cx.debug_bounds("model-option-1").unwrap();
-        cx.simulate_mouse_down(replacement.center(), MouseButton::Left, Modifiers::none());
-        cx.run_until_parked();
+        panel.update(cx, |panel, cx| {
+            panel.selected_model_idx = 1;
+            panel.apply_selected_chat_profile();
+            panel.reload_selected_profile(cx);
+        });
 
         cx.update(|_window, app| {
             let panel = panel.read(app);
             assert_eq!(panel.selected_model_idx, 1);
-            assert!(!panel.model_dropdown_open);
+
             assert!(matches!(
                 panel.profile_reload_state,
                 ProfileReloadState::Failed(ref error)

@@ -267,6 +267,31 @@ fn recovered_inventory_uses_first_startup_policy_for_preview_and_save(cx: &mut T
 }
 
 #[gpui::test]
+fn assistant_model_control_opens_backend_without_switching_the_session(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("u-forge.toml");
+    let server = FakeLemonade::configured();
+    let (app, settings, cx) = open(cx, &server, &path);
+    let before = std::fs::read(&path).unwrap();
+    cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
+    cx.run_until_parked();
+    assert!(!settings.read_with(cx, |s, _| s.backend));
+    app.update(cx, |app, cx| {
+        use crate::panel_contracts::PanelId;
+        app.dock_state.activate_panel(PanelId::Assistant);
+        app.dock_state.toggle_zoom(PanelId::Assistant);
+        app.sync_dock_presentational_state(cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click(cx, "model-selector-btn");
+    assert!(app.read_with(cx, |app, _| app.dock_state.zoomed_panel().is_none()));
+    assert!(settings.read_with(cx, |s, _| s.backend && !s.is_dirty()));
+    assert!(cx.debug_bounds("policy-performance").is_some());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[gpui::test]
 fn workspace_tabs_share_one_draft_without_cross_saving_or_provisioning(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("u-forge.toml");

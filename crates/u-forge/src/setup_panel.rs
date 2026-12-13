@@ -94,7 +94,10 @@ pub(crate) enum SetupDownloadOperation {
     Retry,
 }
 
-pub(crate) struct SetupClosed;
+pub(crate) enum SetupClosed {
+    Profile,
+    ContinueOffline,
+}
 pub(crate) struct SetupEdited;
 impl EventEmitter<SetupEdited> for SetupPanel {}
 pub(crate) struct SetupRecheck;
@@ -297,28 +300,21 @@ impl SetupRoles {
     pub(crate) fn from_config(config: &AppConfig, ownership: LemonadeOwnership) -> Self {
         let standard = &config.embedding.standard;
         let hq = &config.embedding.high_quality;
-        let standard_llamacpp = standard.llamacpp_device != LlamaCppDevice::Disabled;
-        let hq_llamacpp = hq.llamacpp_device != LlamaCppDevice::Disabled;
-        // Validate user intent independently of current participation. A
-        // deferred lane stays enabled but is not a download prerequisite.
-        let mut roles = Self {
-            configured_standard: standard_llamacpp || standard.npu_enabled,
-            configured_hq: hq_llamacpp,
-            standard_llamacpp,
-            standard_npu: standard.npu_enabled,
-            hq_llamacpp,
-            reranking: config.chat.rerank
-                && config.reranking.llamacpp_device != LlamaCppDevice::Disabled,
-        };
         let mode = config.chat.mode();
-        roles.standard_llamacpp = embedding_preflight(mode, standard, Some(ownership)).is_ok();
-        roles.standard_npu = false;
-        roles.hq_llamacpp =
-            roles.standard_llamacpp && embedding_preflight(mode, hq, Some(ownership)).is_ok();
-        if mode.defers_gpu() && config.reranking.llamacpp_device == LlamaCppDevice::Gpu {
-            roles.reranking = false;
+        let standard_llamacpp = embedding_preflight(mode, standard, Some(ownership)).is_ok();
+        // Configured lanes survive deferral; only admitted roles require downloads.
+        Self {
+            configured_standard: standard.npu_enabled
+                || standard.llamacpp_device != LlamaCppDevice::Disabled,
+            configured_hq: hq.llamacpp_device != LlamaCppDevice::Disabled,
+            standard_llamacpp,
+            standard_npu: false,
+            hq_llamacpp: standard_llamacpp
+                && embedding_preflight(mode, hq, Some(ownership)).is_ok(),
+            reranking: config.chat.rerank
+                && config.reranking.llamacpp_device != LlamaCppDevice::Disabled
+                && !(mode.defers_gpu() && config.reranking.llamacpp_device == LlamaCppDevice::Gpu),
         }
-        roles
     }
 
     pub(crate) fn includes(self, role: SetupRole, high_quality_embedding: bool) -> bool {
@@ -1786,22 +1782,19 @@ impl Render for SetupPanel {
                                 .items_center()
                                 .justify_between()
                                 .bg(theme.colors.title_bar_surface)
-                                .child(match self.ownership {LemonadeOwnership::Embedded=>"Managed Lemonade",LemonadeOwnership::External=>"External Lemonade"})
-                                .child(
-                                    div()
-                                        .id("setup-close")
-                                        .cursor_pointer()
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(
-                                                |_this, _: &MouseDownEvent, _window, cx| {
-                                                    cx.emit(SetupClosed);
-                                                },
-                                            ),
-                                        )
-                                        .debug_selector(||"setup-close".into())
-                                        .child(if self.has_schema {"Back to profile"}else{"Continue offline"}),
-                                ),
+                                .child(if self.catalog.base_url.is_empty() {
+                                    "No live catalog"
+                                } else {match self.ownership {
+                                    LemonadeOwnership::Embedded => "Managed Lemonade",
+                                    LemonadeOwnership::External => "External Lemonade",
+                                }})
+                                .child(div().id("setup-close").debug_selector(||"setup-close".into())
+                                    .cursor_pointer().child("Profile")
+                                    .on_mouse_down(MouseButton::Left,cx.listener(|_,_,_,cx|cx.emit(SetupClosed::Profile))))
+                                .when(!self.has_schema,|header|header.child(
+                                    div().id("setup-offline").debug_selector(||"setup-offline".into())
+                                        .cursor_pointer().child("Continue offline")
+                                        .on_mouse_down(MouseButton::Left,cx.listener(|_,_,_,cx|cx.emit(SetupClosed::ContinueOffline)))))
                         )
                         .child(if self.page == SetupPage::Backends {
                             backend_content

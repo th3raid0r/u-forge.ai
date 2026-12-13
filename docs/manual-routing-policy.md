@@ -309,8 +309,8 @@ There is no generic HTTP unload/shutdown or automatic retry after a fence.
 
 | Outside this cohort | What the desktop does |
 | --- | --- |
-| Legacy discovery, setup/load/probe, downloads, external management, capacity changes | Never constructed for an opted launch. Lemonade Setup points to the pilot status instead. Ordinary Settings save and vector reset are not available. |
-| Model switches, reasoning reload, full Rig, speech, other model families including Gufo | Not selectable or dispatched in the pilot. Legacy behavior is unchanged outside it. The [one-search staging boundary](fabric-admission.md#desktop-staging-boundary-113) is not wired to ordinary Send or Settings. |
+| Ordinary discovery, setup/load/probe, downloads, external management, capacity changes | Never constructed for an opted launch. Backend Settings points to the pilot status instead. Ordinary Settings save and vector reset are not available. |
+| Model switches, reasoning reload, full Rig, speech, other model families including Gufo | Not selectable or dispatched in the pilot. The [one-search staging boundary](fabric-admission.md#desktop-staging-boundary-113) is not wired to ordinary Send or Settings. |
 | Unrequested/incompatible standard lane; HQ and rerank | No providers for these operations; Best Match preserves FTS even on previously semantic-only profiles. Existing vector identity and coverage are untouched by route changes. |
 
 The proof exercises a pending change with an actual request observed at the
@@ -326,18 +326,17 @@ app-wide routing evidence.
 - [#112] and [#113] must wire the eligible-operation/activation boundary and
   shared admission first. Revoke pre-handoff work immediately; after handoff
   wait for trusted quiescence, coalesce requests, and revalidate once at the
-  boundary. Legacy must not bypass the integrated safety path.
+  boundary. No caller may bypass the integrated safety path.
 - Keep unknown placement server-exclusive; do not allow independent dispatch
   or conflicting search overlap without matching binding and calibration
   evidence. Bound any Performance residency reuse to the selected working set
   and observed runtime capacity; no speculative warming or global setting
   change follows from resolution.
-- Open decisions: permitted GPU-only foreground work and pin-vs-Saver
-  conflicts, optional background HQ deferral/resumption and foreground HQ
-  participation, AC warmth bounds, and any future change to the Legacy
-  default. Keep live switching and any default change off until integration
-  and the matched current-pin [cutover checks] pass. Retain graph-only and owned
-  live verification at cutover; offline policy fixtures are not that evidence.
+- [#114] tracks live switching, warm-profile reuse and matched [cutover checks].
+  The Performance default is a routing preference, not a measured speedup.
+  Keep live switching off until the complete drain and revalidation path has
+  been verified. Retain graph-only and owned live verification at cutover;
+  offline policy fixtures are not that evidence.
 
 [#114]: https://github.com/th3raid0r/u-forge.ai/issues/114
 [#112]: https://github.com/th3raid0r/u-forge.ai/issues/112

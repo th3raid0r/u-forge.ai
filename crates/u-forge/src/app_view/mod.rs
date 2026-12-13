@@ -397,9 +397,7 @@ impl AppView {
                 .focus_handle(cx)
                 .contains_focused(window, cx),
             FocusRegion::WorldCanvas => self
-                .graph_canvas
-                .read(cx)
-                .focus_handle(cx)
+                .region_focus_handle(region, cx)
                 .contains_focused(window, cx),
         }
     }
@@ -410,6 +408,15 @@ impl AppView {
             FocusRegion::Panel(PanelId::Search) => self.search_panel.read(cx).focus_handle(cx),
             FocusRegion::Panel(PanelId::Assistant) => self.chat_panel.read(cx).focus_handle(cx),
             FocusRegion::Panel(PanelId::Details) => self.node_editor.read(cx).focus_handle(cx),
+            FocusRegion::WorldCanvas
+                if self.active_world_canvas_view != WorldCanvasViewId::Connections =>
+            {
+                self.settings_view
+                    .as_ref()
+                    .expect("open preferences tab")
+                    .read(cx)
+                    .focus_handle(cx)
+            }
             FocusRegion::WorldCanvas => self.graph_canvas.read(cx).focus_handle(cx),
         }
     }
@@ -550,6 +557,7 @@ impl AppView {
     }
 
     pub(crate) fn open_backend_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.setup_open = false;
         self.open_preferences(true, window, cx);
     }
 
@@ -566,6 +574,11 @@ impl AppView {
     }
 
     fn select_preferences(&mut self, backend: bool, cx: &mut Context<Self>) {
+        if let Some(panel) = self.dock_state.zoomed_panel() {
+            self.dock_state.toggle_zoom(panel);
+            self.sync_dock_presentational_state(cx);
+            self.refresh_native_menus(cx);
+        }
         if self.settings_view.is_none() {
             let settings = cx.new(|cx| {
                 let mut settings = SettingsView::new(self.saved_settings().clone(), None, cx);
@@ -602,9 +615,13 @@ impl AppView {
                 &settings,
                 |this, settings, _: &crate::settings_view::ShowBackendSetup, cx| {
                     let config = settings.read(cx).candidate(this.saved_settings(), true);
+                    let catalog = this.chat_catalog().cloned();
                     this.setup_panel.update(cx, |panel, cx| {
                         panel.set_profile(config);
-                        cx.notify()
+                        if let Some(catalog) = catalog {
+                            panel.refresh_catalog(&catalog);
+                        }
+                        cx.notify();
                     });
                     this.setup_open = true;
                     cx.notify();
@@ -678,6 +695,10 @@ impl AppView {
             return;
         }
 
+        // Save errors need to be visible even when closing the service page.
+        if settings.read(cx).backend {
+            self.setup_open = false;
+        }
         let return_focus = settings.read(cx).focus_handle(cx);
         let modal = cx.new(|cx| {
             ConfirmationModal::new(
@@ -1340,9 +1361,9 @@ impl AppView {
         );
         let setup_closed = cx.subscribe(
             &setup_panel,
-            |this: &mut Self, _panel, _event: &SetupClosed, cx| {
+            |this: &mut Self, _panel, event: &SetupClosed, cx| {
                 this.setup_open = false;
-                if !this.state.schema_loaded {
+                if matches!(event, SetupClosed::ContinueOffline) && !this.state.schema_loaded {
                     this.open_world_setup(cx);
                 }
                 cx.notify();

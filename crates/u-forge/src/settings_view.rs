@@ -291,10 +291,16 @@ impl SettingsView {
     pub(crate) fn setup_edited(&mut self, config: &AppConfig, hq: bool, cx: &mut Context<Self>) {
         self.draft.chat.preferred_device = config.chat.preferred_device.clone();
         self.draft.chat.reasoning_control = config.chat.reasoning_control;
-        self.draft.chat.active_device_config_mut().model =
-            config.chat.active_device_config().model.clone();
+        if self.draft.chat.active_device_config().model != config.chat.active_device_config().model
+        {
+            self.chooser.untrack(match config.chat.preferred_device {
+                ChatDevice::Auto => ChatDevice::Gpu,
+                ref other => other.clone(),
+            });
+            self.draft.chat.active_device_config_mut().model =
+                config.chat.active_device_config().model.clone();
+        }
         self.draft.embedding.high_quality_embedding = hq;
-        self.chooser.untrack(config.chat.preferred_device.clone());
         self.sync_pin_fields(cx);
         self.rebuild_chat_choices();
         self.dirty = true;

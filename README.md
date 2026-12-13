@@ -124,8 +124,9 @@ change when it is ready.
 
 ### Choose a chat model
 
-Open **File → Backend Settings…** for models, service status and downloads.
-One profile governs Assistant chat and tools, indexing, search and reranking:
+Open **File → Backend Settings…** or click the Assistant’s model name for
+model choices, service status and downloads. One profile governs Assistant
+chat and tools, indexing, search and reranking:
 
 - **Performance** (default) prefers compatible GPU, then NPU, then CPU.
 - **Power saver** prefers NPU, then CPU. It defers GPU-only work, including

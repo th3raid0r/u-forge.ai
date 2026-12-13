@@ -532,7 +532,9 @@ relationship validation, reorder/close behavior, and Save Changes/Save All.
 `actions.rs` is the single descriptor source for menus, shortcuts, tooltips,
 context actions, enabled state, and status toggles.
 
-The permanent World Canvas currently hosts Connections. `GraphCanvas` retains
+The World Canvas hosts Connections, Settings and Backend Settings. The
+Assistant model control opens Backend Settings rather than swapping a loaded
+profile. Connections stays mounted under both tabs. `GraphCanvas` retains
 the force-directed layout, culling, local-coordinate paint path, spatial index,
 selection, saved node positions, and Fit Connections behavior behind a center
 item boundary that does not encode Connections as the only valid item type.

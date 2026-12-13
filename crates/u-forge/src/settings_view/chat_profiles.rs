@@ -165,6 +165,24 @@ impl SettingsView {
         current: &AppConfig,
         catalog: Option<&LemonadeServerCatalog>,
     ) -> Result<(), &'static str> {
+        self.validate_profile_change(current, catalog, false)
+    }
+
+    pub(crate) fn validate_setup_draft(
+        &self,
+        current: &AppConfig,
+        catalog: &LemonadeServerCatalog,
+    ) -> Result<(), &'static str> {
+        // Setup separately checks its selected download, which need not be runnable yet.
+        self.validate_profile_change(current, Some(catalog), true)
+    }
+
+    fn validate_profile_change(
+        &self,
+        current: &AppConfig,
+        catalog: Option<&LemonadeServerCatalog>,
+        provisioning: bool,
+    ) -> Result<(), &'static str> {
         if !self.chooser.matches_saved(&current.chat)
             || self.draft.lemonade.hardware_profile_initialized
                 != current.lemonade.hardware_profile_initialized
@@ -173,8 +191,8 @@ impl SettingsView {
                 "The profile changed outside Settings. Discard this draft and reopen Settings.",
             );
         }
-        let changed_policy =
-            (!self.chooser.matches_saved(&self.draft.chat)).then(|| self.draft.chat.mode());
+        let changed_policy = (!provisioning && !self.chooser.matches_saved(&self.draft.chat))
+            .then(|| self.draft.chat.mode());
         if !self.chooser.applied.is_empty() || changed_policy.is_some() {
             let stale = "Chat choices changed or expired. Refresh choices and check the pins, or undo chat changes.";
             let catalog = catalog.ok_or(stale)?;
