@@ -6,7 +6,10 @@ use std::time::Instant;
 use super::{
     LoadedModelEntry, ModelLoadOptions, QualityTier, SelectedModel,
     client::LemonadeHttpClient,
-    load::{LoadRequest, build_llamacpp_args, inferred_recipe, validate_load_refusal},
+    load::{
+        LoadRequest, build_llamacpp_args, inferred_recipe, ordinary_alias_target,
+        ordinary_registration, validate_load_refusal,
+    },
     runtime::{LoadedProfileKey, health_matches},
     selector::chat_device_slot,
     serving_admission::transport::{OwnedTransport, WireOutcome},
@@ -126,13 +129,16 @@ impl RetrievalProfile {
         Self { key, high_quality }
     }
 
+    /// Only a verified alias changes the expected reply name. Keep that
+    /// evidence local to this reservation, including any automatic reload
+    /// before a probe, inference or singleton fallback.
     pub(super) async fn activate<T: Send>(
         &self,
         session: &mut OwnedTransport<'_, T>,
         client: &LemonadeHttpClient,
         model: &str,
-    ) -> InferenceResult<()> {
-        let key = &self.key;
+    ) -> InferenceResult<Option<String>> {
+        let mut key = self.key.clone();
         if model != key.model_id {
             return Err(InferenceError::provider(
                 "retrieval model changed after selection",
@@ -141,37 +147,69 @@ impl RetrievalProfile {
         // A catalog ID never authorizes reuse. When options are omitted the
         // declarative load reconciles defaults (a no-op for a matching model).
         let can_reuse = key.load_options.ctx_size.is_some() && key.device.is_some();
-        if can_reuse || self.high_quality {
-            let live = session
+        let live = if can_reuse || self.high_quality {
+            session
                 .prepare(async { Ok(client.get_json::<LiveResidency>("/health").await.ok()) })
-                .await?;
-            if can_reuse
-                && live.as_ref().is_some_and(|health| {
-                    let models = &health.all_models_loaded;
-                    models.iter().filter(|m| m.model_name == model).count() == 1
-                        && health_matches(models, key)
+                .await?
+        } else {
+            None
+        };
+        let mut alias = None;
+        if let Some(checkpoint) = key.checkpoint.as_deref()
+            && !key.recipe.is_empty()
+            && !live.as_ref().is_some_and(|health| {
+                health
+                    .all_models_loaded
+                    .iter()
+                    .any(|m| m.model_name == model)
+            })
+            && let Some(target) = session
+                .prepare(async { Ok(ordinary_alias_target(client, model, &key.recipe).await) })
+                .await?
+        {
+            // The pin rewrites aliases only. Health names the public row;
+            // a winning user registration changes the wire name, not the
+            // requested id or the evidence required for a persisted lane.
+            let registration = session
+                .prepare(async {
+                    Ok(ordinary_registration(client, &target, &key.recipe, checkpoint).await)
                 })
-            {
-                tracing::debug!(model, "Reusing live retrieval profile");
-                return Ok(());
-            }
-            if self.high_quality && !live.is_some_and(|health| health.has_room_for_hq(key)) {
-                return Err(InferenceError::CapabilityUnavailable {
-                    capability: "spare HQ embedding residency",
-                });
-            }
+                .await?;
+            let (canonical, public) = registration.unwrap_or_else(|| (target.clone(), target));
+            key.model_id = public;
+            alias = Some(canonical);
         }
+        if can_reuse
+            && live.as_ref().is_some_and(|health| {
+                let models = &health.all_models_loaded;
+                models
+                    .iter()
+                    .filter(|m| m.model_name == key.model_id)
+                    .count()
+                    == 1
+                    && health_matches(models, &key)
+            })
+        {
+            tracing::debug!(model, "Reusing live retrieval profile");
+            return Ok(alias);
+        }
+        if self.high_quality && !live.is_some_and(|health| health.has_room_for_hq(&key)) {
+            return Err(InferenceError::CapabilityUnavailable {
+                capability: "spare HQ embedding residency",
+            });
+        }
+        let reply_name = alias.as_deref().unwrap_or(model);
         let body = LoadRequest::for_recipe(model, &key.recipe, &key.load_options);
         exchange(session, "load", TimeoutClass::ModelActivation, async {
             let response: serde_json::Value = model_response(
                 client.post_model_load_response(&body).await?,
-                model,
+                reply_name,
                 body.has_backend_args(),
             )
             .await?;
             anyhow::ensure!(
                 response["status"] == "success"
-                    && response["model_name"] == model
+                    && response["model_name"] == reply_name
                     && response["recipe"] == key.recipe
                     && key
                         .checkpoint
@@ -182,7 +220,8 @@ impl RetrievalProfile {
             );
             Ok(())
         })
-        .await
+        .await?;
+        Ok(alias)
     }
 }
 
@@ -196,11 +235,17 @@ pub(super) async fn post_inference<U: serde::de::DeserializeOwned>(
     client: &LemonadeHttpClient,
     path: &str,
     body: &serde_json::Value,
+    alias: Option<&str>,
 ) -> anyhow::Result<U> {
     let model = body["model"]
         .as_str()
         .ok_or_else(|| anyhow::anyhow!("missing model"))?;
-    model_response(client.post_json_response(path, body).await?, model, false).await
+    model_response(
+        client.post_json_response(path, body).await?,
+        alias.unwrap_or(model),
+        false,
+    )
+    .await
 }
 
 async fn model_response<U: serde::de::DeserializeOwned>(
@@ -305,7 +350,13 @@ mod tests {
         }});
         let mut generic = admin.clone();
         generic["error"]["message"] = "Admin authorization is required".into();
+        let wrong_name =
+            serde_json::json!({"status":"success","model_name":"rank","recipe":"llamacpp"});
+        let wrong_recipe =
+            serde_json::json!({"status":"success","model_name":"user.rank","recipe":"flm"});
         for (route, status, body, truncated) in [
+            ("load", "200 OK", wrong_name, false),
+            ("load", "200 OK", wrong_recipe, false),
             ("load", "500 Internal Server Error", failed, false),
             ("load", "404 Not Found", oversized, false),
             ("load", "404 Not Found", other, false),
@@ -345,6 +396,7 @@ mod tests {
                                 &client,
                                 &format!("/{route}"),
                                 &serde_json::json!({"model":"user.rank"}),
+                                None,
                             ),
                         )
                         .await
@@ -357,6 +409,7 @@ mod tests {
                     RetrievalProfile::inferred("user.rank", &opts)
                         .activate(session, &client, "user.rank")
                         .await
+                        .map(|_| ())
                 })
             }));
             assert!(futures::poll!(&mut request).is_pending());
@@ -416,6 +469,7 @@ mod tests {
                         &client,
                         "/rerank",
                         &serde_json::json!({"model":"rank"}),
+                        None,
                     ),
                 )
                 .await

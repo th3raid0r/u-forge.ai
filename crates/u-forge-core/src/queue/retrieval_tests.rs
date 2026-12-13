@@ -101,6 +101,13 @@ impl Service {
         }
     }
 
+    async fn no_alias(&self) {
+        self.next("GET /internal/aliases")
+            .await
+            .reply(json!({"aliases":[]}))
+            .await;
+    }
+
     async fn waiting(&self) {
         let serving = self.connection().serving_admission();
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -709,6 +716,7 @@ async fn factory_load_and_probe_keep_one_grant_across_connections() {
         .await
         .reply(json!({"all_models_loaded":[]}))
         .await;
+    service.no_alias().await;
     let load = service.next("POST /v1/load").await;
     assert_eq!(load.body, json!({"model_name":"embed", "ctx_size":2048}));
     let mut other = Box::pin(crate::LemonadeProvider::from_connection(
@@ -762,6 +770,7 @@ async fn abandoned_load_drains_without_issuing_a_probe() {
         .await
         .reply(json!({"all_models_loaded":[]}))
         .await;
+    service.no_alias().await;
     let load = service.next("POST /v1/load").await;
     drop(build);
     let mut replacement = Box::pin(crate::LemonadeProvider::from_connection(
@@ -840,6 +849,13 @@ async fn admin_denial_of_cold_rerank_does_not_disable_plain_embedding_batches() 
         .await
         .reply(json!({"all_models_loaded":[]}))
         .await;
+    // The split-key server also denies management metadata. This must
+    // leave exact-name validation in force, not block the ordinary load.
+    service
+        .next("GET /internal/aliases")
+        .await
+        .reply_status("403 Forbidden", json!({}))
+        .await;
     let load = service.next("POST /v1/load").await;
     assert!(load.inference_key);
     assert_eq!(load.body["model_name"], model);
@@ -888,6 +904,7 @@ async fn missing_registration_retires_the_load_without_fencing_other_work_or_ret
             .await
             .reply(json!({"all_models_loaded":[]}))
             .await;
+        service.no_alias().await;
         let load = service.next("POST /v1/load").await;
         assert_eq!(load.body["model_name"], model);
         load.reply_status(
@@ -944,6 +961,7 @@ async fn missing_registration_retires_the_load_without_fencing_other_work_or_ret
         .await
         .reply(json!({"all_models_loaded":[]}))
         .await;
+    service.no_alias().await;
     service
         .next("POST /v1/load")
         .await
@@ -992,6 +1010,81 @@ async fn missing_registration_retires_the_load_without_fencing_other_work_or_ret
     assert_eq!(queue.stats().counters.retries, 0);
     assert_eq!(queue.stats().counters.unavailable, 1);
     assert!(futures::poll!(Box::pin(service.0.accept())).is_pending());
+}
+
+#[tokio::test]
+async fn verified_alias_correlates_explicit_and_automatic_loads_without_changing_requests() {
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    let service = Service::new().await;
+    let rank = service
+        .queue(Capability::Reranking, "rank", "llamacpp")
+        .await;
+    let denied = json!({"error":{
+        "message":"All loaded models are pinned", "param":"model", "requested_model":"user.Ranker",
+        "type":"slots_pinned_error", "code":"slots_pinned_error"
+    }});
+    let resolve = async |models: Value| {
+        let job = rank.submit_rerank("term", vec!["doc".into()], None);
+        service
+            .next("GET /v1/health")
+            .await
+            .reply(json!({"all_models_loaded":models}))
+            .await;
+        service
+            .next("GET /internal/aliases")
+            .await
+            .reply(json!({"aliases":[
+                {"alias":"rank","target":"Ranker","downloaded":true,"recipe":"llamacpp"}
+            ]}))
+            .await;
+        service
+            .next("GET /v1/models/user.Ranker")
+            .await
+            .reply(json!({
+                "downloaded":true, "id":"Ranker", "recipe":"llamacpp", "checkpoint":"weights"
+            }))
+            .await;
+        job
+    };
+
+    let explicit = resolve(json!([])).await;
+    let load = service.next("POST /v1/load").await;
+    assert_eq!(load.body["model_name"], "rank");
+    load.reply_status("409 Conflict", denied.clone()).await;
+    assert!(matches!(
+        explicit.await,
+        Err(InferenceError::CapabilityUnavailable { .. })
+    ));
+
+    let automatic = resolve(json!([])).await;
+    service
+        .next("POST /v1/load")
+        .await
+        .loaded("user.Ranker", "llamacpp")
+        .await;
+    let inference = service.next("POST /v1/rerank").await;
+    assert_eq!(inference.body["model"], "rank");
+    inference.reply_status("409 Conflict", denied).await;
+    assert!(matches!(
+        automatic.await,
+        Err(InferenceError::CapabilityUnavailable { .. })
+    ));
+
+    // Reuse the same public health row, not a second cold load.
+    let warm = resolve(json!([{
+        "model_name":"Ranker", "recipe":"llamacpp", "checkpoint":"weights", "device":"gpu",
+        "recipe_options":{"ctx_size":2048,"llamacpp_backend":"vulkan",
+            "llamacpp_args":"--threads 6 --ubatch-size 8 --batch-size 128"}
+    }]))
+    .await;
+    let inference = service.next("POST /v1/rerank").await;
+    assert_eq!(inference.body["model"], "rank");
+    inference
+        .reply(json!({"results":[{"index":0,"relevance_score":0.75}]}))
+        .await;
+    assert_eq!(warm.await.unwrap()[0].score, 0.75);
+    assert_eq!(rank.stats().counters.unavailable, 2);
+    assert_eq!(rank.stats().counters.succeeded, 1);
 }
 
 #[tokio::test]

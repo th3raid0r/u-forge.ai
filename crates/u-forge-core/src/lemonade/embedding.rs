@@ -138,15 +138,17 @@ impl LemonadeProvider {
         lane: Option<ModelLoadOptions>,
     ) -> InferenceResult<Self> {
         let client = LemonadeHttpClient::from_connection(connection.clone());
-        if let Some(profile) = &profile {
-            profile.activate(session, &client, &model).await?;
-        }
+        let alias = if let Some(profile) = &profile {
+            profile.activate(session, &client, &model).await?
+        } else {
+            None
+        };
         let body = serde_json::json!({"model":model, "input":["dimension probe"]});
         let response: CreateEmbeddingResponse = exchange(
             session,
             "probe",
             TimeoutClass::ModelActivation,
-            post_inference(&client, "/embeddings", &body),
+            post_inference(&client, "/embeddings", &body, alias.as_deref()),
         )
         .await?;
         let dimensions = single_vector(response.data)
@@ -192,6 +194,7 @@ impl LemonadeProvider {
         session: &mut OwnedTransport<'_, T>,
         texts: &[String],
         first: bool,
+        alias: Option<&str>,
     ) -> InferenceResult<Vec<Embedding>> {
         // A changed live space is a hard failure. Only absence permits a
         // reload, and the replacement must prove the same space before POST.
@@ -222,22 +225,12 @@ impl LemonadeProvider {
         } else {
             None
         };
-        #[cfg(target_os = "linux")]
-        let verified = pin.is_some();
-        #[cfg(not(target_os = "linux"))]
-        let verified = false;
-        if first
-            && !verified
-            && let Some(profile) = &self.profile
-        {
-            profile.activate(session, &self.client, &self.model).await?;
-        }
         let body = serde_json::json!({"model":self.model,"input":texts});
         let response: CreateEmbeddingResponse = exchange(
             session,
             if first { "embeddings" } else { "bulk_fallback" },
             TimeoutClass::Provider,
-            post_inference(&self.client, "/embeddings", &body),
+            post_inference(&self.client, "/embeddings", &body, alias),
         )
         .await?;
         #[cfg(target_os = "linux")]
@@ -290,7 +283,20 @@ impl LemonadeProvider {
             .serving_admission()
             .run_embedding_sequence(origin, cancellation, move |session| {
                 Box::pin(async move {
-                    let data = provider.request(session, &texts, true).await?;
+                    #[cfg(target_os = "linux")]
+                    let verified = provider.identity.is_some();
+                    #[cfg(not(target_os = "linux"))]
+                    let verified = false;
+                    let alias = if !verified && let Some(profile) = &provider.profile {
+                        profile
+                            .activate(session, &provider.client, &provider.model)
+                            .await?
+                    } else {
+                        None
+                    };
+                    let data = provider
+                        .request(session, &texts, true, alias.as_deref())
+                        .await?;
                     let vectors = if origin != EmbeddingOrigin::Bulk {
                         vec![single_vector(data).map_err(InferenceError::provider)?]
                     } else if let Some(vectors) = order_batch_response(data, texts.len()) {
@@ -305,7 +311,12 @@ impl LemonadeProvider {
                         let mut vectors = Vec::with_capacity(texts.len());
                         for text in &texts {
                             let data = provider
-                                .request(session, std::slice::from_ref(text), false)
+                                .request(
+                                    session,
+                                    std::slice::from_ref(text),
+                                    false,
+                                    alias.as_deref(),
+                                )
                                 .await?;
                             vectors.push(single_vector(data).map_err(InferenceError::provider)?);
                         }

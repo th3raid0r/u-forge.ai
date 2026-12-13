@@ -9,6 +9,11 @@ This contract does not replace the stricter staged native CPU protocols.
 - Hold one reservation from live profile inspection through dependent load,
   probe or inference. Do not use the catalog's `already_loaded` IDs as profile
   evidence. Neither a routing handoff nor a completed batch unloads a model.
+  Concrete profiles use the [ordinary alias and registration checks](ordinary-generation-admission.md)
+  when the selected name is absent. Keep the request ID, check the public
+  health row, and use a verified canonical alias target for load replies and
+  automatic-load refusals only within this reservation. Without that evidence
+  require the requested name. No alias lookup establishes a vector space.
   Lemonade owns backend selection at load, busy protection and residency.
   Before a cold HQ load, check live embedding occupancy under that same claim.
   Require a free slot rather than predicting an eviction; a pinned occupant

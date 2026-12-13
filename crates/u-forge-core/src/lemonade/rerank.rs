@@ -168,16 +168,18 @@ impl LemonadeRerankProvider {
             .serving_admission()
             .run_embedding_sequence(EmbeddingOrigin::UserSearch, cancellation, move |session| {
                 Box::pin(async move {
-                    if let Some(profile) = &provider.profile {
+                    let alias = if let Some(profile) = &provider.profile {
                         profile
                             .activate(session, &provider.client, &provider.model)
-                            .await?;
-                    }
+                            .await?
+                    } else {
+                        None
+                    };
                     exchange(
                         session,
                         "rerank",
                         TimeoutClass::Provider,
-                        post_inference(&provider.client, "/rerank", &body),
+                        post_inference(&provider.client, "/rerank", &body, alias.as_deref()),
                     )
                     .await
                 })
