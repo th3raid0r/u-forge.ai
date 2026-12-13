@@ -1545,7 +1545,7 @@ impl AppConfig {
                 .as_ref()
                 .and_then(|table| table.get("model"))
                 .and_then(Item::as_str);
-            if !existing.trim().is_empty() && model != previous.model.as_deref() {
+            if model != previous.model.as_deref() {
                 bail!("The {device} chat pin changed on disk. Reload the profile before saving.");
             }
             // Serde omits None, so merging the serialized tables alone can't
@@ -1962,6 +1962,39 @@ mod tests {
         assert!(cpu.persist_settings(&cpu).is_err());
         current.persist_settings(&desired).unwrap();
         assert_eq!(AppConfig::load(&path).unwrap().ui.font_size, 19.0);
+    }
+
+    #[test]
+    fn settings_reject_pin_loss_on_empty_or_deleted_profile() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.toml");
+        for device in ["gpu", "cpu", "npu"] {
+            std::fs::write(&path, format!("[chat.{device}]\nmodel = \"A\"\n")).unwrap();
+            let current = AppConfig::load(&path).unwrap();
+            let mut desired = current.clone();
+            desired.ui.font_size = 19.0;
+
+            std::fs::write(&path, "").unwrap();
+            assert!(current.persist_settings(&desired).is_err());
+            assert!(std::fs::read(&path).unwrap().is_empty());
+
+            std::fs::remove_file(&path).unwrap();
+            assert!(current.persist_settings(&desired).is_err());
+            assert!(!path.exists());
+        }
+    }
+
+    #[test]
+    fn settings_first_save_can_create_profile_with_a_new_pin() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.toml");
+        let current = AppConfig::load(&path).unwrap();
+        let mut desired = current.clone();
+        desired.chat.gpu.model = Some("A".into());
+        current.persist_settings(&desired).unwrap();
+        let saved = AppConfig::load(&path).unwrap();
+        assert_eq!(saved.chat.preferred_device, ChatDevice::Auto);
+        assert_eq!(saved.chat.gpu.model.as_deref(), Some("A"));
     }
 
     #[test]
