@@ -73,6 +73,7 @@ help:
 	@printf '%s\n' '  make test       Test serially with one pinned embedded Lemonade server'
 	@printf '%s\n' '  make test-ci    Test serially without provisioning or Lemonade tests'
 	@printf '%s\n' '  make check-lemonade-routes       Check the owned runtime pin (see BUILD.md)'
+	@printf '%s\n' '  make test-route-contract         Test pin comparison offline'
 	@printf '%s\n' '  make fmt        Format the workspace'
 	@printf '%s\n' '  make fmt-check  Verify workspace formatting'
 	@printf '%s\n' '  make clippy     Run strict workspace clippy'
@@ -114,7 +115,10 @@ test:
 test-ci:
 	$(call run_tests,workspace,$(CI_OFFLINE_ENV) $(CARGO) test --workspace -- --test-threads=$(TEST_THREADS) $(CI_LEMONADE_TEST_FILTERS))
 
-.PHONY: check-lemonade-routes
+.PHONY: check-lemonade-routes test-route-contract
+test-route-contract:
+	$(call run_tests,offline route contracts,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --lib test_helpers::route_contract)
+
 check-lemonade-routes:
 	@test "$$(uname -sm)" = "Linux x86_64" || { echo 'Requires x86_64 Linux' >&2; exit 2; }
 	@test -d "$${UFORGE_ROUTE_RUNTIME:?set the pinned runtime directory (see BUILD.md)}"

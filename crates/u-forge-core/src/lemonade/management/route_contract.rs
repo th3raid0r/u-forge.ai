@@ -76,11 +76,5 @@ async fn read_routes() -> Result<Vec<Value>> {
 #[ignore = "make check-lemonade-routes with verified cached inputs"]
 async fn owned_pin() -> Result<()> {
     let routes = read_routes().await?;
-    ensure!(
-        routes.iter().any(|r| r["paths"]
-            .as_array()
-            .is_some_and(|p| p.contains(&json!("models")))),
-        "missing models route"
-    );
-    Ok(())
+    crate::test_helpers::route_contract::check(&routes)
 }
