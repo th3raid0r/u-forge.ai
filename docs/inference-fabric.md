@@ -68,10 +68,14 @@ mechanics, not for speed, memory bandwidth, or energy claims.
    residency/capacity only inside its owned disposable runtime/cache.
 
    ```sh
-   XDG_CACHE_HOME="$run_dir/cache" XDG_DATA_HOME="$run_dir/data" \
-     UFORGE_LEMOND_PATH="$run_dir/runtime/lemond" \
-     make inference-fabric FABRIC_CONFIG="$PWD/benchmarks/inference-fabric-cpu.toml" \
-     > "$run_dir/results.jsonl" 2> "$run_dir/diagnostic.log"
+   # Use a sensor-checked local copy of benchmarks/inference-fabric-cpu.toml.
+   for n in 32 1024; do
+     sed "s/^chunks = .*/chunks = $n/" "$run_dir/cpu.toml" > "$run_dir/$n.toml"
+     XDG_CACHE_HOME="$run_dir/cache" XDG_DATA_HOME="$run_dir/data" \
+       UFORGE_LEMOND_PATH="$run_dir/runtime/lemond" \
+       make inference-fabric FABRIC_CONFIG="$run_dir/$n.toml" \
+       > "$run_dir/$n.jsonl" 2> "$run_dir/$n.log" || break
+   done
    ```
 
    For energy, timestamp and sample a **whole-system** cumulative joule counter
@@ -101,13 +105,22 @@ For a CPU-only reference, run the same profile at `chunks = 32` and `1024`
 any trial with other active workload even if the fixture reports it as
 admissible. Keep failed and excluded evidence separately from measurements.
 
+Do not use the historical schema-2 `single` timings as concrete queue
+measurements. Its `Metered` wrapper hides the Lemonade service from the queue
+builder, which selects a generic embedding worker instead. Compare dispatch
+paths only with matching CPU pins, corpus size, probe cadence and conditioning.
+Require one successful 32-input backfill call for 32 chunks, 32 such calls for
+1024, and independent confirmation of publication in the standard lane. Count
+interactive calls separately; a successful sweep alone is not that evidence.
+
 ## Comparison matrix
 
 | Case | What to compare |
 | --- | --- |
-| `single` | Each configured, verified route separately. A different package/precision/space (such as GGUF vs FLM) is a standalone datapoint, **not** a matched comparison. |
-| `weighted` | One production `InferenceQueue` with the selected eligible resident providers, configured weights, and one graph. This is today's weighted backfill path. |
-| `overlap` | Same corpus, partitioned across one actual `embed_all_chunks` sweep per target. Each does its own SQLite transaction; unlike weighted, all targets have forced work. Use returned batch counts and request overlap to reject cases that didn't exercise both providers. |
+| `single` | Each verified route separately, via the production `lemonade_service` queue and its serving admission. This tests concrete dispatch, not desktop policy selection. |
+| `generic_single` | Same provider, pins, admission below the provider, corpus and probes via the historical `generic_worker` dispatch. Only this control and the generic multi-route/search experiments intentionally hide the concrete service. Single-route pairs alternate which runs first. Compare matching packages and precisions only. |
+| `weighted` | Generic worker control: one queue with eligible resident providers, configured weights and one graph. Concrete registration would select one service, not this layout. |
+| `overlap` | Generic worker control: same corpus, partitioned across one actual `embed_all_chunks` sweep per target. Each does its own SQLite transaction; unlike weighted, all targets have forced work. Use returned batch counts and request overlap to reject cases that didn't exercise both providers. |
 | One batched request | Repeat the matrix with `chunks = 32`. A single target has one 32-input call with engine-owned parallelism; partitioned overlap splits those same 32 inputs. Weighted may use just one provider on this case; do not interpret it as simultaneous. |
 | Discrete | Configure CPU + dGPU, or GPU0 + GPU1, using verified explicit device binding and separate model IDs for the same package. Run the single and simultaneous rows for each pair. Repeat on a unified host rather than extrapolating. |
 
@@ -120,14 +133,28 @@ just provider CPU time. Interactive probes use the same queue(s) as indexing;
 queue wait is submission to provider start, not request completion. They run
 closed-loop with one query outstanding, drained before the next case. Tiny
 sweeps can have no probes. Batch shape is checked at the provider boundary;
-a backend may internally serialize a batch or the provider may fall back to
-single requests on malformed responses. Do not infer engine-level concurrency
-from HTTP overlap alone. Compare batches/fallbacks using backend diagnostics
-if an engine-level claim depends on them.
+a backend may internally serialize a batch. Provider spans include admission,
+profile checks and possible fallback. They do **not** prove HTTP or kernel overlap.
+
+Schema 3 records `sample.embedding_paths` per built queue (one for weighted,
+one per route for overlap). It rejects unexpected dispatch before timing; skips
+and preflight failures do not establish a path. `batch_calls` and
+`interactive_calls` count successful provider operations. `embedding_requests`
+counts embedding exchange attempts after preflight through probe drain, not
+load/health traffic or guaranteed on-wire sends. `request_items_by_route`
+records their sizes in route order. Extra singleton fallback exchanges, failed
+calls or mismatched sizes invalidate `requests_match_calls` and the sample.
+For accepted CPU runs expect `embedding_requests = batch_calls + interactive_calls`,
+with 1 or 32 batches of 32 respectively. After the timed commit, each graph must
+accept the queue's standard space and have no chunks missing standard vectors;
+`published_standard_by_graph` reports those verified chunk counts. A successful
+control cannot stand in for a missing concrete run. Require five accepted pairs
+per size before comparing, even if the process exited successfully.
 
 ## Calibrate the user-search interruption budget
 
-The optional search section indexes a fixed 64-chunk graph with the selected
+The optional search section remains a `generic_worker` embedding control
+(`embedding_path`), not a production interruption result. It indexes a fixed 64-chunk graph with the selected
 embedding route and keeps chat, embed, and rerank resident. For each repetition
 it measures chat alone paired with chat + one search, and chat alone paired
 with chat + repeated searches. It uses the real direct chat/profile lease and
@@ -173,7 +200,7 @@ loads/first results are reported separately, not counted as cheap warm work.
 The stdout schema is versioned in its `manifest` record. `backfill`,
 `chat_search_cold`, and `chat_search_pair` records are independent observations
 keyed by repetition and scenario. Skipped/failed records carry a reason. Schema
-2 identifies route-specific embedding preflight failures by stable reason and
+3 retains schema 2's route-specific embedding preflight failures by stable reason and
 route key (the requested profile is in `manifest.models`); a failed shared
 queue layout refers to the full set of scenario routes. Raw runtime errors stay
 on stderr. Preflight checks the loaded embedding provider and its verified
@@ -182,7 +209,7 @@ route before timing chat. An invalid lane is not a provider-only datapoint.
 Empty percentiles and unmatched interruption samples are null. `admissible_sample`
 means the fixture checks passed, **not** that a latency target passed. A valid
 weighted row can select a single route; `provider_request_overlap_pairs` lists
-which route-index pairs actually had overlapping requests for either mode. Raw
+which route-index pairs had overlapping provider spans. Raw
 metrics comprise timings, counts, labels, configuration, and optional joules;
 no corpus, query, responses, embeddings, credentials or endpoint URLs are
 emitted. Preserve all repetitions, including excluded ones. For example, to

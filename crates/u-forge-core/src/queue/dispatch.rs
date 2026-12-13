@@ -230,6 +230,12 @@ impl InferenceQueue {
         job
     }
 
+    /// Whether both singleton and bulk submissions use the concrete Lemonade
+    /// service instead of the embedding worker dispatcher.
+    pub fn uses_lemonade_embedding_service(&self) -> bool {
+        self.retrieval.embedding.is_some()
+    }
+
     /// Identity of the embedding function, provided every worker is verified
     /// for the same space. Provider labels and worker count do not participate.
     pub fn embedding_space(&self) -> Option<&EmbeddingSpace> {

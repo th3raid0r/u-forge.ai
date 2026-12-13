@@ -46,6 +46,22 @@ pub struct Call {
     pub ok: bool,
 }
 
+impl Call {
+    pub fn embedding(route: usize, call: u_forge_core::lemonade::embedding::EmbeddingCall) -> Self {
+        Self {
+            span: Span {
+                start: call.start,
+                end: call.end,
+            },
+            kind: if call.bulk { Kind::Batch } else { Kind::Embed },
+            route,
+            items: call.items,
+            text_bytes: call.text_bytes,
+            ok: call.succeeded,
+        }
+    }
+}
+
 pub type Trace = Arc<Mutex<Vec<Call>>>;
 
 pub struct Metered<P> {
@@ -79,36 +95,38 @@ impl<P> Metered<P> {
     }
 }
 
+/// Deliberately omit as_lemonade for the historical worker control only.
+/// Timing is identical on both paths, inside the concrete provider.
+pub struct GenericWorker(pub LemonadeProvider);
+
 #[async_trait]
-impl EmbeddingProvider for Metered<LemonadeProvider> {
+impl EmbeddingProvider for GenericWorker {
     async fn embed(&self, input: &str) -> Result<Vec<f32>> {
-        self.record(Kind::Embed, 1, input.len(), self.inner.embed(input))
-            .await
+        self.0.embed(input).await
     }
 
     async fn embed_batch(&self, input: Vec<String>) -> Result<Vec<Vec<f32>>> {
-        self.record(Kind::Batch, input.len(), 0, self.inner.embed_batch(input))
-            .await
+        self.0.embed_batch(input).await
     }
 
     fn dimensions(&self) -> Result<usize> {
-        self.inner.dimensions()
+        self.0.dimensions()
     }
 
     fn max_tokens(&self) -> Result<usize> {
-        self.inner.max_tokens()
+        self.0.max_tokens()
     }
 
     fn embedding_space(&self) -> Option<u_forge_core::EmbeddingSpace> {
-        self.inner.embedding_space()
+        self.0.embedding_space()
     }
 
     fn model_info(&self) -> Option<EmbeddingModelInfo> {
-        self.inner.model_info()
+        self.0.model_info()
     }
 
     fn provider_type(&self) -> EmbeddingProviderType {
-        self.inner.provider_type()
+        self.0.provider_type()
     }
 }
 

@@ -182,8 +182,13 @@ async fn reply_as(
             }
         }
     };
+    let content_type = if body.starts_with("data: ") {
+        "text/event-stream"
+    } else {
+        "application/json"
+    };
     socket.write_all(format!(
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len() + missing
     ).as_bytes()).await.unwrap();
     request
@@ -237,6 +242,58 @@ async fn cold_then_warm(
     })
     .await
     .unwrap()
+}
+
+#[tokio::test]
+async fn flm_chat_verifies_activation_before_inference_and_reports_the_failing_stage() {
+    use crate::lemonade::{
+        ChatEvent, ChatMessage, ChatRequest, ChatRunContext, ChatRunError, LemonadeChatProvider,
+    };
+
+    const LIVE: &str = r#"{"status":"ok","all_models_loaded":[{"model_name":"model","recipe":"flm","device":"npu","recipe_options":{"ctx_size":2048}}]}"#;
+    const STREAM: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"first\"}}]}\n\ndata: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+
+    timeout(WAIT, async {
+        let (listener, runtime) = fixture().await;
+        let provider = LemonadeChatProvider::from_connection(runtime.connection.clone(), "model");
+        let mut profile = profile("model").with_backend_profile("flm", None, Some("npu".into()));
+        profile.load_options.ctx_size = Some(2048);
+        let start = || provider.start_run(
+            ChatRequest::new(vec![ChatMessage::user("fixture")]),
+            ChatRunContext {
+                profile: Some((runtime.clone(), profile.clone())),
+                cancellation: Default::default(),
+            },
+        );
+        for resident in [COLD, LIVE] {
+            let mut run = start();
+            health(&listener, COLD).await;
+            let load = reply(&listener, "/v1/load", "200 OK",
+                r#"{"status":"success","model_name":"model"}"#, 0).await;
+            assert_eq!(load, json!({"model_name":"model","ctx_size":2048}));
+            health(&listener, resident).await;
+            if resident == COLD {
+                assert!(matches!(run.completion.await, Err(ChatRunError::Runtime(e)) if e.contains("did not activate")));
+                assert!(runtime.active_profile().is_none());
+                continue;
+            }
+            let body = reply(&listener, "/v1/chat/completions", "200 OK", STREAM, 0).await;
+            assert_eq!(body["model"], "model");
+            assert_eq!(body["stream"], true);
+            assert!(body.get("llamacpp_backend").is_none());
+            assert_eq!(run.events.recv().await, Some(ChatEvent::TextDelta("first".into())));
+            assert!(matches!(run.completion.await, Ok(None)));
+        }
+
+        let run = start();
+        health(&listener, LIVE).await;
+        reply(&listener, "/v1/chat/completions", "503 Service Unavailable", "private response body", 0).await;
+        let Err(ChatRunError::Provider(error)) = run.completion.await else {
+            panic!("expected a provider failure after activation");
+        };
+        assert!(error.contains("503"));
+        assert!(!error.contains("private") && !error.contains("http://"));
+    }).await.unwrap();
 }
 
 #[tokio::test]

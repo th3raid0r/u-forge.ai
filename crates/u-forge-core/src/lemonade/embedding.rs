@@ -5,7 +5,7 @@
 //! [`crate::ai::embeddings`] and are dependency-free; this module handles
 //! all Lemonade-specific HTTP logic.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 use anyhow::{Result, anyhow};
 use async_openai::types::embeddings::{CreateEmbeddingResponse, Embedding};
@@ -36,6 +36,33 @@ pub(crate) mod admitted;
 
 // ── LemonadeProvider ──────────────────────────────────────────────────────────
 
+/// Content-free provider measurements shared by clones of one benchmark route.
+/// Install after probing and drain after all submitted jobs have terminated.
+#[derive(Clone, Default)]
+pub struct EmbeddingTrace(Arc<parking_lot::Mutex<EmbeddingMeasurements>>);
+
+#[derive(Default)]
+pub struct EmbeddingMeasurements {
+    /// Attempts at the embedding exchange boundary, including bulk fallback.
+    pub request_items: Vec<usize>,
+    pub calls: Vec<EmbeddingCall>,
+}
+
+pub struct EmbeddingCall {
+    pub start: Instant,
+    pub end: Instant,
+    pub bulk: bool,
+    pub items: usize,
+    pub text_bytes: usize,
+    pub succeeded: bool,
+}
+
+impl EmbeddingTrace {
+    pub fn take(&self) -> EmbeddingMeasurements {
+        std::mem::take(&mut *self.0.lock())
+    }
+}
+
 /// Embedding provider backed by [Lemonade Server](https://github.com/lemonade-sdk/lemonade).
 ///
 /// Uses the OpenAI-compatible `POST /api/v1/embeddings` endpoint.  The server
@@ -45,6 +72,7 @@ pub(crate) mod admitted;
 /// This provider is fully async — no Tokio threads are ever blocked (fixes BUG-5).
 #[derive(Clone)]
 pub struct LemonadeProvider {
+    trace: Option<EmbeddingTrace>,
     client: LemonadeHttpClient,
     profile: Option<RetrievalProfile>,
     /// Model identifier, e.g. `"nomic-embed-text"`.
@@ -58,6 +86,12 @@ pub struct LemonadeProvider {
 }
 
 impl LemonadeProvider {
+    /// Observe calls without decorating the provider or changing queue dispatch.
+    pub fn with_trace(mut self, trace: EmbeddingTrace) -> Self {
+        self.trace = Some(trace);
+        self
+    }
+
     /// Connect to a Lemonade Server instance and probe the embedding dimensions.
     ///
     /// Does **not** call `/api/v1/load` first — the model must already be loaded
@@ -184,6 +218,7 @@ impl LemonadeProvider {
             model,
             profile,
             dimensions,
+            trace: None,
             #[cfg(target_os = "linux")]
             identity,
         })
@@ -226,6 +261,9 @@ impl LemonadeProvider {
             None
         };
         let body = serde_json::json!({"model":self.model,"input":texts});
+        if let Some(trace) = &self.trace {
+            trace.0.lock().request_items.push(texts.len());
+        }
         let response: CreateEmbeddingResponse = exchange(
             session,
             if first { "embeddings" } else { "bulk_fallback" },
@@ -277,8 +315,17 @@ impl LemonadeProvider {
         origin: EmbeddingOrigin,
         cancellation: &CancellationToken,
     ) -> InferenceResult<Vec<Vec<f32>>> {
+        let measurement = self.trace.as_ref().map(|trace| {
+            (
+                trace,
+                Instant::now(),
+                texts.len(),
+                texts.iter().map(String::len).sum(),
+            )
+        });
         let mut provider = self.clone();
-        self.client
+        let result = self
+            .client
             .connection()
             .serving_admission()
             .run_embedding_sequence(origin, cancellation, move |session| {
@@ -335,7 +382,19 @@ impl LemonadeProvider {
                     Ok(vectors)
                 })
             })
-            .await
+            .await;
+        if let Some((trace, start, items, text_bytes)) = measurement {
+            let end = Instant::now();
+            trace.0.lock().calls.push(EmbeddingCall {
+                start,
+                end,
+                items,
+                text_bytes,
+                bulk: origin == EmbeddingOrigin::Bulk,
+                succeeded: result.is_ok(),
+            });
+        }
+        result
     }
 }
 
@@ -506,10 +565,12 @@ mod tests {
             }
         };
         let client = async {
+            let trace = super::EmbeddingTrace::default();
             let provider = Arc::new(
                 LemonadeProvider::new(&format!("http://{addr}/v1"), "mock")
                     .await
-                    .unwrap(),
+                    .unwrap()
+                    .with_trace(trace.clone()),
             );
             let queue = InferenceQueueBuilder::new()
                 .with_provider(BuiltProvider {
@@ -519,15 +580,22 @@ mod tests {
                     weight: 10,
                 })
                 .build();
+            assert!(queue.uses_lemonade_embedding_service());
             let vectors = queue
                 .embed_bulk_with_cancellation(texts.iter().cloned(), CancellationToken::new())
                 .await
                 .unwrap();
             assert_eq!(vectors, (0..35).map(|i| vec![i as f32]).collect::<Vec<_>>());
             assert_eq!(queue.stats().counters.succeeded, 2);
+            let measured = trace.take();
+            assert_eq!(measured.request_items, [32, 3, 1, 1, 1]);
+            assert_eq!(measured.calls.len(), 2);
+            assert!(measured.calls.iter().all(|c| c.succeeded && c.bulk));
             assert_eq!(queue.embed_many(texts).await.unwrap(), vectors);
             assert_eq!(queue.stats().counters.succeeded, 4);
+            trace.take();
             let vectors = queue.embed_many(full).await.unwrap();
+            assert_eq!(trace.take().request_items, [32; 32]);
             assert_eq!(
                 vectors,
                 (0..1024).map(|i| vec![i as f32]).collect::<Vec<_>>()

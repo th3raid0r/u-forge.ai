@@ -53,6 +53,98 @@ fn model(id: &str, recipe: &str) -> CatalogModel {
 }
 
 #[test]
+fn flm_chat_depends_on_the_serving_catalog_not_embedding_weights_or_ownership() {
+    let mut config = AppConfig::default();
+    config.chat.preferred_device = ChatDevice::Npu;
+    let chat = "gemma4-it-e4b-FLM";
+    config.chat.npu.model = Some(chat.into());
+    for owner in [LemonadeOwnership::Embedded, LemonadeOwnership::External] {
+        let mut catalog = fixture(true, true, true);
+        catalog.topology_observation = catalog
+            .topology_observation
+            .with_context(owner, Instant::now());
+        catalog.models[2].id = chat.into();
+        catalog.models[2].downloaded = false;
+        let mut embed = model("embed-gemma-300m-FLM", "flm");
+        embed.labels = ["embeddings".into()].into();
+        catalog.models.push(embed);
+        let profiles = ChatProfiles::from_catalog(&catalog, &config);
+        let fallback = profiles.resolve(PowerSaver, &config.chat);
+        assert_eq!(fallback.profile.unwrap().class, RouteClass::Cpu);
+        assert!(fallback.reason.contains("FLM chat weights"), "{fallback:?}");
+        let auto = ChatConfig::default();
+        assert_eq!(
+            profiles.resolve(Performance, &auto).reason,
+            "Automatic selection."
+        );
+        assert!(
+            profiles
+                .resolve(PowerSaver, &auto)
+                .reason
+                .contains("FLM chat weights")
+        );
+
+        let mut isolated = catalog.clone();
+        isolated.models.retain(|m| m.recipe == "flm");
+        let profiles = ChatProfiles::from_catalog(&isolated, &config);
+        let unavailable = profiles.resolve(Performance, &auto);
+        assert!(unavailable.profile.is_none());
+        assert!(unavailable.reason.contains("FLM chat weights"));
+
+        // A different downloaded FLM model must not obscure the missing pin.
+        catalog.models.push(model("alternate", "flm"));
+        let profiles = ChatProfiles::from_catalog(&catalog, &config);
+        let alternate = profiles.resolve(Performance, &config.chat);
+        assert_eq!(alternate.profile.unwrap().model, "alternate");
+        assert!(alternate.reason.contains("FLM chat weights"));
+
+        catalog.models[2].downloaded = true;
+        let profiles = ChatProfiles::from_catalog(&catalog, &config);
+        let selected = profiles.resolve(Performance, &config.chat);
+        assert_eq!(selected.reason, "Pinned model.");
+        let selector = ModelSelector::new(&catalog, &config.models, &config.embedding);
+        let model = selected.profile.unwrap().selected_model(&selector).unwrap();
+        assert_eq!(
+            (model.model_id.as_str(), model.recipe.as_str()),
+            (chat, "flm")
+        );
+        assert!(model.backend.is_none());
+    }
+}
+
+#[test]
+fn flm_discovery_failures_do_not_masquerade_as_missing_weights() {
+    let mut config = AppConfig::default();
+    config.chat.preferred_device = ChatDevice::Npu;
+    let mut catalog = fixture(true, false, false);
+    let reason = |catalog: &LemonadeServerCatalog| {
+        let profiles = ChatProfiles::from_catalog(catalog, &config);
+        let resolved = profiles.resolve(Performance, &config.chat);
+        assert_eq!(resolved.profile.map(|p| p.class), Some(RouteClass::Cpu));
+        resolved.reason
+    };
+    assert!(reason(&catalog).contains("XDNA"));
+    catalog.backends[2].state = "update_required".into();
+    assert!(reason(&catalog).contains("Update"));
+    catalog.backends[2].state = "installable".into();
+    assert!(reason(&catalog).contains("Install"));
+    catalog.backends[2].state = "installed".into();
+    catalog.backends[2].devices.clear();
+    assert!(reason(&catalog).contains("system-info"));
+    catalog.backends.clear();
+    let profiles = ChatProfiles::from_catalog(&catalog, &config);
+    let partial = profiles.resolve(Performance, &config.chat);
+    assert!(partial.profile.is_none());
+    assert!(partial.reason.contains("Incomplete"));
+    catalog.diagnostics.system_info = Some("private endpoint and body".into());
+    let profiles = ChatProfiles::from_catalog(&catalog, &config);
+    let resolved = profiles.resolve(Performance, &config.chat);
+    assert!(resolved.profile.is_none());
+    assert!(resolved.reason.contains("system-info"));
+    assert!(!resolved.reason.contains("private"));
+}
+
+#[test]
 fn presets_rank_only_proven_devices_and_keep_cpu_beside_gpu() {
     use RouteClass::{Cpu, Gpu, Npu};
     let config = AppConfig::default();

@@ -12,7 +12,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use futures::future::try_join_all;
-use metrics::{Kind, MeterReading, Metered, Spread, Trace, ms, read_number};
+use metrics::{Call, GenericWorker, Kind, MeterReading, Spread, ms, read_number};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -24,8 +24,8 @@ use u_forge_core::{
     lemonade::{
         BuiltProvider, Capability, EmbeddedLemonade, LemonadeConnection, LemonadeHealth,
         LemonadeHttpClient, LemonadeManagement, LemonadeProvider, LemonadeServerCatalog,
-        ModelLoadOptions, ProviderSlot, load_model_for_recipe_with_connection,
-        unload_all_models_with_connection,
+        ModelLoadOptions, ProviderSlot, embedding::EmbeddingTrace,
+        load_model_for_recipe_with_connection, unload_all_models_with_connection,
     },
     queue::InferenceQueueBuilder,
     types::ChunkType,
@@ -317,8 +317,33 @@ impl Config {
 #[serde(rename_all = "snake_case")]
 enum Mode {
     Single,
+    GenericSingle,
     Weighted,
     Overlap,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Dispatch {
+    LemonadeService,
+    GenericWorker,
+}
+
+impl Dispatch {
+    fn observed(queue: &u_forge_core::queue::InferenceQueue) -> Self {
+        if queue.uses_lemonade_embedding_service() {
+            Self::LemonadeService
+        } else {
+            Self::GenericWorker
+        }
+    }
+
+    fn register(self, provider: LemonadeProvider) -> ProviderSlot {
+        ProviderSlot::Embedding(match self {
+            Self::LemonadeService => Arc::new(provider),
+            Self::GenericWorker => Arc::new(GenericWorker(provider)),
+        })
+    }
 }
 
 fn concurrent_skip(config: &Config, routes: &[&Model]) -> Option<&'static str> {
@@ -555,6 +580,7 @@ fn failed_sample(error: &anyhow::Error, fallback: &'static str) -> Value {
 }
 
 struct PreparedEmbedding {
+    trace: EmbeddingTrace,
     provider: BuiltProvider,
     dimensions: usize,
     load_ms: f64,
@@ -566,8 +592,7 @@ async fn embedding_preflight(
     connection: &Connection,
     model: &Model,
     route_name: &str,
-    route: usize,
-    trace: &Trace,
+    dispatch: Dispatch,
 ) -> Result<PreparedEmbedding> {
     let fail = |reason| PreflightFailure::for_route(route_name, reason);
     let load = fail("embedding_load_failed").redact(model.load(connection).await)?;
@@ -584,22 +609,49 @@ async fn embedding_preflight(
     );
     let resident =
         fail("embedding_profile_not_confirmed").redact(snapshot(connection, &[model]).await)?;
+    let trace = EmbeddingTrace::default();
     Ok(PreparedEmbedding {
         provider: BuiltProvider {
             name: model.id.clone(),
             weight: model.weight,
             capability: Capability::Embedding,
-            provider: ProviderSlot::Embedding(Arc::new(Metered {
-                inner,
-                route,
-                trace: trace.clone(),
-            })),
+            provider: dispatch.register(inner.with_trace(trace.clone())),
         },
+        trace,
         dimensions: dims,
         load_ms: load,
         probe_ms: probe,
         resident,
     })
+}
+
+fn published(graph: &KnowledgeGraph, space: &u_forge_core::EmbeddingSpace) -> Result<usize> {
+    graph.check_embedding_space(EmbeddingTarget::Standard, space)?;
+    ensure!(
+        graph.get_unembedded_chunks()?.is_empty(),
+        "incomplete standard lane"
+    );
+    Ok(graph.get_stats()?.chunk_count)
+}
+
+fn batch_shape(n: usize) -> Vec<usize> {
+    let mut expected = vec![BATCH; n / BATCH];
+    if !n.is_multiple_of(BATCH) {
+        expected.insert(0, n % BATCH);
+    }
+    expected
+}
+
+fn matches_requests(trace: &u_forge_core::lemonade::embedding::EmbeddingMeasurements) -> bool {
+    let mut expected = trace
+        .calls
+        .iter()
+        .map(|call| call.items)
+        .collect::<Vec<_>>();
+    let mut actual = trace.request_items.clone();
+    expected.sort_unstable();
+    actual.sort_unstable();
+    trace.calls.iter().all(|call| call.succeeded) && expected == actual
 }
 
 async fn backfill(
@@ -611,13 +663,18 @@ async fn backfill(
 ) -> Result<Value> {
     unload_all_models_with_connection(connection.clone()).await?;
     let cold_temp = config.condition().await?;
-    let trace = Trace::default();
+    let dispatch = match mode {
+        Mode::Single => Dispatch::LemonadeService,
+        Mode::GenericSingle | Mode::Weighted | Mode::Overlap => Dispatch::GenericWorker,
+    };
+    let mut traces = vec![];
     let mut load_ms = vec![];
     let mut probe_ms = vec![];
     let mut providers = vec![];
     let mut dims = None;
-    for (route, (name, model)) in names.iter().zip(models).enumerate() {
-        let prepared = embedding_preflight(connection, model, name, route, &trace).await?;
+    for (name, model) in names.iter().zip(models) {
+        let prepared = embedding_preflight(connection, model, name, dispatch).await?;
+        traces.push(prepared.trace);
         load_ms.push(prepared.load_ms);
         probe_ms.push(prepared.probe_ms);
         ensure!(
@@ -649,6 +706,14 @@ async fn backfill(
         PreflightFailure {
             route: None,
             reason: "embedding_spaces_incompatible_with_queue_layout"
+        }
+    );
+    let paths = queues.iter().map(Dispatch::observed).collect::<Vec<_>>();
+    ensure!(
+        paths.iter().all(|path| *path == dispatch),
+        PreflightFailure {
+            route: None,
+            reason: "unexpected_embedding_dispatch"
         }
     );
     let graphs = (0..queues.len())
@@ -704,7 +769,21 @@ async fn backfill(
         Result::<_>::Ok((result?, submitted))
     };
     let ((elapsed, joules, stored), submitted) = probes.await?;
-    let calls = trace.lock().clone();
+    let mut calls = vec![];
+    let mut request_items = vec![];
+    let mut requests_match = true;
+    for (route, trace) in traces.iter().enumerate() {
+        let observed = trace.take();
+        requests_match &= matches_requests(&observed);
+        request_items.push(observed.request_items);
+        calls.extend(
+            observed
+                .calls
+                .into_iter()
+                .map(|call| Call::embedding(route, call)),
+        );
+    }
+    calls.sort_by_key(|call| call.span.start);
     let mut batches = calls
         .iter()
         .filter(|c| c.kind == Kind::Batch && c.ok)
@@ -714,13 +793,17 @@ async fn backfill(
     let last = batches.last().unwrap();
     let expected_sizes = graphs
         .iter()
-        .map(|(_, g)| g.get_stats().map(|s| s.chunk_count))
+        .zip(&queues)
+        .map(|((_, graph), queue)| {
+            published(graph, queue.embedding_space().context("missing space")?)
+        })
         .collect::<Result<Vec<_>>>()?;
-    for (i, n) in expected_sizes.into_iter().enumerate() {
-        let mut expected = vec![BATCH; n / BATCH];
-        if n % BATCH != 0 {
-            expected.insert(0, n % BATCH);
-        }
+    ensure!(
+        expected_sizes.iter().sum::<usize>() == stored,
+        "published chunk count mismatch"
+    );
+    for (i, &n) in expected_sizes.iter().enumerate() {
+        let expected = batch_shape(n);
         let mut actual = batches
             .iter()
             .filter(|b| !matches!(mode, Mode::Overlap) || b.route == i)
@@ -737,7 +820,7 @@ async fn backfill(
         submitted.len() == waits.len(),
         "unmatched interactive probes"
     );
-    let interactive = submitted
+    let interactive: Vec<_> = submitted
         .into_iter()
         .zip(waits)
         .map(|(t, c)| ms(t, c.span.start))
@@ -766,9 +849,13 @@ async fn backfill(
     let retries: u64 = queues.iter().map(|q| q.stats().counters.retries).sum();
     config.check_power()?;
     let after = residency(&before, snapshot(connection, models).await);
-    let admissible = stable_residency(&after) && retries == 0;
+    let admissible = stable_residency(&after) && retries == 0 && requests_match;
     Ok(json!({
         "admissible_sample": admissible,
+        "embedding_paths": paths, "published_standard_by_graph": expected_sizes,
+        "batch_calls": batches.len(), "interactive_calls": interactive.len(),
+        "embedding_requests": request_items.iter().map(Vec::len).sum::<usize>(),
+        "request_items_by_route": request_items, "requests_match_calls": requests_match,
         "status": "measured", "cold_start_c": cold_temp, "warm_start_c": warm_temp,
         "cold_load_ms": load_ms, "dimension_probe_ms": probe_ms,
         "warm_first_batch_ms": ms(start, first.span.end), "wall_ms": elapsed.as_secs_f64() * 1000.0,
@@ -795,7 +882,7 @@ async fn run(config: &Config, connection: &Connection) -> Result<()> {
         .set_max_loaded_models(config.max_loaded_models, false)
         .await?;
     emit(
-        json!({"kind": "manifest", "schema": 2, "corpus": CORPUS_VERSION, "u_forge_core_version": env!("CARGO_PKG_VERSION"), "runtime": config.runtime_version, "hardware": config.hardware, "fabric": config.fabric, "power_profile": config.power_profile, "power_profile_probe_configured": config.power_profile_path.is_some(), "ac_online": config.ac_online, "temperature_band_c": config.temperature_band_c, "cooldown_secs": config.cooldown_secs, "repetitions": config.repetitions, "chunks": config.chunks, "backfill_batch_items": BATCH, "interactive_period_ms": config.interactive_period_ms, "meter_max_age_ms": config.meter_max_age_ms, "max_loaded_models": config.max_loaded_models, "models": config.embeddings, "concurrent": config.concurrent, "search": config.search }),
+        json!({"kind": "manifest", "schema": 3, "corpus": CORPUS_VERSION, "u_forge_core_version": env!("CARGO_PKG_VERSION"), "runtime": config.runtime_version, "hardware": config.hardware, "fabric": config.fabric, "power_profile": config.power_profile, "power_profile_probe_configured": config.power_profile_path.is_some(), "ac_online": config.ac_online, "temperature_band_c": config.temperature_band_c, "cooldown_secs": config.cooldown_secs, "repetitions": config.repetitions, "chunks": config.chunks, "backfill_batch_items": BATCH, "interactive_period_ms": config.interactive_period_ms, "meter_max_age_ms": config.meter_max_age_ms, "max_loaded_models": config.max_loaded_models, "models": config.embeddings, "concurrent": config.concurrent, "search": config.search }),
     );
     for class in ["cpu", "gpu", "npu"] {
         if !config
@@ -811,7 +898,9 @@ async fn run(config: &Config, connection: &Connection) -> Result<()> {
     let mut cases = config
         .embeddings
         .keys()
-        .map(|name| (Mode::Single, vec![name.as_str()]))
+        .flat_map(|name| {
+            [Mode::Single, Mode::GenericSingle].map(|mode| (mode, vec![name.as_str()]))
+        })
         .collect::<Vec<_>>();
     let concurrent = config
         .concurrent
@@ -820,19 +909,22 @@ async fn run(config: &Config, connection: &Connection) -> Result<()> {
         .collect::<Vec<_>>();
     cases.push((Mode::Weighted, concurrent.clone()));
     cases.push((Mode::Overlap, concurrent));
-    let mut measured = 0;
+    let mut measured_single = false;
     for repeat in 0..config.repetitions {
-        for (mode, names) in cases
-            .iter()
-            .cycle()
-            .skip(repeat % cases.len())
-            .take(cases.len())
-        {
+        // Rotate whole route pairs and alternate which arm runs first. Skipped
+        // multi-route controls must not bias the CPU-only ordering.
+        if repeat > 0 {
+            cases.rotate_left(2);
+            for pair in cases.as_chunks_mut::<2>().0 {
+                pair.swap(0, 1);
+            }
+        }
+        for (mode, names) in &cases {
             let models = names
                 .iter()
                 .map(|key| &config.embeddings[*key])
                 .collect::<Vec<_>>();
-            let skip = if matches!(mode, Mode::Single) {
+            let skip = if matches!(mode, Mode::Single | Mode::GenericSingle) {
                 None
             } else {
                 concurrent_skip(config, &models)
@@ -849,13 +941,10 @@ async fn run(config: &Config, connection: &Connection) -> Result<()> {
             } else {
                 match backfill(config, connection, *mode, names, &models).await {
                     Ok(sample) => {
-                        measured += 1;
+                        measured_single |= matches!(mode, Mode::Single);
                         sample
                     }
-                    Err(error) => {
-                        eprintln!("backfill {names:?}: {error:#}");
-                        failed_sample(&error, "backfill_failed_see_stderr")
-                    }
+                    Err(error) => failed_sample(&error, "backfill_failed"),
                 }
             };
             emit(
@@ -875,7 +964,10 @@ async fn run(config: &Config, connection: &Connection) -> Result<()> {
             json!({"kind": "chat_search", "status": "skipped", "reason": "search_not_configured"}),
         );
     }
-    ensure!(measured > 0, "no successful real backfill samples");
+    ensure!(
+        measured_single,
+        "no successful concrete single-route backfill samples"
+    );
     Ok(())
 }
 
@@ -977,6 +1069,94 @@ mod tests {
             toml::from_str(include_str!("../../../../benchmarks/inference-fabric.toml")).unwrap();
         config.validate().unwrap();
         config
+    }
+
+    #[tokio::test]
+    async fn matched_controls_use_different_dispatch_and_the_same_exchange_trace() -> Result<()> {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/v1", listener.local_addr()?);
+        let server = async {
+            // One probe, then a bulk and an interactive call for each queue.
+            for n in [1, 32, 1, 32, 1] {
+                let mut socket = BufReader::new(listener.accept().await?.0);
+                let mut length = None;
+                loop {
+                    let mut line = String::new();
+                    ensure!(socket.read_line(&mut line).await? > 0, "unexpected EOF");
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some((key, value)) = line.split_once(':')
+                        && key.eq_ignore_ascii_case("content-length")
+                    {
+                        length = Some(value.trim().parse()?);
+                    }
+                }
+                let mut body = vec![0; length.context("missing request length")?];
+                socket.read_exact(&mut body).await?;
+                let request: Value = serde_json::from_slice(&body)?;
+                assert_eq!(request["input"].as_array().unwrap().len(), n);
+                let data = (0..n)
+                    .map(|index| json!({"object":"embedding","index":index,"embedding":[1.0]}))
+                    .collect::<Vec<_>>();
+                let body = json!({"object":"list","model":"fixture","data":data,"usage":{"prompt_tokens":0,"total_tokens":0}}).to_string();
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await?;
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        let client = async {
+            let provider = LemonadeProvider::new(&url, "fixture").await?;
+            for path in [Dispatch::LemonadeService, Dispatch::GenericWorker] {
+                let trace = EmbeddingTrace::default();
+                let queue = InferenceQueueBuilder::new()
+                    .with_provider(BuiltProvider {
+                        name: "fixture".into(),
+                        weight: 1,
+                        capability: Capability::Embedding,
+                        provider: path.register(provider.clone().with_trace(trace.clone())),
+                    })
+                    .build();
+                assert!(Dispatch::observed(&queue) == path);
+                queue.embed_many(vec![QUERY.into(); 32]).await?;
+                queue.submit_embed(QUERY).await?;
+                let mut observed = trace.take();
+                assert!(matches_requests(&observed));
+                assert_eq!(observed.request_items, [32, 1]);
+                assert!(observed.calls[0].bulk && !observed.calls[1].bulk);
+                observed.request_items.push(1);
+                assert!(!matches_requests(&observed));
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::try_join!(server, client)
+        })
+        .await??;
+        assert_eq!(batch_shape(32), [32]);
+        assert_eq!(batch_shape(1024), [32; 32]);
+        Ok(())
+    }
+
+    #[test]
+    fn publication_requires_matching_standard_vectors_for_every_chunk() -> Result<()> {
+        let (_dir, graph) = corpus(0..2, 2)?;
+        let mut space = u_forge_core::EmbeddingSpace {
+            model: "fixture".into(),
+            checkpoint_revision: "v1".into(),
+            preprocessing: "literal".into(),
+            output_transform: "none".into(),
+            implementation: "fixture".into(),
+            dimensions: 2,
+        };
+        for chunk in graph.get_unembedded_chunks()? {
+            assert!(published(&graph, &space).is_err());
+            graph.upsert_chunk_embedding(&space, chunk.id, &[1., 0.])?;
+        }
+        assert_eq!(published(&graph, &space)?, 2);
+        space.model = "unrelated".into();
+        assert!(published(&graph, &space).is_err());
+        Ok(())
     }
 
     #[test]
