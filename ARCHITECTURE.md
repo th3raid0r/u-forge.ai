@@ -671,10 +671,13 @@ servers remain operator-owned and are not mutated by this setting.
 
 Ordinary owned shutdown requests [`POST /internal/shutdown`](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/docs/api/internal.md#post-internalshutdown)
 once with the admin credential. Lemonade unloads the models before replying;
-`lemond` itself exits later. The owner waits a bounded time for the child and
-cleans up the private process group even if the reply was lost. This is not a
-transport retirement proof. External servers receive no shutdown or implicit
-unload. The desktop invokes this path on application quit and as an idempotent
+`lemond` itself exits later. Cancelling a waiter does not cancel or retry the
+request. On Linux the child must own the accepted socket before credentials
+are sent. The owner waits a bounded time even after a lost reply and retains
+the unreaped leader until private process-group cleanup. An already exited
+router gets no HTTP request. This is not a transport retirement proof.
+External servers receive no shutdown or implicit unload.
+The desktop invokes this path on application quit and as an idempotent
 entity-drop fallback when the last window closes. The canonical `make test`
 target prebuilds against the same pinned artifact, launches one owned instance
 for all test binaries, exports its private connection rather than probing or
