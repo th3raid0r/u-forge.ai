@@ -430,8 +430,10 @@ one parent cancellation token, and stale-presentation guards. Superseded work
 is cancelled through the token and observed through termination; child
 embedding jobs and publication share that token. Uncommitted editor rechunk
 IDs carry forward in memory independently of the missing-vector sweep. A
-node is acknowledged only after its rechunk transaction succeeds. The spawned future is
-instrumented with `info_span!("embedding_plan", plan_kind)`.
+node is acknowledged only after its rechunk transaction succeeds. Inference
+settings changes retire the active desktop plan before admitting work on
+replacement queues, even if activation finds no compatible writer. The spawned
+future is instrumented with `info_span!("embedding_plan", plan_kind)`.
 
 ---
 

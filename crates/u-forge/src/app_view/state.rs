@@ -223,6 +223,31 @@ impl EmbeddingPlanAuthority {
 }
 
 impl AppState {
+    pub(crate) fn apply_inference_config(&mut self, config: Arc<AppConfig>) {
+        // Order the old token against SQLite publication before the new policy
+        // takes effect. Save events during activation must not use old queues.
+        self.invalidate_embedding_queues();
+        self.app_config = config;
+    }
+
+    pub(crate) fn replace_embedding_queues(
+        &mut self,
+        standard: InferenceQueue,
+        hq: Option<InferenceQueue>,
+    ) {
+        self.invalidate_embedding_queues();
+        self.inference_queue = Some(standard);
+        self.hq_queue = hq;
+    }
+
+    fn invalidate_embedding_queues(&mut self) {
+        if self.embedding_plan.supersede() {
+            self.embedding_status = None;
+        }
+        self.inference_queue = None;
+        self.hq_queue = None;
+    }
+
     pub(crate) fn new(
         graph: Arc<KnowledgeGraph>,
         snapshot: Arc<RwLock<GraphSnapshot>>,
@@ -426,6 +451,72 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn changing_settings_fences_a_paused_backfill_without_a_successor() {
+        let tmp = tempfile::tempdir().unwrap();
+        let graph = Arc::new(KnowledgeGraph::new(tmp.path()).unwrap());
+        let id = ObjectBuilder::location("Beacon".into())
+            .add_to_graph(&graph)
+            .unwrap();
+        graph
+            .add_text_chunk(id, "Newbeacon".into(), u_forge_core::ChunkType::Description)
+            .unwrap();
+        let snapshot = Arc::new(RwLock::new(
+            u_forge_graph_view::build_snapshot(&graph).unwrap(),
+        ));
+        let rt = Arc::new(
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap(),
+        );
+        let mut state = AppState::new(
+            graph.clone(),
+            snapshot,
+            Default::default(),
+            Default::default(),
+            Arc::new(AppConfig::default()),
+            rt.clone(),
+        );
+        rt.block_on(async {
+            let started = Arc::new(Semaphore::new(0));
+            let release = Arc::new(Semaphore::new(0));
+            let queue = fixture_queue(Some((started.clone(), release.clone())));
+            state.replace_embedding_queues(queue.clone(), None);
+            let old = state.embedding_plan.start();
+            let generation = old.generation;
+            let token = old.cancellation.clone();
+            let apply_settings = async {
+                tokio::time::timeout(std::time::Duration::from_secs(2), started.acquire())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .forget();
+                let mut next = (*state.app_config).clone();
+                next.embedding.standard.npu_enabled = false;
+                next.embedding.standard.llamacpp_device = u_forge_core::LlamaCppDevice::Disabled;
+                next.embedding.high_quality_embedding = false;
+                state.apply_inference_config(Arc::new(next));
+                // No new activation has finished or started a successor.
+                release.add_permits(1);
+            };
+            let (outcome, ()) = tokio::join!(
+                old.execute(&graph, &queue, None, true, |_| {}),
+                apply_settings
+            );
+            assert_eq!(outcome.stored, 0);
+            assert_eq!(graph.get_stats().unwrap().embedded_count, 0);
+            assert!(state.inference_queue.is_none());
+            assert!(token.is_cancelled());
+            assert!(!state.embedding_plan.finish(generation));
+            let mut next_space = queue.embedding_space().unwrap().clone();
+            next_space.checkpoint_revision = "new profile".into();
+            graph
+                .check_embedding_space(u_forge_core::EmbeddingTarget::Standard, &next_space)
+                .unwrap();
+        });
     }
 
     #[test]

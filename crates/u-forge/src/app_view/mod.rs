@@ -635,7 +635,8 @@ impl AppView {
                 self.state.data_file = next_config.data.import_file.clone();
                 self.state.schema_dir = next_config.data.schema_dir.clone();
                 let next_config = Arc::new(next_config);
-                self.state.app_config = next_config.clone();
+                self.state.apply_inference_config(next_config.clone());
+                self.sync_world_setup_readiness(cx);
                 self.search_panel
                     .update(cx, |panel, _cx| panel.set_app_config(next_config.clone()));
                 self.refresh_native_menus(cx);

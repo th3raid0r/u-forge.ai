@@ -668,7 +668,16 @@ impl AppView {
         if let Some(pin) = &request.chat_pin {
             next_config.chat.active_device_config_mut().model = Some(pin.clone());
         }
-        self.state.app_config = Arc::new(next_config.clone());
+        let config = Arc::new(next_config.clone());
+        if config.embedding.high_quality_embedding
+            != self.state.app_config.embedding.high_quality_embedding
+        {
+            self.state.apply_inference_config(config);
+            self.invalidate_lemonade_initialization();
+            self.sync_world_setup_readiness(cx);
+        } else {
+            self.state.app_config = config;
+        }
 
         let tokio_rt = self.state.tokio_rt.clone();
         let events = self.state.management_events.clone();
@@ -883,9 +892,13 @@ impl AppView {
     /// Supersede any activation based on old settings and immediately discover
     /// capabilities again with the newly persisted configuration.
     pub(super) fn reconfigure_lemonade(&mut self, cx: &mut Context<Self>) {
+        self.invalidate_lemonade_initialization();
+        self.do_init_lemonade(cx);
+    }
+
+    fn invalidate_lemonade_initialization(&mut self) {
         self.lemonade_init_generation = self.lemonade_init_generation.wrapping_add(1);
         self.lemonade_init_state = LemonadeInitState::Offline;
-        self.do_init_lemonade(cx);
     }
 
     /// Activate newly downloaded embedding models without reopening setup while
@@ -897,6 +910,7 @@ impl AppView {
         let app_config = self.state.app_config.clone();
         let tokio_rt = self.state.tokio_rt.clone();
         let startup = self.startup.clone();
+        let generation = self.lemonade_init_generation;
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
@@ -910,12 +924,17 @@ impl AppView {
                     })
                 })
                 .await;
-            this.update(cx, |view, cx| match result {
-                Ok(activation) => view.apply_lemonade_activation(activation, cx),
-                Err(error) => {
-                    view.state.management_status =
-                        Some(format!("Embedding activation failed: {error}"));
-                    cx.notify();
+            this.update(cx, |view, cx| {
+                if view.lemonade_init_generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(activation) => view.apply_lemonade_activation(activation, cx),
+                    Err(error) => {
+                        view.state.management_status =
+                            Some(format!("Embedding activation failed: {error}"));
+                        cx.notify();
+                    }
                 }
             })
             .ok();
@@ -1087,8 +1106,8 @@ impl AppView {
         let has_embedding =
             queue.has_embedding() || hq_queue.as_ref().is_some_and(|queue| queue.has_embedding());
         let has_chat = chat_provider.is_some();
-        self.state.inference_queue = Some(queue.clone());
-        self.state.hq_queue = hq_queue.clone();
+        self.state
+            .replace_embedding_queues(queue.clone(), hq_queue.clone());
         let hq_arc = hq_queue.clone().map(Arc::new);
         self.search_panel.update(cx, |panel, _cx| {
             panel.set_queues(Some(queue.clone()), hq_queue);
