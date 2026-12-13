@@ -207,6 +207,7 @@ struct Search {
     config: HybridSearchConfig,
     query: String,
     trace: Trace,
+    embeddings: super::EmbeddingTrace,
 }
 
 struct Observation {
@@ -219,12 +220,21 @@ struct Observation {
 impl Search {
     async fn one(&self) -> Result<Observation> {
         self.trace.lock().clear();
+        self.embeddings.take();
         let start = Instant::now();
         let response =
             search_hybrid_response(&self.graph, &self.queue, None, &self.query, &self.config)
                 .await?;
         let end = Instant::now();
-        let calls = std::mem::take(&mut *self.trace.lock());
+        let mut calls = std::mem::take(&mut *self.trace.lock());
+        calls.extend(
+            self.embeddings
+                .take()
+                .calls
+                .into_iter()
+                .map(|call| Call::embedding(0, call)),
+        );
+        calls.sort_by_key(|call| call.span.start);
         let stages_applied = response.outcomes.fts.status == SearchStageStatus::Applied
             && response.outcomes.standard_semantic.status == SearchStageStatus::Applied
             && response.outcomes.reranking.status == SearchStageStatus::Applied;
@@ -329,8 +339,13 @@ pub async fn run(
         unload_all_models_with_connection(connection.clone()).await?;
         let cold_temp = parent.condition().await?;
         let trace = Trace::default();
-        let prepared =
-            embedding_preflight(connection, embed, &config.embedding_route, 0, &trace).await?;
+        let prepared = embedding_preflight(
+            connection,
+            embed,
+            &config.embedding_route,
+            super::Dispatch::GenericWorker,
+        )
+        .await?;
         let chat_load = config.chat.load(connection).await?;
         let before_chat = snapshot(connection, &[&config.chat]).await?;
         let chat_cold = chat.sample(watch::channel(0).0).await?;
@@ -356,6 +371,11 @@ pub async fn run(
         let queue = InferenceQueueBuilder::new()
             .with_providers(vec![prepared.provider, rerank])
             .build();
+        let path = super::Dispatch::observed(&queue);
+        ensure!(
+            path == super::Dispatch::GenericWorker,
+            "unexpected search control dispatch"
+        );
         let (_tmp, graph) = corpus(0..64, prepared.dimensions)?;
         ensure!(
             embed_all_chunks(&graph, &queue, EmbeddingTarget::Standard)
@@ -368,6 +388,7 @@ pub async fn run(
             graph,
             queue,
             trace,
+            embeddings: prepared.trace,
             query: std::iter::repeat_n(QUERY, config.query_repetitions)
                 .collect::<Vec<_>>()
                 .join(" "),
@@ -386,7 +407,7 @@ pub async fn run(
             && stable_residency(&cold_search_residency)
             && !chat_cold.profile_reload;
         emit(
-            json!({"kind": "chat_search_cold", "repeat": repeat + 1, "start_c": cold_temp, "chat_load_ms": chat_load, "chat_first_request_delta_ms": ms(chat_cold.start, chat_cold.delivery[0]), "chat_profile_reload_performed": chat_cold.profile_reload, "pins_confirmed": cold_pins_confirmed, "first_search_shape_valid": cold.valid(), "embedding_load_ms": prepared.load_ms, "dimension_probe_ms": prepared.probe_ms, "rerank_load_ms": rerank_load, "first_search_wall_ms": cold.window.ms()}),
+            json!({"kind": "chat_search_cold", "embedding_path": path, "repeat": repeat + 1, "start_c": cold_temp, "chat_load_ms": chat_load, "chat_first_request_delta_ms": ms(chat_cold.start, chat_cold.delivery[0]), "chat_profile_reload_performed": chat_cold.profile_reload, "pins_confirmed": cold_pins_confirmed, "first_search_shape_valid": cold.valid(), "embedding_load_ms": prepared.load_ms, "dimension_probe_ms": prepared.probe_ms, "rerank_load_ms": rerank_load, "first_search_wall_ms": cold.window.ms()}),
         );
         for count in [1, config.repeated_searches] {
             let (chat, search) = (&chat, &search);
@@ -430,7 +451,7 @@ pub async fn run(
                 .filter_map(|op| op["added_stall_ms"].as_f64())
                 .collect::<Vec<_>>();
             emit(
-                json!({"kind": "chat_search_pair", "repeat": repeat + 1, "requested_searches": count, "matched_delivery": matched, "complete_overlap": complete, "admissible_sample": admissible, "query_bytes": search.query.len(),
+                json!({"kind": "chat_search_pair", "embedding_path": path, "repeat": repeat + 1, "requested_searches": count, "matched_delivery": matched, "complete_overlap": complete, "admissible_sample": admissible, "query_bytes": search.query.len(),
                     "control": base.summary(), "treatment": treated.summary(), "control_start_c": base_temp, "treatment_start_c": treated_temp,
                     "control_residency": base_resident, "treatment_residency": treated_resident,
                     "searches": reports, "worst_operation_added_stall_ms": stalls.iter().copied().reduce(f64::max), "operation_violations": admissible.then(|| stalls.iter().filter(|t| **t > OP_BUDGET_MS).count()),
