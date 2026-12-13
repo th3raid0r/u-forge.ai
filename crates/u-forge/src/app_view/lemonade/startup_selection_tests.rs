@@ -1,4 +1,4 @@
-use super::{activate_lemonade_capabilities, prepare_lemonade_chat};
+use super::{LemonadeChatActivation, activate_lemonade_capabilities, prepare_lemonade_chat};
 use crate::{chat_panel::AvailableModel, startup::StartupTimeline};
 use std::sync::Arc;
 use u_forge_core::{
@@ -44,29 +44,128 @@ fn catalog(xdna: bool) -> LemonadeServerCatalog {
     }
 }
 
-async fn startup_profiles(
+async fn startup_pickers(
     catalog: LemonadeServerCatalog,
     config: &AppConfig,
-) -> [AvailableModel; 2] {
-    // Chat-only catalog: neither startup path needs to contact a server.
-    let connection = Arc::new(LemonadeConnection::external("http://127.0.0.1:1/v1").unwrap());
+) -> [LemonadeChatActivation; 2] {
+    // With no retrieval models, even a failed load attempt would be a regression.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let connection = Arc::new(LemonadeConnection::external(&url).unwrap());
     let early = prepare_lemonade_chat(connection.clone(), &catalog, config);
-    let final_activation = activate_lemonade_capabilities(
-        connection,
+    let activation = activate_lemonade_capabilities(
+        connection.clone(),
         catalog,
         Arc::new(config.clone()),
         StartupTimeline::default(),
     )
     .await
     .unwrap();
-    let early_model = early.models[early.preferred_idx].clone();
-    let final_model = final_activation.llm_models[final_activation.preferred_idx].clone();
-    assert_eq!(early.provider.unwrap().model, early_model.model_id);
     assert_eq!(
-        final_activation.chat_provider.unwrap().model,
-        final_model.model_id
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
     );
-    [early_model, final_model]
+    assert!(!activation.queue.has_embedding());
+    assert!(activation.hq_queue.is_none());
+    let late = LemonadeChatActivation {
+        provider: activation.chat_provider,
+        models: activation.llm_models,
+        preferred_idx: activation.preferred_idx,
+        runtime: activation.runtime,
+    };
+    for chat in [&early, &late] {
+        assert!(Arc::ptr_eq(chat.runtime.connection(), &connection));
+        assert_eq!(
+            chat.provider.as_ref().map(|p| &p.model),
+            chat.models.get(chat.preferred_idx).map(|m| &m.model_id)
+        );
+    }
+    [early, late]
+}
+
+async fn startup_profiles(
+    catalog: LemonadeServerCatalog,
+    config: &AppConfig,
+) -> [AvailableModel; 2] {
+    startup_pickers(catalog, config)
+        .await
+        .map(|chat| chat.models[chat.preferred_idx].clone())
+}
+
+#[tokio::test]
+async fn missing_pin_preserves_per_device_limits_and_sampling_in_both_pickers() {
+    let mut catalog = catalog(false);
+    catalog.models.push(CatalogModel {
+        id: "NPU".into(),
+        recipe: "flm".into(),
+        downloaded: true,
+        labels: ["chat".into()].into(),
+        max_context_window: Some(512),
+        ..Default::default()
+    });
+    let mut config = AppConfig::default();
+    config.models.load_params.clear();
+    config.models.llm_model_preferences = vec![GGUF.into(), LOOM.into(), "NPU".into()];
+    config.chat.preferred_device = ChatDevice::Npu;
+    config.chat.npu.model = Some("missing".into());
+    config.chat.npu.max_tokens = Some(1024);
+    config.chat.npu.temperature = Some(0.2);
+    config.chat.gpu.max_tokens = Some(256);
+    config.chat.gpu.temperature = Some(0.3);
+    config.chat.cpu.max_tokens = None;
+    config.chat.cpu.temperature = Some(0.4);
+    config.chat.response_reserve = 128;
+    config.chat.agent.repeated_call_limit = 3;
+    config.chat.max_tool_turns = 7;
+
+    for chat in startup_pickers(catalog, &config).await {
+        assert_eq!(chat.preferred_idx, 2);
+        assert!(chat.provider.unwrap().gpu.is_some());
+        let expected = [
+            (GGUF, 0.4, 128, usize::MAX),
+            (LOOM, 0.3, 256, usize::MAX),
+            ("NPU", 0.2, 512, 512),
+        ];
+        assert_eq!(chat.models.len(), expected.len());
+        for (model, (id, temp, generation, context)) in chat.models.iter().zip(expected) {
+            assert_eq!(model.model_id, id);
+            assert_eq!(model.sampling.temperature, Some(temp));
+            let limits = model.effective_limits.as_ref().unwrap();
+            assert_eq!(limits.context, context);
+            assert_eq!(limits.direct_generation, generation);
+            assert_eq!(limits.agent_generation, generation);
+            assert_eq!(model.agent_budget.context_tokens, context);
+            assert_eq!(model.agent_budget.repeated_call_limit, 3);
+            assert_eq!(model.max_tool_turns, 7);
+            assert_eq!(
+                limits
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.contains("configured model missing is unavailable")),
+                id == "NPU"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn degraded_discovery_keeps_downloaded_chat_or_leaves_graph_only_startup() {
+    let mut catalog = catalog(true);
+    catalog.diagnostics.health = Some("offline".into());
+    catalog.diagnostics.system_info = Some("offline".into());
+    catalog.amd_devices = AmdDevices::default();
+    catalog.backends.clear();
+    let config = AppConfig::default();
+    for chat in startup_pickers(catalog.clone(), &config).await {
+        assert_eq!(chat.models.len(), 1);
+        assert_eq!(chat.provider.unwrap().model, GGUF);
+    }
+    catalog.models[0].downloaded = false;
+    for chat in startup_pickers(catalog, &config).await {
+        assert!(chat.models.is_empty());
+        assert!(chat.provider.is_none());
+    }
 }
 
 #[tokio::test]
