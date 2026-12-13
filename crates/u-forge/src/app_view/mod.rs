@@ -559,6 +559,7 @@ impl AppView {
                         cx,
                     );
                     settings.set_chat_catalog(self.chat_catalog().cloned(), cx);
+                    settings.set_retrieval_status(self.state.retrieval_status.clone(), cx);
                 }
                 settings
             });

@@ -36,6 +36,7 @@ pub(crate) struct SettingsView {
     dirty: bool,
     show_expert: bool,
     status: Option<String>,
+    retrieval_status: Option<String>,
     routing: Option<RoutingControl>,
     cpu_status: Option<String>,
     cpu_routing: Option<(
@@ -152,6 +153,7 @@ impl SettingsView {
             dirty: false,
             show_expert: false,
             status: None,
+            retrieval_status: None,
             routing,
             cpu_status: None,
             cpu_routing: None,
@@ -165,6 +167,11 @@ impl SettingsView {
             cpu_model,
             _subscriptions: subscriptions,
         }
+    }
+
+    pub(crate) fn set_retrieval_status(&mut self, status: Option<String>, cx: &mut Context<Self>) {
+        self.retrieval_status = status;
+        cx.notify();
     }
 
     pub(crate) fn set_cpu_routing(
@@ -432,6 +439,9 @@ impl Render for SettingsView {
                         "On the app-owned server, this limit applies per model type. It does not guarantee that models can run together.",
                     ),
             )
+            .when_some(self.retrieval_status.as_ref(), |section, status| {
+                section.child(format!("This session: {status}"))
+            })
             .child(row(
                 "Lemonade max_loaded_models",
                 stepper(

@@ -7,7 +7,14 @@ use crate::setup_panel::SetupRoles;
 
 mod provisioning;
 use provisioning::SetupSession;
-use u_forge_core::lemonade::chat_selection::ChatProfile;
+use u_forge_core::{
+    EmbeddingTarget,
+    lemonade::{
+        ProviderSlot, SelectedModel,
+        chat_selection::ChatProfile,
+        selector::retrieval::{RetrievalPlan, Skip},
+    },
+};
 
 #[cfg(test)]
 mod startup_selection_tests;
@@ -24,6 +31,7 @@ struct LemonadeActivation {
     queue: u_forge_core::queue::InferenceQueue,
     hq_queue: Option<u_forge_core::queue::InferenceQueue>,
     chat: LemonadeChatActivation,
+    retrieval_status: Option<String>,
 }
 
 #[derive(Clone)]
@@ -290,38 +298,46 @@ async fn activate_lemonade_capabilities(
     chat: LemonadeChatActivation,
     catalog: LemonadeServerCatalog,
     app_config: Arc<AppConfig>,
+    graph: &KnowledgeGraph,
     startup: StartupTimeline,
 ) -> anyhow::Result<LemonadeActivation> {
     let connection = chat.runtime.connection().clone();
-    let selector = {
+    let plan = {
         let _phase = startup.phase("lemonade_model_selection");
-        ModelSelector::new(&catalog, &app_config.models, &app_config.embedding)
+        RetrievalPlan::for_startup(&catalog, &app_config, graph)
     };
-    let embed_models = selector.select_embedding_models();
-    let reranker_sel = selector.select_reranker(app_config.reranking.llamacpp_device);
-    let already_loaded: Vec<String> = catalog
-        .loaded
-        .iter()
-        .map(|model| model.model_name.clone())
-        .collect();
-
     let mut build_specs = Vec::new();
-    // HQ is an additive retrieval lane, never a replacement for the standard
-    // lane. Even a one-slot server must attempt the standard provider first;
-    // HQ may then degrade away if the server cannot host both models.
-    for selected in standard_embedding_models(&embed_models) {
-        let weight = match selected.recipe.as_str() {
-            "flm" => app_config.embedding.npu_weight,
-            "llamacpp" => match selected.backend.as_deref() {
-                Some("cuda" | "rocm" | "vulkan" | "metal") => app_config.embedding.gpu_weight,
+    let mut already_loaded = Vec::new();
+    if let Some(plan) = &plan {
+        // No speculative alternatives. A catalog-loaded ID is not a live
+        // profile, and legacy weights are not placement evidence.
+        if let Ok(model) = &plan.standard {
+            build_specs.push((model.clone(), Capability::Embedding, 1));
+        }
+        if let Ok(model) = &plan.rerank {
+            build_specs.push((model.clone(), Capability::Reranking, 1));
+        }
+    } else {
+        let selector = ModelSelector::new(&catalog, &app_config.models, &app_config.embedding);
+        let models = selector.select_embedding_models();
+        already_loaded.extend(catalog.loaded.iter().map(|model| model.model_name.clone()));
+        for selected in standard_embedding_models(&models) {
+            let weight = match selected.recipe.as_str() {
+                "flm" => app_config.embedding.npu_weight,
+                "llamacpp"
+                    if u_forge_core::lemonade::selector::is_gpu_backend(
+                        selected.backend.as_deref(),
+                    ) =>
+                {
+                    app_config.embedding.gpu_weight
+                }
                 _ => app_config.embedding.cpu_weight,
-            },
-            _ => app_config.embedding.cpu_weight,
-        };
-        build_specs.push((selected.clone(), Capability::Embedding, weight));
-    }
-    if let Some(selected) = reranker_sel {
-        build_specs.push((selected, Capability::Reranking, 100));
+            };
+            build_specs.push((selected.clone(), Capability::Embedding, weight));
+        }
+        if let Some(selected) = selector.select_reranker(app_config.reranking.llamacpp_device) {
+            build_specs.push((selected, Capability::Reranking, 100));
+        }
     }
 
     let gpu_manager = chat
@@ -330,9 +346,8 @@ async fn activate_lemonade_capabilities(
         .and_then(|p| p.gpu.clone())
         .unwrap_or_else(GpuResourceManager::new);
     let mut providers = Vec::new();
-    // Lemonade's residency limit is per model type and may be one. Build every
-    // standard embedding provider in selection order before HQ construction so
-    // provider probes never race each other for that single embedding slot.
+    // Standard is the baseline. HQ remains additive and can only follow it.
+    let mut standard_failure = None;
     for (selected, capability, weight) in build_specs {
         let result = {
             let _phase = startup.phase(format!(
@@ -350,7 +365,20 @@ async fn activate_lemonade_capabilities(
             .await
         };
         match result {
-            Ok(provider) => providers.push(provider),
+            Ok(provider) => {
+                if let Some(plan) = &plan
+                    && let ProviderSlot::Embedding(embedding) = &provider.provider
+                    && let Err(reason) = plan.confirm_embedding(
+                        graph,
+                        EmbeddingTarget::Standard,
+                        embedding.embedding_space().as_ref(),
+                    )
+                {
+                    standard_failure = Some(reason);
+                    continue;
+                }
+                providers.push(provider);
+            }
             Err(error) => {
                 tracing::warn!(%error, "Lemonade capability provider unavailable");
             }
@@ -369,15 +397,57 @@ async fn activate_lemonade_capabilities(
         "Standard inference queue ready"
     );
 
-    let hq_queue = if queue.has_embedding() {
+    let mut hq_failure = None;
+    let hq_queue = if queue.has_embedding() && plan.as_ref().is_none_or(|p| p.hq.is_ok()) {
         let _phase = startup.phase("hq_inference_queue_build");
-        build_hq_embed_queue_with_connection(&catalog, &app_config, connection.clone()).await
+        // Keep the existing HQ builder (including its capacity checks). It
+        // selects the first configured HQ registration. Project that one ID
+        // into a temporary preference order; never change the saved profile.
+        let mut hq_config;
+        let config = if let Some(model) = plan.as_ref().and_then(|p| p.hq.as_ref().ok()) {
+            hq_config = (*app_config).clone();
+            hq_config
+                .models
+                .embedding_model_preferences
+                .insert(0, model.model_id.clone());
+            &hq_config
+        } else {
+            &app_config
+        };
+        build_hq_embed_queue_with_connection(&catalog, config, connection)
+            .await
+            .filter(|queue| {
+                if let Some(plan) = &plan {
+                    hq_failure = plan
+                        .confirm_embedding(
+                            graph,
+                            EmbeddingTarget::HighQuality,
+                            queue.embedding_space(),
+                        )
+                        .err();
+                }
+                hq_failure.is_none()
+            })
     } else {
-        tracing::warn!(
-            "HQ embedding lane skipped because no standard embedding provider is available"
-        );
         None
     };
+    let retrieval_status = plan.map(|plan| {
+        let standard = route_status(&plan.standard, queue.has_embedding(), standard_failure);
+        let hq = if !queue.has_embedding() && plan.hq.is_ok() {
+            "waiting for compatible standard indexing".to_string()
+        } else {
+            route_status(&plan.hq, hq_queue.is_some(), hq_failure)
+        };
+        let rerank = route_status(&plan.rerank, queue.has_reranking(), None);
+        let mut status = format!("{} · Standard: {standard}. HQ indexing and search: {hq}. Reranking: {rerank}.", plan.mode.label());
+        if matches!(plan.hq, Err(Skip::DeferredGpu)) && let Ok(stats) = graph.get_stats() {
+            status.push_str(&format!(" At activation: {}/{} chunks with HQ vectors. Missing HQ work waits; no rebuild needed.", stats.embedded_hq_count, stats.chunk_count));
+        }
+        if !queue.has_embedding() {
+            status.push_str(" Keyword search remains available.");
+        }
+        status
+    });
 
     tracing::debug!(
         llm_count = chat.models.len(),
@@ -388,7 +458,29 @@ async fn activate_lemonade_capabilities(
         queue,
         hq_queue,
         chat,
+        retrieval_status,
     })
+}
+
+fn route_status(
+    model: &Result<SelectedModel, Skip>,
+    registered: bool,
+    failed: Option<Skip>,
+) -> String {
+    match model {
+        Err(reason) => reason.label().into(),
+        Ok(model) if registered => format!(
+            "{} on {}",
+            model.model_id,
+            model.backend.as_deref().unwrap_or(&model.recipe)
+        ),
+        Ok(_) => failed
+            .map_or(
+                "not activated (check availability and capacity)",
+                Skip::label,
+            )
+            .into(),
+    }
 }
 
 // The picker may switch devices after discovery. Keep the shared manager
@@ -831,6 +923,7 @@ impl AppView {
 
         let app_config = self.state.app_config.clone();
         let max_loaded_models = app_config.lemonade.max_loaded_models;
+        let graph = self.state.graph.clone();
         let tokio_rt = self.state.tokio_rt.clone();
         let existing_connection = self.state.lemonade_connection.clone();
         let existing_embedded = self.state.embedded_lemonade.clone();
@@ -954,6 +1047,7 @@ impl AppView {
                             chat,
                             activation_catalog,
                             activation_config,
+                            &graph,
                             activation_timeline,
                         ))
                     }
@@ -1012,6 +1106,7 @@ impl AppView {
         let app_config = self.state.app_config.clone();
         let tokio_rt = self.state.tokio_rt.clone();
         let startup = self.startup.clone();
+        let graph = self.state.graph.clone();
         let generation = self.lemonade_init_generation;
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -1027,7 +1122,8 @@ impl AppView {
                             &app_config,
                             GpuResourceManager::new(),
                         );
-                        activate_lemonade_capabilities(chat, catalog, app_config, startup).await
+                        activate_lemonade_capabilities(chat, catalog, app_config, &graph, startup)
+                            .await
                     })
                 })
                 .await;
@@ -1188,6 +1284,7 @@ impl AppView {
             queue,
             hq_queue,
             mut chat,
+            retrieval_status,
         } = activation;
         if chat.superseded(&self.state) {
             chat.provider = None;
@@ -1197,6 +1294,12 @@ impl AppView {
             queue.has_embedding() || hq_queue.as_ref().is_some_and(|queue| queue.has_embedding());
         self.state
             .replace_embedding_queues(queue.clone(), hq_queue.clone());
+        self.state.retrieval_status = retrieval_status;
+        if let Some(settings) = &self.settings_view {
+            settings.update(cx, |view, cx| {
+                view.set_retrieval_status(self.state.retrieval_status.clone(), cx);
+            });
+        }
         let hq_arc = hq_queue.clone().map(Arc::new);
         self.search_panel.update(cx, |panel, _cx| {
             panel.set_queues(Some(queue.clone()), hq_queue);
