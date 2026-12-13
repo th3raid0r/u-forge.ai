@@ -10,7 +10,7 @@ use crate::{
         LemonadeHealth, ModelLoadOptions,
         chat::direct_admission::DirectTrust,
         client::LemonadeHttpClient,
-        load::{build_llamacpp_args, load_chat_acknowledged},
+        load::load_chat_acknowledged,
         serving_admission::transport::{OnWire, OwnedTransport, WireOutcome},
         unload::unload_chat_acknowledged,
     },
@@ -27,21 +27,15 @@ pub(in crate::lemonade) struct DirectProfile {
 
 impl DirectProfile {
     pub(in crate::lemonade) fn new(profile: &LemonadeRuntimeProfile) -> anyhow::Result<Self> {
-        let (mut key, mut options) = profile.loaded_key_and_options()?;
+        let (key, options) = profile.loaded_key_and_options()?;
         ensure!(
-            key.recipe == "llamacpp" && key.backend.as_deref() == Some("cpu"),
+            key.recipe == "llamacpp" && profile.backend.as_deref() == Some("cpu"),
             "staged chat supports only the pinned CPU llama.cpp route"
         );
         ensure!(
             !key.model_id.is_empty(),
             "staged chat requires an exact model ID"
         );
-        options.llamacpp_backend = Some("cpu".into());
-        key.load_options.llamacpp_backend = options.llamacpp_backend.clone();
-        // Compare what /load actually sends, including generated (u)batch
-        // arguments. Otherwise a warm, same-context profile could mask a
-        // changed load configuration.
-        key.load_options.llamacpp_args = build_llamacpp_args(&options);
         let checkpoint = key
             .checkpoint
             .clone()

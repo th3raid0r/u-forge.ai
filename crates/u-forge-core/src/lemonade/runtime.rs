@@ -12,7 +12,11 @@ use crate::{
 
 use super::{
     LemonadeConnection, LemonadeHealth, LemonadeHttpClient, LoadedModelEntry, ModelLoadOptions,
-    load::{LoadRequest, OrdinaryLoad, ordinary_alias_target, ordinary_registration},
+    health::DeviceClasses,
+    load::{
+        LoadRequest, OrdinaryLoad, build_llamacpp_args, ordinary_alias_target,
+        ordinary_registration,
+    },
     serving_admission::{
         ServingAdmission,
         transport::{ServiceSession, WireOutcome},
@@ -138,15 +142,26 @@ impl LemonadeRuntimeProfile {
             }
         }
 
-        let key = LoadedProfileKey {
+        // The selected backend is a load option, never a per-request device
+        // override. Compare exactly what LoadRequest sends, including the
+        // generated (u)batch flags and reload-scoped reasoning arguments.
+        let mut backend = self.backend.clone();
+        if self.recipe == "llamacpp" {
+            backend = backend.or_else(|| options.llamacpp_backend.clone());
+            options.llamacpp_backend.clone_from(&backend);
+        }
+        let mut key = LoadedProfileKey {
             model_id: self.model_id.clone(),
             checkpoint: self.checkpoint.clone(),
             recipe: self.recipe.clone(),
-            backend: self.backend.clone(),
+            backend,
             device: self.device.clone(),
             load_options: options.clone(),
             reasoning: reload_reasoning.then_some(self.reasoning),
         };
+        if self.recipe == "llamacpp" {
+            key.load_options.llamacpp_args = build_llamacpp_args(&options);
+        }
         Ok((key, options))
     }
 }
@@ -424,33 +439,38 @@ impl LemonadeRuntime {
 }
 
 pub(super) fn health_matches(models: &[LoadedModelEntry], key: &LoadedProfileKey) -> bool {
-    models.iter().any(|loaded| {
-        loaded.model_name == key.model_id
-            && key
-                .checkpoint
-                .as_deref()
-                .is_none_or(|checkpoint| loaded.checkpoint == checkpoint)
-            && (key.recipe.is_empty() || loaded.recipe == key.recipe)
-            && key
-                .device
-                .as_deref()
-                .is_none_or(|device| loaded.device.split_whitespace().any(|live| live == device))
-            && option_matches(
-                key.load_options.ctx_size,
-                &loaded.recipe_options,
-                &["ctx_size", "context_size", "n_ctx"],
-            )
-            && string_option_matches(
-                key.backend.as_deref(),
-                &loaded.recipe_options,
-                &["llamacpp_backend", "backend"],
-            )
-            && string_option_matches(
-                key.load_options.llamacpp_args.as_deref(),
-                &loaded.recipe_options,
-                &["llamacpp_args"],
-            )
-    })
+    let mut named = models
+        .iter()
+        .filter(|loaded| loaded.model_name == key.model_id);
+    let Some(loaded) = named.next() else {
+        return false;
+    };
+    named.next().is_none()
+        && loaded.is_serving()
+        && key
+            .checkpoint
+            .as_deref()
+            .is_none_or(|checkpoint| loaded.checkpoint == checkpoint)
+        && (key.recipe.is_empty() || loaded.recipe == key.recipe)
+        && key.device.as_deref().is_none_or(|device| {
+            DeviceClasses::parse(device)
+                .is_some_and(|required| loaded.device_classes() == Some(required))
+        })
+        && option_matches(
+            key.load_options.ctx_size,
+            &loaded.recipe_options,
+            &["ctx_size", "context_size", "n_ctx"],
+        )
+        && string_option_matches(
+            key.backend.as_deref(),
+            &loaded.recipe_options,
+            &["llamacpp_backend", "backend"],
+        )
+        && string_option_matches(
+            key.load_options.llamacpp_args.as_deref(),
+            &loaded.recipe_options,
+            &["llamacpp_args"],
+        )
 }
 
 fn option_matches(expected: Option<usize>, object: &serde_json::Value, names: &[&str]) -> bool {
@@ -603,6 +623,7 @@ mod tests {
                             "recipe_options": {
                                 "ctx_size": request_body["ctx_size"],
                                 "llamacpp_backend": request_body["llamacpp_backend"],
+                                "llamacpp_args": request_body["llamacpp_args"],
                             }
                         }));
                         serde_json::json!({"status":"success","model_name":model_name})

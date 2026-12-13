@@ -21,6 +21,89 @@ fn profile(model: &str) -> LemonadeRuntimeProfile {
         .with_backend_profile("llamacpp", None, None)
 }
 
+#[test]
+fn device_requirement_is_the_whole_reported_set_not_one_worker_slot() {
+    for (required, reported, matches) in [
+        ("gpu|npu", "gpu|npu", true),
+        ("gpu|npu", " npu  gpu ", true),
+        ("gpu npu", "npu | gpu", true),
+        ("gpu|npu", "gpu", false),
+        ("gpu", "gpu|npu", false),
+        ("gpu", "gpu npu", false),
+        ("gpu", "gpu unknown", false),
+        ("gpu", "gpu|", false),
+        ("gpu", "gpu", true),
+        ("cpu", "cpu", true),
+        ("npu", "npu", true),
+        ("npu", "", false),
+        ("npu", "none", false),
+        ("future", "future", false),
+    ] {
+        let requested = profile("A").with_backend_profile("llamacpp", None, Some(required.into()));
+        let (key, _) = requested.loaded_key_and_options().unwrap();
+        let mut row: LoadedModelEntry = serde_json::from_value(json!({
+            "model_name":"A", "recipe":"llamacpp"
+        }))
+        .unwrap();
+        assert!(!health_matches(std::slice::from_ref(&row), &key));
+        row.device = reported.into();
+        assert_eq!(
+            health_matches(&[row], &key),
+            matches,
+            "{required} vs {reported}"
+        );
+    }
+}
+
+#[test]
+fn effective_options_and_unambiguous_serving_evidence_are_required_for_reuse() {
+    let mut requested = profile("A")
+        .with_checkpoint("org/story:Q4")
+        .with_backend_profile("llamacpp", Some("cpu".into()), Some("cpu".into()));
+    requested.load_options = ModelLoadOptions {
+        ctx_size: Some(4096),
+        batch_size: Some(512),
+        ubatch_size: Some(256),
+        llamacpp_args: Some("--flash-attn on".into()),
+        ..Default::default()
+    };
+    let (key, options) = requested.loaded_key_and_options().unwrap();
+    let request = serde_json::to_value(LoadRequest::for_recipe("A", "llamacpp", &options)).unwrap();
+    assert_eq!(request["llamacpp_backend"], "cpu");
+    assert_eq!(
+        request["llamacpp_args"],
+        "--flash-attn on --ubatch-size 256 --batch-size 512"
+    );
+
+    let row = json!({
+        "model_name":"A", "recipe":"llamacpp", "checkpoint":"org/story:Q4", "device":"cpu",
+        "status":"ready", "loaded":true, "backend_alive":true, "backend_health":"ready",
+        "recipe_options":{"n_ctx":4096, "backend":"cpu","llamacpp_args":request["llamacpp_args"]}
+    });
+    let live: LoadedModelEntry = serde_json::from_value(row.clone()).unwrap();
+    assert!(health_matches(std::slice::from_ref(&live), &key));
+    assert!(!health_matches(&[live.clone(), live], &key));
+    for (field, stale) in [
+        ("/model_name", json!("B")),
+        ("/checkpoint", json!("org/story:Q8")),
+        ("/recipe", json!("flm")),
+        ("/status", json!("evicting")),
+        ("/loaded", json!(false)),
+        ("/backend_alive", json!(false)),
+        ("/backend_health", json!("error")),
+        ("/recipe_options/n_ctx", json!(2048)),
+        ("/recipe_options/backend", json!("vulkan")),
+        ("/recipe_options/llamacpp_args", json!("--flash-attn on")),
+    ] {
+        let mut changed = row.clone();
+        *changed.pointer_mut(field).unwrap() = stale;
+        assert!(
+            !health_matches(&[serde_json::from_value(changed).unwrap()], &key),
+            "{field}"
+        );
+    }
+}
+
 async fn fixture() -> (TcpListener, Arc<LemonadeRuntime>) {
     fixture_with_admin(None).await
 }
