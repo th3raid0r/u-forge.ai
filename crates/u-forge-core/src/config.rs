@@ -43,7 +43,11 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use tracing::info;
 
-use crate::lemonade::load::ModelLoadOptions;
+use crate::{lemonade::load::ModelLoadOptions, routing_policy::ManualRoutingPreference};
+
+#[cfg(test)]
+#[path = "config/routing_tests.rs"]
+mod routing_tests;
 
 const DEFAULTS_REVISION: u32 = 1;
 
@@ -1110,6 +1114,11 @@ pub struct AppConfig {
     #[serde(skip)]
     pub source_path: Option<PathBuf>,
 
+    /// Staged manual preference, not yet applied by desktop or runtime callers.
+    /// `None` leaves legacy routing intact; never derived from dispatch weights.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual_routing_preference: Option<ManualRoutingPreference>,
+
     /// Runtime configuration for the app-owned Lemonade Server.
     #[serde(default)]
     pub lemonade: LemonadeConfig,
@@ -1267,6 +1276,74 @@ impl AppConfig {
         UserPaths::discover().ok().map(|paths| paths.config_file)
     }
 
+    /// Edit only the staged preference in an existing profile. `None` removes
+    /// the key for rollback. Do not create an unseeded profile, rewrite a broken
+    /// document, or infer changes to legacy lane settings and model pins.
+    pub fn persist_manual_routing_preference(
+        &self,
+        preference: Option<ManualRoutingPreference>,
+    ) -> Result<PathBuf> {
+        use std::io::Write as _;
+        use toml_edit::{DocumentMut, Item, Value};
+
+        const KEY: &str = "manual_routing_preference";
+        let path = self
+            .source_path
+            .as_ref()
+            .context("no loaded configuration path")?;
+        let metadata = std::fs::symlink_metadata(path)?;
+        if !metadata.is_file() {
+            bail!(
+                "configuration path is not a regular file: {}",
+                path.display()
+            );
+        }
+        let text = std::fs::read_to_string(path)?;
+        let mut document = text.parse::<DocumentMut>()?;
+        if document
+            .get(KEY)
+            .is_some_and(|item| item.as_str().is_none())
+        {
+            bail!("{KEY} in {} is not a string", path.display());
+        }
+        match preference {
+            Some(mode) => {
+                let serialized = toml::Value::try_from(mode)?;
+                let name = serialized
+                    .as_str()
+                    .context("invalid serialized routing preference")?;
+                let mut value = Value::from(name);
+                if let Some(existing) = document.get(KEY).and_then(Item::as_value) {
+                    if existing.as_str() == value.as_str() {
+                        return Ok(path.clone());
+                    }
+                    *value.decor_mut() = existing.decor().clone();
+                }
+                document[KEY] = Item::Value(value);
+            }
+            None if document.remove(KEY).is_none() => return Ok(path.clone()),
+            None => {}
+        }
+
+        let temp = path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4()));
+        let mut file = std::fs::File::options()
+            .write(true)
+            .create_new(true)
+            .open(&temp)?;
+        let result = (|| -> std::io::Result<()> {
+            file.set_permissions(metadata.permissions())?;
+            file.write_all(document.to_string().as_bytes())?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&temp, path)
+        })();
+        if let Err(error) = result {
+            let _ = std::fs::remove_file(&temp);
+            return Err(error).context("persisting staged routing preference");
+        }
+        Ok(path.clone())
+    }
+
     /// Persist setup choices while preserving comments and unknown keys.
     pub fn persist_lemonade_setup(
         &self,
@@ -1406,7 +1483,9 @@ impl AppConfig {
     ///
     /// Existing scalar decoration is copied onto replacement values. Tables are
     /// merged recursively, so application-owned values are updated without
-    /// flattening the file into a generated configuration dump.
+    /// flattening the file into a generated configuration dump. The inert manual
+    /// preference is owned by [`Self::persist_manual_routing_preference`], not
+    /// by the active Settings or hardware-initialization save paths.
     pub fn persist_settings(&self, settings: &AppConfig) -> Result<PathBuf> {
         use toml_edit::{DocumentMut, Item};
 

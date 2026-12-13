@@ -1,0 +1,13 @@
+# A syntactically valid TOML file with unrecognized keys.
+manual_routing_preference = "performance" # retain decor
+future = { keep = true, data = [1, 2, 3] }
+embedding = { gpu_enabled = false, cpu_enabled = true, npu_enabled = false, future_lane_flag = true }
+
+[chat]
+preferred_device = "cpu"
+
+[chat.cpu]
+model = "local-chat-GGUF"
+
+[[external_tools]]
+name = "keep me"
