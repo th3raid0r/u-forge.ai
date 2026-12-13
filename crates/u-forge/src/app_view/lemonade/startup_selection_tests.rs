@@ -19,8 +19,8 @@ fn catalog(xdna: bool) -> LemonadeServerCatalog {
     if xdna {
         devices["amd_npu"] = serde_json::json!({"available": true, "family": "XDNA2"});
     }
-    LemonadeServerCatalog {
-        amd_devices: AmdDevices::from_system_info(&serde_json::json!({"devices": devices})),
+    devices["cpu"] = serde_json::json!({"available":true});
+    let mut catalog = LemonadeServerCatalog {
         models: [(GGUF, "llamacpp"), (LOOM, "loom"), (GUFO, "gufo")]
             .into_iter()
             .map(|(id, recipe)| CatalogModel {
@@ -37,11 +37,14 @@ fn catalog(xdna: bool) -> LemonadeServerCatalog {
                 recipe: recipe.into(),
                 backend: backend.into(),
                 state: "installed".into(),
+                devices: vec![if backend == "cpu" { "cpu" } else { "amd_gpu" }.into()],
                 ..Default::default()
             })
             .collect(),
         ..Default::default()
-    }
+    };
+    catalog.set_devices_for_test(devices);
+    catalog
 }
 
 async fn startup_pickers(
@@ -207,7 +210,14 @@ fn retrieval_delay_keeps_queued_chat_unless_newer_discovery_revokes_it(
                 StartupTimeline::default(),
             ))
             .unwrap();
-        assert!(activation.queue.has_embedding());
+        assert!(!activation.queue.has_embedding());
+        assert!(
+            activation
+                .retrieval_status
+                .as_ref()
+                .unwrap()
+                .contains("Keyword search")
+        );
         let provider = activation
             .chat
             .provider
@@ -344,7 +354,7 @@ async fn retrieval_probes_only_the_attestable_standard_and_rejects_missing_live_
     config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Gpu;
     config.reranking.llamacpp_device = LlamaCppDevice::Disabled;
     config.models.embedding_model_preferences = vec!["unverified".into(), MODEL.into()];
-    config.chat.route_retrieval = true;
+
     for mode in [Performance, PowerSaver] {
         config.chat.routing_preference = Some(mode);
         let startup = StartupTimeline::default();
@@ -434,7 +444,14 @@ async fn ordinary_policy_selects_one_actual_backend_in_both_pickers() {
 
 #[tokio::test]
 async fn missing_pin_preserves_per_device_limits_and_sampling_in_both_pickers() {
-    let mut catalog = catalog(false);
+    let mut catalog = catalog(true);
+    catalog.backends.push(InstalledBackend {
+        recipe: "flm".into(),
+        backend: "npu".into(),
+        state: "installed".into(),
+        devices: vec!["amd_npu".into()],
+        ..Default::default()
+    });
     catalog.models.push(CatalogModel {
         id: "NPU".into(),
         recipe: "flm".into(),
@@ -458,16 +475,17 @@ async fn missing_pin_preserves_per_device_limits_and_sampling_in_both_pickers() 
     config.chat.agent.repeated_call_limit = 3;
     config.chat.max_tool_turns = 7;
 
-    for chat in startup_pickers(catalog, &config).await {
-        assert_eq!(chat.preferred_idx, 2);
-        assert!(chat.provider.unwrap().gpu.is_some());
-        let expected = [
-            (GGUF, 0.4, 128, usize::MAX),
-            (LOOM, 0.3, 256, usize::MAX),
-            ("NPU", 0.2, 512, 512),
-        ];
-        assert_eq!(chat.models.len(), expected.len());
-        for (model, (id, temp, generation, context)) in chat.models.iter().zip(expected) {
+    for (device, id, temp, generation, context) in [
+        (ChatDevice::Cpu, GGUF, 0.4, 128, usize::MAX),
+        (ChatDevice::Gpu, GUFO, 0.3, 256, usize::MAX),
+        (ChatDevice::Npu, "NPU", 0.2, 512, 512),
+    ] {
+        config.chat.preferred_device = device;
+        for chat in startup_pickers(catalog.clone(), &config).await {
+            assert_eq!(chat.preferred_idx, 0);
+            assert!(chat.provider.unwrap().gpu.is_some());
+            assert_eq!(chat.models.len(), 1);
+            let model = &chat.models[0];
             assert_eq!(model.model_id, id);
             assert_eq!(model.sampling.temperature, Some(temp));
             let limits = model.effective_limits.as_ref().unwrap();
@@ -481,7 +499,7 @@ async fn missing_pin_preserves_per_device_limits_and_sampling_in_both_pickers() 
                 limits
                     .diagnostics
                     .iter()
-                    .any(|d| d.contains("configured model missing is unavailable")),
+                    .any(|d| d.contains("Pinned model unavailable")),
                 id == "NPU"
             );
         }
@@ -497,8 +515,8 @@ async fn degraded_discovery_keeps_downloaded_chat_or_leaves_graph_only_startup()
     catalog.backends.clear();
     let config = AppConfig::default();
     for chat in startup_pickers(catalog.clone(), &config).await {
-        assert_eq!(chat.models.len(), 1);
-        assert_eq!(chat.provider.unwrap().model, GGUF);
+        assert!(chat.models.is_empty() && chat.provider.is_none());
+        assert!(chat.unavailable.contains("No confirmed route"));
     }
     catalog.models[0].downloaded = false;
     for chat in startup_pickers(catalog, &config).await {
@@ -634,15 +652,18 @@ llm_model_preferences = ["{DEFAULT_CPU}", "{GGUF}"]
             assert_eq!(profile.backend, load_options.llamacpp_backend);
             assert_eq!(profile.load_options, load_options);
             assert_eq!(profile.sampling.temperature, Some(temperature));
-            let conflict = format!(
-                "configured model {GGUF} runs on cpu, not the preferred device gpu; using {id} on {device}"
-            );
+            let reason = if device == "cpu" {
+                "Preferred device unavailable"
+            } else {
+                "Pin conflicts with device"
+            };
             assert!(
                 profile
                     .effective_limits
                     .unwrap()
                     .diagnostics
-                    .contains(&conflict)
+                    .iter()
+                    .any(|d| d.contains(reason))
             );
         }
         assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);

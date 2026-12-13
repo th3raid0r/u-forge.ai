@@ -84,7 +84,7 @@ fn settings_clicks_request_not_apply_and_do_not_change_the_saved_profile(cx: &mu
     assert_eq!(control.status().requested, RoutingMode::Performance);
     let pending = status_lines(&control.status(), None);
     assert!(pending.contains(&"Requested: Performance".into()));
-    assert!(pending.contains(&"Draining policy: Existing preference (Legacy)".into()));
+    assert!(pending.contains(&"Draining policy: Previous selection".into()));
     assert!(pending.contains(&"Draining route: CPU · chat-cpu".into()));
     assert!(pending.contains(&"Waiting for the active batch or stream to finish.".into()));
     assert!(

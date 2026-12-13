@@ -114,7 +114,7 @@ impl ServerState {
             }
             ("/v1/health", _) => json!({"status":"ok"}),
             ("/v1/system-info", None) => {
-                let mut info = json!({"devices":{"amd_gpu":[{"available":true,"family":"gfx1151","integrated":true}],"amd_npu":{"available":self.xdna_available,"family":"XDNA2"}},"recipes":{"gufo":{"backends":{"rocm":{"state":self.backend,"format":"container","message":"Account cannot open GPU devices","action":"untrusted server text"}}}}});
+                let mut info = json!({"devices":{"amd_gpu":[{"available":true,"family":"gfx1151","integrated":true}],"amd_npu":{"available":self.xdna_available,"family":"XDNA2"}},"recipes":{"gufo":{"backends":{"rocm":{"state":self.backend,"devices":["amd_gpu"],"format":"container","message":"Account cannot open GPU devices","action":"untrusted server text"}}}}});
                 if !self.ready_embeddings.is_empty() {
                     info["recipes"]["llamacpp"] = json!({"backends":{"cpu":{"state":"installed"}}});
                 }
@@ -219,13 +219,11 @@ impl Fixture {
         .await
     }
     async fn provision(&self) -> Result<bool> {
+        let mut config = AppConfig::default();
+        config.chat.gpu.model = Some(MODEL.into());
         self.session()
             .await?
-            .prepare_chat(
-                &target(),
-                &u_forge_core::ChatDevice::Gpu,
-                &AppConfig::default(),
-            )
+            .prepare_chat(&target(), &u_forge_core::ChatDevice::Gpu, &config)
             .await
     }
     fn paths(&self) -> Vec<String> {
@@ -328,6 +326,8 @@ llamacpp_device = "disabled"
 llamacpp_device = "disabled"
 [reranking]
 llamacpp_device = "disabled"
+[chat.gpu]
+model = "Qwen4-35B-A3B-Gufo"
 "#,
     )
     .unwrap();
@@ -345,7 +345,7 @@ fn target() -> SetupChatTarget {
 fn chat_setup_request(high_quality_embedding: bool) -> SetupRequested {
     SetupRequested {
         chat_model: target(),
-        chat_pin: None,
+        chat_pin: Some(MODEL.into()),
         high_quality_embedding,
         preferred_device: u_forge_core::ChatDevice::Gpu,
         reasoning_control: Default::default(),
@@ -415,7 +415,7 @@ async fn setup_downloads_cpu_chat_and_provisions_only_eligible_gpu_reranking() {
         let original = chat_only_config(dir.path());
         let mut config = original.clone();
         config.chat.routing_preference = Some(Performance);
-        config.chat.route_retrieval = true;
+
         config.reranking.llamacpp_device = LlamaCppDevice::Gpu;
         original.persist_settings(&config).unwrap();
 
@@ -615,7 +615,10 @@ async fn setup_accepts_requested_hq_with_standard_npu_only() {
     .await
     .unwrap();
 
-    assert!(ready_rx.await.is_ok());
+    assert!(
+        ready_rx.await.is_err(),
+        "deferred standard does not signal readiness"
+    );
     assert_eq!(f.paths(), ["/v1/pull"]);
 }
 
@@ -656,7 +659,11 @@ async fn cpu_or_npu_picker_never_installs_or_pulls_gufo() {
     let mut session = f.session().await.unwrap();
     for device in [ChatDevice::Cpu, ChatDevice::Npu] {
         let error = session
-            .prepare_chat(&target(), &device, &AppConfig::default())
+            .prepare_chat(&target(), &device, &{
+                let mut config = AppConfig::default();
+                config.chat.gpu.model = Some(MODEL.into());
+                config
+            })
             .await
             .unwrap_err();
         assert!(error.to_string().contains("cannot run"));

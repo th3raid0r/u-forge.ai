@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use gpui::{
-    Context, EventEmitter, MouseButton, MouseDownEvent, Render, Window, canvas, deferred, div,
-    prelude::*, px, rgb, rgba,
+    Context, EventEmitter, MouseButton, MouseDownEvent, Render, Window, canvas, div, prelude::*,
+    px, rgb, rgba,
 };
 use u_forge_core::{
     AppConfig, ChatDevice, LlamaCppDevice, ReasoningControl,
@@ -95,6 +95,8 @@ pub(crate) enum SetupDownloadOperation {
 }
 
 pub(crate) struct SetupClosed;
+pub(crate) struct SetupEdited;
+impl EventEmitter<SetupEdited> for SetupPanel {}
 pub(crate) struct SetupRecheck;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -308,14 +310,13 @@ impl SetupRoles {
             reranking: config.chat.rerank
                 && config.reranking.llamacpp_device != LlamaCppDevice::Disabled,
         };
-        if let Some(mode) = config.chat.retrieval_preference() {
-            roles.standard_llamacpp = embedding_preflight(mode, standard, Some(ownership)).is_ok();
-            roles.standard_npu = false;
-            roles.hq_llamacpp =
-                roles.standard_llamacpp && embedding_preflight(mode, hq, Some(ownership)).is_ok();
-            if mode.defers_gpu() && config.reranking.llamacpp_device == LlamaCppDevice::Gpu {
-                roles.reranking = false;
-            }
+        let mode = config.chat.mode();
+        roles.standard_llamacpp = embedding_preflight(mode, standard, Some(ownership)).is_ok();
+        roles.standard_npu = false;
+        roles.hq_llamacpp =
+            roles.standard_llamacpp && embedding_preflight(mode, hq, Some(ownership)).is_ok();
+        if mode.defers_gpu() && config.reranking.llamacpp_device == LlamaCppDevice::Gpu {
+            roles.reranking = false;
         }
         roles
     }
@@ -366,7 +367,6 @@ pub(crate) fn component_backend<'a>(
             .map(|model| model.recipe.as_str())
     });
     if component.role == SetupRole::Reranking
-        && config.chat.retrieval_preference().is_some()
         && config.reranking.llamacpp_device == LlamaCppDevice::Gpu
     {
         let preference = config.models.gpu_backend_preference(catalog);
@@ -390,9 +390,7 @@ pub(crate) fn manual_setup_backend(
         lemonade::chat_selection::ChatProfiles, routing_policy::ManualRoutingPreference,
     };
     let chat = &config.chat;
-    let Some(mode) = chat.routing_preference else {
-        return Ok(None);
-    };
+    let mode = chat.mode();
     anyhow::ensure!(
         catalog.topology().inventory_status()
             == u_forge_core::lemonade::topology::InventoryStatus::Reported,
@@ -524,7 +522,7 @@ impl SetupPanel {
     }
 
     pub(crate) fn is_complete(&self) -> bool {
-        let chat_ready = if self.config.chat.routing_preference.is_some() {
+        let chat_ready = {
             // A runnable automatic fallback need not be provisionable on the
             // unavailable preferred device. A missing explicit pin still needs review.
             self.resolved_chat.as_ref().is_some_and(|profile| {
@@ -534,10 +532,6 @@ impl SetupPanel {
                     .model
                     .as_ref()
                     .is_none_or(|pin| pin == &profile.model)
-            })
-        } else {
-            self.selected_model().is_some_and(|model| {
-                model.downloaded && recipe_has_ready_backend(&self.catalog, &model.recipe)
             })
         };
         chat_ready
@@ -555,6 +549,24 @@ impl SetupPanel {
         self.selected_chat.and_then(|i| self.chat_models.get(i))
     }
 
+    pub(crate) fn set_profile(&mut self, config: AppConfig) {
+        self.roles = SetupRoles::from_config(&config, self.ownership);
+        self.high_quality_embedding = config.embedding.high_quality_embedding;
+        self.config = config;
+        self.pending_confirmation = None;
+        self.refresh_chat_choice();
+        self.component_rows = component_rows(
+            &self.catalog,
+            &self.config,
+            self.roles,
+            self.high_quality_embedding,
+        );
+    }
+
+    pub(crate) fn profile(&self) -> (AppConfig, bool) {
+        (self.config.clone(), self.high_quality_embedding)
+    }
+
     pub(crate) fn refresh_catalog(&mut self, catalog: &LemonadeServerCatalog) {
         self.catalog = catalog.clone();
         self.backend_rows = backend_rows(catalog);
@@ -569,81 +581,49 @@ impl SetupPanel {
     }
 
     fn refresh_chat_choice(&mut self) {
-        use u_forge_core::lemonade::chat_selection::{ChatPhase, ChatProfiles, recommend_chat};
+        use u_forge_core::lemonade::chat_selection::ChatProfiles;
         let chat = &self.config.chat;
         let pin = chat.active_device_config().model.as_deref();
         self.chat_models = ChatChoice::from_catalog(&self.catalog, &chat.preferred_device);
-        if let Some(mode) = chat.routing_preference {
-            let profiles = ChatProfiles::from_catalog(&self.catalog, &self.config);
-            let selection = profiles.resolve(mode, chat);
-            let eligible = selection.profile;
-            self.resolved_chat = eligible.cloned();
-            // A different available fallback can run without changing the
-            // profile. Never turn it into consent to provision over a pin.
-            let target = pin.or_else(|| eligible.map(|profile| profile.model.as_str()));
-            self.selected_chat = self
-                .chat_models
-                .iter()
-                .position(|m| Some(m.id.as_str()) == target);
-            let mut diagnostic = match eligible {
-                Some(profile) => format!(
-                    "{} · catalog choice: {} on {}. {}",
-                    mode.label(),
-                    profile.model,
-                    if profile.class == u_forge_core::routing_policy::RouteClass::GpuWithXdna {
-                        "GPU + XDNA NPU"
-                    } else {
-                        device_text(&profile.device())
-                    },
-                    selection.reason
-                ),
-                None => format!("{} · {}", mode.label(), selection.reason),
-            };
-            if pin.is_some() && self.selected_chat.is_none() {
-                diagnostic.push_str(
-                    " Saved pin unavailable. Recheck or explicitly choose a replacement.",
-                );
-            } else if self.selected_chat.is_none() {
-                diagnostic.push_str(" Choose a model to provision, or change modes in Settings.");
-                if !self.chat_models.iter().any(ChatChoice::is_recommended) {
-                    self.show_advanced_models = true;
-                }
+        let mode = chat.mode();
+        let profiles = ChatProfiles::from_catalog(&self.catalog, &self.config);
+        let selection = profiles.resolve(mode, chat);
+        let eligible = selection.profile;
+        self.resolved_chat = eligible.cloned();
+        // A different available fallback can run without changing the
+        // profile. Never turn it into consent to provision over a pin.
+        let target = pin.or_else(|| eligible.map(|profile| profile.model.as_str()));
+        self.selected_chat = self
+            .chat_models
+            .iter()
+            .position(|m| Some(m.id.as_str()) == target);
+        let mut diagnostic = match eligible {
+            Some(profile) => format!(
+                "{} · catalog choice: {} on {}. {}",
+                mode.label(),
+                profile.model,
+                if profile.class == u_forge_core::routing_policy::RouteClass::GpuWithXdna {
+                    "GPU + XDNA NPU"
+                } else {
+                    device_text(&profile.device())
+                },
+                selection.reason
+            ),
+            None => format!("{} · {}", mode.label(), selection.reason),
+        };
+        if let Some(pin) = pin.filter(|_| self.selected_chat.is_none()) {
+            diagnostic.push_str(&format!(
+                " Saved pin unavailable for {}: {pin}. Recheck or explicitly choose a replacement.",
+                device_text(&chat.preferred_device)
+            ));
+        } else if self.selected_chat.is_none() {
+            diagnostic.push_str(" Choose a model to provision, or change modes in Settings.");
+            if !self.chat_models.iter().any(ChatChoice::is_recommended) {
+                self.show_advanced_models = true;
             }
-            self.chat_diagnostic = Some(diagnostic);
-        } else {
-            let choices = &self.chat_models;
-            let recommendation =
-                recommend_chat(&self.catalog, ChatPhase::Setup, &chat.preferred_device, pin);
-            self.chat_diagnostic = recommendation.diagnostic;
-            self.selected_chat = if let Some(id) = pin {
-                let found = choices.iter().position(|m| m.id == id);
-                if found.is_none() {
-                    self.chat_diagnostic = Some(format!(
-                        "Configured model {id} is unavailable for {}. Recheck, change device or select a replacement to continue.",
-                        device_text(&chat.preferred_device)
-                    ));
-                }
-                found
-            } else {
-                choices
-                    .iter()
-                    .position(|m| Some(m.id.as_str()) == recommendation.model)
-                    .or_else(|| {
-                        choices
-                            .iter()
-                            .enumerate()
-                            .min_by_key(|(_, m)| {
-                                (
-                                    // Non-default AMD models remain available for explicit picking.
-                                    matches!(m.recipe.as_str(), "gufo" | "loom"),
-                                    !m.is_recommended(),
-                                    !m.downloaded,
-                                )
-                            })
-                            .map(|(i, _)| i)
-                    })
-            };
         }
+        self.chat_diagnostic = Some(diagnostic);
+
         if self.selected_model().is_some_and(|m| !m.is_recommended()) {
             self.show_advanced_models = true;
         }
@@ -724,7 +704,8 @@ impl SetupPanel {
         if self.catalog.base_url != catalog.base_url {
             return Err("Lemonade server changed. Recheck Setup.".into());
         }
-        if let Some(mode) = self.config.chat.routing_preference {
+        {
+            let mode = self.config.chat.mode();
             let current = u_forge_core::lemonade::chat_selection::ChatProfiles::from_catalog(
                 catalog,
                 &self.config,
@@ -1385,6 +1366,7 @@ impl Render for SetupPanel {
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
                             this.choose_model(index);
+                            cx.emit(SetupEdited);
                             cx.notify();
                         }),
                     )
@@ -1508,12 +1490,8 @@ impl Render for SetupPanel {
             "Next"
         } else if self.pending_confirmation == Some(ExternalAction::Provision) {
             "Confirm external provisioning"
-        } else if self.config.chat.routing_preference.is_some() {
-            "Save for restart"
-        } else if self.has_schema {
-            "Save"
         } else {
-            "Next"
+            "Save & provision for restart"
         };
 
         let backend_content = div()
@@ -1621,15 +1599,10 @@ impl Render for SetupPanel {
             .min_h_0()
             .gap(px(12.0))
             .child("2 of 2 · Models and configuration")
-            .when(self.config.chat.routing_preference.is_some(), |panel| {
-                panel.child("Manual chat policy · Setup provisions downloads, not a live switch. Restart to apply. Change modes in Settings.")
-            })
-            .when_some(self.config.chat.retrieval_preference(), |panel, mode| {
-                panel.child(if mode.defers_gpu() {
-                    "Power saver: GPU-only retrieval is deferred. Only compatible owned CPU embeddings are supported. Keep HQ enabled to resume later."
-                } else {
-                    "Performance: only compatible owned CPU embeddings are supported. See Settings for active routes."
-                })
+            .child(if self.config.chat.mode().defers_gpu() {
+                "Power saver · GPU-only work deferred"
+            } else {
+                "Performance"
             })
             .child(components)
             .child(div().h(px(1.0)).bg(rgb(0x45475a)))
@@ -1708,6 +1681,7 @@ impl Render for SetupPanel {
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| {
                                     this.high_quality_embedding = !this.high_quality_embedding;
+                                    cx.emit(SetupEdited);
                                     this.component_rows = component_rows(
                                         &this.catalog,
                                         &this.config,
@@ -1734,11 +1708,13 @@ impl Render for SetupPanel {
                     .child(
                         div()
                             .id("setup-device-cycle")
+                            .debug_selector(|| "setup-device-cycle".into())
                             .cursor_pointer()
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| {
                                     this.cycle_device();
+                                    cx.emit(SetupEdited);
                                     cx.notify();
                                 }),
                             )
@@ -1758,12 +1734,13 @@ impl Render for SetupPanel {
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| {
-                                    this.config.chat.reasoning_control = match this.config.chat.reasoning_control
-                                    {
-                                        ReasoningControl::Request => ReasoningControl::Reload,
-                                        ReasoningControl::Reload => ReasoningControl::Request,
-                                    };
+                                    this.config.chat.reasoning_control =
+                                        match this.config.chat.reasoning_control {
+                                            ReasoningControl::Request => ReasoningControl::Reload,
+                                            ReasoningControl::Reload => ReasoningControl::Request,
+                                        };
                                     this.pending_confirmation = None;
+                                    cx.emit(SetupEdited);
                                     cx.notify();
                                 }),
                             )
@@ -1790,23 +1767,9 @@ impl Render for SetupPanel {
                     .child(self.status.clone()),
             );
 
-        deferred(
-            div()
-                .id("setup-backdrop")
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .occlude()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(theme.colors.overlay)
+        div().id("backend-service").debug_selector(||"backend-service".into()).size_full().relative().flex().flex_col()
                 .child(
-                    div()
-                        .id("setup-dialog")
-                        .w(px(720.0))
-                        .max_h(px(680.0))
+                    div().id("setup-dialog").size_full().min_h_0()
                         .flex()
                         .flex_col()
                         .bg(theme.colors.elevated_surface)
@@ -1823,7 +1786,7 @@ impl Render for SetupPanel {
                                 .items_center()
                                 .justify_between()
                                 .bg(theme.colors.title_bar_surface)
-                                .child("Lemonade AI Setup")
+                                .child(match self.ownership {LemonadeOwnership::Embedded=>"Managed Lemonade",LemonadeOwnership::External=>"External Lemonade"})
                                 .child(
                                     div()
                                         .id("setup-close")
@@ -1836,7 +1799,8 @@ impl Render for SetupPanel {
                                                 },
                                             ),
                                         )
-                                        .child("Close"),
+                                        .debug_selector(||"setup-close".into())
+                                        .child(if self.has_schema {"Back to profile"}else{"Continue offline"}),
                                 ),
                         )
                         .child(if self.page == SetupPage::Backends {
@@ -1879,7 +1843,7 @@ impl Render for SetupPanel {
                                 })
                                 .child(
                                     div()
-                                        .id("setup-provision")
+                                        .id("setup-provision").debug_selector(||"setup-provision".into())
                                         .h(px(28.0))
                                         .px_3()
                                         .flex()
@@ -1926,8 +1890,7 @@ impl Render for SetupPanel {
                         .w(px(1.0))
                         .h(px(1.0)),
                     )
-                }),
-        )
+                })
     }
 }
 
@@ -2168,7 +2131,17 @@ mod tests {
 
         let panel = SetupPanel::new(LemonadeOwnership::Embedded, &catalog, &AppConfig::default());
 
-        assert_eq!(panel.selected_model().unwrap().id, "recommended");
+        assert!(panel.selected_model().is_none());
+        assert_eq!(
+            panel
+                .chat_models
+                .iter()
+                .filter(|m| m.is_recommended())
+                .next()
+                .unwrap()
+                .id,
+            "recommended"
+        );
         assert!(!panel.show_advanced_models);
     }
 
@@ -2181,6 +2154,16 @@ mod tests {
             models: vec![chat_model("fallback", &["reasoning", "tool-calling"], true)],
             ..Default::default()
         };
+        catalog.set_devices_for_test(serde_json::json!({"cpu":{"available":true}}));
+        catalog
+            .backends
+            .push(u_forge_core::lemonade::InstalledBackend {
+                recipe: "llamacpp".into(),
+                backend: "cpu".into(),
+                devices: vec!["cpu".into()],
+                state: "installed".into(),
+                ..Default::default()
+            });
         let mut panel = SetupPanel::new(LemonadeOwnership::Embedded, &catalog, &config);
         assert!(!panel.is_complete());
         assert!(panel.setup_request().unwrap_err().contains("guest"));
@@ -2204,7 +2187,7 @@ mod tests {
     }
 
     #[test]
-    fn setup_recommends_installable_amd_models_without_overriding_a_pin() {
+    fn setup_prefers_runnable_profiles_until_explicit_install_and_respects_pins() {
         use u_forge_core::lemonade::{InstalledBackend, system_info::AmdDevices};
         let mut catalog = LemonadeServerCatalog {
             models: vec![chat_model("existing", &[], true)],
@@ -2221,6 +2204,7 @@ mod tests {
             catalog.backends.push(InstalledBackend {
                 recipe: recipe.into(),
                 backend: backend.into(),
+                devices: vec!["amd_gpu".into()],
                 state: "installable".into(),
                 ..Default::default()
             });
@@ -2234,6 +2218,14 @@ mod tests {
         for b in &mut catalog.backends {
             b.state = "action_required".into();
         }
+        catalog.set_devices_for_test(serde_json::json!({"cpu":{"available":true},"amd_gpu":[{"available":true,"family":"gfx1151"}],"amd_npu":{"available":true,"family":"XDNA2"}}));
+        catalog.backends.push(InstalledBackend {
+            recipe: "llamacpp".into(),
+            backend: "cpu".into(),
+            devices: vec!["cpu".into()],
+            state: "installed".into(),
+            ..Default::default()
+        });
         assert!(config.initialize_hardware_profile(&catalog));
         let panel = |pin: Option<&str>| {
             let mut config = config.clone();
@@ -2244,14 +2236,21 @@ mod tests {
         let mut auto = panel(None);
         let mut pinned = panel(Some("existing"));
         assert_eq!(id(&auto), "existing");
-        for b in &mut catalog.backends {
+        for b in &mut catalog.backends[..2] {
             b.state = "installable".into();
         }
         auto.refresh_catalog(&catalog);
         pinned.refresh_catalog(&catalog);
-        assert_eq!(id(&auto), "Qwen4-35B-A3B-Gufo");
+        assert_eq!(id(&auto), "existing");
         assert!(auto.setup_request().unwrap().chat_pin.is_none());
-        assert!(!auto.is_complete());
+        for b in &mut catalog.backends[..2] {
+            b.state = "installed".into();
+        }
+        for m in &mut catalog.models {
+            m.downloaded = true;
+        }
+        auto.refresh_catalog(&catalog);
+        assert_eq!(id(&auto), "Qwen4-35B-A3B-Gufo");
         assert_eq!(id(&pinned), "existing");
         assert!(pinned.show_advanced_models);
         auto.cycle_device(); // GPU
@@ -2276,24 +2275,24 @@ mod tests {
         assert_eq!(id(&auto), "gemma-4-E4B-it-Loom");
         assert!(
             auto.chat_diagnostic
-                .as_deref()
+                .as_ref()
                 .unwrap()
-                .contains("Install gufo:rocm")
+                .contains("catalog choice")
         );
         assert_eq!(id(&pinned), "existing");
         catalog.amd_devices.npu = None;
         auto.refresh_catalog(&catalog);
         assert_eq!(id(&auto), "gemma-4-E4B-it-Loom");
-        assert!(auto.chat_diagnostic.is_none());
+        assert!(
+            auto.chat_diagnostic
+                .as_ref()
+                .unwrap()
+                .contains("Performance")
+        );
         catalog.backends[0].state = "unsupported".into();
         auto.refresh_catalog(&catalog);
         assert_eq!(id(&auto), "existing");
-        assert!(
-            auto.chat_diagnostic
-                .as_deref()
-                .unwrap()
-                .contains("loom backend unavailable")
-        );
+        assert!(auto.chat_diagnostic.as_ref().unwrap().contains("existing"));
         catalog.backends[0].state = "installed".into();
         for devices in [
             serde_json::json!({"nvidia_gpu":[{"available":true,"family":"gfx1151"}]}),
@@ -2329,12 +2328,14 @@ mod tests {
                 InstalledBackend {
                     recipe: "loom".into(),
                     backend: "hrx".into(),
+                    devices: vec!["amd_gpu".into()],
                     state: "update_available".into(),
                     ..Default::default()
                 },
                 InstalledBackend {
                     recipe: "llamacpp".into(),
                     backend: "cpu".into(),
+                    devices: vec!["cpu".into()],
                     state: "update_available".into(),
                     ..Default::default()
                 },
@@ -2342,6 +2343,9 @@ mod tests {
             models: vec![loom],
             ..Default::default()
         };
+        catalog.set_devices_for_test(
+            serde_json::json!({"amd_gpu":[{"available":true,"family":"gfx1151"}]}),
+        );
         catalog.models.extend(
             initial_setup_components()
                 .into_iter()
@@ -2377,6 +2381,8 @@ mod tests {
 
         catalog.backends[0].state = "update_required".into();
         panel.refresh_catalog(&catalog);
+        assert!(panel.setup_request().is_err());
+        panel.choose_model(0);
         assert_eq!(
             panel.setup_request().unwrap().chat_model.id,
             "gemma-4-E4B-it-Loom"
@@ -2410,7 +2416,8 @@ mod tests {
         let panel = SetupPanel::new(LemonadeOwnership::Embedded, &catalog, &AppConfig::default());
 
         assert!(panel.show_advanced_models);
-        assert_eq!(panel.selected_model().unwrap().id, "plain");
+        assert!(panel.selected_model().is_none());
+        assert_eq!(panel.chat_models[0].id, "plain");
     }
 
     #[test]
@@ -2438,9 +2445,7 @@ mod tests {
         config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Gpu;
         config.reranking.llamacpp_device = LlamaCppDevice::Gpu;
         let roles = |cfg: &AppConfig| SetupRoles::from_config(cfg, LemonadeOwnership::Embedded);
-        assert!(roles(&config).includes(SetupRole::NpuEmbedding, true));
-        assert!(roles(&config).includes(SetupRole::HighQualityEmbedding, true));
-        config.chat.route_retrieval = true;
+
         let saver = roles(&config);
         assert_eq!(
             saver.includes(SetupRole::StandardEmbedding, true),
@@ -2482,7 +2487,10 @@ mod tests {
         config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Cpu;
         config.embedding.high_quality_embedding = true;
         let panel = SetupPanel::new(LemonadeOwnership::Embedded, &catalog, &config);
-        assert_eq!(panel.component_rows.len(), 4);
+        assert_eq!(
+            panel.component_rows.len(),
+            if cfg!(target_os = "linux") { 3 } else { 1 }
+        );
         assert!(
             panel
                 .component_rows
@@ -2495,23 +2503,10 @@ mod tests {
         config.chat.rerank = false;
         config.embedding.standard.llamacpp_device = LlamaCppDevice::Disabled;
         let mut panel = SetupPanel::new(LemonadeOwnership::Embedded, &catalog, &config);
-        assert_eq!(panel.component_rows.len(), 2);
-        assert!(
-            panel
-                .component_rows
-                .iter()
-                .any(|row| row.label.starts_with("NpuEmbedding:"))
-        );
-        assert!(
-            panel
-                .component_rows
-                .iter()
-                .any(|row| row.label.starts_with("HighQualityEmbedding:"))
-        );
+        assert!(panel.component_rows.is_empty());
         panel.high_quality_embedding = false;
         panel.refresh_catalog(&catalog);
-        assert_eq!(panel.component_rows.len(), 1);
-        assert!(panel.component_rows[0].label.starts_with("NpuEmbedding:"));
+        assert!(panel.component_rows.is_empty());
         assert!(!panel.is_complete());
     }
 
@@ -2528,7 +2523,9 @@ mod tests {
         };
         let mut config = AppConfig::default();
         config.embedding.standard.npu_enabled = true;
-        let roles = SetupRoles::from_config(&config, LemonadeOwnership::Embedded);
+        let mut roles = SetupRoles::from_config(&config, LemonadeOwnership::Embedded);
+        // Classifier fixture: exercise an admitted NPU independent of preflight.
+        roles.standard_npu = true;
         let rows = component_rows(&catalog, &config, roles, false);
         let flm = rows
             .iter()

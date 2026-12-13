@@ -161,7 +161,7 @@ fn opted_profile_rejects_external_without_even_discovering_it(cx: &mut TestAppCo
                 view.start_staged_cpu_search("Find tidebeacon".into(), CancellationToken::new());
             assert!(matches!(rejected, Err(error) if error.to_string().contains("unsupported")));
             view.open_settings(window, cx);
-            view.reconfigure_lemonade(cx);
+            view.do_init_lemonade(cx);
             view.do_refresh_lemonade_setup(true, cx);
             view.do_init_lemonade(cx);
             no_legacy(view);

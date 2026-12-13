@@ -52,10 +52,9 @@ impl LemonadeChatActivation {
         let Some(catalog) = &state.lemonade_catalog else {
             return false;
         };
-        state.app_config.chat.routing_preference.is_some()
-            && (catalog.base_url != self.runtime.connection().api_base()
-                || (catalog.topology().snapshot_started_at() > self.observed_at
-                    && state.catalog_chat_profile != self.profile))
+        catalog.base_url != self.runtime.connection().api_base()
+            || (catalog.topology().snapshot_started_at() > self.observed_at
+                && state.catalog_chat_profile != self.profile)
     }
 }
 
@@ -200,36 +199,22 @@ fn prepare_lemonade_chat(
     gpu_manager: Arc<GpuResourceManager>,
 ) -> LemonadeChatActivation {
     let selector = ModelSelector::new(catalog, &app_config.models, &app_config.embedding);
-    let mut profile = None;
-    let (all_llm, preferred_idx, selection_diagnostic) =
-        if let Some(mode) = app_config.chat.routing_preference {
-            // Bind one complete profile for both direct chat and Rig. In particular
-            // don't let an unrestricted picker bypass a deferred Saver decision.
-            let profiles = ChatProfiles::from_catalog(catalog, app_config);
-            let selection = profiles.resolve(mode, &app_config.chat);
-            profile = selection.profile.cloned();
-            let selected = selection
-                .profile
-                .and_then(|profile| profile.selected_model(&selector));
-            let diagnostic = if selection.profile.is_some() && selected.is_none() {
-                "Chat profile changed. Reconnect to refresh the catalog."
-            } else {
-                selection.reason
-            };
-            (
-                selected.into_iter().collect(),
-                0,
-                Some(format!("{}: {diagnostic}", mode.label())),
-            )
-        } else {
-            let models = selector.chat_picker_models(&app_config.chat.preferred_device);
-            let (index, diagnostic) = preferred_chat(&models, catalog, &app_config.chat);
-            (models, index, diagnostic)
-        };
-    let models = all_llm
+    let mode = app_config.chat.mode();
+    let profiles = ChatProfiles::from_catalog(catalog, app_config);
+    let selection = profiles.resolve(mode, &app_config.chat);
+    let profile = selection.profile.cloned();
+    let selected = profile
+        .as_ref()
+        .and_then(|profile| profile.selected_model(&selector));
+    let diagnostic = if profile.is_some() && selected.is_none() {
+        "Chat profile changed. Reconnect to refresh the catalog."
+    } else {
+        selection.reason
+    };
+    let selection_diagnostic = format!("{}: {diagnostic}", mode.label());
+    let models = selected
         .iter()
-        .enumerate()
-        .map(|(index, selected)| {
+        .map(|selected| {
             let device_config = chat_device_config_for_model(&app_config.chat, selected).clone();
             let configured_generation = device_config
                 .max_tokens
@@ -265,11 +250,8 @@ fn prepare_lemonade_chat(
                 limits.diagnostics.extend(agent_budget.diagnostics.clone());
                 limits.diagnostics.extend(invalid_agent_budget);
             }
-            if index == preferred_idx
-                && let (Some(limits), Some(diagnostic)) =
-                    (&mut effective_limits, &selection_diagnostic)
-            {
-                limits.diagnostics.push(diagnostic.clone());
+            if let Some(limits) = &mut effective_limits {
+                limits.diagnostics.push(selection_diagnostic.clone());
             }
             AvailableModel::from(selected).with_chat_profile(
                 device_config,
@@ -279,15 +261,14 @@ fn prepare_lemonade_chat(
             )
         })
         .collect::<Vec<_>>();
-    let provider = picker_provider(&connection, all_llm.get(preferred_idx), gpu_manager);
+    let provider = picker_provider(&connection, selected.as_ref(), gpu_manager);
     LemonadeChatActivation {
         observed_at: catalog.topology().snapshot_started_at(),
         profile,
         provider,
         models,
-        preferred_idx,
-        unavailable: selection_diagnostic
-            .unwrap_or_else(|| "No downloaded LLM models available".into()),
+        preferred_idx: 0,
+        unavailable: selection_diagnostic,
         runtime: Arc::new(LemonadeRuntime::from_connection(connection)),
     }
 }
@@ -305,39 +286,16 @@ async fn activate_lemonade_capabilities(
     let plan = {
         let _phase = startup.phase("lemonade_model_selection");
         RetrievalPlan::for_startup(&catalog, &app_config, graph)
+            .ok_or_else(|| anyhow::anyhow!("No compatible retrieval plan"))?
     };
     let mut build_specs = Vec::new();
-    let mut already_loaded = Vec::new();
-    if let Some(plan) = &plan {
-        // No speculative alternatives. A catalog-loaded ID is not a live
-        // profile, and legacy weights are not placement evidence.
-        if let Ok(model) = &plan.standard {
-            build_specs.push((model.clone(), Capability::Embedding, 1));
-        }
-        if let Ok(model) = &plan.rerank {
-            build_specs.push((model.clone(), Capability::Reranking, 1));
-        }
-    } else {
-        let selector = ModelSelector::new(&catalog, &app_config.models, &app_config.embedding);
-        let models = selector.select_embedding_models();
-        already_loaded.extend(catalog.loaded.iter().map(|model| model.model_name.clone()));
-        for selected in standard_embedding_models(&models) {
-            let weight = match selected.recipe.as_str() {
-                "flm" => app_config.embedding.npu_weight,
-                "llamacpp"
-                    if u_forge_core::lemonade::selector::is_gpu_backend(
-                        selected.backend.as_deref(),
-                    ) =>
-                {
-                    app_config.embedding.gpu_weight
-                }
-                _ => app_config.embedding.cpu_weight,
-            };
-            build_specs.push((selected.clone(), Capability::Embedding, weight));
-        }
-        if let Some(selected) = selector.select_reranker(app_config.reranking.llamacpp_device) {
-            build_specs.push((selected, Capability::Reranking, 100));
-        }
+    // No speculative alternatives. A catalog-loaded ID is not a live
+    // profile, and legacy weights are not placement evidence.
+    if let Ok(model) = &plan.standard {
+        build_specs.push((model.clone(), Capability::Embedding, 1));
+    }
+    if let Ok(model) = &plan.rerank {
+        build_specs.push((model.clone(), Capability::Reranking, 1));
     }
 
     let gpu_manager = chat
@@ -360,14 +318,13 @@ async fn activate_lemonade_capabilities(
                 connection.clone(),
                 weight,
                 Some(gpu_manager.clone()),
-                &already_loaded,
+                &[],
             )
             .await
         };
         match result {
             Ok(provider) => {
-                if let Some(plan) = &plan
-                    && let ProviderSlot::Embedding(embedding) = &provider.provider
+                if let ProviderSlot::Embedding(embedding) = &provider.provider
                     && let Err(reason) = plan.confirm_embedding(
                         graph,
                         EmbeddingTarget::Standard,
@@ -398,40 +355,30 @@ async fn activate_lemonade_capabilities(
     );
 
     let mut hq_failure = None;
-    let hq_queue = if queue.has_embedding() && plan.as_ref().is_none_or(|p| p.hq.is_ok()) {
+    let hq_queue = if let Ok(model) = &plan.hq
+        && queue.has_embedding()
+    {
         let _phase = startup.phase("hq_inference_queue_build");
         // Keep the existing HQ builder (including its capacity checks). It
         // selects the first configured HQ registration. Project that one ID
         // into a temporary preference order; never change the saved profile.
-        let mut hq_config;
-        let config = if let Some(model) = plan.as_ref().and_then(|p| p.hq.as_ref().ok()) {
-            hq_config = (*app_config).clone();
-            hq_config
-                .models
-                .embedding_model_preferences
-                .insert(0, model.model_id.clone());
-            &hq_config
-        } else {
-            &app_config
-        };
-        build_hq_embed_queue_with_connection(&catalog, config, connection)
+        let mut hq_config = (*app_config).clone();
+        hq_config
+            .models
+            .embedding_model_preferences
+            .insert(0, model.model_id.clone());
+        build_hq_embed_queue_with_connection(&catalog, &hq_config, connection)
             .await
             .filter(|queue| {
-                if let Some(plan) = &plan {
-                    hq_failure = plan
-                        .confirm_embedding(
-                            graph,
-                            EmbeddingTarget::HighQuality,
-                            queue.embedding_space(),
-                        )
-                        .err();
-                }
+                hq_failure = plan
+                    .confirm_embedding(graph, EmbeddingTarget::HighQuality, queue.embedding_space())
+                    .err();
                 hq_failure.is_none()
             })
     } else {
         None
     };
-    let retrieval_status = plan.map(|plan| {
+    let retrieval_status = Some({
         let standard = route_status(&plan.standard, queue.has_embedding(), standard_failure);
         let hq = if !queue.has_embedding() && plan.hq.is_ok() {
             "waiting for compatible standard indexing".to_string()
@@ -439,8 +386,13 @@ async fn activate_lemonade_capabilities(
             route_status(&plan.hq, hq_queue.is_some(), hq_failure)
         };
         let rerank = route_status(&plan.rerank, queue.has_reranking(), None);
-        let mut status = format!("{} · Standard: {standard}. HQ indexing and search: {hq}. Reranking: {rerank}.", plan.mode.label());
-        if matches!(plan.hq, Err(Skip::DeferredGpu)) && let Ok(stats) = graph.get_stats() {
+        let mut status = format!(
+            "{} · Standard: {standard}. HQ indexing and search: {hq}. Reranking: {rerank}.",
+            plan.mode.label()
+        );
+        if matches!(plan.hq, Err(Skip::DeferredGpu))
+            && let Ok(stats) = graph.get_stats()
+        {
             status.push_str(&format!(" At activation: {}/{} chunks with HQ vectors. Missing HQ work waits; no rebuild needed.", stats.embedded_hq_count, stats.chunk_count));
         }
         if !queue.has_embedding() {
@@ -493,14 +445,6 @@ fn picker_provider(
     preferred.map(|model| {
         LemonadeChatProvider::from_connection(connection.clone(), &model.model_id, Some(gpu))
     })
-}
-
-fn standard_embedding_models(
-    models: &[u_forge_core::lemonade::SelectedModel],
-) -> impl Iterator<Item = &u_forge_core::lemonade::SelectedModel> {
-    models
-        .iter()
-        .filter(|selected| selected.quality_tier == QualityTier::Standard)
 }
 
 impl AppView {
@@ -717,12 +661,8 @@ impl AppView {
         request: SetupRequested,
         cx: &mut Context<Self>,
     ) {
-        if self.saved_for_restart.is_some() || self.chat_panel.read(cx).has_active_run() {
-            let message = if self.saved_for_restart.is_some() {
-                "Restart to apply saved settings before changing Setup."
-            } else {
-                "Wait for the active chat to finish before saving Setup."
-            };
+        if self.chat_panel.read(cx).has_active_run() {
+            let message = "Wait for the active chat to finish before saving Setup.";
             self.setup_panel.update(cx, |panel, cx| {
                 panel.set_busy(false, message);
                 cx.notify();
@@ -751,7 +691,15 @@ impl AppView {
             return;
         }
         let continue_to_world_setup = !self.state.schema_loaded;
-        let next_config = self.state.app_config.clone();
+        let backend_editor = self
+            .settings_view
+            .as_ref()
+            .filter(|settings| settings.read(cx).backend)
+            .cloned();
+        let mut next_config = backend_editor.as_ref().map_or_else(
+            || self.saved_settings().clone(),
+            |settings| settings.read(cx).candidate(self.saved_settings(), true),
+        );
         if let Err(message) = SetupRoles::from_config(&next_config, connection.ownership())
             .validate_hq_request(request.high_quality_embedding)
         {
@@ -761,12 +709,7 @@ impl AppView {
             });
             return;
         }
-        let manual = next_config.chat.routing_preference.is_some();
         let save = (|| -> anyhow::Result<()> {
-            anyhow::ensure!(
-                !manual || self.settings_view.is_none(),
-                "Close Settings before saving Setup."
-            );
             let selected = self
                 .setup_panel
                 .read(cx)
@@ -776,24 +719,33 @@ impl AppView {
                 selected == request.chat_model && connection.api_base() == catalog.base_url,
                 "Chat selection changed. Recheck Setup."
             );
-            // Both modes edit only Setup fields and compare against the launch
-            // profile under the same lock, before starting any management jobs.
-            next_config.persist_lemonade_setup(
-                request.high_quality_embedding,
-                request.preferred_device.clone(),
-                request.chat_pin.as_deref(),
-                request.reasoning_control,
-            )?;
-            if manual {
-                // Never hot-apply the draft from either provisioning callback.
-                let mut draft = (*next_config).clone();
-                draft.embedding.high_quality_embedding = request.high_quality_embedding;
-                draft.chat.preferred_device = request.preferred_device.clone();
-                draft.chat.reasoning_control = request.reasoning_control;
-                if let Some(pin) = &request.chat_pin {
-                    draft.chat.active_device_config_mut().model = Some(pin.clone());
-                }
-                self.saved_for_restart = Some(draft);
+            next_config.embedding.high_quality_embedding = request.high_quality_embedding;
+            next_config.chat.preferred_device = request.preferred_device.clone();
+            next_config.chat.reasoning_control = request.reasoning_control;
+            if let Some(pin) = &request.chat_pin {
+                next_config.chat.active_device_config_mut().model = Some(pin.clone());
+            }
+            // A profile edited in this tab is a single save. An unchanged
+            // profile only needs Setup's narrow, locked provisioning write.
+            if backend_editor
+                .as_ref()
+                .is_some_and(|s| s.read(cx).is_dirty())
+            {
+                self.saved_settings().persist_settings(&next_config)?;
+            } else {
+                self.saved_settings().persist_lemonade_setup(
+                    request.high_quality_embedding,
+                    request.preferred_device.clone(),
+                    request.chat_pin.as_deref(),
+                    request.reasoning_control,
+                )?;
+            }
+            self.saved_for_restart = Some(next_config.clone());
+            if let Some(settings) = backend_editor {
+                settings.update(cx, |settings, cx| {
+                    settings.mark_saved(next_config.clone(), "Saved for restart.".into(), cx);
+                    settings.set_restart_pending(true, cx);
+                });
             }
             Ok(())
         })();
@@ -804,35 +756,16 @@ impl AppView {
             });
             return;
         }
-        if !manual
-            && self.state.apply_lemonade_setup_choices(
-                request.high_quality_embedding,
-                request.preferred_device.clone(),
-                request.chat_pin.as_deref(),
-                request.reasoning_control,
-            )
-        {
-            self.invalidate_lemonade_initialization();
-            self.sync_world_setup_readiness(cx);
-            // Provisioning may never signal readiness. Pending standard-only
-            // rechunks need not wait for an optional HQ download to finish.
-            if self.state.inference_queue.is_some()
-                && self.state.embedding_plan.has_waiting_rechunks()
-            {
-                self.run_embedding_plan(false, cx);
-            }
-        }
 
-        let next_config = self.saved_settings().clone();
         let tokio_rt = self.state.tokio_rt.clone();
         let events = self.state.management_events.clone();
         let management_lock = self.state.management_lock.clone();
-        let (embedding_ready_tx, embedding_ready_rx) = tokio::sync::oneshot::channel();
+        let (embedding_ready_tx, _embedding_ready_rx) = tokio::sync::oneshot::channel();
         self.setup_panel.update(cx, |panel, cx| {
             panel.set_busy(true, "Starting server-owned provisioning jobs…");
             cx.notify();
         });
-        self.setup_open = false;
+
         if continue_to_world_setup {
             self.open_world_setup(cx);
         }
@@ -868,30 +801,12 @@ impl AppView {
                     }
                     cx.notify();
                 });
-                if succeeded && view.saved_for_restart.is_some() {
+                if succeeded {
                     view.state.management_status =
                         Some("Provisioning complete. Restart to apply settings.".into());
-                } else if succeeded {
-                    view.state.management_status = Some("Provisioning complete".to_string());
-                    view.reconfigure_lemonade(cx);
                 } else if let Err(error) = result {
                     view.state.management_status = Some(format!("Provisioning failed: {error}"));
                 }
-            })
-            .ok();
-        })
-        .detach();
-        cx.spawn(async move |this, cx| {
-            if embedding_ready_rx.await.is_err() {
-                return;
-            }
-            this.update(cx, |view, cx| {
-                if view.saved_for_restart.is_some() {
-                    return;
-                }
-                view.state.management_status =
-                    Some("Embedding prerequisites downloaded; activating…".to_string());
-                view.activate_world_embedding_prerequisites(cx);
             })
             .ok();
         })
@@ -1082,69 +997,6 @@ impl AppView {
         .detach();
     }
 
-    /// Supersede any activation based on old settings and immediately discover
-    /// capabilities again with the newly persisted configuration.
-    pub(super) fn reconfigure_lemonade(&mut self, cx: &mut Context<Self>) {
-        if self.uses_cpu_routing() || self.saved_for_restart.is_some() {
-            return; // Profile change/removal takes effect on a fresh startup only.
-        }
-        self.invalidate_lemonade_initialization();
-        self.do_init_lemonade(cx);
-    }
-
-    fn invalidate_lemonade_initialization(&mut self) {
-        self.lemonade_init_generation = self.lemonade_init_generation.wrapping_add(1);
-        self.lemonade_init_state = LemonadeInitState::Offline;
-    }
-
-    /// Activate newly downloaded embedding models without reopening setup while
-    /// lower-priority chat and reranking provisioning continues.
-    fn activate_world_embedding_prerequisites(&mut self, cx: &mut Context<Self>) {
-        let Some(connection) = self.state.lemonade_connection.clone() else {
-            return;
-        };
-        let app_config = self.state.app_config.clone();
-        let tokio_rt = self.state.tokio_rt.clone();
-        let startup = self.startup.clone();
-        let graph = self.state.graph.clone();
-        let generation = self.lemonade_init_generation;
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    tokio_rt.block_on(async {
-                        let catalog =
-                            LemonadeServerCatalog::discover_with_connection(connection.clone())
-                                .await?;
-                        let chat = prepare_lemonade_chat(
-                            connection,
-                            &catalog,
-                            &app_config,
-                            GpuResourceManager::new(),
-                        );
-                        activate_lemonade_capabilities(chat, catalog, app_config, &graph, startup)
-                            .await
-                    })
-                })
-                .await;
-            this.update(cx, |view, cx| {
-                if view.lemonade_init_generation != generation || view.saved_for_restart.is_some() {
-                    return;
-                }
-                match result {
-                    Ok(activation) => view.apply_lemonade_activation(activation, cx),
-                    Err(error) => {
-                        view.state.management_status =
-                            Some(format!("Embedding activation failed: {error}"));
-                        cx.notify();
-                    }
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
     fn start_managed_baseline_provisioning(
         &mut self,
         connection: Arc<LemonadeConnection>,
@@ -1259,7 +1111,10 @@ impl AppView {
             *panel = setup;
             cx.notify();
         });
-        self.setup_open |= setup_incomplete;
+        if setup_incomplete && !self.backend_tab {
+            self.select_preferences(true, cx);
+            self.setup_open = true;
+        }
         if !setup_incomplete && !self.state.schema_loaded {
             self.open_world_setup(cx);
         }
@@ -1355,84 +1210,6 @@ impl AppView {
     }
 }
 
-fn preferred_chat(
-    models: &[u_forge_core::lemonade::SelectedModel],
-    catalog: &LemonadeServerCatalog,
-    chat: &u_forge_core::ChatConfig,
-) -> (usize, Option<String>) {
-    use u_forge_core::lemonade::chat_selection::{ChatPhase, recommend_chat};
-    let pin = chat.active_device_config().model.as_deref();
-    let recommendation =
-        recommend_chat(catalog, ChatPhase::Activation, &chat.preferred_device, pin);
-    let (index, fallback) = select_preferred_llm_index(
-        models,
-        chat.preferred_device.clone(),
-        pin.or(recommendation.model),
-    );
-    (index, recommendation.diagnostic.or(fallback))
-}
-
-fn select_preferred_llm_index(
-    models: &[u_forge_core::lemonade::SelectedModel],
-    preferred_device: u_forge_core::ChatDevice,
-    explicit_model: Option<&str>,
-) -> (usize, Option<String>) {
-    let requested = match preferred_device {
-        u_forge_core::ChatDevice::Auto => None,
-        u_forge_core::ChatDevice::Gpu => Some("gpu"),
-        u_forge_core::ChatDevice::Npu => Some("npu"),
-        u_forge_core::ChatDevice::Cpu => Some("cpu"),
-    };
-    let first_on_device = |device| {
-        models
-            .iter()
-            .enumerate()
-            .filter(|(_, model)| selected_model_device(model) == device)
-            .min_by_key(|(_, model)| matches!(model.recipe.as_str(), "loom" | "gufo"))
-            .map(|(index, _)| index)
-    };
-    if let Some(pin) = explicit_model
-        && let Some(index) = models.iter().position(|model| model.model_id == pin)
-    {
-        let actual = selected_model_device(&models[index]);
-        if let Some(device) = requested.filter(|&device| device != actual) {
-            // Keep the saved pin intact. Prefer a runnable profile on the
-            // requested device; use the pin there only if its device matches.
-            let fallback = first_on_device(device).unwrap_or(index);
-            let model = &models[fallback];
-            return (
-                fallback,
-                Some(format!(
-                    "configured model {pin} runs on {actual}, not the preferred device {device}; using {} on {}",
-                    model.model_id,
-                    selected_model_device(model)
-                )),
-            );
-        }
-        return (index, None);
-    }
-    let index = requested
-        .and_then(first_on_device)
-        .or_else(|| ["gpu", "npu", "cpu"].into_iter().find_map(first_on_device))
-        .unwrap_or(0);
-    let selected_device = models.get(index).map(selected_model_device);
-    let diagnostic = if let Some(explicit) = explicit_model {
-        Some(format!(
-            "configured model {explicit} is unavailable; rebuilt the complete profile for {}",
-            selected_device.unwrap_or("the available device")
-        ))
-    } else if let (Some(requested), Some(selected)) = (requested, selected_device) {
-        (requested != selected).then(|| {
-            format!(
-                "preferred device {requested} is unavailable; rebuilt the complete profile for {selected}"
-            )
-        })
-    } else {
-        None
-    };
-    (index, diagnostic)
-}
-
 fn selected_model_device(model: &u_forge_core::lemonade::SelectedModel) -> &'static str {
     u_forge_core::lemonade::selector::chat_device_slot(&model.recipe, model.backend.as_deref())
         .unwrap_or("cpu")
@@ -1513,11 +1290,7 @@ async fn provision_lemonade(
                 let preference = match lane_device {
                     Some(u_forge_core::LlamaCppDevice::Cpu) => vec!["cpu".to_string()],
                     Some(u_forge_core::LlamaCppDevice::Gpu) => {
-                        let mut preference = config.models.gpu_backend_preference(&session.catalog);
-                        if config.chat.retrieval_preference().is_none() {
-                            preference.push("cpu".to_string());
-                        }
-                        preference
+                        config.models.gpu_backend_preference(&session.catalog)
                     }
                     Some(u_forge_core::LlamaCppDevice::Disabled) => Vec::new(),
                     None => Vec::new(),
@@ -1594,6 +1367,7 @@ mod tests {
             }})),
             ..Default::default()
         };
+        catalog.set_devices_for_test(serde_json::json!({"cpu":{"available":true},"amd_npu":{"available":true,"family":"XDNA2"},"amd_gpu":[{"available":true,"family":"gfx1151"}]}));
         for (recipe, backend, id) in [
             ("llamacpp", "cpu", "old-pin"),
             ("loom", "hrx", "gemma-4-E4B-it-Loom"),
@@ -1610,6 +1384,7 @@ mod tests {
                 recipe: recipe.into(),
                 backend: backend.into(),
                 state: "installed".into(),
+                devices: vec![if backend == "cpu" { "cpu" } else { "amd_gpu" }.into()],
                 ..Default::default()
             });
         }
@@ -1635,9 +1410,18 @@ mod tests {
             (serde_json::json!({"cpu":{"available":true}}), "cpu", 0.8),
         ] {
             let mut other = catalog.clone();
-            other.amd_devices =
-                AmdDevices::from_system_info(&serde_json::json!({"devices":devices}));
+            let mut devices = devices;
+            devices["cpu"] = serde_json::json!({"available":true});
+            other.set_devices_for_test(devices);
             other.backends[0].backend = backend.into();
+            other.backends[0].devices = vec![
+                if backend == "cuda" {
+                    "nvidia_gpu"
+                } else {
+                    "cpu"
+                }
+                .into(),
+            ];
             let profile = activation(&other, &config);
             assert_eq!(profile.recipe, "llamacpp");
             assert_eq!(profile.backend.as_deref(), Some(backend));
@@ -1665,7 +1449,7 @@ mod tests {
                 .unwrap()
                 .diagnostics
                 .iter()
-                .any(|d| d.contains("not downloaded"))
+                .any(|d| d.contains("Performance"))
         );
         catalog.backends[1].state = "installable".into();
         assert_eq!(activation(&catalog, &config).model_id, "old-pin");
@@ -1695,9 +1479,11 @@ mod tests {
                     .unwrap()
                     .diagnostics
                     .iter()
-                    .any(|d| d
-                        .contains("Qwen4-35B-A3B-Gufo runs on gpu, not the preferred device cpu")
-                        && d.contains(&format!("using {id} on ")))
+                    .any(|d| d.contains(if cpu_available {
+                        "Pin conflicts with device"
+                    } else {
+                        "Preferred device unavailable"
+                    }))
             );
         }
     }
@@ -1709,23 +1495,6 @@ mod tests {
         let npu = selected("npu", "flm", None);
         let picker = picker_provider(&connection, Some(&npu), manager.clone()).unwrap();
         assert!(Arc::ptr_eq(&manager, picker.gpu.as_ref().unwrap()));
-    }
-
-    #[test]
-    fn preferred_device_selects_a_coherent_profile_and_reports_fallback() {
-        let models = vec![
-            selected("gpu", "llamacpp", Some("vulkan")),
-            selected("npu", "flm", None),
-            selected("cpu", "llamacpp", Some("cpu")),
-        ];
-        assert_eq!(
-            select_preferred_llm_index(&models, u_forge_core::ChatDevice::Npu, None).0,
-            1
-        );
-        let (index, diagnostic) =
-            select_preferred_llm_index(&models[..1], u_forge_core::ChatDevice::Npu, None);
-        assert_eq!(index, 0);
-        assert!(diagnostic.unwrap().contains("rebuilt the complete profile"));
     }
 
     #[test]
@@ -1748,20 +1517,5 @@ mod tests {
                 .temperature,
             Some(0.3)
         );
-    }
-
-    #[test]
-    fn hq_selection_never_suppresses_the_standard_embedding_provider() {
-        let mut standard = selected("standard", "llamacpp", Some("vulkan"));
-        standard.quality_tier = QualityTier::Standard;
-        let mut hq = selected("hq", "llamacpp", Some("vulkan"));
-        hq.quality_tier = QualityTier::High;
-
-        let models = [hq, standard];
-        let selected = standard_embedding_models(&models)
-            .map(|model| model.model_id.as_str())
-            .collect::<Vec<_>>();
-
-        assert_eq!(selected, ["standard"]);
     }
 }

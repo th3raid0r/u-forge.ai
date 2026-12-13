@@ -1,3 +1,4 @@
+use gpui::Focusable;
 use std::{rc::Rc, time::Instant};
 
 use gpui::{
@@ -148,7 +149,7 @@ impl Render for AppView {
 
         let file_menu_open = self.file_menu_open;
         let view_menu_open = self.view_menu_open;
-        let setup_open = self.setup_open;
+
         let sidebar_open = self.dock_state.is_open(DockPosition::Left);
         let sidebar_tab = self.dock_state.active_panel(DockPosition::Left);
         let right_panel_open = self.dock_state.is_open(DockPosition::Right);
@@ -224,16 +225,10 @@ impl Render for AppView {
                     }))
                 },
             )
-            .on_action(cx.listener(|this, _: &OpenLemonadeSetup, _window, cx| {
-                if this.uses_cpu_routing() {
-                    this.open_settings(_window, cx);
-                    return;
-                }
+            .on_action(cx.listener(|this, _: &OpenLemonadeSetup, window, cx| {
                 this.world_setup = None;
                 this._world_setup_subs.clear();
-                this.setup_open = true;
-                this.do_refresh_lemonade_setup(true, cx);
-                cx.notify();
+                this.open_backend_settings(window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_settings(window, cx);
@@ -685,8 +680,7 @@ impl Render for AppView {
                 // Settings is active so graph viewport state is preserved.
                 let active_canvas_view = self.active_world_canvas_view;
                 let open_connections = handle.clone();
-                let open_settings = handle.clone();
-                let close_settings_tab = handle.clone();
+
                 let connections_active = active_canvas_view == WorldCanvasViewId::Connections;
                 let connections_tab = div()
                     .id("connections-tab")
@@ -719,71 +713,98 @@ impl Render for AppView {
                             .ok();
                     })
                     .child(WorldCanvasViewId::Connections.title());
-                let settings_active = active_canvas_view == WorldCanvasViewId::Settings;
-                let settings_dirty = self
-                    .settings_view
-                    .as_ref()
-                    .is_some_and(|settings| settings.read(cx).is_dirty());
-                let settings_close = IconButton::new(
-                    "settings-tab-close",
-                    IconName::TabClose,
-                    if settings_dirty {
-                        "Close Settings — unsaved changes will require confirmation"
+                let preferences_tab = |backend: bool| {
+                    let open_settings = handle.clone();
+                    let close_settings_tab = handle.clone();
+                    let page = if backend {
+                        WorldCanvasViewId::BackendSettings
                     } else {
-                        "Close Settings"
-                    },
-                )
-                .on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    close_settings_tab
-                        .update(cx, |view, cx| view.request_close_settings(window, cx))
-                        .ok();
-                });
-                let settings_tab = div()
-                    .id("settings-tab")
-                    .flex()
-                    .flex_row()
-                    .flex_none()
-                    .items_center()
-                    .h_full()
-                    .px(px(theme.metrics.space_4))
-                    .gap(px(theme.metrics.space_2))
-                    .text_size(theme.typography.body)
-                    .text_color(if settings_active {
-                        theme.colors.text
-                    } else {
-                        theme.colors.text_muted
-                    })
-                    .bg(if settings_active {
-                        theme.colors.app_surface
-                    } else {
-                        theme.colors.panel_surface
-                    })
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(theme.colors.selected))
-                    .when(settings_active, |tab| {
-                        tab.border_b_2().border_color(if settings_dirty {
-                            theme.colors.warning
+                        WorldCanvasViewId::Settings
+                    };
+                    let settings_active = active_canvas_view == page;
+                    let settings_dirty = self
+                        .settings_view
+                        .as_ref()
+                        .is_some_and(|settings| settings.read(cx).dirty_for(backend));
+                    let settings_close = IconButton::new(
+                        if backend {
+                            "backend-tab-close"
                         } else {
-                            theme.colors.accent
-                        })
-                    })
-                    .tooltip(Tooltip::text("Configure u-forge"))
+                            "settings-tab-close"
+                        },
+                        IconName::TabClose,
+                        if settings_dirty {
+                            "Close Settings — unsaved changes will require confirmation"
+                        } else {
+                            "Close Settings"
+                        },
+                    )
                     .on_click(move |_, window, cx| {
-                        open_settings
-                            .update(cx, |view, cx| view.open_settings(window, cx))
+                        cx.stop_propagation();
+                        close_settings_tab
+                            .update(cx, |view, cx| {
+                                view.select_preferences(backend, cx);
+                                view.request_close_settings(window, cx)
+                            })
                             .ok();
-                    })
-                    .child(WorldCanvasViewId::Settings.title())
-                    .when(settings_dirty, |tab| {
-                        tab.child(
-                            div()
-                                .size(px(theme.metrics.space_3))
-                                .rounded_full()
-                                .bg(theme.colors.warning),
-                        )
-                    })
-                    .child(settings_close);
+                    });
+                    div()
+                        .id(if backend {
+                            "backend-tab"
+                        } else {
+                            "settings-tab"
+                        })
+                        .debug_selector(move || {
+                            if backend {
+                                "backend-tab".into()
+                            } else {
+                                "settings-tab".into()
+                            }
+                        })
+                        .flex()
+                        .flex_row()
+                        .flex_none()
+                        .items_center()
+                        .h_full()
+                        .px(px(theme.metrics.space_4))
+                        .gap(px(theme.metrics.space_2))
+                        .text_size(theme.typography.body)
+                        .text_color(if settings_active {
+                            theme.colors.text
+                        } else {
+                            theme.colors.text_muted
+                        })
+                        .bg(if settings_active {
+                            theme.colors.app_surface
+                        } else {
+                            theme.colors.panel_surface
+                        })
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(theme.colors.selected))
+                        .when(settings_active, |tab| {
+                            tab.border_b_2().border_color(if settings_dirty {
+                                theme.colors.warning
+                            } else {
+                                theme.colors.accent
+                            })
+                        })
+                        .tooltip(Tooltip::text(page.title()))
+                        .on_click(move |_, window, cx| {
+                            open_settings
+                                .update(cx, |view, cx| view.open_preferences(backend, window, cx))
+                                .ok();
+                        })
+                        .child(page.title())
+                        .when(settings_dirty, |tab| {
+                            tab.child(
+                                div()
+                                    .size(px(theme.metrics.space_3))
+                                    .rounded_full()
+                                    .bg(theme.colors.warning),
+                            )
+                        })
+                        .child(settings_close)
+                };
                 let mut graph_pane = div()
                     .id("world-canvas")
                     .flex()
@@ -802,7 +823,10 @@ impl Render for AppView {
                             .border_b_1()
                             .border_color(theme.colors.border_subtle)
                             .child(connections_tab)
-                            .when(self.settings_view.is_some(), |bar| bar.child(settings_tab)),
+                            .when(self.application_tab, |bar| {
+                                bar.child(preferences_tab(false))
+                            })
+                            .when(self.backend_tab, |bar| bar.child(preferences_tab(true))),
                     )
                     .child({
                         let mut views = div().relative().min_h_0().overflow_hidden().child(
@@ -823,16 +847,28 @@ impl Render for AppView {
                                 .overflow_hidden()
                                 .child(self.graph_canvas.clone()),
                         );
-                        if active_canvas_view == WorldCanvasViewId::Settings
-                            && let Some(settings) = &self.settings_view
-                        {
+                        if !connections_active && let Some(settings) = &self.settings_view {
                             views = views.child(
                                 div()
                                     .absolute()
                                     .top_0()
                                     .left_0()
                                     .size_full()
-                                    .child(settings.clone()),
+                                    .when(
+                                        self.setup_open
+                                            && active_canvas_view
+                                                == WorldCanvasViewId::BackendSettings,
+                                        |v| {
+                                            v.track_focus(&settings.read(cx).focus_handle(cx))
+                                                .child(self.setup_panel.clone())
+                                        },
+                                    )
+                                    .when(
+                                        !self.setup_open
+                                            || active_canvas_view
+                                                != WorldCanvasViewId::BackendSettings,
+                                        |v| v.child(settings.clone()),
+                                    ),
                             );
                         }
                         views.style().flex_grow = Some(1.0);
@@ -1189,8 +1225,6 @@ impl Render for AppView {
             .when(self.confirmation.is_some(), |root| {
                 root.child(self.confirmation.as_ref().unwrap().clone())
             })
-            // ── Reopenable Lemonade setup ───────────────────────────────────
-            .when(setup_open, |root| root.child(self.setup_panel.clone()))
             // ── Fresh-world schema/data setup ───────────────────────────────
             .when(self.world_setup.is_some(), |root| {
                 root.child(self.world_setup.as_ref().unwrap().clone())

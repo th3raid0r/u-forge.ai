@@ -26,8 +26,8 @@ use u_forge_core::{
     lemonade::{
         Capability, EmbeddedLemonade, GpuResourceManager, LemonadeChatProvider, LemonadeConnection,
         LemonadeManagement, LemonadeOwnership, LemonadeRuntime, LemonadeServerCatalog,
-        ManagementEventKind, ManagementProgressEvent, ModelSelector, ProviderFactory, QualityTier,
-        SetupRole, chat_component_state, chat_selection::ChatProfiles, component_state,
+        ManagementEventKind, ManagementProgressEvent, ModelSelector, ProviderFactory, SetupRole,
+        chat_component_state, chat_selection::ChatProfiles, component_state,
         initial_setup_components, resolve_runtime_connection, select_setup_backend,
     },
     queue::{CancellationToken, InferenceQueueBuilder},
@@ -214,6 +214,8 @@ pub struct AppView {
     pub(crate) menu_anchors: Rc<Cell<[Point<Pixels>; 2]>>,
     pub(crate) window_control_focus: WindowControlFocusHandles,
     pub(crate) setup_open: bool,
+    backend_tab: bool,
+    application_tab: bool,
     pub(crate) world_setup: Option<Entity<WorldSetupModal>>,
     _world_setup_subs: Vec<Subscription>,
     pub(crate) active_world_canvas_view: WorldCanvasViewId,
@@ -528,12 +530,10 @@ impl AppView {
         // Compare observations as they were published. A refresh may itself
         // age out before retrieval finishes; that isn't a change of profile.
         let config = &self.state.app_config;
-        self.state.catalog_chat_profile = config.chat.routing_preference.and_then(|mode| {
-            ChatProfiles::from_catalog(&catalog, config)
-                .resolve(mode, &config.chat)
-                .profile
-                .cloned()
-        });
+        self.state.catalog_chat_profile = ChatProfiles::from_catalog(&catalog, config)
+            .resolve(config.chat.mode(), &config.chat)
+            .profile
+            .cloned();
         self.state.lemonade_catalog = Some(catalog.clone());
         self.sync_chat_catalog(cx);
         catalog
@@ -546,6 +546,26 @@ impl AppView {
     }
 
     pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_preferences(self.uses_cpu_routing(), window, cx);
+    }
+
+    pub(crate) fn open_backend_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_preferences(true, window, cx);
+    }
+
+    fn open_preferences(&mut self, backend: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.remember_current_region_focus(window, cx);
+        self.select_preferences(backend, cx);
+        let focus = self
+            .settings_view
+            .as_ref()
+            .unwrap()
+            .read(cx)
+            .focus_handle(cx);
+        window.defer(cx, move |window, cx| focus.focus(window, cx));
+    }
+
+    fn select_preferences(&mut self, backend: bool, cx: &mut Context<Self>) {
         if self.settings_view.is_none() {
             let settings = cx.new(|cx| {
                 let mut settings = SettingsView::new(self.saved_settings().clone(), None, cx);
@@ -578,18 +598,37 @@ impl AppView {
             let refresh = cx.subscribe(&settings, |this, settings, _: &RefreshChatProfiles, cx| {
                 this.refresh_chat_profiles(settings, cx);
             });
+            let setup = cx.subscribe(
+                &settings,
+                |this, settings, _: &crate::settings_view::ShowBackendSetup, cx| {
+                    let config = settings.read(cx).candidate(this.saved_settings(), true);
+                    this.setup_panel.update(cx, |panel, cx| {
+                        panel.set_profile(config);
+                        cx.notify()
+                    });
+                    this.setup_open = true;
+                    cx.notify();
+                },
+            );
+            let changed = cx.observe(&settings, |_, _, cx| cx.notify());
             self.settings_view = Some(settings);
-            self._settings_subs = vec![saved, rebuild, refresh];
+            self._settings_subs = vec![saved, rebuild, refresh, setup, changed];
         }
-        self.remember_current_region_focus(window, cx);
-        self.active_world_canvas_view = WorldCanvasViewId::Settings;
-        let focus = self
-            .settings_view
+        self.backend_tab |= backend;
+        self.application_tab |= !backend;
+        self.active_world_canvas_view = if backend {
+            WorldCanvasViewId::BackendSettings
+        } else {
+            WorldCanvasViewId::Settings
+        };
+        self.settings_view
             .as_ref()
-            .expect("settings entity was just created")
-            .read(cx)
-            .focus_handle(cx);
-        window.defer(cx, move |window, cx| focus.focus(window, cx));
+            .unwrap()
+            .update(cx, |settings, cx| {
+                if settings.backend != backend {
+                    settings.status_for_navigation(backend, cx);
+                }
+            });
         cx.notify();
     }
 
@@ -603,9 +642,26 @@ impl AppView {
     }
 
     fn close_settings_now(&mut self, cx: &mut Context<Self>) {
-        self.settings_view = None;
-        self._settings_subs.clear();
+        if let Some(settings) = &self.settings_view {
+            if settings.read(cx).backend {
+                self.backend_tab = false;
+                self.setup_open = false;
+            } else {
+                self.application_tab = false;
+            }
+            if self.backend_tab || self.application_tab {
+                settings.update(cx, |settings, cx| {
+                    settings.discard(self.saved_settings(), cx)
+                });
+            } else {
+                self.settings_view = None;
+                self._settings_subs.clear();
+            }
+        }
         self.active_world_canvas_view = WorldCanvasViewId::Connections;
+        if !self.state.schema_loaded && !self.backend_tab {
+            self.open_world_setup(cx);
+        }
         cx.notify();
     }
 
@@ -626,7 +682,10 @@ impl AppView {
         let modal = cx.new(|cx| {
             ConfirmationModal::new(
                 "Save settings before closing?".to_string(),
-                "The Settings tab has unsaved changes.".to_string(),
+                format!(
+                    "{} has unsaved changes.",
+                    self.active_world_canvas_view.title()
+                ),
                 "Save Settings".to_string(),
                 return_focus,
                 cx,
@@ -728,8 +787,11 @@ impl AppView {
         let Some(settings) = self.settings_view.clone() else {
             return;
         };
+        let backend = settings.read(cx).backend;
         let validation = if self.chat_panel.read(cx).has_active_run() {
             Err("Wait for the active chat to finish before saving Settings.")
+        } else if !backend {
+            Ok(())
         } else {
             settings
                 .read(cx)
@@ -739,7 +801,7 @@ impl AppView {
             settings.update(cx, |view, cx| view.set_error(error.into(), cx));
             return;
         }
-        let mut next_config = settings.read(cx).draft();
+        let mut next_config = settings.read(cx).candidate(self.saved_settings(), backend);
         next_config.source_path = self.state.app_config.source_path.clone();
         if next_config.lemonade.max_loaded_models == 0 {
             settings.update(cx, |settings, cx| {
@@ -766,12 +828,8 @@ impl AppView {
                 .lemonade_connection
                 .as_ref()
                 .is_some_and(|connection| connection.ownership() == LemonadeOwnership::External);
-        // Until ordinary admission owns the entire live transition, never
-        // mix a manual preference (or its rollback) with an older generation.
-        // Keep the *whole* inference draft together, even on a second Save.
-        let defer_inference = self.saved_for_restart.is_some()
-            || self.state.app_config.chat.routing_preference.is_some()
-            || next_config.chat.routing_preference.is_some();
+        // A new policy must never be paired with a running queue or stream.
+        let defer_inference = backend || self.saved_for_restart.is_some() || restart_required;
         match self.saved_settings().persist_settings(&next_config) {
             Ok(path) => {
                 self.ui_font_size = next_config.ui.font_size.clamp(10.0, 28.0);
@@ -790,16 +848,14 @@ impl AppView {
                 self.state.schema_dir = next_config.data.schema_dir.clone();
                 if defer_inference {
                     self.saved_for_restart = Some(next_config.clone());
-                    let active = Arc::make_mut(&mut self.state.app_config);
-                    active.data = next_config.data.clone();
-                    active.ui = next_config.ui.clone();
-                } else {
-                    let active = Arc::new(next_config.clone());
-                    self.state.apply_inference_config(active.clone());
-                    self.sync_world_setup_readiness(cx);
-                    self.search_panel
-                        .update(cx, |panel, _cx| panel.set_app_config(active));
                 }
+                let active = Arc::make_mut(&mut self.state.app_config);
+                let db = active.storage.db_path.clone();
+                crate::settings_view::copy_application(active, &next_config);
+                active.storage.db_path = db;
+                self.search_panel.update(cx, |panel, _| {
+                    panel.set_app_config(self.state.app_config.clone())
+                });
                 self.refresh_native_menus(cx);
                 let mut message = if external_lemonade_limit_changed {
                     format!(
@@ -829,9 +885,6 @@ impl AppView {
                 });
                 if close_after_save {
                     self.close_settings_now(cx);
-                }
-                if !defer_inference {
-                    self.reconfigure_lemonade(cx);
                 }
             }
             Err(error) => {
@@ -1278,6 +1331,15 @@ impl AppView {
                 this.do_control_lemonade_download(request.clone(), cx);
             },
         );
+        let setup_edited = cx.subscribe(
+            &setup_panel,
+            |this: &mut Self, panel, _: &crate::setup_panel::SetupEdited, cx| {
+                if let Some(settings) = &this.settings_view {
+                    let (config, hq) = panel.read(cx).profile();
+                    settings.update(cx, |settings, cx| settings.setup_edited(&config, hq, cx));
+                }
+            },
+        );
         let setup_closed = cx.subscribe(
             &setup_panel,
             |this: &mut Self, _panel, _event: &SetupClosed, cx| {
@@ -1357,6 +1419,8 @@ impl AppView {
                 close: cx.focus_handle(),
             },
             setup_open: false,
+            backend_tab: false,
+            application_tab: false,
             world_setup: None,
             _world_setup_subs: vec![],
             active_world_canvas_view: WorldCanvasViewId::Connections,
@@ -1391,6 +1455,7 @@ impl AppView {
                 setup_backend_install,
                 setup_download,
                 setup_closed,
+                setup_edited,
             ],
             _app_quit_sub: app_quit_sub,
             lemonade_signal: None,
@@ -1906,19 +1971,7 @@ impl AppView {
     fn world_import_ready(&self) -> bool {
         // Import commits authored data and FTS independently of indexing.
         // A deliberately absent queue must not look like an endless download.
-        if self.state.app_config.chat.retrieval_preference().is_some() {
-            return true;
-        }
-        self.state
-            .inference_queue
-            .as_ref()
-            .is_some_and(|queue| queue.has_embedding())
-            && (!self.state.app_config.embedding.high_quality_embedding
-                || self
-                    .state
-                    .hq_queue
-                    .as_ref()
-                    .is_some_and(|queue| queue.has_embedding()))
+        true
     }
 
     fn sync_world_setup_readiness(&mut self, cx: &mut Context<Self>) {

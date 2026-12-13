@@ -10,8 +10,7 @@ use u_forge_core::{
 
 use crate::ui::{components::Button, theme::UiTheme};
 
-const CHOICES: [(RoutingMode, &str); 3] = [
-    (RoutingMode::Legacy, "settings-routing-legacy"),
+const CHOICES: [(RoutingMode, &str); 2] = [
     (RoutingMode::Performance, "settings-routing-performance"),
     (RoutingMode::PowerSaver, "settings-routing-saver"),
 ];
@@ -33,11 +32,7 @@ pub(super) fn section_for(
     let persistent = saved_mode.is_some();
     let buttons = CHOICES.map(|(mode, id)| {
         let request = request.clone();
-        let label = if persistent && mode == RoutingMode::Legacy {
-            "Remove opt-in on restart"
-        } else {
-            mode_label(mode)
-        };
+        let label = mode_label(mode);
         div().debug_selector(move || id.to_owned()).child(
             Button::new(id, label)
                 .selected(status.requested == mode)
@@ -57,11 +52,19 @@ pub(super) fn section_for(
                     .text_size(theme.typography.body)
                     .child("Inference routing"),
             )
-            .child(div().text_color(theme.colors.text_muted).child(if persistent {
-                "Chat only · changes save automatically after active work drains. Both modes select the same verified CPU profile. Removing the opt-in restores ordinary routing only after restart.".to_string()
-            } else {
-                format!("{} only · changes apply for this session, without Save Settings.", operation_label(status.operation))
-            }))
+            .child(
+                div()
+                    .text_color(theme.colors.text_muted)
+                    .child(if persistent {
+                        "Saved after active work drains. Both modes use the verified CPU profile."
+                            .to_string()
+                    } else {
+                        format!(
+                            "{} only · changes apply for this session, without Save Settings.",
+                            operation_label(status.operation)
+                        )
+                    }),
+            )
             .child(
                 div()
                     .flex()
@@ -84,7 +87,7 @@ pub(super) fn section_for(
 
 fn mode_label(mode: RoutingMode) -> &'static str {
     match mode {
-        RoutingMode::Legacy => "Existing preference (Legacy)",
+        RoutingMode::Legacy => "Previous selection",
         RoutingMode::Performance => "Performance",
         RoutingMode::PowerSaver => "Power saver",
     }
