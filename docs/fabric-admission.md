@@ -102,6 +102,24 @@ this slice. Without proof, cutover callers must fail closed/degrade, not use
 an external health or residency snapshot, proxy EOF, disconnect, or elapsed
 time as a substitute. The included barriers use mock exchanges only.
 
+## Staged direct-chat adapter (#113)
+
+Do not switch just the desktop direct-chat button to admission. The profile
+picker, startup activation, eager queue construction and queued generation can
+still touch the same runtime; Rig, embedding, rerank and speech are other
+unadmitted entrants. The direct HTTP adapter must be exercised in isolation
+before those callers switch together or are excluded by construction.
+
+For the app's pinned router, [Lemonade 2026.50.10 at `25e9884`](https://github.com/lemonade-sdk/lemonade/tree/25e9884683b17591bf9c3c55cecde5b3dab16adc),
+[`/load` for a concrete model](https://github.com/lemonade-sdk/lemonade/blob/25e9884683b17591bf9c3c55cecde5b3dab16adc/src/cpp/server/routes/lemonade/load/load.cpp#L292-L308)
+returns its success JSON after the synchronous router load. In contrast,
+[the SSE proxy](https://github.com/lemonade-sdk/lemonade/blob/25e9884683b17591bf9c3c55cecde5b3dab16adc/src/cpp/server/streaming_proxy.cpp#L315-L452)
+can terminate HTTP framing on error and can synthesize `[DONE]` after a clean
+upstream transfer. Neither HTTP success/EOF nor the sentinel alone establishes
+successful inference. Disconnect can abort forwarding without acknowledging
+engine stop. The route must validate terminal choice data, the protocol end
+marker and HTTP framing; all ambiguous failures must remain fenced.
+
 ## Added-stream-stall policy
 
 The 25 ms per-operation and 50 ms semantic-plus-rerank limits are estimates
