@@ -7,7 +7,7 @@ use gpui::{
     prelude::*, px, rgb, rgba,
 };
 use u_forge_core::{
-    AppConfig, ChatConfig, ChatDevice, LlamaCppDevice, ReasoningControl,
+    AppConfig, ChatDevice, LlamaCppDevice, ReasoningControl,
     lemonade::{
         BackendState, DownloadAction, LemonadeOwnership, LemonadeServerCatalog,
         ManagementEventKind, ManagementProgressEvent, SetupComponentState, SetupRole,
@@ -275,6 +275,54 @@ impl SetupRoles {
     }
 }
 
+/// Use the same evidence for provisioning as for startup. A model that
+/// isn't runnable yet can only be provisioned by explicit pin, never as a
+/// speculative automatic fallback. This returns a backend, not a load.
+pub(crate) fn manual_setup_backend(
+    config: &AppConfig,
+    catalog: &LemonadeServerCatalog,
+    model: &str,
+) -> anyhow::Result<Option<String>> {
+    use u_forge_core::{
+        lemonade::chat_selection::ChatProfiles, routing_policy::ManualRoutingPreference,
+    };
+    let chat = &config.chat;
+    let Some(mode) = chat.routing_preference else {
+        return Ok(None);
+    };
+    let profiles = ChatProfiles::from_catalog(catalog, config);
+    if let Some(profile) = profiles
+        .resolve(mode, chat)
+        .profile
+        .filter(|p| p.model == model)
+    {
+        return Ok(Some(profile.backend().to_owned()));
+    }
+    anyhow::ensure!(
+        chat.active_device_config().model.as_deref() == Some(model),
+        "Automatic chat choice changed. Recheck before provisioning."
+    );
+    if mode == ManualRoutingPreference::PowerSaver {
+        // Consent to download a missing pinned GGUF is not consent to
+        // install a GPU backend. FLM has its own NPU backend.
+        anyhow::ensure!(
+            chat.preferred_device != ChatDevice::Gpu,
+            "Power saver excludes the requested GPU. Choose Auto, NPU or CPU."
+        );
+        let recipe = catalog
+            .models
+            .iter()
+            .find(|m| m.id == model)
+            .map(|m| m.recipe.as_str());
+        return match recipe {
+            Some("llamacpp") => Ok(Some("cpu".into())),
+            Some("flm") => Ok(Some("npu".into())),
+            _ => anyhow::bail!("This model has no Power saver route. Choose a CPU or NPU model."),
+        };
+    }
+    Ok(None)
+}
+
 pub(crate) struct SetupPanel {
     ownership: LemonadeOwnership,
     catalog: LemonadeServerCatalog,
@@ -284,7 +332,8 @@ pub(crate) struct SetupPanel {
     component_rows: Vec<ComponentRow>,
     chat_models: Vec<ChatChoice>,
     selected_chat: Option<usize>,
-    chat: ChatConfig,
+    resolved_chat: Option<u_forge_core::lemonade::chat_selection::ChatProfile>,
+    config: AppConfig,
     chat_diagnostic: Option<String>,
     show_advanced_models: bool,
     chat_dropdown_open: bool,
@@ -327,7 +376,8 @@ impl SetupPanel {
             component_rows,
             chat_models: Vec::new(),
             selected_chat: None,
-            chat: config.chat.clone(),
+            resolved_chat: None,
+            config: config.clone(),
             chat_diagnostic: None,
             show_advanced_models: false,
             chat_dropdown_open: false,
@@ -364,7 +414,13 @@ impl SetupPanel {
             .validate_hq_request(self.high_quality_embedding)
             .is_ok()
             && self.selected_model().is_some_and(|model| {
-                model.downloaded && recipe_has_ready_backend(&self.catalog, &model.recipe)
+                if self.config.chat.routing_preference.is_some() {
+                    self.resolved_chat
+                        .as_ref()
+                        .is_some_and(|profile| profile.model == model.id)
+                } else {
+                    model.downloaded && recipe_has_ready_backend(&self.catalog, &model.recipe)
+                }
             })
             && self
                 .component_rows
@@ -385,45 +441,78 @@ impl SetupPanel {
     }
 
     fn refresh_chat_choice(&mut self) {
-        use u_forge_core::lemonade::chat_selection::{ChatPhase, recommend_chat};
-        self.chat_models = ChatChoice::from_catalog(&self.catalog, &self.chat.preferred_device);
-        let choices = &self.chat_models;
-        let pin = self.chat.active_device_config().model.as_deref();
-        let recommendation = recommend_chat(
-            &self.catalog,
-            ChatPhase::Setup,
-            &self.chat.preferred_device,
-            pin,
-        );
-        self.chat_diagnostic = recommendation.diagnostic;
-        self.selected_chat = if let Some(id) = pin {
-            let found = choices.iter().position(|m| m.id == id);
-            if found.is_none() {
-                self.chat_diagnostic = Some(format!(
-                    "Configured model {id} is unavailable for {}. Recheck, change device or select a replacement to continue.",
-                    device_text(&self.chat.preferred_device)
-                ));
-            }
-            found
-        } else {
-            choices
+        use u_forge_core::lemonade::chat_selection::{ChatPhase, ChatProfiles, recommend_chat};
+        let chat = &self.config.chat;
+        let pin = chat.active_device_config().model.as_deref();
+        self.chat_models = ChatChoice::from_catalog(&self.catalog, &chat.preferred_device);
+        if let Some(mode) = chat.routing_preference {
+            let profiles = ChatProfiles::from_catalog(&self.catalog, &self.config);
+            let selection = profiles.resolve(mode, chat);
+            let eligible = selection.profile;
+            self.resolved_chat = eligible.cloned();
+            // A different available fallback can run without changing the
+            // profile. Never turn it into consent to provision over a pin.
+            let target = pin.or_else(|| eligible.map(|profile| profile.model.as_str()));
+            self.selected_chat = self
+                .chat_models
                 .iter()
-                .position(|m| Some(m.id.as_str()) == recommendation.model)
-                .or_else(|| {
-                    choices
-                        .iter()
-                        .enumerate()
-                        .min_by_key(|(_, m)| {
-                            (
-                                // Non-default AMD models remain available for explicit picking.
-                                matches!(m.recipe.as_str(), "gufo" | "loom"),
-                                !m.is_recommended(),
-                                !m.downloaded,
-                            )
-                        })
-                        .map(|(i, _)| i)
-                })
-        };
+                .position(|m| Some(m.id.as_str()) == target);
+            let mut diagnostic = match eligible {
+                Some(profile) => format!(
+                    "{} · catalog choice: {} on {}. {}",
+                    mode.label(),
+                    profile.model,
+                    if profile.class == u_forge_core::routing_policy::RouteClass::GpuWithXdna {
+                        "GPU + XDNA NPU"
+                    } else {
+                        device_text(&profile.device())
+                    },
+                    selection.reason
+                ),
+                None => format!("{} · {}", mode.label(), selection.reason),
+            };
+            if pin.is_some() && self.selected_chat.is_none() {
+                diagnostic.push_str(
+                    " Saved pin unavailable. Recheck or explicitly choose a replacement.",
+                );
+            } else if self.selected_chat.is_none() {
+                diagnostic.push_str(" Choose a model to provision, or change modes in Settings.");
+            }
+            self.chat_diagnostic = Some(diagnostic);
+        } else {
+            let choices = &self.chat_models;
+            let recommendation =
+                recommend_chat(&self.catalog, ChatPhase::Setup, &chat.preferred_device, pin);
+            self.chat_diagnostic = recommendation.diagnostic;
+            self.selected_chat = if let Some(id) = pin {
+                let found = choices.iter().position(|m| m.id == id);
+                if found.is_none() {
+                    self.chat_diagnostic = Some(format!(
+                        "Configured model {id} is unavailable for {}. Recheck, change device or select a replacement to continue.",
+                        device_text(&chat.preferred_device)
+                    ));
+                }
+                found
+            } else {
+                choices
+                    .iter()
+                    .position(|m| Some(m.id.as_str()) == recommendation.model)
+                    .or_else(|| {
+                        choices
+                            .iter()
+                            .enumerate()
+                            .min_by_key(|(_, m)| {
+                                (
+                                    // Non-default AMD models remain available for explicit picking.
+                                    matches!(m.recipe.as_str(), "gufo" | "loom"),
+                                    !m.is_recommended(),
+                                    !m.downloaded,
+                                )
+                            })
+                            .map(|(i, _)| i)
+                    })
+            };
+        }
         if self.selected_model().is_some_and(|m| !m.is_recommended()) {
             self.show_advanced_models = true;
         }
@@ -459,7 +548,7 @@ impl SetupPanel {
     }
 
     fn cycle_device(&mut self) {
-        self.chat.preferred_device = match self.chat.preferred_device {
+        self.config.chat.preferred_device = match self.config.chat.preferred_device {
             ChatDevice::Auto => ChatDevice::Gpu,
             ChatDevice::Gpu => ChatDevice::Npu,
             ChatDevice::Npu => ChatDevice::Cpu,
@@ -470,7 +559,8 @@ impl SetupPanel {
     }
 
     fn choose_model(&mut self, index: usize) {
-        self.chat.active_device_config_mut().model = Some(self.chat_models[index].id.clone());
+        self.config.chat.active_device_config_mut().model =
+            Some(self.chat_models[index].id.clone());
         self.refresh_chat_choice();
         self.chat_dropdown_open = false;
         self.pending_confirmation = None;
@@ -486,6 +576,24 @@ impl SetupPanel {
         false
     }
 
+    pub(crate) fn validate_manual_choice(
+        &self,
+        catalog: &LemonadeServerCatalog,
+    ) -> Result<(), String> {
+        if let Some(mode) = self.config.chat.routing_preference {
+            let current = u_forge_core::lemonade::chat_selection::ChatProfiles::from_catalog(
+                catalog,
+                &self.config,
+            );
+            if self.catalog.base_url != catalog.base_url
+                || current.resolve(mode, &self.config.chat).profile != self.resolved_chat.as_ref()
+            {
+                return Err("Chat choices changed or expired. Recheck before saving Setup.".into());
+            }
+        }
+        Ok(())
+    }
+
     fn setup_request(&mut self) -> Result<SetupRequested, String> {
         let model = self
             .selected_model()
@@ -496,15 +604,18 @@ impl SetupPanel {
             })?
             .id
             .clone();
+        self.validate_manual_choice(&self.catalog)?;
+        manual_setup_backend(&self.config, &self.catalog, &model)
+            .map_err(|error| error.to_string())?;
         if !self.confirm_action(ExternalAction::Provision) {
             return Err("External management will install backends and download models. Click again to confirm this action.".into());
         }
         Ok(SetupRequested {
             chat_model: model,
-            chat_pin: self.chat.active_device_config().model.clone(),
+            chat_pin: self.config.chat.active_device_config().model.clone(),
             high_quality_embedding: self.high_quality_embedding,
-            preferred_device: self.chat.preferred_device.clone(),
-            reasoning_control: self.chat.reasoning_control,
+            preferred_device: self.config.chat.preferred_device.clone(),
+            reasoning_control: self.config.chat.reasoning_control,
             confirmed_external: true,
         })
     }
@@ -1092,7 +1203,8 @@ impl Render for SetupPanel {
             .selected_model()
             .map(chat_choice_label)
             .unwrap_or_else(|| {
-                self.chat
+                self.config
+                    .chat
                     .active_device_config()
                     .model
                     .as_ref()
@@ -1258,6 +1370,8 @@ impl Render for SetupPanel {
             "Next"
         } else if self.pending_confirmation == Some(ExternalAction::Provision) {
             "Confirm external provisioning"
+        } else if self.config.chat.routing_preference.is_some() {
+            "Save for restart"
         } else if self.has_schema {
             "Save"
         } else {
@@ -1369,6 +1483,9 @@ impl Render for SetupPanel {
             .min_h_0()
             .gap(px(12.0))
             .child("2 of 2 · Models and configuration")
+            .when(self.config.chat.routing_preference.is_some(), |panel| {
+                panel.child("Manual chat policy · Setup provisions downloads, not a live switch. Restart to apply. Change modes in Settings.")
+            })
             .child(components)
             .child(div().h(px(1.0)).bg(rgb(0x45475a)))
             .child(
@@ -1479,7 +1596,7 @@ impl Render for SetupPanel {
                                     cx.notify();
                                 }),
                             )
-                            .child(device_text(&self.chat.preferred_device)),
+                            .child(device_text(&self.config.chat.preferred_device)),
                     ),
             )
             .child(
@@ -1495,7 +1612,7 @@ impl Render for SetupPanel {
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| {
-                                    this.chat.reasoning_control = match this.chat.reasoning_control
+                                    this.config.chat.reasoning_control = match this.config.chat.reasoning_control
                                     {
                                         ReasoningControl::Request => ReasoningControl::Reload,
                                         ReasoningControl::Reload => ReasoningControl::Request,
@@ -1504,7 +1621,7 @@ impl Render for SetupPanel {
                                     cx.notify();
                                 }),
                             )
-                            .child(match self.chat.reasoning_control {
+                            .child(match self.config.chat.reasoning_control {
                                 ReasoningControl::Request => "Request",
                                 ReasoningControl::Reload => "Reload fallback",
                             }),
@@ -1691,6 +1808,65 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn manual_setup_follows_downloaded_routes_without_pinning_fallbacks() {
+        use u_forge_core::routing_policy::ManualRoutingPreference::{Performance, PowerSaver};
+        let server = crate::startup_tests::FakeLemonade::configured();
+        server.respond(
+            "/v1/system-info",
+            Some(serde_json::json!({
+                "devices": {"cpu": {"available": true}, "nvidia_gpu": [{"available": true}]},
+                "recipes": {"llamacpp": {"backends": {
+                    "cpu": {"state": "installed", "devices": ["cpu"]},
+                    "cuda": {"state": "installed", "devices": ["nvidia_gpu"]}
+                }}}
+            })),
+        );
+        let catalog = LemonadeServerCatalog::discover_with_connection(server.connection())
+            .await
+            .unwrap();
+        let mut config = AppConfig::default();
+        config.initialize_hardware_profile(&catalog);
+        for (mode, backend) in [(Performance, "cuda"), (PowerSaver, "cpu")] {
+            config.chat.routing_preference = Some(mode);
+            let mut panel = SetupPanel::new(LemonadeOwnership::Embedded, &catalog, &config);
+            let request = panel.setup_request().unwrap();
+            assert_eq!(request.chat_model, "Gemma-4-E4B-it-GGUF");
+            assert_eq!(request.preferred_device, ChatDevice::Auto);
+            assert_eq!(request.chat_pin, None);
+            assert_eq!(
+                manual_setup_backend(&config, &catalog, &request.chat_model)
+                    .unwrap()
+                    .as_deref(),
+                Some(backend)
+            );
+            let mut changed = catalog.clone();
+            changed
+                .models
+                .iter_mut()
+                .find(|m| m.id == request.chat_model)
+                .unwrap()
+                .checkpoint
+                .push_str("-new");
+            assert!(panel.validate_manual_choice(&changed).is_err());
+        }
+
+        config.chat.gpu.model = Some("not-in-catalog".into());
+        let mut panel = SetupPanel::new(LemonadeOwnership::Embedded, &catalog, &config);
+        assert!(
+            panel
+                .setup_request()
+                .unwrap_err()
+                .contains("pin unavailable")
+        );
+        panel.choose_model(0);
+        let request = panel.setup_request().unwrap();
+        assert_eq!(request.chat_pin.as_deref(), Some("Gemma-4-E4B-it-GGUF"));
+        panel.cycle_device(); // Explicit GPU is not permission to bypass Saver.
+        assert!(panel.setup_request().unwrap_err().contains("excludes"));
+        assert!(!panel.is_complete());
+    }
+
     #[test]
     fn basic_model_picker_defaults_to_tools_and_thinking_models() {
         let catalog = LemonadeServerCatalog {
@@ -1798,7 +1974,7 @@ mod tests {
         auto.cycle_device(); // CPU
         assert_eq!(auto.chat_models.len(), 1);
         assert_eq!(auto.setup_request().unwrap().chat_model, "existing");
-        auto.chat.cpu.model = Some("gemma-4-E4B-it-Loom".into());
+        auto.config.chat.cpu.model = Some("gemma-4-E4B-it-Loom".into());
         auto.refresh_catalog(&catalog);
         assert!(
             auto.setup_request()

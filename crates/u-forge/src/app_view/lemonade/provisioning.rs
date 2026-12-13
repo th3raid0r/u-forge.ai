@@ -204,23 +204,28 @@ impl SetupSession {
             .ok_or_else(|| anyhow!("Selected chat model {id} is not in the current catalog"))?
             .recipe
             .clone();
+        let manual_backend = crate::setup_panel::manual_setup_backend(config, &self.catalog, id)?;
         ensure!(
             u_forge_core::lemonade::chat_selection::recipe_supports_device(&recipe, device),
             "Selected model {id} ({recipe}) cannot run on {device:?}; recheck the model and device"
         );
-        let preference = match recipe.as_str() {
-            "gufo" => vec!["rocm".into()],
-            "loom" => vec!["hrx".into()],
-            "llamacpp" => match device {
-                u_forge_core::ChatDevice::Cpu => vec!["cpu".into()],
-                u_forge_core::ChatDevice::Gpu | u_forge_core::ChatDevice::Auto => {
-                    let mut p = config.models.gpu_backend_preference(&self.catalog);
-                    p.push("cpu".into());
-                    p
-                }
+        let preference = if let Some(backend) = manual_backend {
+            vec![backend]
+        } else {
+            match recipe.as_str() {
+                "gufo" => vec!["rocm".into()],
+                "loom" => vec!["hrx".into()],
+                "llamacpp" => match device {
+                    u_forge_core::ChatDevice::Cpu => vec!["cpu".into()],
+                    u_forge_core::ChatDevice::Gpu | u_forge_core::ChatDevice::Auto => {
+                        let mut p = config.models.gpu_backend_preference(&self.catalog);
+                        p.push("cpu".into());
+                        p
+                    }
+                    _ => Vec::new(),
+                },
                 _ => Vec::new(),
-            },
-            _ => Vec::new(),
+            }
         };
         let choice = self.choose_backend(&recipe, &preference)?;
         if let SetupComponentState::Conflict(reason) = chat_component_state(&self.catalog, id) {

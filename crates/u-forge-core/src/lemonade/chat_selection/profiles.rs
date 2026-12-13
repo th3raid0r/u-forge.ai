@@ -39,6 +39,11 @@ impl ChatProfile {
             })
     }
 
+    /// Exact recipe backend assessed by the catalog, for Setup preflight.
+    pub fn backend(&self) -> &str {
+        &self.backend
+    }
+
     pub fn device(&self) -> ChatDevice {
         match self.class {
             RouteClass::Cpu => ChatDevice::Cpu,

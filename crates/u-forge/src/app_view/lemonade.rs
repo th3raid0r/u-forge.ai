@@ -611,7 +611,7 @@ impl AppView {
             });
             return;
         }
-        let (Some(connection), Some(_catalog)) = (
+        let (Some(connection), Some(catalog)) = (
             self.state.lemonade_connection.clone(),
             self.state.lemonade_catalog.clone(),
         ) else {
@@ -643,24 +643,51 @@ impl AppView {
             });
             return;
         }
-        if let Err(error) = next_config.persist_lemonade_setup(
-            request.high_quality_embedding,
-            request.preferred_device.clone(),
-            request.chat_pin.as_deref(),
-            request.reasoning_control,
-        ) {
+        let manual = next_config.chat.routing_preference.is_some();
+        let save = if manual {
+            // Keep Setup on the same restart boundary. In particular neither
+            // the early embedding callback nor completion may hot-apply a pin.
+            let mut draft = (*next_config).clone();
+            draft.embedding.high_quality_embedding = request.high_quality_embedding;
+            draft.chat.preferred_device = request.preferred_device.clone();
+            draft.chat.reasoning_control = request.reasoning_control;
+            if let Some(pin) = &request.chat_pin {
+                draft.chat.active_device_config_mut().model = Some(pin.clone());
+            }
+            if self.settings_view.is_some() {
+                Err(anyhow::anyhow!("Close Settings before saving Setup."))
+            } else if let Err(error) = self.setup_panel.read(cx).validate_manual_choice(&catalog) {
+                Err(anyhow::Error::msg(error))
+            } else {
+                crate::setup_panel::manual_setup_backend(&draft, &catalog, &request.chat_model)
+                    .and_then(|_| next_config.persist_settings(&draft))
+                    .map(|_| self.saved_for_restart = Some(draft))
+            }
+        } else {
+            next_config
+                .persist_lemonade_setup(
+                    request.high_quality_embedding,
+                    request.preferred_device.clone(),
+                    request.chat_pin.as_deref(),
+                    request.reasoning_control,
+                )
+                .map(|_| ())
+        };
+        if let Err(error) = save {
             self.setup_panel.update(cx, |panel, cx| {
                 panel.set_busy(false, format!("Could not save setup choices: {error}"));
                 cx.notify();
             });
             return;
         }
-        if self.state.apply_lemonade_setup_choices(
-            request.high_quality_embedding,
-            request.preferred_device.clone(),
-            request.chat_pin.as_deref(),
-            request.reasoning_control,
-        ) {
+        if !manual
+            && self.state.apply_lemonade_setup_choices(
+                request.high_quality_embedding,
+                request.preferred_device.clone(),
+                request.chat_pin.as_deref(),
+                request.reasoning_control,
+            )
+        {
             self.invalidate_lemonade_initialization();
             self.sync_world_setup_readiness(cx);
             // Provisioning may never signal readiness. Pending standard-only
@@ -672,7 +699,7 @@ impl AppView {
             }
         }
 
-        let next_config = (*self.state.app_config).clone();
+        let next_config = self.saved_settings().clone();
         let tokio_rt = self.state.tokio_rt.clone();
         let events = self.state.management_events.clone();
         let management_lock = self.state.management_lock.clone();
@@ -717,7 +744,10 @@ impl AppView {
                     }
                     cx.notify();
                 });
-                if succeeded {
+                if succeeded && view.saved_for_restart.is_some() {
+                    view.state.management_status =
+                        Some("Provisioning complete. Restart to apply settings.".into());
+                } else if succeeded {
                     view.state.management_status = Some("Provisioning complete".to_string());
                     view.reconfigure_lemonade(cx);
                 } else if let Err(error) = result {
@@ -732,6 +762,9 @@ impl AppView {
                 return;
             }
             this.update(cx, |view, cx| {
+                if view.saved_for_restart.is_some() {
+                    return;
+                }
                 view.state.management_status =
                     Some("Embedding prerequisites downloaded; activating…".to_string());
                 view.activate_world_embedding_prerequisites(cx);
