@@ -406,13 +406,6 @@ pub enum GpuRuntimePreference {
     Vulkan,
 }
 
-fn backend_is_usable(candidate: &crate::lemonade::InstalledBackend) -> bool {
-    matches!(
-        candidate.state.as_str(),
-        "installed" | "installable" | "update_required"
-    )
-}
-
 /// Infer the one supported GPU vendor from Lemonade's llama.cpp backend and
 /// device inventory. Device IDs win over backend names so an AMD/NVIDIA system
 /// that currently exposes only Vulkan still retains its native preference.
@@ -422,7 +415,9 @@ fn reported_vendor_gpu_backend(
     let candidates = catalog
         .backends
         .iter()
-        .filter(|candidate| candidate.recipe == "llamacpp" && backend_is_usable(candidate))
+        .filter(|candidate| {
+            candidate.recipe == "llamacpp" && candidate.lifecycle_state().is_setup_candidate()
+        })
         .collect::<Vec<_>>();
     let has_device = |vendor: &str| {
         candidates.iter().any(|candidate| {
@@ -1222,12 +1217,12 @@ impl AppConfig {
             catalog.backends.iter().any(|candidate| {
                 candidate.recipe == recipe
                     && candidate.backend == backend
-                    && backend_is_usable(candidate)
+                    && candidate.lifecycle_state().is_setup_candidate()
             })
         };
         let npu = catalog.backends.iter().any(|candidate| {
             candidate.recipe == "flm"
-                && backend_is_usable(candidate)
+                && candidate.lifecycle_state().is_setup_candidate()
                 && (candidate.backend == "npu"
                     || candidate.devices.iter().any(|device| device == "amd_npu"))
         });

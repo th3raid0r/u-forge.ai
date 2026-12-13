@@ -163,26 +163,30 @@ InferenceQueueBuilder::new()
   .build()  → InferenceQueue
 ```
 
+The catalog also exposes a read-only [physical topology and eligibility view](docs/lemonade-topology.md).
+Its possible placements are evidence, not verified binding: the current adapter
+supplies only server-exclusive claims and does not change queue admission.
+
 **`already_loaded`:** catalog IDs are only a warm-start optimization. LLM requests acquire a runtime lease, compare their effective loaded profile against live health, and reload when live state differs. The lease remains held through direct stream completion or the complete Rig tool loop.
 
 **Device slots** — deduplication key in `ModelSelector`:
 - `flm` recipe → `"npu"`
 - `llamacpp` + `rocm`/`vulkan`/`metal` → `"gpu"`
 - `llamacpp` + cpu → `"cpu"`
-- `loom` and `gufo` chat recipes → `"gpu"` (no `llamacpp_backend` override)
+- `loom` and `gufo` chat recipes → `"gpu"` (legacy grouping, not a physical claim; no `llamacpp_backend` override)
 - other recipes (e.g. `whispercpp`, `kokoro`) → recipe name
 
 Fresh profiles keep the chat device on Auto across hardware discovery and leave
 the GPU chat model unpinned. For GPU/Auto, Setup and
-startup prefer `Qwen4-35B-A3B-Gufo` on eligible XDNA + AMD GPU systems,
-then `gemma-4-E4B-it-Loom` on eligible AMD GPUs. Both consult device
+startup prefer `Qwen4-35B-A3B-Gufo`, which needs both a supported AMD GPU
+and an XDNA NPU (not FLM), then `gemma-4-E4B-it-Loom` on eligible AMD GPUs. Both consult device
 availability/family, the exact backend state and the chat catalog. Setup may
 offer an installable choice; startup only activates an installed engine with
 downloaded weights. Setup provisions the displayed choice only on request;
 accepting an automatic choice does not pin it. Only choosing a model in the
 picker sets a pin. If a saved pin disappears, Setup waits for rediscovery or
 explicit replacement rather than provisioning a substitute. CPU and NPU
-Setup profiles cannot select GPU-only recipes. If an existing pin conflicts
+Setup profiles cannot select chat recipes that require a GPU. If an existing pin conflicts
 with its preferred device at startup, use a model on that device if possible,
 otherwise keep the runnable pin. Report the effective choice without rewriting
 the profile.
@@ -625,7 +629,7 @@ Standard Rust stable toolchain + a C compiler (`gcc`, `clang`, or MSVC) for
 bundled SQLite compilation. No system SQLite, ONNX Runtime, or RocksDB is
 required.
 
-`cargo run -p u-forge` works with zero environment variables set. On x86_64 Linux with GNU libc, the application package's build step downloads the checksum-pinned upstream Ubuntu x64 Embeddable Lemonade 2026.50.5 artifact into `target/`, patches built-in Gemma 4 GGUF catalog entries with their verified `reasoning` capability, retains the release's upstream backend version manifest, and places `lemonade/lemond` beside the application executable. `make release` produces the Ubuntu 26.04-baseline x86_64 AppImage containing that runtime and the packaged defaults tree. With no `LEMONADE_URL`, the application launches its private runtime on the first available port in 13305–13315. Offline or explicitly skipped provisioning remains graph-only. Setting `LEMONADE_URL` selects an external server and suppresses embedded launch.
+`cargo run -p u-forge` works with zero environment variables set. On x86_64 Linux with GNU libc, the application package's build step downloads the checksum-pinned upstream Ubuntu x64 Embeddable Lemonade 2026.50.10 artifact into `target/`, patches built-in Gemma 4 GGUF catalog entries with their verified `reasoning` capability, retains the release's upstream backend version manifest, and places `lemonade/lemond` beside the application executable. `make release` produces the Ubuntu 26.04-baseline x86_64 AppImage containing that runtime and the packaged defaults tree. With no `LEMONADE_URL`, the application launches its private runtime on the first available port in 13305–13315. Offline or explicitly skipped provisioning remains graph-only. Setting `LEMONADE_URL` selects an external server and suppresses embedded launch.
 
 Application-owned persistent state follows the XDG base-directory contract.
 The only desktop configuration is

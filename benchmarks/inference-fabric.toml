@@ -1,5 +1,5 @@
 # Matched Strix Halo example. See docs/inference-fabric.md for setup and calibration.
-runtime_version = "2026.50.5"
+runtime_version = "2026.50.10"
 hardware = "AMD Ryzen AI Max+ 395 / Radeon 8060S / XDNA2"
 fabric = "unified"
 power_profile = "performance"

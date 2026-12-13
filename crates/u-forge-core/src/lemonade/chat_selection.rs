@@ -1,6 +1,9 @@
 //! AMD chat defaults. Discovery and recommendation never install or load anything.
 
-use super::catalog::{CatalogModel, LemonadeServerCatalog};
+use super::{
+    catalog::{BackendState, CatalogModel, LemonadeServerCatalog},
+    system_info::SystemDeviceInfo,
+};
 use crate::ChatDevice;
 
 const GUFO: &str = "Qwen4-35B-A3B-Gufo";
@@ -22,35 +25,54 @@ pub enum ChatPhase {
     Activation,
 }
 
+/// The pinned AMD chat engines have narrower hardware support than the
+/// generic device class advertised in `/system-info`.
+pub(super) fn amd_chat_gpu_supported(recipe: &str, gpu: &SystemDeviceInfo) -> bool {
+    if !gpu.available {
+        return false;
+    }
+    if gpu.family == "gfx1151" {
+        return matches!(recipe, "gufo" | "loom");
+    }
+    // The backend support table groups Navi 48 under gfx120X; the tagged
+    // Loom loader has no bundle for gfx1200 or GPUs with under 14 GiB.
+    recipe == "loom"
+        && gpu.vram_gb.is_some_and(|gb| gb >= 14.0)
+        && (gpu.family == "gfx1201"
+            || (gpu.family.eq_ignore_ascii_case("gfx120x")
+                && ["9070", "R9700"]
+                    .iter()
+                    .any(|part| gpu.name.to_ascii_uppercase().contains(part))))
+}
+
 impl ChatPhase {
-    fn backend_ready(self, state: &str) -> bool {
-        state == "installed"
-            || (self == Self::Setup && matches!(state, "installable" | "update_required"))
+    fn accepts_backend(self, state: BackendState) -> bool {
+        match self {
+            Self::Setup => state.is_setup_candidate(),
+            Self::Activation => state.is_ready(),
+        }
     }
 
     /// Keep other recipes on their existing selection paths. For these two
     /// engines the actual GPU family and exact backend must both match.
+    /// Gufo also needs XDNA hardware, independently of the FLM backend.
     pub fn amd_recipe_ready(self, catalog: &LemonadeServerCatalog, recipe: &str) -> bool {
         let backend = match recipe {
-            "gufo" => "rocm",
+            "gufo" if catalog.amd_devices.has_xdna() => "rocm",
+            "gufo" => return false,
             "loom" => "hrx",
             _ => return true,
         };
-        catalog.amd_devices.gpus.iter().any(|gpu| {
-            // The backend support table groups Navi 48 under gfx120X;
-            // the tagged Loom loader has no bundle for gfx1200 or <14 GiB.
-            let navi48 = gpu.family == "gfx1201"
-                || (gpu.family.eq_ignore_ascii_case("gfx120x")
-                    && ["9070", "R9700"]
-                        .iter()
-                        .any(|part| gpu.name.to_ascii_uppercase().contains(part)));
-            gpu.available
-                && (gpu.family == "gfx1151"
-                    || (recipe == "loom" && navi48 && gpu.vram_gb.is_some_and(|gb| gb >= 14.0)))
-        }) && catalog
-            .backends
+        catalog
+            .amd_devices
+            .gpus
             .iter()
-            .any(|b| b.recipe == recipe && b.backend == backend && self.backend_ready(&b.state))
+            .any(|gpu| amd_chat_gpu_supported(recipe, gpu))
+            && catalog.backends.iter().any(|b| {
+                b.recipe == recipe
+                    && b.backend == backend
+                    && self.accepts_backend(b.lifecycle_state())
+            })
     }
 
     pub fn allows(self, catalog: &LemonadeServerCatalog, model: &CatalogModel) -> bool {
@@ -99,11 +121,11 @@ pub fn recommend_chat(
         } else {
             let install_hint = if phase == ChatPhase::Setup
                 && recipe == "gufo"
-                && catalog
-                    .backends
-                    .iter()
-                    .any(|b| b.recipe == "gufo" && b.backend == "rocm" && b.state == "installable")
-            {
+                && catalog.backends.iter().any(|b| {
+                    b.recipe == "gufo"
+                        && b.backend == "rocm"
+                        && b.lifecycle_state() == BackendState::Installable
+                }) {
                 ". Install gufo:rocm on the Backends page to expose its guest catalog (model download is separate)"
             } else {
                 ""
