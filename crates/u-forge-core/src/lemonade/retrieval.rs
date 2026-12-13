@@ -162,9 +162,7 @@ impl RetrievalProfile {
             ));
         }
         if let Origin::Inferred(options) = &self.origin {
-            let resolved = session
-                .prepare(async { Ok(resolve_listed_name(client, model).await) })
-                .await?;
+            let resolved = session.prepare(resolve_listed_name(client, model)).await?;
             let (wire, recipe, checkpoint) = match resolved {
                 Some(target) => (target.names.wire, target.recipe, target.checkpoint),
                 None => (model.to_owned(), self.key.recipe.clone(), String::new()),
@@ -199,9 +197,7 @@ impl RetrievalProfile {
                     .iter()
                     .any(|m| m.model_name == model)
             })
-            && let Some(target) = session
-                .prepare(async { Ok(resolve_listed_name(client, model).await) })
-                .await?
+            && let Some(target) = session.prepare(resolve_listed_name(client, model)).await?
         {
             // An explicitly selected profile cannot switch recipes. In
             // particular, never forward its llama.cpp options to a new FLM
@@ -535,6 +531,9 @@ mod tests {
             (Direct, builtin, "id", json!("Ranker"), "Other"),
             (Automatic, builtin, "recipe", json!("flm"), "Ranker"),
             (Automatic, builtin, "id", json!("Other"), "Ranker"),
+            // Discovery after an automatic POST cannot prove which model
+            // refused the request when the rewritten bare key is shadowed.
+            (Automatic, builtin, "id", json!(builtin), "Ranker"),
             (Automatic, builtin, "id", json!("Ranker"), "Other"),
             (Direct, extra, "source", json!("huggingface"), extra),
             (Automatic, extra, "id", json!("Other"), extra),

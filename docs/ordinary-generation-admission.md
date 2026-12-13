@@ -69,7 +69,9 @@ checkpoint. Require those fields on the corresponding successful load too.
 reports `Writer`; reuse that profile but retain `user.Writer` for release.
 [`/unload` resolves the supplied name again](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/server/router.cpp#L1517-L1525).
 Release a verified built-in by `builtin.X`, never by its bare alias reply
-key `X`, which can now address a different registration.
+key `X`, which can now address a different registration. If `builtin.X`
+is already shadowed, [reject aliases targeting it](ordinary-retrieval-admission.md)
+before reuse, unload or load. A direct `builtin.X` selection still works.
 Missing alias or registration evidence cannot authorize a name change.
 Neither matching weights nor a prefix alone proves identity.
 

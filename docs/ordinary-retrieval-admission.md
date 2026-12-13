@@ -19,12 +19,18 @@ This contract does not replace the stricter staged native CPU protocols.
   The [pin's registration order](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/include/lemon/canonical_id.h#L13-L29)
   is `user.`, `extra.`, then `builtin.`. For a bare target, only a qualified
   lookup returning the bare public winner counts; only a 404 advances to the
-  next source. Explicit qualification selects that registration even when
+  next source. Direct qualification selects that registration even when
   shadowed. Require [import metadata](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/include/lemon/models/scan_catalog.h#L15-L17)
   for `extra.` models. Use the [public ID](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/server/models/entry_identity.cpp#L57-L83)
   for health. [Alias load replies](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/server/model_manager.cpp#L767-L770)
   and automatic-load refusals instead name the cache key: `user.X`, `extra.X`
   or bare `X` for a built-in. A prefix alone proves nothing.
+  If the public ID of an alias target is `builtin.X`, the pin rewrites the
+  alias to `X` and [resolves it again](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/server/routes/lemonade/load/load.cpp#L190-L206)
+  to the [public winner](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/server/models/store.cpp#L110-L116),
+  not the selected built-in. Reject that alias as unavailable before reuse or
+  dispatch. If discovered only after a POST, this ambiguity cannot verify a
+  changed reply name.
 - Direct explicit loads resolve under admission **before** forming backend
   options. Confirmed recipes override suffix inference, never a catalog
   selection. A direct embedding provider retains the expected name, recipe and

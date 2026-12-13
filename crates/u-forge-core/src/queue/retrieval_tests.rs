@@ -1304,14 +1304,13 @@ async fn qualified_alias_uses_the_exact_registration_and_its_public_health_row()
         .queue(Capability::Reranking, "rank", "llamacpp")
         .await;
     let bare = "bge-reranker-v2-m3-GGUF";
-    // A shadowed model keeps its qualified id in health. On the wire,
-    // only built-ins use the bare cache key, regardless of shadowing.
+    // A shadowed import keeps its qualification in health and on the wire.
+    // Only a winning built-in is addressable by alias.
     let builtin = format!("builtin.{bare}");
     let extra = format!("extra.{bare}");
     let user = format!("user.{bare}");
     for (target, public, wire, source) in [
         (&builtin, bare, bare, "huggingface"),
-        (&builtin, builtin.as_str(), bare, "huggingface"),
         (&extra, bare, extra.as_str(), "extra_models_dir"),
         (&extra, extra.as_str(), extra.as_str(), "extra_models_dir"),
         (&user, bare, user.as_str(), "huggingface"),
@@ -1358,6 +1357,79 @@ async fn qualified_alias_uses_the_exact_registration_and_its_public_health_row()
             }
             service.unrelated_batch().await;
         }
+    }
+}
+
+#[tokio::test]
+async fn direct_embedding_rejects_shadowed_builtin_alias_before_load_or_probe() {
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    let service = Service::new().await;
+    let url = format!("http://{}/v1", service.0.local_addr().unwrap());
+    let options = ModelLoadOptions::default();
+    let mut build = Box::pin(crate::LemonadeProvider::new_with_load(
+        &url,
+        "embed",
+        &options,
+        &[],
+    ));
+    assert!(futures::poll!(&mut build).is_pending());
+    let target = "builtin.nomic-embed-text-v1-GGUF";
+    service.alias("embed", target).await;
+    service.no_registration("embed").await;
+    // The import /models/embeddings/nomic-embed-text-v1-GGUF.gguf owns the
+    // bare id. The built-in's public id therefore retains its prefix.
+    service
+        .next(&format!("GET /v1/models/{target}"))
+        .await
+        .reply(json!({
+            "id":target, "recipe":"llamacpp", "downloaded":true, "source":"huggingface",
+            "checkpoint":"nomic-ai/nomic-embed-text-v1-GGUF:Q8_0"
+        }))
+        .await;
+    tokio::select! {
+        result = build => assert!(matches!(
+            result.err().unwrap().downcast_ref::<InferenceError>(),
+            Some(InferenceError::CapabilityUnavailable { .. })
+        )),
+        _ = service.0.accept() => panic!("unexpected dispatch after ambiguous alias lookup"),
+    }
+    service.unrelated_batch().await;
+}
+
+#[tokio::test]
+async fn selected_rerank_rejects_shadowed_builtin_alias_before_reuse_or_load() {
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    let service = Service::new().await;
+    let rank = service
+        .queue(Capability::Reranking, "rank", "llamacpp")
+        .await;
+    let target = "builtin.bge-reranker-v2-m3-GGUF";
+    for warm in [false, true] {
+        let job = rank.submit_rerank("term", vec!["doc".into()], None);
+        let mut models = vec![json!({
+            "model_name":"bge-reranker-v2-m3-GGUF", "recipe":"llamacpp",
+            "checkpoint":"/models/reranking/bge-reranker-v2-m3-GGUF.gguf"
+        })];
+        if warm {
+            models.push(json!({
+                "model_name":target, "recipe":"llamacpp", "checkpoint":"weights", "device":"gpu",
+                "recipe_options":{"ctx_size":2048,"llamacpp_backend":"vulkan",
+                    "llamacpp_args":"--threads 6 --ubatch-size 8 --batch-size 128"}
+            }));
+        }
+        service
+            .next("GET /v1/health")
+            .await
+            .reply(json!({"all_models_loaded":models}))
+            .await;
+        service.alias("rank", target).await;
+        service.no_registration("rank").await;
+        service.registration(target, target).await;
+        tokio::select! {
+            result = job => assert!(matches!(result, Err(InferenceError::CapabilityUnavailable { .. }))),
+            _ = service.0.accept() => panic!("unexpected load or rerank (warm={warm})"),
+        }
+        service.unrelated_batch().await;
     }
 }
 

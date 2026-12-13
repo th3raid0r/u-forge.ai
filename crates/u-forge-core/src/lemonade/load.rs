@@ -25,6 +25,7 @@ use anyhow::{Context, Result};
 use serde::Serialize;
 
 use super::client::{LemonadeConnection, LemonadeHttpClient};
+use crate::queue::{InferenceError, InferenceResult};
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -256,6 +257,7 @@ pub(super) struct ModelNames {
 }
 
 pub(super) struct ResolvedModel {
+    shadowed_builtin: bool,
     pub names: ModelNames,
     pub recipe: String,
     pub checkpoint: String,
@@ -291,6 +293,7 @@ async fn registration(client: &LemonadeHttpClient, target: &str) -> Result<Optio
             "unverified Lemonade registration"
         );
         return Ok(Some(ResolvedModel {
+            shadowed_builtin: source == Source::Builtin && shadowed,
             names: ModelNames {
                 // ModelManager::canonical_for_request uses the cache key only
                 // for aliases. Router::unload_model resolves its argument anew.
@@ -313,24 +316,39 @@ enum Lookup {
     Registered(ResolvedModel),
     // Existing picker support for aliases without a source-qualified row.
     AliasOnly(Alias),
+    // Missing evidence keeps the exact-name contract, unlike a known conflict.
+    Unverified,
 }
 
 async fn lookup(
     client: &LemonadeHttpClient,
     requested: &str,
     alias: Option<Alias>,
-) -> Option<Lookup> {
+) -> InferenceResult<Lookup> {
     // ModelStore::resolve consults the snapshot before AliasManager, even
     // when /internal/aliases still lists this spelling. A bare GET would
     // echo an alias too. Only qualified 404s establish snapshot absence.
-    if let Some(mut model) = registration(client, requested).await.ok()? {
-        model.names.wire = requested.to_owned();
-        return Some(Lookup::Registered(model));
+    match registration(client, requested).await {
+        Ok(Some(mut model)) => {
+            model.names.wire = requested.to_owned();
+            return Ok(Lookup::Registered(model));
+        }
+        Ok(None) => {}
+        Err(_) => return Ok(Lookup::Unverified),
     }
-    let alias = alias.filter(|row| row.downloaded && !row.recipe.is_empty())?;
-    match registration(client, &alias.target).await.ok()? {
-        Some(model) => (model.recipe == alias.recipe).then_some(Lookup::Registered(model)),
-        None => Some(Lookup::AliasOnly(alias)),
+    let Some(alias) = alias.filter(|row| row.downloaded && !row.recipe.is_empty()) else {
+        return Ok(Lookup::Unverified);
+    };
+    match registration(client, &alias.target).await {
+        // The pin rewrites an alias to the cache key, then resolves it again.
+        // A public id of builtin.X proves bare X belongs to another model.
+        // Direct builtin.X above is never rewritten and remains addressable.
+        Ok(Some(model)) if model.shadowed_builtin => Err(InferenceError::CapabilityUnavailable {
+            capability: "alias to a shadowed Lemonade built-in",
+        }),
+        Ok(Some(model)) if model.recipe == alias.recipe => Ok(Lookup::Registered(model)),
+        Ok(None) => Ok(Lookup::AliasOnly(alias)),
+        _ => Ok(Lookup::Unverified),
     }
 }
 
@@ -339,11 +357,11 @@ pub(super) async fn ordinary_registration(
     requested: &str,
     recipe: &str,
     checkpoint: &str,
-) -> Option<ModelNames> {
+) -> InferenceResult<Option<ModelNames>> {
     let alias = ordinary_alias(client, requested)
         .await
         .filter(|row| row.recipe == recipe);
-    match lookup(client, requested, alias).await? {
+    Ok(match lookup(client, requested, alias).await? {
         Lookup::Registered(model) => {
             (model.recipe == recipe && model.checkpoint == checkpoint).then_some(model.names)
         }
@@ -352,7 +370,8 @@ pub(super) async fn ordinary_registration(
             wire: alias.target.clone(),
             release: alias.target,
         }),
-    }
+        Lookup::Unverified => None,
+    })
 }
 
 /// Retrieval only needs discovery when the requested name is listed.
@@ -360,12 +379,14 @@ pub(super) async fn ordinary_registration(
 pub(super) async fn resolve_listed_name(
     client: &LemonadeHttpClient,
     name: &str,
-) -> Option<ResolvedModel> {
-    let alias = ordinary_alias(client, name).await?;
-    match lookup(client, name, Some(alias)).await? {
+) -> InferenceResult<Option<ResolvedModel>> {
+    let Some(alias) = ordinary_alias(client, name).await else {
+        return Ok(None);
+    };
+    Ok(match lookup(client, name, Some(alias)).await? {
         Lookup::Registered(model) => Some(model),
-        Lookup::AliasOnly(_) => None,
-    }
+        Lookup::AliasOnly(_) | Lookup::Unverified => None,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -380,9 +401,10 @@ impl ReplyName<'_> {
             Self::Exact(expected) => reported == expected,
             Self::Direct(client, requested) => {
                 reported == requested
-                    || resolve_listed_name(client, requested)
-                        .await
-                        .is_some_and(|model| model.names.wire == reported)
+                    || matches!(
+                        resolve_listed_name(client, requested).await,
+                        Ok(Some(model)) if model.names.wire == reported
+                    )
             }
         }
     }

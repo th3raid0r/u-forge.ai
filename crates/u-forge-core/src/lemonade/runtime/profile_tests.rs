@@ -654,65 +654,79 @@ async fn registered_picker_reuses_public_health_and_releases_the_canonical_slot(
 }
 
 #[tokio::test]
-async fn shadowed_chat_release_preserves_the_warm_public_winner() {
-    // X is a warm import. A direct request and an alias for the hidden
-    // built-in get different /load replies but must release the same slot.
-    for (requested, wire) in [("builtin.X", "builtin.X"), ("story", "X")] {
-        timeout(WAIT, async {
-            let (listener, runtime) = fixture_with_admin(Some("admin")).await;
-            let winner = json!({
-                "model_name":"X", "recipe":"llamacpp", "checkpoint":"/models/X.gguf"
+async fn shadowed_builtin_alias_cannot_reuse_or_displace_the_active_chat_slot() {
+    timeout(WAIT, async {
+        let (listener, runtime) = fixture_with_admin(Some("admin")).await;
+        let winner = json!({
+            "model_name":"X", "recipe":"llamacpp", "checkpoint":"/models/X.gguf"
+        });
+        let builtin = json!({
+            "model_name":"builtin.X", "recipe":"llamacpp", "checkpoint":"org/X:Q4"
+        });
+        let warm = json!({"status":"ok","max_models":{"llm":2},
+            "all_models_loaded":[winner]})
+        .to_string();
+        let both = json!({"status":"ok","max_models":{"llm":2},
+            "all_models_loaded":[winner,builtin]})
+        .to_string();
+        let metadata = async |alias: bool| {
+            aliases(&listener, &ALIASES.replace("\"A\"", "\"builtin.X\"")).await;
+            if alias {
+                no_registration(&listener, "story").await;
+            }
+            let row = json!({"id":"builtin.X","recipe":"llamacpp","checkpoint":"org/X:Q4",
+                "downloaded":true,"source":"huggingface"});
+            reply(
+                &listener,
+                "/v1/models/builtin.X",
+                "200 OK",
+                &row.to_string(),
+                0,
+            )
+            .await;
+        };
+        let reject_alias = async |health_body: &str, active: &str| {
+            let alias = profile("story").with_checkpoint("org/X:Q4");
+            let (result, ()) = tokio::join!(runtime.activate(&alias), async {
+                health(&listener, health_body).await;
+                metadata(true).await;
             });
-            let builtin = json!({
-                "model_name":"builtin.X", "recipe":"llamacpp", "checkpoint":"org/X:Q4"
-            });
-            let warm = json!({"status":"ok","max_models":{"llm":2},
-                "all_models_loaded":[winner]})
-            .to_string();
-            let both = json!({"status":"ok","max_models":{"llm":2},
-                "all_models_loaded":[winner,builtin]})
-            .to_string();
-            let selected = profile(requested).with_checkpoint("org/X:Q4");
-            let (cold, ()) = tokio::join!(runtime.activate(&selected), async {
-                health(&listener, &warm).await;
-                aliases(&listener, &ALIASES.replace("\"A\"", "\"builtin.X\"")).await;
-                if requested == "story" {
-                    no_registration(&listener, "story").await;
-                }
-                let row = json!({"id":"builtin.X","recipe":"llamacpp","checkpoint":"org/X:Q4",
-                    "downloaded":true,"source":"huggingface"});
-                reply(
-                    &listener,
-                    "/v1/models/builtin.X",
-                    "200 OK",
-                    &row.to_string(),
-                    0,
-                )
-                .await;
-                let ack = json!({"status":"success","model_name":wire,"recipe":"llamacpp",
-                    "checkpoint":"org/X:Q4"});
-                let load = reply(&listener, "/v1/load", "200 OK", &ack.to_string(), 0).await;
-                assert_eq!(load["model_name"], requested);
-                health(&listener, &both).await;
-            });
-            assert!(cold.unwrap());
+            assert!(matches!(
+                result.unwrap_err().downcast_ref::<InferenceError>(),
+                Some(InferenceError::CapabilityUnavailable { .. })
+            ));
+            assert_eq!(runtime.active_profile().unwrap().model_id, active);
+        };
 
-            let imported = profile("X").with_checkpoint("/models/X.gguf");
-            let (reused, ()) = tokio::join!(runtime.activate(&imported), async {
-                health(&listener, &both).await;
-                let ack = r#"{"status":"success","model_name":"builtin.X"}"#;
-                let unload = reply(&listener, "/v1/unload", "200 OK", ack, 0).await;
-                assert_eq!(unload, json!({"model_name":"builtin.X"}));
-                health(&listener, &warm).await;
-            });
-            assert!(!reused.unwrap());
-            assert_eq!(runtime.active_profile().unwrap().model_id, "X");
-            let (again, ()) = tokio::join!(runtime.activate(&imported), health(&listener, &warm));
-            assert!(!again.unwrap());
-        })
-        .await
-        .unwrap();
-    }
+        // Direct qualification survives loading, unlike the alias rewrite.
+        let selected = profile("builtin.X").with_checkpoint("org/X:Q4");
+        let (cold, ()) = tokio::join!(runtime.activate(&selected), async {
+            health(&listener, &warm).await;
+            metadata(false).await;
+            let ack = json!({"status":"success","model_name":"builtin.X","recipe":"llamacpp",
+                "checkpoint":"org/X:Q4"});
+            let load = reply(&listener, "/v1/load", "200 OK", &ack.to_string(), 0).await;
+            assert_eq!(load["model_name"], "builtin.X");
+            health(&listener, &both).await;
+        });
+        assert!(cold.unwrap());
+        reject_alias(&both, "builtin.X").await;
+
+        let imported = profile("X").with_checkpoint("/models/X.gguf");
+        let (reused, ()) = tokio::join!(runtime.activate(&imported), async {
+            health(&listener, &both).await;
+            let ack = r#"{"status":"success","model_name":"builtin.X"}"#;
+            let unload = reply(&listener, "/v1/unload", "200 OK", ack, 0).await;
+            assert_eq!(unload, json!({"model_name":"builtin.X"}));
+            health(&listener, &warm).await;
+        });
+        assert!(!reused.unwrap());
+        reject_alias(&warm, "X").await;
+        let (again, ()) = tokio::join!(runtime.activate(&imported), health(&listener, &warm));
+        assert!(!again.unwrap());
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

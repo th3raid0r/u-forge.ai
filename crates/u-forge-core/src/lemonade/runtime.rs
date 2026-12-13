@@ -294,7 +294,7 @@ impl LemonadeRuntime {
                 .as_ref()
                 .is_ok_and(|health| health.is_model_loaded(&key.model_id))
             && let Some(model) =
-                ordinary_registration(&client, &key.model_id, &key.recipe, checkpoint).await
+                ordinary_registration(&client, &key.model_id, &key.recipe, checkpoint).await?
         {
             reply_name = Some(model.wire);
             release = Some(model.release);
