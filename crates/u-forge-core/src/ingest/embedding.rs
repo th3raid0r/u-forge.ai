@@ -581,9 +581,9 @@ pub async fn build_hq_embed_queue_with_connection(
         .into_iter()
         .find(|s| s.quality_tier == QualityTier::High)?;
 
-    // An optional startup probe must not evict the standard model just
-    // activated by the caller. Capacity is a residency bound, not evidence
-    // of parallel execution. Unknown capacity conservatively means one.
+    // Reject an insufficient catalog limit early. Only the provider, under
+    // its activation claim, can check whether a slot is still vacant before
+    // a cold HQ load. Unknown catalog capacity conservatively means one.
     if catalog.capacity_for("embedding") < 2 {
         info!("HQ embedding deferred: no additional embedding residency slot");
         return None;

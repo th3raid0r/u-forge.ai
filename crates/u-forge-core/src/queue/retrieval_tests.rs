@@ -149,8 +149,12 @@ impl Request {
     }
 
     async fn vector(self, model: &str, value: f32) {
+        self.vector_values(model, vec![value]).await;
+    }
+
+    async fn vector_values(self, model: &str, values: Vec<f32>) {
         self.reply(json!({"model": model, "object": "list",
-            "data":[{"index":0, "object":"embedding", "embedding":[value]}],
+            "data":[{"index":0, "object":"embedding", "embedding":values}],
             "usage":{"prompt_tokens":1, "total_tokens":1}}))
             .await;
     }
@@ -585,6 +589,34 @@ async fn hq_probe_needs_an_additional_residency_slot_and_waits_for_standard() {
     service.waiting().await;
     probe.vector("standard", 1.0).await;
     standard.await.unwrap();
+    // The catalog advertised two slots. By the time HQ owns the claim,
+    // standard is the only evictable embedding. Never ask the router to pick.
+    let standard =
+        json!({"model_name":"standard", "type":"embedding", "recipe":"llamacpp", "pinned":false});
+    let full = json!({"status":"ok", "max_models":{"embedding":2}, "all_models_loaded":[
+        {"model_name":"other", "type":"embedding", "recipe":"llamacpp", "pinned":true},
+        standard
+    ]});
+    service
+        .next("GET /v1/health")
+        .await
+        .reply(full.clone())
+        .await;
+    tokio::select! {
+        result = hq => assert!(result.is_none()),
+        _ = service.0.accept() => panic!("HQ tried to displace standard"),
+    }
+
+    // Removing the pinned occupant leaves a genuine free slot.
+    let mut hq = Box::pin(build(&catalog));
+    assert!(futures::poll!(&mut hq).is_pending());
+    service
+        .next("GET /v1/health")
+        .await
+        .reply(json!({
+            "status":"ok", "max_models":{"embedding":2}, "all_models_loaded":[standard]
+        }))
+        .await;
     service
         .next("POST /v1/load")
         .await
@@ -592,10 +624,56 @@ async fn hq_probe_needs_an_additional_residency_slot_and_waits_for_standard() {
         .await;
     let probe = service.next("POST /v1/embeddings").await;
     assert_eq!(probe.body["model"], "hq");
-    probe.reply(json!({"model":"hq", "object":"list",
-        "data":[{"index":0, "object":"embedding", "embedding":vec![1.0;crate::HIGH_QUALITY_EMBEDDING_DIMENSIONS]}],
-        "usage":{"prompt_tokens":1,"total_tokens":1}})).await;
-    assert!(hq.await.unwrap().has_embedding());
+    probe
+        .vector_values("hq", vec![1.0; crate::HIGH_QUALITY_EMBEDDING_DIMENSIONS])
+        .await;
+    let hq = hq.await.unwrap();
+    assert!(hq.has_embedding());
+
+    // When HQ itself occupies the second slot, reconciling defaults for
+    // that same model needs no third slot. Still require its load ack.
+    let job = hq.submit_embed("resident");
+    service
+        .next("GET /v1/health")
+        .await
+        .reply(json!({
+            "status":"ok", "max_models":{"embedding":2}, "all_models_loaded":[
+                standard, {"model_name":"hq", "type":"embedding", "recipe":"flm"}
+            ]
+        }))
+        .await;
+    service
+        .next("POST /v1/load")
+        .await
+        .loaded("hq", "flm")
+        .await;
+    let request = service.next("POST /v1/embeddings").await;
+    assert_eq!(request.body["input"], json!(["resident"]));
+    request
+        .vector_values("hq", vec![1.0; crate::HIGH_QUALITY_EMBEDDING_DIMENSIONS])
+        .await;
+    assert_eq!(
+        job.await.unwrap().len(),
+        crate::HIGH_QUALITY_EMBEDDING_DIMENSIONS
+    );
+
+    // An evicted HQ model must pass the same check again, including when
+    // health omits occupancy or the only FLM embedding slot is in use.
+    for health in [
+        full,
+        json!({"status":"ok", "max_models":{"embedding":2}}),
+        json!({"status":"ok", "max_models":{"embedding":2}, "all_models_loaded":[
+            {"model_name":"standard", "type":"embedding", "recipe":"flm"}
+        ]}),
+    ] {
+        let job = hq.submit_embed("later");
+        service.next("GET /v1/health").await.reply(health).await;
+        tokio::select! {
+            result = job => assert!(matches!(result, Err(InferenceError::CapabilityUnavailable { .. }))),
+            _ = service.0.accept() => panic!("cold HQ reload would risk standard"),
+        }
+    }
+    assert_eq!(hq.stats().counters.retries, 0);
 }
 
 #[tokio::test]

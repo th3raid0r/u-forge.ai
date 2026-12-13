@@ -10,6 +10,12 @@ This contract does not replace the stricter staged native CPU protocols.
   probe or inference. Do not use the catalog's `already_loaded` IDs as profile
   evidence. Neither a routing handoff nor a completed batch unloads a model.
   Lemonade owns backend selection at load, busy protection and residency.
+  Before a cold HQ load, check live embedding occupancy under that same claim.
+  Require a free slot rather than predicting an eviction; a pinned occupant
+  still consumes a slot. [FLM has one slot per type](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/server/router.cpp#L1226-L1241)
+  even with a higher server limit. Unknown capacity or occupancy defers HQ.
+  Reconciling the same resident HQ model can use its own slot, but its ID
+  alone still cannot authorize profile reuse.
 - Arm each POST separately. For ordinary synchronous inference a complete,
   decoded operation response on the same request is service completion. Check
   result count, indices and vector shape separately from that completion.

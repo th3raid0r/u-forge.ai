@@ -4,7 +4,7 @@
 use std::time::Instant;
 
 use super::{
-    LemonadeHealth, ModelLoadOptions, SelectedModel,
+    LoadedModelEntry, ModelLoadOptions, QualityTier, SelectedModel,
     client::{LemonadeHttpClient, MAX_ERROR_BODY_BYTES},
     load::{LoadRequest, build_llamacpp_args, inferred_recipe},
     runtime::{LoadedProfileKey, health_matches},
@@ -14,7 +14,51 @@ use super::{
 use crate::queue::{InferenceError, InferenceResult, TimeoutClass};
 
 #[derive(Debug, Clone)]
-pub(super) struct RetrievalProfile(LoadedProfileKey);
+pub(super) struct RetrievalProfile {
+    key: LoadedProfileKey,
+    high_quality: bool,
+}
+
+/// Unlike discovery, an omitted resident list cannot mean an empty server.
+#[derive(serde::Deserialize)]
+struct LiveResidency {
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    max_models: std::collections::HashMap<String, usize>,
+    all_models_loaded: Vec<LoadedModelEntry>,
+}
+
+impl LiveResidency {
+    fn has_room_for_hq(&self, key: &LoadedProfileKey) -> bool {
+        let limit = self.max_models.get("embedding").copied().unwrap_or(0);
+        if self.status != "ok" || limit < 2 {
+            return false;
+        }
+        // Require a vacant slot, not a guess at Lemonade's eviction victim.
+        // Pinned and busy residents count too. FLM has one slot per type
+        // even when the server-wide embedding limit is higher.
+        let mut occupied = 0;
+        for resident in &self.all_models_loaded {
+            if resident.model_type.is_empty() {
+                return false;
+            }
+            if resident.model_type != "embedding" {
+                continue;
+            }
+            // Reconciliation replaces this model in place. This is slot
+            // accounting only; the declarative load still has to succeed.
+            if resident.model_name == key.model_id && resident.recipe == key.recipe {
+                continue;
+            }
+            if key.recipe == "flm" && (resident.recipe.is_empty() || resident.recipe == "flm") {
+                return false;
+            }
+            occupied += 1;
+        }
+        occupied < limit
+    }
+}
 
 impl RetrievalProfile {
     pub(super) fn selected(selected: &SelectedModel, options: ModelLoadOptions) -> Self {
@@ -23,11 +67,12 @@ impl RetrievalProfile {
             &selected.recipe,
             &selected.checkpoint,
             options,
+            selected.quality_tier == QualityTier::High,
         )
     }
 
     pub(super) fn inferred(model: &str, options: &ModelLoadOptions) -> Self {
-        Self::new(model, inferred_recipe(model), "", options.clone())
+        Self::new(model, inferred_recipe(model), "", options.clone(), false)
     }
 
     // #110 has already established the recipe and exact options here. Do
@@ -38,16 +83,23 @@ impl RetrievalProfile {
         model: &str,
         options: &ModelLoadOptions,
     ) -> Self {
-        let checkpoint = selected.and_then(|profile| profile.0.checkpoint.as_deref());
+        let checkpoint = selected.and_then(|profile| profile.key.checkpoint.as_deref());
         Self::new(
             model,
             "llamacpp",
             checkpoint.unwrap_or_default(),
             options.clone(),
+            selected.is_some_and(|profile| profile.high_quality),
         )
     }
 
-    fn new(model: &str, recipe: &str, checkpoint: &str, mut options: ModelLoadOptions) -> Self {
+    fn new(
+        model: &str,
+        recipe: &str,
+        checkpoint: &str,
+        mut options: ModelLoadOptions,
+        high_quality: bool,
+    ) -> Self {
         // Compare what LoadRequest actually sends, including merged engine
         // flags. The batch size of the producer never enters this profile.
         if recipe == "llamacpp" {
@@ -62,7 +114,7 @@ impl RetrievalProfile {
             "llamacpp" if backend.is_some() => chat_device_slot(recipe, backend.as_deref()),
             _ => None,
         };
-        Self(LoadedProfileKey {
+        let key = LoadedProfileKey {
             model_id: model.into(),
             checkpoint: (!checkpoint.is_empty()).then(|| checkpoint.to_owned()),
             recipe: recipe.into(),
@@ -70,7 +122,8 @@ impl RetrievalProfile {
             backend,
             load_options: options,
             reasoning: None,
-        })
+        };
+        Self { key, high_quality }
     }
 
     pub(super) async fn activate<T: Send>(
@@ -79,7 +132,7 @@ impl RetrievalProfile {
         client: &LemonadeHttpClient,
         model: &str,
     ) -> InferenceResult<()> {
-        let key = &self.0;
+        let key = &self.key;
         if model != key.model_id {
             return Err(InferenceError::provider(
                 "retrieval model changed after selection",
@@ -87,23 +140,25 @@ impl RetrievalProfile {
         }
         // A catalog ID never authorizes reuse. When options are omitted the
         // declarative load reconciles defaults (a no-op for a matching model).
-        if key.load_options.ctx_size.is_some() && key.device.is_some() {
+        let can_reuse = key.load_options.ctx_size.is_some() && key.device.is_some();
+        if can_reuse || self.high_quality {
             let live = session
-                .prepare(async {
-                    Ok(
-                        LemonadeHealth::fetch_with_connection(client.connection().clone())
-                            .await
-                            .ok(),
-                    )
-                })
+                .prepare(async { Ok(client.get_json::<LiveResidency>("/health").await.ok()) })
                 .await?;
-            if live.is_some_and(|health| {
-                let models = &health.all_models_loaded;
-                models.iter().filter(|m| m.model_name == model).count() == 1
-                    && health_matches(models, key)
-            }) {
+            if can_reuse
+                && live.as_ref().is_some_and(|health| {
+                    let models = &health.all_models_loaded;
+                    models.iter().filter(|m| m.model_name == model).count() == 1
+                        && health_matches(models, key)
+                })
+            {
                 tracing::debug!(model, "Reusing live retrieval profile");
                 return Ok(());
+            }
+            if self.high_quality && !live.is_some_and(|health| health.has_room_for_hq(key)) {
+                return Err(InferenceError::CapabilityUnavailable {
+                    capability: "spare HQ embedding residency",
+                });
             }
         }
         let body = LoadRequest::for_recipe(model, &key.recipe, &key.load_options);
