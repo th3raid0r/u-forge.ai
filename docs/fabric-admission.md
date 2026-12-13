@@ -159,6 +159,44 @@ route has an explicit teardown handoff, described below. Without proof,
 callers must fail closed/degrade, not use an external health or residency
 snapshot, a PID change, proxy EOF, disconnect, or elapsed time as a substitute.
 
+## Staged Strix Halo Vulkan trust (#160)
+
+The Linux x86-64 `lemonade::vulkan_trust` module compiles outside tests but
+has no application caller. It checks the exact owned 2026.50.10 router and
+its pinned release manifest, the full installed b12973 archive layout and
+member digests, and the Gemma-4-E4B-it Q4_K_M GGUF digest and file identity.
+The manifest pins the archive; the private test verifies that archive before
+unpacking it. A version marker, matching filename or GPU inventory never
+qualifies an artifact. The host kernel and system Vulkan loader/RADV ICD
+remain in the local platform trust base.
+
+Preflight is distinct from resident readiness. The idle health row must
+match the exact model and checkpoint, Vulkan0, 2048 context and single-slot
+load profile. It must name the actual pinned child, executable and mapped
+libraries in the launcher's private session, plus its exact listener and
+argv, backed by explicit device and 43/43-layer cold-load diagnostics.
+An external endpoint, CPU fallback, changed owner, profile or process, or
+missing evidence does not qualify. Established sockets are topology,
+not work or terminal evidence.
+
+The cache-only harness owns the fresh chat socket, exact POST and framed
+response in one armed attempt under the same server-exclusive reservation
+as load. At the first text barrier, it requires that socket to be the sole
+established caller and verifies the owned forward to the paused child. It
+requires the selected RADV Strix Halo/`amdgpu` render node (`0000:c3:00.0`) and
+checks for positive compute on the same child descriptor/client after that
+same HTTP/SSE terminal, before reporting completion. No probe or reusable
+positive-work candidate leaves the harness. It drains a logically cancelled
+request to the same validated terminal, or keeps a fence until exact
+isolated tree retirement when the terminal is unknown.
+
+A future route must bind admission, request, attributable work and correlated
+transport terminal to one owned exchange without laboratory stops or reliance
+on a shared diagnostic ring. It must also constrain launch/model registration,
+fit real requests before send and own exact retirement. Until then, these
+facts cannot activate Vulkan routing or justify choosing another model/device.
+They say nothing about Gufo, performance, energy or overlapping work.
+
 ## Staged embedding HTTP and activation (#112)
 
 The crate-internal `AdmittedEmbedding` path takes one selected CPU profile at

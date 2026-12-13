@@ -62,6 +62,16 @@ pub(super) fn owns_accepted_socket(
     server: SocketAddrV4,
     client: SocketAddrV4,
 ) -> Result<bool> {
+    Ok(owned_established_inode(pid, server, client)?.is_some())
+}
+
+/// Retain the socket inode when an attestation must recheck the same hop
+/// later, not merely a new connection which reused its local/remote tuple.
+pub(super) fn owned_established_inode(
+    pid: u32,
+    local: SocketAddrV4,
+    remote: SocketAddrV4,
+) -> Result<Option<u64>> {
     fn address(addr: SocketAddrV4) -> String {
         format!(
             "{:08X}:{:04X}",
@@ -72,8 +82,8 @@ pub(super) fn owns_accepted_socket(
 
     let proc = std::path::PathBuf::from(format!("/proc/{pid}"));
     let table = fs::read_to_string(proc.join("net/tcp"))?;
-    let local = address(server);
-    let remote = address(client);
+    let local = address(local);
+    let remote = address(remote);
     for row in table.lines().skip(1) {
         let mut fields = row.split_whitespace().skip(1);
         if fields.next() == Some(local.as_str())
@@ -84,10 +94,10 @@ pub(super) fn owns_accepted_socket(
                 .nth(5)
                 .context("missing accepted socket inode")?
                 .parse()?;
-            return has_socket(&proc, inode);
+            return Ok(has_socket(&proc, inode)?.then_some(inode));
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 fn has_socket(proc: &Path, inode: u64) -> Result<bool> {

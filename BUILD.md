@@ -142,6 +142,13 @@ opt-in wire proof, not native Rig or a replacement for `make test`.
 
 ### Private owned Vulkan chat proof (Strix Halo)
 
+The staged core trust slice ([#160](https://github.com/th3raid0r/u-forge.ai/issues/160))
+uses this exact cohort as a verification gate. Reusable checks verify pinned
+cache artifacts, the exact loaded child and socket ownership. Only the test
+harness verifies positive work on the exact chat exchange. There is no
+reusable work candidate, routing capability or recovery receipt. Settings,
+activation and defaults remain unchanged.
+
 `make test-owned-vulkan-chat` qualifies one fixed x86-64 Linux laboratory
 profile. It is test-only: it cannot activate an application route, override a
 pin, or establish performance, energy, or multi-device eligibility. It uses
@@ -166,12 +173,20 @@ checks the spawned router and accepted client/child sockets, the mapped
 Vulkan archive members, host Vulkan loader/ICD and exact staged GGUF. With
 one slot at 2048 tokens, it requires 43/43 layers offloaded and increased
 compute time on the same render descriptor **after** streamed text has
-begun. It pauses the bound child, verifies logical cancel cannot admit a
+begun, sampled again once the same framed response reaches its validated
+terminal. The harness owns the fresh socket, request, samples and terminal
+in one armed attempt; a second established caller socket invalidates the
+sample. It pauses the bound child, verifies logical cancel cannot admit a
 contender before the same framed stream drains, and checks that both process
 handles exit and both listeners close before a replacement completes the
-same profile. A missing observation fails the test, rather than qualifying
-from device inventory or falling back to another model.
-`make test-owned-vulkan-fixtures` checks rejection paths without hardware.
+same profile. Another run abandons an active body before terminal and checks
+that competing admission fails closed until exact tree retirement. The `/load`
+and chat POST use separate possibly-sent attempts under the **same**
+server-exclusive reservation. A missing observation fails the test, rather
+than qualifying from device inventory or falling back to another model.
+`make test-owned-vulkan-fixtures` checks rejection paths without hardware,
+including an unrelated accepted socket and an abandoned exchange followed
+by later compute and a different exchange's terminal.
 These proofs do not replace `make test`.
 
 ### Private owned CPU embedding proof
