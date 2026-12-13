@@ -665,29 +665,29 @@ impl AppView {
                 })
                 .await;
             this.update(cx, |app, cx| {
-                if app.settings_view.as_ref() != Some(&settings) {
-                    return;
-                }
                 let current = generation == app.lemonade_init_generation
                     && app
                         .state
                         .lemonade_connection
                         .as_ref()
                         .is_some_and(|c| Arc::ptr_eq(c, &connection));
-                if !current {
-                    settings.update(cx, |view, cx| {
-                        view.set_chat_catalog(app.chat_catalog().cloned(), cx)
-                    });
-                } else if let Ok(catalog) = result {
-                    let catalog = app.publish_catalog(catalog, cx);
-                    settings.update(cx, |view, cx| view.set_chat_catalog(Some(catalog), cx));
+                // Discovery belongs to the connection, even if its tab closed.
+                // Only the initiating tab owns the refresh spinner and error.
+                let result = if current {
+                    result.map(|catalog| Some(app.publish_catalog(catalog, cx)))
                 } else {
-                    settings.update(cx, |view, cx| {
-                        view.set_chat_catalog(None, cx);
-                        view.set_error(
-                            "Could not refresh chat choices. Check Lemonade and retry.".into(),
-                            cx,
-                        );
+                    Ok(app.chat_catalog().cloned())
+                };
+                if app.settings_view.as_ref() == Some(&settings) {
+                    settings.update(cx, |view, cx| match result {
+                        Ok(catalog) => view.set_chat_catalog(catalog, cx),
+                        Err(_) => {
+                            view.set_chat_catalog(None, cx);
+                            view.set_error(
+                                "Could not refresh chat choices. Check Lemonade and retry.".into(),
+                                cx,
+                            );
+                        }
                     });
                 }
             })

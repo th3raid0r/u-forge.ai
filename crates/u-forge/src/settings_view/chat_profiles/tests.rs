@@ -202,6 +202,40 @@ fn stale_save_and_close_save_leave_draft_open_until_refresh(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn refresh_publishes_removed_models_after_settings_closes(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = FakeLemonade::configured();
+    let (app, settings, cx) = open(cx, &server, &path);
+    assert!(cx.debug_bounds("chat-saver").is_some());
+    server.respond("/v1/models", Some(serde_json::json!({"data": []})));
+
+    // Start the real discovery subscription, but close the clean tab before
+    // driving the executor that delivers the response.
+    settings.update(cx, |view, cx| {
+        view.chooser.refreshing = true;
+        view.chooser.catalog = None;
+        cx.emit(RefreshChatProfiles);
+    });
+    cx.update(|window, cx| app.update(cx, |app, cx| app.request_close_settings(window, cx)));
+    assert!(app.read_with(cx, |app, _| app.settings_view.is_none()));
+    cx.run_until_parked();
+    cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
+    cx.run_until_parked();
+    assert!(app.read_with(cx, |app, _| {
+        app.state
+            .lemonade_catalog
+            .as_ref()
+            .unwrap()
+            .models
+            .is_empty()
+    }));
+    assert!(cx.debug_bounds("chat-saver").is_none());
+    assert!(cx.debug_bounds("chat-exact").is_none());
+    assert!(settings.read_with(cx, |view, _| view.chooser.refreshing));
+}
+
+#[gpui::test]
 fn late_discovery_cannot_restore_a_removed_chat_model(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("u-forge.toml");
