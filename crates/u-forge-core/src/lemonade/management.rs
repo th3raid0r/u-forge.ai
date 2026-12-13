@@ -1,5 +1,8 @@
 //! Durable model/backend setup operations for owned and confirmed external runtimes.
 
+#[cfg(all(test, target_os = "linux"))]
+mod route_contract;
+
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
