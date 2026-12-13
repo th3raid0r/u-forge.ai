@@ -1,0 +1,163 @@
+//! Settings presentation for the attached admitted routing operation.
+
+use gpui::{div, prelude::*, px};
+use u_forge_core::routing_policy::{
+    DeviceStatus, PinStatus, RouteClass, SaverDeferral, SelectionReason,
+};
+
+use crate::{
+    app_view::routing_activation::{
+        ActiveRoute, RoutingControl, RoutingMode, RoutingOperation, RoutingPhase, RoutingStatus,
+    },
+    ui::{components::Button, theme::UiTheme},
+};
+
+const CHOICES: [(RoutingMode, &str); 3] = [
+    (RoutingMode::Legacy, "settings-routing-legacy"),
+    (RoutingMode::Performance, "settings-routing-performance"),
+    (RoutingMode::PowerSaver, "settings-routing-saver"),
+];
+
+pub(super) fn section(control: &RoutingControl, theme: &UiTheme) -> Option<impl IntoElement> {
+    let status = control.status();
+    if status.phase == RoutingPhase::Detached {
+        return None;
+    }
+    let buttons = CHOICES.map(|(mode, id)| {
+        let control = control.clone();
+        div().debug_selector(move || id.to_owned()).child(
+            Button::new(id, mode_label(mode))
+                .selected(status.requested == mode)
+                .disabled(!status.accepts_requests())
+                .on_click(move |_, _, _| control.request(mode)),
+        )
+    });
+    Some(
+        div()
+            .id("settings-inference-routing")
+            .debug_selector(|| "settings-inference-routing".to_owned())
+            .flex()
+            .flex_col()
+            .gap(px(theme.metrics.space_2))
+            .child(
+                div()
+                    .text_size(theme.typography.body)
+                    .child("Inference routing"),
+            )
+            .child(div().text_color(theme.colors.text_muted).child(format!(
+                "{} only · changes apply for this session, without Save Settings.",
+                operation_label(status.operation),
+            )))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(theme.metrics.space_1))
+                    .children(buttons),
+            )
+            .children(
+                status_lines(&status)
+                    .into_iter()
+                    .map(|line| div().child(line)),
+            )
+            .child(
+                div()
+                    .text_color(theme.colors.text_muted)
+                    .child("A selected route does not mean the model is loaded or ready."),
+            ),
+    )
+}
+
+fn mode_label(mode: RoutingMode) -> &'static str {
+    match mode {
+        RoutingMode::Legacy => "Existing preference (Legacy)",
+        RoutingMode::Performance => "Performance",
+        RoutingMode::PowerSaver => "Power saver",
+    }
+}
+
+fn operation_label(operation: RoutingOperation) -> &'static str {
+    match operation {
+        RoutingOperation::Chat => "Chat",
+        RoutingOperation::StandardEmbedding => "Standard embeddings",
+        RoutingOperation::HqEmbeddingWrite => "Background HQ indexing",
+        RoutingOperation::HqEmbeddingQuery => "Foreground HQ search embeddings",
+    }
+}
+
+fn route_label(class: RouteClass) -> &'static str {
+    match class {
+        RouteClass::Cpu => "CPU",
+        RouteClass::Npu => "NPU",
+        RouteClass::Gpu => "GPU",
+        RouteClass::GpuWithXdna => "GPU + XDNA NPU",
+    }
+}
+
+fn status_lines(status: &RoutingStatus) -> Vec<String> {
+    let mut lines = vec![format!("Requested: {}", mode_label(status.requested))];
+    if let Some(effective) = &status.effective {
+        lines.push(format!("Effective: {}", mode_label(effective.mode)));
+        match &effective.route {
+            ActiveRoute::Available { target, reason } => {
+                lines.push(format!(
+                    "Selected route: {} · {}",
+                    route_label(target.class),
+                    target.model
+                ));
+                if *reason == Some(SelectionReason::CompatibleFallback) {
+                    lines.push(
+                        "Using a compatible route; no higher-priority target is eligible.".into(),
+                    );
+                }
+            }
+            ActiveRoute::Unavailable => {
+                lines.push("Route unavailable: no eligible target for this operation.".into())
+            }
+            ActiveRoute::Deferred(reason) => {
+                lines.push(match status.operation {
+                    RoutingOperation::HqEmbeddingWrite => "Background HQ indexing deferred in Power saver. Existing HQ vectors are kept.",
+                    RoutingOperation::HqEmbeddingQuery => "Foreground HQ search embeddings deferred in Power saver. Other eligible search stages can still run.",
+                    _ => "This operation is deferred in Power saver.",
+                }.into());
+                lines.push(match reason {
+                    SaverDeferral::NoOrdinarySaverRoute => "Only GPU-backed routes are eligible; Power saver does not start them.",
+                    SaverDeferral::ExplicitGpuRequest => "The saved choice requires a GPU and is unchanged; Power saver does not start it.",
+                }.into());
+            }
+        }
+        match effective.pin {
+            PinStatus::Ineligible => {
+                lines.push("The pinned model is not eligible. The saved pin is unchanged.".into())
+            }
+            PinStatus::ConflictsWithPreferredDevice => lines.push(
+                "The pinned model conflicts with the preferred device. The saved pin is unchanged."
+                    .into(),
+            ),
+            PinStatus::Honored | PinStatus::Unrequested => {}
+        }
+        if effective.device == DeviceStatus::Ineligible {
+            lines.push(
+                "The preferred device is not eligible. The saved choice is unchanged.".into(),
+            );
+        }
+    } else {
+        lines.push("Effective: no confirmed route policy".into());
+    }
+    let transition = match status.phase {
+        RoutingPhase::Effective | RoutingPhase::Detached => None,
+        RoutingPhase::Draining => Some("Waiting for the active batch or stream to finish."),
+        RoutingPhase::Pending => Some("Waiting to revalidate and switch routes."),
+        RoutingPhase::RevalidationFailed => {
+            Some("Could not revalidate routing. No route will start. Select a mode to retry.")
+        }
+        RoutingPhase::RecoveryRequired => {
+            Some("Routing is blocked: the serving boundary could not confirm that work ended.")
+        }
+    };
+    lines.extend(transition.map(str::to_owned));
+    lines
+}
+
+#[cfg(test)]
+mod tests;

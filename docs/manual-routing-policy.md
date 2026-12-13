@@ -1,10 +1,10 @@
-# Manual inference routing — staged core contract
+# Manual inference routing — staged resolver and desktop control
 
-This is the inert policy/configuration slice of [#114]. The desktop continues
-using existing routing. There is no Settings or Setup control, supported
-manual-routing configuration, default cutover, OS integration, or runtime
-behavior change here. The two names below describe route preferences, not
-measured energy or throughput.
+The [#114] resolver, session Settings control and activation gate are staged.
+Production startup still uses existing routing and does not attach the control.
+There is no Setup control, supported manual-routing configuration, default
+cutover, OS integration, or runtime behavior change. The two manual modes are
+route preferences, not measured energy or throughput.
 
 ## Resolver boundary
 
@@ -70,18 +70,58 @@ profile to a binary whose strict loader does not recognize it.
 
 ## Desktop staging boundary
 
-The desktop slice targets a session-only Settings control, separate from saving
-`AppConfig`. Do not pass Settings a control until the serving consumer can
-honor every choice, including Legacy, through shared admission for the shown
-operation. Existing setup/discovery, catalog presence and the current queue
-handles do not establish that contract.
+The staged **Inference routing** selector shows Existing preference (Legacy),
+Performance, and Power saver for one named operation. Requests affect the
+session only and do not participate in Save Settings, Setup, or TOML. Settings
+shows requested and effective modes, the selected route (not model readiness),
+and compatible fallback, unavailable, deferred, and unconfirmed states. Without
+an attached `RoutingControl` the section is absent. During a switch the effective
+route remains the incumbent until the serving boundary. Existing profile
+restrictions, pins, and legacy weights are untouched.
 
-The handoff has two distinct steps: drain active work at the actual serving
-boundary, then revalidate and install the latest requested route before
-reopening dispatch. A selection alone is not a running model. If no eligible
-route survives, the consumer must withhold that capability (or stage), rather
-than dispatching an old route under the new mode. A failed transition is not
-a successful application or a signal to clear an admission fence.
+### Handoff to the admitted consumer
+
+1. Keep one [`RoutingActivation`][desktop gate] above the serving generations
+   for the operation. Establish #112/#113 admission for the operation and its
+   competing paths before exposing a control. The policy gate does not acquire
+   a fabric claim or certify drain. Do not create a second controller to bypass
+   a blocked gate, or attach controls based on catalog or runtime presence.
+2. Initialize Legacy with `settle`. When `RoutingControl::changes()` reports
+   `Pending`, call `settle` at the serving boundary. Supply an in-memory
+   snapshot of current eligibility and the exact Legacy target, already
+   filtered by saved restrictions, runtime evidence and, for embeddings,
+   compatible vector space. Use unique keys for exact dispatch profiles, not
+   picker groups. Do not probe, load, read SQLite, or reenter the gate inside
+   `settle`; prepare or invalidate that evidence under the real serving
+   contract. Call `invalidate` before changed restrictions, eligibility, or
+   a serving-generation replacement could admit work with a stale selection.
+3. Every dispatch for the shown operation, including Legacy, queued work,
+   retries and any alternate UI entry point, must honor `try_start` just before
+   the admitted attempt, not when a job is enqueued. Use only the returned
+   exact target; do not fall through on `NoRoute`. Block or use the existing
+   typed degradation path (e.g. skip the semantic stage, keep FTS). Do not
+   wait for a policy transition while holding a serving claim required to
+   finish the old work. Recheck live profile and space at actual activation.
+4. Retain `RoutingWork` through the active batch or stream in the admitted
+   driver, independently of the UI task and logical result. Call `finish`
+   only after trusted completion/drain or known no-send. New requests coalesce
+   while this token is held. Dropping without evidence blocks the staged gate;
+   this does not clear or replace any real transport fence. No automatic gate
+   reset is provided. A production recovery path needs its own exact-attempt
+   recovery integration. Respect cancellation/publication guards independently.
+5. Only once the above is true, pass `Some(consumer.control())` to
+   `SettingsView::new` in `AppView::open_settings`. Existing startup passes
+   `None`. The serving owner must outlive Settings and retiring it detaches the
+   control; wire a fresh view association if a new owner is admitted. Do not
+   expand one operation's selector to imply app-wide routing. A future shared
+   selector needs to switch all of its scopes under the same safe boundary.
+
+GPU-only work stays deferred in Saver pending an explicit decision, including
+an explicit GPU pin. Background HQ deferral is not a failed write. Keep existing
+vectors, and when HQ writes are allowed again, schedule only missing compatible
+work. Foreground HQ query deferral skips that stage independently; the existence
+of an HQ index does not authorize a GPU query. This slice does not reschedule
+any real work or validate persistence across a restart.
 
 ## Integration and release gates
 
@@ -105,4 +145,5 @@ a successful application or a signal to clear an admission fence.
 [#112]: https://github.com/th3raid0r/u-forge.ai/issues/112
 [#113]: https://github.com/th3raid0r/u-forge.ai/issues/113
 [topology adapter]: lemonade-topology.md
+[desktop gate]: ../crates/u-forge/src/app_view/routing_activation.rs
 [cutover checks]: https://github.com/th3raid0r/u-forge.ai/issues/114#issuecomment-7665396920

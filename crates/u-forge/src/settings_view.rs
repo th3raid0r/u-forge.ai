@@ -15,11 +15,14 @@ use u_forge_core::{
     ReasoningControl,
 };
 
+use crate::app_view::routing_activation::{RoutingControl, RoutingPhase};
 use crate::text_field::{TextChanged, TextFieldView};
 use crate::ui::components::{Button, ButtonStyle};
+use crate::ui::theme::UiTheme;
+
+mod routing;
 
 type DeviceMutator = Rc<dyn Fn(&mut SettingsView, LlamaCppDevice)>;
-use crate::ui::theme::UiTheme;
 
 pub(crate) struct SettingsSaveRequested(pub(crate) AppConfig);
 pub(crate) struct SettingsRebuildRequested(pub(crate) EmbeddingTarget);
@@ -30,6 +33,8 @@ pub(crate) struct SettingsView {
     dirty: bool,
     show_expert: bool,
     status: Option<String>,
+    routing: Option<RoutingControl>,
+    _routing_updates: Option<gpui::Task<()>>,
     system_prompt: gpui::Entity<TextFieldView>,
     import_file: gpui::Entity<TextFieldView>,
     schema_dir: gpui::Entity<TextFieldView>,
@@ -50,7 +55,11 @@ impl Focusable for SettingsView {
 }
 
 impl SettingsView {
-    pub(crate) fn new(config: AppConfig, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        config: AppConfig,
+        routing: Option<RoutingControl>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         fn field(
             value: &str,
             multiline: bool,
@@ -113,12 +122,26 @@ impl SettingsView {
             }),
         );
 
+        let routing_updates = routing.as_ref().map(|control| {
+            let mut changes = control.changes();
+            cx.spawn(async move |this, cx| {
+                while changes.changed().await.is_ok() {
+                    let detached = changes.borrow_and_update().phase == RoutingPhase::Detached;
+                    if this.update(cx, |_, cx| cx.notify()).is_err() || detached {
+                        break;
+                    }
+                }
+            })
+        });
+
         Self {
             focus: cx.focus_handle(),
             draft: config,
             dirty: false,
             show_expert: false,
             status: None,
+            routing,
+            _routing_updates: routing_updates,
             system_prompt,
             import_file,
             schema_dir,
@@ -721,6 +744,7 @@ impl Render for SettingsView {
             .text_color(theme.colors.text)
             .child(div().flex().items_center().justify_between().child(div().text_size(theme.typography.body).child("Application Settings")).child(expert_toggle))
             .child(appearance)
+            .when_some(self.routing.as_ref().and_then(|control| routing::section(control, &theme)), |settings, routing| settings.child(routing))
             .child(embedding)
             .child(assistant)
             .when(self.show_expert, |settings| settings.child(
