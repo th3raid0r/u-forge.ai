@@ -34,6 +34,7 @@ printf '\0' >> "$root/wrong/lemond"
 # Do not adopt a running endpoint or resolve the application's normal cache.
 exec_env=(env -u LEMONADE_URL -u LEMONADE_API_KEY -u LEMONADE_ADMIN_API_KEY
     -u UFORGE_LEMOND_PATH -u UFORGE_REQUIRE_EMBEDDED_LEMONADE -u LD_PRELOAD -u LD_AUDIT
+    -u http_proxy -u HTTP_PROXY -u https_proxy -u HTTPS_PROXY -u all_proxy -u ALL_PROXY
     "XDG_CACHE_HOME=$root/xdg" "XDG_DATA_HOME=$root/xdg-data"
     "HF_HUB_OFFLINE=1" "UFORGE_CHAT_PROOF_ROOT=$root"
     "UFORGE_SKIP_EMBEDDED_LEMONADE=1" "UFORGE_INTEGRATION_TESTS=skip")

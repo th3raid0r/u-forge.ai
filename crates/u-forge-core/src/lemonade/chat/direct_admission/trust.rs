@@ -44,6 +44,7 @@ impl DirectTrust {
                     matches.next().is_none()
                         && m.downloaded
                         && m.recipe == "llamacpp"
+                        && m.source == "extra_models_dir"
                         && Some(m.checkpoint.as_str()) == key.checkpoint.as_deref(),
                     "unverified native CPU chat catalog route"
                 );
@@ -150,6 +151,8 @@ struct Model {
     downloaded: bool,
     #[serde(default)]
     recipe: String,
+    #[serde(default)]
+    source: String,
     #[serde(default)]
     checkpoint: String,
 }

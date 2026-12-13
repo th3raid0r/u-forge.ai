@@ -281,18 +281,43 @@ fn check_exe(pid: u32, snapshot: &ProcessSnapshot, expected: &str) -> Result<Pat
 fn check_environment(pid: u32, child: bool) -> Result<()> {
     let data = fs::read(format!("/proc/{pid}/environ"))?;
     ensure!(
-        !data.split(|b| *b == 0).any(|var| {
-            [b"LD_PRELOAD=".as_slice(), b"LD_AUDIT="]
-                .iter()
-                .any(|prefix| {
-                    var.strip_prefix(*prefix)
-                        .is_some_and(|rest| !rest.is_empty())
-                })
-                || (child && (var.starts_with(b"LLAMA_ARG_") || var.starts_with(b"GGML_")))
-        }),
+        !data
+            .split(|b| *b == 0)
+            .any(|var| unverified_environment(var, child)),
         "unverified chat execution environment"
     );
     Ok(())
+}
+
+fn unverified_environment(var: &[u8], child: bool) -> bool {
+    let Some(eq) = var.iter().position(|byte| *byte == b'=') else {
+        return false;
+    };
+    let name = &var[..eq];
+    let value = &var[eq + 1..];
+    // The Rust client disables proxies for the router hop. The router's
+    // native HTTP client is a separate hop; don't give it a proxy environment
+    // and then mistake the local child's idle listener for route evidence.
+    (!value.is_empty()
+        && (matches!(name, b"LD_PRELOAD" | b"LD_AUDIT")
+            || [b"http_proxy".as_slice(), b"https_proxy", b"all_proxy"]
+                .iter()
+                .any(|proxy| name.eq_ignore_ascii_case(proxy))))
+        || (child && (name.starts_with(b"LLAMA_ARG_") || name.starts_with(b"GGML_")))
+}
+
+#[cfg(test)]
+#[test]
+fn owned_router_rejects_proxy_environment() {
+    for var in [
+        b"http_proxy=fixture".as_slice(),
+        b"ALL_PROXY=fixture",
+        b"HTTPS_PROXY=fixture",
+    ] {
+        assert!(unverified_environment(var, false));
+    }
+    assert!(!unverified_environment(b"NO_PROXY=127.0.0.1", false));
+    assert!(!unverified_environment(b"http_proxy=", false));
 }
 
 fn backend_snapshot(router_pid: u32, pid: u32) -> Result<ProcessSnapshot> {

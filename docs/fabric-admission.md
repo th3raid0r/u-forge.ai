@@ -234,7 +234,9 @@ checks executable/library members of the archived b12973 build before a load.
 Only an exact, downloaded native catalog entry with a single local GGUF under
 the launcher cache is eligible. After activation the router's live model record
 is corroborated against its native child in the same process group: argv,
-mapped checkpoint, actual socket owner, executing binary and mapped libraries. The same live child must still be
+mapped checkpoint, actual socket owner, executing binary and mapped libraries.
+Proxy environment overrides fail closed on the router-to-child hop as well as
+on the application's side. The same live child must still be
 present when accepting the chat terminal. Host loader/system libraries are
 part of the host trust base. This borrows Linux artifact primitives from
 [#110](embedding-attestation.md), not its embedding forwarding equivalence.
