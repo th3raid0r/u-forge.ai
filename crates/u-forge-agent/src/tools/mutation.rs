@@ -80,7 +80,11 @@ pub(crate) fn preflight_node_properties(
     }
 
     let property_issues = if let serde_json::Value::Object(properties) = &mut metadata.properties {
-        graph.validate_and_coerce_properties(&metadata.object_type, properties)
+        schema_manager.preflight_properties(
+            &metadata.object_type,
+            metadata.schema_name.as_deref(),
+            properties,
+        )
     } else {
         vec![]
     };

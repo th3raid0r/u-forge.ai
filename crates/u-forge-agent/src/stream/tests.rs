@@ -101,7 +101,7 @@ fn run(stream: StreamingResult<()>, gpu: Arc<GpuResourceManager>) -> ChatRunHand
     context().start(move |sink, _| async move {
         let budget = BudgetController::new(
             Default::default(),
-            None,
+            Default::default(),
             "system".into(),
             String::new(),
             String::new(),

@@ -366,19 +366,25 @@ schema-less mode.
 Desktop startup uses the same graph and never creates or removes `default` on
 open.
 
-`SchemaManager` caches schemas in `parking_lot::RwLock<HashMap>`. Validation
-helpers (`is_valid_object_type`, `all_object_type_names`, etc.) read from the
-in-memory cache without touching SQLite. `validate_and_coerce_properties`
-coerces compatible primitive strings in-place and returns `Vec<PropertyIssue>`
-for missing required values, unknown properties, type mismatches, and invalid
-enum values. With persisted schemas, the JSONL import boundary is stricter: it
-drops undeclared properties and skips records that reference unknown types,
-omit required properties, or use invalid edge endpoints.
+`KnowledgeGraph::ontology()` returns an immutable `Arc<EffectiveOntology>`
+without I/O. `SchemaManager` publishes a new snapshot on schema changes.
+A selected object or edge borrows both its definition and the source schema
+from that snapshot. The snapshot identifies the active set even when a save
+reuses a schema ID and version; this is not a persisted revision protocol.
 
-`KnowledgeGraph::merged_schema_definition()` merges all persisted schemas into
-the structured definition consumed by `GraphAgent`.
+A bound object requires its exact namespace and type. For an unbound label
+the first defining namespace wins: `imported_schemas`, then `default`, then
+other names in lexical order. Edges are unbound even between bound nodes.
+Details captures a snapshot per draft, JSONL import per invocation and the
+Assistant per run. New governed imports record the selected namespace;
+reusing an existing node does not rebind it. Preflight and final writes
+resolve against the current graph. Selection is independent of coercion,
+import drop diagnostics, strict mutation rules and legacy endpoint checks.
 
-Agent schema injection uses whatever room remains in the active model context.
+Assistant search results identify bound nodes. For duplicate object labels,
+the new/unbound rule and all namespace-specific alternatives share a single
+budgeted record. The Assistant never merges their fields. Agent schema
+injection uses whatever room remains in the active model context.
 `u-forge-agent::budget` selects complete object/edge records, with types named
 in the current request or retained history first, recent tool-result types
 second, and the remainder in stable name order. Omitted records are reported

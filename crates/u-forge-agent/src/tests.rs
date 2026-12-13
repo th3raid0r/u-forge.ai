@@ -430,6 +430,40 @@ fn upsert_node_preflight_reports_rules_and_applies_coercion() {
 }
 
 #[test]
+fn upsert_preflight_keeps_existing_binding_and_creates_unbound() {
+    let temp = TempDir::new().unwrap();
+    let graph = KnowledgeGraph::new(temp.path()).unwrap();
+    for (namespace, field) in [("imported_schemas", "replicas"), ("archive", "timeout")] {
+        let mut schema = SchemaDefinition::new(namespace.into(), "1".into(), String::new());
+        schema.add_object_type(
+            "Service".into(),
+            ObjectTypeSchema::new("Service".into(), String::new())
+                .with_property(field.into(), PropertySchema::number(field))
+                .with_required_property(field.into()),
+        );
+        graph.get_schema_manager().save_schema(&schema).unwrap();
+    }
+    let original = ObjectMetadata::new("Service".into(), "Worker".into())
+        .with_schema("archive".into())
+        .with_json_property("timeout".into(), json!(2));
+    let id = graph.add_object(original).unwrap();
+    let mut existing = graph.get_object(id).unwrap().unwrap();
+    existing.properties = json!({"replicas":"4"});
+    assert!(preflight_node_properties(&graph, &mut existing).is_err());
+    existing.properties = json!({"timeout":"4"});
+    preflight_node_properties(&graph, &mut existing).unwrap();
+    graph.update_object(existing).unwrap();
+    assert_eq!(
+        graph.get_object(id).unwrap().unwrap().properties,
+        json!({"timeout":4.0})
+    );
+    let mut new = ObjectMetadata::new("Service".into(), "API".into())
+        .with_property("replicas".into(), "3".into());
+    preflight_node_properties(&graph, &mut new).unwrap();
+    graph.add_object(new).unwrap();
+}
+
+#[test]
 fn upsert_edge_preflight_reports_sorted_schema_choices() {
     let (graph, _temp, guardian, sanctum, _intruder) = graph_with_edge_contract();
 

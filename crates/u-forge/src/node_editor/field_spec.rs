@@ -1,7 +1,8 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use gpui::Entity;
-use u_forge_core::{Edge, ObjectId, ObjectMetadata, ObjectTypeSchema, PropertyType};
+use u_forge_core::{Edge, EffectiveOntology, ObjectId, ObjectMetadata, PropertyType};
 
 use crate::text_field::TextFieldView;
 
@@ -76,6 +77,14 @@ pub(crate) fn values_equal(a: &serde_json::Value, b: &serde_json::Value) -> bool
     a_str == b_str
 }
 
+// Missing properties can acquire blank text inputs or the empty tags array
+// seeded by from_metadata. Neither represents an edit; false and zero do.
+fn is_empty_control(key: &str, value: &serde_json::Value) -> bool {
+    value.is_null()
+        || value.as_str().is_some_and(str::is_empty)
+        || (key == "tags" && value.as_array().is_some_and(Vec::is_empty))
+}
+
 // ── Edge editing types ────────────────────────────────────────────────────────
 
 /// An edge being edited in the node editor.
@@ -144,7 +153,7 @@ pub(crate) struct EditorTab {
     pub(crate) pinned: bool,
     pub(crate) original: ObjectMetadata,
     pub(crate) edited_values: HashMap<String, serde_json::Value>,
-    pub(crate) schema: Option<ObjectTypeSchema>,
+    ontology: Arc<EffectiveOntology>,
     pub(crate) dirty: bool,
     pub(crate) current_page: usize,
     /// Text field entities for the form — keyed by field name.
@@ -171,6 +180,55 @@ pub(crate) struct EditorTab {
 }
 
 impl EditorTab {
+    pub(super) fn from_metadata(
+        meta: ObjectMetadata,
+        is_new: bool,
+        ontology: Arc<EffectiveOntology>,
+    ) -> Self {
+        let mut edited_values =
+            HashMap::from([("name".into(), serde_json::Value::String(meta.name.clone()))]);
+        if let Some(properties) = meta.properties.as_object() {
+            for (key, value) in properties {
+                if !key.eq_ignore_ascii_case("name") {
+                    edited_values.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        // Never inject undeclared properties (notably an empty tags array)
+        // into a governed draft. Authored values above are always retained.
+        let selected = ontology.object(&meta.object_type, meta.schema_name.as_deref());
+        let tags = selected.and_then(|s| s.definition.properties.get("tags"));
+        if ontology.is_empty()
+            || tags.is_some_and(|p| matches!(p.property_type, PropertyType::Array(_)))
+        {
+            edited_values
+                .entry("tags".into())
+                .or_insert(serde_json::Value::Array(vec![]));
+        }
+        if ontology.is_empty() {
+            edited_values
+                .entry("description".into())
+                .or_insert(serde_json::Value::String(String::new()));
+        }
+        Self {
+            node_id: meta.id,
+            name: meta.name.clone(),
+            object_type: meta.object_type.clone(),
+            pinned: is_new,
+            original: meta,
+            edited_values,
+            ontology,
+            dirty: is_new,
+            current_page: 0,
+            field_entities: HashMap::new(),
+            edited_edges: Vec::new(),
+            original_edges: Vec::new(),
+            edge_type_entities: Vec::new(),
+            is_new,
+            active_subtab: SubTab::default(),
+        }
+    }
+
     /// Build the ordered list of field specs from the schema + edited values.
     pub(crate) fn field_specs(&self) -> Vec<FieldSpec> {
         let mut specs = Vec::new();
@@ -184,100 +242,56 @@ impl EditorTab {
             field_kind: PropertyType::String,
         });
 
-        // 2. description — always second
-        specs.push(FieldSpec {
-            key: "description".into(),
-            label: "Description".into(),
-            required: false,
-            multiline: true,
-            field_kind: PropertyType::Text,
+        let selected = self.ontology.object(
+            &self.original.object_type,
+            self.original.schema_name.as_deref(),
+        );
+        let schema = selected.map(|s| s.definition);
+        // Keep the conventional order without inventing fields or overriding
+        // the selected definition's type or requiredness. Preserve extra
+        // authored values even when the binding can no longer be resolved.
+        let mut keys = self
+            .edited_values
+            .keys()
+            .chain(schema.into_iter().flat_map(|s| s.properties.keys()))
+            .filter(|key| key.as_str() != "name")
+            .collect::<Vec<_>>();
+        let required = |key: &String| schema.is_some_and(|s| s.required_properties.contains(key));
+        keys.sort_by_key(|key| {
+            let rank = match key.as_str() {
+                "description" => 0,
+                "tags" => 4,
+                _ if required(key) => 1,
+                _ if schema.is_some_and(|s| s.properties.contains_key(*key)) => 2,
+                _ => 3,
+            };
+            (rank, key.as_str())
         });
-
-        if let Some(schema) = &self.schema {
-            // Collect required keys (excluding name/description/tags handled separately)
-            let skip = ["name", "description", "tags"];
-            let mut required_keys: Vec<&String> = schema
-                .required_properties
-                .iter()
-                .filter(|k| !skip.contains(&k.as_str()))
-                .collect();
-            required_keys.sort();
-
-            // Collect optional keys
-            let mut optional_keys: Vec<&String> = schema
-                .properties
-                .keys()
-                .filter(|k| !skip.contains(&k.as_str()) && !schema.required_properties.contains(k))
-                .collect();
-            optional_keys.sort();
-
-            for key in required_keys.iter().chain(optional_keys.iter()) {
-                if let Some(prop) = schema.properties.get(*key) {
-                    let (kind, multiline) = match &prop.property_type {
-                        PropertyType::Text | PropertyType::String | PropertyType::Reference(_) => {
-                            (prop.property_type.clone(), true)
-                        }
-                        PropertyType::Number | PropertyType::Boolean => {
-                            (prop.property_type.clone(), false)
-                        }
-                        PropertyType::Enum(_) | PropertyType::Array(_) => {
-                            (prop.property_type.clone(), false)
-                        }
-                        PropertyType::Object(_) => (PropertyType::String, true),
-                    };
-                    specs.push(FieldSpec {
-                        key: (*key).clone(),
-                        label: key.replace('_', " "),
-                        required: schema.required_properties.contains(key),
-                        multiline,
-                        field_kind: kind,
-                    });
-                }
-            }
-
-            // Extra properties not in schema — render as free-text.
-            for key in self.edited_values.keys() {
-                if skip.contains(&key.as_str()) {
-                    continue;
-                }
-                if schema.properties.contains_key(key) {
-                    continue;
-                }
-                specs.push(FieldSpec {
-                    key: key.clone(),
-                    label: key.replace('_', " "),
-                    required: false,
-                    multiline: true,
-                    field_kind: PropertyType::String,
-                });
-            }
-        } else {
-            // No schema — render all properties as free-text.
-            let mut keys: Vec<&String> = self
-                .edited_values
-                .keys()
-                .filter(|k| !["name", "description", "tags"].contains(&k.as_str()))
-                .collect();
-            keys.sort();
-            for key in keys {
-                specs.push(FieldSpec {
-                    key: key.clone(),
-                    label: key.replace('_', " "),
-                    required: false,
-                    multiline: true,
-                    field_kind: PropertyType::String,
-                });
-            }
+        keys.dedup();
+        for key in keys {
+            let property = schema.and_then(|s| s.properties.get(key));
+            let field_kind = match property.map(|p| &p.property_type) {
+                Some(PropertyType::Object(_)) => PropertyType::String,
+                Some(kind) => kind.clone(),
+                None if key == "description" => PropertyType::Text,
+                None if key == "tags" => PropertyType::Array(Box::new(PropertyType::String)),
+                None => PropertyType::String,
+            };
+            specs.push(FieldSpec {
+                key: key.clone(),
+                label: match key.as_str() {
+                    "description" => "Description".into(),
+                    "tags" => "Tags".into(),
+                    _ => key.replace('_', " "),
+                },
+                required: required(key),
+                multiline: matches!(
+                    field_kind,
+                    PropertyType::String | PropertyType::Text | PropertyType::Reference(_)
+                ),
+                field_kind,
+            });
         }
-
-        // tags — always last
-        specs.push(FieldSpec {
-            key: "tags".into(),
-            label: "Tags".into(),
-            required: false,
-            multiline: false,
-            field_kind: PropertyType::Array(Box::new(PropertyType::String)),
-        });
 
         specs
     }
@@ -292,86 +306,23 @@ impl EditorTab {
 
         let name_changed = vals.get("name").and_then(|v| v.as_str()) != Some(orig.name.as_str());
 
-        // Treat empty string the same as None for description comparison.
-        let edited_desc = vals
-            .get("description")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty());
-        let orig_desc = orig
-            .properties
-            .get("description")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty());
-        let desc_changed = edited_desc != orig_desc;
-
-        let mut props_changed = false;
-        if let Some(orig_obj) = orig.properties.as_object() {
-            for (k, v) in vals.iter() {
-                if k == "name" || k == "description" || k == "tags" {
-                    continue;
+        // Only name lives outside the property map. Even tags and description
+        // can be arbitrary typed properties in the selected schema.
+        let props_changed = vals.iter().any(|(key, edited)| {
+            key != "name"
+                && match orig.properties.get(key) {
+                    None | Some(serde_json::Value::Null) => !is_empty_control(key, edited),
+                    Some(original) => !values_equal(original, edited),
                 }
-                // Treat empty string as equivalent to missing/null.
-                let edited_empty = v.as_str().is_some_and(|s| s.is_empty()) || v.is_null();
-                match orig_obj.get(k) {
-                    Some(orig_v) if values_equal(orig_v, v) => {}
-                    None | Some(&serde_json::Value::Null) if edited_empty => {}
-                    _ => {
-                        props_changed = true;
-                        break;
-                    }
-                }
-            }
-            // Check if original has keys not present in edited_values
-            // (skip keys whose original value is null/empty — they match absence).
-            if !props_changed {
-                for (k, v) in orig_obj.iter() {
-                    if vals.contains_key(k) {
-                        continue;
-                    }
-                    let orig_empty = v.as_str().is_some_and(|s| s.is_empty()) || v.is_null();
-                    if !orig_empty {
-                        props_changed = true;
-                        break;
-                    }
-                }
-            }
-        }
+        });
+        let props_removed = orig.properties.as_object().is_some_and(|properties| {
+            properties
+                .iter()
+                .any(|(key, original)| !vals.contains_key(key) && !is_empty_control(key, original))
+        });
 
-        let tags_changed = {
-            let edited_tags: Vec<String> = vals
-                .get("tags")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(String::from))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let orig_tags: Vec<String> = orig
-                .properties
-                .get("tags")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(String::from))
-                        .collect()
-                })
-                .unwrap_or_default();
-            edited_tags != orig_tags
-        };
-
-        // ── Edge dirty check ──────────────────────────────────────────────
-
-        let edges_changed = self.are_edges_dirty();
-
-        // ── New-node tabs are always dirty so they participate in save. ───
-
-        self.dirty = self.is_new
-            || name_changed
-            || desc_changed
-            || props_changed
-            || tags_changed
-            || edges_changed;
+        self.dirty =
+            self.is_new || name_changed || props_changed || props_removed || self.are_edges_dirty();
         if self.dirty {
             self.pinned = true;
         }
