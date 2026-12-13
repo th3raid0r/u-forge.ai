@@ -11,7 +11,7 @@ use crate::{
     },
 };
 
-pub(super) struct OwnedChatRouting {
+pub(in crate::lemonade) struct OwnedChatRouting {
     route: StagedDirectChat,
     policy: RoutingActivation,
     target: RouteTarget,
@@ -28,7 +28,7 @@ impl Drop for OwnedChatRouting {
 }
 
 impl OwnedChatRouting {
-    pub(super) async fn activate(
+    pub(in crate::lemonade) async fn activate(
         route: StagedDirectChat,
         initial: RoutingMode,
         cancellation: &CancellationToken,
@@ -65,11 +65,11 @@ impl OwnedChatRouting {
         settle(&self.policy, &self.target, self.generation);
     }
 
-    pub(super) fn control(&self) -> RoutingControl {
+    pub(in crate::lemonade) fn control(&self) -> RoutingControl {
         self.policy.control()
     }
 
-    pub(super) fn start_run(
+    pub(in crate::lemonade) fn start_run(
         &self,
         request: ChatRequest,
         cancellation: CancellationToken,
