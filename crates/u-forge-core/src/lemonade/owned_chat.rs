@@ -23,10 +23,10 @@ pub(super) struct OwnedChat {
     pid: u32,
     port: u16,
     router: ProcessSnapshot,
+    cache_root: PathBuf,
     cpu_dir: PathBuf,
 }
 
-#[derive(PartialEq, Eq)]
 pub(super) struct BackendProof {
     pid: u32,
     port: u16,
@@ -57,15 +57,14 @@ impl OwnedChat {
                     .all(|path| *path == exe || system_library(path)),
                 "unverified executable mapping in the owned chat router"
             );
-            let cpu_dir = launcher
-                .data_root()
-                .canonicalize()?
-                .join("bin/llamacpp/cpu");
+            let cache_root = launcher.data_root().canonicalize()?;
+            let cpu_dir = cache_root.join("bin/llamacpp/cpu");
             let proof = Self {
                 launcher,
                 pid,
                 port,
                 router,
+                cache_root,
                 cpu_dir,
             };
             proof.check_router()?;
@@ -106,15 +105,32 @@ impl OwnedChat {
         .await?
     }
 
+    /// Initial support is for an exact local single-file GGUF, not remote
+    /// checkpoint IDs, aliases, mirrors, companion files or synthetic routes.
+    pub(super) fn local_checkpoint(&self, checkpoint: &str) -> Result<PathBuf> {
+        let path = Path::new(checkpoint);
+        ensure!(
+            path.is_absolute() && path.extension().is_some_and(|ext| ext == "gguf"),
+            "staged native chat requires a local GGUF checkpoint"
+        );
+        let path = path.canonicalize()?;
+        ensure!(
+            path.is_file() && path.starts_with(&self.cache_root),
+            "chat checkpoint is outside the owned cache or not a file"
+        );
+        Ok(path)
+    }
+
     pub(super) async fn attest_backend(
         self: &Arc<Self>,
         pid: u32,
         backend_url: String,
         command: Vec<String>,
+        checkpoint: PathBuf,
     ) -> Result<BackendProof> {
         let owned = self.clone();
         tokio::task::spawn_blocking(move || {
-            owned.attest_backend_blocking(pid, &backend_url, &command)
+            owned.attest_backend_blocking(pid, &backend_url, &command, &checkpoint)
         })
         .await?
     }
@@ -124,6 +140,7 @@ impl OwnedChat {
         pid: u32,
         url: &str,
         command: &[String],
+        checkpoint: &Path,
     ) -> Result<BackendProof> {
         let snapshot = backend_snapshot(self.pid, pid)?;
         let backend = reqwest::Url::parse(url)?;
@@ -139,8 +156,8 @@ impl OwnedChat {
         );
         let model = native_chat_model(command, port)?.canonicalize()?;
         ensure!(
-            model.starts_with(self.launcher.data_root().canonicalize()?),
-            "chat checkpoint is outside the owned cache"
+            model == checkpoint,
+            "native CPU child resolved a different chat checkpoint"
         );
         let exe = fs::read_link(format!("/proc/{pid}/exe"))?;
         ensure!(

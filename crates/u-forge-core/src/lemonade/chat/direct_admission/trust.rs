@@ -28,6 +28,11 @@ impl DirectTrust {
     ) -> InferenceResult<()> {
         match self {
             Self::Owned(owned) => async {
+                owned.local_checkpoint(
+                    key.checkpoint
+                        .as_deref()
+                        .context("missing chat checkpoint")?,
+                )?;
                 // Exact native, downloaded catalog entry only. Health is used
                 // for residency after load, not to allow a different route.
                 let models: Models = client.get_json("/models").await?;
@@ -78,6 +83,11 @@ impl DirectTrust {
                         live.pid,
                         live.model.backend_url.clone(),
                         live.launch_command.clone(),
+                        owned.local_checkpoint(
+                            key.checkpoint
+                                .as_deref()
+                                .context("missing chat checkpoint")?,
+                        )?,
                     )
                     .await?;
                 Ok::<_, anyhow::Error>(Some(BoundBackend { live, proof }))

@@ -8,7 +8,11 @@ use std::{
 };
 
 use serde_json::{Value, json};
-use tokio::{net::TcpListener, time::timeout};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    net::TcpListener,
+    time::timeout,
+};
 
 use super::*;
 use crate::lemonade::{
@@ -171,6 +175,63 @@ impl Drop for Paused {
     }
 }
 
+async fn reject_counterfeit(launcher: &Arc<EmbeddedLemonade>, model: &SelectedModel) {
+    let fake = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}/v1", fake.local_addr().unwrap());
+    let claim = |ownership| {
+        Arc::new(
+            LemonadeConnection::with_credentials(
+                &address,
+                ownership,
+                None,
+                None,
+                LemonadeTimeouts::default(),
+            )
+            .unwrap()
+            .with_owned_router_pid(launcher.owned_router_pid()),
+        )
+    };
+    let fake_client = LemonadeHttpClient::from_connection(claim(LemonadeOwnership::Embedded));
+    // Demonstrate that the endpoint can report healthy, idle and the right
+    // version; only this explicit test probe should ever touch its socket.
+    let respond = async {
+        let (socket, _) = fake.accept().await.unwrap();
+        let mut socket = BufReader::new(socket);
+        let mut line = String::new();
+        socket.read_line(&mut line).await.unwrap();
+        assert_eq!(line.trim(), "GET /v1/health HTTP/1.1");
+        loop {
+            line.clear();
+            assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
+            if line == "\r\n" {
+                break;
+            }
+        }
+        let body =
+            json!({"status":"ok", "version":"2026.50.10", "all_models_loaded":[]}).to_string();
+        socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+    };
+    let (reply, ()) = timeout(WATCHDOG, async {
+        tokio::join!(fake_client.get_json::<Value>("/health"), respond)
+    })
+    .await
+    .unwrap();
+    assert_eq!(reply.unwrap()["status"], "ok");
+    for ownership in [LemonadeOwnership::External, LemonadeOwnership::Embedded] {
+        let counterfeit = claim(ownership);
+        let rejection = ProviderFactory::prepare_llm(&counterfeit, model, None)
+            .staged_direct(launcher.clone())
+            .await
+            .err()
+            .unwrap();
+        assert!(rejection.to_string().contains("exact connection"));
+    }
+    assert!(
+        futures::poll!(Box::pin(fake.accept())).is_pending(),
+        "counterfeit endpoint received staged traffic"
+    );
+}
+
 #[tokio::test]
 #[ignore = "requires make test-owned-chat with cached pinned artifacts"]
 async fn private_pinned_owned_chat_proof() {
@@ -194,30 +255,16 @@ async fn private_pinned_owned_chat_proof() {
             .is_err()
     );
 
-    // A fresh connection to the same numeric origin, even with the public
-    // ownership flag, is not the launcher capability.
-    for ownership in [LemonadeOwnership::External, LemonadeOwnership::Embedded] {
-        let counterfeit = Arc::new(
-            LemonadeConnection::with_credentials(
-                launcher.connection().api_base(),
-                ownership,
-                None,
-                None,
-                LemonadeTimeouts::default(),
-            )
-            .unwrap(),
-        );
-        let result = ProviderFactory::prepare_llm(&counterfeit, &model, None)
-            .staged_direct(launcher.clone())
-            .await;
-        assert!(
-            result
-                .err()
-                .unwrap()
-                .to_string()
-                .contains("exact connection")
-        );
-    }
+    // Even an exact copy of endpoint, credentials and PID is not the
+    // connection capability issued by the launcher.
+    let copied = Arc::new(launcher.connection().as_ref().clone());
+    let rejection = ProviderFactory::prepare_llm(&copied, &model, None)
+        .staged_direct(launcher.clone())
+        .await
+        .err()
+        .unwrap();
+    assert!(rejection.to_string().contains("exact connection"));
+    reject_counterfeit(&launcher, &model).await;
 
     let other = launch(&root.join("wrong/lemond"), &root.join("wrong-cache")).await;
     let wrong = LemonadeHttpClient::from_connection(other.connection());
@@ -274,6 +321,7 @@ async fn private_pinned_owned_chat_proof() {
         !stage.teardown_and_recover().await.unwrap(),
         "clean drain left a fence"
     );
+    eprintln!("attested owned CPU chat completed; cancellation drained to a completed replacement");
 
     let independent = launch(&binary, &root.join("independent")).await;
     let other_route = route(&independent, &model).await;
@@ -295,6 +343,11 @@ async fn private_pinned_owned_chat_proof() {
             .unwrap(),
         Err(InferenceError::FabricUncertain)
     ));
+    let idle_client = LemonadeHttpClient::from_connection(independent.connection());
+    assert_eq!(
+        idle_client.get_json::<Value>("/health").await.unwrap()["all_models_loaded"],
+        json!([])
+    );
     assert!(
         !other_route.teardown_and_recover().await.unwrap(),
         "a different owned launch cleared the fence"
@@ -312,9 +365,23 @@ async fn private_pinned_owned_chat_proof() {
         !stage.teardown_and_recover().await.unwrap(),
         "replayed a retired receipt"
     );
+    assert!(stage.runtime.active_profile().is_none());
+    let after_retire = stage.activate(&CancellationToken::new()).await.unwrap_err();
+    assert!(
+        after_retire
+            .to_string()
+            .contains("runtime is shutting down")
+    );
+    assert_eq!(
+        idle_client.get_json::<Value>("/health").await.unwrap()["status"],
+        "ok"
+    );
     independent.shutdown().await;
     let replacement = launch(&binary, &cache).await;
     let new_route = route(&replacement, &model).await;
     completed(chat(&new_route, 24)).await;
     replacement.shutdown().await;
+    eprintln!(
+        "cancelled paused backend fenced; only its owned teardown admitted a fresh completed stream"
+    );
 }

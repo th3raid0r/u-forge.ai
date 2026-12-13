@@ -231,9 +231,10 @@ The staged Linux adapter requires the exact connection created by an
 in `/proc`, checks the executing `lemond` against the checksum-pinned
 2026.50.10 package, and keeps a process/artifact snapshot. A CPU cache preflight
 checks executable/library members of the archived b12973 build before a load.
-After activation the router's live model record is corroborated against its
-native child in the same process group: argv, mapped GGUF, actual socket owner,
-executing binary and mapped libraries. The same live child must still be
+Only an exact, downloaded native catalog entry with a single local GGUF under
+the launcher cache is eligible. After activation the router's live model record
+is corroborated against its native child in the same process group: argv,
+mapped checkpoint, actual socket owner, executing binary and mapped libraries. The same live child must still be
 present when accepting the chat terminal. Host loader/system libraries are
 part of the host trust base. This borrows Linux artifact primitives from
 [#110](embedding-attestation.md), not its embedding forwarding equivalence.
@@ -245,8 +246,11 @@ and kernel-confirmed absence of its private process group before consuming the
 handle. A failed teardown, live descendants, ordinary shutdown, external idle,
 or a different launch are not recovery evidence. This group proof is scoped to
 the pinned *native* router/child path; it does not cover containerized or
-external backends. No GPU/Gufo fallback semantics or live truncation behavior
-outside this route were verified.
+external backends. The pinned router can reload after a watchdog failure;
+artifact qualification does not prove that fallback path. The staged stream
+does not accept a terminal from a replaced child. Live watchdog fallback,
+malformed HTTP framing (covered by loopback tests), and GPU/Gufo behavior are
+not established by the native proof.
 
 `make test-owned-chat` exercises the real staged stream, cancellation with
 terminal drain and replacement, then cancellation with a briefly suspended

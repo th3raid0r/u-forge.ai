@@ -63,6 +63,8 @@ pub struct EmbeddedLemonade {
     shutdown_lock: tokio::sync::Mutex<()>,
     #[cfg(target_os = "linux")]
     direct_chat_recovery: Mutex<Option<crate::queue::admission::AttemptRecovery>>,
+    #[cfg(target_os = "linux")]
+    direct_teardown_started: AtomicBool,
 }
 
 impl EmbeddedLemonade {
@@ -181,6 +183,8 @@ impl EmbeddedLemonade {
                         shutdown_lock: tokio::sync::Mutex::new(()),
                         #[cfg(target_os = "linux")]
                         direct_chat_recovery: Mutex::new(None),
+                        #[cfg(target_os = "linux")]
+                        direct_teardown_started: AtomicBool::new(false),
                     }));
                 }
                 Err(error) => {
@@ -239,7 +243,15 @@ impl EmbeddedLemonade {
     /// member of this exact launch's private group before giving us a receipt.
     /// Do not use the legacy best-effort shutdown or an HTTP endpoint as proof.
     #[cfg(target_os = "linux")]
-    pub(super) async fn teardown_direct_chat(&self) -> Result<bool> {
+    pub(super) async fn teardown_direct_chat(self: &Arc<Self>) -> Result<bool> {
+        let launcher = self.clone();
+        // Once selected, keep ownership of retirement even if its waiter is
+        // dropped. Never fall back to HTTP on a port the router may have freed.
+        tokio::spawn(async move { launcher.retire_fenced_chat_tree().await }).await?
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn retire_fenced_chat_tree(&self) -> Result<bool> {
         let _shutdown = self.shutdown_lock.lock().await;
         // The profile guard is held by the owned transport even after logical
         // cancellation. The matching fence must be installed before recovery.
@@ -254,6 +266,7 @@ impl EmbeddedLemonade {
         {
             return Ok(false);
         }
+        self.direct_teardown_started.store(true, Ordering::Release);
         self.shutting_down.store(true, Ordering::Release);
         let group = self
             .process_group_id
@@ -300,6 +313,10 @@ impl EmbeddedLemonade {
 
     pub async fn shutdown(&self) {
         let _shutdown = self.shutdown_lock.lock().await;
+        #[cfg(target_os = "linux")]
+        if self.direct_teardown_started.load(Ordering::Acquire) {
+            return;
+        }
         if self.shutdown_complete.load(Ordering::Acquire) {
             return;
         }
@@ -342,6 +359,12 @@ fn embedded_command(
 impl Drop for EmbeddedLemonade {
     fn drop(&mut self) {
         self.shutting_down.store(true, Ordering::Release);
+        #[cfg(target_os = "linux")]
+        if self.direct_teardown_started.load(Ordering::Acquire) {
+            // The staged teardown owns any process-group signaling. A failed
+            // proof must not fall back to blind port/PGID-based cleanup.
+            return;
+        }
         if self.shutdown_complete.load(Ordering::Acquire) {
             return;
         }

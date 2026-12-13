@@ -78,7 +78,13 @@ impl StagedDirectChat {
     /// that the exact chat exchange handed to its launcher.
     pub(in crate::lemonade) async fn teardown_and_recover(&self) -> anyhow::Result<bool> {
         match &self.trust {
-            DirectTrust::Owned(owned) => owned.launcher.teardown_direct_chat().await,
+            DirectTrust::Owned(owned) => {
+                let recovered = owned.launcher.teardown_direct_chat().await?;
+                if recovered {
+                    self.runtime.set_direct_profile(None);
+                }
+                Ok(recovered)
+            }
             #[cfg(test)]
             DirectTrust::Fixture => Ok(false),
         }
