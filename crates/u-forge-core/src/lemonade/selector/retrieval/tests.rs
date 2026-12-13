@@ -67,6 +67,69 @@ fn fixture() -> (LemonadeServerCatalog, AppConfig) {
 }
 
 #[test]
+fn standard_gemma_routes_only_supported_live_classes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let graph = KnowledgeGraph::new(tmp.path()).unwrap();
+    for owner in [LemonadeOwnership::External, LemonadeOwnership::Embedded] {
+        let (mut catalog, mut config) = fixture();
+        catalog.topology_observation = catalog
+            .topology_observation
+            .with_context(owner, Instant::now());
+        catalog.models.truncate(2);
+        catalog.models[0].id = "embed-gemma-300m-FLM".into();
+        catalog.models[0].checkpoint = "embed-gemma:300m".into();
+        catalog.models[1].id = "ggml-org/embeddinggemma-300M-GGUF".into();
+        catalog.models[1].checkpoint = "ggml-org/embeddinggemma-300M-GGUF:Q8_0".into();
+        config.embedding.standard.llamacpp_device = LlamaCppDevice::Gpu;
+        for (mode, class) in [
+            (Performance, RouteClass::Gpu),
+            (PowerSaver, RouteClass::Npu),
+        ] {
+            config.chat.routing_preference = Some(mode);
+            let plan = RetrievalPlan::for_startup(&catalog, &config, &graph).unwrap();
+            assert_eq!(
+                embedding_class(plan.standard.as_ref().unwrap()),
+                Some(class)
+            );
+            plan.confirm_embedding(
+                &graph,
+                EmbeddingTarget::Standard,
+                Some(&EmbeddingSpace::standard_gemma()),
+            )
+            .unwrap();
+            let unrelated = EmbeddingSpace::fixture(&plan.standard.as_ref().unwrap().model_id, 768);
+            assert_eq!(
+                plan.confirm_embedding(&graph, EmbeddingTarget::Standard, Some(&unrelated)),
+                Err(Skip::Incompatible)
+            );
+        }
+        catalog.models[0].checkpoint = "unrelated".into();
+        assert_eq!(
+            RetrievalPlan::for_startup(&catalog, &config, &graph)
+                .unwrap()
+                .standard
+                .unwrap_err(),
+            Skip::DeferredGpu
+        );
+        config.chat.routing_preference = Some(Performance);
+        catalog.backends.retain(|b| b.backend != "vulkan");
+        assert_eq!(
+            RetrievalPlan::for_startup(&catalog, &config, &graph)
+                .unwrap()
+                .standard
+                .unwrap_err(),
+            Skip::NoProfile
+        );
+        config.embedding.standard.llamacpp_device = LlamaCppDevice::Cpu;
+        let plan = RetrievalPlan::for_startup(&catalog, &config, &graph).unwrap();
+        assert_eq!(
+            embedding_class(&plan.standard.unwrap()),
+            Some(RouteClass::Cpu)
+        );
+    }
+}
+
+#[test]
 fn explicit_devices_no_legacy_cpu_substitution_or_gpu_wake() {
     let tmp = tempfile::tempdir().unwrap();
     let graph = KnowledgeGraph::new(tmp.path()).unwrap();

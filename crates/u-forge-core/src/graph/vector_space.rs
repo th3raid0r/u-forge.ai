@@ -172,7 +172,6 @@ impl VectorLaneDescriptor {
 }
 
 impl KnowledgeGraphStorage {
-    #[cfg(target_os = "linux")]
     pub(crate) fn stored_embedding_space(
         &self,
         target: EmbeddingTarget,

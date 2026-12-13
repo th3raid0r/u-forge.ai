@@ -59,6 +59,19 @@ pub struct EmbeddingSpace {
 }
 
 impl EmbeddingSpace {
+    /// Application-approved equivalence class for ordinary standard retrieval.
+    /// Serving names and hardware remain in the live profile, not the index.
+    pub(crate) fn standard_gemma() -> Self {
+        Self {
+            model: "google/embeddinggemma-300m".into(),
+            checkpoint_revision: "lemonade:embed-gemma:300m+ggml-org:Q8_0:v1".into(),
+            preprocessing: "embeddinggemma:literal:2048:v1".into(),
+            output_transform: "embeddinggemma:default-pooling:cosine:v1".into(),
+            implementation: "lemonade:openai-embeddings:standard:v1".into(),
+            dimensions: 768,
+        }
+    }
+
     #[cfg(any(test, all(target_os = "linux", feature = "native-search-fixture")))]
     pub(crate) fn fixture(model: &str, dimensions: usize) -> Self {
         Self {
