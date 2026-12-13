@@ -7,7 +7,7 @@ use super::{
     LoadedModelEntry, ModelLoadOptions, QualityTier, SelectedModel,
     client::LemonadeHttpClient,
     load::{
-        LoadRequest, ReplyName, build_llamacpp_args, inferred_recipe, resolve_alias,
+        LoadRequest, ReplyName, build_llamacpp_args, inferred_recipe, resolve_listed_name,
         validate_load_refusal,
     },
     runtime::{LoadedProfileKey, health_matches},
@@ -162,11 +162,11 @@ impl RetrievalProfile {
             ));
         }
         if let Origin::Inferred(options) = &self.origin {
-            let alias = session
-                .prepare(async { Ok(resolve_alias(client, model).await) })
+            let resolved = session
+                .prepare(async { Ok(resolve_listed_name(client, model).await) })
                 .await?;
-            let (wire, recipe, checkpoint) = match alias {
-                Some(alias) => (alias.wire, alias.recipe, alias.checkpoint),
+            let (wire, recipe, checkpoint) = match resolved {
+                Some(target) => (target.names.wire, target.recipe, target.checkpoint),
                 None => (model.to_owned(), self.key.recipe.clone(), String::new()),
             };
             *self = Self {
@@ -190,7 +190,7 @@ impl RetrievalProfile {
         } else {
             None
         };
-        let alias;
+        let wire;
         if matches!(self.origin, Origin::Selected)
             && let Some(checkpoint) = key.checkpoint.as_deref()
             && !live.as_ref().is_some_and(|health| {
@@ -200,7 +200,7 @@ impl RetrievalProfile {
                     .any(|m| m.model_name == model)
             })
             && let Some(target) = session
-                .prepare(async { Ok(resolve_alias(client, model).await) })
+                .prepare(async { Ok(resolve_listed_name(client, model).await) })
                 .await?
         {
             // An explicitly selected profile cannot switch recipes. In
@@ -212,9 +212,9 @@ impl RetrievalProfile {
                 });
             }
             if target.checkpoint == checkpoint {
-                key.model_id = target.public;
-                alias = target.wire;
-                reply = &alias;
+                key.model_id = target.names.public;
+                wire = target.names.wire;
+                reply = &wire;
             }
         }
         if can_reuse
@@ -515,6 +515,8 @@ mod tests {
             Selected,
             Direct,
             Automatic,
+            ShadowedDirect,
+            ShadowedAutomatic,
         }
         use Route::*;
         let builtin = "builtin.Ranker";
@@ -540,9 +542,23 @@ mod tests {
             (Selected, "user.Ranker", "id", json!("Ranker"), extra),
             // A bare alias cannot name a shadowed registration.
             (Automatic, "Ranker", "id", json!(extra), extra),
+            // A real user.rank takes precedence. Neither the alias reply
+            // nor a direct reply with a different checkpoint can settle it.
+            (ShadowedDirect, builtin, "id", json!("rank"), "Ranker"),
+            (
+                ShadowedDirect,
+                builtin,
+                "checkpoint",
+                json!("changed"),
+                "rank",
+            ),
+            (ShadowedAutomatic, builtin, "id", json!("rank"), "Ranker"),
+            // A malformed winner isn't a 404 authorizing alias fallback.
+            (ShadowedAutomatic, builtin, "id", json!("other"), "Ranker"),
         ] {
             let selected = matches!(route, Selected);
-            let automatic = matches!(route, Automatic);
+            let automatic = matches!(route, Automatic | ShadowedAutomatic);
+            let shadowed = matches!(route, ShadowedDirect | ShadowedAutomatic);
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let client =
                 LemonadeHttpClient::new(&format!("http://{}/v1", listener.local_addr().unwrap()));
@@ -591,6 +607,21 @@ mod tests {
                     }]}),
                 )
                 .await;
+                if shadowed {
+                    let mut row = json!({"id":"rank", "checkpoint":"weights", "recipe":"llamacpp", "downloaded":true});
+                    row[field] = value.clone();
+                    reply(&listener, "GET /v1/models/user.rank ", "200 OK", row).await;
+                    return;
+                }
+                for namespace in ["user", "extra", "builtin"] {
+                    reply(
+                        &listener,
+                        &format!("GET /v1/models/{namespace}.rank "),
+                        "404 Not Found",
+                        json!({}),
+                    )
+                    .await;
+                }
                 let mut row = json!({"id":"Ranker", "checkpoint":"weights", "recipe":"llamacpp", "downloaded":true});
                 let lookup = if target == "Ranker" {
                     reply(

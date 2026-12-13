@@ -182,30 +182,22 @@ impl<'a> LoadRequest<'a> {
     }
 }
 
+#[derive(Clone, serde::Deserialize)]
+struct Alias {
+    alias: String,
+    target: String,
+    recipe: String,
+    downloaded: bool,
+}
+
 /// /models lists aliases as copies. Check the pin's explicit mapping rather
 /// than inferring identity from a shared checkpoint or the load reply itself.
 /// Unavailable metadata leaves the exact-name contract in force.
-pub(super) async fn ordinary_alias_target(
-    client: &LemonadeHttpClient,
-    name: &str,
-    recipe: &str,
-) -> Option<String> {
-    let (target, actual_recipe) = ordinary_alias(client, name).await?;
-    (actual_recipe == recipe).then_some(target)
-}
-
-async fn ordinary_alias(client: &LemonadeHttpClient, name: &str) -> Option<(String, String)> {
+async fn ordinary_alias(client: &LemonadeHttpClient, name: &str) -> Option<Alias> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Aliases {
         aliases: Vec<Alias>,
-    }
-    #[derive(serde::Deserialize)]
-    struct Alias {
-        alias: String,
-        target: String,
-        recipe: String,
-        downloaded: bool,
     }
     let listing: Aliases = client.get_admin_json("/aliases").await.ok()?;
     let mut current = name;
@@ -219,8 +211,7 @@ async fn ordinary_alias(client: &LemonadeHttpClient, name: &str) -> Option<(Stri
         }
         current = &row.target;
         if !listing.aliases.iter().any(|other| other.alias == current) {
-            return (row.downloaded && !row.recipe.is_empty())
-                .then(|| (row.target.clone(), row.recipe.clone()));
+            return Some(row.clone());
         }
     }
     None
@@ -257,21 +248,25 @@ impl Source {
     }
 }
 
-pub(super) struct ResolvedAlias {
+pub(super) struct ModelNames {
+    /// /load acknowledgement and automatic load refusal, not an unload address.
     pub wire: String,
     pub public: String,
+    pub release: String,
+}
+
+pub(super) struct ResolvedModel {
+    pub names: ModelNames,
     pub recipe: String,
     pub checkpoint: String,
 }
 
-async fn registration(client: &LemonadeHttpClient, target: &str) -> Option<ResolvedAlias> {
+async fn registration(client: &LemonadeHttpClient, target: &str) -> Result<Option<ResolvedModel>> {
     let explicit = Source::PRECEDENCE
         .into_iter()
         .find(|s| target.starts_with(s.prefix()));
     let bare = explicit.map_or(target, |s| &target[s.prefix().len()..]);
-    if bare.trim().is_empty() {
-        return None;
-    }
+    anyhow::ensure!(!bare.trim().is_empty(), "empty model registration");
     for source in Source::PRECEDENCE {
         if explicit.is_some_and(|selected| selected != source) {
             continue;
@@ -279,11 +274,7 @@ async fn registration(client: &LemonadeHttpClient, target: &str) -> Option<Resol
         let qualified = format!("{}{bare}", source.prefix());
         // Only absence permits trying the next registration. An unavailable
         // or malformed winner is not evidence that a lower source won.
-        let Some(row) = client
-            .get_model_json::<Registration>(&qualified)
-            .await
-            .ok()?
-        else {
+        let Some(row) = client.get_model_json::<Registration>(&qualified).await? else {
             continue;
         };
         let shadowed = explicit.is_some() && source != Source::Registered && row.id == qualified;
@@ -291,47 +282,90 @@ async fn registration(client: &LemonadeHttpClient, target: &str) -> Option<Resol
         // with an extra.*-looking id (see models/scan_catalog.h).
         let imported =
             row.source.as_deref() == Some("extra_models_dir") && row.recipe == "llamacpp";
-        if (row.id != bare && !shadowed)
-            || !row.downloaded
-            || row.recipe.trim().is_empty()
-            || row.checkpoint.trim().is_empty()
-            || (source == Source::Imported && !imported)
-        {
-            return None;
-        }
-        return Some(ResolvedAlias {
-            wire: if source == Source::Builtin {
-                bare.to_owned()
-            } else {
-                qualified
+        anyhow::ensure!(
+            (row.id == bare || shadowed)
+                && row.downloaded
+                && !row.recipe.trim().is_empty()
+                && !row.checkpoint.trim().is_empty()
+                && (source != Source::Imported || imported),
+            "unverified Lemonade registration"
+        );
+        return Ok(Some(ResolvedModel {
+            names: ModelNames {
+                // ModelManager::canonical_for_request uses the cache key only
+                // for aliases. Router::unload_model resolves its argument anew.
+                wire: if source == Source::Builtin {
+                    bare.to_owned()
+                } else {
+                    qualified.clone()
+                },
+                release: qualified,
+                public: row.id,
             },
-            public: row.id,
             recipe: row.recipe,
             checkpoint: row.checkpoint,
-        });
+        }));
     }
-    None
+    Ok(None)
+}
+
+enum Lookup {
+    Registered(ResolvedModel),
+    // Existing picker support for aliases without a source-qualified row.
+    AliasOnly(Alias),
+}
+
+async fn lookup(
+    client: &LemonadeHttpClient,
+    requested: &str,
+    alias: Option<Alias>,
+) -> Option<Lookup> {
+    // ModelStore::resolve consults the snapshot before AliasManager, even
+    // when /internal/aliases still lists this spelling. A bare GET would
+    // echo an alias too. Only qualified 404s establish snapshot absence.
+    if let Some(mut model) = registration(client, requested).await.ok()? {
+        model.names.wire = requested.to_owned();
+        return Some(Lookup::Registered(model));
+    }
+    let alias = alias.filter(|row| row.downloaded && !row.recipe.is_empty())?;
+    match registration(client, &alias.target).await.ok()? {
+        Some(model) => (model.recipe == alias.recipe).then_some(Lookup::Registered(model)),
+        None => Some(Lookup::AliasOnly(alias)),
+    }
 }
 
 pub(super) async fn ordinary_registration(
     client: &LemonadeHttpClient,
-    target: &str,
+    requested: &str,
     recipe: &str,
     checkpoint: &str,
-) -> Option<(String, String)> {
-    let model = registration(client, target).await?;
-    (model.recipe == recipe && model.checkpoint == checkpoint).then_some((model.wire, model.public))
+) -> Option<ModelNames> {
+    let alias = ordinary_alias(client, requested)
+        .await
+        .filter(|row| row.recipe == recipe);
+    match lookup(client, requested, alias).await? {
+        Lookup::Registered(model) => {
+            (model.recipe == recipe && model.checkpoint == checkpoint).then_some(model.names)
+        }
+        Lookup::AliasOnly(alias) => Some(ModelNames {
+            public: alias.target.clone(),
+            wire: alias.target.clone(),
+            release: alias.target,
+        }),
+    }
 }
 
-/// The alias list and the concrete registration must agree. Neither a
-/// suffix nor the server's response to our POST is registration evidence.
-pub(super) async fn resolve_alias(
+/// Retrieval only needs discovery when the requested name is listed.
+/// Do not infer its identity from a suffix or from the POST response.
+pub(super) async fn resolve_listed_name(
     client: &LemonadeHttpClient,
     name: &str,
-) -> Option<ResolvedAlias> {
-    let (target, recipe) = ordinary_alias(client, name).await?;
-    let model = registration(client, &target).await?;
-    (model.recipe == recipe).then_some(model)
+) -> Option<ResolvedModel> {
+    let alias = ordinary_alias(client, name).await?;
+    match lookup(client, name, Some(alias)).await? {
+        Lookup::Registered(model) => Some(model),
+        Lookup::AliasOnly(_) => None,
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -346,9 +380,9 @@ impl ReplyName<'_> {
             Self::Exact(expected) => reported == expected,
             Self::Direct(client, requested) => {
                 reported == requested
-                    || resolve_alias(client, requested)
+                    || resolve_listed_name(client, requested)
                         .await
-                        .is_some_and(|alias| alias.wire == reported)
+                        .is_some_and(|model| model.names.wire == reported)
             }
         }
     }
@@ -368,15 +402,9 @@ impl LoadRequest<'_> {
         &self,
         client: &LemonadeHttpClient,
         expected: &super::runtime::LoadedProfileKey,
-        via_alias: bool,
+        resolved_reply: Option<&str>,
     ) -> Result<OrdinaryLoad> {
-        // ModelManager::canonical_for_request rewrites only aliases. Direct
-        // public loads echo the request, even for a registered model.
-        let reply_name = if via_alias {
-            &expected.model_id
-        } else {
-            self.model_name
-        };
+        let reply_name = resolved_reply.unwrap_or(self.model_name);
         let (response, url) = client.post_model_load_response(self).await?;
         let status = response.status();
         if status.is_success() {
@@ -393,7 +421,7 @@ impl LoadRequest<'_> {
             anyhow::ensure!(
                 ack.status == "success"
                     && ack.model_name == reply_name
-                    && (self.model_name == expected.model_id
+                    && (resolved_reply.is_none()
                         || (ack.recipe.as_deref() == Some(&expected.recipe)
                             && expected.checkpoint.is_some()
                             && ack.checkpoint == expected.checkpoint)),

@@ -9,9 +9,13 @@ This contract does not replace the stricter staged native CPU protocols.
 - Hold one reservation from live profile inspection through dependent load,
   probe or inference. Do not use the catalog's `already_loaded` IDs as profile
   evidence. Neither a routing handoff nor a completed batch unloads a model.
-  Keep the requested ID on the wire. For a concrete alias, verify the
+  Keep the requested ID on the wire. A [snapshot name wins before alias resolution](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/server/models/store.cpp#L64-L95),
+  even when the alias remains listed. Check qualified registrations for
+  the request itself first: a bare lookup can echo either kind of name.
+  A direct winner uses its own recipe and checkpoint and echoes the request
+  in replies. Only after all requested registrations return 404 may the
   [alias chain](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/server/routes/internal/aliases_list.cpp#L64-L85)
-  against a downloaded, checkpoint-bearing registration with the same recipe.
+  select a downloaded, checkpoint-bearing registration with the same recipe.
   The [pin's registration order](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/include/lemon/canonical_id.h#L13-L29)
   is `user.`, `extra.`, then `builtin.`. For a bare target, only a qualified
   lookup returning the bare public winner counts; only a 404 advances to the
@@ -22,7 +26,7 @@ This contract does not replace the stricter staged native CPU protocols.
   and automatic-load refusals instead name the cache key: `user.X`, `extra.X`
   or bare `X` for a built-in. A prefix alone proves nothing.
 - Direct explicit loads resolve under admission **before** forming backend
-  options. Confirmed alias recipes override suffix inference, never a catalog
+  options. Confirmed recipes override suffix inference, never a catalog
   selection. A direct embedding provider retains the expected name, recipe and
   checkpoint, not authority to reuse a resident alias. Each subsequent alias
   batch must still receive a matching declarative load acknowledgement,

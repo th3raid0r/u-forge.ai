@@ -110,6 +110,49 @@ impl Service {
             .await;
     }
 
+    async fn absent(&self, name: &str) {
+        self.next(&format!("GET /v1/models/{name}"))
+            .await
+            .reply_status(
+                "404 Not Found",
+                json!({"error":{
+                    "message":"Model not found", "param":"model", "requested_model":name,
+                    "type":"model_not_found", "code":"model_not_found"
+                }}),
+            )
+            .await;
+    }
+
+    async fn bare_registration(&self, name: &str, source: &str, recipe: &str, checkpoint: &str) {
+        for namespace in ["user", "extra", "builtin"] {
+            let qualified = format!("{namespace}.{name}");
+            if namespace != source {
+                self.absent(&qualified).await;
+                continue;
+            }
+            let origin = if source == "extra" {
+                "extra_models_dir"
+            } else {
+                "huggingface"
+            };
+            self.next(&format!("GET /v1/models/{qualified}"))
+                .await
+                .reply(json!({
+                    "id":name,"recipe":recipe,"checkpoint":checkpoint,
+                    "downloaded":true,"source":origin
+                }))
+                .await;
+            return;
+        }
+        panic!("unknown registration source {source}");
+    }
+
+    async fn no_registration(&self, name: &str) {
+        for namespace in ["user", "extra", "builtin"] {
+            self.absent(&format!("{namespace}.{name}")).await;
+        }
+    }
+
     async fn registration(&self, lookup: &str, public: &str) {
         self.next(&format!("GET /v1/models/{lookup}"))
             .await
@@ -1207,20 +1250,9 @@ async fn verified_alias_correlates_explicit_and_automatic_loads_without_changing
             .await
             .reply(json!({"all_models_loaded":models}))
             .await;
-        service
-            .next("GET /internal/aliases")
-            .await
-            .reply(json!({"aliases":[
-                {"alias":"rank","target":"Ranker","downloaded":true,"recipe":"llamacpp"}
-            ]}))
-            .await;
-        service
-            .next("GET /v1/models/user.Ranker")
-            .await
-            .reply(json!({
-                "downloaded":true, "id":"Ranker", "recipe":"llamacpp", "checkpoint":"weights"
-            }))
-            .await;
+        service.alias("rank", "Ranker").await;
+        service.no_registration("rank").await;
+        service.registration("user.Ranker", "Ranker").await;
         job
     };
 
@@ -1301,6 +1333,7 @@ async fn qualified_alias_uses_the_exact_registration_and_its_public_health_row()
                 .reply(json!({"all_models_loaded":models}))
                 .await;
             service.alias("rank", target).await;
+            service.no_registration("rank").await;
             service.next(&format!("GET /v1/models/{target}")).await.reply(json!({
                 "id":public,"recipe":"llamacpp","downloaded":true,"checkpoint":"weights","source":source
             })).await;
@@ -1368,6 +1401,7 @@ async fn selected_embedding_does_not_follow_alias_to_another_recipe() {
                 {"alias":"embed","target":"user.Embed","recipe":"flm","downloaded":true}
             ]}))
             .await;
+        service.no_registration("embed").await;
         service
             .next("GET /v1/models/user.Embed")
             .await
@@ -1430,11 +1464,6 @@ async fn direct_alias_round_trip(
     let _guard = SHARED_OWNER_TEST.lock().await;
     let service = Service::new().await;
     let url = format!("http://{}/v1", service.0.local_addr().unwrap());
-    let origin = if source == "extra" {
-        "extra_models_dir"
-    } else {
-        "huggingface"
-    };
     let metadata = async |alias: &str| {
         service
             .next("GET /internal/aliases")
@@ -1443,28 +1472,10 @@ async fn direct_alias_round_trip(
                 {"alias":alias,"target":target,"recipe":recipe,"downloaded":true}
             ]}))
             .await;
-        for namespace in ["user", "extra", "builtin"] {
-            let name = format!("{namespace}.{target}");
-            let request = service.next(&format!("GET /v1/models/{name}")).await;
-            if namespace == source {
-                request
-                    .reply(json!({
-                        "id":target, "recipe":recipe, "checkpoint":checkpoint,
-                        "downloaded":true, "source":origin
-                    }))
-                    .await;
-                break;
-            }
-            request
-                .reply_status(
-                    "404 Not Found",
-                    json!({"error":{
-                        "message":"Model not found", "param":"model", "requested_model":name,
-                        "type":"model_not_found", "code":"model_not_found"
-                    }}),
-                )
-                .await;
-        }
+        service.no_registration(alias).await;
+        service
+            .bare_registration(target, source, recipe, checkpoint)
+            .await;
     };
     // Reproduce the cold loads, then force the suffix to disagree with the
     // target in both directions, with options that affect the request.
@@ -1552,6 +1563,79 @@ async fn direct_alias_round_trip(
 }
 
 #[tokio::test]
+async fn shadowed_embedding_alias_uses_the_requested_registration() {
+    use crate::{EmbeddingProvider, LemonadeProvider};
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    let service = Service::new().await;
+    let url = format!("http://{}/v1", service.0.local_addr().unwrap());
+    let options = ModelLoadOptions {
+        llamacpp_backend: Some("cpu".into()),
+        llamacpp_args: Some("--threads 4".into()),
+        ..Default::default()
+    };
+    // The same alias is still listed after a new model appears. Exercise
+    // every local source, including disagreement with the alias and suffix.
+    for (name, source, recipe, checkpoint, opts, payload) in [
+        (
+            "embed",
+            "extra",
+            "llamacpp",
+            "/models/embeddings/embed.gguf",
+            ModelLoadOptions::default(),
+            json!({"model_name":"embed"}),
+        ),
+        (
+            "embed-FLM",
+            "user",
+            "llamacpp",
+            "org/embed:Q8_0",
+            options.clone(),
+            json!({"model_name":"embed-FLM","llamacpp_backend":"cpu","llamacpp_args":"--threads 4"}),
+        ),
+        (
+            "embed-gemma-300m-FLM",
+            "builtin",
+            "flm",
+            "embed-gemma:300m",
+            options,
+            json!({"model_name":"embed-gemma-300m-FLM"}),
+        ),
+    ] {
+        let infer = async {
+            let provider = LemonadeProvider::new_with_load(&url, name, &opts, &[])
+                .await
+                .unwrap();
+            assert_eq!(provider.dimensions().unwrap(), 1);
+            assert_eq!(
+                provider.embed_batch(vec!["tail".into()]).await.unwrap(),
+                vec![vec![1.0]]
+            );
+        };
+        let serve = async {
+            service.alias(name, "nomic-embed-text-v1-GGUF").await;
+            service
+                .bare_registration(name, source, recipe, checkpoint)
+                .await;
+            // Neither the cache key nor the stale alias target belongs on
+            // either POST. Subsequent batches must not repeat discovery.
+            for text in ["dimension probe", "tail"] {
+                let load = service.next("POST /v1/load").await;
+                assert_eq!(load.body, payload);
+                load.reply(json!({
+                    "status":"success","model_name":name,"recipe":recipe,"checkpoint":checkpoint
+                }))
+                .await;
+                let probe = service.next("POST /v1/embeddings").await;
+                assert_eq!(probe.body, json!({"model":name,"input":[text]}));
+                probe.vector(name, 1.0).await;
+            }
+        };
+        tokio::join!(infer, serve);
+        service.unrelated_batch().await;
+    }
+}
+
+#[tokio::test]
 async fn exact_direct_loads_need_no_alias_round_trip_per_batch() {
     use crate::{EmbeddingProvider, LemonadeProvider};
     let _guard = SHARED_OWNER_TEST.lock().await;
@@ -1596,6 +1680,7 @@ async fn direct_rerank_alias_correlates_explicit_and_automatic_activation() {
         crate::lemonade::LemonadeRerankProvider::from_connection(service.connection(), "rank");
     let resolve = async || {
         service.alias("rank", "Ranker").await;
+        service.no_registration("rank").await;
         service.registration("user.Ranker", "Ranker").await;
     };
     let opts = ModelLoadOptions::default();
