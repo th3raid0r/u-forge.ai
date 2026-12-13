@@ -359,6 +359,23 @@ impl FabricAdmission {
             .map(ExclusiveAttempt)
     }
 
+    /// Ordinary generation uses the same bounded bulk bypass as a staged
+    /// generation, but arms each service request separately.
+    pub(crate) async fn admit_generation(
+        &self,
+        claim: FabricClaim,
+        cancellation: &CancellationToken,
+    ) -> InferenceResult<ExclusiveAttempt> {
+        self.acquire(
+            Claims::Lemonade(claim),
+            Work::Generation,
+            cancellation,
+            None,
+        )
+        .await
+        .map(ExclusiveAttempt)
+    }
+
     /// A sequence retains one claim for activation and its dependent requests;
     /// each on-wire exchange is armed separately within that claim.
     pub(crate) async fn admit_embedding(

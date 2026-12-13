@@ -16,10 +16,15 @@ use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
-use super::chat_run::{ChatEventSink, ChatRunContext, ChatRunError, ChatRunHandle};
+use super::chat_run::{ChatRunContext, ChatRunError, ChatRunHandle, WeakChatEventSink};
 use super::client::{LemonadeConnection, LemonadeHttpClient};
 use super::gpu_manager::GpuResourceManager;
 use super::runtime::LemonadeRuntimeLease;
+use super::serving_admission::{
+    ServingAdmission,
+    transport::{OnWire, ServiceSession},
+};
+use crate::queue::CancellationToken;
 
 // This adapter cannot be enabled alongside other live paths that bypass fabric admission.
 #[allow(dead_code)]
@@ -293,6 +298,7 @@ impl ChatRequest {
 #[derive(Debug, Clone)]
 pub struct LemonadeChatProvider {
     client: LemonadeHttpClient,
+    serving: ServingAdmission,
     /// The model id sent to the API (e.g. `"GLM-4.7-Flash-GGUF"`).
     pub model: String,
     /// Shared GPU resource manager — also held by [`LemonadeSttProvider`](super::LemonadeSttProvider).
@@ -324,6 +330,7 @@ impl LemonadeChatProvider {
         gpu: Option<Arc<GpuResourceManager>>,
     ) -> Self {
         Self {
+            serving: connection.serving_admission(),
             client: LemonadeHttpClient::from_connection(connection),
             model: model.to_string(),
             gpu,
@@ -351,12 +358,40 @@ impl LemonadeChatProvider {
 
     /// Send a full `ChatRequest`, queuing if the GPU is busy.
     pub async fn complete(&self, req: ChatRequest) -> Result<ChatCompletionResponse> {
-        let _guard = if let Some(gpu) = &self.gpu {
-            Some(gpu.begin_llm().await)
-        } else {
-            None
-        };
+        self.complete_admitted(req, None).await
+    }
 
+    async fn complete_admitted(
+        &self,
+        req: ChatRequest,
+        session: Option<&ServiceSession>,
+    ) -> Result<ChatCompletionResponse> {
+        let cancellation = CancellationToken::new();
+        let session = self.generation(session, &cancellation).await?;
+        let _guard = match &self.gpu {
+            Some(gpu) => Some(gpu.begin_llm().await),
+            None => None,
+        };
+        let provider = self.clone();
+        Ok(session
+            .request(&cancellation, move |_| async move {
+                provider.complete_response(req).await
+            })
+            .await?)
+    }
+
+    async fn generation(
+        &self,
+        session: Option<&ServiceSession>,
+        cancellation: &CancellationToken,
+    ) -> Result<ServiceSession> {
+        match session {
+            Some(session) => Ok(session.clone()),
+            None => Ok(ServiceSession::generation(&self.serving, cancellation).await?),
+        }
+    }
+
+    async fn complete_response(&self, req: ChatRequest) -> Result<ChatCompletionResponse> {
         let start = std::time::Instant::now();
         let max_tokens = req.max_tokens.unwrap_or(self.default_max_tokens);
         let temperature = req.temperature.unwrap_or(self.default_temperature);
@@ -395,8 +430,14 @@ impl LemonadeChatProvider {
             "Chat completion finished"
         );
 
+        anyhow::ensure!(
+            resp.choices.first().is_some_and(|choice| choice
+                .finish_reason
+                .as_deref()
+                .is_some_and(|reason| !reason.is_empty())),
+            "Lemonade returned no final chat choice"
+        );
         Ok(resp)
-        // _guard dropped here → GPU released.
     }
 
     /// Complete while retaining an acquired runtime lease through the full
@@ -404,9 +445,9 @@ impl LemonadeChatProvider {
     pub async fn complete_with_lease(
         &self,
         req: ChatRequest,
-        _lease: LemonadeRuntimeLease,
+        lease: LemonadeRuntimeLease,
     ) -> Result<ChatCompletionResponse> {
-        self.complete(req).await
+        self.complete_admitted(req, Some(&lease.session)).await
     }
 
     /// Send a streaming `ChatRequest`; returns an mpsc receiver that yields
@@ -468,13 +509,13 @@ impl LemonadeChatProvider {
         let provider = self.clone();
 
         tokio::spawn(async move {
-            let _lease = lease;
+            let publisher = StreamPublisher::Queue(tx.downgrade(), cancellation.clone());
             tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => (),
                 _ = tx.closed() => (),
                 _ = async {
-                    if let Err(error) = provider.drive_stream(req, |token| tx.send(Ok(token))).await {
+                    if let Err(error) = provider.drive_stream(req, lease.as_ref().map(|lease| &lease.session), &cancellation, publisher).await {
                         let _ = tx.send(Err(error)).await;
                     }
                 } => (),
@@ -487,71 +528,43 @@ impl LemonadeChatProvider {
     /// without routing either producer through the other's protocol.
     pub fn start_run(&self, req: ChatRequest, context: ChatRunContext) -> ChatRunHandle {
         let mut provider = self.clone();
+        let cancellation = context.cancellation.clone();
         context.start(move |sink, gpu| async move {
             provider.gpu = gpu;
-            let finished = provider
-                .drive_stream(req, |token| send_direct_event(&sink, token))
+            let session = sink.session.clone();
+            provider
+                .drive_stream(
+                    req,
+                    session.as_ref(),
+                    &cancellation,
+                    StreamPublisher::Direct(sink.downgrade()),
+                )
                 .await
                 .map_err(|e| ChatRunError::Provider(format!("{e:#}")))?;
-            if finished {
-                Ok(None)
-            } else {
-                Err(ChatRunError::Incomplete("Direct provider"))
-            }
+            Ok(None)
         })
     }
 
-    async fn drive_stream<Fut, E>(
+    async fn drive_stream(
         &self,
         req: ChatRequest,
-        mut emit: impl FnMut(StreamToken) -> Fut,
-    ) -> Result<bool>
-    where
-        Fut: Future<Output = Result<(), E>>,
-    {
-        let mut finished = false;
+        session: Option<&ServiceSession>,
+        cancellation: &CancellationToken,
+        publisher: StreamPublisher,
+    ) -> Result<()> {
+        let session = self.generation(session, cancellation).await?;
         let _guard = match &self.gpu {
             Some(gpu) => Some(gpu.begin_llm().await),
             None => None,
         };
-        let body = self.stream_body(&req);
-        let timeouts = self.client.connection().timeouts();
-        let first_token_deadline = tokio::time::Instant::now() + timeouts.first_token;
-        let response = tokio::time::timeout(
-            timeouts.first_token,
-            self.client.post_stream("/chat/completions", &body),
-        )
-        .await
-        .context("Timed out waiting for chat response headers")?
-        .context("Stream init failed")?;
-        let mut decoder = SseDecoder::default();
-        let mut bytes = response.bytes_stream();
-        let mut semantic_seen = false;
-        loop {
-            let chunk =
-                read_stream_chunk(&mut bytes, &timeouts, first_token_deadline, semantic_seen)
-                    .await?;
-            let Some(chunk) = chunk else { break };
-            for event in decoder.push(&chunk) {
-                match decode_sse_event(&event)? {
-                    SseEvent::Done => return Ok(finished),
-                    SseEvent::Tokens(tokens) => {
-                        semantic_seen |= !tokens.is_empty();
-                        for token in tokens {
-                            finished |= matches!(token, StreamToken::FinishReason(_));
-                            emit(token)
-                                .await
-                                .map_err(|_| anyhow!("Chat event receiver closed"))?;
-                        }
-                    }
-                }
-            }
-        }
-        anyhow::ensure!(
-            !decoder.has_unfinished_event(),
-            "Lemonade SSE stream ended with an incomplete event"
-        );
-        Ok(finished)
+        let provider = self.clone();
+        session
+            .request(cancellation, move |wire| async move {
+                let body = provider.stream_body(&req);
+                stream_response(&provider.client, &body, publisher, wire).await
+            })
+            .await?;
+        Ok(())
     }
 
     fn stream_body<'a>(&'a self, req: &'a ChatRequest) -> LemonadeChatReq<'a> {
@@ -632,10 +645,93 @@ fn direct_event(token: StreamToken) -> Option<ChatEvent> {
     })
 }
 
-async fn send_direct_event(sink: &ChatEventSink, token: StreamToken) -> Result<(), ChatRunError> {
-    if let Some(event) = direct_event(token) {
-        sink.send(event).await?;
+enum StreamPublisher {
+    Direct(WeakChatEventSink),
+    Queue(mpsc::WeakSender<Result<StreamToken>>, CancellationToken),
+}
+
+impl StreamPublisher {
+    async fn publish(&self, token: StreamToken) -> Result<(), ()> {
+        match self {
+            Self::Direct(sink) => {
+                if let Some(event) = direct_event(token) {
+                    sink.send(event).await.map_err(|_| ())?;
+                }
+            }
+            Self::Queue(tx, cancellation) => {
+                let tx = tx.upgrade().ok_or(())?;
+                let permit = tx.reserve().await.map_err(|_| ())?;
+                let _publish = cancellation.dispatch_permit().map_err(|_| ())?;
+                permit.send(Ok(token));
+            }
+        }
+        Ok(())
     }
+}
+
+async fn stream_response(
+    client: &LemonadeHttpClient,
+    body: &impl Serialize,
+    publisher: StreamPublisher,
+    wire: OnWire,
+) -> Result<()> {
+    let timeouts = client.connection().timeouts();
+    let first_token_deadline = tokio::time::Instant::now() + timeouts.first_token;
+    let response = tokio::time::timeout(
+        timeouts.first_token,
+        client.post_stream("/chat/completions", body),
+    )
+    .await
+    .context("Timed out waiting for chat response headers")?
+    .context("Stream init failed")?;
+    let mut decoder = SseDecoder::default();
+    let mut bytes = response.bytes_stream();
+    let mut semantic_seen = false;
+    let mut finished = false;
+    let mut done = false;
+    let mut publish = true;
+    // The service contract is a final choice, [DONE] and complete HTTP body.
+    // Delivery stops independently; never drop a live body on a blocked send.
+    while let Some(chunk) =
+        read_stream_chunk(&mut bytes, &timeouts, first_token_deadline, semantic_seen).await?
+    {
+        for event in decoder.push(&chunk) {
+            match decode_sse_event(&event)? {
+                SseEvent::Done => {
+                    anyhow::ensure!(finished && !done, "Unexpected chat stream terminator");
+                    done = true;
+                }
+                SseEvent::Tokens(tokens) => {
+                    semantic_seen |= !tokens.is_empty();
+                    for token in tokens {
+                        anyhow::ensure!(!done, "Chat data after stream terminator");
+                        match &token {
+                            StreamToken::FinishReason(reason) => {
+                                anyhow::ensure!(
+                                    !finished && !reason.is_empty(),
+                                    "Invalid final chat choice"
+                                );
+                                finished = true;
+                            }
+                            StreamToken::Usage(_) => {}
+                            _ => anyhow::ensure!(!finished, "Chat data after final choice"),
+                        }
+                        if publish {
+                            publish = tokio::select! {
+                                biased;
+                                _ = wire.discard_output.cancelled() => false,
+                                result = publisher.publish(token) => result.is_ok(),
+                            };
+                        }
+                    }
+                }
+            }
+        }
+    }
+    anyhow::ensure!(
+        done && !decoder.has_unfinished_event(),
+        "Lemonade SSE stream ended without a complete terminal"
+    );
     Ok(())
 }
 
@@ -738,13 +834,16 @@ fn decode_sse_event(event: &[u8]) -> Result<SseEvent> {
 }
 
 #[cfg(test)]
+mod ordinary_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::lemonade::LemonadeTimeouts;
     use crate::test_helpers::{GPU_CPU_TEST_LLM_MODEL, require_integration_url};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    async fn mock_stream_provider(
+    pub(super) async fn mock_stream_provider(
         writes: Vec<(std::time::Duration, &'static [u8])>,
         timeouts: LemonadeTimeouts,
         gpu: Option<Arc<GpuResourceManager>>,
@@ -785,10 +884,12 @@ mod tests {
             )
             .unwrap(),
         );
-        (
-            LemonadeChatProvider::from_connection(connection, "test-model", gpu),
-            server,
-        )
+        // Some fixtures deliberately time out or truncate responses. Keep
+        // those unrecoverable fences local to this mock server.
+        let mut provider =
+            LemonadeChatProvider::from_connection(connection.clone(), "test-model", gpu);
+        provider.serving = ServingAdmission::fixture(&connection, Default::default());
+        (provider, server)
     }
 
     fn downloaded_test_llm(

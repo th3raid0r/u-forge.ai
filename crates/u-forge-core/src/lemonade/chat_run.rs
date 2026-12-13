@@ -7,6 +7,7 @@ use futures::{
 };
 use tokio::sync::mpsc;
 
+use super::serving_admission::transport::ServiceSession;
 use super::{AgentBudgetDiagnostics, ChatEvent, LemonadeRuntime, LemonadeRuntimeProfile};
 use crate::queue::{CancellationToken, InferenceError};
 
@@ -47,6 +48,7 @@ pub struct ChatRunHandle {
 }
 
 pub struct ChatEventSink {
+    pub(super) session: Option<ServiceSession>,
     tx: mpsc::Sender<ChatEvent>,
     cancellation: CancellationToken,
 }
@@ -126,7 +128,7 @@ impl ChatRunContext {
         let parent = cancellation.clone();
         let driver = tokio::spawn(async move {
             let operation = async {
-                let _lease = match self.profile {
+                let lease = match self.profile {
                     Some((runtime, profile)) => Some(
                         runtime
                             .acquire_with_cancellation(&profile, &parent)
@@ -137,6 +139,7 @@ impl ChatRunContext {
                 };
                 drive(
                     ChatEventSink {
+                        session: lease.as_ref().map(|lease| lease.session.clone()),
                         tx: tx.clone(),
                         cancellation: parent.clone(),
                     },

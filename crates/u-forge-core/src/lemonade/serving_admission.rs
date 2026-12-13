@@ -23,6 +23,12 @@ pub(crate) struct ServingAdmission {
     claim: FabricClaim,
 }
 
+impl std::fmt::Debug for ServingAdmission {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServingAdmission").finish_non_exhaustive()
+    }
+}
+
 impl LemonadeConnection {
     pub(crate) fn serving_admission(&self) -> ServingAdmission {
         ServingAdmission {

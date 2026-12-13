@@ -240,7 +240,47 @@ impl ServiceSession {
         Self(std::sync::Arc::new(tokio::sync::Mutex::new(attempt)))
     }
 
-    pub(in crate::lemonade) async fn exchange<T, F, W>(
+    pub(in crate::lemonade) async fn generation(
+        serving: &ServingAdmission,
+        cancellation: &CancellationToken,
+    ) -> InferenceResult<Self> {
+        let started = Instant::now();
+        let attempt = serving
+            .owner()
+            .admit_generation(serving.claim(), cancellation)
+            .await?;
+        tracing::debug!(
+            fabric = "lemonade_exclusive",
+            wait_us = started.elapsed().as_micros() as u64,
+            "Lemonade generation admitted"
+        );
+        Ok(Self::new(attempt))
+    }
+
+    /// The caller must consume and validate the complete service response.
+    /// No HTTP status, health sample or logical stream event alone settles it.
+    pub(in crate::lemonade) async fn request<T, W>(
+        &self,
+        cancellation: &CancellationToken,
+        request: impl FnOnce(OnWire) -> W + Send + 'static,
+    ) -> InferenceResult<T>
+    where
+        T: Send + 'static,
+        W: Future<Output = anyhow::Result<T>> + Send,
+    {
+        self.exchange(cancellation, move |wire| {
+            let response = request(wire);
+            async move {
+                match response.await {
+                    Ok(response) => WireOutcome::TrustedCompletion(Ok(response)),
+                    Err(error) => WireOutcome::Uncertain(InferenceError::provider(error)),
+                }
+            }
+        })
+        .await
+    }
+
+    async fn exchange<T, F, W>(
         &self,
         cancellation: &CancellationToken,
         dispatch: F,

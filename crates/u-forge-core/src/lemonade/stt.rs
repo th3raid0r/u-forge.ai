@@ -16,7 +16,7 @@ use crate::ai::transcription::TranscriptionProvider;
 
 use super::client::{LemonadeConnection, make_lemonade_openai_client_for};
 use super::gpu_manager::GpuResourceManager;
-use super::serving_admission::transport::{ServiceSession, WireOutcome};
+use super::serving_admission::transport::ServiceSession;
 use crate::queue::{CancellationToken, InferenceError};
 use futures::FutureExt;
 
@@ -134,12 +134,7 @@ pub(super) async fn speech_request<T: Send + 'static>(
         admission.await?
     };
     Ok(ServiceSession::new(attempt)
-        .exchange(&token, |_| async move {
-            match request.await {
-                Ok(response) => WireOutcome::TrustedCompletion(Ok(response)),
-                Err(error) => WireOutcome::Uncertain(InferenceError::provider(error)),
-            }
-        })
+        .request(&token, |_| request)
         .await?)
 }
 
