@@ -5,6 +5,12 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 const MODEL: &str = "Qwen4-35B-A3B-Gufo";
 const JOB: &str = "backend:gufo:rocm";
+const CPU_CHAT: &str = "Gemma-4-E4B-it-GGUF";
+
+struct GgufSetup {
+    bge_cached: bool,
+    vulkan: Option<&'static str>,
+}
 
 struct ServerState {
     backend: &'static str,
@@ -18,6 +24,7 @@ struct ServerState {
     state_after_install: &'static str,
     job: Option<Value>,
     ready_embeddings: Vec<SetupRole>,
+    gguf: Option<GgufSetup>,
     posts: Vec<(String, Value)>,
 }
 
@@ -27,6 +34,15 @@ impl ServerState {
             self.posts.push((path.to_owned(), body.clone()));
             match path {
                 "/v1/install" => {
+                    if let Some(gguf) = &mut self.gguf {
+                        assert_eq!(gguf.vulkan, Some("installable"));
+                        assert_eq!(
+                            body,
+                            json!({"recipe":"llamacpp","backend":"vulkan","stream":true,"subscribe":true})
+                        );
+                        gguf.vulkan = Some("installed");
+                        return "event: complete\ndata: {}\n\n".into();
+                    }
                     assert_eq!(
                         body,
                         json!({"recipe":"gufo","backend":"rocm","stream":true,"subscribe":true})
@@ -46,9 +62,10 @@ impl ServerState {
                 "/v1/pull" => {
                     assert!(matches!(self.backend, "installed" | "update_available"));
                     assert!(!self.downloaded);
+                    let chat = if self.gguf.is_some() { CPU_CHAT } else { MODEL };
                     assert_eq!(
                         body,
-                        json!({"model_name":MODEL,"stream":true,"subscribe":true})
+                        json!({"model_name":chat,"stream":true,"subscribe":true})
                     );
                     self.downloaded = true;
                     return "event: complete\ndata: {}\n\n".into();
@@ -63,9 +80,28 @@ impl ServerState {
                 _ => panic!("unexpected mutation {path}"),
             }
         }
-        match path {
-            "/v1/models?show_all=true" if self.hide_guest && self.backend != "installed" => json!({"data":[]}),
-            "/v1/models?show_all=true" => {
+        match (path, &self.gguf) {
+            ("/v1/system-info", Some(gguf)) => {
+                let mut info = json!({
+                    "devices": {"cpu": {"available": true}},
+                    "recipes": {"llamacpp": {"backends": {
+                        "cpu": {"state": self.backend, "devices": ["cpu"]}
+                    }}}
+                });
+                if let Some(state) = gguf.vulkan {
+                    info["devices"]["amd_gpu"] = json!([{"available":true,"family":"gfx1151"}]);
+                    info["recipes"]["llamacpp"]["backends"]["vulkan"] = json!({"state":state,"devices":["amd_gpu"]});
+                }
+                info
+            }
+            ("/v1/models?show_all=true", Some(gguf)) => json!({"data":[
+                {"id":CPU_CHAT,"labels":["chat","tool-calling"],"recipe":"llamacpp",
+                 "checkpoint":"gemma:Q4_K_M","downloaded":self.downloaded},
+                {"id":"bge-reranker-v2-m3-GGUF","labels":["reranking"],"recipe":"llamacpp",
+                 "checkpoint":"bge:Q8_0","downloaded":gguf.bge_cached}
+            ]}),
+            ("/v1/models?show_all=true", None) if self.hide_guest && self.backend != "installed" => json!({"data":[]}),
+            ("/v1/models?show_all=true", None) => {
                 let mut models = vec![json!({"id":MODEL,"labels":["chat"],"recipe":"gufo","checkpoint":self.checkpoint,"downloaded":self.downloaded})];
                 models.extend(initial_setup_components().into_iter().filter(|c| self.ready_embeddings.contains(&c.role)).map(|c| json!({
                     "id": c.model_id,
@@ -76,8 +112,8 @@ impl ServerState {
                 })));
                 json!({"data": models})
             }
-            "/v1/health" => json!({"status":"ok"}),
-            "/v1/system-info" => {
+            ("/v1/health", _) => json!({"status":"ok"}),
+            ("/v1/system-info", None) => {
                 let mut info = json!({"devices":{"amd_gpu":[{"available":true,"family":"gfx1151","integrated":true}],"amd_npu":{"available":self.xdna_available,"family":"XDNA2"}},"recipes":{"gufo":{"backends":{"rocm":{"state":self.backend,"format":"container","message":"Account cannot open GPU devices","action":"untrusted server text"}}}}});
                 if !self.ready_embeddings.is_empty() {
                     info["recipes"]["llamacpp"] = json!({"backends":{"cpu":{"state":"installed"}}});
@@ -87,7 +123,7 @@ impl ServerState {
                 }
                 info
             }
-            "/v1/downloads" => json!(self.job.iter().collect::<Vec<_>>()),
+            ("/v1/downloads", _) => json!(self.job.iter().collect::<Vec<_>>()),
             _ => panic!("unexpected read {path}"),
         }.to_string()
     }
@@ -120,6 +156,7 @@ impl Fixture {
             state_after_install: "installed",
             job: None,
             ready_embeddings: Vec::new(),
+            gguf: None,
             posts: vec![],
         }));
         let shared = state.clone();
@@ -353,6 +390,84 @@ async fn manual_setup_never_pulls_a_replacement_checkpoint() {
             assert_eq!(f.paths(), ["/v1/install"]);
         } else {
             assert!(f.paths().is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn setup_downloads_cpu_chat_and_provisions_only_eligible_gpu_reranking() {
+    use u_forge_core::{
+        ChatDevice, LlamaCppDevice, routing_policy::ManualRoutingPreference::Performance,
+    };
+    for (bge_cached, vulkan) in [
+        (true, None),
+        (false, None),
+        (true, Some("action_required")),
+        (true, Some("installable")),
+    ] {
+        let f = Fixture::new(LemonadeOwnership::Embedded).await;
+        {
+            let mut state = f.state.lock();
+            state.backend = "installed";
+            state.gguf = Some(GgufSetup { bge_cached, vulkan });
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let original = chat_only_config(dir.path());
+        let mut config = original.clone();
+        config.chat.routing_preference = Some(Performance);
+        config.chat.route_retrieval = true;
+        config.reranking.llamacpp_device = LlamaCppDevice::Gpu;
+        original.persist_settings(&config).unwrap();
+
+        let catalog = SetupSession::discover(&f.connection).await.unwrap();
+        let mut draft = config.clone();
+        draft.chat.preferred_device = ChatDevice::Cpu;
+        draft.chat.cpu.model = Some(CPU_CHAT.into());
+        let mut panel = SetupPanel::new(LemonadeOwnership::Embedded, &catalog, &draft);
+        assert!(!panel.is_complete());
+        let request = panel.setup_request().unwrap();
+        let path = config
+            .persist_lemonade_setup(
+                request.high_quality_embedding,
+                request.preferred_device.clone(),
+                request.chat_pin.as_deref(),
+                request.reasoning_control,
+            )
+            .unwrap();
+        let (refreshed, _, message) = provision_lemonade(
+            f.connection.clone(),
+            AppConfig::load(&path).unwrap(),
+            request,
+            tokio::sync::broadcast::channel(16).0,
+            f.lock.clone(),
+            tokio::sync::oneshot::channel().0,
+        )
+        .await
+        .unwrap();
+        panel.refresh_catalog(&refreshed);
+        assert!(panel.is_complete());
+        let saved = AppConfig::load(&path).unwrap();
+        assert_eq!(saved.chat.cpu.model.as_deref(), Some(CPU_CHAT));
+        assert_eq!(saved.reranking.llamacpp_device, LlamaCppDevice::Gpu);
+        let graph = KnowledgeGraph::new(dir.path()).unwrap();
+        let plan = RetrievalPlan::for_startup(&refreshed, &saved, &graph).unwrap();
+        if vulkan == Some("installable") {
+            assert_eq!(f.paths(), ["/v1/install", "/v1/pull"]);
+            assert_eq!(plan.rerank.unwrap().backend.as_deref(), Some("vulkan"));
+        } else {
+            assert_eq!(f.paths(), ["/v1/pull"]);
+            assert!(message.contains("GPU reranking unavailable"));
+            assert_eq!(plan.rerank.unwrap_err(), Skip::NoProfile);
+        }
+        if bge_cached && vulkan.is_none() {
+            // A later Recheck can make the GPU provisionable. The installed
+            // CPU backend still cannot satisfy that requirement.
+            f.state.lock().gguf = Some(GgufSetup {
+                bge_cached,
+                vulkan: Some("installable"),
+            });
+            panel.refresh_catalog(&SetupSession::discover(&f.connection).await.unwrap());
+            assert!(!panel.is_complete());
         }
     }
 }

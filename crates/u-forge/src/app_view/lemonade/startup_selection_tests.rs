@@ -58,10 +58,13 @@ async fn startup_pickers(
     if let Some(provider) = &early.provider {
         assert!(Arc::ptr_eq(provider.gpu.as_ref().unwrap(), &manager));
     }
+    let tmp = tempfile::tempdir().unwrap();
+    let graph = u_forge_core::KnowledgeGraph::new(tmp.path()).unwrap();
     let activation = activate_lemonade_capabilities(
         early.clone(),
         catalog,
         Arc::new(config.clone()),
+        &graph,
         StartupTimeline::default(),
     )
     .await
@@ -200,6 +203,7 @@ fn retrieval_delay_keeps_queued_chat_unless_newer_discovery_revokes_it(
                 early,
                 catalog,
                 config,
+                &view.read_with(cx, |view, _| view.state.graph.clone()),
                 StartupTimeline::default(),
             ))
             .unwrap();
@@ -218,6 +222,163 @@ fn retrieval_delay_keeps_queued_chat_unless_newer_discovery_revokes_it(
             });
         });
         cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn deferred_retrieval_does_not_gate_world_import_or_start_a_gpu_load(
+    cx: &mut gpui::TestAppContext,
+) {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("u-forge.toml");
+    std::fs::write(
+        &path,
+        r#"
+[chat]
+routing_preference = "power_saver"
+route_retrieval = true
+[embedding]
+high_quality_embedding = true
+[embedding.standard]
+llamacpp_device = "gpu"
+[embedding.high_quality]
+llamacpp_device = "gpu"
+[reranking]
+llamacpp_device = "gpu"
+"#,
+    )
+    .unwrap();
+    cx.update(crate::UiTheme::init);
+    let server = crate::startup_tests::FakeLemonade::configured();
+    server.respond(
+        "/v1/system-info",
+        Some(serde_json::json!({
+            "devices": {"cpu": {"available": true}, "nvidia_gpu": [{"available": true}]},
+            "recipes": {"llamacpp": {"backends": {
+                "cpu": {"state": "installed", "devices": ["cpu"]},
+                "cuda": {"state": "installed", "devices": ["nvidia_gpu"]}
+            }}}
+        })),
+    );
+    let view = server.desktop(&path, cx);
+    view.read_with(cx, |view, _| {
+        assert!(view.world_import_ready());
+        let queue = view.state.inference_queue.as_ref().unwrap();
+        assert!(!queue.has_embedding() && !queue.has_reranking());
+        assert!(view.state.hq_queue.is_none());
+        let status = view.state.retrieval_status.as_deref().unwrap();
+        assert!(status.contains("Standard: GPU deferred"));
+        assert!(status.contains("HQ indexing and search: GPU deferred"));
+        assert!(status.contains("Reranking: GPU deferred"));
+    });
+    for path in ["/v1/load", "/v1/embeddings", "/v1/rerank", "/v1/pull"] {
+        assert_eq!(server.request_count(path), 0, "{path}");
+    }
+
+    // Same confirmed hardware, different launch policy. Performance can
+    // register the GPU reranker but cannot infer a GPU vector-space proof.
+    let restart = tmp.path().join("performance.toml");
+    let profile = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("power_saver", "performance");
+    std::fs::write(&restart, profile).unwrap();
+    let performance = server.desktop(&restart, cx);
+    performance.read_with(cx, |view, _| {
+        let queue = view.state.inference_queue.as_ref().unwrap();
+        assert!(!queue.has_embedding() && queue.has_reranking());
+        let status = view.state.retrieval_status.as_deref().unwrap();
+        assert!(status.contains("Reranking: bge-reranker-v2-m3-GGUF on cuda"));
+        assert!(!status.contains("deferred"));
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn retrieval_probes_only_the_attestable_standard_and_rejects_missing_live_proof() {
+    use u_forge_core::{
+        KnowledgeGraph, LlamaCppDevice,
+        lemonade::LemonadeOwnership,
+        routing_policy::ManualRoutingPreference::{Performance, PowerSaver},
+    };
+    const MODEL: &str = "ggml-org/embeddinggemma-300M-GGUF";
+    let tmp = tempfile::tempdir().unwrap();
+    let graph = KnowledgeGraph::new(tmp.path()).unwrap();
+    let server = crate::startup_tests::FakeLemonade::configured();
+    let connection = Arc::new(
+        LemonadeConnection::with_credentials(
+            server.connection().api_base(),
+            LemonadeOwnership::Embedded,
+            None,
+            None,
+            Default::default(),
+        )
+        .unwrap(),
+    );
+    let mut catalog = LemonadeServerCatalog::discover_with_connection(connection.clone())
+        .await
+        .unwrap();
+    let standard = catalog.models.iter().find(|m| m.id == MODEL).unwrap();
+    server.respond("/v1/load", Some(serde_json::json!({
+        "status": "success", "model_name": MODEL, "recipe": "llamacpp", "checkpoint": standard.checkpoint,
+    })));
+    server.respond(
+        "/v1/embeddings",
+        Some(serde_json::json!({
+            "object":"list", "data":[{"object":"embedding","embedding":vec![0.5;768],"index":0}],
+            "model":MODEL, "usage":{"prompt_tokens":1,"total_tokens":1},
+        })),
+    );
+    catalog.models.insert(
+        0,
+        CatalogModel {
+            id: "unverified".into(),
+            recipe: "flm".into(),
+            downloaded: true,
+            labels: ["embeddings".into()].into(),
+            ..Default::default()
+        },
+    );
+    let mut config = AppConfig::default();
+    config.embedding.standard.npu_enabled = true;
+    config.embedding.high_quality_embedding = true;
+    config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Gpu;
+    config.reranking.llamacpp_device = LlamaCppDevice::Disabled;
+    config.models.embedding_model_preferences = vec!["unverified".into(), MODEL.into()];
+    config.chat.route_retrieval = true;
+    for mode in [Performance, PowerSaver] {
+        config.chat.routing_preference = Some(mode);
+        let startup = StartupTimeline::default();
+        let chat = prepare_lemonade_chat(
+            connection.clone(),
+            &catalog,
+            &config,
+            GpuResourceManager::new(),
+        );
+        let before = server.request_count("/v1/embeddings");
+        let activation = activate_lemonade_capabilities(
+            chat,
+            catalog.clone(),
+            Arc::new(config.clone()),
+            &graph,
+            startup.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(server.request_count("/v1/embeddings") - before, 1);
+        let attempts: Vec<_> = startup
+            .events()
+            .into_iter()
+            .filter(|e| e.phase.starts_with("provider_build."))
+            .map(|e| e.phase)
+            .collect();
+        assert_eq!(attempts, [format!("provider_build.Embedding.{MODEL}")]);
+        assert!(!activation.queue.has_embedding());
+        assert!(!activation.queue.has_reranking());
+        assert!(activation.hq_queue.is_none());
+        let status = activation.retrieval_status.unwrap();
+        assert!(status.contains("requires a verifiable"));
+        assert_eq!(status.contains("GPU deferred"), mode == PowerSaver);
+        assert_eq!(graph.get_stats().unwrap().embedded_count, 0);
     }
 }
 

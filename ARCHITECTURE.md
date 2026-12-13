@@ -171,7 +171,12 @@ boundary](docs/fabric-admission.md) separately stages the shared owner for
 physical execution and recovery. Existing workers do not use that owner yet.
 The [manual routing policy](docs/manual-routing-policy.md) ranks eligible
 targets. An optional `[chat].routing_preference` selects a single eligible
-ordinary Assistant profile before activation. Settings and Setup use the same
+ordinary Assistant profile before activation. With the additional
+`[chat].route_retrieval = true` opt-in, `RetrievalPlan` checks lane restrictions
+and stored identity before choosing at most one standard probe. Only a
+compatible attested standard queue can be followed by HQ. The ordinary
+desktop uses these queues for indexing, search and Assistant tools. Setup
+does not require downloads for deferred routes. Settings and Setup use the same
 catalog evidence. Manual changes and rollback are saved for the next launch;
 no pending inference settings are published into running queues or reconnects.
 An independent top-level XDG opt-in uses it for isolated native CPU

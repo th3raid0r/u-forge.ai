@@ -13,6 +13,12 @@ pub enum ManualRoutingPreference {
 }
 
 impl ManualRoutingPreference {
+    /// Early exclusion for devices that must not even be probed. This
+    /// cannot grant eligibility; rank verified targets with resolve_route.
+    pub fn defers_gpu(self) -> bool {
+        self == Self::PowerSaver
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Performance => "Performance",
@@ -181,7 +187,7 @@ pub fn resolve_route<'a>(
         Some(_) => DeviceStatus::Ineligible,
     };
 
-    let saver = mode == ManualRoutingPreference::PowerSaver;
+    let saver = mode.defers_gpu();
     let mut excluded_gpu = false;
     let gufo_auto = !saver
         && role == RoutingRole::Chat

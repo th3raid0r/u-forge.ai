@@ -5,7 +5,6 @@ use crate::{
     AppConfig, ChatConfig, ChatDevice,
     lemonade::{
         Capability, LemonadeServerCatalog, ModelSelector, SelectedModel, selector::is_gpu_backend,
-        topology::DeviceKind,
     },
     routing_policy::{
         DeviceStatus, EligibleRoute, ManualRoutingPreference, PinStatus, RouteClass, RouteDecision,
@@ -108,22 +107,7 @@ impl ChatProfiles {
                 // Topology accepts optional updates, never required ones.
                 // Only assess the backend the picker actually resolved above:
                 // optional CPU updates cannot force GGUF off an installed GPU.
-                if !report.eligible_for_serial() {
-                    continue;
-                }
-                // A multi-device backend can match just the host CPU. Require
-                // evidence for the class we actually offer, not any match.
-                let Some(target) = report.target else {
-                    continue;
-                };
-                if !target.candidate_devices.iter().any(|d| match class {
-                    RouteClass::Cpu => d.kind == DeviceKind::Cpu,
-                    RouteClass::Npu => d.kind == DeviceKind::XdnaNpu,
-                    RouteClass::Gpu | RouteClass::GpuWithXdna => matches!(
-                        d.kind,
-                        DeviceKind::AmdGpu | DeviceKind::NvidiaGpu | DeviceKind::MetalGpu
-                    ),
-                }) {
+                if !report.confirms_class(class) {
                     continue;
                 }
                 let profile = ChatProfile {

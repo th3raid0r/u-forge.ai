@@ -33,6 +33,7 @@ schema_dir  = "./defaults/schemas/Sine Nomine"
 
 [embedding]
 high_quality_embedding = false
+# Legacy dispatch weights, not performance preferences.
 gpu_weight = 40
 cpu_weight = 10
 npu_weight = 100
@@ -63,6 +64,8 @@ default_gpu_runtime = "vendor"
 [chat]
 # Optional ordinary chat policy. Omit for Legacy. Changes apply on restart.
 # routing_preference = "performance"  # or "power_saver"
+# Optional: extend that policy to indexing, semantic search and reranking.
+# route_retrieval = true  # off by default; requires routing_preference
 preferred_device = "auto"
 system_prompt = "You are a knowledgeable assistant for a TTRPG worldbuilding tool. Answer questions accurately based on the provided knowledge graph context. Be concise and informative."
 max_history_turns = 10

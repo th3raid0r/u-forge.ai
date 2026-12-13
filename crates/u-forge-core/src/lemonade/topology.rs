@@ -343,6 +343,23 @@ impl TargetEligibility<'_> {
     pub fn eligible_for_serial(&self) -> bool {
         self.reasons.is_empty()
     }
+
+    /// A multi-device backend may match only the host CPU. Require evidence
+    /// for the actual class offered, not just any supported device.
+    pub(crate) fn confirms_class(&self, class: crate::routing_policy::RouteClass) -> bool {
+        use crate::routing_policy::RouteClass;
+        self.eligible_for_serial()
+            && self.target.as_ref().is_some_and(|target| {
+                target.candidate_devices.iter().any(|d| match class {
+                    RouteClass::Cpu => d.kind == DeviceKind::Cpu,
+                    RouteClass::Npu => d.kind == DeviceKind::XdnaNpu,
+                    RouteClass::Gpu | RouteClass::GpuWithXdna => matches!(
+                        d.kind,
+                        DeviceKind::AmdGpu | DeviceKind::NvidiaGpu | DeviceKind::MetalGpu
+                    ),
+                })
+            })
+    }
 }
 
 /// Pure read-only view over one catalog. No OS probes and no additional HTTP.

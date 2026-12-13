@@ -11,6 +11,8 @@
 
 use std::collections::HashSet;
 
+pub mod retrieval;
+
 use crate::config::{EmbeddingDeviceConfig, LlamaCppDevice, ModelConfig};
 use crate::lemonade::catalog::{CatalogModel, LemonadeServerCatalog};
 use crate::lemonade::load::ModelLoadOptions;
@@ -176,11 +178,17 @@ impl<'a> ModelSelector<'a> {
     ///   spawning multiple NPU workers or mixing incompatible model families
     ///   (e.g. embedgemma + nomic) in the same embedding index.
     pub fn select_embedding_models(&self) -> Vec<SelectedModel> {
-        let candidates = self.catalog.downloaded_models_with_label("embeddings");
-        let ordered =
-            self.apply_preference_order(&candidates, &self.config.embedding_model_preferences);
+        let mut seen = HashSet::new();
+        self.embedding_candidates()
+            .filter(|s| seen.insert((model_device_slot(s), s.quality_tier == QualityTier::High)))
+            .collect()
+    }
 
-        let mut result: Vec<SelectedModel> = ordered
+    // Check a persisted lane's model *before* slot deduplication. Keep
+    // ordering, lane membership and device rules shared with Legacy.
+    fn embedding_candidates(&self) -> impl Iterator<Item = SelectedModel> + '_ {
+        let candidates = self.catalog.downloaded_models_with_label("embeddings");
+        self.apply_preference_order(&candidates, &self.config.embedding_model_preferences)
             .into_iter()
             .filter_map(|m| {
                 let quality_tier = if self.config.high_quality_embedding_models.contains(&m.id) {
@@ -205,14 +213,6 @@ impl<'a> ModelSelector<'a> {
                 };
                 Some(self.materialize(m, backend, quality_tier, diagnostics))
             })
-            .collect();
-
-        // Enforce at most one worker per (device_slot, quality_tier).
-        // First model in preference order wins each slot.
-        let mut seen = HashSet::<(String, bool)>::new();
-        result.retain(|s| seen.insert((model_device_slot(s), s.quality_tier == QualityTier::High)));
-
-        result
     }
 
     /// Look up a single downloaded model by its exact ID.
@@ -241,11 +241,18 @@ impl<'a> ModelSelector<'a> {
 
     /// Returns the best available reranker (label `"reranking"`).
     pub fn select_reranker(&self, device: LlamaCppDevice) -> Option<SelectedModel> {
+        self.reranker_candidates(device).next()
+    }
+
+    fn reranker_candidates(
+        &self,
+        device: LlamaCppDevice,
+    ) -> impl Iterator<Item = SelectedModel> + '_ {
         let candidates = self.catalog.downloaded_models_with_label("reranking");
         let ordered =
             self.apply_preference_order(&candidates, &self.config.reranker_model_preferences);
 
-        ordered.into_iter().find_map(|m| {
+        ordered.into_iter().filter_map(move |m| {
             let backend = match m.recipe.as_str() {
                 "llamacpp" => self.resolve_llamacpp_device(device)?,
                 _ => self.resolve_llamacpp_backend(&m.recipe),

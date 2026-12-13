@@ -379,15 +379,15 @@ pub struct EmbeddingDeviceConfig {
     #[serde(default)]
     pub high_quality_embedding: bool,
 
-    /// Dispatch weight for the NPU worker.  Higher weight → preferred when idle.
+    /// Legacy NPU dispatch weight. Not a routing mode or permission to use a device.
     #[serde(default = "default_npu_weight")]
     pub npu_weight: u32,
 
-    /// Dispatch weight for the GPU embedding worker.
+    /// Legacy GPU dispatch weight. Ignored by manual retrieval.
     #[serde(default = "default_gpu_weight")]
     pub gpu_weight: u32,
 
-    /// Dispatch weight for the CPU embedding worker.
+    /// Legacy CPU dispatch weight. Ignored by manual retrieval.
     #[serde(default = "default_cpu_weight")]
     pub cpu_weight: u32,
 }
@@ -438,7 +438,7 @@ impl Default for RerankingConfig {
 /// "embed-gemma-300m-FLM"    = { ctx_size = 2048 }
 /// "bge-reranker-v2-m3-GGUF" = { ctx_size = 8192, batch_size = 512, ubatch_size = 512 }
 /// ```
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ModelLoadParams {
     /// Context window size in tokens passed to `POST /api/v1/load`.
@@ -842,6 +842,11 @@ pub struct ChatConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routing_preference: Option<crate::routing_policy::ManualRoutingPreference>,
 
+    /// Also apply the ordinary chat preference to indexing and retrieval.
+    /// Off by default, including for existing manual chat profiles.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub route_retrieval: bool,
+
     /// Whether reasoning is request-scoped or part of loaded-model identity.
     #[serde(default)]
     pub reasoning_control: ReasoningControl,
@@ -922,6 +927,12 @@ pub struct ChatConfig {
 }
 
 impl ChatConfig {
+    /// Legacy chat has no policy to extend. The private CPU pilot does not
+    /// use the ordinary desktop activation path.
+    pub fn retrieval_preference(&self) -> Option<crate::routing_policy::ManualRoutingPreference> {
+        self.routing_preference.filter(|_| self.route_retrieval)
+    }
+
     /// Return the device config that matches the current `preferred_device`.
     ///
     /// Auto reads the GPU pin for compatibility. The effective route may
@@ -987,6 +998,7 @@ impl Default for ChatConfig {
         Self {
             preferred_device: ChatDevice::Auto,
             routing_preference: None,
+            route_retrieval: false,
             reasoning_control: ReasoningControl::Request,
             gpu: ChatDeviceConfig::default(),
             npu: ChatDeviceConfig::default(),
@@ -1274,7 +1286,15 @@ impl AppConfig {
                 npu_enabled: false,
                 llamacpp_device,
             };
-            config.reranking.llamacpp_device = llamacpp_device;
+            // Scope changes must not turn legacy embedding flags into a
+            // replacement for an explicit reranking device.
+            if document
+                .get("reranking")
+                .and_then(|table| table.get("llamacpp_device"))
+                .is_none()
+            {
+                config.reranking.llamacpp_device = llamacpp_device;
+            }
         }
         let has_gpu_runtime = document
             .get("models")
@@ -1300,6 +1320,12 @@ impl AppConfig {
     ) -> bool {
         if self.lemonade.hardware_profile_initialized || catalog.diagnostics.system_info.is_some() {
             return false;
+        }
+        // Opting into retrieval makes the current lane and backend choices
+        // authoritative even before discovery has initialized this profile.
+        if self.chat.retrieval_preference().is_some() {
+            self.lemonade.hardware_profile_initialized = true;
+            return true;
         }
         let usable = |recipe: &str, backend: &str| {
             catalog.backends.iter().any(|candidate| {
@@ -1331,7 +1357,9 @@ impl AppConfig {
             },
         };
         self.embedding.high_quality_embedding = gpu;
-        self.reranking.llamacpp_device = LlamaCppDevice::Cpu;
+        if self.reranking.llamacpp_device != LlamaCppDevice::Disabled {
+            self.reranking.llamacpp_device = LlamaCppDevice::Cpu;
+        }
         self.models.default_gpu_runtime = if vendor_gpu {
             GpuRuntimePreference::Vendor
         } else {
@@ -1384,6 +1412,17 @@ impl AppConfig {
         };
         if disk.manual_routing_preference != self.manual_routing_preference
             || disk.chat.routing_preference != self.chat.routing_preference
+            || disk.chat.route_retrieval != self.chat.route_retrieval
+            || disk.models.load_params != self.models.load_params
+            || disk.lemonade.max_loaded_models != self.lemonade.max_loaded_models
+            || disk.embedding.native_cpu_standard_model != self.embedding.native_cpu_standard_model
+            || disk.models.embedding_model_preferences != self.models.embedding_model_preferences
+            || disk.models.high_quality_embedding_models
+                != self.models.high_quality_embedding_models
+            || disk.models.reranker_model_preferences != self.models.reranker_model_preferences
+            || disk.embedding.npu_weight != self.embedding.npu_weight
+            || disk.embedding.gpu_weight != self.embedding.gpu_weight
+            || disk.embedding.cpu_weight != self.embedding.cpu_weight
             || disk.chat.preferred_device != self.chat.preferred_device
             || disk.chat.gpu.model != self.chat.gpu.model
             || disk.chat.cpu.model != self.chat.cpu.model
@@ -1577,10 +1616,13 @@ impl AppConfig {
             existing.parse::<DocumentMut>()?
         };
         self.check_inference_baseline(&path, &document)?;
-        if settings.chat.routing_preference.is_none()
-            && let Some(chat) = document.get_mut("chat").and_then(Item::as_table_like_mut)
-        {
-            chat.remove("routing_preference");
+        if let Some(chat) = document.get_mut("chat").and_then(Item::as_table_like_mut) {
+            if settings.chat.routing_preference.is_none() {
+                chat.remove("routing_preference");
+            }
+            if !settings.chat.route_retrieval {
+                chat.remove("route_retrieval");
+            }
         }
         // Serde omits None, so merging the serialized tables alone can't
         // clear a pin (notably the GPU pin used by Auto).
@@ -1904,7 +1946,7 @@ mod tests {
             let mut baseline = AppConfig::default();
             baseline.lemonade.hardware_profile_initialized = true;
             baseline.chat.routing_preference = mode;
-            for edit in 0..8 {
+            for edit in 0..14 {
                 std::fs::write(&path, toml::to_string(&baseline).unwrap()).unwrap();
                 let stale = AppConfig::load(&path).unwrap();
                 let mut other = stale.clone();
@@ -1916,7 +1958,21 @@ mod tests {
                     4 => other.chat.reasoning_control = ReasoningControl::Reload,
                     5 => other.embedding.high_quality_embedding = true,
                     6 => other.models.default_gpu_runtime = GpuRuntimePreference::Vulkan,
-                    _ => other.embedding.standard.llamacpp_device = LlamaCppDevice::Disabled,
+                    7 => other.embedding.standard.llamacpp_device = LlamaCppDevice::Disabled,
+                    8 => other.chat.route_retrieval = true,
+                    9 => other.models.embedding_model_preferences = vec!["replacement".into()],
+                    10 => other.embedding.gpu_weight = 777,
+                    11 => other.lemonade.max_loaded_models = 9,
+                    12 => other.embedding.native_cpu_standard_model = Some("keep".into()),
+                    _ => {
+                        other.models.load_params.insert(
+                            "custom".into(),
+                            ModelLoadParams {
+                                ctx_size: Some(2048),
+                                ..Default::default()
+                            },
+                        );
+                    }
                 }
                 stale.persist_settings(&other).unwrap();
                 let before = std::fs::read(&path).unwrap();
@@ -2062,6 +2118,148 @@ mod tests {
         assert_eq!(reloaded.chat.fts_limit, 35);
         assert_eq!(reloaded.chat.semantic_limit, 45);
         assert!(!reloaded.chat.rerank);
+    }
+
+    #[test]
+    fn legacy_embedding_flags_preserve_disabled_reranking_across_retrieval_changes() {
+        use crate::routing_policy::ManualRoutingPreference::Performance;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("u-forge.toml");
+        let profile = r#"[embedding]
+gpu_enabled = false
+cpu_enabled = true
+[reranking]
+llamacpp_device = "disabled"
+[chat]
+routing_preference = "performance"
+"#;
+        // Editing only the scope in TOML leaves the legacy flags in place.
+        // Settings instead migrates them to lane tables on the first save.
+        for settings in [true, false] {
+            std::fs::write(&path, profile).unwrap();
+            for enabled in [true, false] {
+                if settings {
+                    let saved = AppConfig::load(&path).unwrap();
+                    let mut draft = saved.clone();
+                    draft.chat.route_retrieval = enabled;
+                    saved.persist_settings(&draft).unwrap();
+                } else {
+                    let flag = if enabled {
+                        "route_retrieval = true"
+                    } else {
+                        ""
+                    };
+                    std::fs::write(&path, format!("{profile}{flag}")).unwrap();
+                }
+                let restarted = AppConfig::load(&path).unwrap();
+                assert_eq!(
+                    restarted.chat.retrieval_preference(),
+                    enabled.then_some(Performance)
+                );
+                assert_eq!(
+                    restarted.embedding.standard.llamacpp_device,
+                    LlamaCppDevice::Cpu
+                );
+                assert_eq!(
+                    restarted.reranking.llamacpp_device,
+                    LlamaCppDevice::Disabled
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_flags_supply_missing_reranking_device_even_with_empty_table() {
+        let config = AppConfig::parse_profile(
+            r#"[chat]
+routing_preference = "performance"
+route_retrieval = true
+[embedding]
+gpu_enabled = false
+cpu_enabled = false
+[reranking]
+"#,
+        )
+        .unwrap();
+        assert_eq!(config.reranking.llamacpp_device, LlamaCppDevice::Disabled);
+    }
+
+    #[test]
+    fn first_discovery_does_not_reenable_disabled_reranking() {
+        let mut config = AppConfig::parse_profile(
+            r#"[lemonade]
+hardware_profile_initialized = false
+[chat]
+routing_preference = "performance"
+[reranking]
+llamacpp_device = "disabled"
+"#,
+        )
+        .unwrap();
+        assert!(config.initialize_hardware_profile(&Default::default()));
+        assert_eq!(config.reranking.llamacpp_device, LlamaCppDevice::Disabled);
+    }
+
+    #[test]
+    fn retrieval_requires_a_separate_opt_in_and_locked_save() {
+        use crate::routing_policy::ManualRoutingPreference::{Performance, PowerSaver};
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.toml");
+        std::fs::write(
+            &path,
+            r#"# preserve
+[chat]
+routing_preference = "performance"
+[models]
+default_gpu_runtime = "vulkan"
+[embedding]
+gpu_weight = 91
+gpu_enabled = false
+npu_enabled = false
+[lemonade]
+hardware_profile_initialized = false
+"#,
+        )
+        .unwrap();
+        let chat_only = AppConfig::load(&path).unwrap();
+        assert_eq!(chat_only.chat.retrieval_preference(), None);
+        let mut draft = chat_only.clone();
+        draft.chat.route_retrieval = true;
+        chat_only.persist_settings(&draft).unwrap();
+        let mut active = AppConfig::load(&path).unwrap();
+        assert_eq!(active.chat.retrieval_preference(), Some(Performance));
+        assert!(chat_only.persist_settings(&chat_only).is_err());
+        assert!(
+            chat_only
+                .persist_lemonade_setup(false, ChatDevice::Auto, None, ReasoningControl::Request)
+                .is_err()
+        );
+        assert!(active.initialize_hardware_profile(&Default::default()));
+        assert_eq!(
+            active.models.default_gpu_runtime,
+            GpuRuntimePreference::Vulkan
+        );
+        assert_eq!(
+            active.embedding.standard.llamacpp_device,
+            LlamaCppDevice::Cpu
+        );
+        assert!(!active.embedding.standard.npu_enabled);
+        assert!(!active.initialize_hardware_profile(&Default::default()));
+        active.chat.routing_preference = Some(PowerSaver);
+        AppConfig::load(&path)
+            .unwrap()
+            .persist_settings(&active)
+            .unwrap();
+        let saved = AppConfig::load(&path).unwrap();
+        assert_eq!(saved.chat.retrieval_preference(), Some(PowerSaver));
+        active.chat.routing_preference = None;
+        assert_eq!(active.chat.retrieval_preference(), None);
+        active.chat.route_retrieval = false;
+        saved.persist_settings(&active).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("# preserve") && text.contains("gpu_weight = 91"));
+        assert!(!text.contains("route_retrieval"));
+        assert!(!text.contains("routing_preference"));
     }
 
     #[test]
