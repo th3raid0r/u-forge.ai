@@ -466,6 +466,142 @@ async fn query_waits_at_owner_not_behind_bulk_and_burst_demand_is_shared() {
 }
 
 #[tokio::test]
+async fn ordinary_chat_holds_the_batch_boundary_through_http_end_and_bounds_user_search() {
+    use crate::{
+        lemonade::{
+            BuiltProvider, ChatMessage, ChatRequest, CoordinatedChatProvider, LemonadeChatProvider,
+            LemonadeRuntime, LemonadeRuntimeProfile, ProviderSlot, StreamToken,
+        },
+        search::SearchCaller,
+    };
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    let service = Service::new().await;
+    let embeddings = InferenceQueueBuilder::new()
+        .with_provider(service.embedding("standard").await)
+        .build();
+    let connection = service.connection();
+    let serving = connection.serving_admission();
+    let chat = InferenceQueueBuilder::new()
+        .with_provider(BuiltProvider {
+            name: "writer".into(),
+            capability: Capability::TextGeneration,
+            weight: 1,
+            provider: ProviderSlot::Chat(Box::new(CoordinatedChatProvider {
+                provider: LemonadeChatProvider::from_connection(connection.clone(), "writer", None),
+                runtime: Arc::new(LemonadeRuntime::from_connection(connection)),
+                profile: LemonadeRuntimeProfile::new("writer", false, Default::default())
+                    .with_backend_profile("gufo", None, None),
+            })),
+        })
+        .build();
+    let query = |text| {
+        embeddings.submit_search_embedding(text, CancellationToken::new(), SearchCaller::User)
+    };
+    let texts: Vec<_> = (0..33).map(|i| format!("item {i}")).collect();
+    let serve = async {
+        // Hold a real 32-item provider call. Even chat health must wait.
+        let batch = service.next("POST /v1/embeddings").await;
+        assert_eq!(batch.body["input"], json!(&texts[..32]));
+        let mut job = chat
+            .submit_generate_stream(ChatRequest::new(vec![ChatMessage::user("hello")]))
+            .unwrap();
+        service.waiting().await;
+        let data: Vec<_> = (0..32)
+            .map(|i| json!({"index":i,"object":"embedding","embedding":[i]}))
+            .collect();
+        batch
+            .reply(json!({"object":"list","model":"standard","data":data,
+            "usage":{"prompt_tokens":32,"total_tokens":32}}))
+            .await;
+        service
+            .next("GET /v1/health")
+            .await
+            .reply(json!({"status":"ok","all_models_loaded":[
+                {"model_name":"writer","recipe":"gufo"}
+            ]}))
+            .await;
+        let mut stream = service.next("POST /v1/chat/completions").await;
+        assert_eq!(stream.body["model"], "writer");
+        assert_eq!(stream.body["stream"], true);
+        let first = "data: {\"choices\":[{\"delta\":{\"content\":\"first\"}}]}\n\n";
+        let end = "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        stream.socket.write_all(format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{first}",
+            first.len() + end.len() + 1
+        ).as_bytes()).await.unwrap();
+        assert_eq!(
+            job.stream.recv().await.unwrap().unwrap(),
+            StreamToken::Content("first".into())
+        );
+        service.waiting().await; // bulk tail at the same owner, not a second POST
+
+        let expect_degradation = async |text| {
+            // Bound the simulated 250 ms admission wait, not provider execution.
+            tokio::time::pause();
+            tokio::select! {
+                _ = service.0.accept() => panic!("retrieval entered during generation"),
+                result = tokio::time::timeout(Duration::from_millis(300), query(text)) => {
+                    assert!(matches!(result, Ok(Err(InferenceError::TimedOut { class: TimeoutClass::QueueWait }))));
+                }
+            }
+            tokio::time::resume();
+            assert_eq!(serving.owner().pending_count(), 1);
+        };
+        expect_degradation("independent").await;
+        stream.socket.write_all(end.as_bytes()).await.unwrap();
+        assert_eq!(
+            job.stream.recv().await.unwrap().unwrap(),
+            StreamToken::FinishReason("stop".into())
+        );
+        // Neither a logical finish nor [DONE] settles the outstanding body.
+        expect_degradation("before HTTP end").await;
+        assert!(futures::poll!(&mut job.completion).is_pending());
+        assert!(futures::poll!(Box::pin(service.0.accept())).is_pending());
+        stream.socket.write_all(b"\n").await.unwrap();
+        job.completion.await.unwrap();
+        assert!(job.stream.recv().await.is_none());
+
+        let tail = service.next("POST /v1/embeddings").await;
+        assert_eq!(tail.body["input"], json!(["item 32"]));
+        let after = query("after");
+        service.waiting().await;
+        tail.vector("standard", 32.0).await;
+        let request = service.next("POST /v1/embeddings").await;
+        assert_eq!(request.body["input"], json!(["after"]));
+        request.vector("standard", 33.0).await;
+        assert_eq!(after.await.unwrap(), vec![33.0]);
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let (bulk, ()) = tokio::join!(embeddings.embed_many(texts.clone()), serve);
+        assert_eq!(
+            bulk.unwrap(),
+            (0..33).map(|i| vec![i as f32]).collect::<Vec<_>>()
+        );
+        // A fresh grant must still be usable after both queues report terminal.
+        serving
+            .owner()
+            .admit_exclusive(serving.claim(), &CancellationToken::new())
+            .await
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    assert_eq!(serving.owner().pending_count(), 0);
+    assert_eq!(chat.stats().counters.succeeded, 1);
+    let counts = embeddings.stats().counters;
+    assert_eq!(
+        (
+            counts.submitted,
+            counts.succeeded,
+            counts.timed_out,
+            counts.retries
+        ),
+        (5, 3, 2, 0)
+    );
+    assert!(futures::poll!(Box::pin(service.0.accept())).is_pending());
+}
+
+#[tokio::test]
 async fn a_waiting_generation_can_overtake_an_ordinary_singleton_tail_only_once() {
     let _guard = SHARED_OWNER_TEST.lock().await;
     let service = Service::new().await;
