@@ -8,7 +8,8 @@ use crate::schema::ValidationRule;
 use crate::types::{ChunkType, EdgeType};
 use crate::{
     EMBEDDING_DIMENSIONS, EdgeTypeSchema, EmbeddingSpace, EmbeddingSpaceMismatch, EmbeddingTarget,
-    GraphChange, KnowledgeGraph, ObjectBuilder, ObjectTypeSchema, PropertySchema,
+    GraphChange, KnowledgeGraph, ObjectBuilder, ObjectTypeSchema, PropertySchema, SchemaDefinition,
+    StorageConfig,
 };
 
 fn create_test_graph() -> (KnowledgeGraph, TempDir) {
@@ -19,6 +20,100 @@ fn create_test_graph() -> (KnowledgeGraph, TempDir) {
 
 async fn create_test_graph_async() -> (KnowledgeGraph, TempDir) {
     create_test_graph()
+}
+
+#[test]
+fn reopen_enforces_all_persisted_schemas_before_the_first_write() {
+    let (graph, tmp) = create_test_graph();
+    let mut world = SchemaDefinition::new("world".into(), "1".into(), String::new());
+    world.add_object_type(
+        "oath".into(),
+        ObjectTypeSchema::new("oath".into(), String::new()),
+    );
+    let manager = graph.get_schema_manager();
+    manager
+        .save_schema(&SchemaDefinition::create_default())
+        .unwrap();
+    manager.save_schema(&world).unwrap();
+    drop(manager);
+    drop(graph);
+
+    let graph = KnowledgeGraph::new(tmp.path()).unwrap();
+    let oath = ObjectBuilder::custom("oath".into(), "Promise".into())
+        .with_property("undeclared".into(), "value".into())
+        .build();
+    let error = graph.add_object(oath.clone()).unwrap_err().to_string();
+    assert!(error.contains("undeclared"), "{error}");
+    let first = ObjectBuilder::character("First".into())
+        .add_to_graph(&graph)
+        .unwrap();
+    let second = ObjectBuilder::character("Second".into())
+        .add_to_graph(&graph)
+        .unwrap();
+    drop(graph);
+
+    let graph = KnowledgeGraph::with_storage_config(&StorageConfig {
+        db_path: tmp.path().into(),
+        ..StorageConfig::default()
+    })
+    .unwrap();
+    let edge_error = graph
+        .connect_objects_str(first, second, "invented_edge")
+        .unwrap_err();
+    assert!(
+        edge_error.to_string().contains("Unknown edge type"),
+        "{edge_error}"
+    );
+    assert_eq!(graph.add_object(oath).unwrap_err().to_string(), error);
+    assert_eq!(graph.get_stats().unwrap().node_count, 2);
+    assert!(graph.get_relationships(first).unwrap().is_empty());
+}
+
+#[test]
+fn reopen_without_definitions_still_accepts_open_properties() {
+    let (graph, tmp) = create_test_graph();
+    drop(graph);
+    let graph = KnowledgeGraph::new(tmp.path()).unwrap();
+    assert!(graph.list_schemas().unwrap().is_empty());
+    ObjectBuilder::custom("oath".into(), "Promise".into())
+        .with_property("undeclared".into(), "value".into())
+        .add_to_graph(&graph)
+        .unwrap();
+}
+
+#[test]
+fn reopen_rejects_a_broken_definition_even_alongside_a_valid_one() {
+    let (graph, tmp) = create_test_graph();
+    graph
+        .get_schema_manager()
+        .save_schema(&SchemaDefinition::create_default())
+        .unwrap();
+    drop(graph);
+
+    use rusqlite::types::Value;
+    for definition in [
+        Value::Text("{".into()),
+        Value::Text("{}".into()),
+        Value::Blob(vec![0xff]),
+        // A mismatched name would shadow the valid default in a name-keyed cache.
+        Value::Text(serde_json::to_string(&SchemaDefinition::create_default()).unwrap()),
+    ] {
+        let conn = rusqlite::Connection::open(tmp.path().join("knowledge.db")).unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO schemas (name, definition) VALUES ('world', ?1)",
+            rusqlite::params![definition],
+        )
+        .unwrap();
+        drop(conn);
+        let error = KnowledgeGraph::new(tmp.path())
+            .err()
+            .expect("must reject a broken schema");
+        let message = error.to_string();
+        assert!(
+            message.contains("world") && message.contains("repair or restore"),
+            "{message}"
+        );
+    }
 }
 
 // ── Basic CRUD ────────────────────────────────────────────────────────────

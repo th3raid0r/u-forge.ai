@@ -22,12 +22,18 @@ pub struct SchemaManager {
 }
 
 impl SchemaManager {
-    /// Create a new schema manager
-    pub fn new(storage: Arc<KnowledgeGraphStorage>) -> Self {
-        Self {
+    /// Load every persisted definition before making validation available.
+    /// Unlike `load_schema`, opening an empty world never creates a schema.
+    pub fn new(storage: Arc<KnowledgeGraphStorage>) -> Result<Self> {
+        let schemas = storage
+            .load_schemas()?
+            .into_iter()
+            .map(|schema| (schema.name.clone(), Arc::new(schema)))
+            .collect();
+        Ok(Self {
             storage,
-            schema_cache: Arc::new(RwLock::new(HashMap::new())),
-        }
+            schema_cache: Arc::new(RwLock::new(schemas)),
+        })
     }
 
     /// Load a schema from storage or create default if it doesn't exist
@@ -247,9 +253,7 @@ impl SchemaManager {
 
     /// Look up an `ObjectTypeSchema` synchronously from the cache.
     ///
-    /// Returns `None` if the schema or object type has not been loaded yet.
-    /// Callers should ensure `load_schema` has been called at least once
-    /// (e.g. at app startup) before relying on this method.
+    /// Returns `None` if the schema or object type is not defined.
     pub fn get_object_type_schema(
         &self,
         schema_name: &str,
@@ -293,9 +297,8 @@ impl SchemaManager {
 
     /// Strict synchronous validation for mutation boundaries.
     ///
-    /// An empty cache means no authoritative schema has been loaded yet and is
-    /// intentionally accepted for headless/bootstrap use. Once any schema is
-    /// loaded, unknown types and undeclared properties are hard errors.
+    /// Worlds without definitions intentionally accept schema-less writes.
+    /// Otherwise, unknown types and undeclared properties are hard errors.
     pub fn validate_object_cached_strict(&self, object: &ObjectMetadata) -> Result<()> {
         if self.schema_cache.read().is_empty() {
             return Ok(());
@@ -437,11 +440,6 @@ impl SchemaManager {
         self.storage.delete_schema(name)?;
         self.schema_cache.write().remove(name);
         Ok(())
-    }
-
-    /// Clear the schema cache (useful for testing or forced refresh)
-    pub fn clear_cache(&self) {
-        self.schema_cache.write().clear();
     }
 
     /// Get schema statistics
@@ -586,7 +584,7 @@ mod tests {
     fn create_test_schema_manager() -> (SchemaManager, TempDir) {
         let temp_dir = TempDir::new().unwrap();
         let storage = Arc::new(KnowledgeGraphStorage::new(temp_dir.path()).unwrap());
-        let manager = SchemaManager::new(storage);
+        let manager = SchemaManager::new(storage).unwrap();
         (manager, temp_dir)
     }
 

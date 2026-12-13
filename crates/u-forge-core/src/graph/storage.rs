@@ -697,6 +697,34 @@ impl KnowledgeGraphStorage {
 
     // ── Schemas ───────────────────────────────────────────────────────────────
 
+    /// Read the entire ontology in one SQLite snapshot. Never return a partial set.
+    pub(crate) fn load_schemas(&self) -> Result<Vec<SchemaDefinition>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare("SELECT name, definition FROM schemas ORDER BY name")
+            .context("Failed to prepare persisted schema lookup")?;
+        let mut rows = stmt
+            .query([])
+            .context("Failed to query persisted schemas")?;
+        let mut schemas = Vec::new();
+        while let Some(row) = rows.next().context("Failed to read persisted schemas")? {
+            let name: String = row.get(0).context("Unreadable persisted schema name")?;
+            let json: String = row.get(1).with_context(|| {
+                format!("Cannot read persisted schema {name:?}; repair or restore its definition")
+            })?;
+            let schema: SchemaDefinition = serde_json::from_str(&json).with_context(|| {
+                format!("Invalid persisted schema {name:?}; repair or restore its definition")
+            })?;
+            anyhow::ensure!(
+                schema.name == name,
+                "Persisted schema {name:?} declares name {:?}; repair or restore its definition",
+                schema.name
+            );
+            schemas.push(schema);
+        }
+        Ok(schemas)
+    }
+
     /// Retrieve a schema definition by name.  Returns `Ok(None)` if absent.
     pub fn get_schema(&self, name: &str) -> Result<Option<SchemaDefinition>> {
         let conn = self.conn.lock();

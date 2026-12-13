@@ -118,16 +118,9 @@ impl KnowledgeGraph {
     /// Open (or create) a knowledge graph at `db_path`.
     ///
     /// `db_path` should be a directory; the SQLite file is created at
-    /// `<db_path>/knowledge.db`.
+    /// `<db_path>/knowledge.db`. Opening fails if any persisted schema is unreadable.
     pub fn new<P: AsRef<Path>>(db_path: P) -> Result<Self> {
-        let storage = Arc::new(KnowledgeGraphStorage::new(db_path.as_ref())?);
-        let schema_manager = Arc::new(SchemaManager::new(storage.clone()));
-        let (changes, _) = tokio::sync::broadcast::channel(256);
-        Ok(Self {
-            storage,
-            schema_manager,
-            changes,
-        })
+        Self::from_storage(KnowledgeGraphStorage::new(db_path.as_ref())?)
     }
 
     /// Open a SQLite knowledge graph using configured retrieval dimensions.
@@ -135,12 +128,16 @@ impl KnowledgeGraph {
     /// [`Self::new`] remains the convenience constructor using the built-in
     /// 768/4096 defaults.
     pub fn with_storage_config(config: &StorageConfig) -> Result<Self> {
-        let storage = Arc::new(KnowledgeGraphStorage::new_with_embedding_dimensions(
+        Self::from_storage(KnowledgeGraphStorage::new_with_embedding_dimensions(
             &config.db_path,
             config.embedding_dimensions,
             config.high_quality_embedding_dimensions,
-        )?);
-        let schema_manager = Arc::new(SchemaManager::new(storage.clone()));
+        )?)
+    }
+
+    fn from_storage(storage: KnowledgeGraphStorage) -> Result<Self> {
+        let storage = Arc::new(storage);
+        let schema_manager = Arc::new(SchemaManager::new(storage.clone())?);
         let (changes, _) = tokio::sync::broadcast::channel(256);
         Ok(Self {
             storage,
