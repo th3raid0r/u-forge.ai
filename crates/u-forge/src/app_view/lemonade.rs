@@ -1128,7 +1128,7 @@ impl AppView {
             panel.finish_capability_initialization(cx);
         });
         if has_embedding {
-            self.run_embedding_plan(EmbeddingPlan::embed_all(), cx);
+            self.run_embedding_plan(true, cx);
         }
         self.sync_world_setup_readiness(cx);
         self.startup.milestone(StartupMilestone::StartupReady);

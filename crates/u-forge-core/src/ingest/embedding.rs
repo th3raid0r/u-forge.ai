@@ -57,8 +57,13 @@ pub struct EmbeddingOutcome {
 /// Progress event emitted by [`EmbeddingPlan::execute`].
 #[derive(Debug, Clone)]
 pub enum EmbeddingProgress {
-    /// Rechunking plan: node `done` of `total` nodes processed.
-    Rechunking { done: usize, total: usize },
+    /// Rechunking plan: `done` of `total` nodes processed. `committed` is
+    /// the node whose replacement transaction succeeded, if any.
+    Rechunking {
+        done: usize,
+        total: usize,
+        committed: Option<crate::types::ObjectId>,
+    },
 }
 
 enum EmbeddingTask {
@@ -179,7 +184,7 @@ impl EmbeddingPlan {
                     }
                     let cur = inflight.fetch_add(1, Ordering::Relaxed) + 1;
                     max_inflight.fetch_max(cur, Ordering::Relaxed);
-                    match rechunk_and_embed_with_cancellation(
+                    let committed = match rechunk_and_embed_with_cancellation(
                         graph,
                         queue,
                         hq_queue,
@@ -188,7 +193,10 @@ impl EmbeddingPlan {
                     )
                     .await
                     {
-                        Ok(n) => stored += n,
+                        Ok(n) => {
+                            stored += n;
+                            Some(*oid)
+                        }
                         Err(_) if cancellation.is_cancelled() => {
                             skipped += total.saturating_sub(done);
                             inflight.fetch_sub(1, Ordering::Relaxed);
@@ -197,12 +205,14 @@ impl EmbeddingPlan {
                         Err(e) => {
                             warn!(object_id = %oid, %e, "rechunk_and_embed failed");
                             skipped += 1;
+                            None
                         }
-                    }
+                    };
                     inflight.fetch_sub(1, Ordering::Relaxed);
                     on_progress(EmbeddingProgress::Rechunking {
                         done: done + 1,
                         total,
+                        committed,
                     });
                 }
                 let peak = max_inflight.load(Ordering::Relaxed);

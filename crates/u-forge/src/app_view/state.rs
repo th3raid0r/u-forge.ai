@@ -1,10 +1,11 @@
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use u_forge_core::{
-    AppConfig, KnowledgeGraph,
+    AppConfig, EmbeddingOutcome, EmbeddingPlan, EmbeddingProgress, KnowledgeGraph,
     lemonade::{EmbeddedLemonade, LemonadeConnection, LemonadeServerCatalog},
     queue::{CancellationToken, InferenceQueue},
+    types::ObjectId,
 };
 use u_forge_graph_view::GraphSnapshot;
 
@@ -57,46 +58,167 @@ pub(crate) struct AppState {
     pub(crate) graph_lag_recoveries: u64,
 }
 
+/// Rechunk requests are not inferred from vector counts: an uncommitted edit
+/// may leave an old, complete set of vectors. Each plan acknowledges only its
+/// own successful publications, never a later save of the same node.
+#[derive(Debug, Clone)]
+struct RechunkWork(Arc<Mutex<HashSet<ObjectId>>>);
+
+impl RechunkWork {
+    fn ids(&self) -> Vec<ObjectId> {
+        let mut ids: Vec<_> = self.0.lock().iter().copied().collect();
+        ids.sort_unstable_by_key(|id| id.0);
+        ids
+    }
+
+    fn acknowledge(&self, id: ObjectId) {
+        self.0.lock().remove(&id);
+    }
+}
+
+#[derive(Debug)]
+struct ActiveEmbeddingPlan {
+    cancellation: CancellationToken,
+    rechunks: RechunkWork,
+}
+
+#[derive(Debug)]
+pub(crate) struct StartedEmbeddingPlan {
+    pub(crate) generation: u64,
+    pub(crate) superseded: bool,
+    cancellation: CancellationToken,
+    rechunks: RechunkWork,
+}
+
+impl StartedEmbeddingPlan {
+    pub(crate) fn rechunk_count(&self) -> usize {
+        self.rechunks.0.lock().len()
+    }
+
+    pub(crate) async fn execute(
+        self,
+        graph: &KnowledgeGraph,
+        queue: &InferenceQueue,
+        hq_queue: Option<&InferenceQueue>,
+        sweep: bool,
+        on_progress: impl Fn(EmbeddingProgress) + Send,
+    ) -> EmbeddingOutcome {
+        let ids = self
+            .rechunks
+            .ids()
+            .into_iter()
+            .filter(|id| {
+                if matches!(graph.get_object(*id), Ok(None)) {
+                    self.rechunks.acknowledge(*id);
+                    return false;
+                }
+                true
+            })
+            .collect::<Vec<_>>();
+        let mut outcome = EmbeddingOutcome::default();
+        if !ids.is_empty() {
+            let rechunks = self.rechunks;
+            outcome = EmbeddingPlan::rechunk(ids)
+                .execute_with_cancellation(
+                    graph,
+                    queue,
+                    hq_queue,
+                    self.cancellation.clone(),
+                    move |progress| {
+                        if let EmbeddingProgress::Rechunking {
+                            committed: Some(id),
+                            ..
+                        } = progress
+                        {
+                            rechunks.acknowledge(id);
+                        }
+                        on_progress(progress);
+                    },
+                )
+                .await;
+        }
+        if sweep && !self.cancellation.is_cancelled() {
+            let backfill = EmbeddingPlan::embed_all()
+                .execute_with_cancellation(graph, queue, hq_queue, self.cancellation, |_| {})
+                .await;
+            outcome.stored += backfill.stored;
+            outcome.skipped += backfill.skipped;
+            outcome.hq_stored += backfill.hq_stored;
+        }
+        outcome
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct EmbeddingPlanAuthority {
     generation: u64,
-    active: bool,
-    cancellation: Option<CancellationToken>,
+    active: Option<ActiveEmbeddingPlan>,
+    waiting_rechunks: HashSet<ObjectId>,
 }
 
 impl EmbeddingPlanAuthority {
-    /// Start a plan, returning its generation and whether older work was
-    /// superseded through its parent cancellation token.
-    pub(crate) fn start(&mut self) -> (u64, bool, CancellationToken) {
-        let superseded = self.active;
-        if let Some(previous) = self.cancellation.take() {
-            previous.supersede();
-        }
+    pub(crate) fn enqueue_rechunks(&mut self, ids: Vec<ObjectId>) {
+        self.waiting_rechunks.extend(ids);
+    }
+
+    pub(crate) fn has_waiting_rechunks(&self) -> bool {
+        !self.waiting_rechunks.is_empty()
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        self.active.is_some()
+    }
+
+    pub(crate) fn start(&mut self) -> StartedEmbeddingPlan {
+        let superseded = self.supersede();
         self.generation = self.generation.wrapping_add(1);
-        self.active = true;
         let cancellation = CancellationToken::new();
-        self.cancellation = Some(cancellation.clone());
-        (self.generation, superseded, cancellation)
+        let rechunks = RechunkWork(Arc::new(Mutex::new(std::mem::take(
+            &mut self.waiting_rechunks,
+        ))));
+        self.active = Some(ActiveEmbeddingPlan {
+            cancellation: cancellation.clone(),
+            rechunks: rechunks.clone(),
+        });
+        StartedEmbeddingPlan {
+            generation: self.generation,
+            superseded,
+            cancellation,
+            rechunks,
+        }
+    }
+
+    fn supersede(&mut self) -> bool {
+        let Some(previous) = self.active.take() else {
+            return false;
+        };
+        previous.cancellation.supersede();
+        // An acknowledgment racing this transfer can at worst cause an extra
+        // rechunk; it cannot clear the successor's newly saved IDs.
+        self.waiting_rechunks
+            .extend(previous.rechunks.0.lock().drain());
+        true
     }
 
     pub(crate) fn is_current(&self, generation: u64) -> bool {
-        self.active && self.generation == generation
+        self.is_active() && self.generation == generation
     }
 
     pub(crate) fn finish(&mut self, generation: u64) -> bool {
         if !self.is_current(generation) {
             return false;
         }
-        self.active = false;
-        self.cancellation = None;
+        let finished = self.active.take().expect("current embedding plan");
+        self.waiting_rechunks
+            .extend(finished.rechunks.0.lock().drain());
         true
     }
 
     pub(crate) fn cancel(&mut self) {
-        if let Some(cancellation) = self.cancellation.take() {
-            cancellation.cancel();
+        if let Some(active) = self.active.take() {
+            active.cancellation.cancel();
         }
-        self.active = false;
+        self.waiting_rechunks.clear();
     }
 }
 
@@ -144,22 +266,194 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
-    use super::EmbeddingPlanAuthority;
+    use super::*;
+    use tokio::sync::Semaphore;
+    use u_forge_core::{
+        EMBEDDING_DIMENSIONS, EmbeddingModelInfo, EmbeddingProvider, EmbeddingProviderType,
+        EmbeddingSpace, ObjectBuilder,
+        lemonade::provider_factory::{BuiltProvider, Capability, ProviderSlot},
+        queue::InferenceQueueBuilder,
+    };
+
+    struct PausedEmbedding {
+        pause: Option<(Arc<Semaphore>, Arc<Semaphore>)>,
+    }
+
+    #[async_trait::async_trait]
+    impl EmbeddingProvider for PausedEmbedding {
+        async fn embed(&self, text: &str) -> anyhow::Result<Vec<f32>> {
+            if let Some((started, release)) = &self.pause
+                && text.contains("Newbeacon")
+            {
+                started.add_permits(1);
+                release.acquire().await?.forget();
+            }
+            Ok(vec![1.0; EMBEDDING_DIMENSIONS])
+        }
+
+        async fn embed_batch(&self, texts: Vec<String>) -> anyhow::Result<Vec<Vec<f32>>> {
+            let mut results = Vec::new();
+            for text in texts {
+                results.push(self.embed(&text).await?);
+            }
+            Ok(results)
+        }
+
+        fn dimensions(&self) -> anyhow::Result<usize> {
+            Ok(EMBEDDING_DIMENSIONS)
+        }
+
+        fn max_tokens(&self) -> anyhow::Result<usize> {
+            Ok(2048)
+        }
+
+        fn provider_type(&self) -> EmbeddingProviderType {
+            EmbeddingProviderType::Lemonade
+        }
+
+        fn model_info(&self) -> Option<EmbeddingModelInfo> {
+            None
+        }
+
+        fn embedding_space(&self) -> Option<EmbeddingSpace> {
+            Some(EmbeddingSpace {
+                model: "desktop plan fixture".into(),
+                checkpoint_revision: "fixture:v1".into(),
+                preprocessing: "literal:v1".into(),
+                output_transform: "f32:v1".into(),
+                implementation: "constant:v1".into(),
+                dimensions: EMBEDDING_DIMENSIONS,
+            })
+        }
+    }
+
+    fn fixture_queue(pause: Option<(Arc<Semaphore>, Arc<Semaphore>)>) -> InferenceQueue {
+        InferenceQueueBuilder::new()
+            .with_provider(BuiltProvider {
+                name: "desktop plan fixture".into(),
+                capability: Capability::Embedding,
+                provider: ProviderSlot::Embedding(Arc::new(PausedEmbedding { pause })),
+                weight: 100,
+            })
+            .build()
+    }
+
+    fn save_name(graph: &KnowledgeGraph, id: ObjectId, name: &str) {
+        let mut node = graph.get_object(id).unwrap().unwrap();
+        node.name = name.into();
+        graph.update_object(node).unwrap();
+    }
+
+    #[tokio::test]
+    async fn saving_a_different_node_carries_forward_only_uncommitted_rechunks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let graph = KnowledgeGraph::new(tmp.path()).unwrap();
+        let queue = fixture_queue(None);
+        let mut ids = ["Firstold", "Secondold", "Thirdold"].map(|name| {
+            ObjectBuilder::location(name.into())
+                .add_to_graph(&graph)
+                .unwrap()
+        });
+        ids.sort_unstable_by_key(|id| id.0);
+        let [first, interrupted, later] = ids;
+        let initial = EmbeddingPlan::rechunk(ids.to_vec())
+            .execute(&graph, &queue, None, |_| {})
+            .await;
+        assert_eq!(initial.stored, 3);
+        let old_interrupted = graph.get_text_chunks(interrupted).unwrap()[0].clone();
+        save_name(&graph, first, "Newharbor");
+        save_name(&graph, interrupted, "Newbeacon");
+
+        let mut authority = EmbeddingPlanAuthority::default();
+        authority.enqueue_rechunks(vec![first, interrupted]);
+        let old_plan = authority.start();
+        let old_generation = old_plan.generation;
+        let started = Arc::new(Semaphore::new(0));
+        let release = Arc::new(Semaphore::new(0));
+        let paused_queue = fixture_queue(Some((started.clone(), release.clone())));
+        let next_plan = async {
+            tokio::time::timeout(std::time::Duration::from_secs(2), started.acquire())
+                .await
+                .unwrap()
+                .unwrap()
+                .forget();
+            let committed = graph.search_chunks_fts("newharbor", 5).unwrap()[0].0;
+            assert_eq!(
+                graph.get_text_chunks(interrupted).unwrap()[0].id,
+                old_interrupted.id
+            );
+            assert!(
+                !EmbeddingPlan::embed_all()
+                    .has_pending_work(&graph, true, false)
+                    .unwrap()
+            );
+            save_name(&graph, later, "Newcitadel");
+            authority.enqueue_rechunks(vec![later]);
+            let successor = authority.start();
+            let generation = successor.generation;
+            assert!(successor.superseded);
+            assert_eq!(successor.rechunks.ids(), [interrupted, later]);
+            release.add_permits(1);
+            let result = successor.execute(&graph, &queue, None, false, |_| {}).await;
+            assert_eq!((result.stored, result.skipped), (2, 0));
+            assert!(authority.finish(generation));
+            assert_eq!(graph.get_text_chunks(first).unwrap()[0].id, committed);
+        };
+        let (old, ()) = tokio::join!(
+            old_plan.execute(&graph, &paused_queue, None, false, |_| {}),
+            next_plan
+        );
+        assert_eq!(old.stored, 1);
+        assert!(!authority.finish(old_generation));
+        assert!(!authority.has_waiting_rechunks());
+        for (id, term) in [(interrupted, "newbeacon"), (later, "newcitadel")] {
+            let chunk = graph.search_chunks_fts(term, 5).unwrap()[0].0;
+            let hits = graph
+                .search_chunks_semantic(
+                    queue.embedding_space().unwrap(),
+                    &vec![1.0; EMBEDDING_DIMENSIONS],
+                    5,
+                )
+                .unwrap();
+            assert!(hits.iter().any(|hit| (hit.0, hit.1) == (chunk, id)));
+        }
+        assert!(
+            graph
+                .search_chunks_fts(
+                    old_interrupted.content.split_whitespace().nth(1).unwrap(),
+                    5
+                )
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn late_acknowledgment_cannot_drop_a_resaved_id() {
+        let id = ObjectId::new_v4();
+        let mut authority = EmbeddingPlanAuthority::default();
+        authority.enqueue_rechunks(vec![id]);
+        let first = authority.start();
+        authority.enqueue_rechunks(vec![id]);
+        let second = authority.start();
+        first.rechunks.acknowledge(id);
+        assert_eq!(second.rechunks.ids(), [id]);
+    }
 
     #[test]
     fn embedding_plan_authority_rejects_superseded_updates() {
         let mut authority = EmbeddingPlanAuthority::default();
-        let (first, superseded, first_token) = authority.start();
-        assert!(!superseded);
-        assert!(authority.is_current(first));
+        let first = authority.start();
+        assert!(!first.superseded);
+        assert!(authority.is_current(first.generation));
 
-        let (second, superseded, _second_token) = authority.start();
-        assert!(superseded);
-        assert!(first_token.is_cancelled());
-        assert!(!authority.is_current(first));
-        assert!(authority.is_current(second));
-        assert!(!authority.finish(first));
-        assert!(authority.finish(second));
-        assert!(!authority.is_current(second));
+        let second = authority.start();
+        assert!(second.superseded);
+        assert!(first.cancellation.is_cancelled());
+        assert!(!authority.is_current(first.generation));
+        assert!(authority.is_current(second.generation));
+        assert!(!authority.finish(first.generation));
+        assert!(authority.finish(second.generation));
+        assert!(!authority.is_current(second.generation));
     }
 }

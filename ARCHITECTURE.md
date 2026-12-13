@@ -416,7 +416,7 @@ writes.
 - `clear_schemas()` — iterates `SchemaManager::list_schemas()` and calls `delete_schema` for each; node data intact. Used by "Clear Schema".
 - `clear_all()` — still exists; wipes everything. Not exposed in the UI.
 
-**Per-node re-chunking** (`embedding.rs`): `rechunk_and_embed(graph, queue, hq_queue, object_id)` — delete old chunks (cascades FTS5 + vector indexes) → flatten via `flatten_for_embedding()` → create new chunks → embed standard (768-dim) → embed HQ (4096-dim) if `hq_queue` provided. Blocks until all embeddings are stored. Write tools and UI save both call this to guarantee immediate searchability after the call returns.
+**Per-node re-chunking** (`embedding.rs`): `rechunk_and_embed(graph, queue, hq_queue, object_id)` snapshots the source text (including resolved incident edges) and current chunks, then embeds replacements outside SQLite. The write transaction rechecks the source, chunk snapshot, and lane access before atomically replacing chunks, FTS, and vectors. An unavailable or incompatible HQ writer does not block a node with no HQ rows to delete. Agent writes and desktop saves share this commit fence even when their cancellation tokens are independent.
 
 `EmbeddingPlan` is the declarative UI entry point:
 `EmbeddingPlan::rechunk(ids)` performs per-node re-chunk + embed and
@@ -428,7 +428,9 @@ all its batches succeed, and HQ still requires a complete standard lane.
 `AppView::run_embedding_plan(plan, cx)` owns status formatting, the GPUI task,
 one parent cancellation token, and stale-presentation guards. Superseded work
 is cancelled through the token and observed through termination; child
-embedding jobs and pre-write checks share that token. The spawned future is
+embedding jobs and publication share that token. Uncommitted editor rechunk
+IDs carry forward in memory independently of the missing-vector sweep. A
+node is acknowledged only after its rechunk transaction succeeds. The spawned future is
 instrumented with `info_span!("embedding_plan", plan_kind)`.
 
 ---
