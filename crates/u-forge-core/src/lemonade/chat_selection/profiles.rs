@@ -1,10 +1,14 @@
 //! Ordinary chat preferences. These are catalog choices, not admitted routes.
 
+use std::collections::BTreeMap;
+
 use super::{ChatPhase, recommend_chat};
 use crate::{
     AppConfig, ChatConfig, ChatDevice,
     lemonade::{
-        Capability, LemonadeServerCatalog, ModelSelector, SelectedModel, selector::is_gpu_backend,
+        BackendState, Capability, LemonadeServerCatalog, ModelSelector, SelectedModel,
+        selector::is_gpu_backend,
+        topology::{DeviceKind, InventoryStatus},
     },
     routing_policy::{
         DeviceStatus, EligibleRoute, ManualRoutingPreference, PinStatus, RouteClass, RouteDecision,
@@ -60,7 +64,64 @@ pub struct ChatSelection<'a> {
 }
 
 #[derive(Default)]
-pub struct ChatProfiles(Vec<ChatProfile>);
+pub struct ChatProfiles {
+    choices: Vec<ChatProfile>,
+    inventory_failure: Option<&'static str>,
+    flm_failure: Option<FlmFailure>,
+    flm_downloads: BTreeMap<String, bool>,
+}
+
+#[derive(Clone, Copy)]
+enum FlmFailure {
+    MissingWeights,
+    Backend(BackendState),
+    Device,
+    Model,
+}
+
+impl FlmFailure {
+    // Explain a rejected route, never grant one. Only use fixed labels here:
+    // server diagnostics can include endpoint URLs, paths and response bodies.
+    fn label(self) -> &'static str {
+        match self {
+            Self::MissingWeights => {
+                "FLM chat weights not reported as downloaded. Download the model on this server."
+            }
+            Self::Backend(BackendState::Installable) => "Install the FLM backend on this server.",
+            Self::Backend(BackendState::UpdateRequired) => "Update the FLM backend on this server.",
+            Self::Backend(BackendState::Missing) => {
+                "FLM backend not reported. Refresh system-info."
+            }
+            Self::Backend(_) => "FLM backend unavailable. Check its status on this server.",
+            Self::Device => "No confirmed XDNA device for FLM. Check system-info.",
+            Self::Model => "No eligible FLM chat model. Check the server catalog.",
+        }
+    }
+
+    fn from_catalog(catalog: &LemonadeServerCatalog, downloads: &BTreeMap<String, bool>) -> Self {
+        // All FLM chat registrations share the same backend and device.
+        // Assess even undownloaded rows, which the picker never sees.
+        let Some(id) = downloads.keys().next() else {
+            return Self::Model;
+        };
+        let topology = catalog.topology();
+        let report = topology.assess(id, Capability::TextGeneration, "npu");
+        if !report.backend_state.is_ready() {
+            Self::Backend(report.backend_state)
+        } else if !report.target.is_some_and(|target| {
+            target
+                .candidate_devices
+                .iter()
+                .any(|d| d.kind == DeviceKind::XdnaNpu)
+        }) {
+            Self::Device
+        } else if !downloads.values().any(|&downloaded| downloaded) {
+            Self::MissingWeights
+        } else {
+            Self::Model
+        }
+    }
+}
 
 impl ChatProfiles {
     pub fn from_catalog(catalog: &LemonadeServerCatalog, config: &AppConfig) -> Self {
@@ -124,11 +185,33 @@ impl ChatProfiles {
         }
         let preferred = recommend_chat(catalog, ChatPhase::Activation, &ChatDevice::Gpu, None);
         profiles.sort_by_key(|profile| Some(profile.model.as_str()) != preferred.model);
-        Self(profiles)
+        let inventory_failure = if catalog.diagnostics.system_info.is_some() {
+            Some("Lemonade system-info failed. Reconnect to refresh inventory.")
+        } else if topology.inventory_status() != InventoryStatus::Reported
+            || catalog.backends.is_empty()
+        {
+            Some("Incomplete or expired system-info. Refresh inventory.")
+        } else {
+            None
+        };
+        let flm_downloads: BTreeMap<_, _> = catalog
+            .models
+            .iter()
+            .filter(|m| m.recipe == "flm" && m.labels.contains("chat"))
+            .map(|m| (m.id.clone(), m.downloaded))
+            .collect();
+        let flm_failure = (!profiles.iter().any(|p| p.class == RouteClass::Npu))
+            .then(|| FlmFailure::from_catalog(catalog, &flm_downloads));
+        Self {
+            choices: profiles,
+            inventory_failure,
+            flm_failure,
+            flm_downloads,
+        }
     }
 
     pub fn choices(&self) -> &[ChatProfile] {
-        &self.0
+        &self.choices
     }
 
     /// Compare devices independently of the current preference. Keep an
@@ -168,7 +251,7 @@ impl ChatProfiles {
             (ChatDevice::Cpu, "cpu", &chat.cpu.model),
         ] {
             if let Some(profile) = self
-                .0
+                .choices
                 .iter()
                 .filter(|p| p.device() == device)
                 .min_by_key(|p| {
@@ -186,10 +269,28 @@ impl ChatProfiles {
             }
         }
         let resolution = resolve_route(Some(mode), RoutingRole::Chat, preferences, &candidates);
+        // Saver prefers NPU; only explain a missing download on Auto
+        // when the server actually confirms the engine and device.
+        let pin = preferences
+            .model_pin
+            .and_then(|id| self.flm_downloads.get(id));
+        let failure = if preferences.device == Some(&ChatDevice::Npu) || pin.is_some() {
+            self.flm_failure
+                .or_else(|| (pin == Some(&false)).then_some(FlmFailure::MissingWeights))
+        } else if preferences.device == Some(&ChatDevice::Auto)
+            && preferences.model_pin.is_none()
+            && (mode == ManualRoutingPreference::PowerSaver || candidates.is_empty())
+        {
+            self.flm_failure
+                .filter(|reason| matches!(reason, FlmFailure::MissingWeights))
+        } else {
+            None
+        }
+        .map(FlmFailure::label);
         let RouteDecision::Selected { target, reason } = resolution.decision else {
             return ChatSelection {
                 profile: None,
-                reason: match resolution.decision {
+                reason: self.inventory_failure.or(failure).unwrap_or(match resolution.decision {
                     RouteDecision::Deferred {
                         reason: SaverDeferral::ExplicitGpuRequest,
                         ..
@@ -202,14 +303,14 @@ impl ChatProfiles {
                     _ => {
                         "No confirmed route. Refresh inventory or check downloaded models and installed backends."
                     }
-                },
+                }),
             };
         };
         let profile = self
-            .0
+            .choices
             .iter()
             .find(|p| p.class == target.class && p.model == target.model_id);
-        let reason = match (resolution.device, resolution.pin, reason) {
+        let reason = failure.unwrap_or(match (resolution.device, resolution.pin, reason) {
             (DeviceStatus::Ineligible, _, _) => {
                 "Preferred device unavailable; using a compatible route."
             }
@@ -223,7 +324,7 @@ impl ChatProfiles {
                 "Higher-priority devices have no eligible model."
             }
             _ => "Automatic selection.",
-        };
+        });
         ChatSelection { profile, reason }
     }
 }
