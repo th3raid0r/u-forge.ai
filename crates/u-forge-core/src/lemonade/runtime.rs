@@ -12,7 +12,7 @@ use crate::{
 
 use super::{
     LemonadeConnection, LemonadeHealth, LemonadeHttpClient, LoadedModelEntry, ModelLoadOptions,
-    load::{LoadRequest, OrdinaryLoad, ordinary_alias_target},
+    load::{LoadRequest, OrdinaryLoad, ordinary_alias_target, ordinary_registration},
     serving_admission::{
         ServingAdmission,
         transport::{ServiceSession, WireOutcome},
@@ -171,12 +171,28 @@ pub struct LemonadeRuntimeLease {
     pub degraded_authority: Option<String>,
 }
 
+/// Health reports the public spelling, but a verified registration must
+/// be released by its exact cache key.
+struct ActiveProfile {
+    key: LoadedProfileKey,
+    health_id: String,
+}
+
+impl From<LoadedProfileKey> for ActiveProfile {
+    fn from(key: LoadedProfileKey) -> Self {
+        Self {
+            health_id: key.model_id.clone(),
+            key,
+        }
+    }
+}
+
 /// Coordinates health comparison, reload, request startup, and response life.
 pub struct LemonadeRuntime {
     connection: Arc<LemonadeConnection>,
     gate: Arc<AsyncMutex<()>>,
     serving: ServingAdmission,
-    active: Mutex<Option<LoadedProfileKey>>,
+    active: Mutex<Option<ActiveProfile>>,
     // Only the staged adapter uses this: a trusted load acknowledgement can
     // establish slot ownership before the requested profile is verified.
     #[cfg(target_os = "linux")]
@@ -246,16 +262,24 @@ impl LemonadeRuntime {
         let (mut key, load_options) = profile.loaded_key_and_options()?;
         let client = LemonadeHttpClient::from_connection(self.connection.clone());
         let live = LemonadeHealth::fetch_with_connection(self.connection.clone()).await;
-        // Keep the selected name on the wire. Only the loaded slot uses the
-        // verified target; refresh this evidence on each alias activation.
-        if key.checkpoint.is_some()
+        let mut via_alias = false;
+        let mut registration = None;
+        if let Some(checkpoint) = key.checkpoint.as_deref()
             && !key.recipe.is_empty()
             && !live
                 .as_ref()
                 .is_ok_and(|health| health.is_model_loaded(&key.model_id))
-            && let Some(target) = ordinary_alias_target(&client, &key.model_id, &key.recipe).await
         {
-            key.model_id = target;
+            if let Some(target) = ordinary_alias_target(&client, &key.model_id, &key.recipe).await {
+                via_alias = true;
+                key.model_id = target;
+            }
+            if let Some((canonical, public)) =
+                ordinary_registration(&client, &key.model_id, &key.recipe, checkpoint).await
+            {
+                registration = Some(canonical);
+                key.model_id = public;
+            }
         }
         let (live_matches, degraded_authority) = match live {
             Ok(health) => {
@@ -264,11 +288,25 @@ impl LemonadeRuntime {
                 let mut active = self.active.lock().expect("runtime state mutex poisoned");
                 if active
                     .as_ref()
-                    .is_some_and(|slot| !health.is_model_loaded(&slot.model_id))
+                    .is_some_and(|old| !health.is_model_loaded(&old.health_id))
                 {
                     *active = None;
                 }
-                (health_matches(&health.all_models_loaded, &key), None)
+                let matches = health_matches(&health.all_models_loaded, &key);
+                // Selecting an already resident public row directly skips
+                // discovery. Keep its verified release name across reuse or
+                // an options-only reload, never across a changed profile.
+                if !via_alias
+                    && registration.is_none()
+                    && let Some(old) = active.as_ref()
+                    && old.health_id == key.model_id
+                    && old.key.model_id != key.model_id
+                    && old.key.checkpoint == key.checkpoint
+                    && old.key.recipe == key.recipe
+                {
+                    registration = Some(old.key.model_id.clone());
+                }
+                (matches, None)
             }
             Err(error) => (
                 false,
@@ -277,6 +315,11 @@ impl LemonadeRuntime {
                 )),
             ),
         };
+
+        let mut slot = ActiveProfile::from(key);
+        if let Some(canonical) = registration {
+            slot.key.model_id = canonical;
+        }
 
         // A runtime represents one feature's model slot. Release the model
         // previously owned by that slot before activating a different model so
@@ -288,8 +331,8 @@ impl LemonadeRuntime {
             .lock()
             .expect("runtime state mutex poisoned")
             .as_ref()
-            .filter(|active| active.model_id != key.model_id)
-            .map(|active| active.model_id.clone());
+            .filter(|active| active.health_id != slot.health_id)
+            .map(|active| active.key.model_id.clone());
         if let Some(previous_model) = previous_model {
             let client = client.clone();
             let model = previous_model.clone();
@@ -312,7 +355,7 @@ impl LemonadeRuntime {
         }
 
         if live_matches {
-            *self.active.lock().expect("runtime state mutex poisoned") = Some(key);
+            *self.active.lock().expect("runtime state mutex poisoned") = Some(slot);
         } else {
             let model = profile.model_id.clone();
             let recipe = profile.recipe.clone();
@@ -320,11 +363,11 @@ impl LemonadeRuntime {
             session
                 .exchange(cancellation, move |_| async move {
                     let body = LoadRequest::for_recipe(&model, &recipe, &load_options);
-                    match body.post_ordinary(&client, &key).await {
+                    match body.post_ordinary(&client, &slot.key, via_alias).await {
                         Ok(OrdinaryLoad::Acknowledged) => {
                             // Acknowledgement during drain still owns the slot.
                             *runtime.active.lock().expect("runtime state mutex poisoned") =
-                                Some(key);
+                                Some(slot);
                             WireOutcome::TrustedCompletion(Ok(()))
                         }
                         Ok(OrdinaryLoad::Refused(reason)) => {
@@ -375,7 +418,8 @@ impl LemonadeRuntime {
         self.active
             .lock()
             .expect("runtime state mutex poisoned")
-            .clone()
+            .as_ref()
+            .map(|slot| slot.key.clone())
     }
 }
 

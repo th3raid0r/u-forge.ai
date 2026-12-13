@@ -37,11 +37,17 @@ alone is not evidence of refusal. Generic load failures remain uncertain.
 
 For a concrete picker profile not listed by name in health, read the pin's
 `GET /internal/aliases` mapping with the management client. Keep the selected
-ID on the request. A different load acknowledgement must name the mapped
-target and match the selected recipe and checkpoint. Health reuse, slot
-ownership and later unload use the target, not the alias. An unavailable
-mapping (including on an external server without admin access) does not
-authorize a different name. Matching weights alone never prove an alias.
+ID on the request. The pin [rewrites only aliases](https://github.com/lemonade-sdk/lemonade/blob/25e9884683b17591bf9c3c55cecde5b3dab16adc/src/cpp/server/model_manager.cpp#L767-L770):
+for `story → Writer`, a winning `user.Writer` registration makes both the load
+acknowledgement and a typed refusal name `user.Writer`. Direct `Writer` loads
+still echo `Writer`. Verify the registration with the inference credential:
+[`GET /v1/models/user.Writer`](https://github.com/lemonade-sdk/lemonade/blob/25e9884683b17591bf9c3c55cecde5b3dab16adc/src/cpp/server/routes/openai/models/models_id.cpp#L40-L49)
+must return the downloaded public `Writer` row with the selected recipe and
+checkpoint. Require those fields on the corresponding successful load too.
+[Health](https://github.com/lemonade-sdk/lemonade/blob/25e9884683b17591bf9c3c55cecde5b3dab16adc/src/cpp/server/router.cpp#L1603-L1616)
+reports `Writer`; reuse that profile but retain `user.Writer` for release.
+Missing alias or registration evidence cannot authorize a name change.
+Neither matching weights nor a prefix alone proves identity.
 
 Streaming requires an ordered final choice, `[DONE]` and clean response-body
 end. The pinned proxy can append one duplicate canonical marker when the

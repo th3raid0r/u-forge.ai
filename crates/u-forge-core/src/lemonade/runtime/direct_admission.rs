@@ -171,7 +171,7 @@ impl DirectProfile {
 
 impl LemonadeRuntime {
     pub(in crate::lemonade) fn set_direct_profile(&self, verified: Option<LoadedProfileKey>) {
-        *self.active.lock().expect("runtime state mutex poisoned") = verified;
+        *self.active.lock().expect("runtime state mutex poisoned") = verified.map(Into::into);
     }
 
     pub(in crate::lemonade) fn set_direct_model(&self, model: Option<&str>) {

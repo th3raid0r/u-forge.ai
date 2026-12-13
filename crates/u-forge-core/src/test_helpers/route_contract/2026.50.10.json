@@ -123,6 +123,27 @@
     }
   },
   {
+    "adapter": "ordinary_registration",
+    "method": "GET",
+    "path": "models/{id}",
+    "prefixes": "Quad",
+    "request_format": "Raw",
+    "error_format": "Plain",
+    "args": {"id":{"in":"Path","required":true,"supported":"available","forwarded":false,"schema":{"type":"string","pattern":".+"}}},
+    "responses": {
+      "Json": {
+        "type": "object",
+        "required": ["id","checkpoint","recipe","downloaded"],
+        "properties": {
+          "id": {"type":"string"},
+          "checkpoint": {"type":"string"},
+          "recipe": {"type":"string"},
+          "downloaded": {"type":"boolean"}
+        }
+      }
+    }
+  },
+  {
     "adapter": "ordinary_alias_target",
     "method": "GET",
     "path": "aliases",

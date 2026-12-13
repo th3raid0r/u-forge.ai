@@ -52,8 +52,9 @@ async fn reply(
     let request = loop {
         assert_ne!(socket.read_buf(&mut bytes).await.unwrap(), 0);
         if let Some(end) = bytes.windows(4).position(|line| line == b"\r\n\r\n") {
-            let headers = String::from_utf8_lossy(&bytes[..end]).to_lowercase();
+            let headers = String::from_utf8_lossy(&bytes[..end]);
             assert_eq!(headers.split_whitespace().nth(1).unwrap(), path);
+            let headers = headers.to_ascii_lowercase();
             let credential = if path == "/internal/aliases" {
                 "authorization: bearer admin"
             } else {
@@ -94,32 +95,36 @@ async fn aliases(listener: &TcpListener, body: &str) {
     reply(listener, "/internal/aliases", "200 OK", body, 0).await;
 }
 
+fn picker_profile(runtime: &LemonadeRuntime, name: &str, public: &str) -> LemonadeRuntimeProfile {
+    use crate::lemonade::{LemonadeServerCatalog, ModelSelector, ProviderFactory, QualityTier};
+    // The pin lists the alias as a copy. An unrelated registration can
+    // share its checkpoint too, so that field alone cannot prove a name.
+    let mut catalog = LemonadeServerCatalog::default();
+    for id in ["story", public, "other"] {
+        catalog.models.push(crate::lemonade::CatalogModel {
+            id: id.into(),
+            downloaded: true,
+            recipe: "llamacpp".into(),
+            checkpoint: "org/story:Q4".into(),
+            labels: ["chat".into()].into(),
+            ..Default::default()
+        });
+    }
+    let selected = ModelSelector::new(&catalog, &Default::default(), &Default::default())
+        .model_by_id(name, QualityTier::Standard)
+        .unwrap();
+    ProviderFactory::prepare_llm(runtime.connection(), &selected, None).profile
+}
+
 #[tokio::test]
 async fn cold_picker_alias_reuses_and_releases_only_the_canonical_slot() {
-    use crate::lemonade::{LemonadeServerCatalog, ModelSelector, ProviderFactory, QualityTier};
-
     timeout(WAIT, async {
         let (listener, runtime) = fixture_with_admin(Some("admin")).await;
-        // The pin lists the alias as a copy. An unrelated registration can
-        // share its checkpoint too, so that field alone cannot prove a name.
-        let mut catalog = LemonadeServerCatalog::default();
-        for id in ["story", "A", "other"] {
-            catalog.models.push(crate::lemonade::CatalogModel {
-                id: id.into(),
-                downloaded: true,
-                recipe: "llamacpp".into(),
-                checkpoint: "org/story:Q4".into(),
-                labels: ["chat".into()].into(),
-                ..Default::default()
-            });
-        }
-        let selected = ModelSelector::new(&catalog, &Default::default(), &Default::default())
-            .model_by_id("story", QualityTier::Standard)
-            .unwrap();
-        let alias = ProviderFactory::prepare_llm(runtime.connection(), &selected, None).profile;
+        let alias = picker_profile(&runtime, "story", "A");
         let (cold, ()) = tokio::join!(runtime.activate(&alias), async {
             health(&listener, COLD).await;
             aliases(&listener, ALIASES).await;
+            no_registration(&listener, "A").await;
             let request = reply(&listener, "/v1/load", "200 OK", ACK, 0).await;
             assert_eq!(request["model_name"], "story");
         });
@@ -130,6 +135,7 @@ async fn cold_picker_alias_reuses_and_releases_only_the_canonical_slot() {
         let (warm, ()) = tokio::join!(runtime.activate(&alias), async {
             health(&listener, WARM).await;
             aliases(&listener, ALIASES).await;
+            no_registration(&listener, "A").await;
         });
         assert!(!warm.unwrap());
         let canonical = profile("A").with_checkpoint("org/story:Q4");
@@ -163,6 +169,163 @@ async fn cold_picker_alias_reuses_and_releases_only_the_canonical_slot() {
     .unwrap();
 }
 
+const WRITER: &str = r#"{"id":"Writer","object":"model","owned_by":"lemonade","checkpoint":"org/story:Q4","recipe":"llamacpp","downloaded":true,"source":"huggingface"}"#;
+const STORY: &str =
+    r#"{"aliases":[{"alias":"story","target":"Writer","downloaded":true,"recipe":"llamacpp"}]}"#;
+
+async fn writer_metadata(listener: &TcpListener) {
+    aliases(listener, STORY).await;
+    reply(listener, "/v1/models/user.Writer", "200 OK", WRITER, 0).await;
+}
+
+async fn no_registration(listener: &TcpListener, name: &str) {
+    reply(
+        listener,
+        &format!("/v1/models/user.{name}"),
+        "404 Not Found",
+        "{}",
+        0,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn registered_picker_reuses_public_health_and_releases_the_canonical_slot() {
+    timeout(WAIT, async {
+        // canonical_for_request rewrites only aliases. Health always uses
+        // the winning public id, including after loading via an alias.
+        let warm = WARM.replace("\"A\"", "\"Writer\"");
+        for (selected, reply_name) in [("story", "user.Writer"), ("Writer", "Writer")] {
+            let (listener, runtime) = fixture_with_admin(Some("admin")).await;
+            let requested = picker_profile(&runtime, selected, "Writer");
+            let (cold, ()) = tokio::join!(runtime.activate(&requested), async {
+                health(&listener, COLD).await;
+                writer_metadata(&listener).await;
+                let ack = ACK.replace("\"A\"", &format!("\"{reply_name}\""));
+                let request = reply(&listener, "/v1/load", "200 OK", &ack, 0).await;
+                assert_eq!(request["model_name"], selected);
+            });
+            assert!(cold.unwrap());
+            assert_eq!(runtime.active_profile().unwrap().model_id, "user.Writer");
+
+            for name in ["story", "user.Writer", "Writer"] {
+                let target = profile(name).with_checkpoint("org/story:Q4");
+                let (reused, ()) = tokio::join!(runtime.activate(&target), async {
+                    health(&listener, &warm).await;
+                    if name != "Writer" {
+                        writer_metadata(&listener).await;
+                    }
+                });
+                assert!(!reused.unwrap(), "{name}");
+                assert_eq!(runtime.active_profile().unwrap().model_id, "user.Writer");
+            }
+            let next = profile("B");
+            let (switched, ()) = tokio::join!(runtime.activate(&next), async {
+                health(&listener, &warm).await;
+                let unload = reply(
+                    &listener,
+                    "/v1/unload",
+                    "200 OK",
+                    r#"{"status":"success","model_name":"user.Writer"}"#,
+                    0,
+                )
+                .await;
+                assert_eq!(unload, json!({"model_name":"user.Writer"}));
+                reply(
+                    &listener,
+                    "/v1/load",
+                    "200 OK",
+                    r#"{"status":"success","model_name":"B"}"#,
+                    0,
+                )
+                .await;
+            });
+            assert!(switched.unwrap());
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn registered_picker_refusal_settles_only_the_pinned_wire_name() {
+    timeout(WAIT, async {
+        let pinned = r#"{"status":"ok","all_models_loaded":[{"model_name":"B","recipe":"llamacpp","pinned":true}]}"#;
+        for (selected, refused, trusted) in [
+            ("story", "user.Writer", true),
+            ("Writer", "Writer", true),
+            ("Writer", "user.Writer", false),
+            ("story", "Writer", false),
+        ] {
+            let (listener, runtime) = fixture_with_admin(Some("admin")).await;
+            let target = picker_profile(&runtime, selected, "Writer");
+            let (result, ()) = tokio::join!(runtime.activate(&target), async {
+                health(&listener, pinned).await;
+                writer_metadata(&listener).await;
+                let body = model_refusal(refused, "slots_pinned_error", PINNED);
+                let request = reply(&listener, "/v1/load", "409 Conflict", &body, 0).await;
+                assert_eq!(request["model_name"], selected);
+            });
+            assert!(runtime.active_profile().is_none());
+            if trusted {
+                assert!(format!("{:#}", result.unwrap_err()).contains("409 slots_pinned_error"));
+                let b = profile("B");
+                let (warm, ()) = tokio::join!(runtime.activate(&b), health(&listener, pinned));
+                assert!(!warm.unwrap());
+            } else {
+                assert!(result.is_err());
+                assert_fenced(&runtime).await;
+            }
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn registered_picker_requires_verified_mapping_for_both_outcomes() {
+    timeout(WAIT, async {
+        for (row, reply_id) in [
+            (WRITER.replace("\"Writer\"", "\"other\""), "user.Writer"),
+            (
+                WRITER.replace("\"Writer\"", "\"user.Writer\""),
+                "user.Writer",
+            ),
+            (
+                WRITER.replace("org/story:Q4", "org/other:Q4"),
+                "user.Writer",
+            ),
+            (WRITER.replace("llamacpp", "flm"), "user.Writer"),
+            (WRITER.replace("true", "false"), "user.Writer"),
+            ("{}".to_owned(), "user.Writer"),
+            (WRITER.to_owned(), "user.other"),
+            (WRITER.to_owned(), "extra.Writer"),
+        ] {
+            for (status, body) in [
+                ("200 OK", ACK.replace("\"A\"", &format!("\"{reply_id}\""))),
+                (
+                    "409 Conflict",
+                    model_refusal(reply_id, "slots_pinned_error", PINNED),
+                ),
+            ] {
+                let (listener, runtime) = fixture_with_admin(Some("admin")).await;
+                let target = profile("story").with_checkpoint("org/story:Q4");
+                let (result, ()) = tokio::join!(runtime.activate(&target), async {
+                    health(&listener, COLD).await;
+                    aliases(&listener, STORY).await;
+                    reply(&listener, "/v1/models/user.Writer", "200 OK", &row, 0).await;
+                    reply(&listener, "/v1/load", status, &body, 0).await;
+                });
+                assert!(result.is_err(), "{row} / {body}");
+                assert!(runtime.active_profile().is_none());
+                assert_fenced(&runtime).await;
+            }
+        }
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn alias_chain_refusal_must_name_the_resolved_model() {
     timeout(WAIT, async {
@@ -177,6 +340,7 @@ async fn alias_chain_refusal_must_name_the_resolved_model() {
             let (result, ()) = tokio::join!(runtime.activate(&alias), async {
                 health(&listener, B).await;
                 aliases(&listener, &mapping).await;
+                no_registration(&listener, "A").await;
                 let body = model_refusal(requested, "slots_pinned_error", PINNED);
                 reply(&listener, "/v1/load", "409 Conflict", &body, 0).await;
             });
@@ -216,6 +380,10 @@ async fn unrelated_or_unverified_alias_acknowledgements_fence() {
             (r#"{"aliases":[]}"#.to_owned(), ACK.to_owned()),
             (
                 r#"{"aliases":[]}"#.to_owned(),
+                ACK.replace("\"A\"", "\"user.Writer\""),
+            ),
+            (
+                r#"{"aliases":[]}"#.to_owned(),
                 r#"{"status":"success"}"#.to_owned(),
             ),
             (
@@ -231,6 +399,7 @@ async fn unrelated_or_unverified_alias_acknowledgements_fence() {
             let (result, ()) = tokio::join!(runtime.activate(&alias), async {
                 health(&listener, COLD).await;
                 aliases(&listener, &mapping).await;
+                no_registration(&listener, if mapping == ALIASES { "A" } else { "story" }).await;
                 reply(&listener, "/v1/load", "200 OK", &ack, 0).await;
             });
             assert!(result.is_err(), "{mapping} / {ack}");

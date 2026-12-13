@@ -212,6 +212,34 @@ pub(super) async fn ordinary_alias_target(
     None
 }
 
+/// The pin's GET /models/{id} returns the winning public name for a
+/// registry key, but echoes the queried id for an alias. Probe only the
+/// user registration namespace and require that round trip, not just a
+/// matching suffix or checkpoint.
+pub(super) async fn ordinary_registration(
+    client: &LemonadeHttpClient,
+    target: &str,
+    recipe: &str,
+    checkpoint: &str,
+) -> Option<(String, String)> {
+    #[derive(serde::Deserialize)]
+    struct Model {
+        id: String,
+        recipe: String,
+        checkpoint: String,
+        downloaded: bool,
+    }
+    let public = target.strip_prefix("user.").unwrap_or(target);
+    let canonical = format!("user.{public}");
+    let model: Model = client.get_model_json(&canonical).await.ok()?;
+    (model.downloaded
+        && !public.is_empty()
+        && model.id == public
+        && model.recipe == recipe
+        && model.checkpoint == checkpoint)
+        .then_some((canonical, model.id))
+}
+
 pub(super) enum OrdinaryLoad {
     Acknowledged,
     Refused(String),
@@ -222,7 +250,15 @@ impl LoadRequest<'_> {
         &self,
         client: &LemonadeHttpClient,
         expected: &super::runtime::LoadedProfileKey,
+        via_alias: bool,
     ) -> Result<OrdinaryLoad> {
+        // ModelManager::canonical_for_request rewrites only aliases. Direct
+        // public loads echo the request, even for a registered model.
+        let reply_name = if via_alias {
+            &expected.model_id
+        } else {
+            self.model_name
+        };
         let (response, url) = client.post_model_load_response(self).await?;
         let status = response.status();
         if status.is_success() {
@@ -238,7 +274,7 @@ impl LoadRequest<'_> {
             let ack: Acknowledgement = response.json().await?;
             anyhow::ensure!(
                 ack.status == "success"
-                    && ack.model_name == expected.model_id
+                    && ack.model_name == reply_name
                     && (self.model_name == expected.model_id
                         || (ack.recipe.as_deref() == Some(&expected.recipe)
                             && expected.checkpoint.is_some()
@@ -248,14 +284,9 @@ impl LoadRequest<'_> {
             return Ok(OrdinaryLoad::Acknowledged);
         }
 
-        validate_load_refusal(
-            response,
-            &url,
-            &expected.model_id,
-            self.llamacpp_args.is_some(),
-        )
-        .await
-        .map(OrdinaryLoad::Refused)
+        validate_load_refusal(response, &url, reply_name, self.llamacpp_args.is_some())
+            .await
+            .map(OrdinaryLoad::Refused)
     }
 }
 
