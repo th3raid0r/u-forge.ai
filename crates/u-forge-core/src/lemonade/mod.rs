@@ -73,7 +73,9 @@ pub use catalog::{
 };
 #[cfg(all(target_os = "linux", feature = "native-search-fixture"))]
 #[doc(hidden)]
-pub use chat::direct_admission::awaited_search::rig_bridge::fixture::NativeSearchFixture;
+pub use chat::direct_admission::awaited_search::rig_bridge::fixture::{
+    NativeCpuRoutingFixture, NativeSearchFixture,
+};
 #[cfg(target_os = "linux")]
 pub use chat::direct_admission::awaited_search::rig_bridge::{
     NativeAnswer, NativeCall, NativeSearchOptions, NativeSearchPolicy, NativeSearchRun, NativeTurn,

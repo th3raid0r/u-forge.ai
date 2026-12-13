@@ -157,6 +157,9 @@ fn opted_profile_rejects_external_without_even_discovering_it(cx: &mut TestAppCo
             no_legacy(view);
             assert!(view.cpu_launch.is_none());
             assert!(view.cpu_status.contains("external"));
+            let rejected =
+                view.start_staged_cpu_search("Find tidebeacon".into(), CancellationToken::new());
+            assert!(matches!(rejected, Err(error) if error.to_string().contains("unsupported")));
             view.open_settings(window, cx);
             view.reconfigure_lemonade(cx);
             view.do_refresh_lemonade_setup(true, cx);
@@ -280,6 +283,117 @@ fn desktop_native_cpu_chat_settings_and_search(cx: &mut TestAppContext) {
             .is_err()
     );
     assert!(serving.changes().is_none());
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+#[ignore = "run make test-desktop-cpu-search with verified cached inputs"]
+fn desktop_staged_cpu_search_reuses_owner_and_retires_exactly(cx: &mut TestAppContext) {
+    use u_forge_core::lemonade::ChatEvent;
+
+    cx.background_executor.allow_parking();
+    cx.update(UiTheme::init);
+    let root = tempfile::tempdir().unwrap();
+    let config = profile(root.path());
+    let config_path = config.source_path.clone().unwrap();
+    let original_toml = fs::read(&config_path).unwrap();
+    let graph = Arc::new(KnowledgeGraph::with_storage_config(&config.storage).unwrap());
+    const LOCATION: &str = "Quartz Petrel Observatory";
+    let node = ObjectBuilder::location(LOCATION.into())
+        .add_to_graph(&graph)
+        .unwrap();
+    graph
+        .add_text_chunk(node, "Coral reef".into(), ChunkType::UserNote)
+        .unwrap();
+    let before = graph.search_chunks_fts("coral", 5).unwrap();
+    let mut changes = graph.subscribe_changes();
+
+    let rt = runtime();
+    let (view, cx) = cx.add_window_view(|_, cx| app(config, graph.clone(), rt.clone(), None, cx));
+    let launch = view.read_with(cx, |view, _| {
+        view.cpu_launch.as_ref().unwrap().result.clone()
+    });
+    let serving = rt.block_on(launch).unwrap();
+    cx.run_until_parked();
+    let cache = Path::new(&std::env::var_os("XDG_CACHE_HOME").unwrap()).join("u-forge");
+    let snapshots = || {
+        fs::read_dir(&cache)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("u-forge-cpu-chat-")
+            })
+            .collect::<Vec<_>>()
+    };
+    let active_snapshot = snapshots();
+    assert_eq!(active_snapshot.len(), 1);
+
+    let mut run = view.read_with(cx, |view, _| {
+        no_legacy(view);
+        assert!(Arc::ptr_eq(&serving, view.cpu_chat.as_ref().unwrap()));
+        view.start_staged_cpu_search(
+            "Use search_hybrid with the query coral. Then answer only with the location name you found.".into(),
+            CancellationToken::new(),
+        ).unwrap()
+    });
+    let result = rt.block_on(async {
+        tokio::time::timeout(Duration::from_secs(90), async {
+            let mut tools = Vec::new();
+            let mut text = String::new();
+            while let Some(event) = run.events.recv().await {
+                match event {
+                    ChatEvent::ToolResult { content, .. } => tools.push(content),
+                    ChatEvent::TextDelta(delta) => text.push_str(&delta),
+                    _ => (),
+                }
+            }
+            (run.completion.clone().await, tools, text)
+        })
+        .await
+    });
+    let (outcome, tools, text) = result.expect("private desktop search deadline");
+    assert!(
+        matches!(outcome, Ok(Some(answer)) if answer.contains(LOCATION)),
+        "{text:?}"
+    );
+    assert!(text.contains(LOCATION));
+    let [tool] = tools.as_slice() else {
+        panic!("exactly one search result expected")
+    };
+    assert!(
+        tool.contains(LOCATION) && tool.contains("[FTS]") && tool.contains("standard semantic:")
+    );
+    assert_eq!(snapshots(), active_snapshot);
+    assert!(
+        changes.try_recv().is_err(),
+        "a staged search emitted a graph change"
+    );
+    assert_eq!(graph.search_chunks_fts("coral", 5).unwrap(), before);
+    assert_eq!(graph.get_stats().unwrap().embedded_count, 0);
+    assert_eq!(fs::read(&config_path).unwrap(), original_toml);
+
+    // The ordinary Send still does direct chat; retaining the staged
+    // completion/receiver does not keep the routing slot or child alive.
+    let direct = view.update(cx, |view, cx| {
+        view.chat_panel
+            .update(cx, |chat, cx| chat.send_cpu_test_message("Say hello.", cx))
+    });
+    assert!(matches!(rt.block_on(direct), Ok(None)));
+    view.update(cx, |view, cx| {
+        view.join_chat_for_exit(cx);
+        view.shutdown_for_exit();
+        no_legacy(view);
+        assert!(
+            view.start_staged_cpu_search("Find coral".into(), CancellationToken::new())
+                .is_err()
+        );
+    });
+    assert!(serving.prepare_native_search().is_err());
+    assert!(snapshots().is_empty());
+    assert_eq!(fs::read(&config_path).unwrap(), original_toml);
 }
 
 #[cfg(target_os = "linux")]

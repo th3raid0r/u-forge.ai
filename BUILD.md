@@ -116,6 +116,16 @@ first-send revocation, rejection of a queued tail, snapshot lifetime through
 the last reader, and preservation if retirement is unconfirmed.
 This is not the broader owned-runtime suite or a performance calibration.
 
+### Staged desktop CPU search proof
+
+`make test-desktop-cpu-search` uses the same cached chat inputs as
+`make test-desktop-cpu-chat` with fresh XDG directories and no operator endpoint.
+It calls the unwired desktop staging entry explicitly, checks that one FTS
+result supplies the answer on the already active CPU owner, then verifies
+ordinary direct chat and exact retirement. It does not activate a UI route or
+qualify resident semantics. Use `CARGO_NET_OFFLINE=true` and at most eight
+build jobs.
+
 ### Private owned CPU chat proof
 
 `make test-owned-chat` runs the staged admission path in a disposable Linux

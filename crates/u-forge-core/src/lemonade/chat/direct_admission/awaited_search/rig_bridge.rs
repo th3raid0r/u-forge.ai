@@ -20,11 +20,15 @@ use crate::{
     KnowledgeGraph,
     lemonade::{
         ChatEventSink, ChatRunContext, ChatRunError, ChatRunHandle, ChatRunOutcome, ChatUsage,
-        EmbeddedLemonade, ProviderFactory, SelectedModel, embedding::admitted::AdmittedEmbedding,
+        embedding::admitted::AdmittedEmbedding, serving_admission::transport::PolicyDispatch,
     },
     queue::{CancellationToken, InferenceError, InferenceResult},
-    search::{HybridSearchConfig, SearchResponse},
+    routing_activation::PreparedRoute,
+    search::{HybridSearchConfig, SearchResponse, SearchStageStatus},
 };
+
+#[cfg(feature = "native-search-fixture")]
+use crate::lemonade::{EmbeddedLemonade, ProviderFactory, SelectedModel};
 
 /// The agent's registered decoder and presenter; neither can execute a tool
 /// or access the session. Validation runs before allowing any loan.
@@ -65,18 +69,19 @@ impl NativeSearchOptions {
     }
 }
 
-/// An isolated, qualified native chat route, never an ordinary Rig client.
-/// Not wired into desktop startup or discovery.
-#[derive(Clone)]
+/// One isolated, qualified native search, never an ordinary Rig client.
+/// A desktop preparation owns a revocable claim on the existing CPU route.
 pub struct StagedNativeSearch {
     route: StagedDirectChat,
     standard: Option<AdmittedEmbedding>,
+    owned: Option<(PreparedRoute, CancellationToken)>,
 }
 
 impl StagedNativeSearch {
     /// Prepare the existing owned native route. This staging constructor has
     /// no standard embedding companion; it cannot load one for the tool.
-    pub async fn prepare(
+    #[cfg(feature = "native-search-fixture")]
+    pub(in crate::lemonade) async fn prepare(
         launcher: Arc<EmbeddedLemonade>,
         selected: &SelectedModel,
     ) -> anyhow::Result<Self> {
@@ -94,7 +99,20 @@ impl StagedNativeSearch {
         Ok(Self {
             route,
             standard: None,
+            owned: None,
         })
+    }
+
+    pub(in crate::lemonade) fn for_active_cpu(
+        route: StagedDirectChat,
+        prepared: PreparedRoute,
+        retirement: CancellationToken,
+    ) -> Self {
+        Self {
+            route,
+            standard: None,
+            owned: Some((prepared, retirement)),
+        }
     }
 
     pub fn model(&self) -> &str {
@@ -120,6 +138,7 @@ impl StagedNativeSearch {
         Fut: Future<Output = ChatRunOutcome> + Send + 'static,
     {
         let token = cancellation.clone();
+        let retirement = self.owned.as_ref().map(|(_, token)| token.clone());
         ChatRunContext {
             gpu: None,
             profile: None,
@@ -138,11 +157,25 @@ impl StagedNativeSearch {
             tokio::pin!(logical);
             tokio::select! {
                 biased;
-                physical = self.drive(graph, policy, token, rx, run) => {
-                    physical.map_err(|error| ChatRunError::Provider(error.to_string()))?;
-                    logical.await
+                _ = async {
+                    match retirement {
+                        Some(retirement) => retirement.cancelled().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    token.cancel();
+                    Err(ChatRunError::Interrupted(token.error()))
                 }
-                output = &mut logical => output,
+                output = async {
+                    tokio::select! {
+                        biased;
+                        physical = self.drive(graph, policy, token.clone(), rx, run) => {
+                            physical.map_err(|error| ChatRunError::Provider(error.to_string()))?;
+                            logical.await
+                        }
+                        output = &mut logical => output,
+                    }
+                } => output,
             }
         })
     }
@@ -175,17 +208,35 @@ impl StagedNativeSearch {
             return Err(rejected("uncorrelated initial native search history"));
         }
         let route = self.route;
+        let dispatch = self.owned.map(|(prepared, _)| PolicyDispatch {
+            prepared,
+            target_id: route.profile.model().to_owned(),
+            generation: route.generation,
+        });
+        let active_cpu = dispatch.is_some();
         let guard = route.runtime.lock_direct_profile(&token).await?;
         let (answer, final_reply) = route
             .serving
             .clone()
-            .run_owned_exclusive(&token, move |session| {
+            .run_owned_exclusive_with_policy(&token, dispatch, move |session| {
                 Box::pin(async move {
                     let _guard = guard;
-                    route
-                        .profile
-                        .activate(&route.runtime, session, &route.trust, &route.client)
-                        .await?;
+                    if active_cpu {
+                        // The desktop already published this exact profile.
+                        // A search may verify it, but must not load or switch it.
+                        session
+                            .prepare(route.profile.verify_resident(
+                                &route.trust,
+                                &route.client,
+                                None,
+                            ))
+                            .await?;
+                    } else {
+                        route
+                            .profile
+                            .activate(&route.runtime, session, &route.trust, &route.client)
+                            .await?;
+                    }
                     let proof = session
                         .prepare(route.trust.bind_backend(&route.client, route.profile.key()))
                         .await?;
@@ -193,9 +244,19 @@ impl StagedNativeSearch {
                         return Err(InferenceError::Cancelled);
                     }
                     let CompletedTurn { call, text, usage } = route
-                        .framed_native_turn(session, proof.as_ref(), &body, Turn::RigSearch(policy))
+                        .framed_native_turn(
+                            session,
+                            proof.as_ref(),
+                            &body,
+                            Turn::RigSearch {
+                                policy,
+                                keyword_only: active_cpu,
+                            },
+                        )
                         .await?;
-                    let call = call.ok_or_else(|| rejected("missing framed native search call"))?;
+                    let call = call.ok_or_else(|| {
+                        rejected("unsupported native search turn: missing framed search call")
+                    })?;
                     let (loan, awaited) =
                         oneshot::channel::<oneshot::Sender<(String, NativeAnswer)>>();
                     first
@@ -228,6 +289,11 @@ impl StagedNativeSearch {
                             &call.config,
                         )
                         .await?;
+                    if active_cpu && result.outcomes.fts.status != SearchStageStatus::Applied {
+                        return Err(rejected(
+                            "native CPU search could not complete keyword retrieval",
+                        ));
+                    }
                     let result = (policy.present)(result).map_err(InferenceError::provider)?;
                     if result.len() > MAX_TOOL_RESULT_BYTES {
                         return Err(rejected("native search result exceeds its wire bound"));

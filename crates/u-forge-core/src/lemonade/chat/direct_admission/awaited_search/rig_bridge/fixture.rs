@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokio::net::TcpListener;
 
-use super::*;
+use super::{super::super::routing::OwnedChatRouting, *};
 use crate::{
     ai::embeddings::EmbeddingProvider,
     lemonade::{
@@ -18,10 +18,38 @@ use crate::{
 
 pub struct NativeSearchFixture {
     pub listener: TcpListener,
-    pub stage: StagedNativeSearch,
+    route: StagedDirectChat,
+    standard: AdmittedEmbedding,
     bulk: InferenceQueue,
     owner: FabricAdmission,
     child: Arc<AtomicU64>,
+}
+
+pub struct NativeCpuRoutingFixture(Arc<OwnedChatRouting>);
+
+impl NativeCpuRoutingFixture {
+    pub fn prepare(&self) -> InferenceResult<StagedNativeSearch> {
+        self.0.prepare_native_search()
+    }
+
+    pub fn request_mode(&self, mode: crate::routing_activation::RoutingMode) {
+        self.0.request_mode(mode);
+    }
+
+    pub fn control(&self) -> crate::routing_activation::RoutingControl {
+        self.0.control()
+    }
+
+    pub fn start_direct(
+        &self,
+        request: crate::lemonade::ChatRequest,
+    ) -> InferenceResult<ChatRunHandle> {
+        self.0.start_run(request, CancellationToken::new())
+    }
+
+    pub fn detach(&self) {
+        self.0.detach();
+    }
 }
 
 impl NativeSearchFixture {
@@ -60,14 +88,34 @@ impl NativeSearchFixture {
             InferenceQueueBuilder::admitted_embedding_lane("standard".into(), 1, standard.clone());
         Ok(Self {
             listener,
-            stage: StagedNativeSearch {
-                route,
-                standard: Some(standard),
-            },
+            route,
+            standard,
             bulk,
             owner,
             child,
         })
+    }
+
+    pub fn stage(&self) -> StagedNativeSearch {
+        StagedNativeSearch {
+            route: self.route.clone(),
+            standard: Some(self.standard.clone()),
+            owned: None,
+        }
+    }
+
+    /// Drive the same profile-aware routing gate as the native CPU owner,
+    /// using the loopback peer for startup residency and both model turns.
+    pub async fn activate_cpu(&self) -> InferenceResult<NativeCpuRoutingFixture> {
+        use crate::routing_activation::RoutingMode;
+        let routing = OwnedChatRouting::activate_with_commit(
+            self.route.clone(),
+            RoutingMode::Performance,
+            &CancellationToken::new(),
+            None,
+        )
+        .await?;
+        Ok(NativeCpuRoutingFixture(routing))
     }
 
     pub fn submit_bulk(&self) -> tokio::task::JoinHandle<InferenceResult<Vec<Vec<f32>>>> {

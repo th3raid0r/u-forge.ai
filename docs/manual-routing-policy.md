@@ -230,7 +230,7 @@ There is no generic HTTP unload/shutdown or automatic retry after a fence.
 | Outside this cohort | What the desktop does |
 | --- | --- |
 | Legacy discovery, setup/load/probe, downloads, external management, capacity changes | Never constructed for an opted launch. Lemonade Setup points to the pilot status instead. Ordinary Settings save and vector reset are not available. |
-| Model switches, reasoning reload, Rig, speech, other model families including Gufo | Not selectable or dispatched in the pilot. Legacy behavior is unchanged outside it. |
+| Model switches, reasoning reload, full Rig, speech, other model families including Gufo | Not selectable or dispatched in the pilot. Legacy behavior is unchanged outside it. The [one-search staging boundary](fabric-admission.md#desktop-staging-boundary-113) is not wired to ordinary Send or Settings. |
 | Unrequested/incompatible standard lane; HQ and rerank | No providers for these operations; Best Match preserves FTS even on previously semantic-only profiles. Existing vector identity and coverage are untouched by route changes. |
 
 The proof exercises a pending change with an actual request observed at the

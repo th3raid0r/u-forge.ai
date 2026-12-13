@@ -514,8 +514,9 @@ co-resident semantic tool call, or native Rig.
 `GraphAgent::start_native_search` uses a real Rig 0.41.0 `AgentRunner`, a
 custom streaming `CompletionModel` and one registered `Tool`. It accepts
 only `StagedNativeSearch` from the qualified, private native CPU launch. The
-normal `start_run` and `RankedSearchContext` are not used, even on error. No
-desktop, routing preference, no-key Legacy, external, or Gufo path selects it.
+normal `start_run` and `RankedSearchContext` are not used, even on error.
+Ordinary desktop send, routing preferences, no-key Legacy, external, and Gufo
+never select it.
 
 Rig is the logical runner, not the wire owner. Its OpenAI SSE decoder consumes
 `[DONE]` internally; neither its `StreamResponseFinish` nor a tool event can
@@ -570,6 +571,29 @@ FTS and replay the real Rig tool result on the same serving tree. This slice's
 private launch has no embedding companion; the co-resident semantic path is
 exercised by fixtures, not qualified live in Rig. There is no claim about
 arbitrary tool choice, other models, route/picker cutover, or app-wide exclusion.
+
+### Desktop staging boundary (#113)
+
+`AppView::start_staged_cpu_search` is an explicit, unwired staging entry:
+one validated read-only search and one answer on the already active native CPU
+owner. No UI action calls it. It uses a fresh prompt (no chat history), fixed
+bounded sampling, and the usual agent budget. It neither constructs a legacy
+client or queue nor changes the desktop chat transcript or preference TOML.
+
+The handoff takes the existing routing preparation and verifies the resident
+profile without reloading it. A settings change can revoke a preparation before
+its first send; after handoff it waits for trusted drain across both turns.
+Dropping the event receiver or cancelling discards output and ends the logical
+run, not the transport's possibly-sent exchange. Retirement detaches the gate,
+cancels a staged run, and reaps only the exact isolated serving tree. Ambiguous
+transport fails closed; there is no retry or transfer to another provider.
+Restart qualifies the normal CPU owner again, not an automatic staged search.
+
+Keyword retrieval is the only qualified search lane here: a semantic-only
+tool call is unsupported. No HQ or rerank I/O occurs. The independently
+qualified normal CPU indexing lane is unchanged and is not evidence of
+resident semantics during this run. `make test-desktop-cpu-search` checks the
+unwired entry against private cached CPU inputs; it is not a UI or overlap proof.
 
 ## Added-stream-stall policy
 
