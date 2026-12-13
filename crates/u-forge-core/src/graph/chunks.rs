@@ -138,20 +138,22 @@ impl KnowledgeGraphStorage {
 
     /// Return all text chunks associated with `node_id`.
     pub fn get_chunks_for_node(&self, node_id: ObjectId) -> Result<Vec<TextChunk>> {
-        let conn = self.conn.lock();
-        let id_str = node_id.hyphenated().to_string();
-        let mut stmt = conn.prepare(
-            "SELECT id, object_id, chunk_type, content, token_count, created_at
-             FROM chunks
-             WHERE object_id = ?1",
-        )?;
-        let rows = stmt.query_map(params![id_str], RawChunkRow::from_row)?;
+        Self::chunk_rows_for_node_on(&self.conn.lock(), node_id)?
+            .into_iter()
+            .map(RawChunkRow::into_chunk)
+            .collect()
+    }
 
-        let mut chunks = Vec::new();
-        for row in rows {
-            chunks.push(row?.into_chunk()?);
-        }
-        Ok(chunks)
+    pub(super) fn chunk_rows_for_node_on(
+        conn: &rusqlite::Connection,
+        node_id: ObjectId,
+    ) -> Result<Vec<RawChunkRow>> {
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, object_id, chunk_type, content, token_count, created_at
+             FROM chunks WHERE object_id = ?1 ORDER BY rowid",
+        )?;
+        let rows = stmt.query_map([node_id.to_string()], RawChunkRow::from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Delete all text chunks belonging to `node_id`.

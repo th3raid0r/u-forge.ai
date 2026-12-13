@@ -376,6 +376,7 @@ impl RawNodeRow {
 }
 
 /// Raw values in the canonical six-column chunk projection.
+#[derive(PartialEq, Eq)]
 pub(super) struct RawChunkRow {
     id: String,
     object_id: String,

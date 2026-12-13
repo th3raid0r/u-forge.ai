@@ -2,11 +2,35 @@
 
 use super::storage::*;
 use anyhow::{Context, Result, anyhow};
-use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use super::vector_space::{EmbeddingLaneAccess, RechunkAccess};
 use crate::queue::CancellationToken;
 use crate::{ChunkId, EmbeddingSpace, EmbeddingTarget, ObjectId, TextChunk};
+
+/// Plan-local snapshot of the source and of the exact chunk rows to be replaced.
+#[derive(PartialEq, Eq)]
+pub(super) struct RechunkSource {
+    pub(super) text: String,
+    created_at: chrono::DateTime<chrono::Utc>,
+    updated_at: chrono::DateTime<chrono::Utc>,
+    chunks: Vec<RawChunkRow>,
+}
+
+impl RechunkSource {
+    pub(super) fn read(conn: &Connection, node: ObjectId) -> Result<Option<Self>> {
+        let Some(meta) = KnowledgeGraphStorage::get_node_on(conn, node)? else {
+            return Ok(None);
+        };
+        let edges = KnowledgeGraphStorage::edge_lines_on(conn, node)?;
+        Ok(Some(Self {
+            text: meta.flatten_for_embedding(&edges),
+            created_at: meta.created_at,
+            updated_at: meta.updated_at,
+            chunks: KnowledgeGraphStorage::chunk_rows_for_node_on(conn, node)?,
+        }))
+    }
+}
 
 impl KnowledgeGraphStorage {
     /// Full-text search over chunk content using the FTS5 index.
@@ -164,6 +188,11 @@ impl KnowledgeGraphStorage {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         cancellation.check_cancelled()?;
         self.validate_rechunk_access(&tx, access, hq.is_some())?;
+        anyhow::ensure!(
+            RechunkSource::read(&tx, access.node)?.as_ref() == Some(&access.source),
+            "Node {} source or chunks changed during rechunking",
+            access.node
+        );
         tx.execute(
             "DELETE FROM chunks WHERE object_id = ?1",
             [access.node.to_string()],

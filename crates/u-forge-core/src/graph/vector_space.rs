@@ -1,8 +1,9 @@
 //! Identity and generation checks shared by vector reads and writes.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::fts::RechunkSource;
 use super::storage::{KnowledgeGraphStorage, VectorLane, VectorLaneDescriptor};
 use crate::error::{
     EmbeddingDimensionMismatch, EmbeddingLaneChanged, EmbeddingSpaceMismatch,
@@ -22,9 +23,16 @@ pub(crate) struct EmbeddingLaneAccess {
 /// Rechunking deletes old chunks and thus can touch both vector lanes.
 pub(crate) struct RechunkAccess {
     pub(super) node: ObjectId,
+    pub(super) source: RechunkSource,
     pub(super) standard: EmbeddingLaneAccess,
     pub(super) hq: Option<EmbeddingLaneAccess>,
     hq_generation: Option<String>,
+}
+
+impl RechunkAccess {
+    pub(crate) fn text(&self) -> &str {
+        &self.source.text
+    }
 }
 
 impl VectorLaneDescriptor {
@@ -174,6 +182,8 @@ impl KnowledgeGraphStorage {
         }
         Ok(RechunkAccess {
             node,
+            source: RechunkSource::read(&tx, node)?
+                .with_context(|| format!("Node {node} not found"))?,
             standard,
             hq,
             hq_generation,

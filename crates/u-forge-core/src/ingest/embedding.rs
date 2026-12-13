@@ -292,12 +292,10 @@ impl EmbeddingPlan {
 /// Re-chunk a single object and embed all its chunks, waiting until complete.
 ///
 /// This is the per-node analogue of the bulk [`embed_all_chunks`] pipeline:
-/// 1. Load the node's metadata and resolve edge display lines.
-/// 2. Delete all existing chunks for the node (triggers clean up FTS5 + vector indexes).
-/// 3. Flatten the node into embedding text via [`ObjectMetadata::flatten_for_embedding`].
-/// 4. Create new chunk(s) via [`KnowledgeGraph::add_text_chunk`].
-/// 5. Embed every chunk with `queue` (standard 768-dim).
-/// 6. If `hq_queue` is provided, also embed every chunk at high quality (4096-dim).
+/// 1. Snapshot the node's embedding text (including resolved relationships) and old chunks.
+/// 2. Embed the replacement chunks at standard quality and optionally at HQ.
+/// 3. Revalidate the source, chunks and lane access, then replace the old chunks,
+///    FTS and vectors in one transaction.
 ///
 /// Returns the number of chunks created (and embedded).
 ///
@@ -340,14 +338,7 @@ pub async fn rechunk_and_embed_with_cancellation(
         .storage
         .prepare_rechunk(object_id, standard, hq.map(|(_, space)| space))?;
 
-    let meta = graph
-        .get_object(object_id)?
-        .ok_or_else(|| anyhow::anyhow!("Node {object_id} not found"))?;
-
-    let edge_lines = graph.edge_display_lines(&meta);
-    let flat_text = meta.flatten_for_embedding(&edge_lines);
-
-    let chunks: Vec<_> = crate::text::split_text_with_counts(&flat_text)
+    let chunks: Vec<_> = crate::text::split_text_with_counts(access.text())
         .into_iter()
         .map(|(piece, token_count)| {
             crate::TextChunk::with_token_count(
@@ -382,7 +373,6 @@ pub async fn rechunk_and_embed_with_cancellation(
 
     tracing::info!(
         object_id = %object_id,
-        name = %meta.name,
         chunks = chunks.len(),
         standard = true,
         hq = hq_vectors.is_some(),
@@ -1287,6 +1277,98 @@ mod tests {
             ),
             (0, 0, 0)
         );
+    }
+
+    #[tokio::test]
+    async fn stale_rechunk_cannot_replace_changed_source_or_chunks() {
+        for change in ["node", "edge", "endpoint", "chunks", "node and chunks"] {
+            let (graph, tmp) = make_graph();
+            let other = KnowledgeGraph::new(tmp.path()).unwrap();
+            let node = ObjectBuilder::location("Oldcairn".into())
+                .add_to_graph(&graph)
+                .unwrap();
+            let neighbor = ObjectBuilder::location("Oldtower".into())
+                .add_to_graph(&graph)
+                .unwrap();
+            graph
+                .connect_objects_str(neighbor, node, "overlooks")
+                .unwrap();
+            let old = graph
+                .add_text_chunk(node, "Original reef".into(), ChunkType::Description)
+                .unwrap()[0];
+            let started = Arc::new(Semaphore::new(0));
+            let release = Arc::new(Semaphore::new(0));
+            let make_queue = |started, release| {
+                InferenceQueueBuilder::new()
+                    .with_provider(BuiltProvider {
+                        name: "same-space fixture".into(),
+                        capability: Capability::Embedding,
+                        provider: ProviderSlot::Embedding(Arc::new(LateEmbeddingProvider {
+                            dimensions: EMBEDDING_DIMENSIONS,
+                            started,
+                            release,
+                            cancellation: None,
+                        })),
+                        weight: 100,
+                    })
+                    .build()
+            };
+            let queue = make_queue(started.clone(), release.clone());
+            let newer_queue = make_queue(Arc::new(Semaphore::new(0)), Arc::new(Semaphore::new(4)));
+            let space = queue.embedding_space().unwrap();
+            let vector = vec![1.0; EMBEDDING_DIMENSIONS];
+            graph.upsert_chunk_embedding(space, old, &vector).unwrap();
+
+            let change_source = async {
+                tokio::time::timeout(std::time::Duration::from_secs(2), started.acquire())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .forget();
+                if matches!(change, "node" | "node and chunks" | "endpoint") {
+                    let id = if change == "endpoint" { neighbor } else { node };
+                    let mut metadata = other.get_object(id).unwrap().unwrap();
+                    metadata.name = "Newbeacon".into();
+                    other.update_object(metadata).unwrap();
+                }
+                if change == "edge" {
+                    other.delete_edge(neighbor, node, "overlooks").unwrap();
+                    other
+                        .connect_objects_str(node, neighbor, "surrounds")
+                        .unwrap();
+                }
+                let expected = if matches!(change, "chunks" | "node and chunks") {
+                    // A second queue and an independent parent token (as with editor/agent work).
+                    rechunk_and_embed(&other, &newer_queue, None, node)
+                        .await
+                        .unwrap();
+                    let new = other.get_text_chunks(node).unwrap()[0].id;
+                    assert_ne!(new, old);
+                    new
+                } else {
+                    old
+                };
+                release.add_permits(1);
+                expected
+            };
+            let (result, expected) =
+                tokio::join!(rechunk_and_embed(&graph, &queue, None, node), change_source);
+            assert!(
+                result.is_err(),
+                "stale rechunk published after changing {change}"
+            );
+            assert_eq!(graph.get_text_chunks(node).unwrap()[0].id, expected);
+            let term = match change {
+                "node and chunks" => "newbeacon",
+                "chunks" => "oldcairn",
+                _ => "reef",
+            };
+            assert_eq!(graph.search_chunks_fts(term, 5).unwrap()[0].0, expected);
+            assert_eq!(
+                graph.search_chunks_semantic(space, &vector, 5).unwrap()[0].0,
+                expected
+            );
+        }
     }
 
     #[derive(Debug, Clone, Copy)]
