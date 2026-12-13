@@ -249,12 +249,14 @@ async fn clean_cancel_before_terminal(stage: &StagedDirectChat, launcher: &Embed
         }
     }
 
-    cancel(run).await;
-    // Use the real admission owner, independently of this runtime's profile
-    // mutex. First poll registers the contender before we release the child.
+    // Register the same contender before logical cancellation and keep it
+    // pending through cancellation with the child still paused.
     let token = CancellationToken::new();
     let owner = stage.serving.owner();
     let mut contender = Box::pin(owner.admit_exclusive(stage.serving.claim(), &token));
+    assert!(futures::poll!(contender.as_mut()).is_pending());
+    assert_eq!(owner.pending_count(), 1);
+    cancel(run).await;
     assert!(futures::poll!(contender.as_mut()).is_pending());
     assert_eq!(owner.pending_count(), 1);
     drop(pause);
