@@ -7,7 +7,7 @@ use crate::{
     ChatDevice,
     routing_activation::{
         BoundaryRoutes, DispatchBlocked, LegacySelection, RoutingActivation, RoutingControl,
-        RoutingMode, RoutingOperation,
+        RoutingMode, RoutingOperation, RoutingPhase,
     },
 };
 
@@ -16,10 +16,14 @@ pub(in crate::lemonade) struct OwnedChatRouting {
     policy: RoutingActivation,
     target: RouteTarget,
     generation: ProfileGeneration,
+    // Serializes mode requests, retirement and persistence, not first sends.
+    commit: parking_lot::Mutex<Option<ModeCommit>>,
     // Retire notification driving when the last owner drops. The task itself
     // only borrows this owner weakly, including while waiting for a signal.
     _updates: tokio::task::AbortHandle,
 }
+
+type ModeCommit = Box<dyn FnMut(RoutingMode) -> anyhow::Result<()> + Send>;
 
 impl Drop for OwnedChatRouting {
     fn drop(&mut self) {
@@ -28,10 +32,20 @@ impl Drop for OwnedChatRouting {
 }
 
 impl OwnedChatRouting {
-    pub(in crate::lemonade) async fn activate(
+    #[cfg(test)]
+    pub(super) async fn activate(
         route: StagedDirectChat,
         initial: RoutingMode,
         cancellation: &CancellationToken,
+    ) -> InferenceResult<Arc<Self>> {
+        Self::activate_with_commit(route, initial, cancellation, None).await
+    }
+
+    pub(in crate::lemonade) async fn activate_with_commit(
+        route: StagedDirectChat,
+        initial: RoutingMode,
+        cancellation: &CancellationToken,
+        commit: Option<ModeCommit>,
     ) -> InferenceResult<Arc<Self>> {
         let (target, generation) = route.identity();
         let policy = RoutingActivation::for_admitted_operation(RoutingOperation::Chat);
@@ -48,7 +62,11 @@ impl OwnedChatRouting {
             let updates = tokio::spawn(async move {
                 while changes.changed().await.is_ok() {
                     let Some(owner) = weak.upgrade() else { break };
-                    owner.settle();
+                    // Pending is reached only with no possibly-sent work.
+                    // Disk I/O is not inside the policy/transport lock.
+                    tokio::task::spawn_blocking(move || owner.commit_pending())
+                        .await
+                        .ok();
                 }
             });
             Self {
@@ -56,13 +74,43 @@ impl OwnedChatRouting {
                 policy,
                 target,
                 generation,
+                commit: parking_lot::Mutex::new(commit),
                 _updates: updates.abort_handle(),
             }
         }))
     }
 
-    fn settle(&self) {
+    fn commit_pending(&self) {
+        let mut commit = self.commit.lock();
+        let status = self.control().status();
+        if status.phase != RoutingPhase::Pending {
+            return;
+        }
+        if let Some(commit) = commit.as_mut() {
+            let result = self
+                .route
+                .trust
+                .check_router()
+                .and_then(|()| commit(status.requested));
+            if let Err(error) = result {
+                self.policy.reject_save(
+                    status.requested,
+                    format!("Could not save routing mode: {error}"),
+                );
+                return;
+            }
+        }
         settle(&self.policy, &self.target, self.generation);
+    }
+
+    pub(in crate::lemonade) fn request_mode(&self, mode: RoutingMode) {
+        let _commit = self.commit.lock();
+        self.control().request(mode);
+    }
+
+    pub(in crate::lemonade) fn detach(&self) {
+        let _commit = self.commit.lock();
+        self.policy.detach();
     }
 
     pub(in crate::lemonade) fn control(&self) -> RoutingControl {
@@ -74,7 +122,6 @@ impl OwnedChatRouting {
         request: ChatRequest,
         cancellation: CancellationToken,
     ) -> InferenceResult<ChatRunHandle> {
-        self.settle();
         let prepared = self.policy.try_prepare(None).map_err(blocked)?;
         Ok(self
             .route

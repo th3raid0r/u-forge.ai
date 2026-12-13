@@ -18,6 +18,7 @@ use crate::lemonade::{
     owned_native::cpu_members,
     process_artifact::{LEMOND_2026_50_10_SHA256, digest_file},
 };
+use crate::routing_activation::RoutingControl;
 
 const GGUF: &str = "gemma-4-E4B-it-Q4_K_M.gguf";
 const MODEL_SHA: &str = "85a896a047553e842f25297ee5b031d64ff30147d9c4af17b1e4b394cd1fab87";
@@ -29,7 +30,11 @@ pub(super) struct Session {
 }
 
 impl Session {
-    pub(super) async fn launch(mode: RoutingMode, cancellation: CancellationToken) -> Result<Self> {
+    pub(super) async fn launch(
+        mode: RoutingMode,
+        config: AppConfig,
+        cancellation: CancellationToken,
+    ) -> Result<Self> {
         ensure!(
             cfg!(target_arch = "x86_64"),
             "Native CPU chat requires x86-64 Linux"
@@ -42,13 +47,18 @@ impl Session {
         let inputs = cache.with_file_name("cpu-routing-inputs");
         let ws = TcpListener::bind("127.0.0.1:0").await?;
         let websocket_port = ws.local_addr()?.port();
-        let (root, router, data, checkpoint) =
-            tokio::task::spawn_blocking(move || snapshot_inputs(&inputs, websocket_port)).await??;
+        let (mut preference, (root, router, data, checkpoint)) =
+            tokio::task::spawn_blocking(move || {
+                Ok::<_, anyhow::Error>((
+                    super::preference::PreferenceFile::open(&config)?,
+                    snapshot_inputs(&inputs, websocket_port)?,
+                ))
+            })
+            .await??;
         cancellation.check_cancelled()?;
         let http = TcpListener::bind("127.0.0.1:0").await?;
         let port = http.local_addr()?.port();
         drop((ws, http));
-        let launcher = EmbeddedLemonade::launch_isolated(router, data, port, root).await?;
         let selected = SelectedModel {
             model_id: MODEL.into(),
             recipe: "llamacpp".into(),
@@ -70,7 +80,7 @@ impl Session {
             diagnostics: Vec::new(),
         };
         let session = Self {
-            launcher,
+            launcher: EmbeddedLemonade::launch_isolated(router, data, port, root).await?,
             routing: Mutex::new(None),
             executor: tokio::runtime::Handle::current(),
         };
@@ -79,7 +89,13 @@ impl Session {
                 ProviderFactory::prepare_llm(&session.launcher.connection(), &selected, None)
                     .staged_direct(session.launcher.clone())
                     .await?;
-            let routing = OwnedChatRouting::activate(route, mode, &cancellation).await?;
+            let routing = OwnedChatRouting::activate_with_commit(
+                route,
+                mode,
+                &cancellation,
+                Some(Box::new(move |requested| preference.commit(requested))),
+            )
+            .await?;
             cancellation.check_cancelled()?;
             Ok(routing)
         }
@@ -101,6 +117,12 @@ impl Session {
 
     pub(super) fn control(&self) -> Option<RoutingControl> {
         Some(self.routing.lock().as_ref()?.control())
+    }
+
+    pub(super) fn request_mode(&self, mode: RoutingMode) {
+        if let Some(routing) = self.routing.lock().as_ref() {
+            routing.request_mode(mode);
+        }
     }
 
     pub(super) fn start_run(
@@ -125,7 +147,9 @@ impl Session {
     }
 
     pub(super) async fn shutdown(&self) -> Result<()> {
-        self.routing.lock().take();
+        if let Some(routing) = self.routing.lock().take() {
+            routing.detach();
+        }
         let launcher = self.launcher.clone();
         // The router profile guard is held by the driver through physical
         // drain, even when the UI run was already logically cancelled.
@@ -137,7 +161,9 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        self.routing.get_mut().take();
+        if let Some(routing) = self.routing.get_mut().take() {
+            routing.detach();
+        }
         let launcher = self.launcher.clone();
         self.executor.spawn(async move {
             if let Err(error) = launcher.retire_isolated().await {
@@ -236,38 +262,171 @@ fn snapshot_inputs(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lemonade::{ChatEvent, ChatMessage};
+    use crate::{
+        lemonade::{
+            ChatEvent, ChatMessage, LemonadeHttpClient, owned_native::test_fixture::Paused,
+        },
+        routing_activation::RoutingPhase,
+    };
+    use std::time::Duration;
+    use tokio::time::timeout;
 
-    #[tokio::test]
-    #[ignore = "run make test-desktop-cpu-chat with verified cached artifacts"]
-    async fn desktop_native_cpu_chat() {
-        let token = CancellationToken::new();
-        let chat = CpuChat::launch(RoutingMode::Performance, token.clone())
-            .await
-            .unwrap();
-        let control = chat.control().unwrap();
-        assert_eq!(
-            control.status().effective().unwrap().mode,
-            RoutingMode::Performance
-        );
-        let mut run = chat
-            .start_run(
-                ChatRequest::new(vec![ChatMessage::user("Say hello.")]).with_max_tokens(16),
-                token,
-            )
-            .unwrap();
+    fn request() -> ChatRequest {
+        ChatRequest::new(vec![ChatMessage::user("Say hello.")]).with_max_tokens(16)
+    }
+
+    async fn complete(mut run: ChatRunHandle) {
         let mut text = false;
         while let Some(event) = run.events.recv().await {
             text |= matches!(event, ChatEvent::TextDelta(delta) if !delta.trim().is_empty());
         }
         let terminal = run.completion.await;
-        chat.shutdown().await.unwrap();
         assert!(matches!(terminal, Ok(None)), "{terminal:?}");
         assert!(text);
-        assert_eq!(
-            control.status().phase,
-            crate::routing_activation::RoutingPhase::Detached
+    }
+
+    async fn backend(chat: &CpuChat) -> (u32, u16) {
+        // White-box evidence only; there is no equivalent escape in the app.
+        let health = LemonadeHttpClient::fresh_direct_hop(chat.inner.launcher.connection())
+            .unwrap()
+            .get_json::<serde_json::Value>("/health")
+            .await
+            .unwrap();
+        let row = health["all_models_loaded"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["model_name"] == MODEL)
+            .unwrap();
+        (
+            row["pid"].as_u64().unwrap() as u32,
+            reqwest::Url::parse(row["backend_url"].as_str().unwrap())
+                .unwrap()
+                .port()
+                .unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    #[ignore = "run make test-desktop-cpu-chat with verified cached artifacts"]
+    async fn desktop_native_cpu_chat() {
+        let token = CancellationToken::new();
+        let root = tempfile::tempdir().unwrap();
+        let config_path = root.path().join("u-forge.toml");
+        let profile = format!(
+            "manual_routing_preference = 'performance' # keep this on switch\n[chat]\npreferred_device = 'cpu'\n[chat.cpu]\nmodel = '{MODEL}'\n[chat.gpu]\nmodel = 'Qwen4-35B-A3B-Gufo'\n[embedding]\ngpu_weight = 123\nhigh_quality_embedding = true\n"
         );
+        fs::write(&config_path, &profile).unwrap();
+        let config = AppConfig::load(&config_path).unwrap();
+        let chat = CpuChat::launch(&config, token.clone()).await.unwrap();
+        let mut status = chat.changes().unwrap();
+        assert_eq!(
+            status.borrow().effective().unwrap().mode,
+            RoutingMode::Performance
+        );
+        assert!(
+            chat.start_run(request().with_model("Qwen4-35B-A3B-Gufo"), token.clone())
+                .is_err()
+        );
+        assert!(
+            chat.start_run(request().with_thinking(true), token.clone())
+                .is_err()
+        );
+
+        let (pid, port) = backend(&chat).await;
+        let router = chat.inner.launcher.owned_router_pid().unwrap();
+        let pause = Paused::new(pid, router);
+        pause.wait_stopped(pid).await;
+        let run = chat.start_run(request(), token.clone()).unwrap();
+        timeout(
+            Duration::from_secs(10),
+            pause.wait_for_queued_request(pid, port),
+        )
+        .await
+        .unwrap();
+        chat.request_mode(RoutingMode::Legacy);
+        chat.request_mode(RoutingMode::PowerSaver);
+        assert_eq!(status.borrow().phase, RoutingPhase::Draining);
+        assert_eq!(status.borrow().requested, RoutingMode::PowerSaver);
+        assert_eq!(fs::read_to_string(&config_path).unwrap(), profile);
+        assert!(matches!(
+            chat.start_run(request(), token.clone()),
+            Err(InferenceError::FabricBusy)
+        ));
+        drop(pause);
+        timeout(Duration::from_secs(90), complete(run))
+            .await
+            .unwrap();
+        timeout(
+            Duration::from_secs(10),
+            status.wait_for(|s| {
+                s.effective()
+                    .is_some_and(|e| e.mode == RoutingMode::PowerSaver)
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            backend(&chat).await.0,
+            pid,
+            "must reuse same resident child"
+        );
+        complete(chat.start_run(request(), token.clone()).unwrap()).await;
+        let saved = fs::read_to_string(&config_path).unwrap();
+        let without_key = |text: &str| {
+            let mut table = toml::from_str::<toml::Table>(text).unwrap();
+            table.remove("manual_routing_preference");
+            table
+        };
+        assert_eq!(without_key(&saved), without_key(&profile));
+        // A concurrent edit makes the persistence attempt fail, not silently
+        // overwrite the file or leave dispatch on the uncommitted mode.
+        let edited = format!("{saved}\n# concurrent edit\n");
+        fs::write(&config_path, &edited).unwrap();
+        chat.request_mode(RoutingMode::Performance);
+        timeout(
+            Duration::from_secs(10),
+            status.wait_for(|s| s.save_error.is_some()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            status.borrow().effective().unwrap().mode,
+            RoutingMode::PowerSaver
+        );
+        assert_eq!(fs::read_to_string(&config_path).unwrap(), edited);
+        complete(chat.start_run(request(), token.clone()).unwrap()).await;
+
+        chat.shutdown().await.unwrap();
+        assert_eq!(status.borrow().phase, RoutingPhase::Detached);
+        assert!(!Path::new(&format!("/proc/{router}")).exists());
+        assert!(!Path::new(&format!("/proc/{pid}")).exists());
+        assert!(chat.start_run(request(), token.clone()).is_err());
+        drop(chat);
+        let restarted = CpuChat::launch(&AppConfig::load(&config_path).unwrap(), token.clone())
+            .await
+            .unwrap();
+        let mut status = restarted.changes().unwrap();
+        assert_eq!(
+            status.borrow().effective().unwrap().mode,
+            RoutingMode::PowerSaver
+        );
+        restarted.request_mode(RoutingMode::Legacy);
+        timeout(
+            Duration::from_secs(10),
+            status.wait_for(|s| s.effective().is_some_and(|e| e.mode == RoutingMode::Legacy)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let rolled_back = fs::read_to_string(&config_path).unwrap();
+        assert!(!rolled_back.contains("manual_routing_preference"));
+        assert_eq!(without_key(&rolled_back), without_key(&profile));
+        // Removing opt-in doesn't create a legacy connection in this launch.
+        complete(restarted.start_run(request(), token.clone()).unwrap()).await;
+        restarted.shutdown().await.unwrap();
     }
 }
 

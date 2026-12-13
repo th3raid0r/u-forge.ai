@@ -17,17 +17,33 @@ const CHOICES: [(RoutingMode, &str); 3] = [
 ];
 
 pub(super) fn section(control: &RoutingControl, theme: &UiTheme) -> Option<impl IntoElement> {
-    let status = control.status();
+    let control = control.clone();
+    section_for(control.status(), theme, false, move |mode| {
+        control.request(mode)
+    })
+}
+
+pub(super) fn section_for(
+    status: RoutingStatus,
+    theme: &UiTheme,
+    persistent: bool,
+    request: impl Fn(RoutingMode) + Clone + 'static,
+) -> Option<impl IntoElement> {
     if status.phase == RoutingPhase::Detached {
         return None;
     }
     let buttons = CHOICES.map(|(mode, id)| {
-        let control = control.clone();
+        let request = request.clone();
+        let label = if persistent && mode == RoutingMode::Legacy {
+            "Remove opt-in on restart"
+        } else {
+            mode_label(mode)
+        };
         div().debug_selector(move || id.to_owned()).child(
-            Button::new(id, mode_label(mode))
+            Button::new(id, label)
                 .selected(status.requested == mode)
                 .disabled(!status.accepts_requests())
-                .on_click(move |_, _, _| control.request(mode)),
+                .on_click(move |_, _, _| request(mode)),
         )
     });
     Some(
@@ -42,10 +58,11 @@ pub(super) fn section(control: &RoutingControl, theme: &UiTheme) -> Option<impl 
                     .text_size(theme.typography.body)
                     .child("Inference routing"),
             )
-            .child(div().text_color(theme.colors.text_muted).child(format!(
-                "{} only · changes apply for this session, without Save Settings.",
-                operation_label(status.operation),
-            )))
+            .child(div().text_color(theme.colors.text_muted).child(if persistent {
+                "Chat only · changes save automatically after active work drains. Both modes select the same verified CPU profile. Removing the opt-in restores ordinary routing only after restart.".to_string()
+            } else {
+                format!("{} only · changes apply for this session, without Save Settings.", operation_label(status.operation))
+            }))
             .child(
                 div()
                     .flex()
@@ -174,6 +191,7 @@ fn status_lines(status: &RoutingStatus) -> Vec<String> {
         }
     };
     lines.extend(transition.map(str::to_owned));
+    lines.extend(status.save_error.clone());
     lines
 }
 

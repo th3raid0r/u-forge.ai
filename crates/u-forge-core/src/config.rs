@@ -1114,6 +1114,10 @@ pub struct AppConfig {
     #[serde(skip)]
     pub source_path: Option<PathBuf>,
 
+    /// Explicit opt-in to isolated native CPU desktop chat. Absence is Legacy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual_routing_preference: Option<crate::routing_policy::ManualRoutingPreference>,
+
     /// Runtime configuration for the app-owned Lemonade Server.
     #[serde(default)]
     pub lemonade: LemonadeConfig,

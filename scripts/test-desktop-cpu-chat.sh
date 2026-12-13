@@ -6,6 +6,7 @@ set -euo pipefail
 : "${UFORGE_CPU_GGUF:?set the cached Gemma-4-E4B-it Q4_K_M GGUF}"
 root=$(mktemp -d "${UFORGE_CPU_TMPDIR:-${XDG_CACHE_HOME:-$HOME/.cache}}/u-forge-desktop-cpu.XXXXXXXX")
 trap 'rm -rf -- "$root"' EXIT
+root=$(realpath -- "$root")
 inputs=$root/cache/u-forge/cpu-routing-inputs
 mkdir -p "$inputs/resources" "$root/data" "$root/config"
 ln -s -- "$(realpath -- "$UFORGE_CPU_ROUTER_DIR/lemond")" "$inputs/lemond"

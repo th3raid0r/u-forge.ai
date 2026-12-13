@@ -81,6 +81,7 @@ help:
 	@printf '%s\n' '  make inference-fabric            Run live inference baseline (see BUILD.md)'
 	@printf '%s\n' '  make inference-fabric-test       Test baseline measurement logic offline'
 	@printf '%s\n' '  make test-owned-embedding        Run private cached CPU embedding proof (see BUILD.md)'
+	@printf '%s\n' '  make test-desktop-cpu-chat       Run private cached desktop CPU routing proof (see BUILD.md)'
 
 build:
 	$(call run_silent,workspace build,$(CARGO) build --workspace)
@@ -130,7 +131,8 @@ inference-fabric-test:
 
 .PHONY: test-desktop-cpu-chat
 test-desktop-cpu-chat:
-	$(call run_silent,desktop private CPU chat,bash scripts/test-desktop-cpu-chat.sh $(CARGO) test --offline --locked -p u-forge-core --lib desktop_native_cpu_chat -- --ignored --nocapture --test-threads=1)
+	$(call run_tests,desktop private CPU chat,bash scripts/test-desktop-cpu-chat.sh $(CARGO) test --offline --locked -p u-forge-core -p u-forge --lib desktop_native_cpu_chat -- --ignored --test-threads=1)
+	$(call run_tests,first-send routing rejection,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --lib lemonade::chat::direct_admission::tests::policy)
 
 .PHONY: test-owned-chat
 test-owned-chat:

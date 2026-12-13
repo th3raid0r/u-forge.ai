@@ -1,3 +1,5 @@
+mod cpu_routing;
+pub(crate) use cpu_routing::LIMITATIONS as CPU_ROUTING_LIMITATIONS;
 mod lemonade;
 mod render;
 mod state;
@@ -187,6 +189,10 @@ pub struct AppView {
     lemonade_init_state: LemonadeInitState,
     /// Rejects late UI writes from superseded discovery attempts.
     lemonade_init_generation: u64,
+    cpu_launch: Option<cpu_routing::CpuLaunch>,
+    cpu_chat: Option<Arc<u_forge_core::lemonade::cpu_chat::CpuChat>>,
+    cpu_status: String,
+    cpu_external: bool,
     /// Process-wide launch clock shared with startup work and paint callbacks.
     pub(crate) startup: StartupTimeline,
     #[allow(dead_code)]
@@ -483,9 +489,13 @@ impl AppView {
 
     pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_view.is_none() {
-            // Legacy startup does not provide a serving consumer for the policy gate.
-            let settings =
-                cx.new(|cx| SettingsView::new((*self.state.app_config).clone(), None, cx));
+            let settings = cx.new(|cx| {
+                let mut settings = SettingsView::new((*self.state.app_config).clone(), None, cx);
+                if self.uses_cpu_routing() {
+                    settings.set_cpu_routing(self.cpu_chat.clone(), self.cpu_status.clone(), cx);
+                }
+                settings
+            });
             let saved = cx.subscribe(
                 &settings,
                 |this, _settings, event: &SettingsSaveRequested, cx| {
@@ -592,6 +602,9 @@ impl AppView {
         close_after_save: bool,
         cx: &mut Context<Self>,
     ) {
+        if self.uses_cpu_routing() {
+            return; // No competing writer or mutable profiles inside this launch.
+        }
         next_config.source_path = self.state.app_config.source_path.clone();
         if next_config.lemonade.max_loaded_models == 0 {
             if let Some(settings) = &self.settings_view {
@@ -682,6 +695,9 @@ impl AppView {
         target: u_forge_core::EmbeddingTarget,
         cx: &mut Context<Self>,
     ) {
+        if self.uses_cpu_routing() {
+            return; // Do not reset either protected vector lane.
+        }
         let return_focus = self
             .settings_view
             .as_ref()
@@ -838,6 +854,12 @@ impl AppView {
         }
         if let Some(signal_task) = self._lemonade_signal_task.take() {
             signal_task.abort();
+        }
+        if let Some(launch) = self.cpu_launch.take() {
+            self.cpu_chat.take();
+            if let Err(error) = self.state.tokio_rt.block_on(launch.shutdown()) {
+                tracing::error!(%error, "Could not confirm native CPU routing shutdown");
+            }
         }
         if let Some(embedded) = self.state.embedded_lemonade.take() {
             tracing::info!("Shutting down owned Lemonade process tree");
@@ -1023,9 +1045,6 @@ impl AppView {
         let connect_sub = cx.subscribe(
             &chat_panel,
             |this: &mut Self, _panel, _ev: &ConnectRequested, cx| {
-                this.chat_panel.update(cx, |panel, _cx| {
-                    panel.set_connecting(true);
-                });
                 this.do_init_lemonade(cx);
             },
         );
@@ -1097,7 +1116,15 @@ impl AppView {
             app_config,
             tokio_rt,
         );
-        state.lemonade_connection = initial_lemonade_connection;
+        let cpu_external = state.app_config.manual_routing_preference.is_some()
+            && initial_lemonade_connection.is_some();
+        if state.app_config.manual_routing_preference.is_none() {
+            state.lemonade_connection = initial_lemonade_connection;
+        } else {
+            state.embedding_status = Some(
+                "Keyword search only in native CPU routing. Existing vectors are kept.".into(),
+            );
+        }
 
         // GPUI only polls asynchronous quit observers for 100 ms. Perform the
         // owned-process shutdown synchronously in the observer callback so the
@@ -1125,6 +1152,10 @@ impl AppView {
             setup_panel,
             lemonade_init_state: LemonadeInitState::Offline,
             lemonade_init_generation: 0,
+            cpu_launch: None,
+            cpu_chat: None,
+            cpu_status: "Qualifying private native CPU chat…".into(),
+            cpu_external,
             startup,
             selection,
             file_menu_open: false,
@@ -1752,7 +1783,9 @@ impl AppView {
         if let Some(data_file) = &request.data_file {
             next_config.data.import_file = data_file.clone();
         }
-        if let Err(error) = self.state.app_config.persist_settings(&next_config) {
+        if !self.uses_cpu_routing()
+            && let Err(error) = self.state.app_config.persist_settings(&next_config)
+        {
             modal.update(cx, |modal, cx| {
                 modal.set_busy(false, format!("Could not save world paths: {error}"), cx)
             });

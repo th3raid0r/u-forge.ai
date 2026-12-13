@@ -764,6 +764,10 @@ impl AppView {
     }
 
     pub(crate) fn do_init_lemonade(&mut self, cx: &mut Context<Self>) {
+        if self.uses_cpu_routing() {
+            self.start_cpu_routing(cx);
+            return;
+        }
         if matches!(
             self.lemonade_init_state,
             LemonadeInitState::Discovering | LemonadeInitState::CapabilitiesLoading
@@ -915,6 +919,9 @@ impl AppView {
     /// Supersede any activation based on old settings and immediately discover
     /// capabilities again with the newly persisted configuration.
     pub(super) fn reconfigure_lemonade(&mut self, cx: &mut Context<Self>) {
+        if self.uses_cpu_routing() {
+            return; // Profile change/removal takes effect on a fresh startup only.
+        }
         self.invalidate_lemonade_initialization();
         self.do_init_lemonade(cx);
     }

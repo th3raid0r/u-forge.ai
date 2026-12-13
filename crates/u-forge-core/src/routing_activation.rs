@@ -98,6 +98,8 @@ pub struct RoutingStatus {
     pub requested: RoutingMode,
     incumbent: Option<EffectiveRouting>,
     pub phase: RoutingPhase,
+    /// A rejected persistent change leaves the incumbent dispatchable.
+    pub save_error: Option<String>,
 }
 
 impl RoutingStatus {
@@ -139,6 +141,7 @@ impl RoutingControl {
             return;
         }
         state.status.requested = mode;
+        state.status.save_error = None;
         state.revoke_preparation();
         state.mark_pending();
         self.0.publish(&state);
@@ -287,6 +290,7 @@ impl RoutingActivation {
             requested: RoutingMode::Legacy,
             incumbent: None,
             phase: RoutingPhase::Pending,
+            save_error: None,
         };
         let (changes, _) = watch::channel(status.clone());
         Self {
@@ -304,6 +308,32 @@ impl RoutingActivation {
 
     pub fn control(&self) -> RoutingControl {
         RoutingControl(self.gate.clone())
+    }
+
+    /// The single persistent controller serializes requests with commits
+    /// outside the policy lock. On commit failure, the incumbent evidence is
+    /// still current, but any old preparation remains revoked.
+    pub(crate) fn reject_save(&self, attempted: RoutingMode, message: String) {
+        let mut state = self.gate.state.lock();
+        debug_assert_eq!(state.status.phase, RoutingPhase::Pending);
+        debug_assert_eq!(state.status.requested, attempted);
+        let incumbent = state
+            .status
+            .incumbent
+            .as_ref()
+            .expect("qualified persistent route");
+        state.status.requested = incumbent.mode;
+        state.status.phase = RoutingPhase::Effective;
+        state.status.save_error = Some(message);
+        self.gate.publish(&state);
+    }
+
+    pub(crate) fn detach(&self) {
+        let mut state = self.gate.state.lock();
+        state.status.phase = RoutingPhase::Detached;
+        state.status.incumbent = None;
+        state.revoke_preparation();
+        self.gate.publish(&state);
     }
 
     /// A change to saved restrictions, eligibility, or the installed serving
@@ -401,11 +431,7 @@ impl RoutingActivation {
 
 impl Drop for RoutingActivation {
     fn drop(&mut self) {
-        let mut state = self.gate.state.lock();
-        state.status.phase = RoutingPhase::Detached;
-        state.status.incumbent = None;
-        state.revoke_preparation();
-        self.gate.publish(&state);
+        self.detach();
     }
 }
 

@@ -254,6 +254,19 @@ impl SearchPanel {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn submit_test_query(&mut self, query: &str, cx: &mut Context<Self>) {
+        self.mode = SearchMode::Hybrid;
+        self.query_field
+            .update(cx, |field, cx| field.set_content(query, cx));
+        self.do_search(cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_test_result(&self, id: ObjectId) -> bool {
+        self.results.iter().any(|result| result.node_id == id)
+    }
+
     /// Execute a search using the current query and mode.
     pub(crate) fn do_search(&mut self, cx: &mut Context<Self>) {
         let query = self.query_field.read(cx).content.clone();
@@ -262,7 +275,10 @@ impl SearchPanel {
         }
 
         // Validate queue availability for modes that need it.
-        if self.mode == SearchMode::Semantic && self.compatible_semantic_lane.is_none() {
+        let keyword_only = self.app_config.manual_routing_preference.is_some();
+        if self.mode == SearchMode::Semantic
+            && (keyword_only || self.compatible_semantic_lane.is_none())
+        {
             self.error =
                 Some("Meaning search is not ready. Try Words or Best Match instead.".to_string());
             cx.notify();
@@ -291,7 +307,11 @@ impl SearchPanel {
         cx.notify();
 
         let graph = self.graph.clone();
-        let mode = self.mode;
+        let mode = if keyword_only {
+            SearchMode::Fts5
+        } else {
+            self.mode
+        };
         let query_len = query.len();
         let limit = self.search_limit;
         let queue = self.inference_queue.clone();

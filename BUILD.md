@@ -83,6 +83,19 @@ That target disables embedded provisioning and skips live Lemonade tests. Use
 `make fmt` to apply Rust formatting and `make help` to list the remaining
 targets.
 
+### Desktop CPU routing pilot proof
+
+`make test-desktop-cpu-chat` runs the [desktop opt-in](docs/manual-routing-policy.md)
+against checksum-verified cached artifacts, using private XDG directories and
+no existing server. Set `UFORGE_CPU_ROUTER_DIR` and `UFORGE_CPU_BACKEND_DIR` to
+extracted directories of the pinned releases below and `UFORGE_CPU_GGUF` to
+that same cached chat GGUF. `UFORGE_CPU_TMPDIR` selects the scratch directory;
+allow space for an independent GGUF copy. Use `CARGO_BUILD_JOBS=8` or fewer.
+This target exercises the real desktop Settings click and chat send, keyword
+search on a semantic-only profile, saved mode change and rollback, exact
+retirement, and first-send refusal. It does not qualify embeddings, Rig or
+accelerator routing, and does not replace the canonical `make test` gate.
+
 ### Private owned CPU chat proof
 
 `make test-owned-chat` runs the staged admission path in a disposable Linux

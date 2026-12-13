@@ -103,6 +103,10 @@ impl FakeLemonade {
         )
     }
 
+    pub(crate) fn saw_any_request(&self) -> bool {
+        !self.requests.lock().is_empty()
+    }
+
     fn max_in_flight(&self) -> usize {
         self.max_in_flight.load(Ordering::Acquire)
     }
