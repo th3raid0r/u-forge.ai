@@ -1286,7 +1286,13 @@ impl AppConfig {
                 npu_enabled: false,
                 llamacpp_device,
             };
-            if config.chat.retrieval_preference().is_none() || document.get("reranking").is_none() {
+            // Scope changes must not turn legacy embedding flags into a
+            // replacement for an explicit reranking device.
+            if document
+                .get("reranking")
+                .and_then(|table| table.get("llamacpp_device"))
+                .is_none()
+            {
                 config.reranking.llamacpp_device = llamacpp_device;
             }
         }
@@ -1351,7 +1357,9 @@ impl AppConfig {
             },
         };
         self.embedding.high_quality_embedding = gpu;
-        self.reranking.llamacpp_device = LlamaCppDevice::Cpu;
+        if self.reranking.llamacpp_device != LlamaCppDevice::Disabled {
+            self.reranking.llamacpp_device = LlamaCppDevice::Cpu;
+        }
         self.models.default_gpu_runtime = if vendor_gpu {
             GpuRuntimePreference::Vendor
         } else {
@@ -2110,6 +2118,86 @@ mod tests {
         assert_eq!(reloaded.chat.fts_limit, 35);
         assert_eq!(reloaded.chat.semantic_limit, 45);
         assert!(!reloaded.chat.rerank);
+    }
+
+    #[test]
+    fn legacy_embedding_flags_preserve_disabled_reranking_across_retrieval_changes() {
+        use crate::routing_policy::ManualRoutingPreference::Performance;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("u-forge.toml");
+        let profile = r#"[embedding]
+gpu_enabled = false
+cpu_enabled = true
+[reranking]
+llamacpp_device = "disabled"
+[chat]
+routing_preference = "performance"
+"#;
+        // Editing only the scope in TOML leaves the legacy flags in place.
+        // Settings instead migrates them to lane tables on the first save.
+        for settings in [true, false] {
+            std::fs::write(&path, profile).unwrap();
+            for enabled in [true, false] {
+                if settings {
+                    let saved = AppConfig::load(&path).unwrap();
+                    let mut draft = saved.clone();
+                    draft.chat.route_retrieval = enabled;
+                    saved.persist_settings(&draft).unwrap();
+                } else {
+                    let flag = if enabled {
+                        "route_retrieval = true"
+                    } else {
+                        ""
+                    };
+                    std::fs::write(&path, format!("{profile}{flag}")).unwrap();
+                }
+                let restarted = AppConfig::load(&path).unwrap();
+                assert_eq!(
+                    restarted.chat.retrieval_preference(),
+                    enabled.then_some(Performance)
+                );
+                assert_eq!(
+                    restarted.embedding.standard.llamacpp_device,
+                    LlamaCppDevice::Cpu
+                );
+                assert_eq!(
+                    restarted.reranking.llamacpp_device,
+                    LlamaCppDevice::Disabled
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_flags_supply_missing_reranking_device_even_with_empty_table() {
+        let config = AppConfig::parse_profile(
+            r#"[chat]
+routing_preference = "performance"
+route_retrieval = true
+[embedding]
+gpu_enabled = false
+cpu_enabled = false
+[reranking]
+"#,
+        )
+        .unwrap();
+        assert_eq!(config.reranking.llamacpp_device, LlamaCppDevice::Disabled);
+    }
+
+    #[test]
+    fn first_discovery_does_not_reenable_disabled_reranking() {
+        let mut config = AppConfig::parse_profile(
+            r#"[lemonade]
+hardware_profile_initialized = false
+[chat]
+routing_preference = "performance"
+[reranking]
+llamacpp_device = "disabled"
+"#,
+        )
+        .unwrap();
+        assert!(config.initialize_hardware_profile(&Default::default()));
+        assert_eq!(config.reranking.llamacpp_device, LlamaCppDevice::Disabled);
     }
 
     #[test]
