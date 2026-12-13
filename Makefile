@@ -2,7 +2,7 @@ SHELL := /usr/bin/env bash
 
 CARGO ?= cargo
 TEST_THREADS ?= 1
-FABRIC_CONFIG ?= benchmarks/inference-fabric.toml
+FABRIC_CONFIG ?= benchmarks/inference-fabric-cpu.toml
 CARGO_CLIPPY_FLAGS := --workspace --no-deps
 CI_LEMONADE_TEST_FILTERS := \
 	--skip lemonade \
