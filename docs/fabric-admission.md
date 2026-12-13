@@ -196,6 +196,8 @@ on a shared diagnostic ring. It must also constrain launch/model registration,
 fit real requests before send and own exact retirement. Until then, these
 facts cannot activate Vulkan routing or justify choosing another model/device.
 They say nothing about Gufo, performance, energy or overlapping work.
+The next bounded integration is a private direct chat exchange, not a
+Settings, default routing, or device-selection change.
 
 ## Staged embedding HTTP and activation (#112)
 
