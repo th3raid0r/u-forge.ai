@@ -28,6 +28,20 @@ use super::{
     LemonadeConnection, LemonadeHttpClient, LemonadeOwnership, LemonadeTimeouts,
     client::EmbeddedLiveness, unload_all_models_with_connection,
 };
+use crate::queue::{CancellationToken, InferenceError};
+
+#[cfg(target_os = "linux")]
+mod exact_tree;
+
+#[cfg(target_os = "linux")]
+async fn retire_unready_isolated(child: &tokio::sync::Mutex<Option<Child>>) -> Result<()> {
+    exact_tree::stop(child, true, Duration::ZERO)
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "Could not confirm retirement of unready private CPU runtime");
+            super::cpu_chat::CpuChatLaunchError::retirement_unconfirmed(error).into()
+        })
+}
 
 const PORT_START: u16 = 13305;
 const PORT_END: u16 = 13315;
@@ -61,6 +75,8 @@ pub struct EmbeddedLemonade {
     shutting_down: Arc<AtomicBool>,
     shutdown_complete: AtomicBool,
     shutdown_lock: tokio::sync::Mutex<()>,
+    // Keeps isolated inputs with the process, never with a UI/request handle.
+    _private_root: Option<tempfile::TempDir>,
     #[cfg(target_os = "linux")]
     direct_chat_recovery: Mutex<Option<crate::queue::admission::AttemptRecovery>>,
     #[cfg(target_os = "linux")]
@@ -87,24 +103,61 @@ impl EmbeddedLemonade {
         ports: impl IntoIterator<Item = u16>,
         timeouts: LemonadeTimeouts,
     ) -> Result<Arc<Self>> {
+        Self::launch_inner(binary, data_root, ports, timeouts, None).await
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) async fn launch_isolated(
+        binary: PathBuf,
+        data_root: PathBuf,
+        port: u16,
+        root: tempfile::TempDir,
+        cancellation: &CancellationToken,
+    ) -> Result<Arc<Self>> {
+        Self::launch_inner(
+            binary,
+            data_root,
+            [port],
+            LemonadeTimeouts::default(),
+            Some((root, cancellation)),
+        )
+        .await
+    }
+
+    async fn launch_inner(
+        binary: PathBuf,
+        data_root: PathBuf,
+        ports: impl IntoIterator<Item = u16>,
+        timeouts: LemonadeTimeouts,
+        private: Option<(tempfile::TempDir, &CancellationToken)>,
+    ) -> Result<Arc<Self>> {
+        let (private_root, cancellation) =
+            private.map_or((None, None), |(root, token)| (Some(root), Some(token)));
+        let isolated = private_root.is_some();
+        if let Some(token) = cancellation {
+            token.check_cancelled()?;
+        }
         let total_start = std::time::Instant::now();
         if !binary.is_file() {
             return Err(EmbeddedRuntimeError::MissingArtifact(binary).into());
         }
         let package_root = binary.parent().context("lemond path has no parent")?;
         let prepare_start = std::time::Instant::now();
-        migrate_packaged_models(package_root, &data_root)?;
-        prepare_private_root(package_root, &data_root)?;
+        if !isolated {
+            migrate_packaged_models(package_root, &data_root)?;
+            prepare_private_root(package_root, &data_root)?;
+        }
         let prepare_duration_us = prepare_start.elapsed().as_micros() as u64;
 
-        let api_key = std::env::var("LEMONADE_API_KEY")
-            .ok()
-            .filter(|key| !key.is_empty())
-            .unwrap_or_else(random_secret);
-        let admin_key = std::env::var("LEMONADE_ADMIN_API_KEY")
-            .ok()
-            .filter(|key| !key.is_empty())
-            .unwrap_or_else(random_secret);
+        let secret = |name| {
+            (!isolated)
+                .then(|| std::env::var(name).ok())
+                .flatten()
+                .filter(|key| !key.is_empty())
+                .unwrap_or_else(random_secret)
+        };
+        let api_key = secret("LEMONADE_API_KEY");
+        let admin_key = secret("LEMONADE_ADMIN_API_KEY");
         let diagnostics = Arc::new(Mutex::new(VecDeque::new()));
 
         let mut port_probe_duration_us = 0_u64;
@@ -129,7 +182,31 @@ impl EmbeddedLemonade {
                 api_key.as_str(),
                 admin_key.as_str(),
             );
-            configure_process_group(&mut command);
+            if isolated {
+                command
+                    .env_clear()
+                    .env("LEMONADE_API_KEY", &api_key)
+                    .env("LEMONADE_ADMIN_API_KEY", &admin_key)
+                    .env("HF_HUB_OFFLINE", "1")
+                    .env("LEMONADE_BACKEND_WATCHDOG", "0")
+                    .env("HOME", &data_root)
+                    .env("XDG_CACHE_HOME", data_root.join("xdg-cache"))
+                    .env("XDG_CONFIG_HOME", data_root.join("xdg-config"))
+                    .env("XDG_DATA_HOME", data_root.join("xdg-data"))
+                    .env("TMPDIR", &data_root)
+                    .env("PATH", "/usr/bin:/bin")
+                    .current_dir(&data_root);
+            }
+            #[cfg(target_os = "linux")]
+            if isolated {
+                exact_tree::configure_private_session(&mut command);
+            }
+            if !isolated {
+                configure_process_group(&mut command);
+            }
+            if let Some(token) = cancellation {
+                token.check_cancelled()?;
+            }
             let spawn_start = std::time::Instant::now();
             let mut child = command
                 .spawn()
@@ -159,7 +236,19 @@ impl EmbeddedLemonade {
             }
             let child = Arc::new(tokio::sync::Mutex::new(Some(child)));
             let readiness_start = std::time::Instant::now();
-            match wait_until_ready(connection.clone(), child.clone()).await {
+            let readiness = wait_until_ready(connection.clone(), child.clone(), isolated);
+            let ready = if let Some(token) = cancellation {
+                // Only interrupt the probe, not the task that owns the Child.
+                // The error path below retires and reaps it before returning.
+                tokio::select! {
+                    biased;
+                    _ = token.cancelled() => Err(InferenceError::Cancelled.into()),
+                    ready = readiness => ready,
+                }
+            } else {
+                readiness.await
+            };
+            match ready {
                 Ok(()) => {
                     tracing::info!(
                         port,
@@ -171,7 +260,15 @@ impl EmbeddedLemonade {
                         "Embedded Lemonade launched"
                     );
                     let shutting_down = Arc::new(AtomicBool::new(false));
-                    monitor_child_exit(child.clone(), diagnostics.clone(), shutting_down.clone());
+                    // Leave the exact router Child unreaped until isolated
+                    // retirement; only that owner may signal the group.
+                    if !isolated {
+                        monitor_child_exit(
+                            child.clone(),
+                            diagnostics.clone(),
+                            shutting_down.clone(),
+                        );
+                    }
                     return Ok(Arc::new(Self {
                         connection,
                         child,
@@ -181,6 +278,7 @@ impl EmbeddedLemonade {
                         shutting_down,
                         shutdown_complete: AtomicBool::new(false),
                         shutdown_lock: tokio::sync::Mutex::new(()),
+                        _private_root: private_root,
                         #[cfg(target_os = "linux")]
                         direct_chat_recovery: Mutex::new(None),
                         #[cfg(target_os = "linux")]
@@ -189,7 +287,15 @@ impl EmbeddedLemonade {
                 }
                 Err(error) => {
                     push_diagnostic(&diagnostics, format!("port {port}: {error:#}"));
-                    terminate_child(&child, process_group_id).await;
+                    if !isolated {
+                        terminate_child(&child, process_group_id).await;
+                    } else {
+                        #[cfg(target_os = "linux")]
+                        retire_unready_isolated(&child).await?;
+                        if let Some(token) = cancellation {
+                            token.check_cancelled()?;
+                        }
+                    }
                 }
             }
         }
@@ -247,62 +353,38 @@ impl EmbeddedLemonade {
         let launcher = self.clone();
         // Once selected, keep ownership of retirement even if its waiter is
         // dropped. Never fall back to HTTP on a port the router may have freed.
-        tokio::spawn(async move { launcher.retire_fenced_chat_tree().await }).await?
+        tokio::spawn(async move { launcher.retire_chat_tree(false).await }).await?
     }
 
     #[cfg(target_os = "linux")]
-    async fn retire_fenced_chat_tree(&self) -> Result<bool> {
+    pub(super) async fn retire_isolated(&self) -> Result<()> {
+        anyhow::ensure!(self._private_root.is_some(), "not an isolated launch");
+        self.retire_chat_tree(true).await.map(|_| ())
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn retire_chat_tree(&self, isolated: bool) -> Result<bool> {
         let _shutdown = self.shutdown_lock.lock().await;
         // The profile guard is held by the owned transport even after logical
         // cancellation. The matching fence must be installed before recovery.
         let gate = self.connection.llm_runtime_gate();
         let _profile = gate.lock().await;
-        if self.is_shutting_down()
-            || !self
-                .direct_chat_recovery
-                .lock()
-                .as_ref()
-                .is_some_and(|r| r.is_fenced())
+        if self.shutdown_complete.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        if !isolated
+            && (self.is_shutting_down()
+                || !self
+                    .direct_chat_recovery
+                    .lock()
+                    .as_ref()
+                    .is_some_and(|r| r.is_fenced()))
         {
             return Ok(false);
         }
         self.direct_teardown_started.store(true, Ordering::Release);
         self.shutting_down.store(true, Ordering::Release);
-        let group = self
-            .process_group_id
-            .and_then(|id| i32::try_from(id).ok())
-            .context("missing owned chat process group")?;
-        let mut child = self.child.lock().await;
-        let process = child.as_mut().context("missing owned chat child")?;
-        if process.id().is_some() {
-            // While holding the unreaped Child, this PID (and PGID) cannot be
-            // recycled. Let the router reap the pinned native backend first.
-            let _ = unsafe { libc::kill(group, TERMINATE_SIGNAL) };
-            if tokio::time::timeout(Duration::from_secs(5), process.wait())
-                .await
-                .is_err()
-            {
-                let _ = unsafe { libc::kill(-group, KILL_SIGNAL) };
-            }
-        }
-        tokio::time::timeout(Duration::from_secs(5), process.wait()).await??;
-        // A direct-child exit, successful signal, zombie, or EPERM is not a
-        // certificate. ESRCH for the group is the positive absence check;
-        // a bounded wait may only cause us to *leave* the fence in place.
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if unsafe { libc::kill(-group, 0) } == -1 {
-                    let error = std::io::Error::last_os_error();
-                    if error.raw_os_error() == Some(libc::ESRCH) {
-                        return Ok::<_, std::io::Error>(());
-                    }
-                    return Err(error);
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .context("owned chat serving group did not exit")??;
+        exact_tree::stop(&self.child, isolated, Duration::from_secs(5)).await?;
         self.shutdown_complete.store(true, Ordering::Release);
         Ok(self
             .direct_chat_recovery
@@ -312,6 +394,13 @@ impl EmbeddedLemonade {
     }
 
     pub async fn shutdown(&self) {
+        #[cfg(target_os = "linux")]
+        if self._private_root.is_some() {
+            if let Err(error) = self.retire_isolated().await {
+                tracing::error!(%error, "Could not confirm private CPU runtime retirement");
+            }
+            return;
+        }
         let _shutdown = self.shutdown_lock.lock().await;
         #[cfg(target_os = "linux")]
         if self.direct_teardown_started.load(Ordering::Acquire) {
@@ -359,6 +448,11 @@ fn embedded_command(
 impl Drop for EmbeddedLemonade {
     fn drop(&mut self) {
         self.shutting_down.store(true, Ordering::Release);
+        if self._private_root.is_some() {
+            // The typed owner retires before dropping its launcher. Never
+            // fall back to generic unload on an abandoned isolated launch.
+            return;
+        }
         #[cfg(target_os = "linux")]
         if self.direct_teardown_started.load(Ordering::Acquire) {
             // The staged teardown owns any process-group signaling. A failed
@@ -425,6 +519,7 @@ fn monitor_child_exit(
 async fn wait_until_ready(
     connection: Arc<LemonadeConnection>,
     child: Arc<tokio::sync::Mutex<Option<Child>>>,
+    isolated: bool,
 ) -> Result<()> {
     let deadline = tokio::time::Instant::now() + connection.timeouts().readiness_load;
     let liveness = EmbeddedLiveness::new(&connection)?;
@@ -440,15 +535,32 @@ async fn wait_until_ready(
     loop {
         {
             let mut guard = child.lock().await;
-            if let Some(status) = guard
-                .as_mut()
-                .and_then(|child| child.try_wait().ok())
-                .flatten()
+            #[cfg(target_os = "linux")]
+            if isolated {
+                // Exit is observable without consuming wait status. A zombie
+                // leader still reserves its PID and private group for retirement.
+                let router = guard.as_ref().context("missing private CPU router")?;
+                if exact_tree::has_exited(router)? {
+                    return Err(anyhow!("lemond exited before readiness"));
+                }
+            }
+            if !isolated
+                && let Some(status) = guard
+                    .as_mut()
+                    .and_then(|child| child.try_wait().ok())
+                    .flatten()
             {
                 return Err(anyhow!("lemond exited before readiness with {status}"));
             }
         }
-        if liveness.probe().await.is_ok() {
+        #[cfg(target_os = "linux")]
+        let may_probe = !isolated || super::listener::check_loopback_listener(pid, port).is_ok();
+        #[cfg(not(target_os = "linux"))]
+        let may_probe = {
+            let _ = isolated;
+            true
+        };
+        if may_probe && liveness.probe().await.is_ok() {
             // /live is only a hint: a different process can win the bind
             // race. Never return a credentialed Linux connection to it.
             #[cfg(target_os = "linux")]
@@ -645,7 +757,7 @@ fn embedded_binary_path_for(executable: &Path) -> Result<PathBuf> {
     Ok(cargo_layout)
 }
 
-fn private_cache_root() -> Result<PathBuf> {
+pub(super) fn private_cache_root() -> Result<PathBuf> {
     let base = absolute_env_path("XDG_CACHE_HOME")
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
         .ok_or_else(|| anyhow!("cannot determine per-user cache directory"))?;
@@ -853,6 +965,12 @@ mod tests {
             let mut bytes = [0_u8; 4096];
             let read = socket.read(&mut bytes).unwrap();
             let request = String::from_utf8_lossy(&bytes[..read]);
+            if request.starts_with("GET /live ") && Path::new("stall-live").is_file() {
+                std::fs::write("live-in-flight", std::process::id().to_string()).unwrap();
+                loop {
+                    std::thread::park();
+                }
+            }
             socket
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
                 .unwrap();
@@ -895,7 +1013,7 @@ mod tests {
         std::fs::write(
             &binary,
             format!(
-                "#!/bin/sh\nport=\nwhile [ \"$#\" -gt 0 ]; do\n  if [ \"$1\" = \"--port\" ]; then port=\"$2\"; shift 2; else shift; fi\ndone\nexport UFORGE_FAKE_LEMOND_PORT=\"$port\"\n{ignore}{exit}{descendant}exec '{quoted}' --exact lemonade::embedded::tests::fake_lemond_process --nocapture\n"
+                "#!/bin/sh\nport=\nwhile [ \"$#\" -gt 0 ]; do\n  if [ \"$1\" = \"--port\" ]; then port=\"$2\"; shift 2; else shift; fi\ndone\nexport UFORGE_FAKE_LEMOND_PORT=\"$port\"\n[ ! -f survive-orphan ] || trap '' HUP\n{ignore}{exit}{descendant}exec '{quoted}' --exact lemonade::embedded::tests::fake_lemond_process --nocapture\n"
             ),
         )
         .unwrap();
@@ -918,6 +1036,183 @@ mod tests {
             }
         }
         None
+    }
+
+    #[cfg(target_os = "linux")]
+    mod isolated {
+        use super::*;
+        use crate::{
+            lemonade::owned_native::test_fixture::Paused,
+            queue::{CancellationToken, InferenceError},
+        };
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+        // The fixture never signals by a recycled PID, even during failure cleanup.
+        struct FixtureProcess(OwnedFd);
+
+        impl FixtureProcess {
+            fn open(pid: u32) -> Self {
+                let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0_u32) };
+                assert!(fd >= 0);
+                Self(unsafe { OwnedFd::from_raw_fd(fd as i32) })
+            }
+
+            fn kill(&self) {
+                unsafe {
+                    libc::syscall(
+                        libc::SYS_pidfd_send_signal,
+                        self.0.as_raw_fd(),
+                        libc::SIGKILL,
+                        std::ptr::null::<libc::siginfo_t>(),
+                        0_u32,
+                    );
+                }
+            }
+
+            fn exited(&self) -> bool {
+                let mut fd = libc::pollfd {
+                    fd: self.0.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                assert!(unsafe { libc::poll(&mut fd, 1, 0) } >= 0);
+                fd.revents & libc::POLLIN != 0
+            }
+
+            async fn wait_for_exit(&self) {
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    while !self.exited() {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+                .expect("fixture process did not exit");
+            }
+        }
+
+        impl Drop for FixtureProcess {
+            fn drop(&mut self) {
+                self.kill();
+            }
+        }
+
+        async fn free_port() -> u16 {
+            TcpListener::bind(("127.0.0.1", 0))
+                .await
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port()
+        }
+
+        async fn launch_with_dead_router() -> (Arc<EmbeddedLemonade>, FixtureProcess, Paused) {
+            let root = tempfile::tempdir().unwrap();
+            let data = root.path().to_path_buf();
+            let pid_file = data.join("descendant.pid");
+            std::fs::write(data.join("survive-orphan"), "").unwrap();
+            let router = fake_binary(&data, false, false, Some(&pid_file));
+            let launch = EmbeddedLemonade::launch_isolated(
+                router,
+                data,
+                free_port().await,
+                root,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+            let router = launch.owned_router_pid().unwrap();
+            let pid = std::fs::read_to_string(pid_file).unwrap().parse().unwrap();
+            let backend = FixtureProcess::open(pid);
+            let pause = Paused::new(pid, router);
+            pause.wait_stopped(pid).await;
+            let leader = FixtureProcess::open(router);
+            leader.kill();
+            leader.wait_for_exit().await;
+            assert!(!backend.exited(), "descendant must outlive router");
+            // Refresh the stop after the group loses its leader; without a
+            // private session orphaning can generate a SIGCONT.
+            drop(pause);
+            let pause = Paused::new(pid, router);
+            pause.wait_stopped(pid).await;
+            (launch, backend, pause)
+        }
+
+        #[tokio::test]
+        async fn shutdown_retires_paused_backend_after_router_exit() {
+            let (launch, backend, _pause) = launch_with_dead_router().await;
+            let router = launch.owned_router_pid().unwrap();
+            launch.retire_isolated().await.unwrap();
+            assert!(backend.exited(), "retirement returned before backend exit");
+            assert!(!Path::new(&format!("/proc/{router}")).exists());
+        }
+
+        #[tokio::test]
+        async fn shutdown_refuses_to_signal_or_confirm_a_reaped_group() {
+            let (launch, backend, _pause) = launch_with_dead_router().await;
+            launch
+                .child
+                .lock()
+                .await
+                .as_mut()
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
+            let startup = retire_unready_isolated(&launch.child).await.unwrap_err();
+            assert!(matches!(
+                startup.downcast::<crate::lemonade::cpu_chat::CpuChatLaunchError>(),
+                Ok(crate::lemonade::cpu_chat::CpuChatLaunchError::RetirementUnconfirmed(_))
+            ));
+            assert!(launch.retire_isolated().await.is_err());
+            assert!(
+                !backend.exited(),
+                "must not signal after losing the leader anchor"
+            );
+            assert!(!launch.shutdown_complete.load(Ordering::Acquire));
+        }
+
+        #[tokio::test]
+        async fn shutdown_cancels_spawned_router_during_readiness_probe() {
+            let root = tempfile::tempdir().unwrap();
+            let data = root.path().to_path_buf();
+            let in_flight = data.join("live-in-flight");
+            std::fs::write(data.join("stall-live"), "").unwrap();
+            let binary = fake_binary(&data, false, false, None);
+            let port = free_port().await;
+            let cancellation = CancellationToken::new();
+            let token = cancellation.clone();
+            let task = tokio::spawn(async move {
+                EmbeddedLemonade::launch_isolated(binary, data, port, root, &token).await
+            });
+            let router = tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    if let Some(pid) = std::fs::read_to_string(&in_flight)
+                        .ok()
+                        .and_then(|text| text.parse::<u32>().ok())
+                    {
+                        break pid;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("router never accepted the readiness probe");
+            let process = FixtureProcess::open(router);
+            assert!(!process.exited());
+            cancellation.cancel();
+            let result = tokio::time::timeout(Duration::from_secs(3), task)
+                .await
+                .expect("shutdown waited for the readiness timeout")
+                .unwrap();
+            assert!(matches!(
+                result
+                    .err()
+                    .and_then(|e| e.downcast::<InferenceError>().ok()),
+                Some(InferenceError::Cancelled)
+            ));
+            assert!(process.exited());
+            assert!(!Path::new(&format!("/proc/{router}")).exists());
+        }
     }
 
     #[test]
@@ -1170,7 +1465,7 @@ mod tests {
         let child = Arc::new(tokio::sync::Mutex::new(None));
         tokio::time::timeout(Duration::from_secs(5), async {
             let client = async {
-                wait_until_ready(connection.clone(), child).await.unwrap();
+                wait_until_ready(connection.clone(), child, false).await.unwrap();
                 // The ordinary pool must also be clean, even before staged
                 // callers choose the fresh-hop policy.
                 for client in [

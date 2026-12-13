@@ -1,10 +1,6 @@
 //! Staged direct chat for one source-verified Lemonade HTTP/SSE route.
 
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "desktop serving cohort not yet isolated")
-)]
-mod routing;
+pub(in crate::lemonade) mod routing;
 
 use std::{
     sync::{
@@ -88,7 +84,7 @@ impl StagedDirectChat {
                 LemonadeHttpClient::fresh_direct_hop(runtime.connection().clone())?
             }
             #[cfg(test)]
-            DirectTrust::Fixture => provider.client.clone(),
+            DirectTrust::Fixture(_) => provider.client.clone(),
         };
         Ok(Self {
             provider,
@@ -113,7 +109,7 @@ impl StagedDirectChat {
                 Ok(recovered)
             }
             #[cfg(test)]
-            DirectTrust::Fixture => Ok(false),
+            DirectTrust::Fixture(_) => Ok(false),
         }
     }
 
@@ -143,10 +139,6 @@ impl StagedDirectChat {
         self.run(token, None, None, Some(policy)).await
     }
 
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "desktop serving cohort not yet isolated")
-    )]
     fn identity(&self) -> (RouteTarget, ProfileGeneration) {
         (
             RouteTarget {

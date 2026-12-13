@@ -225,6 +225,10 @@ impl Render for AppView {
                 },
             )
             .on_action(cx.listener(|this, _: &OpenLemonadeSetup, _window, cx| {
+                if this.uses_cpu_routing() {
+                    this.open_settings(_window, cx);
+                    return;
+                }
                 this.world_setup = None;
                 this._world_setup_subs.clear();
                 this.setup_open = true;

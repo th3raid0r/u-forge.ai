@@ -34,6 +34,11 @@ pub(crate) struct SettingsView {
     show_expert: bool,
     status: Option<String>,
     routing: Option<RoutingControl>,
+    cpu_status: Option<String>,
+    cpu_routing: Option<(
+        std::sync::Arc<u_forge_core::lemonade::cpu_chat::CpuChat>,
+        tokio::sync::watch::Receiver<u_forge_core::routing_activation::RoutingStatus>,
+    )>,
     _routing_updates: Option<gpui::Task<()>>,
     system_prompt: gpui::Entity<TextFieldView>,
     import_file: gpui::Entity<TextFieldView>,
@@ -141,6 +146,8 @@ impl SettingsView {
             show_expert: false,
             status: None,
             routing,
+            cpu_status: None,
+            cpu_routing: None,
             _routing_updates: routing_updates,
             system_prompt,
             import_file,
@@ -151,6 +158,28 @@ impl SettingsView {
             cpu_model,
             _subscriptions: subscriptions,
         }
+    }
+
+    pub(crate) fn set_cpu_routing(
+        &mut self,
+        session: Option<std::sync::Arc<u_forge_core::lemonade::cpu_chat::CpuChat>>,
+        status: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.cpu_status = Some(status);
+        self.cpu_routing = session.and_then(|session| Some((session.clone(), session.changes()?)));
+        self._routing_updates = self.cpu_routing.as_ref().map(|(_, changes)| {
+            let mut changes = changes.clone();
+            cx.spawn(async move |this, cx| {
+                while changes.changed().await.is_ok() {
+                    let detached = changes.borrow_and_update().phase == RoutingPhase::Detached;
+                    if this.update(cx, |_, cx| cx.notify()).is_err() || detached {
+                        break;
+                    }
+                }
+            })
+        });
+        cx.notify();
     }
 
     fn mark_dirty(&mut self, cx: &mut Context<Self>) {
@@ -209,6 +238,34 @@ fn non_empty(value: &str) -> Option<String> {
 impl Render for SettingsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *UiTheme::get(cx);
+        if let Some(status) = &self.cpu_status {
+            let section = self.cpu_routing.as_ref().and_then(|(session, changes)| {
+                let session = session.clone();
+                let current = changes.borrow().clone();
+                routing::section_for(current, &theme, move |mode| session.request_mode(mode))
+            });
+            let no_session = self.cpu_routing.is_none();
+            let requested = self.draft.manual_routing_preference.map(|mode| match mode {
+                u_forge_core::routing_policy::ManualRoutingPreference::Performance => {
+                    "Requested: Performance"
+                }
+                u_forge_core::routing_policy::ManualRoutingPreference::PowerSaver => {
+                    "Requested: Power saver"
+                }
+            });
+            return div()
+                .id("settings-view")
+                .track_focus(&self.focus)
+                .size_full().p_4().flex().flex_col().gap(px(theme.metrics.space_4))
+                .overflow_y_scroll().bg(theme.colors.app_surface)
+                .text_size(theme.typography.label).text_color(theme.colors.text)
+                .child(div().text_size(theme.typography.body).child("Native CPU routing pilot"))
+                .when(no_session, |el| el.child(status.clone()).children(requested).child("Effective: no qualified route"))
+                .child(crate::app_view::CPU_ROUTING_LIMITATIONS)
+                .child("Ordinary Settings and index rebuild are disabled in this launch. Close the app before editing the profile.")
+                .when_some(section, |el, section| el.child(section))
+                .into_any_element();
+        }
         let handle = cx.weak_entity();
         let active_device = self.active_device().clone();
 
@@ -860,5 +917,6 @@ impl Render for SettingsView {
             ))
             .when_some(self.status.clone(), |settings, status| settings.child(div().text_color(theme.colors.text_muted).child(status)))
             .child(div().flex().justify_end().child(save))
+            .into_any_element()
     }
 }

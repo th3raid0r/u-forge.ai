@@ -132,6 +132,8 @@ pub(crate) struct ChatPanel {
     toolbar_menu_open: bool,
     /// The active chat provider for direct streaming (None until Lemonade is discovered).
     chat_provider: Option<LemonadeChatProvider>,
+    cpu_only: bool,
+    cpu_chat: Option<Arc<u_forge_core::lemonade::cpu_chat::CpuChat>>,
     /// Serializes model/reasoning profile reloads before inference.
     runtime: Option<Arc<LemonadeRuntime>>,
     /// Lemonade applies this mode only after a full profile reload.
@@ -386,6 +388,8 @@ impl ChatPanel {
             model_dropdown_open: false,
             toolbar_menu_open: false,
             chat_provider: None,
+            cpu_only: false,
+            cpu_chat: None,
             runtime: None,
             reasoning_enabled: true,
             reasoning_control: ReasoningControl::Request,
@@ -415,6 +419,64 @@ impl ChatPanel {
         self.zoomed = zoomed;
     }
 
+    pub(crate) fn use_cpu_chat_only(&mut self) {
+        self.cpu_only = true;
+    }
+
+    pub(crate) fn set_cpu_chat(
+        &mut self,
+        chat: Arc<u_forge_core::lemonade::cpu_chat::CpuChat>,
+        config: &u_forge_core::AppConfig,
+    ) {
+        use u_forge_core::lemonade::cpu_chat::{CONTEXT, MODEL};
+        assert!(
+            self.cpu_only
+                && self.runtime.is_none()
+                && self.agent.is_none()
+                && self.chat_provider.is_none()
+        );
+        self.cpu_chat = Some(chat);
+        let sampling = config.chat.cpu.clone();
+        let tokens = sampling
+            .max_tokens
+            .map_or(config.chat.response_reserve, |n| n as usize);
+        self.available_models = vec![AvailableModel {
+            model_id: MODEL.into(),
+            checkpoint: String::new(),
+            recipe: "llamacpp".into(),
+            backend: Some("cpu".into()),
+            load_options: ModelLoadOptions::default(),
+            tool_capable: false,
+            reasoning_capable: false,
+            sampling,
+            effective_limits: Some(EffectiveChatLimits {
+                load_context: Some(CONTEXT),
+                context: CONTEXT,
+                direct_generation: tokens.min(CONTEXT),
+                agent_generation: 0,
+                diagnostics: vec![],
+            }),
+            max_tool_turns: 0,
+            agent_budget: EffectiveAgentBudget {
+                context_tokens: CONTEXT,
+                repeated_call_limit: 0,
+                diagnostics: vec![],
+            },
+        }];
+        self.selected_model_idx = 0;
+        self.connecting = false;
+        self.connect_error =
+            Some("Verified CPU profile · direct chat only (no tools or thinking).".into());
+    }
+
+    fn has_provider(&self) -> bool {
+        if self.cpu_only {
+            self.cpu_chat.is_some()
+        } else {
+            self.chat_provider.is_some() || self.agent.is_some()
+        }
+    }
+
     /// Called from AppView after Lemonade init discovers LLM models.
     pub(crate) fn set_provider(
         &mut self,
@@ -424,6 +486,9 @@ impl ChatPanel {
         runtime: Arc<LemonadeRuntime>,
         reasoning_control: ReasoningControl,
     ) {
+        if self.cpu_only {
+            return;
+        }
         self.available_models = models;
         self.selected_model_idx = preferred_idx;
         self.runtime = Some(runtime_for_provider_refresh(self.runtime.as_ref(), runtime));
@@ -499,7 +564,7 @@ impl ChatPanel {
     /// changes call this eagerly so loading overlaps the user's think time;
     /// the send path still acquires the profile authoritatively before use.
     fn reload_selected_profile(&mut self, cx: &mut Context<Self>) {
-        if self.controls_locked() {
+        if self.cpu_only || self.controls_locked() {
             return;
         }
         let Some(runtime) = self.runtime.clone() else {
@@ -546,11 +611,13 @@ impl ChatPanel {
     /// Called from AppView once the graph, inference queue, and Lemonade URL
     /// are all available. Enables the agent tool-calling path.
     pub(crate) fn set_agent(&mut self, agent: GraphAgent) {
-        self.agent = Some(Arc::new(agent));
+        if !self.cpu_only {
+            self.agent = Some(Arc::new(agent));
+        }
     }
 
     pub(crate) fn begin_capability_initialization(&mut self) {
-        self.capabilities_loading = true;
+        self.capabilities_loading = !self.cpu_only;
     }
 
     pub(crate) fn finish_capability_initialization(&mut self, cx: &mut Context<Self>) {
@@ -728,9 +795,9 @@ impl ChatPanel {
         if self.streaming {
             return;
         }
-        let has_provider = self.chat_provider.is_some() || self.agent.is_some();
+        let has_provider = self.has_provider();
         if !has_provider {
-            if !self.connecting {
+            if !self.connecting && !self.cpu_only {
                 cx.emit(ConnectRequested);
             }
             return;
@@ -810,6 +877,24 @@ impl ChatPanel {
         cancellation: CancellationToken,
         cx: &mut Context<Self>,
     ) {
+        if self.cpu_only {
+            let terminal = match &self.cpu_chat {
+                Some(chat) => {
+                    match chat.start_run(self.direct_request(text, history), cancellation) {
+                        Ok(handle) => {
+                            self.observe_run(handle, cx);
+                            return;
+                        }
+                        Err(error) => ChatRunTerminal::from(Err(
+                            u_forge_core::lemonade::ChatRunError::Interrupted(error),
+                        )),
+                    }
+                }
+                None => ChatRunTerminal::Unavailable,
+            };
+            self.apply_run_event(ChatRunEvent::Terminal(terminal), cx);
+            return; // No legacy or Rig fallback, including retries.
+        }
         let selected = self.available_models.get(self.selected_model_idx);
         let context = ChatRunContext {
             profile: self.runtime.clone().zip(self.selected_runtime_profile()),
@@ -844,6 +929,20 @@ impl ChatPanel {
             return;
         };
         self.observe_run(handle, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn send_cpu_test_message(
+        &mut self,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> ChatRunCompletion {
+        self.input_field
+            .update(cx, |field, cx| field.set_content(text, cx));
+        self.do_send(cx);
+        self.stream_completion
+            .clone()
+            .expect("desktop did not start a chat run")
     }
 
     fn direct_request(&self, text: String, history: Vec<HistoryMessage>) -> ChatRequest {

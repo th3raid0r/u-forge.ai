@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{sync::atomic::AtomicBool, time::Duration};
 
 use futures::poll;
 use serde_json::{Value, json};
@@ -34,7 +34,7 @@ fn fixture_route(
         provider,
         runtime,
         DirectProfile::new(profile).unwrap(),
-        DirectTrust::Fixture,
+        DirectTrust::Fixture(Arc::new(AtomicBool::new(true))),
     )
     .unwrap()
 }

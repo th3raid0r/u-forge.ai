@@ -1,0 +1,260 @@
+#[cfg(target_os = "linux")]
+use std::time::Duration;
+use std::{fs, path::Path};
+
+#[cfg(target_os = "linux")]
+use gpui::Modifiers;
+use gpui::TestAppContext;
+use u_forge_core::{
+    AppConfig, KnowledgeGraph,
+    lemonade::{LemonadeConnection, cpu_chat::MODEL},
+};
+#[cfg(target_os = "linux")]
+use u_forge_core::{
+    ChunkType, EmbeddingSpace, ObjectBuilder, routing_activation::RoutingMode,
+    routing_policy::ManualRoutingPreference,
+};
+
+use super::*;
+use crate::{UiTheme, startup::StartupTimeline, startup_tests::FakeLemonade};
+
+fn profile(root: &Path) -> AppConfig {
+    let path = root.join("u-forge.toml");
+    fs::write(
+        &path,
+        format!(
+            r#"manual_routing_preference = "performance"
+[chat]
+preferred_device = "cpu"
+alpha = 1.0
+[chat.cpu]
+model = "{MODEL}"
+max_tokens = 24
+[chat.gpu]
+model = "Qwen4-35B-A3B-Gufo"
+[embedding]
+high_quality_embedding = true
+gpu_weight = 123
+"#
+        ),
+    )
+    .unwrap();
+    let mut config = AppConfig::load(&path).unwrap();
+    config.storage.db_path = root.join("db");
+    config
+}
+
+fn runtime() -> Arc<tokio::runtime::Runtime> {
+    Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn quit_waiter_preserves_unconfirmed_startup_retirement() {
+    let cancellation = CancellationToken::new();
+    let token = cancellation.clone();
+    let launch = CpuLaunch {
+        cancellation,
+        result: async move {
+            token.cancelled().await;
+            Err(CpuChatLaunchError::retirement_unconfirmed(anyhow::anyhow!(
+                "fixture lost its router anchor"
+            )))
+        }
+        .boxed()
+        .shared(),
+    };
+    let error = launch.shutdown().await.unwrap_err();
+    assert!(matches!(
+        error.downcast::<CpuChatLaunchError>(),
+        Ok(CpuChatLaunchError::RetirementUnconfirmed(source))
+            if source.to_string() == "fixture lost its router anchor"
+    ));
+
+    let launch = CpuLaunch {
+        cancellation: CancellationToken::new(),
+        result: futures::future::ready(Err(CpuChatLaunchError::Unavailable(Arc::new(
+            std::io::Error::other("no cached input"),
+        ))))
+        .boxed()
+        .shared(),
+    };
+    launch.shutdown().await.unwrap();
+}
+
+fn app(
+    config: AppConfig,
+    graph: Arc<KnowledgeGraph>,
+    rt: Arc<tokio::runtime::Runtime>,
+    connection: Option<Arc<LemonadeConnection>>,
+    cx: &mut Context<AppView>,
+) -> AppView {
+    AppView::new_profiled(
+        u_forge_graph_view::build_snapshot(&graph).unwrap(),
+        graph.clone(),
+        graph.get_schema_manager(),
+        config.data.import_file.clone(),
+        config.data.schema_dir.clone(),
+        Arc::new(config),
+        rt,
+        StartupTimeline::default(),
+        connection,
+        cx,
+    )
+}
+
+fn no_legacy(view: &AppView) {
+    assert!(view.state.lemonade_connection.is_none());
+    assert!(view.state.lemonade_catalog.is_none());
+    assert!(view.state.embedded_lemonade.is_none());
+    assert!(view.state.inference_queue.is_none());
+    assert!(view.state.hq_queue.is_none());
+    assert!(!view.setup_open);
+}
+
+#[gpui::test]
+fn opted_profile_rejects_external_without_even_discovering_it(cx: &mut TestAppContext) {
+    cx.update(UiTheme::init);
+    let root = tempfile::tempdir().unwrap();
+    let config = profile(root.path());
+    let graph = Arc::new(KnowledgeGraph::with_storage_config(&config.storage).unwrap());
+    let external = FakeLemonade::configured();
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        app(
+            config,
+            graph,
+            runtime(),
+            Some(external.management_connection()),
+            cx,
+        )
+    });
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            no_legacy(view);
+            assert!(view.cpu_launch.is_none());
+            assert!(view.cpu_status.contains("external"));
+            view.open_settings(window, cx);
+            view.reconfigure_lemonade(cx);
+            view.do_refresh_lemonade_setup(true, cx);
+            view.do_init_lemonade(cx);
+            no_legacy(view);
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("settings-inference-routing").is_none());
+    assert!(!external.saw_any_request());
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+#[ignore = "run make test-desktop-cpu-chat with verified cached artifacts"]
+fn desktop_native_cpu_chat_settings_and_search(cx: &mut TestAppContext) {
+    // The real Tokio worker and file/socket I/O wake the GPUI test dispatcher.
+    // Keep the normal deterministic restriction in all graph-only tests.
+    cx.background_executor.allow_parking();
+    cx.update(UiTheme::init);
+    let root = tempfile::tempdir().unwrap();
+    let config = profile(root.path());
+    let config_path = config.source_path.clone().unwrap();
+    let graph = Arc::new(KnowledgeGraph::with_storage_config(&config.storage).unwrap());
+    let id = ObjectBuilder::location("Harbor".into())
+        .add_to_graph(&graph)
+        .unwrap();
+    let chunk = graph
+        .add_text_chunk(id, "Secret tidebeacon".into(), ChunkType::UserNote)
+        .unwrap()[0];
+    let vector = vec![1.0; config.storage.embedding_dimensions];
+    let space = EmbeddingSpace {
+        model: "prior standard lane".into(),
+        checkpoint_revision: "fixture:v1".into(),
+        preprocessing: "literal:v1".into(),
+        output_transform: "f32:v1".into(),
+        implementation: "constant:v1".into(),
+        dimensions: vector.len(),
+    };
+    graph
+        .upsert_chunk_embedding(&space, chunk, &vector)
+        .unwrap();
+    let rt = runtime();
+    let (view, cx) = cx.add_window_view(|_, cx| app(config, graph.clone(), rt.clone(), None, cx));
+    let launch = view.read_with(cx, |view, _| {
+        view.cpu_launch.as_ref().unwrap().result.clone()
+    });
+    let serving = rt.block_on(launch).unwrap();
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            no_legacy(view);
+            assert!(Arc::ptr_eq(&serving, view.cpu_chat.as_ref().unwrap()));
+            view.open_settings(window, cx);
+        })
+    });
+    cx.run_until_parked();
+    let bounds = cx
+        .debug_bounds("settings-routing-saver")
+        .expect("live Settings routing button");
+    cx.simulate_click(bounds.center(), Modifiers::none());
+    let mut changes = serving.changes().unwrap();
+    rt.block_on(async {
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            changes.wait_for(|status| {
+                status
+                    .effective()
+                    .is_some_and(|active| active.mode == RoutingMode::PowerSaver)
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    });
+    let saved = AppConfig::load(&config_path).unwrap();
+    assert_eq!(
+        saved.manual_routing_preference,
+        Some(ManualRoutingPreference::PowerSaver)
+    );
+    assert_eq!(saved.chat.gpu.model.as_deref(), Some("Qwen4-35B-A3B-Gufo"));
+    assert_eq!(saved.chat.alpha, 1.0);
+    assert_eq!(saved.embedding.gpu_weight, 123);
+
+    let completion = view.update(cx, |view, cx| {
+        view.close_settings_now(cx);
+        view.chat_panel
+            .update(cx, |chat, cx| chat.send_cpu_test_message("Say hello.", cx))
+    });
+    let result = rt.block_on(completion);
+    assert!(
+        matches!(result, Ok(None)),
+        "production send did not complete: {result:?}"
+    );
+    let panel = view.read_with(cx, |view, _| view.search_panel.clone());
+    panel.update(cx, |panel, cx| panel.submit_test_query("tidebeacon", cx));
+    cx.run_until_parked();
+    assert!(panel.read_with(cx, |panel, _| panel.has_test_result(id)));
+    assert!(
+        graph
+            .search_chunks_semantic(&space, &vector, 5)
+            .unwrap()
+            .iter()
+            .any(|hit| hit.0 == chunk)
+    );
+    view.update(cx, |view, cx| {
+        view.join_chat_for_exit(cx);
+        view.shutdown_for_exit();
+        no_legacy(view);
+    });
+    assert!(
+        serving
+            .start_run(
+                u_forge_core::lemonade::ChatRequest::new(vec![]),
+                CancellationToken::new()
+            )
+            .is_err()
+    );
+    assert!(serving.changes().is_none());
+}

@@ -1,11 +1,10 @@
-# Manual inference routing — staged resolver and desktop control
+# Manual inference routing — native CPU desktop pilot
 
-The [#114] resolver, session Settings control and activation gate are staged.
-Production startup still uses existing routing and does not attach the control.
-The native CPU controller below exercises the actual handoff on a private
-owned runtime. There is no Setup control, supported manual-routing
-configuration, default cutover, or OS integration. The two manual modes are
-route preferences, not measured energy or throughput.
+The [#114] resolver and first-send gate serve one explicitly opted-in desktop
+cohort: private native CPU direct chat. Without the opt-in, startup and
+Settings use existing routing, including configured Gufo/GPU/XDNA, Rig and
+external Lemonade. There is no broad cutover, Setup control, or OS integration.
+The two manual modes are route preferences, not measured energy or throughput.
 
 ## Resolver boundary
 
@@ -51,36 +50,77 @@ deferred result leaves vector identity and stored coverage alone; it is not
 an indexing failure and does not request a rebuild or model substitution.
 Ordinary compatible CPU work must continue when no eligible NPU exists.
 
-## Prospective configuration and rollback fixtures
+## Desktop opt-in and rollback
 
-The proposed top-level `manual_routing_preference` value (`performance` or
-`power_saver`) is exercised only in disposable migration fixtures. It is not a
-supported profile key: the strict `AppConfig` loader rejects it, and first-run
-setup and Settings do not seed or expose it. Leave real profiles unchanged.
-Existing routing remains Legacy; at future cutover, absence must still mean
-Legacy, without inferring a preference from older settings.
+The supported profile is x86-64 Linux, with a regular XDG `u-forge.toml` and
+one exact local model. Close the app first. Add the top-level mode before
+any table headers and edit the existing `[chat]` and `[chat.cpu]` tables:
 
-The fixture editor works on existing regular files. Rollback removes the
-proposed key while retaining the **values** of unrelated fields, including
-pins, lane restrictions, and weights. It is not a byte-for-byte restore:
-`toml_edit` can normalize CRLF to LF, add a missing final newline, and drop
-comments attached to the removed key (both preceding and inline). Unknown
-fields remain in the document but are still rejected by the live loader.
-Any future release that persists the key must remove it before returning the
-profile to a binary whose strict loader does not recognize it.
+```toml
+manual_routing_preference = "performance" # or "power_saver"
 
-## Desktop staging boundary
+[chat]
+preferred_device = "cpu"
+reasoning_control = "request" # default; reload-based reasoning is not supported
 
-The staged **Inference routing** selector shows Existing preference (Legacy),
-Performance, and Power saver for one named operation. Requests affect the
-session only and do not participate in Save Settings, Setup, or TOML. Settings
-shows requested and effective modes, the selected route (not model readiness),
-and compatible fallback, unavailable, deferred, and unconfirmed states. Without
-an attached `RoutingControl` the section is absent. During a switch, an
-incumbent is labeled previous or draining, not effective or selected. Legacy
-can have no eligible selection even when eligible candidates exist; it does
-not fall back to a manual preference. Existing profile restrictions, pins,
-and Legacy weights are untouched.
+[chat.cpu]
+model = "Gemma-4-E4B-it-GGUF"
+```
+
+Use only if choosing this CPU pin and device is intentional; do not change
+other profiles to match the pilot. Existing settings and pins on other devices
+are not migrated, overridden, or used to select a substitute. The verified
+load options are context 2048, ubatch 128, `--threads 4 --parallel 1` and no
+custom batch size. Conflicting load options, unsupported platforms, an
+explicit `LEMONADE_URL`, missing inputs or failed activation leave the pilot
+unavailable without contacting or falling back to the ordinary runtime.
+
+Supply **already cached** inputs in `$XDG_CACHE_HOME/u-forge/cpu-routing-inputs`
+(fallback `~/.cache/u-forge/cpu-routing-inputs`):
+
+| Relative entry | Input |
+| --- | --- |
+| `lemond`, `resources/defaults.json`, `resources/backend_versions.json` | Unmodified Lemonade 2026.50.10 Linux Ubuntu x64 embeddable release files |
+| `cpu/` | Extracted llama.cpp b12973 Ubuntu x64 CPU release |
+| `gemma-4-E4B-it-Q4_K_M.gguf` | Text weights, `unsloth/gemma-4-E4B-it-GGUF` revision `bfc15c382204943c3a8fff0c750b94ae2364d7a3` |
+
+Inputs are read-only sources. Startup copies and verifies only the required
+files in a fresh private directory, constructs its own offline config/catalog
+without downloads or shared credentials, and attests the owned listener and
+native child. It does not borrow the packaged runtime, ordinary cache or
+existing host service. No visual projector, other model, or raw endpoint is
+part of this session.
+
+The live **Inference routing** selector is exposed only after admitted
+activation. It shows requested and effective modes and reports previous/draining
+policy, unavailable or unconfirmed state, and save errors. Both modes select
+the same exact CPU profile in this cohort. A change revokes a preparation that
+has not sent; after first send it waits for trusted drain and coalesces to the
+latest request. The owner stages only this TOML key and revalidates the router
+immediately before the atomic replacement. Evidence lost before that check
+leaves the profile alone. If rename commits but the router is lost by the
+post-save check, Settings reports the saved mode for restart without making
+it effective for the current session. A file-save rejection leaves the
+incumbent policy available only if the router evidence is still valid.
+
+u-forge profile writers take an advisory lock on the same `u-forge.toml.lock`
+sidecar before reading and replacing `u-forge.toml`; the lock file stays in
+place across writes. A busy sidecar rejects the routing save immediately;
+retry the mode change when the other writer is done. Requests and retirement do
+not wait for staging, and a request superseded or detached by the final check
+is not renamed. The writer compares the observed contents with its session
+snapshot again after staging the replacement. This is not a filesystem
+compare-and-swap: editors or older binaries that ignore the lock can still
+write between the final comparison and rename. Close the app before manually
+editing the profile; do not delete the sidecar while writers might be using it.
+
+**Remove opt-in on restart** atomically removes the key after the boundary.
+Settings confirms ordinary routing for the next restart separately from the
+admitted CPU route still serving this launch. If qualification failed, close
+the app and remove the key from TOML before restarting. Remove it before
+downgrading to a binary that does not recognize it. Removal preserves unrelated values (including
+pins, lane policies and weights) but can normalize formatting and remove
+comments attached to the key. No opt-in means Legacy, not Performance.
 
 ### Handoff to the admitted consumer
 
@@ -120,12 +160,11 @@ and Legacy weights are untouched.
    trying to prepare. Then wait on `changed()` only if blocked and recheck in
    a loop. Release (including ordinary completion and coalescence back to the
    incumbent) sends a new watch version even if the presentation is unchanged.
-5. Only once the above is true, pass `Some(consumer.control())` to
-   `SettingsView::new` in `AppView::open_settings`. Existing startup passes
-   `None`. The serving owner must outlive Settings and retiring it detaches the
-   control; wire a fresh view association if a new owner is admitted. Do not
-   expand one operation's selector to imply app-wide routing. A future shared
-   selector needs to switch all of its scopes under the same safe boundary.
+5. Only once the above is true, attach Settings to the actual serving owner.
+   The CPU pilot exposes status and a typed request method, not a setter that
+   bypasses persistence. The owner outlives Settings and retirement detaches
+   it. Do not expand one operation's selector to imply app-wide routing.
+   A future shared selector must switch all of its scopes safely.
 
 ### First possibly-sent boundary for the staged adapter
 
@@ -168,53 +207,34 @@ GPU-only work stays deferred in Saver pending an explicit decision, including
 an explicit GPU pin. Background HQ deferral is not a failed write. Keep existing
 vectors, and when HQ writes are allowed again, schedule only missing compatible
 work. Foreground HQ query deferral skips that stage independently; the existence
-of an HQ index does not authorize a GPU query. This slice does not reschedule
-any real work or validate persistence across a restart.
+of an HQ index does not authorize a GPU query. These HQ behaviors remain
+policy design, not pilot capabilities.
 
 ## Native CPU controller and desktop cutover blockers
 
-The private `OwnedChatRouting` controller binds one exact native CPU profile,
-qualifies it through admitted activation, and only then offers a session
-control. Warm and cold streams use the same gate; mode changes during a stream
-coalesce until trusted completion. Legacy rollback is still admitted and
-keeps the exact model/profile. This is exercised in the real pinned owned
-fixture, including a pending mode change with a request observed at the paused
-CPU child and a return to the same resident child after drain. Loopback tests
-also force a stale first **load**, a wrong generation before a warm first
-**chat** send, a mismatched load acknowledgement, and an unconfirmed terminal.
-This is activation and transition evidence, not qualification of a mode's
-accelerator preferences against the full candidate set.
+The desktop branches **before** ordinary discovery or provisioning. The
+private launcher escapes only as typed `CpuChat` operations; no connection,
+queue, management client or mutable residency handle is available to desktop
+callers. The fixed model is displayed only after verification; a picker/reload
+or thinking switch is unavailable. Send and retry both use the same admitted
+controller and do not fall through on busy, cancellation or error. On quit,
+stop new work, join the UI run, then let admitted transport release its profile
+guard through drain (or fence) before confirming exact native tree retirement.
+There is no generic HTTP unload/shutdown or automatic retry after a fence.
 
-The **desktop control stays off**. On the existing serving connection every
-row below needs migration or explicit exclusion **before** the first model
-request in an opted-in startup. Checking that no embedding workers were
-selected, or removing the queue from one view, is not a cohort boundary.
-
-| Desktop path | Remaining requirement |
+| Outside this cohort | What the desktop does |
 | --- | --- |
-| `app_view/lemonade.rs`: `do_init_lemonade`, `apply_lemonade_metadata`, `activate_lemonade_capabilities` | Metadata currently publishes direct chat before capability setup, configures capacity and starts managed baseline provisioning. Standard embedding factory probes and HQ construction can load eagerly; rerank registers on the same connection. An isolated pilot must bypass these constructors (not merely hide their controls); wider cutover needs admitted setup and #146 embedding integration. |
-| `chat_panel.rs`: `reload_selected_profile`, `start_send_with_text`, retry | Legacy picker/reasoning activation uses `runtime.activate`. Direct streaming uses `LemonadeChatProvider::start_run`; tool-capable chat prioritizes `GraphAgent` and can invoke embedding/reranking inside the turn. Replace or explicitly exclude these routes, with no fallthrough when the admitted controller refuses a request. The existing Gufo/GPU/XDNA and external paths are not qualified by the CPU profile. |
-| `app_view/lemonade.rs`: Recheck, provisioning/download and prerequisite activation; `app_view/mod.rs`: Settings save/rebuild; `app_view/state.rs`: queue replacement | These paths retain/share the normal connection and can build additional providers while old handles exist in search, indexing and Rig. Generation checks on UI results are not drain of those tasks. A restart-only pilot needs a private launch before any such handle exists, or a wired retirement proof for every legacy operation. |
-| `app_view/mod.rs`: window shutdown; `EmbeddedLemonade::shutdown` | Generic owned shutdown can send unload on the ordinary connection. An admitted pilot cannot run that HTTP cleanup around a fence. Use exact owned teardown when supported; no recovery from ambiguous activation has been qualified. |
-| `u-forge-core`: optional generation, STT and TTS queue providers | The current desktop queue builder does not register these; do not hand a pilot connection to the factory or queued workers that implement them. Preserve the existing unqualified behavior elsewhere. |
+| Legacy discovery, setup/load/probe, downloads, external management, capacity changes | Never constructed for an opted launch. Lemonade Setup points to the pilot status instead. Ordinary Settings save and vector reset are not available. |
+| Model switches, reasoning reload, Rig, speech, other model families including Gufo | Not selectable or dispatched in the pilot. Legacy behavior is unchanged outside it. |
+| Standard/HQ backfill and query, rerank | No inference queues; Best Match uses FTS even on previously semantic-only profiles. Graph data and vector identity/coverage are untouched by route changes. #146 attests an embedding transport, not a desktop mode-switch boundary for startup, query and writes. |
 
-An isolated profile would need an explicit pre-start choice and private
-cache-only launch with no shared credential or general management/queue
-handle. It must state exclusions up front (including semantic retrieval,
-reranking, Rig and picker mutations if not mediated), preserve graph/FTS and
-stored vectors, and stay unavailable rather than borrow the Legacy launch.
-Do not use a develop/test flag that attaches Settings to the regular shared
-runtime. #146 provides the embedding-side transport and trust work separately.
-
-There is no production mode save or supported key in this draft. Before adding
-one, the owning app path must arbitrate mode selection and persistence with
-ordinary Settings, Setup and startup initialization, commit only a supported
-explicit selection at the safe boundary, and preserve profile pins and unrelated
-TOML. Write failure must leave both the saved preference and dispatch selection
-unchanged, with a surfaced error; restart must requalify (not fall through on
-failed eligibility). Support removing the key atomically without touching lane
-settings or stored vectors. The existing disposable TOML fixtures demonstrate
-editor/rollback behavior, not that production transaction.
+The proof exercises a pending change with an actual request observed at the
+paused native CPU child and reuse of that child after drain, along with saved
+restart and rollback. Loopback tests force a stale first **load**, wrong
+profile generation at first warm **chat**, mismatched acknowledgement and an
+unconfirmed terminal. See [BUILD.md](../BUILD.md) for the cached desktop and
+staged adapter proofs. This is not measured overlap, power, accelerator or
+app-wide routing evidence.
 
 ## Integration and release gates
 

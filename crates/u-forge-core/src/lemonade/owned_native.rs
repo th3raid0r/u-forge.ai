@@ -317,7 +317,7 @@ impl BackendProof {
     }
 }
 
-fn cpu_members() -> impl Iterator<Item = (&'static str, &'static str)> {
+pub(super) fn cpu_members() -> impl Iterator<Item = (&'static str, &'static str)> {
     CPU_MEMBERS
         .lines()
         .map(|line| line.split_once("  ").expect("built-in CPU hash manifest"))

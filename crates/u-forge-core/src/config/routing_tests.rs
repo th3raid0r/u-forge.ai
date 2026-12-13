@@ -1,5 +1,4 @@
-//! Prospective configuration migration on disposable fixtures only. The live
-//! profile schema and Settings do not own this key until routing can honor it.
+//! Profile compatibility and rollback fixtures for the typed CPU pilot opt-in.
 
 use std::io::Write as _;
 
@@ -28,8 +27,8 @@ fn staged_document(text: &str) -> Result<(Option<ManualRoutingPreference>, toml:
     Ok((preference, document))
 }
 
-// Exercise a prospective atomic edit/rollback without accepting the staged
-// key in AppConfig. The guarantee is semantic retention of unrelated TOML;
+// Exercise atomic edit/rollback on fixtures that may include unknown keys.
+// The guarantee is semantic retention of unrelated TOML;
 // document rendering can normalize formatting and remove key-attached decor.
 fn edit_fixture(path: &Path, preference: Option<ManualRoutingPreference>) -> Result<()> {
     use toml_edit::{DocumentMut, Item, Value};
@@ -77,25 +76,21 @@ fn edit_fixture(path: &Path, preference: Option<ManualRoutingPreference>) -> Res
 }
 
 #[test]
-fn live_config_rejects_unimplemented_manual_routing_modes() {
-    for mode in ["performance", "power_saver"] {
-        let (_dir, path) = profile(&format!("{KEY} = '{mode}'\n{CUSTOM}"));
-        let error = AppConfig::load(&path).unwrap_err().to_string();
-        assert!(
-            error.contains("unknown field") && error.contains(KEY),
-            "{error}"
-        );
-    }
-}
-
-#[test]
-fn only_prospective_fixture_decoder_accepts_typed_opt_in() {
+fn live_config_accepts_only_typed_opt_in() {
     for (value, expected) in [("performance", Performance), ("power_saver", PowerSaver)] {
         let source = format!("{KEY} = '{value}'\n{CUSTOM}");
+        let (_dir, path) = profile(&source);
+        assert_eq!(
+            AppConfig::load(&path).unwrap().manual_routing_preference,
+            Some(expected)
+        );
         assert_eq!(staged_document(&source).unwrap().0, Some(expected));
     }
     for unsupported in ["'follow_system'", "'legacy'", "true"] {
-        assert!(staged_document(&format!("{KEY} = {unsupported}\n{CUSTOM}")).is_err());
+        let source = format!("{KEY} = {unsupported}\n{CUSTOM}");
+        let (_dir, path) = profile(&source);
+        assert!(AppConfig::load(&path).is_err());
+        assert!(staged_document(&source).is_err());
     }
 }
 

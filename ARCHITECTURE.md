@@ -169,8 +169,13 @@ supplies only server-exclusive claims. Bulk embedding producers share one
 submission slot across lanes and queue generations; the [fabric admission
 boundary](docs/fabric-admission.md) separately stages the shared owner for
 physical execution and recovery. Existing workers do not use that owner yet.
-The [staged manual routing policy](docs/manual-routing-policy.md) ranks
-eligible targets without activating new desktop or runtime routing.
+The [manual routing policy](docs/manual-routing-policy.md) ranks eligible
+targets. One explicit XDG profile opt-in uses it for isolated native CPU
+direct chat. That startup path owns an offline private runtime and never
+publishes a general connection, capability queue or Rig agent. Its Settings
+changes cross the same first-send gate as chat and persist at trusted drain;
+keyword search stays independent of the pilot. Default profiles use the
+ordinary selection flow above.
 
 **`already_loaded`:** catalog IDs are only a warm-start optimization. LLM requests acquire a runtime lease, compare their effective loaded profile against live health, and reload when live state differs. The lease remains held through direct stream completion or the complete Rig tool loop.
 

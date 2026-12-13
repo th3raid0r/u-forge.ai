@@ -49,6 +49,38 @@ fn admit_for_test(prepared: PreparedRoute, target_id: &str) -> PossiblySentRoute
 }
 
 #[test]
+fn a_late_rename_updates_saved_intent_without_reopening_an_unsaved_incumbent() {
+    let driver = RoutingActivation::for_persistent_chat(RoutingMode::Performance);
+    driver.settle(|| Ok(cpu_and_gpu()));
+    let control = driver.control();
+    control.request(RoutingMode::PowerSaver);
+    assert_eq!(
+        driver.begin_persistent_change(),
+        Some((RoutingMode::PowerSaver, true))
+    );
+    control.request(RoutingMode::Legacy);
+    driver.settle_persistent_change(RoutingMode::PowerSaver, Ok(cpu_and_gpu()), Some(Ok(())));
+    assert_eq!(control.status().requested, RoutingMode::Legacy);
+    assert_eq!(control.status().saved_mode(), Some(RoutingMode::PowerSaver));
+    assert_eq!(control.status().phase, RoutingPhase::Pending);
+
+    control.request(RoutingMode::Performance);
+    assert_eq!(
+        driver.try_prepare(None).err(),
+        Some(DispatchBlocked::Switching)
+    );
+    assert_eq!(
+        driver.begin_persistent_change(),
+        Some((RoutingMode::Performance, true))
+    );
+    driver.settle_persistent_change(RoutingMode::Performance, Ok(cpu_and_gpu()), Some(Ok(())));
+    assert_eq!(
+        control.status().effective().unwrap().mode,
+        RoutingMode::Performance
+    );
+}
+
+#[test]
 fn a_batch_or_stream_holds_the_old_route_then_applies_one_latest_request() {
     for operation in [RoutingOperation::StandardEmbedding, RoutingOperation::Chat] {
         let driver = RoutingActivation::for_admitted_operation(operation);

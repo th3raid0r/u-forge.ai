@@ -17,17 +17,32 @@ const CHOICES: [(RoutingMode, &str); 3] = [
 ];
 
 pub(super) fn section(control: &RoutingControl, theme: &UiTheme) -> Option<impl IntoElement> {
-    let status = control.status();
+    let control = control.clone();
+    section_for(control.status(), theme, move |mode| control.request(mode))
+}
+
+pub(super) fn section_for(
+    status: RoutingStatus,
+    theme: &UiTheme,
+    request: impl Fn(RoutingMode) + Clone + 'static,
+) -> Option<impl IntoElement> {
     if status.phase == RoutingPhase::Detached {
         return None;
     }
+    let saved_mode = status.saved_mode();
+    let persistent = saved_mode.is_some();
     let buttons = CHOICES.map(|(mode, id)| {
-        let control = control.clone();
+        let request = request.clone();
+        let label = if persistent && mode == RoutingMode::Legacy {
+            "Remove opt-in on restart"
+        } else {
+            mode_label(mode)
+        };
         div().debug_selector(move || id.to_owned()).child(
-            Button::new(id, mode_label(mode))
+            Button::new(id, label)
                 .selected(status.requested == mode)
                 .disabled(!status.accepts_requests())
-                .on_click(move |_, _, _| control.request(mode)),
+                .on_click(move |_, _, _| request(mode)),
         )
     });
     Some(
@@ -42,10 +57,11 @@ pub(super) fn section(control: &RoutingControl, theme: &UiTheme) -> Option<impl 
                     .text_size(theme.typography.body)
                     .child("Inference routing"),
             )
-            .child(div().text_color(theme.colors.text_muted).child(format!(
-                "{} only · changes apply for this session, without Save Settings.",
-                operation_label(status.operation),
-            )))
+            .child(div().text_color(theme.colors.text_muted).child(if persistent {
+                "Chat only · changes save automatically after active work drains. Both modes select the same verified CPU profile. Removing the opt-in restores ordinary routing only after restart.".to_string()
+            } else {
+                format!("{} only · changes apply for this session, without Save Settings.", operation_label(status.operation))
+            }))
             .child(
                 div()
                     .flex()
@@ -54,7 +70,7 @@ pub(super) fn section(control: &RoutingControl, theme: &UiTheme) -> Option<impl 
                     .children(buttons),
             )
             .children(
-                status_lines(&status)
+                status_lines(&status, saved_mode)
                     .into_iter()
                     .map(|line| div().child(line)),
             )
@@ -92,10 +108,25 @@ fn route_label(class: RouteClass) -> &'static str {
     }
 }
 
-fn status_lines(status: &RoutingStatus) -> Vec<String> {
-    let mut lines = vec![format!("Requested: {}", mode_label(status.requested))];
+fn status_lines(status: &RoutingStatus, saved_mode: Option<RoutingMode>) -> Vec<String> {
+    let persistent = saved_mode.is_some();
+    let requested = if persistent && status.requested == RoutingMode::Legacy {
+        "Remove opt-in on restart"
+    } else {
+        mode_label(status.requested)
+    };
+    let mut lines = vec![format!("Requested: {requested}")];
+    if saved_mode == Some(RoutingMode::Legacy) {
+        lines.push("Saved for restart: ordinary routing (opt-in removed).".into());
+    } else if let Some(saved) = saved_mode.filter(|_| status.effective().is_none()) {
+        lines.push(format!("Saved for restart: {}.", mode_label(saved)));
+    }
     if let Some(effective) = status.effective() {
-        lines.push(format!("Effective: {}", mode_label(effective.mode)));
+        if persistent && effective.mode == RoutingMode::Legacy {
+            lines.push("Current session: admitted CPU chat.".into());
+        } else {
+            lines.push(format!("Effective: {}", mode_label(effective.mode)));
+        }
         match &effective.route {
             ActiveRoute::Available { target, reason } => {
                 lines.push(format!(
@@ -151,7 +182,12 @@ fn status_lines(status: &RoutingStatus) -> Vec<String> {
         } else {
             ("Previous policy", "Previous route")
         };
-        lines.push(format!("{mode}: {}", mode_label(previous.mode)));
+        let previous_label = if persistent && previous.mode == RoutingMode::Legacy {
+            "Admitted CPU chat"
+        } else {
+            mode_label(previous.mode)
+        };
+        lines.push(format!("{mode}: {previous_label}"));
         if let ActiveRoute::Available { target, .. } = &previous.route {
             lines.push(format!(
                 "{route}: {} · {}",
@@ -166,6 +202,9 @@ fn status_lines(status: &RoutingStatus) -> Vec<String> {
         RoutingPhase::Effective | RoutingPhase::Detached => None,
         RoutingPhase::Draining => Some("Waiting for the active batch or stream to finish."),
         RoutingPhase::Pending => Some("Waiting to revalidate and switch routes."),
+        RoutingPhase::RevalidationFailed if persistent => Some(
+            "Native CPU routing is unavailable. No route will start. Select a mode to retry or restart to requalify.",
+        ),
         RoutingPhase::RevalidationFailed => {
             Some("Could not revalidate routing. No route will start. Select a mode to retry.")
         }
@@ -174,6 +213,7 @@ fn status_lines(status: &RoutingStatus) -> Vec<String> {
         }
     };
     lines.extend(transition.map(str::to_owned));
+    lines.extend(status.save_error.clone());
     lines
 }
 

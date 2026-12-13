@@ -313,7 +313,9 @@ impl Render for ChatPanel {
             .get(self.selected_model_idx)
             .is_some_and(|model| model.reasoning_capable);
         let reasoning_enabled = self.reasoning_enabled && reasoning_capable;
-        let has_provider = self.chat_provider.is_some() || self.agent.is_some();
+        let has_provider = self.has_provider();
+        let can_pick_model = has_provider && !self.cpu_only;
+        let cpu_only = self.cpu_only;
         let model_label = self.selected_model_label();
         let history_dropdown_open = self.history_dropdown_open;
         let history_label = self.session_title();
@@ -615,12 +617,12 @@ impl Render for ChatPanel {
                                         .h(theme.metrics.control_height)
                                         .px_2()
                                         .text_sm()
-                                        .text_color(if controls_locked || !has_provider {
+                                        .text_color(if controls_locked || !can_pick_model {
                                             rgba(0x6c7086ff)
                                         } else {
                                             rgba(0xcdd6f4ff)
                                         })
-                                        .when(!controls_locked && has_provider, |item| {
+                                        .when(!controls_locked && can_pick_model, |item| {
                                             item.cursor_pointer()
                                                 .hover(|style| style.bg(rgba(0x45475a88)))
                                                 .on_mouse_down(
@@ -635,7 +637,7 @@ impl Render for ChatPanel {
                                         .child(Icon::new(
                                             IconName::Refresh,
                                             IconSize::Medium,
-                                            if controls_locked || !has_provider {
+                                            if controls_locked || !can_pick_model {
                                                 rgba(0x6c7086ff)
                                             } else {
                                                 rgba(0xa6adc8ff)
@@ -643,6 +645,8 @@ impl Render for ChatPanel {
                                         ))
                                         .child(if profile_reloading {
                                             "Reloading model…"
+                                        } else if cpu_only {
+                                            "CPU profile fixed for this launch"
                                         } else {
                                             "Reload selected model"
                                         }),
@@ -818,6 +822,7 @@ impl Render for ChatPanel {
                                 #[derive(Clone, Copy)]
                                 enum BtnState {
                                     Connect,
+                                    Unavailable,
                                     Connecting,
                                     Reloading,
                                     Send,
@@ -829,6 +834,8 @@ impl Render for ChatPanel {
                                     BtnState::Reloading
                                 } else if connecting {
                                     BtnState::Connecting
+                                } else if !has_provider && cpu_only {
+                                    BtnState::Unavailable
                                 } else if !has_provider {
                                     BtnState::Connect
                                 } else {
@@ -837,6 +844,9 @@ impl Render for ChatPanel {
                                 let (label, bg, fg) = match btn_state {
                                     BtnState::Connect => {
                                         ("Connect", rgb(0xf9e2af_u32), rgba(0x1e1e2eff_u32))
+                                    }
+                                    BtnState::Unavailable => {
+                                        ("Unavailable", rgb(0x45475a_u32), rgba(0x6c7086ff_u32))
                                     }
                                     BtnState::Connecting => {
                                         ("Connecting…", rgb(0x45475a_u32), rgba(0x6c7086ff_u32))
@@ -873,6 +883,9 @@ impl Render for ChatPanel {
                                     .cursor_pointer()
                                     .tooltip(Tooltip::text(match btn_state {
                                         BtnState::Connect => "Connect the Assistant",
+                                        BtnState::Unavailable => {
+                                            "Restart to requalify native CPU chat"
+                                        }
                                         BtnState::Connecting => "Connecting the Assistant",
                                         BtnState::Reloading => "Loading the selected model",
                                         BtnState::Send => "Send message",
@@ -884,7 +897,9 @@ impl Render for ChatPanel {
                                             move |this, _: &MouseDownEvent, _window, cx| {
                                                 match btn_state {
                                                     BtnState::Connect => cx.emit(ConnectRequested),
-                                                    BtnState::Connecting | BtnState::Reloading => {}
+                                                    BtnState::Unavailable
+                                                    | BtnState::Connecting
+                                                    | BtnState::Reloading => {}
                                                     BtnState::Send => this.do_send(cx),
                                                     BtnState::Stop => this.stop_stream(cx),
                                                 }
@@ -957,7 +972,7 @@ impl Render for ChatPanel {
                                             } else {
                                                 rgba(0x6c7086ff)
                                             })
-                                            .when(!controls_locked && has_provider, |toggle| {
+                                            .when(!controls_locked && can_pick_model, |toggle| {
                                                 toggle.cursor_pointer().on_mouse_down(
                                                     MouseButton::Left,
                                                     cx.listener(
@@ -1000,7 +1015,9 @@ impl Render for ChatPanel {
                                             } else {
                                                 rgba(0x6c7086ff)
                                             })
-                                            .tooltip(Tooltip::text(if !reasoning_capable {
+                                            .tooltip(Tooltip::text(if cpu_only {
+                                                "Thinking is unavailable in native CPU chat"
+                                            } else if !reasoning_capable {
                                                 "Thinking follows this model's default"
                                             } else if reasoning_enabled {
                                                 "Disable thinking"
