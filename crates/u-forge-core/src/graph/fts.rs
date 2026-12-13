@@ -104,6 +104,16 @@ impl KnowledgeGraphStorage {
         embeddings: impl IntoIterator<Item = (ChunkId, &'a [f32])>,
         cancellation: Option<&CancellationToken>,
     ) -> Result<()> {
+        self.publish_backfill_embeddings(access, embeddings, cancellation, None)
+    }
+
+    pub(crate) fn publish_backfill_embeddings<'a>(
+        &self,
+        access: &EmbeddingLaneAccess,
+        embeddings: impl IntoIterator<Item = (ChunkId, &'a [f32])>,
+        cancellation: Option<&CancellationToken>,
+        complete_standard: Option<&EmbeddingLaneAccess>,
+    ) -> Result<()> {
         let mut rows = embeddings.into_iter().peekable();
         if rows.peek().is_none() {
             return Ok(());
@@ -119,6 +129,13 @@ impl KnowledgeGraphStorage {
             Ok(())
         };
         check_cancelled()?;
+        if let Some(standard) = complete_standard {
+            anyhow::ensure!(
+                self.validate_embedding_access(&tx, standard)?,
+                "The standard embedding binding is no longer available"
+            );
+            self.require_complete_standard_coverage(&tx)?;
+        }
         if !self.validate_embedding_access(&tx, access)? {
             descriptor.bind(&tx, &access.space)?;
         }

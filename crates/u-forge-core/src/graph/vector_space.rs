@@ -139,6 +139,41 @@ impl KnowledgeGraphStorage {
         })
     }
 
+    /// Capture the typed standard lane and its generation before HQ backfill
+    /// inference. Unlike per-node writes, a sweep depends on full coverage.
+    pub(crate) fn prepare_standard_backfill_dependency(&self) -> Result<EmbeddingLaneAccess> {
+        let lane = VectorLane::Standard;
+        let descriptor = self.vector_lane(lane);
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        self.require_complete_standard_coverage(&tx)?;
+        let space = descriptor.stored_space(&tx)?.ok_or_else(|| {
+            anyhow::anyhow!(
+                "A compatible standard index is required before adding high-quality vectors"
+            )
+        })?;
+        let generation = descriptor.metadata(&tx, descriptor.generation_key)?;
+        Ok(EmbeddingLaneAccess {
+            lane,
+            space,
+            generation,
+        })
+    }
+
+    pub(super) fn require_complete_standard_coverage(&self, conn: &Connection) -> Result<()> {
+        let missing: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM chunks c LEFT JOIN chunks_vec v ON v.rowid = c.rowid
+                            WHERE v.rowid IS NULL)",
+            [],
+            |row| row.get(0),
+        )?;
+        anyhow::ensure!(
+            !missing,
+            "High-quality embeddings require a complete standard embedding lane"
+        );
+        Ok(())
+    }
+
     pub(super) fn validate_embedding_access(
         &self,
         conn: &Connection,

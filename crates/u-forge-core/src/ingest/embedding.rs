@@ -493,6 +493,9 @@ pub async fn embed_all_chunks_with_cancellation(
         });
     }
 
+    let complete_standard = (target == EmbeddingTarget::HighQuality)
+        .then(|| graph.storage.prepare_standard_backfill_dependency())
+        .transpose()?;
     info!(target = ?target, "Embedding chunks");
 
     let chunks_to_embed = match target {
@@ -523,12 +526,13 @@ pub async fn embed_all_chunks_with_cancellation(
                 .map(|(chunk, vec)| (chunk.id, vec))
                 .collect::<Vec<_>>();
             cancellation.check_cancelled()?;
-            let result = graph.storage.write_embeddings(
+            let result = graph.storage.publish_backfill_embeddings(
                 &access,
                 embeddings
                     .iter()
                     .map(|(id, vector)| (*id, vector.as_slice())),
                 Some(&cancellation),
+                complete_standard.as_ref(),
             );
             let (stored, skipped) = match result {
                 Ok(()) => (total, 0),
@@ -664,6 +668,7 @@ mod tests {
     }
 
     struct LateEmbeddingProvider {
+        dimensions: usize,
         started: Arc<Semaphore>,
         release: Arc<Semaphore>,
         cancellation: Option<CancellationToken>,
@@ -759,16 +764,16 @@ mod tests {
                 "backfill must use the batch endpoint"
             );
             self.wait_for_release().await;
-            Ok(vec![1.0; EMBEDDING_DIMENSIONS])
+            Ok(vec![1.0; self.dimensions])
         }
 
         async fn embed_batch(&self, texts: Vec<String>) -> anyhow::Result<Vec<Vec<f32>>> {
             self.wait_for_release().await;
-            Ok(vec![vec![1.0; EMBEDDING_DIMENSIONS]; texts.len()])
+            Ok(vec![vec![1.0; self.dimensions]; texts.len()])
         }
 
         fn dimensions(&self) -> anyhow::Result<usize> {
-            Ok(crate::EMBEDDING_DIMENSIONS)
+            Ok(self.dimensions)
         }
 
         fn max_tokens(&self) -> anyhow::Result<usize> {
@@ -1075,6 +1080,7 @@ mod tests {
                 name: "late-embed".to_string(),
                 capability: Capability::Embedding,
                 provider: ProviderSlot::Embedding(Arc::new(LateEmbeddingProvider {
+                    dimensions: EMBEDDING_DIMENSIONS,
                     started: started.clone(),
                     release: release.clone(),
                     cancellation: Some(cancellation.clone()),
@@ -1137,6 +1143,7 @@ mod tests {
                     name: "delayed fixture".into(),
                     capability: Capability::Embedding,
                     provider: ProviderSlot::Embedding(Arc::new(LateEmbeddingProvider {
+                        dimensions: EMBEDDING_DIMENSIONS,
                         started: started.clone(),
                         release: release.clone(),
                         cancellation: None,
@@ -1231,6 +1238,103 @@ mod tests {
                 .unwrap(),
             "the same graph still needs work when a standard lane is active"
         );
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum StandardChange {
+        PartialReset,
+        FullyRestoredReset,
+        NewUnindexedChunk,
+    }
+
+    #[tokio::test]
+    async fn hq_sweep_rechecks_standard_generation_and_graph_wide_coverage_at_commit() {
+        for change in [
+            StandardChange::PartialReset,
+            StandardChange::FullyRestoredReset,
+            StandardChange::NewUnindexedChunk,
+        ] {
+            let (graph, tmp) = make_graph();
+            let other = KnowledgeGraph::new(tmp.path()).unwrap();
+            let ids = add_fixture_chunks(&graph, 0..2);
+            let standard = crate::EmbeddingSpace::fixture("standard", EMBEDDING_DIMENSIONS);
+            let vector = vec![1.0; EMBEDDING_DIMENSIONS];
+            for &id in &ids {
+                graph
+                    .upsert_chunk_embedding(&standard, id, &vector)
+                    .unwrap();
+            }
+            let started = Arc::new(Semaphore::new(0));
+            let release = Arc::new(Semaphore::new(0));
+            let queue = InferenceQueueBuilder::new()
+                .with_provider(BuiltProvider {
+                    name: "paused-hq".into(),
+                    capability: Capability::Embedding,
+                    provider: ProviderSlot::Embedding(Arc::new(LateEmbeddingProvider {
+                        dimensions: HIGH_QUALITY_EMBEDDING_DIMENSIONS,
+                        started: started.clone(),
+                        release: release.clone(),
+                        cancellation: None,
+                    })),
+                    weight: 100,
+                })
+                .build();
+            let hq = queue.embedding_space().unwrap();
+            let hq_vector = vec![1.0; HIGH_QUALITY_EMBEDDING_DIMENSIONS];
+            // Only the second chunk is a candidate; the existing HQ vector
+            // must survive even when standard is reset underneath it.
+            graph
+                .storage
+                .upsert_chunk_embedding_hq(hq, ids[0], &hq_vector)
+                .unwrap();
+            let change_standard = async {
+                tokio::time::timeout(std::time::Duration::from_secs(2), started.acquire())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .forget();
+                match change {
+                    StandardChange::PartialReset | StandardChange::FullyRestoredReset => {
+                        other
+                            .reset_embedding_space(EmbeddingTarget::Standard, &standard)
+                            .unwrap();
+                        other
+                            .upsert_chunk_embedding(&standard, ids[1], &vector)
+                            .unwrap();
+                        if matches!(change, StandardChange::FullyRestoredReset) {
+                            other
+                                .upsert_chunk_embedding(&standard, ids[0], &vector)
+                                .unwrap();
+                        }
+                    }
+                    StandardChange::NewUnindexedChunk => {
+                        add_fixture_chunks(&other, 2..3);
+                    }
+                }
+                release.add_permits(1);
+            };
+            let (outcome, ()) = tokio::join!(
+                embed_all_chunks(&graph, &queue, EmbeddingTarget::HighQuality),
+                change_standard
+            );
+            let outcome = outcome.unwrap();
+            assert_eq!(
+                (outcome.stored, outcome.skipped, outcome.total),
+                (0, 1, 1),
+                "{change:?}"
+            );
+            let hits = other
+                .storage
+                .search_chunks_semantic_hq(hq, &hq_vector, 5)
+                .unwrap();
+            assert_eq!(hits.iter().map(|hit| hit.0).collect::<Vec<_>>(), [ids[0]]);
+            // A per-chunk write deliberately does not depend on a pre-inference
+            // snapshot or on full graph coverage; its own standard row exists.
+            other
+                .storage
+                .upsert_chunk_embedding_hq(hq, ids[1], &hq_vector)
+                .unwrap();
+        }
     }
 
     #[tokio::test]
