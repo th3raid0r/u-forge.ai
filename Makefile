@@ -158,6 +158,10 @@ test-isolated-retirement:
 test-owned-chat:
 	$(call run_silent,private owned CPU chat proof,bash scripts/test-owned-chat.sh $(CARGO) test --offline --locked -p u-forge-core --lib private_pinned_owned_chat_proof -- --ignored --nocapture --test-threads=1)
 
+.PHONY: test-owned-vulkan-fixtures
+test-owned-vulkan-fixtures:
+	$(call run_tests,owned Vulkan evidence fixtures,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --lib lemonade::vulkan_proof)
+
 .PHONY: test-owned-embedding
 test-owned-embedding:
 	$(call run_silent,private owned CPU embedding proof,bash scripts/test-owned-embedding.sh $(CARGO) test --offline --locked -p u-forge-core --lib)
