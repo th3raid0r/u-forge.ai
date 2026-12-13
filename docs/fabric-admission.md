@@ -473,9 +473,10 @@ Rig 0.41.0's `RawStreamingToolCall::new` generates an internal ID but leaves
 `call_id` empty. The [pinned runner](https://github.com/0xplaygrounds/rig/blob/68b4eabb8c9cf749ca73c917b9306e97fb0eda24/crates/rig-agent/src/agent/runner.rs#L696-L704)
 passes `call_id` to pre-tool hooks, so the adapter explicitly attaches the
 provider ID while retaining Rig's correlation ID for tool events. The hook
-arms only the one canonical call from this run; actual tool execution sends
-that exact ID and arguments to the same driver. The owner independently checks
-them, revalidates the incumbent, and consumes its one loan. The answer uses
+arms only the one canonical call from this run. Only actual tool execution
+can consume the move-only offer from the owner for that call; the offer cannot
+be synthesized from a provider ID or sent to a different run. The owner
+revalidates the incumbent and uses its own retained arguments. The answer uses
 Rig's fitted history and [pinned OpenAI message conversion](https://github.com/0xplaygrounds/rig/blob/68b4eabb8c9cf749ca73c917b9306e97fb0eda24/crates/rig-core/src/providers/openai/completion/mod.rs#L601-L627);
 the owner checks the echoed call ID, name, arguments and exact result before
 revalidating again and sending. Cancel or close the logical runner and the

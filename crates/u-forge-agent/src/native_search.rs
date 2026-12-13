@@ -80,8 +80,8 @@ impl GraphAgent {
                 let mut builder = AgentBuilder::new(stage.clone())
                     .preamble(&budget.base_preamble())
                     .add_hook(budget.clone())
-                    .add_hook(stage.clone())
-                    .tool(NativeTool(stage))
+                    .add_hook(stage)
+                    .tool(NativeTool(flow.clone()))
                     .max_tokens(params.max_tokens.unwrap_or(256));
                 if let Some(temp) = params.temperature {
                     builder = builder.temperature(temp);
@@ -155,8 +155,8 @@ impl AgentHook for Stage {
             return ToolCallAction::stop("native Rig search is single-use");
         };
         if event.tool_name != validation::HYBRID_NAME
-            || event.tool_call_id != Some(call.id.as_str())
-            || serde_json::from_str::<Value>(event.args).ok().as_ref() != Some(&call.arguments)
+            || event.tool_call_id != Some(call.id())
+            || serde_json::from_str::<Value>(event.args).ok().as_ref() != Some(call.arguments())
         {
             return ToolCallAction::stop("uncorrelated native Rig tool call");
         }
@@ -165,7 +165,7 @@ impl AgentHook for Stage {
     }
 }
 
-struct NativeTool(Stage);
+struct NativeTool(Arc<Mutex<Phase>>);
 
 impl Tool for NativeTool {
     const NAME: &'static str = validation::HYBRID_NAME;
@@ -189,9 +189,9 @@ impl Tool for NativeTool {
     async fn call(&self, _: &mut ToolContext, raw: Self::Args) -> Result<Self::Output, ToolError> {
         validate(&raw)?;
         let call = {
-            let mut phase = self.0.flow.lock().expect("native search state");
+            let mut phase = self.0.lock().expect("native search state");
             match std::mem::replace(&mut *phase, Phase::Waiting) {
-                Phase::Armed(call) if call.arguments == raw => call,
+                Phase::Armed(call) if call.arguments() == &raw => call,
                 _ => {
                     return Err(anyhow::anyhow!(
                         "native tool was not authorized for these arguments"
@@ -200,13 +200,8 @@ impl Tool for NativeTool {
                 }
             }
         };
-        let result = self
-            .0
-            .run
-            .search(call.id, raw)
-            .await
-            .map_err(anyhow::Error::from)?;
-        *self.0.flow.lock().expect("native search state") = Phase::Answer;
+        let result = call.search().await.map_err(anyhow::Error::from)?;
+        *self.0.lock().expect("native search state") = Phase::Answer;
         Ok(ToolOutput::text(result))
     }
 }
@@ -280,11 +275,11 @@ impl CompletionModel for Stage {
             // `RawStreamingToolCall::new` leaves the former unset).
             chunks.push(RawStreamingChoice::ToolCall(
                 RawStreamingToolCall::new(
-                    call.id.clone(),
+                    call.id().to_owned(),
                     validation::HYBRID_NAME.into(),
-                    call.arguments.clone(),
+                    call.arguments().clone(),
                 )
-                .with_call_id(call.id.clone()),
+                .with_call_id(call.id().to_owned()),
             ));
             *self.flow.lock().expect("native search state") = Phase::Offered(call);
         } else {

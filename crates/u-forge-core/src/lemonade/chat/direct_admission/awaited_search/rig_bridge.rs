@@ -141,6 +141,7 @@ impl StagedNativeSearch {
                         .framed_native_turn(session, proof.as_ref(), &body, Turn::RigSearch(policy))
                         .await?;
                     let call = call.ok_or_else(|| rejected("missing framed native search call"))?;
+                    let (loan, awaited) = oneshot::channel::<oneshot::Sender<String>>();
                     first
                         .send(NativeTurn {
                             text: text.clone(),
@@ -148,24 +149,20 @@ impl StagedNativeSearch {
                             call: Some(NativeCall {
                                 id: call.id.clone(),
                                 arguments: call.arguments.clone(),
+                                loan,
                             }),
                         })
                         .map_err(|_| InferenceError::Cancelled)?;
 
-                    let Command::Search {
-                        id,
-                        arguments,
-                        reply,
-                    } = session.prepare(next(&mut rx)).await?
-                    else {
-                        return Err(rejected("expected the awaited native search"));
-                    };
-                    if id != call.id || arguments != call.arguments || reply.is_closed() {
-                        return Err(rejected("uncorrelated native search dispatch"));
-                    }
+                    let reply = session
+                        .prepare(async { awaited.await.map_err(|_| InferenceError::Cancelled) })
+                        .await?;
                     route
                         .revalidate_chat_resume(session, proof.as_ref())
                         .await?;
+                    if reply.is_closed() {
+                        return Err(InferenceError::Cancelled);
+                    }
                     let result = route
                         .awaited_graph_search(
                             session,
@@ -280,13 +277,35 @@ pub struct NativeTurn {
     pub call: Option<NativeCall>,
 }
 
+/// Single-use, run-bound search offer. Only the physical driver creates it,
+/// with the exact arguments it retains. The Rig hook and tool must correlate
+/// their dispatch to those arguments before consuming this offer.
 pub struct NativeCall {
-    pub id: String,
-    pub arguments: Value,
+    id: String,
+    arguments: Value,
+    loan: oneshot::Sender<oneshot::Sender<String>>,
 }
 
-/// Private rendezvous with one driver. Cloning cannot grant another search;
-/// invalid, out-of-order or duplicate commands terminate the driver closed.
+impl NativeCall {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn arguments(&self) -> &Value {
+        &self.arguments
+    }
+
+    pub async fn search(self) -> InferenceResult<String> {
+        let (reply, result) = oneshot::channel();
+        self.loan
+            .send(reply)
+            .map_err(|_| InferenceError::WorkerDropped)?;
+        result.await.map_err(|_| InferenceError::WorkerDropped)
+    }
+}
+
+/// Private rendezvous with one driver. Cloning cannot grant a search; only
+/// the move-only offer from a proved first turn can ask the owner to lend.
 #[derive(Clone)]
 pub struct NativeSearchRun {
     tx: mpsc::Sender<Command>,
@@ -300,15 +319,6 @@ impl NativeSearchRun {
             } else {
                 Command::Answer(body, reply)
             }
-        })
-        .await
-    }
-
-    pub async fn search(&self, id: String, arguments: Value) -> InferenceResult<String> {
-        self.send(|reply| Command::Search {
-            id,
-            arguments,
-            reply,
         })
         .await
     }
@@ -328,11 +338,6 @@ impl NativeSearchRun {
 
 enum Command {
     First(Value, oneshot::Sender<NativeTurn>),
-    Search {
-        id: String,
-        arguments: Value,
-        reply: oneshot::Sender<String>,
-    },
     Answer(Value, oneshot::Sender<NativeTurn>),
 }
 
