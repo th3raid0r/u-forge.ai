@@ -122,6 +122,22 @@ Use **File → Import Schema…** and **File → Import Data…** for later impo
 Select an item in World or on the canvas, edit it in Details, and save the
 change when it is ready.
 
+### Choose a chat model
+
+In **Settings → Chat profile**, compare downloaded models with a confirmed
+device and installed backend. **Performance** prefers GPU, then NPU, then
+CPU. **Power saver** suggests NPU or CPU only. Use **Refresh choices** if
+the list is empty or has expired. Refresh checks Lemonade without installing
+or loading anything.
+
+Review a suggestion or open **Choose a specific model**. **Apply** pins
+the displayed model in the draft. **Replace pin** shows which device's
+existing pin will change. **Auto** clears the GPU pin
+that Auto would otherwise use and keeps CPU and NPU pins. Finish any active
+chat, then choose **Save Settings**. This saves a device and model preference,
+not a power mode or a guarantee of which hardware will run. Startup still
+checks availability and may fall back. Graph editing needs no chat model.
+
 ## Support u-forge
 
 If u-forge helps you build better worlds, you can support its continued
