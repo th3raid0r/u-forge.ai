@@ -25,6 +25,9 @@ use crate::{
     },
 };
 
+#[cfg(target_os = "linux")]
+mod ctrl_c;
+
 // Missing key: default fixture. None: fail the request with a 503.
 type Responses = Mutex<HashMap<&'static str, Option<String>>>;
 
