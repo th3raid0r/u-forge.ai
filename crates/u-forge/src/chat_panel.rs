@@ -78,6 +78,11 @@ fn assistant_controls_locked(
     streaming
 }
 
+struct ProfileReload {
+    cancellation: CancellationToken,
+    observer: gpui::Task<()>,
+}
+
 struct QueuedSend {
     text: String,
     history: Vec<HistoryMessage>,
@@ -141,8 +146,8 @@ pub(crate) struct ChatPanel {
     reasoning_control: ReasoningControl,
     /// User-visible lifecycle for explicit model/reasoning profile activation.
     profile_reload_state: ProfileReloadState,
-    /// Retains the GPUI task so activation is not cancelled when the method returns.
-    profile_reload_task: Option<gpui::Task<()>>,
+    /// The GPUI observer alone cannot cancel a background runtime wait.
+    profile_reload_task: Option<ProfileReload>,
     /// True while a do_init_lemonade call is in flight (after ConnectRequested emitted).
     connecting: bool,
     /// Brief error string shown under the button when the last connect attempt failed.
@@ -497,7 +502,7 @@ impl ChatPanel {
         self.apply_selected_chat_profile();
         self.connecting = false;
         self.profile_reload_state = ProfileReloadState::Ready;
-        self.profile_reload_task = None;
+        self.supersede_profile_reload();
     }
 
     fn apply_selected_chat_profile(&mut self) {
@@ -564,6 +569,14 @@ impl ChatPanel {
         assistant_controls_locked(self.streaming, self.connecting, &self.profile_reload_state)
     }
 
+    fn supersede_profile_reload(&mut self) {
+        if let Some(previous) = self.profile_reload_task.take() {
+            previous.cancellation.supersede();
+            // Let the observer join the cancelled wait without publishing it.
+            previous.observer.detach();
+        }
+    }
+
     /// Activate the currently selected model/reasoning profile. Model-picker
     /// changes call this eagerly so loading overlaps the user's think time;
     /// the send path still acquires the profile authoritatively before use.
@@ -571,6 +584,7 @@ impl ChatPanel {
         if self.cpu_only || self.controls_locked() {
             return;
         }
+        self.supersede_profile_reload();
         let Some(runtime) = self.runtime.clone() else {
             self.profile_reload_state = ProfileReloadState::Failed(
                 "The Assistant runtime is not available. Reconnect and try again.".to_string(),
@@ -592,11 +606,21 @@ impl ChatPanel {
         let tokio_rt = self.tokio_rt.clone();
         cx.notify();
 
-        let task = cx.spawn(async move |this, cx| {
+        let cancellation = CancellationToken::new();
+        let parent = cancellation.clone();
+        let observer = cx.spawn(async move |this, cx| {
+            let token = parent.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { tokio_rt.block_on(runtime.activate(&profile)) })
+                .spawn(async move {
+                    tokio_rt
+                        .block_on(runtime.acquire_with_cancellation(&profile, &token))
+                        .map(drop)
+                })
                 .await;
+            if parent.is_cancelled() {
+                return;
+            }
             this.update(cx, |view: &mut ChatPanel, cx| {
                 view.profile_reload_task = None;
                 view.profile_reload_state = match result {
@@ -609,7 +633,10 @@ impl ChatPanel {
             })
             .ok();
         });
-        self.profile_reload_task = Some(task);
+        self.profile_reload_task = Some(ProfileReload {
+            cancellation,
+            observer,
+        });
     }
 
     /// Called from AppView once the graph, inference queue, and Lemonade URL
@@ -645,7 +672,7 @@ impl ChatPanel {
         self.available_models.clear();
         self.selected_model_idx = 0;
         self.model_dropdown_open = false;
-        self.profile_reload_task = None;
+        self.supersede_profile_reload();
         self.profile_reload_state = ProfileReloadState::Ready;
         self.set_connecting(true);
     }
@@ -1200,6 +1227,50 @@ mod tests {
 
         assert!(cx.update(|_window, app| panel.read(app).model_dropdown_open));
         assert!(cx.debug_bounds("model-dropdown").is_some());
+    }
+
+    #[gpui::test]
+    fn replacing_picker_work_and_rediscovery_supersede_queued_activation(cx: &mut TestAppContext) {
+        cx.update(UiTheme::init);
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let panel = cx.new(|cx| ChatPanel::new("system".into(), dir.path(), rt, false, cx));
+        panel.update(cx, |panel, cx| {
+            panel.runtime = Some(Arc::new(LemonadeRuntime::new("http://127.0.0.1:1/v1")));
+            panel.available_models = vec![picker_test_model("one"), picker_test_model("two")];
+            panel.reload_selected_profile(cx);
+            let first = panel
+                .profile_reload_task
+                .as_ref()
+                .unwrap()
+                .cancellation
+                .clone();
+            panel.selected_model_idx = 1;
+            panel.reload_selected_profile(cx);
+            assert!(matches!(
+                first.check_cancelled(),
+                Err(u_forge_core::queue::InferenceError::Superseded)
+            ));
+            let second = panel
+                .profile_reload_task
+                .as_ref()
+                .unwrap()
+                .cancellation
+                .clone();
+            panel.begin_rediscovery();
+            assert!(matches!(
+                second.check_cancelled(),
+                Err(u_forge_core::queue::InferenceError::Superseded)
+            ));
+        });
+        cx.run_until_parked();
+        panel.update(cx, |panel, _| {
+            assert!(panel.profile_reload_task.is_none());
+            assert!(matches!(
+                panel.profile_reload_state,
+                ProfileReloadState::Ready
+            ));
+        });
     }
 
     #[gpui::test]
