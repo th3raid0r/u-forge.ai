@@ -44,6 +44,10 @@ async fn run() -> Result<i32> {
         .env("UFORGE_REQUIRE_EMBEDDED_LEMONADE", "1")
         .env_remove("UFORGE_SKIP_EMBEDDED_LEMONADE")
         .kill_on_drop(true);
+    #[cfg(target_os = "linux")]
+    if let Some(pid) = embedded.owned_router_pid() {
+        command.env("UFORGE_TEST_OWNED_LEMOND_PID", pid.to_string());
+    }
     if let Some(api_key) = connection.api_credential() {
         command.env("LEMONADE_API_KEY", api_key);
     }

@@ -1,0 +1,48 @@
+# Owned Lemonade embedding attestation
+
+The persisted vector lane verifies two different things:
+
+- **Router contract:** u-forge reads the running owned `lemond` through
+  `/proc/<spawned-pid>/exe` on Linux. Its SHA-256 must match a reviewed
+  artifact. Before and after inference, its process start time, executable
+  and mapped files must still match, and health's version must agree with
+  the artifact. A version match alone is not evidence. `UFORGE_LEMOND_PATH`
+  may select a byte-for-byte approved runtime; another build, even one
+  reporting the same version, cannot assert a persisted space.
+- **Backend profile:** health must describe an owned CPU llama.cpp child,
+  verified against its process, effective options, mapped backend binaries
+  and single GGUF. These prove the tokenizer, checkpoint and execution profile.
+  Hashes of child binaries are not evidence for router preprocessing.
+
+## Approved router artifacts
+
+Both are from the upstream Ubuntu x64 embeddable tarball and implement
+`lemond:openai-embedding-forward:v1`.
+
+| Release (upstream source) | Archive SHA-256 | SHA-256 of extracted `lemond` |
+| --- | --- | --- |
+| [2026.50.5](https://github.com/lemonade-sdk/lemonade/tree/f8298d989b6b1141e9a23f766cccb8d3af29d90c) | `eea91c704f1aa83e88f1497a95f3cb4c394d480e1f67fa6dec436a3f3a499a7b` | `f54905410ea09ecb778fe4e10ddfd390a2cedc225fd53e771966722b9950dada` |
+| [2026.50.10](https://github.com/lemonade-sdk/lemonade/tree/25e9884683b17591bf9c3c55cecde5b3dab16adc) | `56deab304c058da23d435bb090baa3ea5af731d76d72b9e68b3798479e357909` | `beffef2e73acffdf08afc3cf502da0fa07bb4e2890e6953260226954af28c03e` |
+
+In both revisions, `src/cpp/server/routes/openai/text/embeddings.cpp`
+validates the OpenAI fields, hands the JSON body to `Router::embeddings`,
+and serializes the returned response. `src/cpp/server/router.cpp` selects
+the backend and passes the same request to its embedding adapter.
+`src/cpp/server/backends/llamacpp/llamacpp_server.cpp` forwards it to
+`/v1/embeddings` using `WrappedServer::forward_request`
+(`src/cpp/server/wrapped_server.cpp`). The router does not tokenize, change
+string-array entries, pool or normalize successful float vectors; JSON
+serialization need not preserve the wire bytes. Changing between approved
+routers does not by itself alter the space. A changed child binary/argument
+profile still needs its own compatibility evidence. Runtime or lane metadata
+that predates router attestation is not proof of this contract.
+
+When changing the pin, verify the archive and extracted executable hashes,
+review the exact source's routing and output paths, and run the owned
+`lemonade::embedding_identity::tests` with only the private EmbeddingGemma
+model and CPU backend fixture. The live test compares both single and batch
+OpenAI string-array requests with the directly attached child
+(per-coordinate absolute tolerance `1e-6`) and checks retrieval after a
+backend restart. The override fixture changes a real executable's bytes
+without changing its reported version and requires attestation to fail.
+Never add a version-only fallback.

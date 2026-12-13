@@ -23,6 +23,88 @@ use super::{
 };
 use crate::EmbeddingSpace;
 
+// Exact lemond members of the checksum-pinned upstream Ubuntu x64 archives.
+// Both implement the same embedding forwarding contract (see docs/embedding-attestation.md).
+// Health versions are cross-checked, never used as proof of executable bytes.
+const VERIFIED_ROUTERS: [(&str, &str); 2] = [
+    (
+        "2026.50.5",
+        "f54905410ea09ecb778fe4e10ddfd390a2cedc225fd53e771966722b9950dada",
+    ),
+    (
+        "2026.50.10",
+        "beffef2e73acffdf08afc3cf502da0fa07bb4e2890e6953260226954af28c03e",
+    ),
+];
+const ROUTER_CONTRACT: &str = "lemond:openai-embedding-forward:v1";
+
+struct RouterProof {
+    pid: u32,
+    version: &'static str,
+    snapshot: ProcessSnapshot,
+}
+
+impl RouterProof {
+    fn attest(pid: u32) -> Result<Self> {
+        let proc = PathBuf::from(format!("/proc/{pid}"));
+        let environment = fs::read(proc.join("environ"))?;
+        ensure!(
+            !environment.split(|byte| *byte == 0).any(|var| {
+                [b"LD_PRELOAD=".as_slice(), b"LD_AUDIT="]
+                    .iter()
+                    .any(|prefix| {
+                        var.strip_prefix(*prefix)
+                            .is_some_and(|value| !value.is_empty())
+                    })
+            }),
+            "unverified router linker overrides"
+        );
+        // Hash the kernel's handle to the executing binary, not a configured
+        // path or a binary supplied by the server's health response.
+        let snapshot = process_snapshot(pid)?;
+        let exe_path = proc.join("exe");
+        let mut exe = File::open(&exe_path)?;
+        let stamp = FileStamp::from(exe.metadata()?);
+        ensure!(
+            snapshot
+                .files
+                .get(&fs::read_link(&exe_path)?)
+                .is_some_and(|(_, mapped)| *mapped == stamp),
+            "the active Lemonade router executable is not mapped"
+        );
+        let digest = digest_reader(&mut exe)?;
+        let version = VERIFIED_ROUTERS
+            .iter()
+            .find_map(|&(version, expected)| (digest == expected).then_some(version))
+            .context(
+                "owned Lemonade router artifact has no verified embedding forwarding contract",
+            )?;
+        let proof = Self {
+            pid,
+            version,
+            snapshot,
+        };
+        proof.check_snapshot()?;
+        Ok(proof)
+    }
+
+    fn check_snapshot(&self) -> Result<()> {
+        ensure!(
+            process_snapshot(self.pid)? == self.snapshot,
+            "Lemonade router process or its artifacts changed"
+        );
+        Ok(())
+    }
+
+    fn check_version(&self, version: &str) -> Result<()> {
+        ensure!(
+            self.version == version,
+            "Lemonade router version does not match the verified artifact"
+        );
+        Ok(())
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct Health {
     version: String,
@@ -48,12 +130,12 @@ pub(super) struct EmbeddingIdentity {
     pub(super) space: EmbeddingSpace,
     connection: Arc<LemonadeConnection>,
     load_opts: ModelLoadOptions,
+    router: RouterProof,
     process: Mutex<Arc<BoundProcess>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct BoundProcess {
-    version: String,
     backend: LiveBackend,
     snapshot: ProcessSnapshot,
 }
@@ -69,16 +151,22 @@ impl EmbeddingIdentity {
             connection.ownership() == LemonadeOwnership::Embedded,
             "embedding provenance requires the owned Lemonade runtime"
         );
+        let pid = connection
+            .owned_router_pid()
+            .context("no owned Lemonade router process to attest")?;
+        let router = tokio::task::spawn_blocking(move || RouterProof::attest(pid)).await??;
         let (version, backend) = live_backend(&connection, model)
             .await?
             .context("embedding model is not resident")?;
-        let (process, space) = attest_process(version, backend, dimensions).await?;
+        router.check_version(&version)?;
+        let (process, space) = attest_process(pid, backend, dimensions).await?;
         // Only use this target when reactivating a previously proven profile.
         load_opts.llamacpp_backend = Some("cpu".into());
         let identity = Self {
             space,
             connection,
             load_opts,
+            router,
             process: Mutex::new(Arc::new(process)),
         };
         identity
@@ -89,6 +177,7 @@ impl EmbeddingIdentity {
 
     pub(super) async fn begin(&self) -> Result<Arc<BoundProcess>> {
         let mut bound = self.process.lock().await;
+        self.router.check_snapshot()?;
         let name = &self.space.model;
         let live = match live_backend(&self.connection, name).await? {
             Some(live) => live,
@@ -106,12 +195,14 @@ impl EmbeddingIdentity {
                     .context("embedding model is not resident after loading")?
             }
         };
-        if live.0 == bound.version && live.1 == bound.backend {
+        self.router.check_version(&live.0)?;
+        if live.1 == bound.backend {
             bound.check_snapshot()?;
         } else {
             // A restarted/evicted backend must establish the exact same stable
             // contract; PID and port are deliberately not identity fields.
-            let (process, space) = attest_process(live.0, live.1, self.space.dimensions).await?;
+            let (process, space) =
+                attest_process(self.router.pid, live.1, self.space.dimensions).await?;
             ensure!(
                 space == self.space,
                 "the live embedding profile does not match its verified space"
@@ -126,8 +217,10 @@ impl EmbeddingIdentity {
         let (version, backend) = live_backend(&self.connection, &self.space.model)
             .await?
             .context("embedding model is no longer resident")?;
+        self.router.check_version(&version)?;
+        self.router.check_snapshot()?;
         ensure!(
-            version == bound.version && backend == bound.backend,
+            backend == bound.backend,
             "embedding backend changed during inference"
         );
         bound.check_snapshot()
@@ -171,16 +264,16 @@ async fn live_backend(
 }
 
 async fn attest_process(
-    version: String,
+    router_pid: u32,
     backend: LiveBackend,
     dimensions: usize,
 ) -> Result<(BoundProcess, EmbeddingSpace)> {
-    tokio::task::spawn_blocking(move || attest_process_blocking(version, backend, dimensions))
+    tokio::task::spawn_blocking(move || attest_process_blocking(router_pid, backend, dimensions))
         .await?
 }
 
 fn attest_process_blocking(
-    version: String,
+    router_pid: u32,
     backend: LiveBackend,
     dimensions: usize,
 ) -> Result<(BoundProcess, EmbeddingSpace)> {
@@ -203,6 +296,10 @@ fn attest_process_blocking(
     let model_path = fs::canonicalize(model_path)?;
     let exe = fs::read_link(proc.join("exe"))?;
     let snapshot = process_snapshot(backend.pid)?;
+    ensure!(
+        snapshot.parent_pid == router_pid,
+        "the embedding backend is not a child of the verified Lemonade router"
+    );
     ensure!(
         snapshot.files.contains_key(&exe),
         "the active embedding executable is not mapped"
@@ -231,23 +328,22 @@ fn attest_process_blocking(
         .collect::<Result<Vec<_>>>()?;
     let mut binaries = libraries;
     binaries.sort();
-    let profile = serde_json::to_vec(&(version.as_str(), args, binaries))?;
+    // The child binaries/arguments prove the execution profile. The
+    // separately verified router provides the text and float forwarding
+    // contract. Equivalent routers do not alter a proven child profile.
+    let profile = serde_json::to_vec(&(args, binaries))?;
     let space = EmbeddingSpace {
         model: backend.model_name.clone(),
         checkpoint_revision: format!("gguf:sha256:{checkpoint_revision}"),
-        preprocessing: "openai:string-array:verbatim;llamacpp:gguf-tokenizer-and-profile:v1".into(),
-        output_transform: "llamacpp:gguf-pooling-and-profile;openai:float:v1".into(),
+        preprocessing: format!("{ROUTER_CONTRACT};llamacpp:gguf-tokenizer-and-profile:v1"),
+        output_transform: format!("llamacpp:gguf-pooling-and-profile;{ROUTER_CONTRACT}:float"),
         implementation: format!(
-            "owned-linux-llamacpp-cpu:v1:sha256:{:x}",
+            "owned-linux-llamacpp-cpu:v2:sha256:{:x}",
             Sha256::digest(profile)
         ),
         dimensions,
     };
-    let process = BoundProcess {
-        version,
-        backend,
-        snapshot,
-    };
+    let process = BoundProcess { backend, snapshot };
     process.check_snapshot()?;
     Ok((process, space))
 }
@@ -291,15 +387,19 @@ fn embedding_args(command: &[String]) -> Result<(&Path, Vec<&str>)> {
 }
 
 fn digest_file(path: &Path) -> Result<String> {
-    let mut file = File::open(path)?;
+    digest_reader(&mut File::open(path)?)
+}
+
+fn digest_reader(reader: &mut impl io::Read) -> Result<String> {
     let mut hash = Sha256::new();
-    io::copy(&mut file, &mut hash)?;
+    io::copy(reader, &mut hash)?;
     Ok(format!("{:x}", hash.finalize()))
 }
 
 #[derive(Debug, PartialEq, Eq)]
 struct ProcessSnapshot {
     start_time: u64,
+    parent_pid: u32,
     files: BTreeMap<PathBuf, (String, FileStamp)>,
 }
 
@@ -328,13 +428,21 @@ fn process_snapshot(pid: u32) -> Result<ProcessSnapshot> {
     let proc = PathBuf::from(format!("/proc/{pid}"));
     ensure!(
         fs::read_link(proc.join("ns/mnt"))? == fs::read_link("/proc/self/ns/mnt")?,
-        "embedding backend must share the application's mount namespace"
+        "embedding runtime must share the application's mount namespace"
     );
     let stat = fs::read_to_string(proc.join("stat"))?;
-    // Field 22, after the parenthesized comm (which can contain spaces).
-    let start_time = stat
+    // Fields 4 and 22, after the parenthesized comm (which can contain spaces).
+    let mut stat = stat
         .rsplit_once(") ")
-        .and_then(|(_, rest)| rest.split_whitespace().nth(19))
+        .context("no embedding process stat fields")?
+        .1
+        .split_whitespace();
+    let parent_pid = stat
+        .nth(1)
+        .context("no embedding process parent PID")?
+        .parse()?;
+    let start_time = stat
+        .nth(17)
         .context("no embedding process start time")?
         .parse()?;
     let mut files = BTreeMap::new();
@@ -373,7 +481,11 @@ fn process_snapshot(pid: u32) -> Result<ProcessSnapshot> {
             entry.insert((device.to_owned(), stamp));
         }
     }
-    Ok(ProcessSnapshot { start_time, files })
+    Ok(ProcessSnapshot {
+        start_time,
+        parent_pid,
+        files,
+    })
 }
 
 #[cfg(test)]
@@ -420,6 +532,95 @@ mod tests {
         assert!(embedding_args(&command(&["--pooling", "none"])).is_err());
     }
 
+    fn fixture_connection(url: &str) -> Arc<LemonadeConnection> {
+        let pid = std::env::var("UFORGE_TEST_OWNED_LEMOND_PID")
+            .unwrap()
+            .parse()
+            .unwrap();
+        Arc::new(
+            LemonadeConnection::with_credentials(
+                url,
+                LemonadeOwnership::Embedded,
+                std::env::var("LEMONADE_API_KEY").ok(),
+                std::env::var("LEMONADE_ADMIN_API_KEY").ok(),
+                Default::default(),
+            )
+            .unwrap()
+            .with_owned_router_pid(Some(pid)),
+        )
+    }
+
+    #[test]
+    fn router_artifact_verification_rejects_a_different_running_executable() {
+        let result = RouterProof::attest(std::process::id());
+        assert!(
+            result
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("artifact has no verified embedding forwarding contract"),
+        );
+    }
+
+    #[tokio::test]
+    async fn owned_router_rejects_a_same_version_override_artifact() {
+        use std::io::Write;
+
+        let url = require_integration_url!();
+        if std::env::var("UFORGE_REQUIRE_EMBEDDED_LEMONADE").as_deref() != Ok("1") {
+            eprintln!("SKIP: proof requires the owned Make fixture, not an external runtime");
+            return;
+        }
+        let connection = fixture_connection(&url);
+        let pid = connection.owned_router_pid().unwrap();
+        let proof = RouterProof::attest(pid).unwrap();
+        let health: Health = LemonadeHttpClient::from_connection(connection)
+            .get_json("/health")
+            .await
+            .unwrap();
+        proof.check_version(&health.version).unwrap();
+
+        // The same release bytes plus an extra trailing byte are still a
+        // runnable ELF and report the same health version. Launch this path
+        // directly through the launcher used by UFORGE_LEMOND_PATH.
+        let fixture = tempfile::tempdir().unwrap();
+        let override_path = fixture.path().join("lemond");
+        fs::copy(
+            fs::read_link(format!("/proc/{pid}/exe")).unwrap(),
+            &override_path,
+        )
+        .unwrap();
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&override_path)
+            .unwrap()
+            .write_all(b"\n")
+            .unwrap();
+        let modified = super::super::EmbeddedLemonade::launch_from(
+            override_path,
+            fixture.path().join("private"),
+            13450..=13465,
+            Default::default(),
+        )
+        .await
+        .unwrap();
+        let connection = modified.connection();
+        let overridden_health = LemonadeHttpClient::from_connection(connection.clone())
+            .get_json::<Health>("/health")
+            .await;
+        let attestation =
+            EmbeddingIdentity::attest(connection, "fixture", 2, Default::default()).await;
+        modified.shutdown().await;
+        assert_eq!(overridden_health.unwrap().version, health.version);
+        assert!(
+            attestation
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("artifact has no verified embedding forwarding contract")
+        );
+    }
+
     #[tokio::test]
     async fn owned_cpu_profile_survives_backend_restart_and_retrieves_the_same_fixture() {
         let url = require_integration_url!();
@@ -427,16 +628,7 @@ mod tests {
             eprintln!("SKIP: proof requires the owned Make fixture, not an external runtime");
             return;
         }
-        let connection = Arc::new(
-            LemonadeConnection::with_credentials(
-                &url,
-                LemonadeOwnership::Embedded,
-                std::env::var("LEMONADE_API_KEY").ok(),
-                std::env::var("LEMONADE_ADMIN_API_KEY").ok(),
-                Default::default(),
-            )
-            .unwrap(),
-        );
+        let connection = fixture_connection(&url);
         let catalog = LemonadeServerCatalog::discover_with_connection(connection.clone())
             .await
             .unwrap();
@@ -497,13 +689,55 @@ mod tests {
         };
         let graph = KnowledgeGraph::with_storage_config(&config).unwrap();
         let texts = [
-            "A lighthouse shines beside the harbor.",
-            "A dragon sleeps beneath the forest.",
+            "  A lighthouse shines beside the harbor — at night!\n",
+            "A dragon sleeps beneath the forest.\t",
         ];
         let vectors = provider
             .embed_batch(texts.map(str::to_owned).to_vec())
             .await
             .unwrap();
+        // Compare the router path with the same request shape against its
+        // owned child. This checks ordering, text and float output, not just
+        // that the router advertises an expected version.
+        let (_, backend) = live_backend(&connection, model).await.unwrap().unwrap();
+        let port = backend
+            .launch_command
+            .windows(2)
+            .find(|args| args[0] == "--port")
+            .unwrap()[1]
+            .parse::<u16>()
+            .unwrap();
+        let direct = reqwest::Client::builder().no_proxy().build().unwrap();
+        for (inputs, routed) in [
+            (&texts[..], vectors.clone()),
+            (&texts[..1], vec![provider.embed(texts[0]).await.unwrap()]),
+        ] {
+            let response = direct
+                .post(format!("http://127.0.0.1:{port}/v1/embeddings"))
+                .timeout(std::time::Duration::from_secs(30))
+                .json(&serde_json::json!({ "model": model, "input": inputs }))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json::<async_openai::types::embeddings::CreateEmbeddingResponse>()
+                .await
+                .unwrap();
+            assert_eq!(response.data.len(), inputs.len());
+            for output in response.data {
+                let expected = &routed[output.index as usize];
+                assert_eq!(output.embedding.len(), expected.len());
+                assert!(
+                    output
+                        .embedding
+                        .iter()
+                        .zip(expected)
+                        .all(|(a, b)| (a - b).abs() <= 1e-6)
+                );
+            }
+        }
+
         let mut chunks = Vec::new();
         for (text, vector) in texts.iter().zip(&vectors) {
             let node = ObjectBuilder::location(text.to_string())

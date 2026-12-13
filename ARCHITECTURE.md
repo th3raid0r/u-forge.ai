@@ -293,6 +293,13 @@ can still run if unverified workers are dropped from its cohort; distinct
 known spaces do not implicitly elect a winner.
 
 Both batch publication and ANN recheck the lane under a SQLite transaction.
+An HQ sweep also rechecks the standard generation and complete standard coverage;
+per-node HQ only needs standard vectors for the chunks it publishes. Rechunk
+stages inference before atomically replacing derived chunks, FTS and vectors.
+It checks both affected lanes before the delete triggers run and does not
+retire protected HQ rows if it cannot replace them. User-requested graph
+deletes stay independent. A short commit permit orders SQLite publication
+with the operation's cancellation and supersession; no inference holds it.
 Readiness checks and query embeddings never bind an empty lane. An explicit
 same-width reset reserves the replacement space and changes a generation
 marker, fencing results still in flight, including from the same space.
@@ -309,8 +316,11 @@ typed space metadata; downgrading does not establish compatibility.
 The current Lemonade evidence implementation covers supported single-file
 CPU llama.cpp GGUF profiles in the owned Linux runtime. It checks live
 resident process identity, the mapped artifact and executable bytes, and the
-effective arguments. PID/port changes alone do not cause a new space; changed
-artifact or runtime/profile evidence does. Unsupported profiles, FLM, GPU
+effective arguments. The [router forwarding contract](docs/embedding-attestation.md)
+must be attested separately against the running owned router's executable,
+including when a binary override is supplied. PID/port changes and approved
+router updates alone do not cause a new space; a changed backend profile does.
+Unsupported profiles, FLM, GPU
 variants and external endpoints do not assert a persisted space. There are no
 approved cross-backend or cross-quantization pairs. The live EmbeddingGemma
 fixture checks same-profile batch versus query retrieval after a process
