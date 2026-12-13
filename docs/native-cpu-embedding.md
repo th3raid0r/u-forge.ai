@@ -67,7 +67,10 @@ the partial results are discarded. Logical cancellation can end the wait
 before wire drain, but cannot write stale vectors, release the physical claim
 or advance the mode. Retirement detaches the joint gate, joins active native
 transport lifetime, and releases only the fenced attempt whose exact owned
-tree was proven gone. There is no retry to an unmanaged queue or server.
+tree was proven gone. The private snapshot is removed after that proof and
+the last artifact reader, even if an old queue or its executor remains alive.
+If retirement cannot be confirmed, keep the snapshot as evidence. There is
+no retry to an unmanaged queue or server.
 
 The [combined cached proof](../BUILD.md#desktop-cpu-embedding-pilot-proof) is
 functional evidence for this cohort only, not a claim of calibrated overlap,

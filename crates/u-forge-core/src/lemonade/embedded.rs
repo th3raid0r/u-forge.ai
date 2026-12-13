@@ -65,6 +65,35 @@ pub enum EmbeddedRuntimeError {
     Readiness(String),
 }
 
+// A snapshot is disposable until a child starts. Once it can serve, release
+// it only after exact retirement and after the last artifact reader has left.
+struct PrivateSnapshot {
+    root: tempfile::TempDir,
+    retirement_required: AtomicBool,
+}
+
+impl PrivateSnapshot {
+    fn new(root: tempfile::TempDir) -> Self {
+        Self {
+            root,
+            retirement_required: AtomicBool::new(false),
+        }
+    }
+
+    fn confirm_retirement(&self) {
+        self.retirement_required.store(false, Ordering::Relaxed);
+    }
+}
+
+impl Drop for PrivateSnapshot {
+    fn drop(&mut self) {
+        // An unconfirmed retirement (including a dropped startup future) is
+        // not permission to delete files a descendant may still use.
+        self.root
+            .disable_cleanup(*self.retirement_required.get_mut());
+    }
+}
+
 /// Handle for one process that u-forge itself launched.
 pub struct EmbeddedLemonade {
     connection: Arc<LemonadeConnection>,
@@ -75,8 +104,10 @@ pub struct EmbeddedLemonade {
     shutting_down: Arc<AtomicBool>,
     shutdown_complete: AtomicBool,
     shutdown_lock: tokio::sync::Mutex<()>,
-    // Keeps isolated inputs with the process, never with a UI/request handle.
-    _private_root: Option<tempfile::TempDir>,
+    // The outer Option identifies isolated launches even after retirement
+    // takes their snapshot. An idle adapter can retain this launcher, not
+    // the retired files.
+    private_snapshot: Option<Mutex<Option<Arc<PrivateSnapshot>>>>,
     #[cfg(target_os = "linux")]
     native_attempt_recovery: Mutex<Option<crate::queue::admission::AttemptRecovery>>,
     #[cfg(target_os = "linux")]
@@ -133,9 +164,10 @@ impl EmbeddedLemonade {
         timeouts: LemonadeTimeouts,
         private: Option<(tempfile::TempDir, &CancellationToken)>,
     ) -> Result<Arc<Self>> {
-        let (private_root, cancellation) =
-            private.map_or((None, None), |(root, token)| (Some(root), Some(token)));
-        let isolated = private_root.is_some();
+        let (mut private_snapshot, cancellation) = private.map_or((None, None), |(root, token)| {
+            (Some(PrivateSnapshot::new(root)), Some(token))
+        });
+        let isolated = private_snapshot.is_some();
         if let Some(token) = cancellation {
             token.check_cancelled()?;
         }
@@ -213,6 +245,9 @@ impl EmbeddedLemonade {
             let mut child = command
                 .spawn()
                 .with_context(|| format!("failed to launch {}", binary.display()))?;
+            if let Some(snapshot) = &mut private_snapshot {
+                *snapshot.retirement_required.get_mut() = true;
+            }
             #[cfg(target_os = "linux")]
             let connection = connection.with_owned_router_pid(child.id());
             let connection = Arc::new(connection);
@@ -280,7 +315,8 @@ impl EmbeddedLemonade {
                         shutting_down,
                         shutdown_complete: AtomicBool::new(false),
                         shutdown_lock: tokio::sync::Mutex::new(()),
-                        _private_root: private_root,
+                        private_snapshot: private_snapshot
+                            .map(|snapshot| Mutex::new(Some(Arc::new(snapshot)))),
                         #[cfg(target_os = "linux")]
                         native_attempt_recovery: Mutex::new(None),
                         #[cfg(target_os = "linux")]
@@ -293,9 +329,10 @@ impl EmbeddedLemonade {
                     push_diagnostic(&diagnostics, format!("port {port}: {error:#}"));
                     if !isolated {
                         terminate_child(&child, process_group_id).await;
-                    } else {
+                    } else if let Some(snapshot) = &private_snapshot {
                         #[cfg(target_os = "linux")]
                         retire_unready_isolated(&child).await?;
+                        snapshot.confirm_retirement();
                         if let Some(token) = cancellation {
                             token.check_cancelled()?;
                         }
@@ -379,7 +416,30 @@ impl EmbeddedLemonade {
 
     #[cfg(target_os = "linux")]
     pub(super) fn is_isolated(&self) -> bool {
-        self._private_root.is_some()
+        self.private_snapshot.is_some()
+    }
+
+    /// Read-only attestation can outlive its async waiter on cancellation.
+    /// Pin the files in the blocking closure, not in the waiter or adapter.
+    #[cfg(target_os = "linux")]
+    pub(super) async fn with_snapshot_in_blocking<T: Send + 'static>(
+        &self,
+        read: impl FnOnce() -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let snapshot = self
+            .private_snapshot
+            .as_ref()
+            .map(|slot| {
+                slot.lock()
+                    .clone()
+                    .context("private CPU snapshot already retired")
+            })
+            .transpose()?;
+        tokio::task::spawn_blocking(move || {
+            let _snapshot = snapshot;
+            read()
+        })
+        .await?
     }
 
     #[cfg(target_os = "linux")]
@@ -403,7 +463,7 @@ impl EmbeddedLemonade {
 
     #[cfg(target_os = "linux")]
     pub(super) async fn retire_isolated(&self) -> Result<()> {
-        anyhow::ensure!(self._private_root.is_some(), "not an isolated launch");
+        anyhow::ensure!(self.is_isolated(), "not an isolated launch");
         self.retire_chat_tree(true).await.map(|_| ())
     }
 
@@ -435,17 +495,30 @@ impl EmbeddedLemonade {
         self.direct_teardown_started.store(true, Ordering::Release);
         self.shutting_down.store(true, Ordering::Release);
         exact_tree::stop(&self.child, isolated, Duration::from_secs(5)).await?;
-        self.shutdown_complete.store(true, Ordering::Release);
-        Ok(self
+        let recovered = self
             .native_attempt_recovery
             .lock()
             .take()
-            .is_some_and(|receipt| receipt.confirm_quiescent()))
+            .is_some_and(|receipt| receipt.confirm_quiescent());
+        // Both transport gates are held and only the exact tree and its
+        // attempt have been retired. Detached artifact readers, if any,
+        // release their own snapshot references when finished.
+        if isolated {
+            let snapshot = self
+                .private_snapshot
+                .as_ref()
+                .and_then(|slot| slot.lock().take());
+            if let Some(snapshot) = snapshot {
+                snapshot.confirm_retirement();
+            }
+        }
+        self.shutdown_complete.store(true, Ordering::Release);
+        Ok(recovered)
     }
 
     pub async fn shutdown(&self) {
         #[cfg(target_os = "linux")]
-        if self._private_root.is_some() {
+        if self.is_isolated() {
             if let Err(error) = self.retire_isolated().await {
                 tracing::error!(%error, "Could not confirm private CPU runtime retirement");
             }
@@ -498,7 +571,7 @@ fn embedded_command(
 impl Drop for EmbeddedLemonade {
     fn drop(&mut self) {
         self.shutting_down.store(true, Ordering::Release);
-        if self._private_root.is_some() {
+        if self.private_snapshot.is_some() {
             // The typed owner retires before dropping its launcher. Never
             // fall back to generic unload on an abandoned isolated launch.
             return;
@@ -1155,8 +1228,10 @@ mod tests {
                 .port()
         }
 
-        async fn launch_with_dead_router() -> (Arc<EmbeddedLemonade>, FixtureProcess, Paused) {
-            let root = tempfile::tempdir().unwrap();
+        async fn launch_with_dead_router(
+            parent: &Path,
+        ) -> (Arc<EmbeddedLemonade>, FixtureProcess, Paused) {
+            let root = tempfile::tempdir_in(parent).unwrap();
             let data = root.path().to_path_buf();
             let pid_file = data.join("descendant.pid");
             std::fs::write(data.join("survive-orphan"), "").unwrap();
@@ -1189,16 +1264,43 @@ mod tests {
 
         #[tokio::test]
         async fn shutdown_retires_paused_backend_after_router_exit() {
-            let (launch, backend, _pause) = launch_with_dead_router().await;
+            let parent = tempfile::tempdir().unwrap();
+            let (launch, backend, _pause) = launch_with_dead_router(parent.path()).await;
             let router = launch.owned_router_pid().unwrap();
+            let snapshot = launch.data_root();
+            assert!(snapshot.join("lemond").is_file());
             launch.retire_isolated().await.unwrap();
             assert!(backend.exited(), "retirement returned before backend exit");
             assert!(!Path::new(&format!("/proc/{router}")).exists());
+            assert!(
+                !snapshot.exists(),
+                "a retained launcher is not a snapshot reader"
+            );
+            launch.retire_isolated().await.unwrap();
         }
 
         #[tokio::test]
         async fn shutdown_refuses_to_signal_or_confirm_a_reaped_group() {
-            let (launch, backend, _pause) = launch_with_dead_router().await;
+            let parent = tempfile::tempdir().unwrap();
+            let (launch, backend, _pause) = launch_with_dead_router(parent.path()).await;
+            let snapshot = launch.data_root().to_owned();
+            // Model a possibly-sent attempt on a fixture-local fabric, so
+            // intentionally leaving its fence cannot poison the process owner.
+            let fabric = crate::lemonade::serving_admission::ServingAdmission::fixture(
+                &launch.connection(),
+                crate::queue::admission::FabricAdmission::default(),
+            );
+            let token = CancellationToken::new();
+            let mut attempt = fabric
+                .owner()
+                .admit_exclusive(fabric.claim(), &token)
+                .await
+                .unwrap();
+            let (execution, receipt) = attempt.begin_dispatch().unwrap();
+            launch.retain_native_attempt_recovery(receipt);
+            drop(execution);
+            drop(attempt);
+            assert!(launch.has_fenced_native_attempt());
             launch
                 .child
                 .lock()
@@ -1219,6 +1321,86 @@ mod tests {
                 "must not signal after losing the leader anchor"
             );
             assert!(!launch.shutdown_complete.load(Ordering::Acquire));
+            assert!(launch.has_fenced_native_attempt());
+            drop(launch);
+            assert!(matches!(
+                fabric.owner().admit_exclusive(fabric.claim(), &token).await,
+                Err(InferenceError::FabricUncertain)
+            ));
+            assert!(
+                snapshot.join("lemond").is_file(),
+                "unconfirmed retirement lost its evidence"
+            );
+            // The fixture owns a pidfd, not authority over the unanchored group.
+            backend.kill();
+            backend.wait_for_exit().await;
+        }
+
+        #[tokio::test]
+        async fn retired_snapshot_outlives_cancelled_reader_waiter_only_until_last_use() {
+            let parent = tempfile::tempdir().unwrap();
+            let (launch, backend, _pause) = launch_with_dead_router(parent.path()).await;
+            let snapshot = launch.data_root().to_owned();
+            let artifacts = snapshot.join("lemond");
+
+            // The sibling uses a different snapshot under the same cache.
+            let (other, other_backend, _other_pause) = launch_with_dead_router(parent.path()).await;
+            let other_artifacts = other.data_root().join("lemond");
+
+            let (started, ready) = tokio::sync::oneshot::channel();
+            let (release, wait) = std::sync::mpsc::channel();
+            let (read, read_done) = tokio::sync::oneshot::channel();
+            let waiter = tokio::spawn({
+                let launch = launch.clone();
+                let artifacts = artifacts.clone();
+                async move {
+                    launch
+                        .with_snapshot_in_blocking(move || {
+                            started.send(()).unwrap();
+                            wait.recv_timeout(Duration::from_secs(10))?;
+                            read.send(std::fs::read(artifacts)).unwrap();
+                            Ok(())
+                        })
+                        .await
+                }
+            });
+            tokio::time::timeout(Duration::from_secs(3), ready)
+                .await
+                .unwrap()
+                .unwrap();
+            waiter.abort();
+            assert!(waiter.await.unwrap_err().is_cancelled());
+
+            launch.retire_isolated().await.unwrap();
+            assert!(backend.exited());
+            assert!(
+                artifacts.is_file(),
+                "the detached reader still needs its snapshot"
+            );
+            assert!(
+                launch.with_snapshot_in_blocking(|| Ok(())).await.is_err(),
+                "retired snapshot admitted a new reader"
+            );
+            assert!(other_artifacts.is_file());
+            assert!(!other_backend.exited());
+
+            release.send(()).unwrap();
+            tokio::time::timeout(Duration::from_secs(3), read_done)
+                .await
+                .unwrap()
+                .unwrap()
+                .expect("detached reader could not read its retained evidence");
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while snapshot.exists() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the snapshot survived its final reader");
+            assert!(other_artifacts.is_file());
+            assert!(!other_backend.exited());
+            other.retire_isolated().await.unwrap();
+            assert!(other_backend.exited());
         }
 
         #[tokio::test]
@@ -1226,6 +1408,7 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let data = root.path().to_path_buf();
             let in_flight = data.join("live-in-flight");
+            let snapshot = data.clone();
             std::fs::write(data.join("stall-live"), "").unwrap();
             let binary = fake_binary(&data, false, false, None);
             let port = free_port().await;
@@ -1262,6 +1445,7 @@ mod tests {
             ));
             assert!(process.exited());
             assert!(!Path::new(&format!("/proc/{router}")).exists());
+            assert!(!snapshot.exists());
         }
     }
 
