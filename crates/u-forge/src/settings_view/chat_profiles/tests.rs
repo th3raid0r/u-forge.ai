@@ -695,6 +695,146 @@ fn saved_policy_changes_the_ordinary_assistant_only_on_fresh_launch(cx: &mut Tes
 }
 
 #[gpui::test]
+fn retrieval_opt_in_stays_staged_across_saves_and_rolls_back_without_discovery(
+    cx: &mut TestAppContext,
+) {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("u-forge.toml");
+    let server = FakeLemonade::configured();
+    server.respond(
+        "/v1/load",
+        Some(serde_json::json!({
+            "status":"success", "model_name":"ggml-org/embeddinggemma-300M-GGUF",
+            "recipe":"llamacpp", "checkpoint":"ggml-org/embeddinggemma-300M-GGUF:Q8_0"
+        })),
+    );
+    std::fs::write(
+        &path,
+        r#"[chat]
+routing_preference = "performance"
+alpha = 1.0
+[embedding]
+high_quality_embedding = true
+gpu_weight = 15 # keep
+[embedding.standard]
+llamacpp_device = "cpu"
+[embedding.high_quality]
+llamacpp_device = "gpu"
+[reranking]
+llamacpp_device = "disabled"
+[models]
+default_gpu_runtime = "vulkan"
+"#,
+    )
+    .unwrap();
+    {
+        let (app, settings, cx) = open_existing(cx, &server, &path);
+        let initial_probes = server.request_count("/v1/embeddings");
+        assert!(initial_probes > 0, "chat-only must retain Legacy retrieval");
+        click(cx, "policy-retrieval");
+        for (id, mode) in [
+            ("policy-performance", Performance),
+            ("policy-saver", PowerSaver),
+        ] {
+            click(cx, id);
+            click(cx, "settings-save");
+            let saved = AppConfig::load(&path).unwrap();
+            assert_eq!(saved.chat.retrieval_preference(), Some(mode));
+            assert_eq!(
+                saved.models.default_gpu_runtime,
+                GpuRuntimePreference::Vulkan
+            );
+            assert!(
+                std::fs::read_to_string(&path)
+                    .unwrap()
+                    .contains("gpu_weight = 15 # keep")
+            );
+            settings.read_with(cx, |view, _| {
+                assert!(!view.is_dirty() && view.chooser.restart_pending);
+                assert!(!view.chooser.session_retrieval);
+                assert!(view.retrieval_status.is_none());
+            });
+            app.read_with(cx, |app, _| {
+                assert_eq!(app.state.app_config.chat.retrieval_preference(), None);
+                assert!(app.state.inference_queue.as_ref().unwrap().has_embedding());
+            });
+            assert_eq!(server.request_count("/v1/embeddings"), initial_probes);
+        }
+    }
+
+    let restart = tmp.path().join("restart.toml");
+    std::fs::copy(&path, &restart).unwrap();
+    let before = server.request_count("/v1/embeddings");
+    let (app, settings, cx) = open_existing(cx, &server, &restart);
+    settings.read_with(cx, |view, _| {
+        assert!(view.chooser.session_retrieval);
+        let status = view.retrieval_status.as_ref().unwrap();
+        assert!(status.contains("HQ indexing and search: GPU deferred in Power saver"));
+        assert!(status.contains("Reranking: disabled"));
+        assert!(status.contains("Keyword search"));
+    });
+    // External fixtures cannot prove a space. Best Match must still find
+    // authored text even with the slider at the semantic-only endpoint.
+    let (panel, graph) = app.read_with(cx, |app, _| {
+        (app.search_panel.clone(), app.state.graph.clone())
+    });
+    let id = u_forge_core::ObjectBuilder::character("Hardin".into())
+        .add_to_graph(&graph)
+        .unwrap();
+    graph
+        .add_text_chunk(id, "Seldon Vault".into(), u_forge_core::ChunkType::UserNote)
+        .unwrap();
+    panel.update(cx, |panel, cx| panel.submit_test_query("Vault", cx));
+    cx.run_until_parked();
+    assert!(panel.read_with(cx, |panel, _| panel.has_test_result(id)));
+    assert_eq!(server.request_count("/v1/embeddings"), before);
+    app.update(cx, |app, _| app.state.lemonade_catalog = None);
+    settings.update(cx, |view, cx| view.set_chat_catalog(None, cx));
+    click(cx, "policy-retrieval");
+    click(cx, "settings-save");
+    let reverted = AppConfig::load(&restart).unwrap();
+    assert_eq!(reverted.chat.routing_preference, Some(PowerSaver));
+    assert!(!reverted.chat.route_retrieval);
+    assert!(
+        !std::fs::read_to_string(&restart)
+            .unwrap()
+            .contains("route_retrieval")
+    );
+    app.read_with(cx, |app, _| {
+        assert_eq!(
+            app.state.app_config.chat.retrieval_preference(),
+            Some(PowerSaver)
+        );
+        assert!(!app.state.inference_queue.as_ref().unwrap().has_embedding());
+    });
+}
+
+#[gpui::test]
+fn stale_retrieval_toggle_is_rejected_and_legacy_clears_the_extension(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("u-forge.toml");
+    let server = FakeLemonade::configured();
+    let (app, settings, cx) = open(cx, &server, &path);
+    click(cx, "policy-retrieval");
+    assert!(!settings.read_with(cx, |view, _| view.is_dirty()));
+    click(cx, "policy-performance");
+    click(cx, "policy-retrieval");
+    click(cx, "policy-legacy");
+    assert!(!settings.read_with(cx, |view, _| view.draft.chat.route_retrieval));
+    click(cx, "policy-saver");
+    click(cx, "settings-save");
+    let saved = AppConfig::load(&path).unwrap();
+    assert_eq!(saved.chat.routing_preference, Some(PowerSaver));
+    assert!(!saved.chat.route_retrieval);
+    click(cx, "policy-retrieval");
+    app.update(cx, |app, _| app.state.lemonade_catalog = None);
+    click(cx, "settings-save");
+    assert!(settings.read_with(cx, |view, _| view.is_dirty()
+        && view.status.as_ref().unwrap().contains("expired")));
+    assert!(!AppConfig::load(&path).unwrap().chat.route_retrieval);
+}
+
+#[gpui::test]
 fn policy_rejects_stale_catalog_and_external_mode_change(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("u-forge.toml");

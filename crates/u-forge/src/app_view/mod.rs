@@ -554,7 +554,7 @@ impl AppView {
                 } else {
                     settings.track_chat_session(
                         &self.chat_panel,
-                        self.state.app_config.chat.routing_preference,
+                        &self.state.app_config.chat,
                         self.saved_for_restart.is_some(),
                         cx,
                     );
