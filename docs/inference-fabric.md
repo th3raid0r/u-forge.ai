@@ -12,16 +12,13 @@ mechanics, not for speed, memory bandwidth, or energy claims.
    **cached** checkpoints and installed backend builds in a private benchmark
    cache. Do not use a desktop or external Lemonade server as the fixture. Do
    not run another inference workload during the experiment.
-2. Copy [`benchmarks/inference-fabric.toml`](../benchmarks/inference-fabric.toml)
-   and adapt the topology, sensor paths, models and immutable artifact pins.
+2. Copy the default [CPU fixture](../benchmarks/inference-fabric-cpu.toml)
+   and confirm the sensor paths and immutable artifact pins. It uses one owned
+   CPU EmbeddingGemma route, no concurrent routes, and no paired search.
    Verify each `artifact` against the staged file hash or immutable snapshot;
    these are operator attestations, while the runner checks runtime version and
-   catalog checkpoint/backend pins and confirms effective options in `/health`.
-   The example CPU/GPU IDs are two registrations of **one GGUF checkpoint**.
-   In the isolated cache's `user_models.json`, register both IDs using the same
-   `checkpoint`, `recipe = llamacpp` and `labels = ["embeddings", "custom"]`.
-   The IDs, unlike the weights, must be distinct to be resident together. For
-   example, given an existing registration under the CPU ID:
+   catalog checkpoint/backend pins and confirms load options in `/health`.
+   The example assumes the CPU ID is already registered in the source cache:
 
    ```sh
    cache_home="${XDG_CACHE_HOME:-$HOME/.cache}"
@@ -33,14 +30,10 @@ mechanics, not for speed, memory bandwidth, or energy claims.
    # Stage the runtime and resources only; do not bring an adjacent models/ directory.
    cp -a "$PWD/target/debug/lemonade/lemond" "$PWD/target/debug/lemonade/resources" "$run_dir/runtime/"
    # Use copies or copy-on-write clones, not symlinks to mutable app state.
-   cp -a --reflink=auto "$src/bin" "$cache/"
-   mkdir -p "$cache/models"
-   for model in models--ggml-org--embeddinggemma-300M-GGUF \
-                models--unsloth--gemma-4-E4B-it-GGUF \
-                models--pqnet--bge-reranker-v2-m3-Q8_0-GGUF; do
-     cp -a --reflink=auto "$src/models/$model" "$cache/models/"
-   done
-   jq '. + {"fabric/embeddinggemma-igpu": .["ggml-org/embeddinggemma-300M-GGUF"]}' \
+   mkdir -p "$cache/bin/llamacpp" "$cache/models"
+   cp -a --reflink=auto "$src/bin/llamacpp/cpu" "$cache/bin/llamacpp/"
+   cp -a --reflink=auto "$src/models/models--ggml-org--embeddinggemma-300M-GGUF" "$cache/models/"
+   jq 'with_entries(select(.key == "ggml-org/embeddinggemma-300M-GGUF"))' \
      "$src/user_models.json" > "$cache/user_models.json"
    ```
 
@@ -48,9 +41,15 @@ mechanics, not for speed, memory bandwidth, or energy claims.
    fan policy and thermal starting band. The harness waits for that band before
    cold and warm phases and checks AC and (if a probe is configured) power mode.
    It does not change the machine's settings. Keep the packaged backend defaults
-   and per-model recipe files fixed; the TOML pins llama.cpp context, threads,
-   batch/microbatch and engine parallel slots. FLM thread scheduling is engine
-   owned. Verify explicit GPU device identifiers against the pinned backend's
+   and per-model recipe files fixed. The CPU fixture uses the same `/load`
+   profile as the owned production attestation test: CPU, context 2048, and
+   the context-derived `--ubatch-size 2048`. Optional overrides are separate:
+   `threads` (engine threads), `threads_batch` (batch-processing threads),
+   `parallel` (engine slots), `batch_size` (logical token batch) and
+   `ubatch_size` (physical token microbatch, defaulting to `ctx`). Omitted
+   overrides other than microbatch leave the pinned engine defaults alone.
+   None of these settings changes the 32-input application request batch.
+   Verify explicit GPU device identifiers against the pinned backend's
    `--list-devices` and inventory the memory domains and actual offload; a
    backend name, device string or client RPC overlap is not proof of independent
    fabrics. A discrete GPU that uses host RAM for a material part of inference
@@ -64,7 +63,7 @@ mechanics, not for speed, memory bandwidth, or energy claims.
    ```sh
    XDG_CACHE_HOME="$run_dir/cache" XDG_DATA_HOME="$run_dir/data" \
      UFORGE_LEMOND_PATH="$run_dir/runtime/lemond" \
-     make inference-fabric FABRIC_CONFIG="$PWD/benchmarks/inference-fabric.toml" \
+     make inference-fabric FABRIC_CONFIG="$PWD/benchmarks/inference-fabric-cpu.toml" \
      > "$run_dir/results.jsonl" 2> "$run_dir/diagnostic.log"
    ```
 
@@ -78,6 +77,22 @@ mechanics, not for speed, memory bandwidth, or energy claims.
    readings are fresh, newer at end, in the same epoch, and the sweep spans
    at least ten freshness windows. Otherwise the energy is `null`, not zero.
    GPU PPT, RAPL package energy and instantaneous watts are not whole-system energy.
+
+## Cohorts and attestation
+
+The [historical topology fixture](../benchmarks/inference-fabric.toml) keeps
+its former implicit thread, batch-thread, batch and microbatch overrides
+explicit, including for chat and rerank. It is a separate profile cohort,
+not a comparison baseline for the CPU fixture. `--threads-batch` is not in
+the existing CPU attestation allowlist. Vulkan and FLM do not attest for
+persisted lanes, and external servers are not supported by this fixture. The
+historical CPU/GPU IDs are distinct registrations of the same checkpoint;
+registration alone does not make their vector spaces compatible.
+
+For a CPU-only reference, run the same profile at `chunks = 32` and `1024`
+(5 repetitions each, one and 32 application batches respectively). Exclude
+any trial with other active workload even if the fixture reports it as
+admissible. Keep failed and excluded evidence separately from measurements.
 
 ## Comparison matrix
 
@@ -150,8 +165,14 @@ loads/first results are reported separately, not counted as cheap warm work.
 
 The stdout schema is versioned in its `manifest` record. `backfill`,
 `chat_search_cold`, and `chat_search_pair` records are independent observations
-keyed by repetition and scenario. Skipped/failed records carry a reason; empty
-percentiles and unmatched interruption samples are null. `admissible_sample`
+keyed by repetition and scenario. Skipped/failed records carry a reason. Schema
+2 identifies route-specific embedding preflight failures by stable reason and
+route key (the requested profile is in `manifest.models`); a failed shared
+queue layout refers to the full set of scenario routes. Raw runtime errors stay
+on stderr. Preflight checks the loaded embedding provider and its verified
+space before corpus creation or sweep timing; paired search checks the embedding
+route before timing chat. An invalid lane is not a provider-only datapoint.
+Empty percentiles and unmatched interruption samples are null. `admissible_sample`
 means the fixture checks passed, **not** that a latency target passed. A valid
 weighted row can select a single route; `provider_request_overlap_pairs` lists
 which route-index pairs actually had overlapping requests for either mode. Raw

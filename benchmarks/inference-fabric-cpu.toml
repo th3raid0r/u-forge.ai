@@ -1,0 +1,27 @@
+# Owned CPU EmbeddingGemma baseline. Confirm sensors/cache before running.
+runtime_version = "2026.50.10"
+hardware = "AMD Ryzen AI Max+ 395"
+fabric = "unified"
+power_profile = "performance"
+power_profile_path = "/sys/firmware/acpi/platform_profile"
+ac_online_path = "/sys/class/power_supply/ACAD/online"
+ac_online = true
+temperature_path = "/sys/class/hwmon/hwmon5/temp1_input" # Confirm k10temp Tctl on this boot.
+temperature_band_c = [32.0, 45.0]
+cooldown_secs = 10
+repetitions = 5
+chunks = 1024 # Rerun with 32 for one application batch.
+interactive_period_ms = 50
+max_loaded_models = 1
+
+[embeddings.cpu]
+id = "ggml-org/embeddinggemma-300M-GGUF"
+checkpoint = "ggml-org/embeddinggemma-300M-GGUF:Q8_0"
+artifact = "sha256:b5ce9d77a3fc4b3b39ccb5643c36777911cc4eb46a66962eadfa3f5f60490d63"
+precision = "Q8_0"
+recipe = "llamacpp"
+backend = "cpu"
+backend_version = "b12973"
+ctx = 2048
+# Match the owned production attestation test: context-derived --ubatch-size
+# 2048 only; no threads, batch threads, parallel or logical batch overrides.

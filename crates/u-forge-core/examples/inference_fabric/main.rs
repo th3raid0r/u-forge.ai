@@ -74,7 +74,10 @@ struct Model {
     backend_version: String,
     ctx: usize,
     threads: Option<usize>,
+    threads_batch: Option<usize>,
     parallel: Option<usize>,
+    batch_size: Option<usize>,
+    ubatch_size: Option<usize>,
     device: Option<String>,
     #[serde(default = "default_weight")]
     weight: u32,
@@ -88,14 +91,19 @@ impl Model {
     fn options(&self) -> ModelLoadOptions {
         let llama = self.recipe == "llamacpp";
         let args = llama.then(|| {
-            format!(
-                "--threads {} --threads-batch {} --parallel {} --batch-size {} --ubatch-size {}",
-                self.threads.unwrap(),
-                self.threads.unwrap(),
-                self.parallel.unwrap(),
-                self.ctx,
-                self.ctx
-            )
+            [
+                ("--threads", self.threads),
+                ("--threads-batch", self.threads_batch),
+                ("--parallel", self.parallel),
+                ("--batch-size", self.batch_size),
+                // Same context-derived microbatch as the production /load path.
+                // Include it explicitly so the device-specific /load matches it too.
+                ("--ubatch-size", Some(self.ubatch_size.unwrap_or(self.ctx))),
+            ]
+            .into_iter()
+            .filter_map(|(flag, value)| value.map(|value| format!("{flag} {value}")))
+            .collect::<Vec<_>>()
+            .join(" ")
         });
         ModelLoadOptions {
             ctx_size: Some(self.ctx),
@@ -115,16 +123,22 @@ impl Model {
             "model pins are required for {}",
             self.id
         );
+        let knobs = [
+            self.threads,
+            self.threads_batch,
+            self.parallel,
+            self.batch_size,
+            self.ubatch_size,
+        ];
         match self.recipe.as_str() {
             "llamacpp" => ensure!(
-                self.threads.unwrap_or(0) > 0 && self.parallel.unwrap_or(0) > 0,
-                "threads and parallel are required for {}",
+                knobs.into_iter().flatten().all(|value| value > 0),
+                "engine overrides must be positive for {}",
                 self.id
             ),
             "flm" => ensure!(
                 self.backend == "npu"
-                    && self.threads.is_none()
-                    && self.parallel.is_none()
+                    && knobs.into_iter().all(|value| value.is_none())
                     && self.device.is_none(),
                 "FLM owns engine settings"
             ),
@@ -483,20 +497,77 @@ fn corpus(indices: impl Iterator<Item = usize>, dims: usize) -> Result<(TempDir,
     Ok((temp, graph))
 }
 
-async fn embedding(
+#[derive(Debug)]
+struct PreflightFailure {
+    route: Option<String>,
+    reason: &'static str,
+}
+
+impl PreflightFailure {
+    fn for_route(route: &str, reason: &'static str) -> Self {
+        Self {
+            route: Some(route.to_owned()),
+            reason,
+        }
+    }
+}
+
+impl std::fmt::Display for PreflightFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "embedding preflight for {}: {}",
+            self.route.as_deref().unwrap_or("queue layout"),
+            self.reason
+        )
+    }
+}
+
+// Only the route key (which identifies the requested profile in the manifest)
+// and a fixed reason reach stdout. Never serialize a runtime error or health.
+fn failed_sample(error: &anyhow::Error, fallback: &'static str) -> Value {
+    error.downcast_ref::<PreflightFailure>().map_or_else(
+        || json!({"status": "failed", "reason": fallback}),
+        |failure| json!({"status": "failed", "stage": "preflight", "route": failure.route, "reason": failure.reason}),
+    )
+}
+
+struct PreparedEmbedding {
+    provider: BuiltProvider,
+    dimensions: usize,
+    load_ms: f64,
+    probe_ms: f64,
+    resident: Vec<ResidentModel>,
+}
+
+async fn embedding_preflight(
     connection: &Connection,
     model: &Model,
+    route_name: &str,
     route: usize,
     trace: &Trace,
-) -> Result<(BuiltProvider, usize, f64)> {
+) -> Result<PreparedEmbedding> {
+    let fail = |reason| PreflightFailure::for_route(route_name, reason);
+    let load = model
+        .load(connection)
+        .await
+        .context(fail("embedding_load_failed"))?;
     let start = Instant::now();
     let inner =
         LemonadeProvider::from_connection_for_lane(connection.clone(), &model.id, &model.options())
-            .await?;
-    let elapsed = ms(start, Instant::now());
-    let dims = inner.dimensions()?;
-    Ok((
-        BuiltProvider {
+            .await
+            .context(fail("embedding_probe_failed"))?;
+    let probe = ms(start, Instant::now());
+    let dims = inner.dimensions().context(fail("embedding_probe_failed"))?;
+    ensure!(
+        inner.embedding_space().is_some(),
+        fail("embedding_space_unverified")
+    );
+    let resident = snapshot(connection, &[model])
+        .await
+        .context(fail("embedding_profile_not_confirmed"))?;
+    Ok(PreparedEmbedding {
+        provider: BuiltProvider {
             name: model.id.clone(),
             weight: model.weight,
             capability: Capability::Embedding,
@@ -506,15 +577,18 @@ async fn embedding(
                 trace: trace.clone(),
             })),
         },
-        dims,
-        elapsed,
-    ))
+        dimensions: dims,
+        load_ms: load,
+        probe_ms: probe,
+        resident,
+    })
 }
 
 async fn backfill(
     config: &Config,
     connection: &Connection,
     mode: Mode,
+    names: &[&str],
     models: &[&Model],
 ) -> Result<Value> {
     unload_all_models_with_connection(connection.clone()).await?;
@@ -524,15 +598,15 @@ async fn backfill(
     let mut probe_ms = vec![];
     let mut providers = vec![];
     let mut dims = None;
-    for (route, model) in models.iter().enumerate() {
-        load_ms.push(model.load(connection).await?);
-        let (provider, width, probe) = embedding(connection, model, route, &trace).await?;
-        probe_ms.push(probe);
+    for (route, (name, model)) in names.iter().zip(models).enumerate() {
+        let prepared = embedding_preflight(connection, model, name, route, &trace).await?;
+        load_ms.push(prepared.load_ms);
+        probe_ms.push(prepared.probe_ms);
         ensure!(
-            *dims.get_or_insert(width) == width,
-            "concurrent embedding widths differ"
+            *dims.get_or_insert(prepared.dimensions) == prepared.dimensions,
+            PreflightFailure::for_route(name, "concurrent_embedding_width_mismatch")
         );
-        providers.push(provider);
+        providers.push(prepared.provider);
     }
     let dims = dims.context("no embedding provider")?;
     let queues = if matches!(mode, Mode::Overlap) {
@@ -554,7 +628,10 @@ async fn backfill(
                 .map(|queue| queue.embedding_worker_count())
                 .sum::<usize>()
                 == models.len(),
-        "benchmark routes do not all have verified embedding spaces for the requested index layout"
+        PreflightFailure {
+            route: None,
+            reason: "embedding_spaces_incompatible_with_queue_layout"
+        }
     );
     let graphs = (0..queues.len())
         .map(|i| corpus((i..config.chunks).step_by(queues.len()), dims))
@@ -700,7 +777,7 @@ async fn run(config: &Config, connection: &Connection) -> Result<()> {
         .set_max_loaded_models(config.max_loaded_models, false)
         .await?;
     emit(
-        json!({"kind": "manifest", "schema": 1, "corpus": CORPUS_VERSION, "u_forge_core_version": env!("CARGO_PKG_VERSION"), "runtime": config.runtime_version, "hardware": config.hardware, "fabric": config.fabric, "power_profile": config.power_profile, "power_profile_probe_configured": config.power_profile_path.is_some(), "ac_online": config.ac_online, "temperature_band_c": config.temperature_band_c, "cooldown_secs": config.cooldown_secs, "repetitions": config.repetitions, "chunks": config.chunks, "backfill_batch_items": BATCH, "interactive_period_ms": config.interactive_period_ms, "meter_max_age_ms": config.meter_max_age_ms, "max_loaded_models": config.max_loaded_models, "models": config.embeddings, "concurrent": config.concurrent, "search": config.search }),
+        json!({"kind": "manifest", "schema": 2, "corpus": CORPUS_VERSION, "u_forge_core_version": env!("CARGO_PKG_VERSION"), "runtime": config.runtime_version, "hardware": config.hardware, "fabric": config.fabric, "power_profile": config.power_profile, "power_profile_probe_configured": config.power_profile_path.is_some(), "ac_online": config.ac_online, "temperature_band_c": config.temperature_band_c, "cooldown_secs": config.cooldown_secs, "repetitions": config.repetitions, "chunks": config.chunks, "backfill_batch_items": BATCH, "interactive_period_ms": config.interactive_period_ms, "meter_max_age_ms": config.meter_max_age_ms, "max_loaded_models": config.max_loaded_models, "models": config.embeddings, "concurrent": config.concurrent, "search": config.search }),
     );
     for class in ["cpu", "gpu", "npu"] {
         if !config
@@ -741,23 +818,25 @@ async fn run(config: &Config, connection: &Connection) -> Result<()> {
                 None
             } else {
                 concurrent_skip(config, &models)
-            }
-            .or_else(|| {
-                models
-                    .iter()
-                    .find_map(|model| model.availability(&catalog, "embeddings"))
+            };
+            let missing = names.iter().zip(&models).find_map(|(name, model)| {
+                model
+                    .availability(&catalog, "embeddings")
+                    .map(|reason| (name, reason))
             });
             let sample = if let Some(reason) = skip {
                 json!({"status": "skipped", "reason": reason})
+            } else if let Some((name, reason)) = missing {
+                json!({"status": "skipped", "stage": "preflight", "route": name, "reason": reason})
             } else {
-                match backfill(config, connection, *mode, &models).await {
+                match backfill(config, connection, *mode, names, &models).await {
                     Ok(sample) => {
                         measured += 1;
                         sample
                     }
                     Err(error) => {
                         eprintln!("backfill {names:?}: {error:#}");
-                        json!({"status": "failed", "reason": "backfill_failed_see_stderr"})
+                        failed_sample(&error, "backfill_failed_see_stderr")
                     }
                 }
             };
@@ -768,9 +847,9 @@ async fn run(config: &Config, connection: &Connection) -> Result<()> {
     }
     if let Some(search) = &config.search {
         if let Err(error) = search::run(config, search, connection, &catalog).await {
-            emit(
-                json!({"kind": "chat_search", "status": "failed", "reason": "chat_search_failed_see_stderr"}),
-            );
+            let mut record = failed_sample(&error, "chat_search_failed_see_stderr");
+            record["kind"] = json!("chat_search");
+            emit(record);
             return Err(error);
         }
     } else {
@@ -880,6 +959,65 @@ mod tests {
             toml::from_str(include_str!("../../../../benchmarks/inference-fabric.toml")).unwrap();
         config.validate().unwrap();
         config
+    }
+
+    #[test]
+    fn cpu_fixture_matches_owned_production_attestation_load_profile() {
+        let config: Config = toml::from_str(include_str!(
+            "../../../../benchmarks/inference-fabric-cpu.toml"
+        ))
+        .unwrap();
+        config.validate().unwrap();
+        assert_eq!(config.runtime_version, "2026.50.10");
+        assert_eq!(config.embeddings.len(), 1);
+        assert!(config.concurrent.is_empty() && config.search.is_none());
+        let cpu = &config.embeddings["cpu"];
+        assert_eq!(cpu.backend_version, "b12973");
+        assert!(cpu.device.is_none());
+        assert_eq!(
+            cpu.options(),
+            ModelLoadOptions {
+                ctx_size: Some(2048),
+                llamacpp_backend: Some("cpu".into()),
+                llamacpp_args: Some("--ubatch-size 2048".into()),
+                ..Default::default()
+            }
+        );
+        assert_eq!(BATCH, 32);
+    }
+
+    #[test]
+    fn historical_args_are_explicit_and_engine_settings_are_independent() {
+        let mut config = fixture();
+        let cpu = config.embeddings.get_mut("cpu").unwrap();
+        assert_eq!(
+            cpu.options().llamacpp_args.as_deref(),
+            Some("--threads 8 --threads-batch 8 --parallel 8 --batch-size 2048 --ubatch-size 2048")
+        );
+        cpu.threads_batch = None;
+        cpu.batch_size = Some(1024);
+        cpu.ubatch_size = Some(256);
+        assert_eq!(
+            cpu.options().llamacpp_args.as_deref(),
+            Some("--threads 8 --parallel 8 --batch-size 1024 --ubatch-size 256")
+        );
+        cpu.threads_batch = Some(0);
+        assert!(cpu.validate().is_err());
+        cpu.threads_batch = Some(3);
+        assert_eq!(
+            cpu.options().llamacpp_args.as_deref(),
+            Some("--threads 8 --threads-batch 3 --parallel 8 --batch-size 1024 --ubatch-size 256")
+        );
+    }
+
+    #[test]
+    fn preflight_record_names_the_failed_route_but_does_not_expose_runtime_errors() {
+        let raw = anyhow::anyhow!("private runtime URL, argv, response and path");
+        let error = raw.context(PreflightFailure::for_route("cpu", "embedding_probe_failed"));
+        assert_eq!(
+            failed_sample(&error, "backfill_failed_see_stderr"),
+            json!({"status": "failed", "stage": "preflight", "route": "cpu", "reason": "embedding_probe_failed"})
+        );
     }
 
     #[test]
