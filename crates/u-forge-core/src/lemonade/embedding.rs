@@ -8,10 +8,7 @@
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
-use async_openai::types::embeddings::{
-    CreateEmbeddingRequest, CreateEmbeddingResponse, Embedding, EmbeddingInput,
-};
-use async_openai::{Client, config::OpenAIConfig};
+use async_openai::types::embeddings::{CreateEmbeddingResponse, Embedding};
 use async_trait::async_trait;
 use tracing::info;
 
@@ -22,8 +19,14 @@ use crate::ai::embeddings::{
 #[cfg(target_os = "linux")]
 use super::embedding_identity::EmbeddingIdentity;
 
-use super::client::{
-    LemonadeConnection, make_lemonade_openai_client, make_lemonade_openai_client_for,
+use super::{
+    ModelLoadOptions,
+    client::{LemonadeConnection, LemonadeHttpClient},
+    retrieval::{RetrievalProfile, exchange, post_inference},
+    serving_admission::transport::OwnedTransport,
+};
+use crate::queue::{
+    CancellationToken, InferenceError, InferenceResult, TimeoutClass, admission::EmbeddingOrigin,
 };
 
 // Kept crate-internal until the complete serving cohort honors admission.
@@ -40,8 +43,10 @@ pub(crate) mod admitted;
 /// dimensions by sending a single dummy request.
 ///
 /// This provider is fully async — no Tokio threads are ever blocked (fixes BUG-5).
+#[derive(Clone)]
 pub struct LemonadeProvider {
-    client: Client<OpenAIConfig>,
+    client: LemonadeHttpClient,
+    profile: Option<RetrievalProfile>,
     /// Model identifier, e.g. `"nomic-embed-text"`.
     pub model: String,
     /// Human-readable base URL, stored for model_info display only.
@@ -49,7 +54,7 @@ pub struct LemonadeProvider {
     /// Probed on construction.
     dimensions: usize,
     #[cfg(target_os = "linux")]
-    identity: Option<EmbeddingIdentity>,
+    identity: Option<Arc<EmbeddingIdentity>>,
 }
 
 impl LemonadeProvider {
@@ -63,203 +68,295 @@ impl LemonadeProvider {
     /// # Errors
     /// Returns an error if the server is unreachable or the model is not loaded.
     pub async fn new(base_url: &str, model: &str) -> Result<Self> {
-        let client = make_lemonade_openai_client(base_url);
-        Self::probe(client, base_url, model).await
+        Self::from_connection(Arc::new(LemonadeConnection::external(base_url)?), model).await
     }
 
     pub async fn from_connection(connection: Arc<LemonadeConnection>, model: &str) -> Result<Self> {
-        let client = make_lemonade_openai_client_for(&connection);
-        Self::probe(client, connection.api_base(), model).await
+        Self::activate(connection, model, None, None).await
     }
 
-    /// Probe the model and establish its space if the loaded runtime can
-    /// prove its provenance. An unknown space is available only for ad-hoc
-    /// inference and is never admitted to a persisted vector lane.
+    /// Probe a preloaded lane. Attestation still runs inside the probe's
+    /// reservation; an unknown space is available only for ad-hoc inference.
     pub async fn from_connection_for_lane(
         connection: Arc<LemonadeConnection>,
         model: &str,
-        load_opts: &super::ModelLoadOptions,
+        load_opts: &ModelLoadOptions,
     ) -> Result<Self> {
-        let provider = Self::from_connection(connection.clone(), model).await?;
-        #[cfg(target_os = "linux")]
-        {
-            let mut provider = provider;
-            if connection.ownership() == super::client::LemonadeOwnership::Embedded {
-                match EmbeddingIdentity::attest(
-                    connection,
-                    model,
-                    provider.dimensions,
-                    load_opts.clone(),
-                )
-                .await
-                {
-                    Ok(identity) => provider.identity = Some(identity),
-                    Err(error) => {
-                        tracing::debug!(model, %error, "No verified embedding identity; provider is not eligible for vector lanes")
-                    }
-                }
-            }
-            Ok(provider)
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = load_opts;
-            Ok(provider)
-        }
+        Self::activate(connection, model, None, Some(load_opts.clone())).await
     }
 
-    async fn request(&self, req: CreateEmbeddingRequest) -> Result<CreateEmbeddingResponse> {
-        #[cfg(target_os = "linux")]
-        if let Some(identity) = &self.identity {
-            anyhow::ensure!(
-                req.model == identity.space.model,
-                "embedding model changed after verification"
-            );
-            let process = identity.begin().await?;
-            let response = self.client.embeddings().create(req).await?;
-            identity.confirm(&process).await?;
-            anyhow::ensure!(
-                response.model == identity.space.model,
-                "embedding response was not for the verified model"
-            );
-            return Ok(response);
-        }
-        Ok(self.client.embeddings().create(req).await?)
-    }
-
-    async fn probe(client: Client<OpenAIConfig>, base_url: &str, model: &str) -> Result<Self> {
-        let start = std::time::Instant::now();
-        let probe_req = CreateEmbeddingRequest {
-            model: model.to_string(),
-            input: EmbeddingInput::StringArray(vec!["dimension probe".to_string()]),
-            encoding_format: None,
-            dimensions: None,
-            user: None,
-        };
-
-        let probe_resp = client.embeddings().create(probe_req).await.map_err(|e| {
-            anyhow!(
-                "Failed to connect to Lemonade Server at {}: {}",
-                base_url,
-                e
-            )
-        })?;
-
-        let dimensions = probe_resp
-            .data
-            .first()
-            .map(|e| e.embedding.len())
-            .ok_or_else(|| {
-                anyhow!(
-                    "Failed to probe embedding dimensions from Lemonade Server — \
-                     check that model '{}' is loaded (run: lemonade pull {})",
-                    model,
-                    model
-                )
-            })?;
-
-        info!(
-            base_url,
-            model,
-            dimensions,
-            duration_us = start.elapsed().as_micros() as u64,
-            "LemonadeProvider connected"
-        );
-
-        Ok(Self {
-            client,
-            model: model.to_string(),
-            base_url: base_url.to_string(),
-            dimensions,
-            #[cfg(target_os = "linux")]
-            identity: None,
-        })
-    }
-
-    /// Explicitly load `model` via `POST /api/v1/load` with the given options,
-    /// then connect and probe embedding dimensions.
-    ///
-    /// Pass `already_loaded` (from the server catalog) to skip the round-trip
-    /// when the model is already running.
     pub async fn new_with_load(
         base_url: &str,
         model: &str,
-        load_opts: &crate::lemonade::ModelLoadOptions,
+        load_opts: &ModelLoadOptions,
         already_loaded: &[String],
     ) -> Result<Self> {
-        crate::lemonade::load_model(base_url, model, load_opts, already_loaded)
-            .await
-            .map_err(|e| {
-                anyhow!(
-                    "Failed to load model '{}' before connecting to Lemonade Server: {}",
-                    model,
-                    e
-                )
-            })?;
-        Self::new(base_url, model).await
-    }
-
-    pub async fn from_connection_with_load(
-        connection: Arc<LemonadeConnection>,
-        model: &str,
-        load_opts: &crate::lemonade::ModelLoadOptions,
-        already_loaded: &[String],
-    ) -> Result<Self> {
-        crate::lemonade::load_model_with_connection(
-            connection.clone(),
+        Self::from_connection_with_load(
+            Arc::new(LemonadeConnection::external(base_url)?),
             model,
             load_opts,
             already_loaded,
         )
         .await
-        .map_err(|e| anyhow!("Failed to load model '{model}' before connecting: {e}"))?;
-        Self::from_connection(connection, model).await
+    }
+
+    pub async fn from_connection_with_load(
+        connection: Arc<LemonadeConnection>,
+        model: &str,
+        load_opts: &ModelLoadOptions,
+        _already_loaded: &[String],
+    ) -> Result<Self> {
+        let profile = RetrievalProfile::inferred(model, load_opts);
+        Self::activate(connection, model, Some(profile), None).await
+    }
+
+    /// One claim covers load, dimension probe and optional live identity.
+    /// Do not publish a provider between these steps.
+    pub(super) async fn activate(
+        connection: Arc<LemonadeConnection>,
+        model: &str,
+        profile: Option<RetrievalProfile>,
+        lane: Option<ModelLoadOptions>,
+    ) -> Result<Self> {
+        let model = model.to_owned();
+        let serving = connection.serving_admission();
+        let provider = serving
+            .run_embedding_sequence(
+                EmbeddingOrigin::AdHoc,
+                &CancellationToken::new(),
+                move |session| Box::pin(Self::probe(session, connection, model, profile, lane)),
+            )
+            .await?;
+        Ok(provider)
+    }
+
+    async fn probe(
+        session: &mut OwnedTransport<'_, Self>,
+        connection: Arc<LemonadeConnection>,
+        model: String,
+        mut profile: Option<RetrievalProfile>,
+        lane: Option<ModelLoadOptions>,
+    ) -> InferenceResult<Self> {
+        let client = LemonadeHttpClient::from_connection(connection.clone());
+        let expected = if let Some(profile) = &mut profile {
+            Some(profile.activate(session, &client, &model).await?)
+        } else {
+            None
+        };
+        let body = serde_json::json!({"model":model, "input":["dimension probe"]});
+        let response: CreateEmbeddingResponse = exchange(
+            session,
+            "probe",
+            TimeoutClass::ModelActivation,
+            post_inference(&client, "/embeddings", &body, expected.as_deref()),
+        )
+        .await?;
+        let dimensions = single_vector(response.data)
+            .map_err(InferenceError::provider)?
+            .len();
+        if dimensions == 0 {
+            return Err(InferenceError::provider("empty embedding dimension probe"));
+        }
+        #[cfg(target_os = "linux")]
+        let identity = session
+            .prepare(async {
+                if let Some(opts) = lane
+                    && connection.ownership() == super::LemonadeOwnership::Embedded
+                {
+                    match EmbeddingIdentity::attest(connection.clone(), &model, dimensions, opts)
+                        .await
+                    {
+                        Ok(identity) => return Ok(Some(Arc::new(identity))),
+                        Err(error) => {
+                            tracing::debug!(model, %error, "Unverified embedding space; ad-hoc only")
+                        }
+                    }
+                }
+                Ok(None)
+            })
+            .await?;
+        #[cfg(not(target_os = "linux"))]
+        let _ = lane;
+        info!(model, dimensions, "LemonadeProvider connected");
+        Ok(Self {
+            base_url: connection.api_base().to_owned(),
+            client,
+            model,
+            profile,
+            dimensions,
+            #[cfg(target_os = "linux")]
+            identity,
+        })
+    }
+
+    async fn request<T: Send>(
+        &self,
+        session: &mut OwnedTransport<'_, T>,
+        texts: &[String],
+        first: bool,
+        expected: Option<&str>,
+    ) -> InferenceResult<Vec<Embedding>> {
+        // A changed live space is a hard failure. Only absence permits a
+        // reload, and the replacement must prove the same space before POST.
+        #[cfg(target_os = "linux")]
+        let pin = if let Some(identity) = &self.identity {
+            if self.model != identity.space.model {
+                return Err(InferenceError::provider(
+                    "embedding model changed after verification",
+                ));
+            }
+            let read = || async { identity.resident().await.map_err(InferenceError::provider) };
+            let mut process = session.prepare(read()).await?;
+            if process.is_none() && first {
+                let mut profile = RetrievalProfile::for_attested_reload(
+                    self.profile.as_ref(),
+                    &self.model,
+                    identity.reload_options(),
+                );
+                profile.activate(session, &self.client, &self.model).await?;
+                process = session.prepare(read()).await?;
+            }
+            Some((
+                identity,
+                process.ok_or(InferenceError::CapabilityUnavailable {
+                    capability: "resident attested embedding profile",
+                })?,
+            ))
+        } else {
+            None
+        };
+        let body = serde_json::json!({"model":self.model,"input":texts});
+        let response: CreateEmbeddingResponse = exchange(
+            session,
+            if first { "embeddings" } else { "bulk_fallback" },
+            TimeoutClass::Provider,
+            post_inference(&self.client, "/embeddings", &body, expected),
+        )
+        .await?;
+        #[cfg(target_os = "linux")]
+        if let Some((identity, process)) = pin {
+            session
+                .prepare(async {
+                    identity
+                        .confirm(&process)
+                        .await
+                        .map_err(InferenceError::provider)
+                })
+                .await?;
+            if response.model != identity.space.model {
+                return Err(InferenceError::provider(
+                    "embedding response was not for the verified model",
+                ));
+            }
+        }
+        Ok(response.data)
+    }
+
+    pub(crate) async fn single(
+        &self,
+        text: String,
+        origin: EmbeddingOrigin,
+        cancellation: CancellationToken,
+    ) -> InferenceResult<Vec<f32>> {
+        let mut vectors = self.vectors(vec![text], origin, &cancellation).await?;
+        Ok(vectors.pop().expect("singleton response validated"))
+    }
+
+    pub(crate) async fn batch(
+        &self,
+        texts: Vec<String>,
+        cancellation: CancellationToken,
+    ) -> InferenceResult<Vec<Vec<f32>>> {
+        self.vectors(texts, EmbeddingOrigin::Bulk, &cancellation)
+            .await
+    }
+
+    async fn vectors(
+        &self,
+        texts: Vec<String>,
+        origin: EmbeddingOrigin,
+        cancellation: &CancellationToken,
+    ) -> InferenceResult<Vec<Vec<f32>>> {
+        let mut provider = self.clone();
+        self.client
+            .connection()
+            .serving_admission()
+            .run_embedding_sequence(origin, cancellation, move |session| {
+                Box::pin(async move {
+                    #[cfg(target_os = "linux")]
+                    let verified = provider.identity.is_some();
+                    #[cfg(not(target_os = "linux"))]
+                    let verified = false;
+                    let expected = if !verified && let Some(profile) = &mut provider.profile {
+                        Some(
+                            profile
+                                .activate(session, &provider.client, &provider.model)
+                                .await?,
+                        )
+                    } else {
+                        None
+                    };
+                    let data = provider
+                        .request(session, &texts, true, expected.as_deref())
+                        .await?;
+                    let vectors = if origin != EmbeddingOrigin::Bulk {
+                        vec![single_vector(data).map_err(InferenceError::provider)?]
+                    } else if let Some(vectors) = order_batch_response(data, texts.len()) {
+                        vectors
+                    } else {
+                        // Keep bulk ownership. Each singleton independently wins
+                        // its send permit and revalidates the attested process.
+                        tracing::debug!(
+                            count = texts.len(),
+                            "Malformed batch; sequential bulk fallback"
+                        );
+                        let mut vectors = Vec::with_capacity(texts.len());
+                        for text in &texts {
+                            let data = provider
+                                .request(
+                                    session,
+                                    std::slice::from_ref(text),
+                                    false,
+                                    expected.as_deref(),
+                                )
+                                .await?;
+                            vectors.push(single_vector(data).map_err(InferenceError::provider)?);
+                        }
+                        vectors
+                    };
+                    if vectors
+                        .iter()
+                        .any(|v| v.len() != provider.dimensions || !v.iter().all(|x| x.is_finite()))
+                    {
+                        return Err(InferenceError::provider(
+                            "incorrectly sized or non-finite embedding",
+                        ));
+                    }
+                    Ok(vectors)
+                })
+            })
+            .await
     }
 }
 
 #[async_trait]
 impl EmbeddingProvider for LemonadeProvider {
+    fn as_lemonade(&self) -> Option<&LemonadeProvider> {
+        Some(self)
+    }
+
     async fn embed(&self, text: &str) -> Result<Vec<f32>> {
-        let req = CreateEmbeddingRequest {
-            model: self.model.clone(),
-            input: EmbeddingInput::StringArray(vec![text.to_string()]),
-            encoding_format: None,
-            dimensions: None,
-            user: None,
-        };
-
-        let resp = self.request(req).await?;
-
-        single_vector(resp.data)
+        Ok(self
+            .single(
+                text.to_owned(),
+                EmbeddingOrigin::AdHoc,
+                CancellationToken::new(),
+            )
+            .await?)
     }
 
     async fn embed_batch(&self, texts: Vec<String>) -> Result<Vec<Vec<f32>>> {
-        let req = CreateEmbeddingRequest {
-            model: self.model.clone(),
-            input: EmbeddingInput::StringArray(texts.clone()),
-            encoding_format: None,
-            dimensions: None,
-            user: None,
-        };
-
-        let resp = self.request(req).await?;
-
-        let received = resp.data.len();
-        if let Some(vectors) = order_batch_response(resp.data, texts.len()) {
-            return Ok(vectors);
-        }
-
-        tracing::debug!(
-            expected = texts.len(),
-            received,
-            model = %self.model,
-            "Invalid batch indexes or count — falling back to sequential single-embed calls"
-        );
-        let mut results = Vec::with_capacity(texts.len());
-        for text in &texts {
-            results.push(self.embed(text).await?);
-        }
-        Ok(results)
+        Ok(self.batch(texts, CancellationToken::new()).await?)
     }
 
     fn dimensions(&self) -> Result<usize> {
@@ -338,6 +435,9 @@ mod tests {
         use serde_json::{Value, json};
         use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
+        let _guard = crate::lemonade::serving_admission::SHARED_OWNER_TEST
+            .lock()
+            .await;
         let texts = (0..35).map(|i| i.to_string()).collect::<Vec<_>>();
         let mut expected = vec![
             vec!["dimension probe".to_owned()],

@@ -357,8 +357,40 @@ struct EmbedWorkerReporting<'a> {
     search_demand: Option<tokio::sync::SemaphorePermit<'static>>,
 }
 
-/// Both job types share terminal reporting. Only legacy providers may use
-/// the worker's retry loop; admitted adapters own disposition/retry policy.
+/// Ordinary attempts own their service admission and return only after the
+/// claim is settled or fenced. Backoff and job reporting remain here so each
+/// provider attempt re-enters admission, without duplicate retry loops.
+pub(super) async fn execute_service_embedding<T, F>(
+    context: JobContext,
+    response: tokio::sync::oneshot::Sender<InferenceResult<T>>,
+    origin: EmbeddingOrigin,
+    input_bytes: usize,
+    demand: Option<tokio::sync::SemaphorePermit<'static>>,
+    request: impl FnMut(CancellationToken) -> F,
+) where
+    F: std::future::Future<Output = InferenceResult<T>>,
+{
+    execute_embed_job(
+        context,
+        response,
+        "Lemonade",
+        false,
+        EmbedWorkerReporting {
+            input_bytes,
+            single_ewma: None,
+            max_attempts: if origin == EmbeddingOrigin::UserSearch {
+                1
+            } else {
+                EMBED_MAX_ATTEMPTS
+            },
+            search_demand: demand,
+        },
+        request,
+    )
+    .await;
+}
+
+/// Batch and singleton jobs share terminal reporting and bounded backoff.
 async fn execute_embed_job<T, F>(
     context: JobContext,
     response: tokio::sync::oneshot::Sender<InferenceResult<T>>,
@@ -395,7 +427,11 @@ async fn execute_embed_job<T, F>(
                 Err(
                     error @ (InferenceError::Cancelled
                     | InferenceError::Superseded
-                    | InferenceError::TimedOut { .. }),
+                    | InferenceError::TimedOut { .. }
+                    | InferenceError::FabricBusy
+                    | InferenceError::FabricUncertain
+                    | InferenceError::CapabilityUnavailable { .. }
+                    | InferenceError::WorkerDropped),
                 ) => return Err(error),
                 Err(error) if attempt == max_attempts => return Err(error),
                 Err(error) => {

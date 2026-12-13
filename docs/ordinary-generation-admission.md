@@ -57,7 +57,8 @@ alone is not evidence of refusal. Generic load failures remain uncertain.
 
 For a concrete picker profile not listed by name in health, read the pin's
 `GET /internal/aliases` mapping with the management client. Keep the selected
-ID on the request. The pin [rewrites only aliases](https://github.com/lemonade-sdk/lemonade/blob/25e9884683b17591bf9c3c55cecde5b3dab16adc/src/cpp/server/model_manager.cpp#L767-L770):
+ID on the request. A [real registration wins](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/server/models/store.cpp#L64-L95)
+even when the alias list still contains that name. The pin [rewrites only aliases](https://github.com/lemonade-sdk/lemonade/blob/25e9884683b17591bf9c3c55cecde5b3dab16adc/src/cpp/server/model_manager.cpp#L767-L770):
 for `story → Writer`, a winning `user.Writer` registration makes both the load
 acknowledgement and a typed refusal name `user.Writer`. Direct `Writer` loads
 still echo `Writer`. Verify the registration with the inference credential:
@@ -66,6 +67,11 @@ must return the downloaded public `Writer` row with the selected recipe and
 checkpoint. Require those fields on the corresponding successful load too.
 [Health](https://github.com/lemonade-sdk/lemonade/blob/25e9884683b17591bf9c3c55cecde5b3dab16adc/src/cpp/server/router.cpp#L1603-L1616)
 reports `Writer`; reuse that profile but retain `user.Writer` for release.
+[`/unload` resolves the supplied name again](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/server/router.cpp#L1517-L1525).
+Release a verified built-in by `builtin.X`, never by its bare alias reply
+key `X`, which can now address a different registration. If `builtin.X`
+is already shadowed, [reject aliases targeting it](ordinary-retrieval-admission.md)
+before reuse, unload or load. A direct `builtin.X` selection still works.
 Missing alias or registration evidence cannot authorize a name change.
 Neither matching weights nor a prefix alone proves identity.
 

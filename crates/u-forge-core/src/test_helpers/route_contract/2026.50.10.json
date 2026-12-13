@@ -133,11 +133,12 @@
     "responses": {
       "Json": {
         "type": "object",
-        "required": ["id","checkpoint","recipe","downloaded"],
+        "required": ["id","checkpoint","recipe","downloaded","source"],
         "properties": {
           "id": {"type":"string"},
           "checkpoint": {"type":"string"},
           "recipe": {"type":"string"},
+          "source": {"type":"string"},
           "downloaded": {"type":"boolean"}
         }
       }

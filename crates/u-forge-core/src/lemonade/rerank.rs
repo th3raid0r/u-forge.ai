@@ -1,6 +1,6 @@
 //! Cross-encoder reranking via Lemonade Server.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use tracing::debug;
@@ -8,7 +8,9 @@ use tracing::debug;
 use std::sync::Arc;
 
 use super::client::{LemonadeConnection, LemonadeHttpClient};
-use super::load::{ModelLoadOptions, load_model_with_connection};
+use super::load::ModelLoadOptions;
+use super::retrieval::{RetrievalProfile, exchange, post_inference};
+use crate::queue::{CancellationToken, InferenceResult, TimeoutClass, admission::EmbeddingOrigin};
 
 /// A single ranked document returned by [`LemonadeRerankProvider::rerank`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -29,6 +31,13 @@ pub struct RerankDocument {
 /// worker path.
 #[async_trait]
 pub trait RerankProvider: Send + Sync {
+    /// The queue needs the concrete adapter to pass the parent token through
+    /// admission and every send rather than cancelling only the result future.
+    #[doc(hidden)]
+    fn as_lemonade(&self) -> Option<&LemonadeRerankProvider> {
+        None
+    }
+
     /// Rank `documents` by relevance to `query`.
     async fn rerank(
         &self,
@@ -40,12 +49,12 @@ pub trait RerankProvider: Send + Sync {
 
 /// Reranker via `POST /api/v1/rerank` on Lemonade Server.
 ///
-/// Unlike the GPU/NPU providers there is no shared-resource contention for
-/// reranking — requests are sent directly to Lemonade Server which serialises
-/// them internally.
+/// Factory profiles are activated on first use, under the same reservation
+/// as the request. Construction does not warm an optional search stage.
 #[derive(Debug, Clone)]
 pub struct LemonadeRerankProvider {
     client: LemonadeHttpClient,
+    profile: Option<RetrievalProfile>,
     /// The reranker model id (e.g. `"bge-reranker-v2-m3-GGUF"`).
     pub model: String,
 }
@@ -55,6 +64,7 @@ impl LemonadeRerankProvider {
     pub fn new(base_url: &str, model: &str) -> Self {
         Self {
             client: LemonadeHttpClient::new(base_url),
+            profile: None,
             model: model.to_string(),
         }
     }
@@ -62,8 +72,14 @@ impl LemonadeRerankProvider {
     pub fn from_connection(connection: Arc<LemonadeConnection>, model: &str) -> Self {
         Self {
             client: LemonadeHttpClient::from_connection(connection),
+            profile: None,
             model: model.to_string(),
         }
+    }
+
+    pub(super) fn with_profile(mut self, profile: RetrievalProfile) -> Self {
+        self.profile = Some(profile);
+        self
     }
 
     /// Explicitly load this model via `POST /api/v1/load` with the given options.
@@ -73,20 +89,22 @@ impl LemonadeRerankProvider {
     /// explicit load the server may use a very small default context window
     /// (e.g. 512 tokens) that causes truncation on longer document passages.
     ///
-    /// Pass `already_loaded` (from the server catalog) to skip the round-trip
-    /// when the model is already running.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the server is unreachable or rejects the load request.
-    pub async fn load(&self, opts: &ModelLoadOptions, already_loaded: &[String]) -> Result<()> {
-        load_model_with_connection(
-            self.client.connection().clone(),
-            &self.model,
-            opts,
-            already_loaded,
-        )
-        .await
+    /// Catalog IDs are hints only. Reconcile with the live service instead.
+    pub async fn load(&self, opts: &ModelLoadOptions, _already_loaded: &[String]) -> Result<()> {
+        let mut profile = RetrievalProfile::inferred(&self.model, opts);
+        let provider = self.clone();
+        self.client
+            .connection()
+            .serving_admission()
+            .run_owned_exclusive(&CancellationToken::new(), move |session| {
+                Box::pin(async move {
+                    profile
+                        .activate(session, &provider.client, &provider.model)
+                        .await
+                })
+            })
+            .await?;
+        Ok(())
     }
 
     /// Rerank `documents` by relevance to `query`.
@@ -105,6 +123,18 @@ impl LemonadeRerankProvider {
         documents: Vec<String>,
         top_n: Option<usize>,
     ) -> Result<Vec<RerankDocument>> {
+        Ok(self
+            .rerank_cancellable(query, documents, top_n, &CancellationToken::new())
+            .await?)
+    }
+
+    pub(crate) async fn rerank_cancellable(
+        &self,
+        query: &str,
+        documents: Vec<String>,
+        top_n: Option<usize>,
+        cancellation: &CancellationToken,
+    ) -> InferenceResult<Vec<RerankDocument>> {
         let mut body = serde_json::json!({
             "model":     self.model,
             "query":     query,
@@ -129,11 +159,34 @@ impl LemonadeRerankProvider {
             results: Vec<RerankResponseItem>,
         }
 
+        let mut provider = self.clone();
+        // Reuse the bounded, non-overlapping search admission class. Never
+        // wait indefinitely on a reservation retained by an awaiting tool.
         let resp: RerankResponse = self
             .client
-            .post_json("/rerank", &body)
-            .await
-            .context("Rerank HTTP request failed")?;
+            .connection()
+            .serving_admission()
+            .run_embedding_sequence(EmbeddingOrigin::UserSearch, cancellation, move |session| {
+                Box::pin(async move {
+                    let expected = if let Some(profile) = &mut provider.profile {
+                        Some(
+                            profile
+                                .activate(session, &provider.client, &provider.model)
+                                .await?,
+                        )
+                    } else {
+                        None
+                    };
+                    exchange(
+                        session,
+                        "rerank",
+                        TimeoutClass::Provider,
+                        post_inference(&provider.client, "/rerank", &body, expected.as_deref()),
+                    )
+                    .await
+                })
+            })
+            .await?;
 
         let mut results: Vec<RerankDocument> = resp
             .results
@@ -174,6 +227,10 @@ impl LemonadeRerankProvider {
 
 #[async_trait]
 impl RerankProvider for LemonadeRerankProvider {
+    fn as_lemonade(&self) -> Option<&LemonadeRerankProvider> {
+        Some(self)
+    }
+
     async fn rerank(
         &self,
         query: &str,
@@ -191,6 +248,9 @@ mod tests {
 
     #[tokio::test]
     async fn rerank_uses_the_canonical_endpoint() {
+        let _guard = crate::lemonade::serving_admission::SHARED_OWNER_TEST
+            .lock()
+            .await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {

@@ -29,8 +29,9 @@ use super::chat::LemonadeChatProvider;
 use super::client::LemonadeConnection;
 use super::embedding::LemonadeProvider;
 use super::gpu_manager::GpuResourceManager;
-use super::load::{ModelLoadOptions, load_model_for_recipe_with_connection};
+use super::load::ModelLoadOptions;
 use super::rerank::{LemonadeRerankProvider, RerankProvider};
+use super::retrieval::RetrievalProfile;
 use super::runtime::{LemonadeRuntime, LemonadeRuntimeProfile, ReasoningPolicy};
 use super::selector::{SelectedModel, chat_device_slot};
 use super::stt::LemonadeSttProvider;
@@ -109,10 +110,8 @@ pub struct BuiltProvider {
     pub capability: Capability,
     /// The wrapped provider instance.
     pub provider: ProviderSlot,
-    /// Dispatch weight used by [`WeightedEmbedDispatcher`] for embedding
-    /// workers.  Ignored for non-embedding capabilities (use any value).
-    ///
-    /// [`WeightedEmbedDispatcher`]: crate::queue::weighted::WeightedEmbedDispatcher
+    /// Dispatch weight for custom embedding worker cohorts. Never used
+    /// as placement evidence or for ordinary serving admission.
     pub weight: u32,
 }
 
@@ -132,9 +131,8 @@ impl ProviderFactory {
     /// - `weight`         — Dispatch weight (relevant only for `Embedding` workers).
     /// - `gpu_manager`    — Shared GPU lock; attach when the model will share GPU memory
     ///   with STT or LLM workloads.
-    /// - `already_loaded` — Model IDs currently loaded on the server (from the catalog's
-    ///   `loaded` field).  The load round-trip is skipped for any model whose ID appears
-    ///   here.  Pass `&[]` to always send the load request.
+    /// - `already_loaded` — Compatibility hint only. Retrieval never uses a
+    ///   catalog snapshot to authorize profile reuse.
     ///
     /// # Errors
     ///
@@ -176,26 +174,22 @@ impl ProviderFactory {
 
         let provider = match capability {
             Capability::Embedding => {
-                Self::build_embedding(
-                    &connection,
+                let profile = RetrievalProfile::selected(selected, load_opts.clone());
+                let provider = LemonadeProvider::activate(
+                    connection.clone(),
                     model_id,
-                    &selected.recipe,
-                    &load_opts,
-                    already_loaded,
-                    &name,
+                    Some(profile),
+                    Some(load_opts),
                 )
-                .await?
+                .await?;
+                info!(model = model_id, name, dimensions = ?provider.dimensions(), "Embedding provider built");
+                ProviderSlot::Embedding(Arc::new(provider))
             }
             Capability::Reranking => {
-                Self::build_reranker(
-                    &connection,
-                    model_id,
-                    &selected.recipe,
-                    &load_opts,
-                    already_loaded,
-                    &name,
-                )
-                .await?
+                let provider =
+                    LemonadeRerankProvider::from_connection(connection.clone(), model_id)
+                        .with_profile(RetrievalProfile::selected(selected, load_opts));
+                ProviderSlot::Rerank(Arc::new(provider))
             }
             Capability::Transcription => {
                 Self::build_stt(
@@ -224,50 +218,6 @@ impl ProviderFactory {
     }
 
     // ── Private build helpers ─────────────────────────────────────────────────
-
-    async fn build_embedding(
-        connection: &Arc<LemonadeConnection>,
-        model_id: &str,
-        recipe: &str,
-        load_opts: &ModelLoadOptions,
-        already_loaded: &[String],
-        name: &str,
-    ) -> Result<ProviderSlot> {
-        load_model_for_recipe_with_connection(
-            connection.clone(),
-            model_id,
-            recipe,
-            load_opts,
-            already_loaded,
-        )
-        .await?;
-        let provider =
-            LemonadeProvider::from_connection_for_lane(connection.clone(), model_id, load_opts)
-                .await?;
-        info!(model = model_id, name, dimensions = ?provider.dimensions(), "Embedding provider built");
-        Ok(ProviderSlot::Embedding(Arc::new(provider)))
-    }
-
-    async fn build_reranker(
-        connection: &Arc<LemonadeConnection>,
-        model_id: &str,
-        recipe: &str,
-        load_opts: &ModelLoadOptions,
-        already_loaded: &[String],
-        name: &str,
-    ) -> Result<ProviderSlot> {
-        let provider = LemonadeRerankProvider::from_connection(connection.clone(), model_id);
-        load_model_for_recipe_with_connection(
-            connection.clone(),
-            model_id,
-            recipe,
-            load_opts,
-            already_loaded,
-        )
-        .await?;
-        info!(model = model_id, name, "Reranker provider built");
-        Ok(ProviderSlot::Rerank(Arc::new(provider)))
-    }
 
     async fn build_stt(
         connection: &Arc<LemonadeConnection>,

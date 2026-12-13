@@ -20,7 +20,7 @@ use super::{
 use crate::error::{EmbeddingLaneChanged, EmbeddingSpaceMismatch, UnidentifiedEmbeddingSpace};
 use crate::ingest::EmbeddingTarget;
 use crate::lemonade::RerankDocument;
-use crate::queue::{CancellationToken, InferenceQueue};
+use crate::queue::{CancellationToken, InferenceError, InferenceQueue, TimeoutClass};
 use crate::types::{ChunkId, ObjectId};
 use crate::{EmbeddingSpace, KnowledgeGraph};
 
@@ -128,6 +128,18 @@ struct RetrievalStageResult {
     lane: RetrievalLane,
     evidence: Vec<RankedChunkEvidence>,
     outcome: SearchStageOutcome,
+    admission_denied: bool,
+}
+
+fn admission_denied(error: &InferenceError) -> bool {
+    matches!(
+        error,
+        InferenceError::FabricBusy
+            | InferenceError::FabricUncertain
+            | InferenceError::TimedOut {
+                class: TimeoutClass::QueueWait
+            }
+    )
 }
 
 impl RetrievalStageResult {
@@ -136,6 +148,7 @@ impl RetrievalStageResult {
             lane,
             evidence: Vec::new(),
             outcome,
+            admission_denied: false,
         }
     }
 
@@ -144,33 +157,24 @@ impl RetrievalStageResult {
             lane,
             evidence,
             outcome: SearchStageOutcome::applied(),
+            admission_denied: false,
         }
     }
 
-    /// Keep verbose candidate details behind the normalized lane boundary.
-    fn log_candidates(&self) {
-        if !tracing::enabled!(tracing::Level::DEBUG) {
-            return;
-        }
-
-        let mut buffer = format!(
-            "── HYBRID RETRIEVAL {} ({} chunks) ──\n",
-            self.lane.tag(),
-            self.evidence.len()
+    fn deferred(lane: RetrievalLane) -> Self {
+        let mut result = Self::empty(
+            lane,
+            SearchStageOutcome::unavailable(
+                "semantic inference is busy or unavailable; retained other search results",
+            ),
         );
-        for evidence in &self.evidence {
-            let snippet: String = evidence.content.chars().take(80).collect();
-            let _ = writeln!(
-                buffer,
-                "  {}[{}] chunk={} obj={} distance={:?} content={snippet:?}…",
-                self.lane.tag(),
-                evidence.rank,
-                evidence.chunk_id,
-                evidence.object_id,
-                evidence.distance
-            );
-        }
-        debug!("{buffer}");
+        result.admission_denied = true;
+        result
+    }
+
+    fn log_candidates(&self) {
+        debug!(lane = self.lane.tag(), count = self.evidence.len(),
+            status = ?self.outcome.status, "Retrieval stage complete");
     }
 }
 
@@ -290,7 +294,7 @@ fn retrieve_fts(request: &SearchRequest<'_>) -> RetrievalStageResult {
 
     if request.queue.is_some() {
         debug!(
-            query = %fts_query,
+            query_bytes = fts_query.len(),
             limit = request.config.fts_limit,
             "Running FTS5 search"
         );
@@ -416,6 +420,10 @@ async fn retrieve_semantic_with(
                     "standard semantic search requires a compatible resident embedding alongside chat; retained keyword results",
                 ),
             ));
+        }
+        Err(error) if admission_denied(&error) => {
+            debug!(%error, lane = semantic_lane.display_name(), "Semantic service unavailable");
+            return Ok(RetrievalStageResult::deferred(lane));
         }
         Err(error) => {
             warn!(
@@ -674,7 +682,7 @@ fn hydrate_nodes(
         });
     }
 
-    log_hydrated_nodes(&results);
+    debug!(nodes = results.len(), "Search hydration complete");
     Ok(results)
 }
 
@@ -686,6 +694,7 @@ struct RerankStageResult {
 async fn rerank_nodes(
     request: &SearchRequest<'_>,
     mut results: Vec<NodeSearchResult>,
+    service_unavailable: bool,
 ) -> Result<RerankStageResult> {
     if !request.config.rerank {
         return Ok(RerankStageResult {
@@ -713,9 +722,12 @@ async fn rerank_nodes(
         });
     };
 
+    if service_unavailable {
+        return Ok(rerank_deferred(results));
+    }
     request.check_cancelled()?;
     let documents = build_rerank_documents(&results);
-    log_rerank_input(&documents);
+    debug!(documents = documents.len(), "Submitting rerank candidates");
     let ranked = match queue
         .submit_rerank_with_cancellation(
             request.query,
@@ -728,6 +740,13 @@ async fn rerank_nodes(
         Ok(ranked) => ranked,
         Err(_error) if request.cancellation.is_cancelled() => {
             return Err(request.cancellation.error().into());
+        }
+        Err(error)
+            if admission_denied(&error)
+                || matches!(error, InferenceError::CapabilityUnavailable { .. }) =>
+        {
+            debug!(%error, "Reranking service unavailable");
+            return Ok(rerank_deferred(results));
         }
         Err(error) => {
             warn!(%error, "Reranking failed; retaining RRF scores");
@@ -753,11 +772,20 @@ async fn rerank_nodes(
         });
     }
 
-    log_rerank_output(&results);
+    debug!(results = results.len(), "Reranking complete");
     Ok(RerankStageResult {
         results,
         outcome: SearchStageOutcome::applied(),
     })
+}
+
+fn rerank_deferred(results: Vec<NodeSearchResult>) -> RerankStageResult {
+    RerankStageResult {
+        results,
+        outcome: SearchStageOutcome::unavailable(
+            "reranking is busy or unavailable; reciprocal-rank scores were retained",
+        ),
+    }
 }
 
 fn build_rerank_documents(results: &[NodeSearchResult]) -> Vec<String> {
@@ -877,59 +905,18 @@ fn log_aggregated_nodes(nodes: &[(ObjectId, NodeAccumulator)], limit: usize) {
     debug!("{buffer}");
 }
 
-fn log_hydrated_nodes(results: &[NodeSearchResult]) {
-    if !tracing::enabled!(tracing::Level::DEBUG) {
-        return;
-    }
-    let mut buffer = format!("── HYBRID HYDRATION ({} nodes) ──\n", results.len());
-    for (index, result) in results.iter().enumerate() {
-        let _ = writeln!(
-            buffer,
-            "  [{index}] name={:?} type={:?} score={:.6}",
-            result.node.name, result.node.object_type, result.score
-        );
-    }
-    debug!("{buffer}");
-}
-
-fn log_rerank_input(documents: &[String]) {
-    if !tracing::enabled!(tracing::Level::DEBUG) {
-        return;
-    }
-    let mut buffer = format!("── HYBRID RERANK INPUT ({} docs) ──\n", documents.len());
-    for (index, document) in documents.iter().enumerate() {
-        let snippet: String = document.chars().take(120).collect();
-        let _ = writeln!(
-            buffer,
-            "  [{index}] ({} chars) {snippet:?}…",
-            document.len()
-        );
-    }
-    debug!("{buffer}");
-}
-
-fn log_rerank_output(results: &[NodeSearchResult]) {
-    if !tracing::enabled!(tracing::Level::DEBUG) {
-        return;
-    }
-    let mut buffer = String::from("── HYBRID RERANK OUTPUT ──\n");
-    for (index, result) in results.iter().enumerate() {
-        let _ = writeln!(
-            buffer,
-            "  [{index}] name={:?} score={:.6} rerank_score={:?}",
-            result.node.name, result.score, result.sources.rerank_score
-        );
-    }
-    debug!("{buffer}");
-}
-
-/// Sequence the concrete stages and assemble one public response.
 pub(super) async fn execute(request: SearchRequest<'_>) -> Result<SearchResponse> {
     request.check_cancelled()?;
 
     let fts = retrieve_fts(&request);
     let standard = retrieve_semantic(&request, SemanticLane::Standard).await?;
-    let high_quality = retrieve_semantic(&request, SemanticLane::HighQuality).await?;
+    // A conflicting reservation (including an awaiting agent's own chat)
+    // must not incur a fresh queue deadline for every remaining stage.
+    let high_quality = if standard.admission_denied && request.hq_queue.is_some() {
+        RetrievalStageResult::deferred(RetrievalLane::HighQualitySemantic)
+    } else {
+        retrieve_semantic(&request, SemanticLane::HighQuality).await?
+    };
     assemble(request, fts, standard, high_quality).await
 }
 
@@ -993,7 +980,12 @@ async fn assemble(
     let hydrated = hydrate_nodes(request.graph, ranked_nodes)?;
 
     request.check_cancelled()?;
-    let reranked = rerank_nodes(&request, hydrated).await?;
+    let reranked = rerank_nodes(
+        &request,
+        hydrated,
+        standard.admission_denied || high_quality.admission_denied,
+    )
+    .await?;
     request.check_cancelled()?;
 
     debug!(

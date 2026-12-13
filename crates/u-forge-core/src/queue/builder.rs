@@ -14,6 +14,7 @@ use super::dispatch::InferenceQueue;
 use super::jobs::{
     GenerateJob, GenerateStreamJob, RerankJob, SynthesizeJob, TranscribeJob, WorkQueue,
 };
+use super::retrieval::{RetrievalRoutes, Route};
 use super::telemetry::QueueMetrics;
 use super::weighted::WeightedEmbedDispatcher;
 use super::workers::{
@@ -27,6 +28,7 @@ struct EmbedWorkerSpec {
     weight: u32,
     space: Option<EmbeddingSpace>,
     provider: EmbeddingWorker,
+    service: Option<crate::LemonadeProvider>,
     name: String,
 }
 
@@ -60,11 +62,13 @@ struct ProviderCounts {
 }
 
 struct RegistrationState {
+    retrieval: RetrievalRoutes,
     embed_specs: Vec<EmbedWorkerSpec>,
     counts: ProviderCounts,
 }
 
 struct RegistrationOutput {
+    retrieval: RetrievalRoutes,
     embed_dispatcher: Arc<WeightedEmbedDispatcher>,
     embedding_space: Option<Arc<EmbeddingSpace>>,
     counts: ProviderCounts,
@@ -73,6 +77,7 @@ struct RegistrationOutput {
 impl RegistrationState {
     fn new() -> Self {
         Self {
+            retrieval: RetrievalRoutes::default(),
             embed_specs: Vec::new(),
             counts: ProviderCounts::default(),
         }
@@ -108,13 +113,21 @@ impl RegistrationState {
     }
 
     fn register_embedding(&mut self, name: String, weight: u32, provider: EmbeddingWorker) {
-        let space = provider.provider().embedding_space().filter(|space| {
-            space.is_valid() && provider.provider().dimensions().ok() == Some(space.dimensions)
-        });
+        let service = provider.provider().as_lemonade().cloned();
+        // If a decorator exposes the direct route, only that concrete
+        // adapter's own evidence can qualify it for a persisted lane.
+        let actual: &dyn crate::EmbeddingProvider = match &service {
+            Some(service) => service,
+            None => provider.provider(),
+        };
+        let space = actual
+            .embedding_space()
+            .filter(|space| space.is_valid() && actual.dimensions().ok() == Some(space.dimensions));
         self.embed_specs.push(EmbedWorkerSpec {
             weight,
             space,
             provider,
+            service,
             name,
         });
     }
@@ -170,6 +183,13 @@ impl RegistrationState {
         provider: Arc<dyn RerankProvider>,
         queues: &QueueSet,
     ) {
+        if let Some(service) = provider.as_lemonade() {
+            if self.retrieval.rerank.is_none() {
+                self.retrieval.rerank = Some(Route::new(service.clone()));
+                self.counts.reranking += 1;
+            }
+            return;
+        }
         let queue = Arc::clone(&queues.rerank);
         debug!(%name, "Spawning reranker worker");
         tokio::spawn(async move { run_rerank_worker(queue, provider, name).await });
@@ -202,7 +222,20 @@ impl RegistrationState {
                 spec.space.is_some()
             });
         }
-        self.counts.embedding = self.embed_specs.len();
+        // Resolve identity over the *whole* cohort before selecting a route.
+        // No ordinary registrations prove independent capacity: take the
+        // first eligible service in selector order, never enqueue to a
+        // weighted worker or let a different profile steal the submission.
+        if let Some(service) = self
+            .embed_specs
+            .iter_mut()
+            .find_map(|spec| spec.service.take())
+        {
+            self.retrieval.embedding = Some(Route::new(service));
+            self.embed_specs.clear();
+        }
+        self.counts.embedding =
+            self.embed_specs.len() + usize::from(self.retrieval.embedding.is_some());
         let mut embed_dispatcher = WeightedEmbedDispatcher::new();
         #[cfg(target_os = "linux")]
         if let [
@@ -230,6 +263,7 @@ impl RegistrationState {
         }
 
         RegistrationOutput {
+            retrieval: self.retrieval,
             embed_dispatcher,
             embedding_space,
             counts: self.counts,
@@ -282,11 +316,8 @@ impl InferenceQueueBuilder {
     /// Register a single provider.
     ///
     /// The provider's [`Capability`] tag determines which internal channel it
-    /// is routed to.  `weight` is used only for [`Capability::Embedding`]
-    /// workers — it controls dispatch priority in the
-    /// [`WeightedEmbedDispatcher`].
-    ///
-    /// [`WeightedEmbedDispatcher`]: crate::queue::weighted::WeightedEmbedDispatcher
+    /// is routed to. Weight affects only custom worker cohorts, never
+    /// ordinary Lemonade service admission.
     pub fn with_provider(mut self, provider: BuiltProvider) -> Self {
         self.providers.push(provider);
         self
@@ -367,6 +398,7 @@ impl InferenceQueueBuilder {
         }
 
         InferenceQueue {
+            retrieval: registration.retrieval,
             embed_dispatcher: registration.embed_dispatcher,
             transcribe_queue: queues.transcribe,
             synthesize_queue: queues.synthesize,

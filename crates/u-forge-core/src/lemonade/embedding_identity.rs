@@ -16,7 +16,6 @@ use tokio::sync::Mutex;
 use super::{
     ModelLoadOptions,
     client::{LemonadeConnection, LemonadeHttpClient, LemonadeOwnership},
-    load_model_for_recipe_with_connection,
     owned_http::OwnedHttp,
     owned_native::BackendProof,
     process_artifact::{
@@ -313,28 +312,10 @@ impl EmbeddingIdentity {
         Ok(identity)
     }
 
-    pub(super) async fn begin(&self) -> Result<Arc<BoundProcess>> {
-        ensure!(matches!(self.router, IdentityRouter::Legacy(_)));
-        let mut bound = self.process.lock().await;
-        self.router.check()?;
-        let name = &self.space.model;
-        let live = match live_backend(&self.connection, name).await? {
-            Some(live) => live,
-            None => {
-                load_model_for_recipe_with_connection(
-                    self.connection.clone(),
-                    name,
-                    "llamacpp",
-                    &self.load_opts,
-                    &[],
-                )
-                .await?;
-                live_backend(&self.connection, name)
-                    .await?
-                    .context("embedding model is not resident after loading")?
-            }
-        };
-        self.bind_live(&mut bound, live).await
+    /// A missing process may be restored only using the original attested
+    /// load options. The caller must own the load exchange and pin again.
+    pub(super) fn reload_options(&self) -> &ModelLoadOptions {
+        &self.load_opts
     }
 
     /// Read-only pin/revalidation. The admitted adapter must own any load
@@ -596,6 +577,9 @@ fn embedding_args(command: &[String]) -> Result<(&Path, Vec<&str>)> {
     );
     Ok((model, profile))
 }
+
+#[cfg(test)]
+use super::load_model_for_recipe_with_connection;
 
 #[cfg(test)]
 #[path = "embedding_identity/live_transport_tests.rs"]

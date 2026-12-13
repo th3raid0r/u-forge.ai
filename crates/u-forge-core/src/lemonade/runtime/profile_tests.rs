@@ -519,6 +519,7 @@ async fn cold_picker_alias_reuses_and_releases_only_the_canonical_slot() {
         let (cold, ()) = tokio::join!(runtime.activate(&alias), async {
             health(&listener, COLD).await;
             aliases(&listener, ALIASES).await;
+            no_registration(&listener, "story").await;
             no_registration(&listener, "A").await;
             let request = reply(&listener, "/v1/load", "200 OK", ACK, 0).await;
             assert_eq!(request["model_name"], "story");
@@ -531,6 +532,7 @@ async fn cold_picker_alias_reuses_and_releases_only_the_canonical_slot() {
         let (warm, ()) = tokio::join!(runtime.activate(&alias), async {
             health(&listener, WARM).await;
             aliases(&listener, ALIASES).await;
+            no_registration(&listener, "story").await;
             no_registration(&listener, "A").await;
         });
         assert!(!warm.unwrap());
@@ -570,20 +572,25 @@ const WRITER: &str = r#"{"id":"Writer","object":"model","owned_by":"lemonade","c
 const STORY: &str =
     r#"{"aliases":[{"alias":"story","target":"Writer","downloaded":true,"recipe":"llamacpp"}]}"#;
 
-async fn writer_metadata(listener: &TcpListener) {
+async fn writer_metadata(listener: &TcpListener, name: &str) {
     aliases(listener, STORY).await;
+    if name == "story" {
+        no_registration(listener, "story").await;
+    }
     reply(listener, "/v1/models/user.Writer", "200 OK", WRITER, 0).await;
 }
 
 async fn no_registration(listener: &TcpListener, name: &str) {
-    reply(
-        listener,
-        &format!("/v1/models/user.{name}"),
-        "404 Not Found",
-        "{}",
-        0,
-    )
-    .await;
+    for namespace in ["user", "extra", "builtin"] {
+        reply(
+            listener,
+            &format!("/v1/models/{namespace}.{name}"),
+            "404 Not Found",
+            "{}",
+            0,
+        )
+        .await;
+    }
 }
 
 #[tokio::test]
@@ -597,7 +604,7 @@ async fn registered_picker_reuses_public_health_and_releases_the_canonical_slot(
             let requested = picker_profile(&runtime, selected, "Writer");
             let (cold, ()) = tokio::join!(runtime.activate(&requested), async {
                 health(&listener, COLD).await;
-                writer_metadata(&listener).await;
+                writer_metadata(&listener, selected).await;
                 let ack = ACK.replace("\"A\"", &format!("\"{reply_name}\""));
                 let request = reply(&listener, "/v1/load", "200 OK", &ack, 0).await;
                 assert_eq!(request["model_name"], selected);
@@ -611,7 +618,7 @@ async fn registered_picker_reuses_public_health_and_releases_the_canonical_slot(
                 let (reused, ()) = tokio::join!(runtime.activate(&target), async {
                     health(&listener, &warm).await;
                     if name != "Writer" {
-                        writer_metadata(&listener).await;
+                        writer_metadata(&listener, name).await;
                     }
                 });
                 assert!(!reused.unwrap(), "{name}");
@@ -647,6 +654,82 @@ async fn registered_picker_reuses_public_health_and_releases_the_canonical_slot(
 }
 
 #[tokio::test]
+async fn shadowed_builtin_alias_cannot_reuse_or_displace_the_active_chat_slot() {
+    timeout(WAIT, async {
+        let (listener, runtime) = fixture_with_admin(Some("admin")).await;
+        let winner = json!({
+            "model_name":"X", "recipe":"llamacpp", "checkpoint":"/models/X.gguf"
+        });
+        let builtin = json!({
+            "model_name":"builtin.X", "recipe":"llamacpp", "checkpoint":"org/X:Q4"
+        });
+        let warm = json!({"status":"ok","max_models":{"llm":2},
+            "all_models_loaded":[winner]})
+        .to_string();
+        let both = json!({"status":"ok","max_models":{"llm":2},
+            "all_models_loaded":[winner,builtin]})
+        .to_string();
+        let metadata = async |alias: bool| {
+            aliases(&listener, &ALIASES.replace("\"A\"", "\"builtin.X\"")).await;
+            if alias {
+                no_registration(&listener, "story").await;
+            }
+            let row = json!({"id":"builtin.X","recipe":"llamacpp","checkpoint":"org/X:Q4",
+                "downloaded":true,"source":"huggingface"});
+            reply(
+                &listener,
+                "/v1/models/builtin.X",
+                "200 OK",
+                &row.to_string(),
+                0,
+            )
+            .await;
+        };
+        let reject_alias = async |health_body: &str, active: &str| {
+            let alias = profile("story").with_checkpoint("org/X:Q4");
+            let (result, ()) = tokio::join!(runtime.activate(&alias), async {
+                health(&listener, health_body).await;
+                metadata(true).await;
+            });
+            assert!(matches!(
+                result.unwrap_err().downcast_ref::<InferenceError>(),
+                Some(InferenceError::CapabilityUnavailable { .. })
+            ));
+            assert_eq!(runtime.active_profile().unwrap().model_id, active);
+        };
+
+        // Direct qualification survives loading, unlike the alias rewrite.
+        let selected = profile("builtin.X").with_checkpoint("org/X:Q4");
+        let (cold, ()) = tokio::join!(runtime.activate(&selected), async {
+            health(&listener, &warm).await;
+            metadata(false).await;
+            let ack = json!({"status":"success","model_name":"builtin.X","recipe":"llamacpp",
+                "checkpoint":"org/X:Q4"});
+            let load = reply(&listener, "/v1/load", "200 OK", &ack.to_string(), 0).await;
+            assert_eq!(load["model_name"], "builtin.X");
+            health(&listener, &both).await;
+        });
+        assert!(cold.unwrap());
+        reject_alias(&both, "builtin.X").await;
+
+        let imported = profile("X").with_checkpoint("/models/X.gguf");
+        let (reused, ()) = tokio::join!(runtime.activate(&imported), async {
+            health(&listener, &both).await;
+            let ack = r#"{"status":"success","model_name":"builtin.X"}"#;
+            let unload = reply(&listener, "/v1/unload", "200 OK", ack, 0).await;
+            assert_eq!(unload, json!({"model_name":"builtin.X"}));
+            health(&listener, &warm).await;
+        });
+        assert!(!reused.unwrap());
+        reject_alias(&warm, "X").await;
+        let (again, ()) = tokio::join!(runtime.activate(&imported), health(&listener, &warm));
+        assert!(!again.unwrap());
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn registered_picker_refusal_settles_only_the_pinned_wire_name() {
     timeout(WAIT, async {
         let pinned = r#"{"status":"ok","all_models_loaded":[{"model_name":"B","recipe":"llamacpp","pinned":true}]}"#;
@@ -660,7 +743,7 @@ async fn registered_picker_refusal_settles_only_the_pinned_wire_name() {
             let target = picker_profile(&runtime, selected, "Writer");
             let (result, ()) = tokio::join!(runtime.activate(&target), async {
                 health(&listener, pinned).await;
-                writer_metadata(&listener).await;
+                writer_metadata(&listener, selected).await;
                 let body = model_refusal(refused, "slots_pinned_error", PINNED);
                 let request = reply(&listener, "/v1/load", "409 Conflict", &body, 0).await;
                 assert_eq!(request["model_name"], selected);
@@ -712,6 +795,7 @@ async fn registered_picker_requires_verified_mapping_for_both_outcomes() {
                 let (result, ()) = tokio::join!(runtime.activate(&target), async {
                     health(&listener, COLD).await;
                     aliases(&listener, STORY).await;
+                    no_registration(&listener, "story").await;
                     reply(&listener, "/v1/models/user.Writer", "200 OK", &row, 0).await;
                     reply(&listener, "/v1/load", status, &body, 0).await;
                 });
@@ -739,6 +823,7 @@ async fn alias_chain_refusal_must_name_the_resolved_model() {
             let (result, ()) = tokio::join!(runtime.activate(&alias), async {
                 health(&listener, B).await;
                 aliases(&listener, &mapping).await;
+                no_registration(&listener, "story").await;
                 no_registration(&listener, "A").await;
                 let body = model_refusal(requested, "slots_pinned_error", PINNED);
                 reply(&listener, "/v1/load", "409 Conflict", &body, 0).await;
@@ -798,7 +883,10 @@ async fn unrelated_or_unverified_alias_acknowledgements_fence() {
             let (result, ()) = tokio::join!(runtime.activate(&alias), async {
                 health(&listener, COLD).await;
                 aliases(&listener, &mapping).await;
-                no_registration(&listener, if mapping == ALIASES { "A" } else { "story" }).await;
+                no_registration(&listener, "story").await;
+                if mapping == ALIASES {
+                    no_registration(&listener, "A").await;
+                }
                 reply(&listener, "/v1/load", "200 OK", &ack, 0).await;
             });
             assert!(result.is_err(), "{mapping} / {ack}");
