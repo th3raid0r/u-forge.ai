@@ -7,11 +7,11 @@ use gpui::{
     prelude::*, px, rgb, rgba,
 };
 use u_forge_core::{
-    ChatConfig, ChatDevice, ReasoningControl,
+    AppConfig, ChatConfig, ChatDevice, LlamaCppDevice, ReasoningControl,
     lemonade::{
         BackendState, DownloadAction, LemonadeOwnership, LemonadeServerCatalog,
-        ManagementEventKind, ManagementProgressEvent, SetupComponentState, component_state,
-        initial_setup_components, setup_chat_models,
+        ManagementEventKind, ManagementProgressEvent, SetupComponentState, SetupRole,
+        component_state, initial_setup_components, setup_chat_models,
     },
 };
 
@@ -227,6 +227,54 @@ struct DownloadJob {
     error: Option<String>,
 }
 
+/// Profile eligibility shared by Setup's readiness rows and provisioning.
+/// Catalog state is intentionally not part of this policy: enabled roles
+/// must remain visible and provisionable when their components are missing.
+#[derive(Clone, Copy)]
+pub(crate) struct SetupRoles {
+    standard_llamacpp: bool,
+    standard_npu: bool,
+    hq_llamacpp: bool,
+    reranking: bool,
+}
+
+impl SetupRoles {
+    pub(crate) fn from_config(config: &AppConfig) -> Self {
+        Self {
+            standard_llamacpp: config.embedding.standard.llamacpp_device
+                != LlamaCppDevice::Disabled,
+            standard_npu: config.embedding.standard.npu_enabled,
+            hq_llamacpp: config.embedding.high_quality.llamacpp_device != LlamaCppDevice::Disabled,
+            reranking: config.chat.rerank
+                && config.reranking.llamacpp_device != LlamaCppDevice::Disabled,
+        }
+    }
+
+    pub(crate) fn includes(self, role: SetupRole, high_quality_embedding: bool) -> bool {
+        match role {
+            SetupRole::StandardEmbedding => self.standard_llamacpp,
+            SetupRole::NpuEmbedding => self.standard_npu,
+            SetupRole::HighQualityEmbedding => high_quality_embedding && self.hq_llamacpp,
+            SetupRole::Reranking => self.reranking,
+            SetupRole::Chat => false, // The selected chat model is handled separately.
+        }
+    }
+
+    pub(crate) fn validate_hq_request(self, requested: bool) -> Result<(), &'static str> {
+        if requested && !self.hq_llamacpp {
+            return Err(
+                "The high-quality embedding device is disabled. Turn off high-quality embedding in Setup or enable its device in Settings.",
+            );
+        }
+        if requested && !self.standard_llamacpp && !self.standard_npu {
+            return Err(
+                "High-quality embedding requires a standard embedding lane. Enable standard llama.cpp or NPU embedding in Settings, or turn off high-quality embedding in Setup.",
+            );
+        }
+        Ok(())
+    }
+}
+
 pub(crate) struct SetupPanel {
     ownership: LemonadeOwnership,
     catalog: LemonadeServerCatalog,
@@ -241,7 +289,7 @@ pub(crate) struct SetupPanel {
     show_advanced_models: bool,
     chat_dropdown_open: bool,
     high_quality_embedding: bool,
-    npu_embedding_enabled: bool,
+    roles: SetupRoles,
     downloads: Vec<DownloadJob>,
     status: String,
     busy: bool,
@@ -260,11 +308,16 @@ impl SetupPanel {
     pub(crate) fn new(
         ownership: LemonadeOwnership,
         catalog: &LemonadeServerCatalog,
-        chat: &ChatConfig,
-        high_quality_embedding: bool,
-        npu_embedding_enabled: bool,
+        config: &AppConfig,
     ) -> Self {
-        let component_rows = component_rows(catalog, high_quality_embedding, npu_embedding_enabled);
+        let roles = SetupRoles::from_config(config);
+        let has_saved_profile = config
+            .source_path
+            .as_ref()
+            .is_some_and(|path| path.exists());
+        let high_quality_embedding = config.embedding.high_quality_embedding
+            || (!has_saved_profile && roles.validate_hq_request(true).is_ok());
+        let component_rows = component_rows(catalog, roles, high_quality_embedding);
         let mut panel = Self {
             ownership,
             catalog: catalog.clone(),
@@ -274,12 +327,12 @@ impl SetupPanel {
             component_rows,
             chat_models: Vec::new(),
             selected_chat: None,
-            chat: chat.clone(),
+            chat: config.chat.clone(),
             chat_diagnostic: None,
             show_advanced_models: false,
             chat_dropdown_open: false,
             high_quality_embedding,
-            npu_embedding_enabled,
+            roles,
             downloads: Vec::new(),
             status: "Install the backends you want Lemonade to use, then continue to model configuration."
                 .to_string(),
@@ -307,12 +360,16 @@ impl SetupPanel {
     }
 
     pub(crate) fn is_complete(&self) -> bool {
-        self.selected_model().is_some_and(|model| {
-            model.downloaded && recipe_has_ready_backend(&self.catalog, &model.recipe)
-        }) && self
-            .component_rows
-            .iter()
-            .all(|row| row.state == SetupComponentState::Ready && row.backend_ready)
+        self.roles
+            .validate_hq_request(self.high_quality_embedding)
+            .is_ok()
+            && self.selected_model().is_some_and(|model| {
+                model.downloaded && recipe_has_ready_backend(&self.catalog, &model.recipe)
+            })
+            && self
+                .component_rows
+                .iter()
+                .all(|row| row.state == SetupComponentState::Ready && row.backend_ready)
     }
 
     fn selected_model(&self) -> Option<&ChatChoice> {
@@ -324,11 +381,7 @@ impl SetupPanel {
         self.backend_rows = backend_rows(catalog);
         self.refresh_chat_choice();
         self.pending_confirmation = None;
-        self.component_rows = component_rows(
-            catalog,
-            self.high_quality_embedding,
-            self.npu_embedding_enabled,
-        );
+        self.component_rows = component_rows(catalog, self.roles, self.high_quality_embedding);
     }
 
     fn refresh_chat_choice(&mut self) {
@@ -709,18 +762,12 @@ fn backend_tags(backend: &BackendRow) -> Vec<BackendTag> {
 
 fn component_rows(
     catalog: &LemonadeServerCatalog,
-    include_hq: bool,
-    include_npu: bool,
+    roles: SetupRoles,
+    high_quality_embedding: bool,
 ) -> Vec<ComponentRow> {
     initial_setup_components()
         .into_iter()
-        .filter(|component| {
-            component.required
-                || (component.role == u_forge_core::lemonade::SetupRole::HighQualityEmbedding
-                    && include_hq)
-                || (component.role == u_forge_core::lemonade::SetupRole::NpuEmbedding
-                    && include_npu)
-        })
+        .filter(|component| roles.includes(component.role, high_quality_embedding))
         .map(|component| {
             let state = component_state(catalog, &component);
             let recipe = component.recipe.or_else(|| {
@@ -1401,8 +1448,8 @@ impl Render for SetupPanel {
                                     this.high_quality_embedding = !this.high_quality_embedding;
                                     this.component_rows = component_rows(
                                         &this.catalog,
+                                        this.roles,
                                         this.high_quality_embedding,
-                                        this.npu_embedding_enabled,
                                     );
                                     this.pending_confirmation = None;
                                     cx.notify();
@@ -1655,13 +1702,7 @@ mod tests {
             ..Default::default()
         };
 
-        let panel = SetupPanel::new(
-            LemonadeOwnership::Embedded,
-            &catalog,
-            &ChatConfig::default(),
-            false,
-            false,
-        );
+        let panel = SetupPanel::new(LemonadeOwnership::Embedded, &catalog, &AppConfig::default());
 
         assert_eq!(panel.selected_model().unwrap().id, "recommended");
         assert!(!panel.show_advanced_models);
@@ -1669,14 +1710,14 @@ mod tests {
 
     #[test]
     fn save_requires_an_explicit_replacement_for_an_unavailable_pin() {
-        let mut chat = ChatConfig::default();
-        chat.gpu.model = Some("guest".into());
-        chat.npu.model = Some("another-pin".into());
+        let mut config = AppConfig::default();
+        config.chat.gpu.model = Some("guest".into());
+        config.chat.npu.model = Some("another-pin".into());
         let mut catalog = LemonadeServerCatalog {
             models: vec![chat_model("fallback", &["reasoning", "tool-calling"], true)],
             ..Default::default()
         };
-        let mut panel = SetupPanel::new(LemonadeOwnership::Embedded, &catalog, &chat, false, false);
+        let mut panel = SetupPanel::new(LemonadeOwnership::Embedded, &catalog, &config);
         assert!(!panel.is_complete());
         assert!(panel.setup_request().unwrap_err().contains("guest"));
         panel.cycle_device(); // Auto and GPU share a model preference.
@@ -1731,9 +1772,9 @@ mod tests {
         }
         assert!(config.initialize_hardware_profile(&catalog));
         let panel = |pin: Option<&str>| {
-            let mut chat = config.chat.clone();
-            chat.gpu.model = pin.map(str::to_owned);
-            SetupPanel::new(LemonadeOwnership::Embedded, &catalog, &chat, false, false)
+            let mut config = config.clone();
+            config.chat.gpu.model = pin.map(str::to_owned);
+            SetupPanel::new(LemonadeOwnership::Embedded, &catalog, &config)
         };
         let id = |p: &SetupPanel| p.selected_model().unwrap().id.clone();
         let mut auto = panel(None);
@@ -1854,13 +1895,8 @@ mod tests {
                     ..Default::default()
                 }),
         );
-        let mut panel = SetupPanel::new(
-            LemonadeOwnership::Embedded,
-            &catalog,
-            &ChatConfig::default(),
-            false,
-            false,
-        );
+        let mut panel =
+            SetupPanel::new(LemonadeOwnership::Embedded, &catalog, &AppConfig::default());
         assert_eq!(
             panel.setup_request().unwrap().chat_model,
             "gemma-4-E4B-it-Loom"
@@ -1907,13 +1943,7 @@ mod tests {
             models: vec![chat_model("plain", &[], true)],
             ..Default::default()
         };
-        let panel = SetupPanel::new(
-            LemonadeOwnership::Embedded,
-            &catalog,
-            &ChatConfig::default(),
-            false,
-            false,
-        );
+        let panel = SetupPanel::new(LemonadeOwnership::Embedded, &catalog, &AppConfig::default());
 
         assert!(panel.show_advanced_models);
         assert_eq!(panel.selected_model().unwrap().id, "plain");
@@ -1935,12 +1965,53 @@ mod tests {
     }
 
     #[test]
-    fn optional_embedding_roles_follow_their_independent_settings() {
-        let catalog = LemonadeServerCatalog::default();
-        assert_eq!(component_rows(&catalog, true, true).len(), 4);
-        assert_eq!(component_rows(&catalog, true, false).len(), 3);
-        assert_eq!(component_rows(&catalog, false, true).len(), 3);
-        assert_eq!(component_rows(&catalog, false, false).len(), 2);
+    fn enabled_roles_stay_visible_when_their_models_are_missing() {
+        let catalog = LemonadeServerCatalog {
+            models: vec![chat_model("chat", &[], true)],
+            backends: vec![u_forge_core::lemonade::InstalledBackend {
+                recipe: "llamacpp".into(),
+                backend: "cpu".into(),
+                state: "installed".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut config = AppConfig::default();
+        config.embedding.standard.npu_enabled = true;
+        config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Cpu;
+        config.embedding.high_quality_embedding = true;
+        let panel = SetupPanel::new(LemonadeOwnership::Embedded, &catalog, &config);
+        assert_eq!(panel.component_rows.len(), 4);
+        assert!(
+            panel
+                .component_rows
+                .iter()
+                .all(|row| row.state == SetupComponentState::Missing)
+        );
+        assert!(!panel.is_complete());
+
+        // Disabling rerank in chat settings is enough even when a device is configured.
+        config.chat.rerank = false;
+        config.embedding.standard.llamacpp_device = LlamaCppDevice::Disabled;
+        let mut panel = SetupPanel::new(LemonadeOwnership::Embedded, &catalog, &config);
+        assert_eq!(panel.component_rows.len(), 2);
+        assert!(
+            panel
+                .component_rows
+                .iter()
+                .any(|row| row.label.starts_with("NpuEmbedding:"))
+        );
+        assert!(
+            panel
+                .component_rows
+                .iter()
+                .any(|row| row.label.starts_with("HighQualityEmbedding:"))
+        );
+        panel.high_quality_embedding = false;
+        panel.refresh_catalog(&catalog);
+        assert_eq!(panel.component_rows.len(), 1);
+        assert!(panel.component_rows[0].label.starts_with("NpuEmbedding:"));
+        assert!(!panel.is_complete());
     }
 
     #[test]
@@ -1954,7 +2025,10 @@ mod tests {
             }],
             ..Default::default()
         };
-        let rows = component_rows(&catalog, false, true);
+        let mut config = AppConfig::default();
+        config.embedding.standard.npu_enabled = true;
+        let roles = SetupRoles::from_config(&config);
+        let rows = component_rows(&catalog, roles, false);
         let flm = rows
             .iter()
             .find(|row| row.label.contains("embed-gemma-300m-FLM"))
@@ -1963,7 +2037,7 @@ mod tests {
         assert!(!flm.backend_ready);
 
         catalog.backends[0].state = "installed".to_string();
-        let rows = component_rows(&catalog, false, true);
+        let rows = component_rows(&catalog, roles, false);
         let flm = rows
             .iter()
             .find(|row| row.label.contains("embed-gemma-300m-FLM"))
@@ -2029,9 +2103,7 @@ mod tests {
         let mut panel = SetupPanel::new(
             LemonadeOwnership::External,
             &Default::default(),
-            &ChatConfig::default(),
-            false,
-            false,
+            &AppConfig::default(),
         );
         let install = || ExternalAction::Install("gufo".into(), "rocm".into());
         assert!(!panel.confirm_action(install()));

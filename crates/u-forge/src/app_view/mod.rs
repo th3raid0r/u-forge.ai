@@ -1028,15 +1028,6 @@ impl AppView {
             },
         );
 
-        let setup_hq_default = if app_config
-            .source_path
-            .as_ref()
-            .is_some_and(|path| path.exists())
-        {
-            app_config.embedding.high_quality_embedding
-        } else {
-            true
-        };
         let schema_loaded = graph
             .get_schema_manager()
             .list_schemas()
@@ -1047,9 +1038,7 @@ impl AppView {
             SetupPanel::new(
                 LemonadeOwnership::External,
                 &LemonadeServerCatalog::default(),
-                &app_config.chat,
-                setup_hq_default,
-                app_config.embedding.standard.npu_enabled,
+                &app_config,
             )
             .with_schema_loaded(schema_loaded)
             .with_startup_timeline(setup_timeline)

@@ -3,6 +3,7 @@
 //! and every GPUI task; this module only makes that existing boundary visible.
 
 use super::*;
+use crate::setup_panel::SetupRoles;
 
 mod provisioning;
 use provisioning::SetupSession;
@@ -135,14 +136,18 @@ async fn forward_management_events(
     anyhow::bail!("Lemonade management stream closed without completion")
 }
 
-/// Ensure the small CPU retrieval baseline for the runtime owned by u-forge.
-/// Optional accelerators and chat models remain explicit setup choices.
+/// Ensure the small CPU retrieval baseline for the runtime owned by u-forge,
+/// unless the standard llama.cpp embedding lane is disabled. Optional
+/// accelerators and chat models remain explicit setup choices.
 async fn provision_managed_baseline(
     connection: Arc<LemonadeConnection>,
+    standard_device: u_forge_core::LlamaCppDevice,
     events: tokio::sync::broadcast::Sender<ManagementProgressEvent>,
     management_lock: Arc<tokio::sync::Mutex<()>>,
 ) -> anyhow::Result<bool> {
-    if connection.ownership() != LemonadeOwnership::Embedded {
+    if connection.ownership() != LemonadeOwnership::Embedded
+        || standard_device == u_forge_core::LlamaCppDevice::Disabled
+    {
         return Ok(false);
     }
     let mut session = SetupSession::start(connection, events, management_lock, true).await?;
@@ -650,6 +655,15 @@ impl AppView {
         }
         let continue_to_world_setup = !self.state.schema_loaded;
         let mut next_config = (*self.state.app_config).clone();
+        if let Err(message) = SetupRoles::from_config(&next_config)
+            .validate_hq_request(request.high_quality_embedding)
+        {
+            self.setup_panel.update(cx, |panel, cx| {
+                panel.set_busy(false, message);
+                cx.notify();
+            });
+            return;
+        }
         if let Err(error) = next_config.persist_lemonade_setup(
             request.high_quality_embedding,
             request.preferred_device.clone(),
@@ -931,6 +945,7 @@ impl AppView {
         if connection.ownership() != LemonadeOwnership::Embedded {
             return;
         }
+        let standard_device = self.state.app_config.embedding.standard.llamacpp_device;
         let tokio_rt = self.state.tokio_rt.clone();
         let events = self.state.management_events.clone();
         let management_lock = self.state.management_lock.clone();
@@ -940,6 +955,7 @@ impl AppView {
                 .spawn(async move {
                     tokio_rt.block_on(provision_managed_baseline(
                         connection,
+                        standard_device,
                         events,
                         management_lock,
                     ))
@@ -1006,23 +1022,10 @@ impl AppView {
                 panel.set_connect_failed("No downloaded LLM models available");
             });
         }
-        let setup_hq_default = if self
-            .state
-            .app_config
-            .source_path
-            .as_ref()
-            .is_some_and(|path| path.exists())
-        {
-            self.state.app_config.embedding.high_quality_embedding
-        } else {
-            true
-        };
         let mut setup = SetupPanel::new(
             metadata.connection.ownership(),
             &metadata.catalog,
-            &self.state.app_config.chat,
-            setup_hq_default,
-            self.state.app_config.embedding.standard.npu_enabled,
+            &self.state.app_config,
         )
         .with_schema_loaded(self.state.schema_loaded)
         .with_startup_timeline(self.startup.clone());
@@ -1254,25 +1257,14 @@ async fn provision_lemonade(
     // A stale choice (including a newly blocked container backend) should
     // not start unrelated jobs before the operator sees the prerequisite.
     session.chat_backend(&request.chat_model, &request.preferred_device, &config)?;
+    let roles = SetupRoles::from_config(&config);
+    roles
+        .validate_hq_request(request.high_quality_embedding)
+        .map_err(anyhow::Error::msg)?;
     let mut jobs_started = 0usize;
     let mut components = initial_setup_components()
         .into_iter()
-        .filter(|component| match component.role {
-            SetupRole::StandardEmbedding => {
-                config.embedding.standard.llamacpp_device != u_forge_core::LlamaCppDevice::Disabled
-            }
-            SetupRole::NpuEmbedding => config.embedding.standard.npu_enabled,
-            SetupRole::Reranking => {
-                config.chat.rerank
-                    && config.reranking.llamacpp_device != u_forge_core::LlamaCppDevice::Disabled
-            }
-            SetupRole::HighQualityEmbedding => {
-                request.high_quality_embedding
-                    && config.embedding.high_quality.llamacpp_device
-                        != u_forge_core::LlamaCppDevice::Disabled
-            }
-            SetupRole::Chat => false,
-        })
+        .filter(|component| roles.includes(component.role, request.high_quality_embedding))
         .collect::<Vec<_>>();
     components.sort_by_key(|component| match component.role {
         SetupRole::StandardEmbedding => 0,
@@ -1283,15 +1275,7 @@ async fn provision_lemonade(
     });
     let readiness_index = components
         .iter()
-        .rposition(|component| {
-            matches!(
-                component.role,
-                SetupRole::StandardEmbedding
-                    | SetupRole::NpuEmbedding
-                    | SetupRole::HighQualityEmbedding
-            )
-        })
-        .ok_or_else(|| anyhow::anyhow!("standard embedding setup component is missing"))?;
+        .rposition(|component| component.is_embedding());
     let mut embedding_ready = Some(embedding_ready);
     for (index, component) in components.iter().enumerate() {
         let state = component_state(&session.catalog, component);
@@ -1333,7 +1317,7 @@ async fn provision_lemonade(
         if session.pull_component(component, false).await? {
             jobs_started += 1;
         }
-        if index == readiness_index
+        if Some(index) == readiness_index
             && let Some(sender) = embedding_ready.take()
         {
             let _ = sender.send(());
