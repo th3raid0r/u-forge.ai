@@ -102,3 +102,70 @@ async fn strict_import_accepts_declared_and_crossed_pairs() -> Result<()> {
     assert!(diagnostics.contains("does not allow target type 'C'"));
     assert_cross_product(&graph, &ids)
 }
+
+const FOUNDATION: &str = include_str!("../../../defaults/example_data/foundation-example.jsonl");
+
+fn sine_nomine(temp: &TempDir) -> Result<KnowledgeGraph> {
+    let schemas = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults/schemas/Sine Nomine");
+    reopen_with_schema(temp.path(), &schemas)
+}
+
+#[tokio::test]
+async fn foundation_has_no_crossed_pairs_among_accepted_edges() -> Result<()> {
+    let temp = TempDir::new()?;
+    let graph = sine_nomine(&temp)?;
+    // Keep the diagnostics sidecar out of the shipped example directory.
+    let file = temp.path().join("foundation.jsonl");
+    fs::write(&file, FOUNDATION)?;
+    let mut import = DataIngestion::new(&graph);
+    import.import_json_data(file).await?;
+    let stats = import.get_stats();
+    assert_eq!(stats.parse_errors, 0);
+    assert_eq!((stats.edges_parsed, stats.edge_records_skipped), (312, 101));
+    assert_eq!(stats.relationships_created, 211);
+    let nodes: HashMap<_, _> = graph
+        .get_all_objects()?
+        .into_iter()
+        .map(|node| (node.id, node))
+        .collect();
+    let ontology = graph.ontology();
+    let edges = graph.get_all_edges()?;
+    assert_eq!(edges.len(), stats.relationships_created);
+    let mut explicit = HashMap::new();
+    let mut unspecified = 0;
+    for edge in &edges {
+        let source = &nodes[&edge.from];
+        let target = &nodes[&edge.to];
+        let label = edge.edge_type.as_str();
+        let object = ontology
+            .object(&source.object_type, source.schema_name.as_deref())
+            .unwrap();
+        // Compare to the owning fields, not the pooled target list being characterized.
+        let mut declarations = object
+            .definition
+            .properties
+            .values()
+            .filter_map(|p| p.relationship.as_ref())
+            .filter(|r| r.edge_type == label);
+        if declarations
+            .clone()
+            .any(|r| r.target_type.as_ref() == Some(&target.object_type))
+        {
+            *explicit.entry(label).or_insert(0) += 1;
+        } else {
+            assert!(
+                declarations.any(|r| r.target_type.is_none()),
+                "no declaration for {} -[{label}]-> {}",
+                source.name,
+                target.name
+            );
+            unspecified += 1;
+        }
+    }
+    assert_eq!(
+        explicit,
+        HashMap::from([("a_part_of", 48), ("located_in", 26)])
+    );
+    assert_eq!(unspecified, 137);
+    Ok(())
+}

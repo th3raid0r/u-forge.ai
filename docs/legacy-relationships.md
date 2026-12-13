@@ -32,6 +32,39 @@ The lists are `[A, C]` and `[B, D]`. Sorting or zipping the lists cannot
 recover the author's pairings. Selecting the same definition in both paths
 does not change that.
 
+## Impact on the shipped example
+
+With only [Sine Nomine](../defaults/schemas/Sine%20Nomine/) loaded into a
+fresh world, strict import of [Foundation](../defaults/example_data/foundation-example.jsonl)
+stores **211 of 312** edge records. The other 101 already skip; for example,
+line 327 uses an `inventory` source for `located_in`, which allows only
+`npc` and `location` sources. These skips are not a cost of pairing.
+
+**No stored edge is a crossed pair.** Comparing each stored edge to its own
+source type's field declarations, all 48 `a_part_of` and 26 `located_in` edges
+match an explicit target. The other 137 have no `targetType` on the declaring
+field. Preserving those open targets would lose no edges. Requiring an explicit
+target everywhere instead would invalidate all 137 below, not because they
+are crossed but because their declarations lack that information.
+
+| Label | Stored edges | Foundation JSONL lines |
+| --- | ---: | --- |
+| `affects_faction` | 4 | 405–406, 518–519 |
+| `applies_to` | 1 | 313 |
+| `contains` | 31 | 289, 341–342, 348–351, 359–360, 366–367, 370–371, 379, 382–398 |
+| `controlled_by` | 23 | 433–441, 465, 469–470, 475–476, 478–479, 482–483, 493, 497–498, 503, 505 |
+| `found_at` | 2 | 292–293 |
+| `led_by` | 3 | 224–225, 401 |
+| `located_at` | 1 | 496 |
+| `member_of` | 10 | 399–400, 466–467, 472, 485–488, 517 |
+| `modifies_source` | 2 | 312, 314 |
+| `npc_can` | 26 | 407–432 |
+| `owned_by` | 2 | 319–320 |
+| `present_in` | 6 | 468, 473–474, 477, 491, 495 |
+| `rival_of` | 1 | 402 |
+| `sourced_from` | 22 | 442–463 |
+| `subfaction_of` | 3 | 333–335 |
+
 ## Before any change
 
 A possible **future** opt-in is a new candidate schema revision in which the
