@@ -349,6 +349,13 @@ and fixed vector and retrieval fixtures with explicit tolerances.
 ## Schema System (`src/schema/`)
 
 `SchemaDefinition` holds named maps of `ObjectTypeSchema` and `EdgeTypeSchema`.
+Both `KnowledgeGraph` constructors read all persisted definitions in one SQLite
+query before accepting writes. An unreadable definition or a mismatch between
+its name and the row key prevents the graph from opening. The error identifies
+which schema to repair or restore. Only an empty `schemas` table opens in
+schema-less mode.
+Desktop startup uses the same graph and never creates or removes `default` on
+open.
 
 `SchemaManager` caches schemas in `parking_lot::RwLock<HashMap>`. Validation
 helpers (`is_valid_object_type`, `all_object_type_names`, etc.) read from the

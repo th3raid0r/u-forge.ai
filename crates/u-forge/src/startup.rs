@@ -286,56 +286,26 @@ fn packaged_defaults_dir_for(executable: &Path) -> Result<PathBuf> {
     })
 }
 
-pub fn prepare_app(
-    config: &Arc<AppConfig>,
-    runtime: &Arc<tokio::runtime::Runtime>,
-    timeline: &StartupTimeline,
-) -> Result<PreparedApp> {
+/// Open the graph, including its persisted schemas, before building any views.
+pub fn prepare_app(config: &AppConfig, timeline: &StartupTimeline) -> Result<PreparedApp> {
     let _bootstrap = timeline.phase("local_bootstrap");
-    runtime.block_on(async {
-        let graph = {
-            let _phase = timeline.phase("knowledge_graph_open");
-            Arc::new(KnowledgeGraph::with_storage_config(&config.storage)?)
-        };
-
-        let schema_manager = graph.get_schema_manager();
-        let schema_names = {
-            let _phase = timeline.phase("schema_names_read");
-            schema_manager.list_schemas().unwrap_or_default()
-        };
-        let has_real_schemas = schema_names.iter().any(|name| name != "default");
-        if schema_names.is_empty() {
-            let _phase = timeline.phase("default_schema_bootstrap");
-            if let Err(error) = schema_manager.load_schema("default").await {
-                eprintln!("Warning: could not create default schema: {error}");
-            }
-        } else {
-            let _phase = timeline.phase("schema_cache_hydration");
-            for name in &schema_names {
-                if name == "default" && has_real_schemas {
-                    let _ = schema_manager.delete_schema("default");
-                    continue;
-                }
-                if let Err(error) = schema_manager.load_schema(name).await {
-                    eprintln!("Warning: could not load schema '{name}': {error}");
-                }
-            }
-        }
-
-        let snapshot = {
-            let _phase = timeline.phase("graph_snapshot_build");
-            build_snapshot(&graph)?
-        };
-        tracing::info!(
-            nodes = snapshot.nodes.len(),
-            edges = snapshot.edges.len(),
-            "Initial graph snapshot built"
-        );
-        Ok(PreparedApp {
-            snapshot,
-            graph,
-            schema_manager,
-        })
+    let graph = {
+        let _phase = timeline.phase("knowledge_graph_open");
+        Arc::new(KnowledgeGraph::with_storage_config(&config.storage)?)
+    };
+    let snapshot = {
+        let _phase = timeline.phase("graph_snapshot_build");
+        build_snapshot(&graph)?
+    };
+    tracing::info!(
+        nodes = snapshot.nodes.len(),
+        edges = snapshot.edges.len(),
+        "Initial graph snapshot built"
+    );
+    Ok(PreparedApp {
+        snapshot,
+        schema_manager: graph.get_schema_manager(),
+        graph,
     })
 }
 

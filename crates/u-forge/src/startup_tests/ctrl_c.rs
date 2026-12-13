@@ -68,7 +68,7 @@ fn desktop(mode: &str) {
     let timeline = StartupTimeline::new(StartupScenario::Configured);
     let config = load_test_config(&std::env::current_dir().unwrap(), true, &timeline);
     let runtime = Arc::new(tokio::runtime::Runtime::new().unwrap());
-    let prepared = prepare_app(&config, &runtime, &timeline).unwrap();
+    let prepared = prepare_app(&config, &timeline).unwrap();
     let view = cx.new(|cx| {
         AppView::new_profiled(
             prepared.snapshot,
