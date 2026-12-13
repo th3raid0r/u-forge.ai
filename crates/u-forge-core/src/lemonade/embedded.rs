@@ -26,7 +26,7 @@ use std::os::unix::process::CommandExt;
 
 use super::{
     LemonadeConnection, LemonadeHttpClient, LemonadeOwnership, LemonadeTimeouts,
-    client::EmbeddedLiveness, unload_all_models_with_connection,
+    client::EmbeddedLiveness,
 };
 use crate::queue::{CancellationToken, InferenceError};
 
@@ -573,7 +573,7 @@ impl Drop for EmbeddedLemonade {
         self.shutting_down.store(true, Ordering::Release);
         if self.private_snapshot.is_some() {
             // The typed owner retires before dropping its launcher. Never
-            // fall back to generic unload on an abandoned isolated launch.
+            // fall back to generic shutdown on an abandoned isolated launch.
             return;
         }
         #[cfg(target_os = "linux")]
@@ -724,17 +724,8 @@ async fn shutdown_parts_with_timeouts(
     graceful_timeout: Duration,
     kill_timeout: Duration,
 ) {
-    if let Err(error) = tokio::time::timeout(
-        admin_timeout,
-        unload_all_models_with_connection(connection.clone()),
-    )
-    .await
-    .context("timed out unloading embedded Lemonade models")
-    .and_then(|result| result)
-    {
-        tracing::warn!(%error, "Could not unload all embedded Lemonade models before shutdown");
-    }
-
+    // The pinned shutdown route unloads all models before replying. The
+    // router exits later, so even success still requires the bounded wait.
     let client = LemonadeHttpClient::from_connection(connection);
     if let Err(error) = tokio::time::timeout(
         admin_timeout,
@@ -1070,7 +1061,8 @@ mod tests {
     use std::io::{Read, Write};
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    #[cfg(target_os = "linux")]
+    use tokio::io::AsyncWriteExt;
 
     #[test]
     fn fake_lemond_process() {
@@ -1777,65 +1769,6 @@ mod tests {
 
         let external = LemonadeConnection::external("http://127.0.0.1:1/v1").unwrap();
         assert_eq!(external.ownership(), LemonadeOwnership::External);
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn shutdown_unloads_all_models_before_requesting_server_exit() {
-        let Some((port, _)) = two_available_ports() else {
-            eprintln!("SKIP: embedded test port is not available");
-            return;
-        };
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
-            .await
-            .unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let mut request_lines = Vec::new();
-            for _ in 0..2 {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                let mut bytes = [0_u8; 4096];
-                let read = socket.read(&mut bytes).await.unwrap();
-                let request = String::from_utf8_lossy(&bytes[..read]);
-                request_lines.push(request.lines().next().unwrap_or_default().to_string());
-                socket
-                    .write_all(
-                        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
-                    )
-                    .await
-                    .unwrap();
-            }
-            request_lines
-        });
-        let connection = Arc::new(
-            LemonadeConnection::with_credentials(
-                &format!("http://{address}/v1"),
-                LemonadeOwnership::Embedded,
-                None,
-                None,
-                LemonadeTimeouts::default(),
-            )
-            .unwrap(),
-        );
-        let child = Arc::new(tokio::sync::Mutex::new(None));
-
-        shutdown_parts_with_timeouts(
-            connection,
-            child,
-            None,
-            Duration::from_secs(1),
-            Duration::from_secs(1),
-            Duration::from_secs(1),
-        )
-        .await;
-
-        assert_eq!(
-            server.await.unwrap(),
-            [
-                "POST /v1/unload HTTP/1.1",
-                "POST /internal/shutdown HTTP/1.1",
-            ]
-        );
     }
 
     #[cfg(target_os = "linux")]

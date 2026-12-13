@@ -669,9 +669,12 @@ per-model-type `max_loaded_models` value with `[lemonade].max_loaded_models`
 (default `1`) through Lemonade's atomic runtime configuration API. External
 servers remain operator-owned and are not mutated by this setting.
 
-Owned shutdown first unloads models and requests `lemond` exit, then terminates
-the private Unix process group so backend grandchildren cannot survive. The
-desktop root invokes that path both on application quit and as an idempotent
+Ordinary owned shutdown requests [`POST /internal/shutdown`](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/docs/api/internal.md#post-internalshutdown)
+once with the admin credential. Lemonade unloads the models before replying;
+`lemond` itself exits later. The owner waits a bounded time for the child and
+cleans up the private process group even if the reply was lost. This is not a
+transport retirement proof. External servers receive no shutdown or implicit
+unload. The desktop invokes this path on application quit and as an idempotent
 entity-drop fallback when the last window closes. The canonical `make test`
 target prebuilds against the same pinned artifact, launches one owned instance
 for all test binaries, exports its private connection rather than probing or
