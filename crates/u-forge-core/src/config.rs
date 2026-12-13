@@ -1355,10 +1355,14 @@ impl AppConfig {
         UserPaths::discover().ok().map(|paths| paths.config_file)
     }
 
-    /// Validate the choices Setup can overwrite and the inputs that determine
-    /// which jobs it starts. Use the same defaults and legacy lane migration
-    /// as startup, but don't deserialize unrelated sections for a narrow edit.
-    fn check_setup_baseline(&self, path: &Path, document: &toml_edit::DocumentMut) -> Result<()> {
+    /// Both Setup and Settings depend on the saved inference choices. Check
+    /// them under the writer lock using startup defaults and legacy migration,
+    /// without rejecting unrelated sections in a narrow Setup edit.
+    fn check_inference_baseline(
+        &self,
+        path: &Path,
+        document: &toml_edit::DocumentMut,
+    ) -> Result<()> {
         let mut inputs = document.clone();
         inputs.as_table_mut().retain(|key, _| {
             matches!(
@@ -1395,7 +1399,7 @@ impl AppConfig {
             || disk.lemonade.hardware_profile_initialized
                 != self.lemonade.hardware_profile_initialized
         {
-            bail!("Setup preferences changed on disk. Reload the profile before saving.");
+            bail!("Inference preferences changed on disk. Reload the profile before saving.");
         }
         Ok(())
     }
@@ -1422,7 +1426,7 @@ impl AppConfig {
         } else {
             text.parse::<DocumentMut>()?
         };
-        self.check_setup_baseline(&path, &document)?;
+        self.check_inference_baseline(&path, &document)?;
         for section in ["embedding", "chat"] {
             if document.get(section).is_none() {
                 document[section] = Item::Table(Table::new());
@@ -1572,60 +1576,24 @@ impl AppConfig {
         } else {
             existing.parse::<DocumentMut>()?
         };
-        // Check both routing keys under the write lock. Don't accidentally
-        // opt in to a private launch or overwrite a concurrently saved mode.
-        let read_mode = |item: Option<&Item>| -> Result<_> {
-            item.map(|item| {
-                let name = item
-                    .as_str()
-                    .context("expected a routing preference string")?;
-                Ok(toml::Value::String(name.into())
-                    .try_into::<crate::routing_policy::ManualRoutingPreference>()?)
-            })
-            .transpose()
-        };
-        if read_mode(document.get("manual_routing_preference"))? != self.manual_routing_preference
-            || read_mode(
-                document
-                    .get("chat")
-                    .and_then(|chat| chat.get("routing_preference")),
-            )? != self.chat.routing_preference
-        {
-            bail!("The routing preference changed on disk. Reload the profile before saving.");
-        }
+        self.check_inference_baseline(&path, &document)?;
         if settings.chat.routing_preference.is_none()
             && let Some(chat) = document.get_mut("chat").and_then(Item::as_table_like_mut)
         {
             chat.remove("routing_preference");
         }
-        // Setup can change the device without touching any pin.
-        let device = document
-            .get("chat")
-            .and_then(|chat| chat.get("preferred_device"))
-            .map_or(Some("auto"), Item::as_str);
-        if device != Some(self.chat.preferred_device.config_key()) {
-            bail!("The preferred chat device changed on disk. Reload the profile before saving.");
-        }
-        for (device, previous, next) in [
-            ("gpu", &self.chat.gpu, &settings.chat.gpu),
-            ("npu", &self.chat.npu, &settings.chat.npu),
-            ("cpu", &self.chat.cpu, &settings.chat.cpu),
+        // Serde omits None, so merging the serialized tables alone can't
+        // clear a pin (notably the GPU pin used by Auto).
+        for (device, next) in [
+            ("gpu", &settings.chat.gpu),
+            ("npu", &settings.chat.npu),
+            ("cpu", &settings.chat.cpu),
         ] {
-            let table = document
-                .get_mut("chat")
-                .and_then(|chat| chat.get_mut(device))
-                .and_then(Item::as_table_like_mut);
-            let model = table
-                .as_ref()
-                .and_then(|table| table.get("model"))
-                .and_then(Item::as_str);
-            if model != previous.model.as_deref() {
-                bail!("The {device} chat pin changed on disk. Reload the profile before saving.");
-            }
-            // Serde omits None, so merging the serialized tables alone can't
-            // clear a pin (notably the GPU pin used by Auto).
             if next.model.is_none()
-                && let Some(table) = table
+                && let Some(table) = document
+                    .get_mut("chat")
+                    .and_then(|chat| chat.get_mut(device))
+                    .and_then(Item::as_table_like_mut)
             {
                 table.remove("model");
             }
@@ -1928,7 +1896,7 @@ mod tests {
     }
 
     #[test]
-    fn setup_rejects_competing_profile_edits_before_writing() {
+    fn setup_and_mode_saves_reject_competing_profile_edits_before_writing() {
         use crate::routing_policy::ManualRoutingPreference::{Performance, PowerSaver};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("u-forge.toml");
@@ -1952,6 +1920,13 @@ mod tests {
                 }
                 stale.persist_settings(&other).unwrap();
                 let before = std::fs::read(&path).unwrap();
+                let mut mode_only = stale.clone();
+                mode_only.chat.routing_preference = Some(PowerSaver);
+                assert!(
+                    stale.persist_settings(&mode_only).is_err(),
+                    "Settings {mode:?} edit {edit}"
+                );
+                assert_eq!(std::fs::read(&path).unwrap(), before);
                 assert!(
                     stale
                         .persist_lemonade_setup(
@@ -2256,10 +2231,11 @@ model = "also-keep"
             "# retained header\ncustom_key = 42\n\n[chat]\nfts_limit = 7 # retained scalar comment\n\n[chat.agent]\ncumulative_request_tokens = 1234\ncumulative_tool_output_tokens = 567\n",
         )
         .unwrap();
-        let current = AppConfig {
-            source_path: Some(path.clone()),
-            ..AppConfig::default()
-        };
+        // Start from the actual migrated lanes, not the missing-file defaults.
+        // Keep the unknown top-level key on disk to exercise the lossless merge.
+        let source = std::fs::read_to_string(&path).unwrap();
+        let mut current = AppConfig::parse_profile(&source.replace("custom_key = 42", "")).unwrap();
+        current.source_path = Some(path.clone());
         let mut desired = current.clone();
         desired.chat.fts_limit = 37;
         desired.chat.semantic_limit = 29;

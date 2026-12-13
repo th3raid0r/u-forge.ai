@@ -517,10 +517,11 @@ mod tests {
         cx.update(UiTheme::init);
         let tmp = tempfile::tempdir().unwrap();
         let server = FakeLemonade::configured();
-        let mut config = AppConfig::load(&tmp.path().join("config.toml")).unwrap();
+        let baseline = AppConfig::load(&tmp.path().join("config.toml")).unwrap();
+        let mut config = baseline.clone();
         config.storage.db_path = tmp.path().join("db");
         config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Cpu;
-        config.persist_settings(&config).unwrap();
+        baseline.persist_settings(&config).unwrap();
         let graph = Arc::new(KnowledgeGraph::with_storage_config(&config.storage).unwrap());
         let id = ObjectBuilder::location("Oldbeacon".into())
             .add_to_graph(&graph)

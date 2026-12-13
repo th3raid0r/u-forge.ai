@@ -567,10 +567,7 @@ fn policy_save_keeps_launch_route_across_cancel_second_save_reopen_and_rollback(
     );
 }
 
-#[gpui::test]
-fn saved_policy_changes_the_ordinary_assistant_only_on_fresh_launch(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("u-forge.toml");
+fn cpu_gpu_server() -> FakeLemonade {
     let server = FakeLemonade::configured();
     server.respond(
         "/v1/models",
@@ -589,6 +586,58 @@ fn saved_policy_changes_the_ordinary_assistant_only_on_fresh_launch(cx: &mut Tes
             }}}
         })),
     );
+    server
+}
+
+#[gpui::test]
+fn mode_only_save_rejects_competing_runtime_or_lane_edit(cx: &mut TestAppContext) {
+    use u_forge_core::LlamaCppDevice;
+
+    let server = cpu_gpu_server();
+    for runtime_edit in [true, false] {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("u-forge.toml");
+        std::fs::write(
+            &path,
+            "[chat]\nrouting_preference = 'power_saver'\n[embedding.standard]\nllamacpp_device = 'cpu'\n",
+        )
+        .unwrap();
+        let (app, settings, cx) = open_existing(cx, &server, &path);
+        let other = AppConfig::load(&path).unwrap();
+        let mut edited = other.clone();
+        if runtime_edit {
+            edited.models.default_gpu_runtime = GpuRuntimePreference::Vulkan;
+        } else {
+            edited.embedding.standard.llamacpp_device = LlamaCppDevice::Disabled;
+        }
+        other.persist_settings(&edited).unwrap();
+        let before = std::fs::read(&path).unwrap();
+
+        click(cx, "refresh-chat-profiles");
+        click(cx, "policy-performance");
+        click(cx, "settings-save");
+        settings.read_with(cx, |view, _| {
+            assert!(view.is_dirty());
+            assert_eq!(view.draft.chat.routing_preference, Some(Performance));
+            assert_eq!(view.chooser.saved.routing_preference, Some(PowerSaver));
+            assert!(!view.chooser.restart_pending);
+            assert!(view.status.as_deref().unwrap().contains("changed on disk"));
+        });
+        app.read_with(cx, |app, cx| {
+            assert_eq!(
+                app.chat_panel.read(cx).selected_chat_route().as_deref(),
+                Some("CPU · Chat-GGUF")
+            );
+        });
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+}
+
+#[gpui::test]
+fn saved_policy_changes_the_ordinary_assistant_only_on_fresh_launch(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = cpu_gpu_server();
     std::fs::write(&path, "[lemonade]\nhardware_profile_initialized = false\n[chat]\nrouting_preference = 'performance'\n").unwrap();
     {
         let (app, settings, cx) = open_existing(cx, &server, &path);
