@@ -13,6 +13,8 @@ use crate::{
 };
 use tokio::sync::oneshot;
 
+type Bulk = JoinHandle<InferenceResult<Vec<Vec<f32>>>>;
+
 struct GraphFixture {
     _dir: tempfile::TempDir,
     graph: Arc<KnowledgeGraph>,
@@ -56,7 +58,7 @@ impl GraphFixture {
         }
     }
 
-    fn bulk(&self) -> JoinHandle<InferenceResult<Vec<Vec<f32>>>> {
+    fn bulk(&self) -> Bulk {
         let queue = self.queue.clone();
         tokio::spawn(async move {
             queue
@@ -91,17 +93,28 @@ async fn start_tool_turn(http: &Http) -> Request {
 }
 
 fn tool_choice(delta: Value, finish: Option<&str>) -> String {
+    choice_at(0, delta, finish)
+}
+
+fn choice_at(index: usize, delta: Value, finish: Option<&str>) -> String {
+    // Set the index structurally. The workspace (via GPUI) enables
+    // serde_json/preserve_order, unlike the default core-only test build.
     format!(
         "data: {}\n\n",
         json!({
             "id":"chatcmpl-fixture", "object":"chat.completion.chunk", "model":"chat",
-            "choices":[{"index":0,"delta":delta,"finish_reason":finish}]
+            "choices":[{"index":index,"delta":delta,"finish_reason":finish}]
         })
     )
 }
 
 fn fragment(id: &str, name: &str, arguments: &str) -> String {
-    tool_choice(
+    fragment_at(0, id, name, arguments)
+}
+
+fn fragment_at(choice: usize, id: &str, name: &str, arguments: &str) -> String {
+    choice_at(
+        choice,
         json!({"tool_calls":[{"index":0,"type":"function","id":id,
         "function":{"name":name,"arguments":arguments}}]}),
         None,
@@ -109,13 +122,19 @@ fn fragment(id: &str, name: &str, arguments: &str) -> String {
 }
 
 async fn call_and_done(stream: &mut Request) {
-    let first = fragment("call_", "search_", "{\"que");
-    // Split SSE framing independently from the JSON tool-call delta fields.
+    let first = fragment("call_reef", "search_hybrid", "");
+    // Split SSE framing independently from the argument deltas. The child
+    // emits a complete identity once, never separate ID/name fragments.
     stream.chunk(&first[..17]).await;
     stream.chunk(&first[17..]).await;
-    stream
-        .chunk(&fragment("reef", "hybrid", "ry\":\"coral\"}"))
-        .await;
+    for arguments in ["{\"que", "ry\":\"coral\"}"] {
+        stream
+            .chunk(&tool_choice(
+                json!({"tool_calls":[{"index":0,"function":{"arguments":arguments}}]}),
+                None,
+            ))
+            .await;
+    }
     stream
         .chunk(&tool_choice(json!({}), Some("tool_calls")))
         .await;
@@ -374,6 +393,94 @@ async fn cancelled_tool_turn_drains_without_dispatching_its_search() {
     assert!(search.await.is_err());
 }
 
+// Fail on *any* accepted connection, including one that closed without a
+// request. Identify safe, fixed wire routes without logging auth or payloads.
+async fn unexpected_wire(
+    http: &Http,
+    accepted: std::io::Result<(TcpStream, std::net::SocketAddr)>,
+    case: &str,
+) -> ! {
+    let local = http.listener.local_addr().unwrap();
+    let (stream, peer) = accepted.unwrap_or_else(|err| panic!("{case}: accept on {local}: {err}"));
+    let mut line = Vec::new();
+    let mut socket = BufReader::new(stream.take(256));
+    let first_line =
+        tokio::time::timeout(Duration::from_secs(1), socket.read_until(b'\n', &mut line)).await;
+    let request = match (first_line, line.as_slice()) {
+        (Ok(Ok(0)), _) => "EOF before request",
+        (Ok(Err(_)), _) => "error reading request line",
+        (Err(_), _) => "timeout reading request line",
+        (_, b"GET /v1/health HTTP/1.1\r\n") => "health GET",
+        (_, b"POST /v1/embeddings HTTP/1.1\r\n") => "embedding POST",
+        (_, b"POST /v1/chat/completions HTTP/1.1\r\n") => "chat POST",
+        _ => "unrecognized request line",
+    };
+    panic!("{case}: unexpected connection {peer} -> {local}: {request}");
+}
+
+async fn finish_negative_response(response: &mut Request, data: &str, framed: bool) {
+    if framed {
+        // Write the body and zero chunk together, before the parser can abort.
+        response
+            .stream
+            .write_all(format!("{:x}\r\n{data}\r\n0\r\n\r\n", data.len()).as_bytes())
+            .await
+            .unwrap();
+    } else {
+        response.chunk(data).await;
+    }
+    response.stream.shutdown().await.unwrap();
+}
+
+async fn assert_no_wire(http: &Http, case: &str) {
+    if let std::task::Poll::Ready(accepted) = poll!(Box::pin(http.listener.accept())) {
+        unexpected_wire(http, accepted, case).await;
+    }
+}
+
+async fn assert_rejected_turn(
+    http: &Http,
+    mut run: ChatRunHandle,
+    search: oneshot::Receiver<SearchResponse>,
+    mut bulk: Bulk,
+    case: &str,
+    diagnostic: &str,
+    trusted: bool,
+) {
+    if trusted {
+        // The first request after a clean rejection must belong to the exact
+        // queued bulk job: no tool health, semantic POST or chat continuation.
+        let request = tokio::select! {
+            result = &mut bulk => panic!("{case}: bulk ended without its wire request: {result:?}"),
+            request = embedding(http, "bulk") => request,
+        };
+        vector(request).await;
+    }
+    let (result, events, search, bulk) = tokio::select! {
+        biased;
+        accepted = http.listener.accept() => unexpected_wire(http, accepted, case).await,
+        result = tokio::time::timeout(WATCHDOG, async {
+            tokio::join!(&mut run.completion, run.events.recv(), search, bulk)
+        }) => result.unwrap_or_else(|_| panic!("{case}: chat and contender did not settle")),
+    };
+    assert!(
+        matches!(&result, Err(ChatRunError::Provider(error)) if error.contains(diagnostic)),
+        "{case}: {result:?}"
+    );
+    assert!(events.is_none(), "{case}");
+    assert!(search.is_err(), "{case}");
+    let bulk = bulk.unwrap();
+    if trusted {
+        assert_eq!(bulk.unwrap(), vec![vec![1.0]], "{case}");
+    } else {
+        assert!(
+            matches!(bulk, Err(InferenceError::FabricUncertain)),
+            "{case}"
+        );
+    }
+    assert_no_wire(http, case).await;
+}
+
 #[tokio::test]
 async fn unsafe_tool_turn_frames_fence_before_any_search_or_continuation() {
     let _isolated = SHARED_OWNER_TEST.lock().await;
@@ -404,7 +511,7 @@ async fn unsafe_tool_turn_frames_fence_before_any_search_or_continuation() {
                 fragment(&"a".repeat(65), "search_hybrid", args)
             ),
             true,
-            "wire bound",
+            "invalid native tool call ID",
         ),
         (
             "unknown tool",
@@ -413,61 +520,71 @@ async fn unsafe_tool_turn_frames_fence_before_any_search_or_continuation() {
             "unsupported native tool name",
         ),
         (
-            "truncated arguments",
-            format!(
-                "{}{finish}{DONE}",
-                fragment("call_valid", "search_hybrid", r#"{"query":"coral"#)
-            ),
-            true,
-            "invalid native search tool arguments",
-        ),
-        (
-            "duplicate argument",
-            format!(
-                "{}{finish}{DONE}",
-                fragment(
-                    "call_valid",
-                    "search_hybrid",
-                    r#"{"query":"coral","query":"reef"}"#
-                )
-            ),
-            true,
-            "invalid native search tool arguments",
-        ),
-        (
-            "positional arguments are not the declared object",
-            format!(
-                "{}{finish}{DONE}",
-                fragment("call_valid", "search_hybrid", r#"["coral"]"#)
-            ),
-            true,
-            "invalid native search tool arguments",
-        ),
-        (
-            "out-of-scope argument",
-            format!(
-                "{}{finish}{DONE}",
-                fragment(
-                    "call_valid",
-                    "search_hybrid",
-                    r#"{"query":"coral","rerank":true}"#
-                )
-            ),
-            true,
-            "invalid native search tool arguments",
-        ),
-        (
             "unknown choice index",
             format!(
                 "{}{finish}{DONE}",
-                valid.replacen(
-                    "\"finish_reason\":null,\"index\":0",
-                    "\"finish_reason\":null,\"index\":1",
-                    1
-                )
+                fragment_at(1, "call_valid", "search_hybrid", args)
             ),
             true,
             "choice index",
+        ),
+        (
+            "changed full identity after arguments",
+            format!(
+                "{valid}{}{finish}{DONE}",
+                tool_choice(
+                    json!({"tool_calls":[{"index":0,"type":"function","id":"call_other","function":{}}]}),
+                    None
+                )
+            ),
+            true,
+            "repeated native tool call identity",
+        ),
+        (
+            "repeated same full identity after arguments",
+            format!(
+                "{valid}{}{finish}{DONE}",
+                fragment("call_valid", "search_hybrid", "")
+            ),
+            true,
+            "repeated native tool call identity",
+        ),
+        (
+            "arguments before identity",
+            format!(
+                "{}{}{finish}{DONE}",
+                tool_choice(
+                    json!({"tool_calls":[{"index":0,"function":{"arguments":args}}]}),
+                    None
+                ),
+                fragment("call_valid", "search_hybrid", "")
+            ),
+            true,
+            "missing native tool call ID",
+        ),
+        (
+            "arguments before name",
+            format!(
+                "{}{finish}{DONE}",
+                tool_choice(
+                    json!({"tool_calls":[{"index":0,"type":"function","id":"call_valid","function":{"arguments":args}}]}),
+                    None
+                )
+            ),
+            true,
+            "missing native tool name",
+        ),
+        (
+            "late name after identity",
+            format!(
+                "{valid}{}{finish}{DONE}",
+                tool_choice(
+                    json!({"tool_calls":[{"index":0,"function":{"name":"search_hybrid"}}]}),
+                    None
+                )
+            ),
+            true,
+            "repeated native tool call identity",
         ),
         (
             "multiple calls",
@@ -497,8 +614,8 @@ async fn unsafe_tool_turn_frames_fence_before_any_search_or_continuation() {
             "completion ID changed",
         ),
         (
-            "token limit isn't a call terminal",
-            format!("{valid}{}{DONE}", tool_choice(json!({}), Some("length"))),
+            "stop isn't a call terminal",
+            format!("{valid}{}{DONE}", tool_choice(json!({}), Some("stop"))),
             true,
             "finish reason",
         ),
@@ -527,6 +644,12 @@ async fn unsafe_tool_turn_frames_fence_before_any_search_or_continuation() {
             "Stream read error",
         ),
         (
+            "length without SSE terminal",
+            format!("{valid}{}", tool_choice(json!({}), Some("length"))),
+            true,
+            "complete framed terminal",
+        ),
+        (
             "extra delta before DONE",
             format!("{valid}{finish}{extra}{DONE}"),
             true,
@@ -545,7 +668,82 @@ async fn unsafe_tool_turn_frames_fence_before_any_search_or_continuation() {
             "complete framed terminal",
         ),
     ];
+    // Keep each case's listener bound and its response socket alive until
+    // both owners have settled. A later case cannot reuse an earlier port.
+    let mut retired = Vec::new();
     for (case, data, framed, diagnostic) in cases {
+        let http = Http::new().await;
+        let route = http.route(http.runtime(), "chat");
+        let fixture = GraphFixture::new(&route);
+        let (run, search) = fixture.start(&route);
+        let mut first = start_tool_turn(&http).await;
+        let bulk = fixture.bulk();
+        http.contender_waiting().await;
+        finish_negative_response(&mut first, &data, framed).await;
+        assert_rejected_turn(&http, run, search, bulk, case, diagnostic, false).await;
+        retired.push((case, http));
+    }
+    for (case, http) in retired {
+        assert_no_wire(&http, case).await;
+    }
+}
+
+#[tokio::test]
+async fn framed_rejections_never_lend_and_only_release_with_matching_child() {
+    let _isolated = SHARED_OWNER_TEST.lock().await;
+    let oversized = json!({"query":"x".repeat(8192)}).to_string();
+    let cases = [
+        (
+            r#"{"query":"coral","query":"reef"}"#,
+            "tool_calls",
+            true,
+            "invalid native search tool arguments",
+        ),
+        (
+            r#"{"query":17}"#,
+            "tool_calls",
+            true,
+            "invalid native search tool arguments",
+        ),
+        (
+            r#"["coral"]"#,
+            "tool_calls",
+            true,
+            "invalid native search tool arguments",
+        ),
+        (
+            r#"{"query":"coral","rerank":true}"#,
+            "tool_calls",
+            true,
+            "invalid native search tool arguments",
+        ),
+        (
+            r#"{"query":"coral"#,
+            "tool_calls",
+            true,
+            "invalid native search tool arguments",
+        ),
+        (
+            r#"{"query":"  "}"#,
+            "tool_calls",
+            true,
+            "invalid native search query",
+        ),
+        (
+            &oversized,
+            "tool_calls",
+            true,
+            "arguments exceed their wire bound",
+        ),
+        (r#"{"query":"coral"}"#, "length", true, "truncated"),
+        (
+            r#"{"query":17}"#,
+            "tool_calls",
+            false,
+            "fixture router evidence lost",
+        ),
+    ];
+    for (args, reason, child_matches, diagnostic) in cases {
         let http = Http::new().await;
         let route = http.route(http.runtime(), "chat");
         let fixture = GraphFixture::new(&route);
@@ -553,37 +751,64 @@ async fn unsafe_tool_turn_frames_fence_before_any_search_or_continuation() {
         let mut first = start_tool_turn(&http).await;
         let bulk = fixture.bulk();
         http.contender_waiting().await;
-        if framed {
-            // Write the body and its zero chunk together, even when parsing
-            // may fence before reaching the end of the HTTP body.
-            first
-                .stream
-                .write_all(format!("{:x}\r\n{data}\r\n0\r\n\r\n", data.len()).as_bytes())
-                .await
-                .unwrap();
-        } else {
-            first.chunk(&data).await;
+        first
+            .chunk(&fragment("call_valid", "search_hybrid", args))
+            .await;
+        first.chunk(&tool_choice(json!({}), Some(reason))).await;
+        first.chunk(DONE).await;
+        if !child_matches {
+            let DirectTrust::Fixture(alive) = &route.trust else {
+                unreachable!()
+            };
+            alive.store(false, Ordering::Release);
         }
-        drop(first);
-        let result = tokio::select! {
-            biased;
-            _ = http.listener.accept() => panic!("{case}: ambiguous turn admitted another wire request"),
-            result = &mut run.completion => result,
-        };
-        assert!(
-            matches!(&result, Err(ChatRunError::Provider(error)) if error.contains(diagnostic)),
-            "{case}: {result:?}"
-        );
-        assert!(run.events.recv().await.is_none(), "{case}");
-        assert!(search.await.is_err(), "{case}");
-        assert!(
-            matches!(bulk.await.unwrap(), Err(InferenceError::FabricUncertain)),
-            "{case}"
-        );
-        assert!(
-            poll!(Box::pin(http.listener.accept())).is_pending(),
-            "{case}"
-        );
+        assert!(poll!(&mut run.completion).is_pending());
+        http.contender_waiting().await;
+        first.end_sse().await;
+        assert_rejected_turn(&http, run, search, bulk, reason, diagnostic, child_matches).await;
+    }
+}
+
+#[tokio::test]
+async fn answer_rejects_truncation_without_fencing_and_fences_a_second_call() {
+    let _isolated = SHARED_OWNER_TEST.lock().await;
+    for (delta, reason, diagnostic, trusted) in [
+        (
+            tool_choice(json!({"content":"Port"}), None),
+            "length",
+            "truncated",
+            true,
+        ),
+        (
+            tool_choice(json!({}), None),
+            "stop",
+            "missing native chat answer",
+            true,
+        ),
+        (
+            fragment("call_second", "search_hybrid", r#"{"query":"reef"}"#),
+            "tool_calls",
+            "tool call count",
+            false,
+        ),
+    ] {
+        let http = Http::new().await;
+        let route = http.route(http.runtime(), "chat");
+        let fixture = GraphFixture::new(&route);
+        let (run, search) = fixture.start(&route);
+        let mut first = start_tool_turn(&http).await;
+        call_and_done(&mut first).await;
+        first.end_sse().await;
+        residency(&http, false).await;
+        residency(&http, false).await;
+        let mut answer = http.next("POST /v1/chat/completions HTTP/1.1").await;
+        assert_continuation(&answer, "unavailable");
+        let bulk = fixture.bulk();
+        http.contender_waiting().await;
+        answer.start_sse().await;
+        let data = format!("{delta}{}{DONE}", tool_choice(json!({}), Some(reason)));
+        finish_negative_response(&mut answer, &data, true).await;
+        assert_rejected_turn(&http, run, search, bulk, reason, diagnostic, trusted).await;
     }
 }
 

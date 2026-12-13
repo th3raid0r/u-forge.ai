@@ -382,9 +382,11 @@ This is a **test-only native wire proof, not a Rig feature**. The proof uses
 `GraphAgent`'s existing tool name, `search_hybrid`, but advertises only the
 required `query` string; it does not use the Rig tool registry or accept other
 search options. The pinned CPU reader assembles one choice at index 0 and one
-function call at index 0. It bounds the SSE body and independently assembles
-and validates the provider call ID, the exact function name, and the argument
-object (including duplicate fields and the 1024-byte query bound).
+function call at index 0. Following [b12973's call-delta formatter](https://github.com/ggml-org/llama.cpp/blob/59b716523/tools/server/server-task.cpp#L159-L228),
+it requires the first call delta to contain the complete ID, function type,
+and exact name. Argument bytes may begin with that identity or follow in
+argument-only deltas. Repeated IDs/names and arguments before identity are not
+accepted. The reader bounds the SSE body, retained argument bytes, and query.
 
 The validated call is not handed to search unless the stream provides the
 pinned `tool_calls` final choice (empty delta), optional trailing usage,
@@ -393,8 +395,13 @@ after `[DONE]`; the same one duplicate canonical marker exception applies.
 The pinned CPU child can report its executing GGUF path as the streamed model
 tag, not the router's catalog ID; the proof matches that path and a stable
 SSE completion ID. The owned transport also reconfirms the exact executing
-child before acknowledging the turn. Load acknowledgement, a Rig callback, a
-trusted error and a request known not sent cannot open this handoff.
+child before acknowledging the turn. A clean, same-child terminal with a
+bad argument object or invalid query releases the fabric without lending or
+resuming. A framed `length` terminal is a truncation error on either turn,
+not a successful call or answer. An uncorrelated envelope, unsupported turn
+state, incomplete framing, or lost child proof still fences. Load
+acknowledgement, a Rig callback, a trusted error and a request known not sent
+cannot open this handoff.
 
 The proof driver holds the chat profile lock and the same fabric reservation
 across the tool-call turn, its awaited graph search, and the answer turn.
@@ -423,17 +430,19 @@ Health is a residency check, never terminal or recovery evidence.
 
 `make test-native-cpu-turn-seam` uses real loopback HTTP, the owned transport,
 bulk submission, SQLite FTS/ANN and the admission owner; HTTP replies and
-process attestation are fixtures. Tests fragment the SSE and the call fields
-independently, hold the final HTTP chunk after `tool_calls` and `[DONE]`, and
-verify the next request's call/result history. They cover malformed identity
-and arguments, truncated framing, extra output, one-slot FTS, a stale
+process attestation are fixtures. Tests fragment SSE records and argument
+bytes independently, hold the final HTTP chunk after `tool_calls` and
+`[DONE]`, and verify the next request's call/result history. They distinguish
+clean rejected turns that release to bulk from ambiguous turns that must
+fence before any follow-up connection. They also cover one-slot FTS, a stale
 same-model profile, cancellation/drain in both tool turn and child search,
 and unrelated chat, user search and bulk work.
 
 `make test-owned-chat` also runs the actual pinned Gemma-4-E4B-it Q4_K_M
 checkpoint on the private CPU child. With one required search and thinking
 disabled, it observes a real `tool_calls` terminal, searches the test graph
-using FTS, and observes a result-bearing answer on the same child. This does
+using FTS, and requires the answer on the same child to name a distinctive
+location known only from the graph result. This does
 not qualify arbitrary tool selection, other models or templates, a live
 co-resident semantic tool call, or native Rig.
 

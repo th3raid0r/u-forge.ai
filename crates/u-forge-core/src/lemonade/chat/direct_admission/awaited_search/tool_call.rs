@@ -125,45 +125,67 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
     }
 }
 
-#[derive(Default)]
 struct CallFragments {
     id: String,
-    name: String,
     arguments: String,
-    function: bool,
+    oversized: bool,
 }
 
 impl CallFragments {
-    fn push(&mut self, delta: CallDelta) -> Result<()> {
+    fn push(call: &mut Option<Self>, delta: CallDelta) -> Result<()> {
         ensure!(delta.index == 0, "unexpected native tool call index");
-        if let Some(kind) = delta.kind {
-            ensure!(kind == "function", "unexpected native tool call type");
-            self.function = true;
-        }
-        if let Some(id) = delta.id {
-            ensure!(valid_id_chars(&id), "invalid native tool call ID");
-            append(&mut self.id, &id, MAX_ID_BYTES)?;
-        }
-        if let Some(Object(function)) = delta.function {
-            if let Some(name) = function.name {
-                append(&mut self.name, &name, SEARCH.len())?;
-                ensure!(
-                    SEARCH.starts_with(&self.name),
-                    "unsupported native tool name"
-                );
-            }
-            if let Some(arguments) = function.arguments {
-                append(&mut self.arguments, &arguments, MAX_ARGS_BYTES)?;
-            }
+        let (name, arguments) = match delta.function {
+            Some(Object(function)) => (function.name, function.arguments),
+            None => (None, None),
+        };
+        let (call, arguments) = if let Some(call) = call {
+            ensure!(
+                delta.id.is_none() && delta.kind.is_none() && name.is_none(),
+                "repeated native tool call identity"
+            );
+            let arguments = arguments
+                .filter(|s| !s.is_empty())
+                .context("missing native tool argument fragment")?;
+            (call, arguments)
+        } else {
+            // b12973's task_result_state::update_chat_msg emits the complete
+            // ID and name once, before or alongside the first argument bytes.
+            // Later deltas for that index carry only arguments.
+            let id = delta
+                .id
+                .filter(|id| !id.is_empty())
+                .context("missing native tool call ID")?;
+            ensure!(
+                id.len() <= MAX_ID_BYTES && valid_id_chars(&id),
+                "invalid native tool call ID"
+            );
+            ensure!(
+                delta.kind.as_deref() == Some("function"),
+                "unexpected native tool call type"
+            );
+            let name = name.context("missing native tool name")?;
+            ensure!(name == SEARCH, "unsupported native tool name");
+            (
+                call.insert(Self {
+                    id,
+                    arguments: String::new(),
+                    oversized: false,
+                }),
+                arguments.unwrap_or_default(),
+            )
+        };
+        // The SSE reader is separately bounded. Stop retaining invalid
+        // arguments, but keep checking the envelope and framing to EOF.
+        if !call.oversized && append(&mut call.arguments, &arguments, MAX_ARGS_BYTES).is_err() {
+            call.oversized = true;
         }
         Ok(())
     }
 
     fn validate(self) -> Result<SearchCall> {
-        ensure!(!self.id.is_empty(), "missing native tool call ID");
         ensure!(
-            self.function && self.name == SEARCH,
-            "incomplete native search tool identity"
+            !self.oversized,
+            "native search tool arguments exceed their wire bound"
         );
         let Object(args): Object<SearchArgs> = serde_json::from_str(&self.arguments)
             .map_err(|_| anyhow::anyhow!("invalid native search tool arguments"))?;
@@ -256,13 +278,19 @@ struct FunctionDelta {
     arguments: Option<String>,
 }
 
+enum Finish {
+    ToolCalls,
+    Stop,
+    Length,
+}
+
 #[derive(Default)]
 struct ChoiceState {
     completion_id: Option<String>,
     role_seen: bool,
     text: String,
     fragments: Option<CallFragments>,
-    finished: bool,
+    finish: Option<Finish>,
     usage: Option<ChatUsage>,
 }
 
@@ -299,32 +327,31 @@ impl ChoiceState {
         let mut choices = chunk.choices.into_iter();
         let Some(Object(choice)) = choices.next() else {
             ensure!(
-                self.finished && self.usage.is_none() && chunk.usage.is_some(),
+                self.finish.is_some() && self.usage.is_none() && chunk.usage.is_some(),
                 "unexpected native chat choice or usage record"
             );
             self.usage = chunk.usage.map(|Object(usage)| usage);
             return Ok(false);
         };
         ensure!(
-            choices.next().is_none()
-                && choice.index == 0
-                && !self.finished
-                && chunk.usage.is_none(),
-            "unexpected native chat choice index or output after final choice"
+            choices.next().is_none() && choice.index == 0,
+            "unexpected native chat choice index or count"
+        );
+        ensure!(
+            self.finish.is_none() && chunk.usage.is_none(),
+            "unexpected native chat usage or output after final choice"
         );
         if let Some(reason) = choice.finish_reason {
             ensure!(
                 matches!(choice.delta.0, Delta::Empty(_)),
                 "native chat final choice must have an empty delta"
             );
-            ensure!(
-                match turn {
-                    Turn::Search => reason == "tool_calls" && self.fragments.is_some(),
-                    Turn::Answer => matches!(reason.as_str(), "stop" | "length"),
-                },
-                "unexpected native chat finish reason"
-            );
-            self.finished = true;
+            self.finish = Some(match (turn, reason.as_str()) {
+                (Turn::Search, "tool_calls") if self.fragments.is_some() => Finish::ToolCalls,
+                (Turn::Answer, "stop") => Finish::Stop,
+                (_, "length") => Finish::Length,
+                _ => anyhow::bail!("unexpected native chat finish reason"),
+            });
             return Ok(true);
         }
         let Delta::Fields(DeltaFields {
@@ -365,12 +392,33 @@ impl ChoiceState {
                 matches!(turn, Turn::Search) && calls.len() == 1,
                 "unexpected native chat tool call count"
             );
-            self.fragments
-                .get_or_insert_default()
-                .push(calls.pop().unwrap().0)?;
+            CallFragments::push(&mut self.fragments, calls.pop().unwrap().0)?;
             return Ok(true);
         }
         Ok(!content.is_empty())
+    }
+
+    fn validate(self) -> Result<CompletedTurn> {
+        let call = match self.finish.context("missing native chat finish reason")? {
+            Finish::ToolCalls => Some(
+                self.fragments
+                    .context("missing native search tool identity")?
+                    .validate()?,
+            ),
+            Finish::Stop => {
+                ensure!(
+                    !self.text.trim().is_empty(),
+                    "missing native chat answer text"
+                );
+                None
+            }
+            Finish::Length => anyhow::bail!("native chat output truncated at token limit"),
+        };
+        Ok(CompletedTurn {
+            call,
+            text: self.text,
+            usage: self.usage,
+        })
     }
 }
 
@@ -389,7 +437,11 @@ pub(super) async fn read_turn(
     // No logical publications here: cancellation drains this same bounded
     // reader, and only the owned driver can settle or discard its output.
     match read_framed_turn(client, body, model, turn).await {
-        Ok(turn) => WireOutcome::TrustedCompletion(Ok(turn)),
+        // The enclosing exchange still has to reconfirm the original child.
+        // A semantic error then settles quiescently, without a lending pause.
+        Ok(state) => {
+            WireOutcome::TrustedCompletion(state.validate().map_err(InferenceError::provider))
+        }
         Err(err) => WireOutcome::Uncertain(InferenceError::classify_timeout(
             err,
             TimeoutClass::Provider,
@@ -402,7 +454,7 @@ async fn read_framed_turn(
     body: &Value,
     model: &str,
     turn: Turn,
-) -> Result<CompletedTurn> {
+) -> Result<ChoiceState> {
     let timeouts = client.connection().timeouts();
     let deadline = tokio::time::Instant::now() + timeouts.first_token;
     let mut stream = open_chat_stream(client, body, deadline)
@@ -424,7 +476,10 @@ async fn read_framed_turn(
         while !done && let Some((len, delim)) = event_boundary(&buffer[consumed..]) {
             let end = consumed + len + delim;
             if &buffer[consumed..end] == CANONICAL_DONE {
-                ensure!(state.finished, "native chat [DONE] without final choice");
+                ensure!(
+                    state.finish.is_some(),
+                    "native chat [DONE] without final choice"
+                );
                 done = true;
             } else {
                 progress |= state.event(&buffer[consumed..consumed + len], model, turn)?;
@@ -443,9 +498,5 @@ async fn read_framed_turn(
         done && (buffer.is_empty() || buffer == CANONICAL_DONE),
         "native chat ended without a complete framed terminal"
     );
-    Ok(CompletedTurn {
-        call: state.fragments.map(CallFragments::validate).transpose()?,
-        text: state.text,
-        usage: state.usage,
-    })
+    Ok(state)
 }

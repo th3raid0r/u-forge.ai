@@ -249,7 +249,9 @@ async fn model_tool_call_on_owned_route(stage: &StagedDirectChat) {
     let before = backend_pid(&backend_health(&stage.client).await);
     let dir = tempfile::tempdir().unwrap();
     let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
-    let node = ObjectBuilder::location("Port".into())
+    // This name appears only in the graph, never in the first-turn prompt.
+    const WITNESS: &str = "Veyrglass Anchorage";
+    let node = ObjectBuilder::location(WITNESS.into())
         .add_to_graph(&graph)
         .unwrap();
     graph
@@ -273,8 +275,8 @@ async fn model_tool_call_on_owned_route(stage: &StagedDirectChat) {
     .await
     .unwrap();
     assert!(
-        answer.contains("Port"),
-        "the result-bearing turn did not name the location"
+        answer.contains(WITNESS),
+        "the result-bearing turn omitted the distinctive graph witness: {answer:?}"
     );
     assert_eq!(search.query, "reef");
     assert_eq!(search.results[0].node.id, node);
