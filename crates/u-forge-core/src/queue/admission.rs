@@ -207,12 +207,10 @@ struct Owner {
 pub(crate) struct AdmissionGate(CancellationToken);
 
 impl AdmissionGate {
-    #[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
     pub(crate) fn close(&self) {
         self.0.cancel();
     }
 
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     pub(crate) fn check_open(&self) -> InferenceResult<()> {
         self.0
             .check_cancelled()

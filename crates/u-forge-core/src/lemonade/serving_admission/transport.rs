@@ -98,11 +98,9 @@ impl ServingAdmission {
             .await
     }
 
-    /// The staged Vulkan supervisor owns the wire executor. Keep the original
-    /// reply receiver with the caller so dropping its runtime is observed by
-    /// the wire task itself, without an intermediate forwarding task. The
-    /// supervisor's gate orders retirement against grant and every wire arm.
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    /// Run on the serving owner's executor. Keep the reply receiver with the
+    /// caller so the wire task observes caller runtime loss directly. The
+    /// owner's gate orders retirement against grant and every wire arm.
     pub(in crate::lemonade) async fn run_owned_exclusive_on<T: Send + 'static>(
         &self,
         executor: &tokio::runtime::Handle,

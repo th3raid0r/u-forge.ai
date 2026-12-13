@@ -163,53 +163,6 @@ one required read-only search with keyword retrieval, then a framed answer
 from the same serving tree. It does not qualify live semantic borrowing or
 activate the staged route in the desktop.
 
-### Private owned Vulkan chat proof (Strix Halo)
-
-The staged core adapter ([#160](https://github.com/th3raid0r/u-forge.ai/issues/160))
-serves one pinned private Linux cohort. `make test-owned-vulkan-chat` drives
-that adapter itself, not a separate inference/proof path. It does not
-activate an application route, override a pin, or establish performance,
-energy or multi-device eligibility. It uses only explicitly supplied cached
-files:
-
-- `UFORGE_VULKAN_PROOF_ROUTER_ARCHIVE`: `lemonade-embeddable-2026.50.10-ubuntu-x64.tar.gz`
-- `UFORGE_VULKAN_PROOF_BACKEND_ARCHIVE`: `llama-b12973-bin-ubuntu-vulkan-x64.tar.gz`
-- `UFORGE_VULKAN_PROOF_GGUF`: `gemma-4-E4B-it-Q4_K_M.gguf`, revision
-  `bfc15c382204943c3a8fff0c750b94ae2364d7a3`
-
-The target checks the archived Lemonade manifest and hashes private copies
-before use. It requires cached Cargo dependencies, GNU coreutils, `jq`, `ip`,
-and unprivileged user/network/PID namespaces; it starts its own loopback-only
-network and never uses the operator runtime. Set `UFORGE_VULKAN_PROOF_TMPDIR`
-to a writable directory on the GGUF's filesystem if needed for reflinks, and
-use `CARGO_BUILD_JOBS=8` or fewer. No installation or device permission changes
-are part of the proof.
-
-This cohort requires RADV Strix Halo (`Vulkan0`, PCI `0000:c3:00.0`,
-`/dev/dri/renderD128`) and unprivileged AMD per-client compute `fdinfo`. It
-checks the spawned router and accepted client/child sockets, the mapped
-Vulkan archive members, host Vulkan loader/ICD and exact staged GGUF. With
-one slot at 2048 tokens, it requires 43/43 layers offloaded and increased
-compute time on the same render descriptor **after** streamed text has
-begun, sampled again once the same framed response reaches its validated
-terminal. The adapter owns the fresh authenticated socket, request,
-observations and terminal in one armed attempt. The test runs successful
-exchanges without pausing and verifies that a replacement cannot inherit
-old readiness. It shuts down the launch executor and, in a separate armed
-call, the caller executor while explicit retirement is pending. A test-only
-first-text barrier holds terminal observation so the test can verify that
-retirement waits for the same transport while a queued call is rejected
-before the active exchange releases its reservation. The fixture also tests
-logical cancellation with a clean drain and with the terminal withheld until
-drain expires. Competing admission stays fenced after expiry until exact tree
-retirement, which closes both listeners and reaps the router. No test
-barrier can supply socket, GPU or terminal evidence.
-`make test-owned-vulkan-fixtures` checks rejection paths without hardware,
-including closure before fabric grant or load/chat arm, an unrelated
-accepted socket, work after abandonment, unframed termination, and the total
-response budget.
-These proofs do not replace `make test`.
-
 ### Private owned CPU embedding proof
 
 `make test-owned-embedding` checks staged embedding admission with the same
