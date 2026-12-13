@@ -36,10 +36,16 @@ does not change that.
 
 Both the repeatedly converted MemoryMesh [Foundation data](../defaults/example_data/foundation-example.jsonl)
 and its [Sine Nomine definitions](../defaults/schemas/Sine%20Nomine/) have
-known quality problems. These are compatibility inputs, not a reference world
-or an authoring specification. The independent A–D matrix tests the behavior.
-The counts below neither justify any loss nor decide whether to correct data
-or definitions.
+known quality problems. They are legacy compatibility fixtures, **not
+representative of future u-forge.ai worlds**. The counts below describe this
+import, not acceptable loss. If they change, inspect the affected records and
+explain why. Do not reintroduce a skip to keep the baseline unchanged.
+
+[The authoring epic](https://github.com/th3raid0r/u-forge.ai/issues/193)
+separates [data errors from gaps in the definitions](https://github.com/th3raid0r/u-forge.ai/issues/203).
+Its [original example](https://github.com/th3raid0r/u-forge.ai/issues/196)
+will be checked against intended story facts under the revised ontology, not
+against Foundation's counts.
 
 With only that schema set loaded in a fresh world, strict import stores
 214 of 220 nodes and **211 of 312** edge records. The importer already skips
@@ -47,7 +53,9 @@ With only that schema set loaded in a fresh world, strict import stores
 which allows only `npc` and `location` sources. These skips are not a cost of
 pairing.
 
-**No stored edge is a crossed pair.** Comparing each stored edge to its own
+**None of the 211 surviving edges is a crossed pair.** That does not mean
+the importer enforces pairings: the independent A–D matrix above shows it
+accepts crossed pairs. Comparing each stored edge to its own
 source type's field declarations, all 48 `a_part_of` and 26 `located_in` edges
 match an explicit target. The other 137 have no `targetType` on the declaring
 field. Preserving those open targets would lose no edges. Requiring an explicit
