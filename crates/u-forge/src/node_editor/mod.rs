@@ -226,38 +226,7 @@ impl NodeEditorPanel {
         self.tab_context_menu = None;
         let node_id = meta.id;
 
-        // Load schema for this object type. File-loaded schemas live under
-        // "imported_schemas"; fall back to "default" for built-in types.
-        let schema = self
-            .schema_mgr
-            .get_object_type_schema("imported_schemas", &meta.object_type)
-            .or_else(|| {
-                self.schema_mgr
-                    .get_object_type_schema("default", &meta.object_type)
-            });
-
-        // Build edited_values from the metadata.
-        let mut edited_values = HashMap::new();
-        edited_values.insert(
-            "name".to_string(),
-            serde_json::Value::String(meta.name.clone()),
-        );
-        if let Some(obj) = meta.properties.as_object() {
-            for (k, v) in obj {
-                if k.eq_ignore_ascii_case("name") {
-                    continue;
-                }
-                edited_values.insert(k.clone(), v.clone());
-            }
-        }
-        // Ensure description and tags always have entries in edited_values so
-        // the UI fields render even when not yet set on the node.
-        edited_values
-            .entry("description".to_string())
-            .or_insert(serde_json::Value::String(String::new()));
-        edited_values
-            .entry("tags".to_string())
-            .or_insert(serde_json::Value::Array(vec![]));
+        let mut new_tab = EditorTab::from_metadata(meta, is_new, self.schema_mgr.ontology());
 
         // ── Load edges incident on this node ──────────────────────────────
         let db_edges = self.graph.get_relationships(node_id).unwrap_or_default();
@@ -286,25 +255,9 @@ impl NodeEditorPanel {
 
         // ── Create text field entities for property fields ────────────────
 
-        let mut field_entities = HashMap::new();
-        let tmp_tab = EditorTab {
-            node_id,
-            name: meta.name.clone(),
-            object_type: meta.object_type.clone(),
-            pinned: is_new,
-            original: meta.clone(),
-            edited_values: edited_values.clone(),
-            schema: schema.clone(),
-            dirty: is_new,
-            current_page: 0,
-            field_entities: HashMap::new(),
-            edited_edges: Vec::new(),
-            original_edges: Vec::new(),
-            edge_type_entities: Vec::new(),
-            is_new,
-            active_subtab: field_spec::SubTab::default(),
-        };
-        let specs = tmp_tab.field_specs();
+        let specs = new_tab.field_specs();
+        let edited_values = &new_tab.edited_values;
+        let field_entities = &mut new_tab.field_entities;
         for spec in &specs {
             match &spec.field_kind {
                 PropertyType::Text
@@ -346,23 +299,9 @@ impl NodeEditorPanel {
             }
         }
 
-        let new_tab = EditorTab {
-            node_id,
-            name: meta.name.clone(),
-            object_type: meta.object_type.clone(),
-            pinned: is_new,
-            original: meta,
-            edited_values,
-            schema,
-            dirty: is_new,
-            current_page: 0,
-            field_entities,
-            edited_edges,
-            original_edges: db_edges,
-            edge_type_entities,
-            is_new,
-            active_subtab: field_spec::SubTab::default(),
-        };
+        new_tab.edited_edges = edited_edges;
+        new_tab.original_edges = db_edges;
+        new_tab.edge_type_entities = edge_type_entities;
 
         // Replace the first unpinned non-dirty tab, or append.
         if let Some(idx) = self.tabs.iter().position(|t| !t.pinned && !t.dirty) {
@@ -941,7 +880,11 @@ fn persist_editor_values(
         properties.insert(key.clone(), value.clone());
     }
 
-    let issues = graph.validate_and_coerce_properties(&metadata.object_type, &mut properties);
+    let issues = graph.get_schema_manager().preflight_properties(
+        &metadata.object_type,
+        metadata.schema_name.as_deref(),
+        &mut properties,
+    );
     if !issues.is_empty() {
         return Err(EditorSaveFailure {
             node_id: metadata.id,
@@ -1096,7 +1039,51 @@ mod tests {
     }
 
     #[test]
-    fn editor_save_returns_final_persistence_failure_without_writing() {
+    fn editor_bound_fields_and_preflight_follow_the_same_definition_as_save() {
+        let (graph, _temp) = graph_with_spell_schema();
+        let mut archive = SchemaDefinition::new("archive".into(), "1".into(), String::new());
+        archive.add_object_type(
+            "spell".into(),
+            ObjectTypeSchema::new("spell".into(), String::new())
+                .with_property("duration".into(), PropertySchema::number("duration"))
+                .with_required_property("duration".into()),
+        );
+        graph.get_schema_manager().save_schema(&archive).unwrap();
+        let draft = super::EditorTab::from_metadata(
+            ObjectMetadata::new("spell".into(), "New".into()),
+            true,
+            graph.ontology(),
+        );
+        assert!(
+            draft
+                .field_specs()
+                .iter()
+                .any(|s| s.key == "level" && s.required)
+        );
+        let original = ObjectMetadata::new("spell".into(), "Old".into())
+            .with_schema("archive".into())
+            .with_json_property("duration".into(), serde_json::json!(1));
+        graph.add_object(original.clone()).unwrap();
+        let mut tab = super::EditorTab::from_metadata(original, false, graph.ontology());
+        let fields = tab.field_specs();
+        assert!(fields.iter().any(|s| s.key == "duration"
+            && s.required
+            && matches!(s.field_kind, u_forge_core::PropertyType::Number)));
+        assert!(
+            !fields
+                .iter()
+                .any(|s| matches!(s.key.as_str(), "level" | "tags" | "description"))
+        );
+        tab.edited_values
+            .insert("duration".into(), serde_json::json!("8"));
+        persist_editor_values(&graph, &tab.original, &tab.edited_values, false).unwrap();
+        let stored = graph.get_object(tab.node_id).unwrap().unwrap();
+        assert_eq!(stored.schema_name.as_deref(), Some("archive"));
+        assert_eq!(stored.properties, serde_json::json!({"duration":8.0}));
+    }
+
+    #[test]
+    fn editor_save_rejects_misrouted_binding_before_writing() {
         let (graph, _temp) = graph_with_spell_schema();
         graph
             .get_schema_manager()
@@ -1114,8 +1101,25 @@ mod tests {
 
         let failure = persist_editor_values(&graph, &original, &edited, true).unwrap_err();
 
+        assert_eq!(failure.stage, EditorSaveFailureStage::SchemaValidation);
+        assert!(failure.message.contains("unknown object type 'spell'"));
+        assert!(graph.get_object(original.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn editor_save_returns_final_persistence_failure_without_writing() {
+        let (graph, temp) = graph_with_spell_schema();
+        rusqlite::Connection::open(temp.path().join("knowledge.db")).unwrap()
+            .execute_batch("CREATE TRIGGER reject_insert BEFORE INSERT ON nodes BEGIN SELECT RAISE(ABORT, 'rejected by fixture'); END;").unwrap();
+        let original = ObjectMetadata::new("spell".into(), "Valid".into());
+        let edited = HashMap::from([("level".into(), serde_json::json!(3))]);
+        let failure = persist_editor_values(&graph, &original, &edited, true).unwrap_err();
         assert_eq!(failure.stage, EditorSaveFailureStage::Persistence);
-        assert!(failure.message.contains("Unknown object type 'spell'"));
+        assert!(
+            failure.message.contains("rejected by fixture"),
+            "{}",
+            failure.message
+        );
         assert!(graph.get_object(original.id).unwrap().is_none());
     }
 
