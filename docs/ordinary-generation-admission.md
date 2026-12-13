@@ -20,7 +20,7 @@ placement, user-search overlap or a performance improvement. The stricter
    typed direct/Rig run. An unprofiled provider takes its own grant. Do not
    wrap these providers in another worker-level acquire. Each POST has a
    separate handoff to the existing bounded transport driver. Speech uses
-   the same table; GPU STT tries once instead of waiting behind generation.
+   the same table; whispercpp tries once instead of waiting behind generation.
 3. Logical cancellation or receiver loss stops publication. The transport
    retains the claim while draining the **same** exchange. Acknowledged slot
    changes still count during drain, but do not authorize another request.
@@ -78,10 +78,10 @@ Neither matching weights nor a prefix alone proves identity.
 Streaming requires an ordered final choice, `[DONE]` and clean response-body
 end. The pinned proxy can append one duplicate canonical marker when the
 original was split. Neither
-Rig's final logical delta nor dropping a stream is settlement. The compatibility
-GPU guards still model the existing device-facing behavior; they are not
-quiescence evidence. Retire them only after all integrated callers demonstrate
-equivalent speech rejection, generation lifetime and tool cancellation.
+Rig's final logical delta nor dropping a stream is settlement. Device choice
+does not create an independent slot. The factory selects fail-fast admission
+for whispercpp at provider entry (after any worker backlog); direct and queued
+calls preserve `FabricBusy`. Other transcription and TTS wait for admission.
 
 ## Tools
 

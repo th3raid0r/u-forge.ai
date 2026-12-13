@@ -277,7 +277,7 @@ comments attached to the key. Without either opt-in, startup uses Legacy.
 ### First possibly-sent boundary for the staged adapter
 
 - Map the tentative exact route to the concrete adapter/profile. In staged
-  direct chat, wait for the [profile and GPU guards and actual exclusive
+  direct chat, wait for the [profile guard and actual exclusive
   admission][staged direct chat] in that order. In the owned driver, finish
   read-only eligibility/profile/space checks and wait for any known local
   first-send barrier. Read-only evidence probes such as health are not
@@ -291,8 +291,8 @@ comments attached to the key. Without either opt-in, startup uses Legacy.
   profile generation, then arms and marks possibly sent. No `.await`, runtime
   state write, or dispatch factory under this lock. The lock order at the seam
   is cancellation permit → policy gate → fabric arm, never the reverse.
-- If the check or arm fails, release the unused reservation and any profile/GPU
-  guards before retrying or waiting on policy. Do not call the factory, poll
+- If the check or arm fails, release the unused reservation and any profile
+  guard before retrying or waiting on policy. Do not call the factory, poll
   an opaque send, mutate the runtime, or switch profiles under that old claim.
   If it succeeds, the first mutation may be `/unload` or `/load`, not just
   `/chat/completions`. Place the seam before any of them and before publishing

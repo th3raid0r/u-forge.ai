@@ -335,6 +335,23 @@ mod tests {
         );
     }
 
+    #[test]
+    fn prepared_chat_keeps_device_evidence_for_profile_validation() {
+        let connection = Arc::new(LemonadeConnection::external("http://127.0.0.1:1/v1").unwrap());
+        for (recipe, backend, device) in [
+            ("llamacpp", Some("cuda"), "gpu"),
+            ("llamacpp", Some("rocm"), "gpu"),
+            ("llamacpp", Some("vulkan"), "gpu"),
+            ("llamacpp", Some("metal"), "gpu"),
+            ("llamacpp", Some("cpu"), "cpu"),
+            ("flm", None, "npu"),
+        ] {
+            let chat = ProviderFactory::prepare_llm(&connection, &sel("m", recipe, backend));
+            assert_eq!(chat.profile.device.as_deref(), Some(device));
+            assert_eq!(chat.profile.backend.as_deref(), backend);
+        }
+    }
+
     // ── merge_backend ─────────────────────────────────────────────────────────
 
     #[test]
