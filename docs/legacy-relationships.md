@@ -34,12 +34,24 @@ does not change that.
 
 ## Impact on the shipped example
 
-Both the repeatedly converted MemoryMesh [Foundation data](../defaults/example_data/foundation-example.jsonl)
-and its [Sine Nomine definitions](../defaults/schemas/Sine%20Nomine/) have
-known quality problems. They are legacy compatibility fixtures, **not
-representative of future u-forge.ai worlds**. The counts below describe this
-import, not acceptable loss. If they change, inspect the affected records and
-explain why. Do not reintroduce a skip to keep the baseline unchanged.
+Early MemoryMesh treated schemas as advisory. A calling model could use
+names, prose and surrounding facts to interpret a record even when it did
+not match the declared schema. The maintainer recalls that this happened
+more often with edges than with nodes. A relationship could be useful in
+MemoryMesh even if today's strict importer cannot store it.
+
+The repeatedly converted [Foundation data](../defaults/example_data/foundation-example.jsonl)
+and the original [Sine Nomine definitions](../defaults/schemas/Sine%20Nomine/)
+both have known quality problems. They are legacy compatibility fixtures,
+**not representative of future u-forge.ai worlds**. A skip records an import
+outcome, not a verdict on the source assertion. To investigate a missing
+relationship, compare the original directed edge and surrounding text with
+the declaration and import diagnostic. The stored graph alone omits that
+evidence. A plausible reading is not proof of the intended target ID.
+
+The counts below describe this import, not acceptable loss. If they change,
+inspect the affected records and explain why. Do not reintroduce a skip to
+keep the baseline unchanged.
 
 [The authoring epic](https://github.com/th3raid0r/u-forge.ai/issues/193)
 separates [data errors from gaps in the definitions](https://github.com/th3raid0r/u-forge.ai/issues/203).

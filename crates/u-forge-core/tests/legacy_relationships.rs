@@ -121,10 +121,11 @@ async fn legacy_foundation_import_baseline_and_surviving_endpoint_pairs() -> Res
     import.import_json_data(file).await?;
     let stats = import.get_stats();
     assert_eq!(stats.parse_errors, 0);
-    // Both the repeatedly converted MemoryMesh data and the legacy Sine Nomine
-    // definitions have known defects (#193). These counts describe this fixture,
-    // not representative worlds or acceptable loss. The A–D tests above expose
-    // crossed pairs even though none occur among the surviving Foundation edges.
+    // MemoryMesh let the calling model interpret relationships outside its
+    // advisory schema. Skips here measure strict import, not invalid facts.
+    // Both converted data and legacy definitions have known defects (#193);
+    // this fixture is neither representative nor a target for acceptable loss.
+    // The A–D tests expose crossed pairs absent from the surviving edges.
     assert_eq!(
         (stats.edges_parsed, stats.edge_records_skipped),
         (312, 101),
