@@ -334,18 +334,11 @@ pub async fn rechunk_and_embed_with_cancellation(
             "A standard embedding provider is required before high-quality embeddings can be added"
         );
     }
-    let standard = prepare_lane(graph, queue, EmbeddingTarget::Standard)?;
-    let hq = hq_queue
-        .filter(|queue| queue.has_embedding())
-        .and_then(
-            |queue| match prepare_lane(graph, queue, EmbeddingTarget::HighQuality) {
-                Ok(access) => Some((queue, access)),
-                Err(error) => {
-                    warn!(%error, "Skipping incompatible HQ embedding lane");
-                    None
-                }
-            },
-        );
+    let standard = verified_space(queue, EmbeddingTarget::Standard)?;
+    let hq = hq_queue.and_then(|queue| queue.embedding_space().map(|space| (queue, space)));
+    let access = graph
+        .storage
+        .prepare_rechunk(object_id, standard, hq.map(|(_, space)| space))?;
 
     let meta = graph
         .get_object(object_id)?
@@ -354,42 +347,45 @@ pub async fn rechunk_and_embed_with_cancellation(
     let edge_lines = graph.edge_display_lines(&meta);
     let flat_text = meta.flatten_for_embedding(&edge_lines);
 
-    // Remove stale chunks (triggers clean up FTS5 + vector tables).
-    if cancellation.is_cancelled() {
-        return Err(cancellation.error().into());
-    }
-    let deleted = graph.delete_chunks_for_node(object_id)?;
-    if deleted > 0 {
-        tracing::debug!(object_id = %object_id, deleted, "Deleted old chunks");
-    }
+    let chunks: Vec<_> = crate::text::split_text_with_counts(&flat_text)
+        .into_iter()
+        .map(|(piece, token_count)| {
+            crate::TextChunk::with_token_count(
+                object_id,
+                piece,
+                ChunkType::Description,
+                token_count,
+            )
+        })
+        .collect();
 
-    // Create fresh chunks from the flattened text.
-    if cancellation.is_cancelled() {
-        return Err(cancellation.error().into());
-    }
-    let chunk_ids = graph.add_text_chunk(object_id, flat_text, ChunkType::Description)?;
-    if chunk_ids.is_empty() {
-        return Ok(0);
-    }
-
-    // Retrieve the newly created chunks so we have their content for embedding.
-    let chunks = graph.get_text_chunks(object_id)?;
-
-    embed_rechunked(graph, queue, &standard, &chunks, &cancellation).await?;
-
-    if let Some((queue, access)) = &hq
-        && let Err(error) = embed_rechunked(graph, queue, access, &chunks, &cancellation).await
-    {
-        cancellation.check_cancelled()?;
-        warn!(%error, "Could not store optional HQ vectors");
-    }
+    let standard_vectors = embed_rechunked(queue, &chunks, &cancellation).await?;
+    let hq_vectors = if let Some((hq_queue, _)) = hq {
+        match embed_rechunked(hq_queue, &chunks, &cancellation).await {
+            Ok(vectors) => Some(vectors),
+            Err(error) => {
+                cancellation.check_cancelled()?;
+                warn!(%error, "Could not embed optional HQ vectors");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    graph.storage.replace_rechunked_node(
+        &access,
+        &chunks,
+        &standard_vectors,
+        hq_vectors.as_deref(),
+        &cancellation,
+    )?;
 
     tracing::info!(
         object_id = %object_id,
         name = %meta.name,
         chunks = chunks.len(),
         standard = true,
-        hq = hq.is_some(),
+        hq = hq_vectors.is_some(),
         "Rechunked and embedded node"
     );
 
@@ -401,36 +397,35 @@ fn prepare_lane(
     queue: &InferenceQueue,
     target: EmbeddingTarget,
 ) -> Result<EmbeddingLaneAccess> {
-    let space = queue.embedding_space().ok_or_else(|| anyhow::anyhow!(
+    graph
+        .storage
+        .prepare_embedding_lane(target, verified_space(queue, target)?)
+}
+
+fn verified_space(
+    queue: &InferenceQueue,
+    target: EmbeddingTarget,
+) -> Result<&crate::EmbeddingSpace> {
+    queue.embedding_space().ok_or_else(|| anyhow::anyhow!(
         "{target:?} embedding lane has no shared verified identity. Select a verified compatible model or use keyword search."
-    ))?;
-    graph.storage.prepare_embedding_lane(target, space)
+    ))
 }
 
 async fn embed_rechunked(
-    graph: &KnowledgeGraph,
     queue: &InferenceQueue,
-    access: &EmbeddingLaneAccess,
     chunks: &[crate::TextChunk],
     cancellation: &CancellationToken,
-) -> Result<()> {
+) -> Result<Vec<Vec<f32>>> {
     let mut embeddings = Vec::with_capacity(chunks.len());
     for chunk in chunks {
-        embeddings.push((
-            chunk.id,
+        embeddings.push(
             queue
                 .submit_embed_with_cancellation(&chunk.content, cancellation.clone())
                 .await?,
-        ));
+        );
     }
     cancellation.check_cancelled()?;
-    graph.storage.write_embeddings(
-        access,
-        embeddings
-            .iter()
-            .map(|(id, vector)| (*id, vector.as_slice())),
-        Some(cancellation),
-    )
+    Ok(embeddings)
 }
 
 /// Embed all un-embedded chunks in `graph` using `queue`.
@@ -1237,6 +1232,239 @@ mod tests {
                 .has_pending_work(&graph, true, true)
                 .unwrap(),
             "the same graph still needs work when a standard lane is active"
+        );
+    }
+
+    #[tokio::test]
+    async fn rechunk_with_incompatible_or_missing_hq_preserves_both_vectors_but_graph_delete_works()
+    {
+        let (graph, _tmp) = make_graph();
+        let node = ObjectBuilder::location("Current harbor".into())
+            .add_to_graph(&graph)
+            .unwrap();
+        let chunk = graph
+            .add_text_chunk(node, "Original reef".into(), ChunkType::Description)
+            .unwrap()[0];
+        let queue = make_embed_queue();
+        let hq = make_embed_queue_with_dimensions(HIGH_QUALITY_EMBEDDING_DIMENSIONS);
+        let standard_space = queue.embedding_space().unwrap();
+        let hq_space =
+            crate::EmbeddingSpace::fixture("different HQ space", HIGH_QUALITY_EMBEDDING_DIMENSIONS);
+        let std_vector = vec![1.0; EMBEDDING_DIMENSIONS];
+        let hq_vector = vec![1.0; HIGH_QUALITY_EMBEDDING_DIMENSIONS];
+        graph
+            .upsert_chunk_embedding(standard_space, chunk, &std_vector)
+            .unwrap();
+        graph
+            .storage
+            .upsert_chunk_embedding_hq(&hq_space, chunk, &hq_vector)
+            .unwrap();
+
+        for hq in [Some(&hq), None] {
+            assert!(rechunk_and_embed(&graph, &queue, hq, node).await.is_err());
+            assert_eq!(graph.get_text_chunks(node).unwrap()[0].id, chunk);
+            assert_eq!(graph.search_chunks_fts("reef", 5).unwrap()[0].0, chunk);
+            for hits in [
+                graph
+                    .search_chunks_semantic(standard_space, &std_vector, 5)
+                    .unwrap(),
+                graph
+                    .storage
+                    .search_chunks_semantic_hq(&hq_space, &hq_vector, 5)
+                    .unwrap(),
+            ] {
+                assert_eq!(hits[0].0, chunk);
+                assert!(hits[0].3.abs() < 1e-6);
+            }
+        }
+        graph.delete_object(node).unwrap();
+        let stats = graph.get_stats().unwrap();
+        assert_eq!(
+            (
+                stats.chunk_count,
+                stats.embedded_count,
+                stats.embedded_hq_count
+            ),
+            (0, 0, 0)
+        );
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum RechunkRace {
+        SameSpaceStandardReset,
+        CompetingStandardClaim,
+        HqReset,
+        HqClaimWithoutProvider,
+    }
+
+    #[tokio::test]
+    async fn rechunk_rechecks_both_lanes_before_deleting_any_old_chunks() {
+        for race in [
+            RechunkRace::SameSpaceStandardReset,
+            RechunkRace::CompetingStandardClaim,
+            RechunkRace::HqReset,
+            RechunkRace::HqClaimWithoutProvider,
+        ] {
+            let (graph, tmp) = make_graph();
+            let other = KnowledgeGraph::new(tmp.path()).unwrap();
+            let node = ObjectBuilder::location("Current harbor".into())
+                .add_to_graph(&graph)
+                .unwrap();
+            let chunk = graph
+                .add_text_chunk(node, "Original reef".into(), ChunkType::Description)
+                .unwrap()[0];
+            let started = Arc::new(Semaphore::new(0));
+            let release = Arc::new(Semaphore::new(0));
+            let queue = InferenceQueueBuilder::new()
+                .with_provider(BuiltProvider {
+                    name: "paused-standard".into(),
+                    capability: Capability::Embedding,
+                    provider: ProviderSlot::Embedding(Arc::new(LateEmbeddingProvider {
+                        dimensions: EMBEDDING_DIMENSIONS,
+                        started: started.clone(),
+                        release: release.clone(),
+                        cancellation: None,
+                    })),
+                    weight: 100,
+                })
+                .build();
+            let standard = queue.embedding_space().unwrap();
+            let std_vector = vec![1.0; EMBEDDING_DIMENSIONS];
+            let other_vector = (0..EMBEDDING_DIMENSIONS)
+                .map(|i| if i == 0 { 1.0 } else { 0.0 })
+                .collect::<Vec<_>>();
+            let hq = make_embed_queue_with_dimensions(HIGH_QUALITY_EMBEDDING_DIMENSIONS);
+            let hq_vector = vec![1.0; HIGH_QUALITY_EMBEDDING_DIMENSIONS];
+            if !matches!(race, RechunkRace::CompetingStandardClaim) {
+                graph
+                    .upsert_chunk_embedding(standard, chunk, &std_vector)
+                    .unwrap();
+            }
+            let replacement_standard =
+                crate::EmbeddingSpace::fixture("replacement standard", EMBEDDING_DIMENSIONS);
+            let replacement_hq =
+                crate::EmbeddingSpace::fixture("replacement HQ", HIGH_QUALITY_EMBEDDING_DIMENSIONS);
+            let mutate_database = async {
+                tokio::time::timeout(std::time::Duration::from_secs(2), started.acquire())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .forget();
+                // While inference is in flight, old text is still visible and
+                // another connection is free to publish/reset either lane.
+                let old_ids = other
+                    .get_text_chunks(node)
+                    .unwrap()
+                    .into_iter()
+                    .map(|c| c.id)
+                    .collect::<Vec<_>>();
+                assert_eq!(old_ids, [chunk], "{race:?}");
+                match race {
+                    RechunkRace::SameSpaceStandardReset => {
+                        other
+                            .reset_embedding_space(EmbeddingTarget::Standard, standard)
+                            .unwrap();
+                        other
+                            .upsert_chunk_embedding(standard, chunk, &other_vector)
+                            .unwrap();
+                    }
+                    RechunkRace::CompetingStandardClaim => {
+                        other
+                            .upsert_chunk_embedding(&replacement_standard, chunk, &other_vector)
+                            .unwrap();
+                    }
+                    RechunkRace::HqReset | RechunkRace::HqClaimWithoutProvider => {
+                        if matches!(race, RechunkRace::HqReset) {
+                            other
+                                .reset_embedding_space(
+                                    EmbeddingTarget::HighQuality,
+                                    &replacement_hq,
+                                )
+                                .unwrap();
+                        }
+                        other
+                            .storage
+                            .upsert_chunk_embedding_hq(&replacement_hq, chunk, &hq_vector)
+                            .unwrap();
+                    }
+                }
+                release.add_permits(1);
+            };
+            let hq_queue = (!matches!(race, RechunkRace::HqClaimWithoutProvider)).then_some(&hq);
+            let (result, ()) = tokio::join!(
+                rechunk_and_embed(&graph, &queue, hq_queue, node),
+                mutate_database
+            );
+            assert!(result.is_err(), "{race:?}");
+            assert_eq!(graph.get_text_chunks(node).unwrap()[0].id, chunk);
+            assert_eq!(graph.search_chunks_fts("reef", 5).unwrap()[0].0, chunk);
+            let (standard, vector) = match race {
+                RechunkRace::SameSpaceStandardReset => (standard, &other_vector),
+                RechunkRace::CompetingStandardClaim => (&replacement_standard, &other_vector),
+                _ => (standard, &std_vector),
+            };
+            let hits = graph.search_chunks_semantic(standard, vector, 5).unwrap();
+            assert_eq!(hits[0].0, chunk);
+            assert!(hits[0].3.abs() < 1e-6);
+            if matches!(
+                race,
+                RechunkRace::HqReset | RechunkRace::HqClaimWithoutProvider
+            ) {
+                let hits = graph
+                    .storage
+                    .search_chunks_semantic_hq(&replacement_hq, &hq_vector, 5)
+                    .unwrap();
+                assert_eq!(hits[0].0, chunk);
+                assert!(hits[0].3.abs() < 1e-6);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn rechunk_can_replace_both_verified_lanes_without_graph_wide_standard_coverage() {
+        let (graph, _tmp) = make_graph();
+        add_fixture_chunks(&graph, 0..1);
+        let node = ObjectBuilder::location("Current harbor".into())
+            .add_to_graph(&graph)
+            .unwrap();
+        let old = graph
+            .add_text_chunk(node, "Original reef".into(), ChunkType::Description)
+            .unwrap()[0];
+        let queue = make_embed_queue();
+        let hq = make_embed_queue_with_dimensions(HIGH_QUALITY_EMBEDDING_DIMENSIONS);
+        graph
+            .upsert_chunk_embedding(
+                queue.embedding_space().unwrap(),
+                old,
+                &vec![1.0; EMBEDDING_DIMENSIONS],
+            )
+            .unwrap();
+        graph
+            .storage
+            .upsert_chunk_embedding_hq(
+                hq.embedding_space().unwrap(),
+                old,
+                &vec![1.0; HIGH_QUALITY_EMBEDDING_DIMENSIONS],
+            )
+            .unwrap();
+        assert_eq!(
+            rechunk_and_embed(&graph, &queue, Some(&hq), node)
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(graph.search_chunks_fts("reef", 5).unwrap().is_empty());
+        let replacement = graph.get_text_chunks(node).unwrap().pop().unwrap();
+        assert_ne!(replacement.id, old);
+        assert!(replacement.content.contains("Current harbor"));
+        let stats = graph.get_stats().unwrap();
+        assert_eq!(
+            (
+                stats.chunk_count,
+                stats.embedded_count,
+                stats.embedded_hq_count
+            ),
+            (2, 1, 1)
         );
     }
 

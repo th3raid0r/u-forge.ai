@@ -2,11 +2,11 @@
 
 use super::storage::*;
 use anyhow::{Context, Result, anyhow};
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
-use super::vector_space::EmbeddingLaneAccess;
+use super::vector_space::{EmbeddingLaneAccess, RechunkAccess};
 use crate::queue::CancellationToken;
-use crate::{ChunkId, EmbeddingSpace, EmbeddingTarget, ObjectId};
+use crate::{ChunkId, EmbeddingSpace, EmbeddingTarget, ObjectId, TextChunk};
 
 impl KnowledgeGraphStorage {
     /// Full-text search over chunk content using the FTS5 index.
@@ -114,21 +114,11 @@ impl KnowledgeGraphStorage {
         cancellation: Option<&CancellationToken>,
         complete_standard: Option<&EmbeddingLaneAccess>,
     ) -> Result<()> {
-        let mut rows = embeddings.into_iter().peekable();
-        if rows.peek().is_none() {
-            return Ok(());
-        }
-        let lane = access.lane;
-        let descriptor = self.vector_lane(lane);
         let mut conn = self.conn.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let check_cancelled = || -> Result<()> {
-            if let Some(token) = cancellation {
-                token.check_cancelled()?;
-            }
-            Ok(())
-        };
-        check_cancelled()?;
+        if let Some(token) = cancellation {
+            token.check_cancelled()?;
+        }
         if let Some(standard) = complete_standard {
             anyhow::ensure!(
                 self.validate_embedding_access(&tx, standard)?,
@@ -136,19 +126,99 @@ impl KnowledgeGraphStorage {
             );
             self.require_complete_standard_coverage(&tx)?;
         }
-        if !self.validate_embedding_access(&tx, access)? {
-            descriptor.bind(&tx, &access.space)?;
+        self.write_embedding_rows(&tx, access, embeddings, cancellation)?;
+        let _permit = cancellation
+            .map(CancellationToken::publication_permit)
+            .transpose()?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Replace derived text, FTS and vectors together. Both lanes are checked
+    /// before the cascade; inference never runs inside this transaction.
+    pub(crate) fn replace_rechunked_node(
+        &self,
+        access: &RechunkAccess,
+        chunks: &[TextChunk],
+        standard: &[Vec<f32>],
+        hq: Option<&[Vec<f32>]>,
+        cancellation: &CancellationToken,
+    ) -> Result<()> {
+        anyhow::ensure!(
+            standard.len() == chunks.len(),
+            "Incomplete standard rechunk embeddings"
+        );
+        let hq = hq
+            .map(|vectors| -> Result<_> {
+                anyhow::ensure!(
+                    vectors.len() == chunks.len(),
+                    "Incomplete HQ rechunk embeddings"
+                );
+                Ok((
+                    access.hq.as_ref().context("Missing HQ rechunk access")?,
+                    vectors,
+                ))
+            })
+            .transpose()?;
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        cancellation.check_cancelled()?;
+        self.validate_rechunk_access(&tx, access, hq.is_some())?;
+        tx.execute(
+            "DELETE FROM chunks WHERE object_id = ?1",
+            [access.node.to_string()],
+        )?;
+        for chunk in chunks {
+            cancellation.check_cancelled()?;
+            anyhow::ensure!(
+                chunk.object_id == access.node,
+                "Chunk belongs to a different node"
+            );
+            Self::upsert_chunk_on(&tx, chunk)?;
+        }
+        let rows = |vectors| {
+            chunks
+                .iter()
+                .zip(vectors)
+                .map(|(chunk, vector): (_, &Vec<f32>)| (chunk.id, vector.as_slice()))
+        };
+        self.write_embedding_rows(&tx, &access.standard, rows(standard), Some(cancellation))?;
+        if let Some((hq_access, vectors)) = hq {
+            self.write_embedding_rows(&tx, hq_access, rows(vectors), Some(cancellation))?;
+        }
+        let _permit = cancellation.publication_permit()?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn write_embedding_rows<'a>(
+        &self,
+        tx: &Transaction<'_>,
+        access: &EmbeddingLaneAccess,
+        embeddings: impl IntoIterator<Item = (ChunkId, &'a [f32])>,
+        cancellation: Option<&CancellationToken>,
+    ) -> Result<()> {
+        let mut rows = embeddings.into_iter().peekable();
+        if rows.peek().is_none() {
+            return Ok(());
+        }
+        let lane = access.lane;
+        let descriptor = self.vector_lane(lane);
+        if !self.validate_embedding_access(tx, access)? {
+            descriptor.bind(tx, &access.space)?;
         }
         if lane == VectorLane::HighQuality {
             let standard = self.vector_lane(VectorLane::Standard);
-            if standard.stored_space(&tx)?.is_none() {
+            if standard.stored_space(tx)?.is_none() {
                 anyhow::bail!(
                     "A compatible standard index is required before adding high-quality vectors"
                 );
             }
         }
         for (chunk_id, embedding) in rows {
-            check_cancelled()?;
+            if let Some(token) = cancellation {
+                token.check_cancelled()?;
+            }
             if embedding.len() != descriptor.expected_dimensions {
                 return Err(anyhow!(
                     "{} dimension mismatch: expected {}, got {}.",
@@ -198,10 +268,6 @@ impl KnowledgeGraphStorage {
                 params![rowid, bytes],
             )?;
         }
-        let _permit = cancellation
-            .map(CancellationToken::publication_permit)
-            .transpose()?;
-        tx.commit()?;
         Ok(())
     }
 

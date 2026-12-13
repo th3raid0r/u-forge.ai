@@ -8,7 +8,7 @@ use crate::error::{
     EmbeddingDimensionMismatch, EmbeddingLaneChanged, EmbeddingSpaceMismatch,
     UnidentifiedEmbeddingSpace,
 };
-use crate::{EmbeddingSpace, EmbeddingTarget};
+use crate::{EmbeddingSpace, EmbeddingTarget, ObjectId};
 
 /// Preflight for operations that await inference. The checks are repeated in the
 /// same SQLite transaction as ANN or publication; no lock spans inference.
@@ -17,6 +17,14 @@ pub(crate) struct EmbeddingLaneAccess {
     pub(super) lane: VectorLane,
     pub(super) space: EmbeddingSpace,
     generation: Option<String>,
+}
+
+/// Rechunking deletes old chunks and thus can touch both vector lanes.
+pub(crate) struct RechunkAccess {
+    pub(super) node: ObjectId,
+    pub(super) standard: EmbeddingLaneAccess,
+    pub(super) hq: Option<EmbeddingLaneAccess>,
+    hq_generation: Option<String>,
 }
 
 impl VectorLaneDescriptor {
@@ -126,17 +134,86 @@ impl KnowledgeGraphStorage {
         target: EmbeddingTarget,
         space: &EmbeddingSpace,
     ) -> Result<EmbeddingLaneAccess> {
-        let lane = target.into();
-        let descriptor = self.vector_lane(lane);
         let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
-        descriptor.check_space(&tx, space)?;
-        let generation = descriptor.metadata(&tx, descriptor.generation_key)?;
+        self.embedding_access(&tx, target.into(), space)
+    }
+
+    fn embedding_access(
+        &self,
+        conn: &Connection,
+        lane: VectorLane,
+        space: &EmbeddingSpace,
+    ) -> Result<EmbeddingLaneAccess> {
+        let descriptor = self.vector_lane(lane);
+        descriptor.check_space(conn, space)?;
+        let generation = descriptor.metadata(conn, descriptor.generation_key)?;
         Ok(EmbeddingLaneAccess {
             lane,
             space: space.clone(),
             generation,
         })
+    }
+
+    pub(crate) fn prepare_rechunk(
+        &self,
+        node: ObjectId,
+        standard: &EmbeddingSpace,
+        hq: Option<&EmbeddingSpace>,
+    ) -> Result<RechunkAccess> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        let standard = self.embedding_access(&tx, VectorLane::Standard, standard)?;
+        let hq_descriptor = self.vector_lane(VectorLane::HighQuality);
+        let hq_generation = hq_descriptor.metadata(&tx, hq_descriptor.generation_key)?;
+        let hq = hq
+            .map(|space| self.embedding_access(&tx, VectorLane::HighQuality, space))
+            .transpose()?;
+        if hq.is_none() {
+            self.require_node_without_hq_vectors(&tx, node)?;
+        }
+        Ok(RechunkAccess {
+            node,
+            standard,
+            hq,
+            hq_generation,
+        })
+    }
+
+    pub(super) fn validate_rechunk_access(
+        &self,
+        conn: &Connection,
+        access: &RechunkAccess,
+        replacing_hq: bool,
+    ) -> Result<()> {
+        self.validate_embedding_access(conn, &access.standard)?;
+        let hq = self.vector_lane(VectorLane::HighQuality);
+        if let Some(hq_access) = &access.hq {
+            self.validate_embedding_access(conn, hq_access)?;
+        } else if hq.metadata(conn, hq.generation_key)? != access.hq_generation {
+            return Err(EmbeddingLaneChanged {
+                lane: hq.diagnostic_label,
+            }
+            .into());
+        }
+        if !replacing_hq {
+            self.require_node_without_hq_vectors(conn, access.node)?;
+        }
+        Ok(())
+    }
+
+    fn require_node_without_hq_vectors(&self, conn: &Connection, node: ObjectId) -> Result<()> {
+        let has_hq: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM chunks c JOIN chunks_vec_hq v ON v.rowid = c.rowid
+                            WHERE c.object_id = ?1)",
+            [node.to_string()],
+            |row| row.get(0),
+        )?;
+        anyhow::ensure!(
+            !has_hq,
+            "A compatible HQ provider and successful embedding are required to replace this node's indexed chunks"
+        );
+        Ok(())
     }
 
     /// Capture the typed standard lane and its generation before HQ backfill

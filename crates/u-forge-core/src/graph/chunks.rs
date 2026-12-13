@@ -79,7 +79,10 @@ impl KnowledgeGraphStorage {
     /// The three triggers (`chunks_ai`, `chunks_ad`, `chunks_au`) keep
     /// `chunks_fts` synchronised automatically.
     pub fn upsert_chunk(&self, chunk: TextChunk) -> Result<()> {
-        let conn = self.conn.lock();
+        Self::upsert_chunk_on(&self.conn.lock(), &chunk)
+    }
+
+    pub(super) fn upsert_chunk_on(conn: &rusqlite::Connection, chunk: &TextChunk) -> Result<()> {
         conn.execute(
             "INSERT INTO chunks
                  (id, object_id, chunk_type, content, token_count, created_at)
@@ -157,8 +160,8 @@ impl KnowledgeGraphStorage {
     /// `chunks_vec_ad` / `chunks_vec_hq_ad` triggers automatically clean up
     /// the corresponding FTS5 and vector-index entries.
     ///
-    /// Used by the rechunk-on-save path to replace stale chunks with freshly
-    /// flattened content.
+    /// Explicit graph deletion is independent of vector compatibility.
+    /// Derived rechunk publication uses a separate guarded transaction.
     pub fn delete_chunks_for_node(&self, node_id: ObjectId) -> Result<usize> {
         let conn = self.conn.lock();
         let id_str = node_id.hyphenated().to_string();
