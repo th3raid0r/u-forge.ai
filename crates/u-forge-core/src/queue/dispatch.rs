@@ -707,22 +707,24 @@ mod tests {
         release: Arc<Semaphore>,
     }
 
+    impl BlockingEmbeddingProvider {
+        async fn wait_for_release(&self) {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.started.add_permits(1);
+            self.release.acquire().await.unwrap().forget();
+        }
+    }
+
     #[async_trait::async_trait]
     impl EmbeddingProvider for BlockingEmbeddingProvider {
         async fn embed(&self, _text: &str) -> Result<Vec<f32>> {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            self.started.add_permits(1);
-            let permit = self.release.acquire().await.unwrap();
-            permit.forget();
+            self.wait_for_release().await;
             Ok(vec![0.0; MOCK_DIMS])
         }
 
         async fn embed_batch(&self, texts: Vec<String>) -> Result<Vec<Vec<f32>>> {
-            let mut output = Vec::with_capacity(texts.len());
-            for text in texts {
-                output.push(self.embed(&text).await?);
-            }
-            Ok(output)
+            self.wait_for_release().await;
+            Ok(vec![vec![0.0; MOCK_DIMS]; texts.len()])
         }
 
         fn dimensions(&self) -> Result<usize> {
@@ -1075,6 +1077,85 @@ mod tests {
         assert_eq!(counters.provider_failed, 1);
         assert_eq!(counters.retries, 2);
         assert!(!cancellation.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn bulk_demand_is_shared_by_all_workers_and_queue_handles_until_job_retires() {
+        // Both lane queues and the rebuilt queue target the same simulated
+        // pool. The names and four registrations do not prove extra capacity.
+        let started = Arc::new(Semaphore::new(0));
+        let release = Arc::new(Semaphore::new(0));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let provider = Arc::new(BlockingEmbeddingProvider {
+            calls: calls.clone(),
+            started: started.clone(),
+            release: release.clone(),
+        });
+        let standard = InferenceQueueBuilder::new()
+            .with_providers(
+                ["flm/npu", "llamacpp/cpu"]
+                    .into_iter()
+                    .map(|name| crate::lemonade::BuiltProvider {
+                        name: name.into(),
+                        capability: crate::lemonade::Capability::Embedding,
+                        provider: crate::lemonade::ProviderSlot::Embedding(provider.clone()),
+                        weight: 100,
+                    })
+                    .collect(),
+            )
+            .build();
+        let hq = build_embedding_queue(provider.clone());
+        let rebuilt = build_embedding_queue(provider);
+        let parent = CancellationToken::new();
+        let prepared = AtomicUsize::new(0);
+        let mut sweeper = Box::pin(standard.embed_bulk_with_cancellation(
+            (0..100).map(|n| {
+                prepared.fetch_add(1, Ordering::SeqCst);
+                n.to_string()
+            }),
+            parent.clone(),
+        ));
+        let next_entry = || async {
+            tokio::time::timeout(std::time::Duration::from_secs(2), started.acquire())
+                .await
+                .expect("bulk demand did not progress")
+                .unwrap()
+                .forget();
+        };
+        assert!(futures::poll!(&mut sweeper).is_pending());
+        next_entry().await;
+        assert_eq!(standard.stats().counters.submitted, 1);
+        assert_eq!(standard.stats().pending_embeddings, 0);
+        assert_eq!(prepared.load(Ordering::SeqCst), 32);
+
+        let cancelled = CancellationToken::new();
+        let hq_tail =
+            hq.embed_bulk_with_cancellation(std::iter::once("HQ tail".into()), cancelled.clone());
+        let waiting = rebuilt.embed_many(vec!["singleton bulk".into()]);
+        tokio::pin!(hq_tail, waiting);
+        assert!(futures::poll!(&mut hq_tail).is_pending());
+        assert!(futures::poll!(&mut waiting).is_pending());
+        assert_eq!(hq.stats().counters.submitted, 0);
+        assert_eq!(rebuilt.stats().counters.submitted, 0);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        cancelled.supersede();
+        assert!(matches!(hq_tail.await, Err(InferenceError::Superseded)));
+        assert_eq!(hq.stats().counters.submitted, 0);
+
+        // Dropping the producer abandons its active work without cancelling
+        // the parent. The job still owns demand until the worker observes it.
+        drop(sweeper);
+        assert!(futures::poll!(&mut waiting).is_pending());
+        assert_eq!(rebuilt.stats().counters.submitted, 0);
+        let (vectors, ()) = tokio::join!(waiting, async {
+            next_entry().await;
+            assert_eq!(standard.stats().counters.cancelled_active, 1);
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+            release.add_permits(1);
+        });
+        assert_eq!(vectors.unwrap().len(), 1);
+        assert!(!parent.is_cancelled());
+        assert_eq!(rebuilt.stats().counters.succeeded, 1);
     }
 
     #[tokio::test]
