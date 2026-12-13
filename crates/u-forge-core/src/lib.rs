@@ -67,8 +67,8 @@ pub use lemonade::{
 };
 pub use mutation::{GraphChange, GraphMutation};
 pub use schema::{
-    EdgeTypeSchema, ObjectTypeSchema, PropertyIssue, PropertySchema, PropertyType,
-    SchemaDefinition, SchemaIngestion, SchemaManager, SchemaStats, ValidationResult,
+    EdgeTypeSchema, EffectiveOntology, ObjectTypeSchema, PropertyIssue, PropertySchema,
+    PropertyType, SchemaDefinition, SchemaIngestion, SchemaManager, SchemaStats, ValidationResult,
 };
 pub use search::{
     ConnectedNode, HybridSearchConfig, MatchedChunk, NodeSearchResult, SearchResponse,
@@ -639,6 +639,11 @@ impl KnowledgeGraph {
     /// Access the underlying [`SchemaManager`].
     pub fn get_schema_manager(&self) -> Arc<SchemaManager> {
         self.schema_manager.clone()
+    }
+
+    /// Snapshot the active ontology without I/O or a lock held by the caller.
+    pub fn ontology(&self) -> Arc<EffectiveOntology> {
+        self.schema_manager.ontology()
     }
 
     /// Validate `object` against its registered schema.
