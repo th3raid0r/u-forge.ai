@@ -6,6 +6,9 @@ use super::{
 };
 use crate::ChatDevice;
 
+mod profiles;
+pub use profiles::{ChatProfile, ChatProfiles};
+
 pub(crate) const GUFO: &str = "Qwen4-35B-A3B-Gufo";
 const LOOM: &str = "gemma-4-E4B-it-Loom";
 
@@ -45,6 +48,14 @@ pub(super) fn amd_chat_gpu_supported(recipe: &str, gpu: &SystemDeviceInfo) -> bo
                     .any(|part| gpu.name.to_ascii_uppercase().contains(part))))
 }
 
+fn amd_chat_backend(recipe: &str) -> Option<&'static str> {
+    match recipe {
+        "gufo" => Some("rocm"),
+        "loom" => Some("hrx"),
+        _ => None,
+    }
+}
+
 impl ChatPhase {
     fn accepts_backend(self, state: BackendState) -> bool {
         match self {
@@ -57,12 +68,12 @@ impl ChatPhase {
     /// engines the actual GPU family and exact backend must both match.
     /// Gufo also needs XDNA hardware, independently of the FLM backend.
     pub fn amd_recipe_ready(self, catalog: &LemonadeServerCatalog, recipe: &str) -> bool {
-        let backend = match recipe {
-            "gufo" if catalog.amd_devices.has_xdna() => "rocm",
-            "gufo" => return false,
-            "loom" => "hrx",
-            _ => return true,
+        let Some(backend) = amd_chat_backend(recipe) else {
+            return true;
         };
+        if recipe == "gufo" && !catalog.amd_devices.has_xdna() {
+            return false;
+        }
         catalog
             .amd_devices
             .gpus

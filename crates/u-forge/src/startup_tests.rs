@@ -25,9 +25,13 @@ use crate::{
     },
 };
 
+// Missing key: default fixture. None: fail the request with a 503.
+type Responses = Mutex<HashMap<&'static str, Option<String>>>;
+
 pub(crate) struct FakeLemonade {
     base_url: String,
     stopping: Arc<AtomicBool>,
+    responses: Arc<Responses>,
     max_in_flight: Arc<AtomicUsize>,
     requests: Arc<Mutex<Vec<String>>>,
     thread: Option<thread::JoinHandle<()>>,
@@ -49,6 +53,8 @@ impl FakeLemonade {
         let stopping = Arc::new(AtomicBool::new(false));
         let max_in_flight = Arc::new(AtomicUsize::new(0));
         let requests = Arc::new(Mutex::new(Vec::new()));
+        let responses = Arc::new(Responses::default());
+        let server_responses = responses.clone();
         let server_stopping = stopping.clone();
         let server_max = max_in_flight.clone();
         let server_requests = requests.clone();
@@ -60,10 +66,12 @@ impl FakeLemonade {
                         let in_flight = in_flight.clone();
                         let max_in_flight = server_max.clone();
                         let requests = server_requests.clone();
+                        let responses = server_responses.clone();
                         thread::spawn(move || {
                             serve_request(
                                 stream,
                                 configured,
+                                &responses,
                                 &in_flight,
                                 &max_in_flight,
                                 &requests,
@@ -80,10 +88,25 @@ impl FakeLemonade {
         Self {
             base_url: format!("http://{address}/v1"),
             stopping,
+            responses,
             max_in_flight,
             requests,
             thread: Some(thread),
         }
+    }
+
+    pub(crate) fn fail_models(&self, fail: bool) {
+        if fail {
+            self.respond("/v1/models", None);
+        } else {
+            self.responses.lock().remove("/v1/models");
+        }
+    }
+
+    pub(crate) fn respond(&self, path: &'static str, body: Option<serde_json::Value>) {
+        self.responses
+            .lock()
+            .insert(path, body.map(|v| v.to_string()));
     }
 
     pub(crate) fn connection(&self) -> Arc<LemonadeConnection> {
@@ -135,6 +158,7 @@ impl Drop for FakeLemonade {
 fn serve_request(
     mut stream: TcpStream,
     configured: bool,
+    responses: &Responses,
     in_flight: &AtomicUsize,
     max_in_flight: &AtomicUsize,
     requests: &Mutex<Vec<String>>,
@@ -167,7 +191,13 @@ fn serve_request(
     let active = in_flight.fetch_add(1, Ordering::AcqRel) + 1;
     max_in_flight.fetch_max(active, Ordering::AcqRel);
     thread::sleep(Duration::from_millis(15));
-    let (status, body) = if method == "POST" && path == "/v1/pull" {
+    let endpoint = path.split('?').next().unwrap();
+    let (status, body) = if let Some(response) = responses.lock().get(endpoint).cloned() {
+        match response {
+            Some(body) => ("200 OK", body),
+            None => ("503 Service Unavailable", "fixture discovery failed".into()),
+        }
+    } else if method == "POST" && path == "/v1/pull" {
         (
             "503 Service Unavailable",
             "fixture model download failed".into(),
@@ -251,6 +281,7 @@ fn response_body(configured: bool, method: &str, path: &str) -> String {
         };
         return serde_json::json!({
             "Processor": "test cpu",
+            "devices": {"cpu": {"available": true, "family": "x86_64"}},
             "Physical Memory": "16 GB",
             "recipes": recipes
         })

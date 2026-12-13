@@ -396,7 +396,7 @@ impl AppView {
                 .await;
             this.update(cx, |view, cx| match result {
                 Ok((catalog, downloads)) => {
-                    view.state.lemonade_catalog = Some(catalog.clone());
+                    let catalog = view.publish_catalog(catalog, cx);
                     let mut complete = false;
                     view.setup_panel.update(cx, |panel, cx| {
                         panel.refresh_catalog(&catalog);
@@ -471,10 +471,10 @@ impl AppView {
                 })
                 .await;
             this.update(cx, |view, cx| {
+                let result = result.map(|(catalog, downloads)| (view.publish_catalog(catalog, cx), downloads));
                 view.setup_panel.update(cx, |panel, cx| {
                     match result {
                         Ok((catalog, downloads)) => {
-                            view.state.lemonade_catalog = Some(catalog.clone());
                             panel.refresh_catalog(&catalog);
                             if let Ok(downloads) = downloads {
                                 panel.set_downloads(&downloads);
@@ -661,11 +661,13 @@ impl AppView {
                 })
                 .await;
             this.update(cx, |view, cx| {
+                let result = result.map(|(catalog, downloads, message)| {
+                    (view.publish_catalog(catalog, cx), downloads, message)
+                });
                 let succeeded = result.is_ok();
                 view.setup_panel.update(cx, |panel, cx| {
                     match &result {
                         Ok((catalog, downloads, message)) => {
-                            view.state.lemonade_catalog = Some(catalog.clone());
                             panel.refresh_catalog(catalog);
                             panel.set_downloads(downloads);
                             panel.set_busy(false, message.clone());
@@ -715,8 +717,11 @@ impl AppView {
         self.lemonade_init_generation = self.lemonade_init_generation.wrapping_add(1);
         let generation = self.lemonade_init_generation;
         self.lemonade_init_state = LemonadeInitState::Discovering;
-        self.chat_panel.update(cx, |panel, _cx| {
-            panel.set_connecting(true);
+        self.lemonade_init_started = std::time::Instant::now();
+        self.sync_chat_catalog(cx);
+        self.chat_panel.update(cx, |panel, cx| {
+            panel.begin_rediscovery();
+            cx.notify();
         });
         cx.notify();
 
@@ -744,7 +749,7 @@ impl AppView {
                     .instrument(tracing::info_span!("lemonade_metadata_init")),
                 )
                 .await;
-            let metadata = match metadata_result {
+            let mut metadata = match metadata_result {
                 Ok(metadata) => metadata,
                 Err(error) => {
                     this.update(cx, |view: &mut AppView, cx| {
@@ -753,8 +758,9 @@ impl AppView {
                         }
                         eprintln!("Lemonade init skipped: {error}");
                         view.lemonade_init_state = LemonadeInitState::Failed;
-                        view.chat_panel.update(cx, |panel, _cx| {
-                            panel.set_connect_failed(&error.to_string());
+                        view.chat_panel.update(cx, |panel, cx| {
+                            panel.set_connect_failed(&format!("{error}. Use Connect to retry."));
+                            cx.notify();
                         });
                         if !view.state.schema_loaded {
                             view.open_world_setup(cx);
@@ -766,6 +772,19 @@ impl AppView {
                 }
             };
 
+            // A Settings refresh or Setup recheck may have observed a newer
+            // catalog while the downloads request was still pending. Use it
+            // for both early chat and final activation, not just the UI.
+            let Ok(Some(catalog)) = this.update(cx, |view, cx| {
+                if view.lemonade_init_generation != generation {
+                    return None;
+                }
+                view.state.lemonade_connection = Some(metadata.connection.clone());
+                Some(view.publish_catalog(metadata.catalog, cx))
+            }) else {
+                return;
+            };
+            metadata.catalog = catalog;
             let mut effective_config = (*app_config).clone();
             let profile_changed = effective_config.initialize_hardware_profile(&metadata.catalog);
             if profile_changed {
@@ -790,6 +809,15 @@ impl AppView {
                     }
                     if profile_changed {
                         view.state.apply_inference_config(config_for_ui.clone());
+                        if let Some(settings) = &view.settings_view {
+                            settings.update(cx, |settings, cx| {
+                                settings.sync_hardware_profile(
+                                    &config_for_ui.chat,
+                                    &metadata_for_ui.catalog,
+                                    cx,
+                                )
+                            });
+                        }
                     } else {
                         view.state.app_config = config_for_ui.clone();
                     }
@@ -971,8 +999,6 @@ impl AppView {
                 }
             }));
         }
-        self.state.lemonade_connection = Some(metadata.connection.clone());
-        self.state.lemonade_catalog = Some(metadata.catalog.clone());
         let chat = prepare_lemonade_chat(
             metadata.connection.clone(),
             &metadata.catalog,
@@ -980,7 +1006,7 @@ impl AppView {
             GpuResourceManager::new(),
         );
         if let Some(provider) = chat.provider {
-            self.chat_panel.update(cx, |panel, _cx| {
+            self.chat_panel.update(cx, |panel, cx| {
                 panel.set_provider(
                     provider,
                     chat.models,
@@ -989,10 +1015,12 @@ impl AppView {
                     self.state.app_config.chat.reasoning_control,
                 );
                 panel.begin_capability_initialization();
+                cx.notify();
             });
         } else {
-            self.chat_panel.update(cx, |panel, _cx| {
+            self.chat_panel.update(cx, |panel, cx| {
                 panel.set_connect_failed("No downloaded LLM models available");
+                cx.notify();
             });
         }
         let mut setup = SetupPanel::new(

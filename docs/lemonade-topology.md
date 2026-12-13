@@ -53,6 +53,25 @@ narrow this claim, even for known distinct PCI cards, an explicitly configured
 split, or a fully downloaded CPU route. This is the admission contract for a
 future scheduler, not a claim that the existing queue has already adopted it.
 
+## Recipes and device selection
+
+In our setup, each backend has one active recipe (model profile) at a time.
+llama.cpp chooses the device when it loads the recipe. Moving a GGUF from
+CPU to GPU or back requires a full unload and reload, not a per-request
+switch.
+
+There are two ways to get multiple instances today:
+
+- Run the same model or sufficiently similar models on distinct backends.
+- Duplicate an existing recipe as a custom user recipe with a distinct alias.
+
+On a shared server, **both approaches require distinct canonical model
+names** so requests can address each instance separately. Loading the same
+canonical name on another device replaces the resident profile. Distinct
+names do not establish an identical embedding space, provide capacity to
+keep both instances loaded, prove physical independence, or guarantee
+parallel execution.
+
 ## Verified source: pinned Lemonade 2026.50.10
 
 The superseded #109 version was 2026.48.3. The current stable release is

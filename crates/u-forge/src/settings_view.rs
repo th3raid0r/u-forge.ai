@@ -1,7 +1,7 @@
 //! Typed, editable application settings.
 //!
-//! The view owns a draft [`AppConfig`] and emits a complete validated snapshot
-//! on save. It deliberately never renders serialized configuration text.
+//! Both save paths validate the same draft [`AppConfig`]. The view never
+//! renders serialized configuration text.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -20,16 +20,19 @@ use crate::ui::components::{Button, ButtonStyle};
 use crate::ui::theme::UiTheme;
 use u_forge_core::routing_activation::{RoutingControl, RoutingPhase};
 
+mod chat_profiles;
 mod routing;
+pub(crate) use chat_profiles::RefreshChatProfiles;
 
 type DeviceMutator = Rc<dyn Fn(&mut SettingsView, LlamaCppDevice)>;
 
-pub(crate) struct SettingsSaveRequested(pub(crate) AppConfig);
+pub(crate) struct SettingsSaveRequested;
 pub(crate) struct SettingsRebuildRequested(pub(crate) EmbeddingTarget);
 
 pub(crate) struct SettingsView {
     focus: FocusHandle,
     draft: AppConfig,
+    chooser: chat_profiles::Chooser,
     dirty: bool,
     show_expert: bool,
     status: Option<String>,
@@ -110,18 +113,21 @@ impl SettingsView {
         }));
         subscriptions.push(
             cx.subscribe(&gpu_model, |this, _, event: &TextChanged, cx| {
+                this.chooser.untrack(ChatDevice::Gpu);
                 this.draft.chat.gpu.model = non_empty(&event.0);
                 this.mark_dirty(cx);
             }),
         );
         subscriptions.push(
             cx.subscribe(&npu_model, |this, _, event: &TextChanged, cx| {
+                this.chooser.untrack(ChatDevice::Npu);
                 this.draft.chat.npu.model = non_empty(&event.0);
                 this.mark_dirty(cx);
             }),
         );
         subscriptions.push(
             cx.subscribe(&cpu_model, |this, _, event: &TextChanged, cx| {
+                this.chooser.untrack(ChatDevice::Cpu);
                 this.draft.chat.cpu.model = non_empty(&event.0);
                 this.mark_dirty(cx);
             }),
@@ -141,6 +147,7 @@ impl SettingsView {
 
         Self {
             focus: cx.focus_handle(),
+            chooser: chat_profiles::Chooser::new(&config.chat),
             draft: config,
             dirty: false,
             show_expert: false,
@@ -198,6 +205,7 @@ impl SettingsView {
         message: String,
         cx: &mut Context<Self>,
     ) {
+        self.chooser.mark_saved(&config.chat);
         self.draft = config;
         self.dirty = false;
         self.status = Some(message);
@@ -214,19 +222,11 @@ impl SettingsView {
     }
 
     fn active_device(&self) -> &ChatDeviceConfig {
-        match self.draft.chat.preferred_device {
-            ChatDevice::Auto | ChatDevice::Gpu => &self.draft.chat.gpu,
-            ChatDevice::Npu => &self.draft.chat.npu,
-            ChatDevice::Cpu => &self.draft.chat.cpu,
-        }
+        self.draft.chat.active_device_config()
     }
 
     fn active_device_mut(&mut self) -> &mut ChatDeviceConfig {
-        match self.draft.chat.preferred_device {
-            ChatDevice::Auto | ChatDevice::Gpu => &mut self.draft.chat.gpu,
-            ChatDevice::Npu => &mut self.draft.chat.npu,
-            ChatDevice::Cpu => &mut self.draft.chat.cpu,
-        }
+        self.draft.chat.active_device_config_mut()
     }
 }
 
@@ -462,7 +462,8 @@ impl Render for SettingsView {
                             match v.draft.models.default_gpu_runtime {
                                 GpuRuntimePreference::Vendor => GpuRuntimePreference::Vulkan,
                                 GpuRuntimePreference::Vulkan => GpuRuntimePreference::Vendor,
-                            }
+                            };
+                        v.rebuild_chat_choices();
                     }),
                 ),
             ))
@@ -669,22 +670,6 @@ impl Render for SettingsView {
             )
             .child(self.system_prompt.clone())
             .child(row(
-                "Preferred device",
-                toggle(
-                    "settings-device",
-                    format!("{:?}", self.draft.chat.preferred_device),
-                    true,
-                    Box::new(|v| {
-                        v.draft.chat.preferred_device = match v.draft.chat.preferred_device {
-                            ChatDevice::Auto => ChatDevice::Gpu,
-                            ChatDevice::Gpu => ChatDevice::Npu,
-                            ChatDevice::Npu => ChatDevice::Cpu,
-                            ChatDevice::Cpu => ChatDevice::Auto,
-                        }
-                    }),
-                ),
-            ))
-            .child(row(
                 "Reasoning control",
                 toggle(
                     "settings-reasoning",
@@ -758,7 +743,7 @@ impl Render for SettingsView {
             .disabled(!self.dirty)
             .on_click(move |_, _, cx| {
                 target
-                    .update(cx, |view, cx| cx.emit(SettingsSaveRequested(view.draft())))
+                    .update(cx, |_, cx| cx.emit(SettingsSaveRequested))
                     .ok();
             })
         };
@@ -789,19 +774,16 @@ impl Render for SettingsView {
             )
         };
 
-        div()
-            .id("settings-view")
-            .track_focus(&self.focus)
-            .size_full()
-            .p_4()
+        let body = div()
+            .id("settings-body")
+            .min_h_0()
+            .flex_1()
             .flex().flex_col().gap(px(theme.metrics.space_4))
             .overflow_y_scroll()
-            .bg(theme.colors.app_surface)
-            .text_size(theme.typography.label)
-            .text_color(theme.colors.text)
             .child(div().flex().items_center().justify_between().child(div().text_size(theme.typography.body).child("Application Settings")).child(expert_toggle))
-            .child(appearance)
             .when_some(self.routing.as_ref().and_then(|control| routing::section(control, &theme)), |settings, routing| settings.child(routing))
+            .child(self.chat_profile_section(&theme, cx))
+            .child(appearance)
             .child(embedding)
             .child(assistant)
             .when(self.show_expert, |settings| settings.child(
@@ -813,6 +795,22 @@ impl Render for SettingsView {
                     .child(div().child("Database directory")).child(self.db_path.clone())
                     .child(row("Standard vector dimensions", stepper("settings-standard-dims", self.draft.storage.embedding_dimensions.to_string(), Box::new(|v| v.draft.storage.embedding_dimensions = v.draft.storage.embedding_dimensions.saturating_sub(128).max(128)), Box::new(|v| v.draft.storage.embedding_dimensions = v.draft.storage.embedding_dimensions.saturating_add(128)))))
                     .child(row("HQ vector dimensions", stepper("settings-hq-dims", self.draft.storage.high_quality_embedding_dimensions.to_string(), Box::new(|v| v.draft.storage.high_quality_embedding_dimensions = v.draft.storage.high_quality_embedding_dimensions.saturating_sub(512).max(512)), Box::new(|v| v.draft.storage.high_quality_embedding_dimensions = v.draft.storage.high_quality_embedding_dimensions.saturating_add(512)))))
+                    .child(row(
+                        "Preferred device only (Auto uses the GPU pin)",
+                        toggle(
+                            "settings-device",
+                            format!("{:?}", self.draft.chat.preferred_device),
+                            true,
+                            Box::new(|v| {
+                                v.draft.chat.preferred_device = match v.draft.chat.preferred_device {
+                                    ChatDevice::Auto => ChatDevice::Gpu,
+                                    ChatDevice::Gpu => ChatDevice::Npu,
+                                    ChatDevice::Npu => ChatDevice::Cpu,
+                                    ChatDevice::Cpu => ChatDevice::Auto,
+                                }
+                            }),
+                        ),
+                    ))
                     .child(div().child("GPU model (blank = automatic)")).child(self.gpu_model.clone())
                     .child(div().child("NPU model (blank = automatic)")).child(self.npu_model.clone())
                     .child(div().child("CPU model (blank = automatic)")).child(self.cpu_model.clone())
@@ -914,9 +912,43 @@ impl Render for SettingsView {
                         ),
                     ))
                     .child(div().flex().gap(px(theme.metrics.space_3)).child(rebuild_standard).child(rebuild_hq))
-            ))
-            .when_some(self.status.clone(), |settings, status| settings.child(div().text_color(theme.colors.text_muted).child(status)))
-            .child(div().flex().justify_end().child(save))
+            ));
+        // Keep Save and validation feedback in reach even with a long catalog.
+        div()
+            .id("settings-view")
+            .track_focus(&self.focus)
+            .size_full()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap(px(theme.metrics.space_2))
+            .overflow_hidden()
+            .bg(theme.colors.app_surface)
+            .text_size(theme.typography.label)
+            .text_color(theme.colors.text)
+            .child(body)
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .when_some(self.status.clone(), |footer, status| {
+                        footer.child(
+                            div()
+                                .min_w_0()
+                                .text_color(theme.colors.text_muted)
+                                .child(status),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_none()
+                            .debug_selector(|| "settings-save".into())
+                            .child(save),
+                    ),
+            )
             .into_any_element()
     }
 }

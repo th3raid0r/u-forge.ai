@@ -356,6 +356,12 @@ impl<'a> LemonadeTopology<'a> {
         self.catalog.topology_observation.ownership
     }
 
+    /// Client monotonic start of discovery, before any of the HTTP requests.
+    /// Compare observations on the same connection, not response arrival times.
+    pub fn snapshot_started_at(&self) -> Option<Instant> {
+        self.catalog.topology_observation.snapshot_started_at
+    }
+
     pub fn inventory_status(&self) -> InventoryStatus {
         let observation = &self.catalog.topology_observation;
         if observation.devices.is_empty() {

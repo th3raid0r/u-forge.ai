@@ -556,6 +556,10 @@ impl ChatPanel {
                 .is_some_and(|model| model.reasoning_capable)
     }
 
+    pub(crate) fn has_active_run(&self) -> bool {
+        self.streaming || self.retired_runs.iter().any(|run| run.peek().is_none())
+    }
+
     fn controls_locked(&self) -> bool {
         assistant_controls_locked(self.streaming, self.connecting, &self.profile_reload_state)
     }
@@ -622,6 +626,7 @@ impl ChatPanel {
 
     pub(crate) fn finish_capability_initialization(&mut self, cx: &mut Context<Self>) {
         self.capabilities_loading = false;
+        cx.notify();
         let Some(queued) = self.queued_send.take() else {
             return;
         };
@@ -629,6 +634,20 @@ impl ChatPanel {
             return;
         }
         self.start_send_with_text(queued.text, queued.history, queued.cancellation, cx);
+    }
+
+    /// Retire both send paths before rediscovery. Keep the shared runtime
+    /// lease for same-connection refreshes, but never reuse the old profile
+    /// if discovery fails: Connect must retry with the saved settings.
+    pub(crate) fn begin_rediscovery(&mut self) {
+        self.chat_provider = None;
+        self.agent = None;
+        self.available_models.clear();
+        self.selected_model_idx = 0;
+        self.model_dropdown_open = false;
+        self.profile_reload_task = None;
+        self.profile_reload_state = ProfileReloadState::Ready;
+        self.set_connecting(true);
     }
 
     pub(crate) fn set_connecting(&mut self, b: bool) {
@@ -747,12 +766,16 @@ impl ChatPanel {
         }));
     }
 
+    fn can_retry(&self) -> bool {
+        !self.controls_locked() && !self.connecting && self.has_provider()
+    }
+
     /// Re-run the user turn at or before `msg_entity_id`.
     /// If the clicked message is itself a User message, replays it directly.
     /// Otherwise walks backwards to find the nearest preceding User message.
     fn retry_message(&mut self, msg_entity_id: EntityId, cx: &mut Context<Self>) {
-        if self.controls_locked() {
-            tracing::debug!("retry_message suppressed: Assistant is busy");
+        if !self.can_retry() {
+            tracing::debug!("retry_message suppressed: Assistant is busy or disconnected");
             return;
         }
 
@@ -789,15 +812,11 @@ impl ChatPanel {
     /// Send the current input. Routes to the agent loop when an agent is
     /// available, otherwise falls back to direct LLM streaming.
     fn do_send(&mut self, cx: &mut Context<Self>) {
-        if self.profile_reload_state.is_reloading() {
+        if self.connecting || self.profile_reload_state.is_reloading() || self.streaming {
             return;
         }
-        if self.streaming {
-            return;
-        }
-        let has_provider = self.has_provider();
-        if !has_provider {
-            if !self.connecting && !self.cpu_only {
+        if !self.has_provider() {
+            if !self.cpu_only {
                 cx.emit(ConnectRequested);
             }
             return;
@@ -1037,6 +1056,26 @@ mod tests {
     use gpui::{Modifiers, TestAppContext};
 
     use super::*;
+
+    impl ChatPanel {
+        pub(crate) fn assert_send_and_retry_blocked(
+            &mut self,
+            connecting: bool,
+            cx: &mut Context<Self>,
+        ) {
+            assert_eq!(self.connecting, connecting);
+            assert!(!self.has_provider());
+            let user = self.push_text_message(ChatMessageRole::User, "old turn".into(), cx);
+            let reply = self.push_text_message(ChatMessageRole::Assistant, "old answer".into(), cx);
+            self.retry_message(user.entity_id(), cx);
+            assert_eq!(self.messages.last(), Some(&reply));
+            self.input_field
+                .update(cx, |field, cx| field.set_content("unsent", cx));
+            self.do_send(cx);
+            assert_eq!(self.input_field.read(cx).content, "unsent");
+            assert!(!self.has_active_run());
+        }
+    }
 
     fn picker_test_model(model_id: &str) -> AvailableModel {
         AvailableModel {

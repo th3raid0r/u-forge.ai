@@ -1,10 +1,15 @@
 # Manual inference routing — native CPU desktop pilot
 
-The [#114] resolver and first-send gate serve one explicitly opted-in desktop
-cohort: private native CPU direct chat. Without the opt-in, startup and
-Settings use existing routing, including configured Gufo/GPU/XDNA, Rig and
-external Lemonade. There is no broad cutover, Setup control, or OS integration.
-The two manual modes are route preferences, not measured energy or throughput.
+Ordinary [Settings → Chat profile](../README.md#choose-a-chat-model) uses the
+[#114] resolver to compare downloaded chat choices, not dispatch work. It
+prefers an eligible pin within each device and compares devices independently
+of the current preference. The chooser saves only ordinary chat preferences,
+never a routing mode. Performance and Power saver are not measurements.
+
+The first-send gate serves one explicitly opted-in desktop cohort: private
+native CPU direct chat. Without the opt-in, startup uses existing routing,
+including configured Gufo/GPU/XDNA, Rig and external Lemonade. There is no
+broad cutover, Setup control, or OS integration.
 
 ## Resolver boundary
 
