@@ -11,7 +11,7 @@ use u_forge_core::{
     ChunkType, KnowledgeGraph, ObjectBuilder, ReasoningPolicy,
     config::StorageConfig,
     lemonade::{ChatEvent, ChatRunContext, NativeSearchFixture},
-    queue::{CancellationToken, InferenceError, InferenceQueueBuilder, InferenceResult},
+    queue::{CancellationToken, InferenceError, InferenceResult},
 };
 
 use super::*;
@@ -23,7 +23,7 @@ const LOCATION: &str = "Quartz Petrel Observatory";
 
 struct Fixture {
     _dir: tempfile::TempDir,
-    agent: Arc<GraphAgent>,
+    graph: Arc<KnowledgeGraph>,
     native: NativeSearchFixture,
 }
 
@@ -46,29 +46,14 @@ fn graph() -> (tempfile::TempDir, Arc<KnowledgeGraph>) {
     (dir, graph)
 }
 
-fn graph_agent(graph: Arc<KnowledgeGraph>) -> Arc<GraphAgent> {
-    // This address is intentionally not the admitted endpoint. The fixture
-    // must observe both turns on the native wire, with no ordinary fallback.
-    Arc::new(
-        GraphAgent::new(
-            "http://127.0.0.1:1/v1",
-            graph,
-            Arc::new(InferenceQueueBuilder::new().build()),
-            None,
-            "You help explore a world graph.",
-        )
-        .unwrap(),
-    )
-}
-
 fn start(
-    agent: Arc<GraphAgent>,
+    graph: Arc<KnowledgeGraph>,
     stage: StagedNativeSearch,
     params: AgentParams,
     history: Vec<HistoryMessage>,
 ) -> ChatRunHandle {
     let model_id = stage.model().into();
-    agent.start_native_search(stage, AgentRunRequest {
+    GraphAgent::start_native_search(graph, stage, "You help explore a world graph.".into(), AgentRunRequest {
         model_id,
         prompt: "Use search_hybrid with the query coral. Then answer only with the location name you found.".into(),
         history,
@@ -84,18 +69,13 @@ impl Fixture {
         let native = NativeSearchFixture::new(&graph).await.unwrap();
         Self {
             _dir,
-            agent: graph_agent(graph),
+            graph,
             native,
         }
     }
 
     fn start(&self, params: AgentParams) -> ChatRunHandle {
-        start(
-            self.agent.clone(),
-            self.native.stage.clone(),
-            params,
-            vec![],
-        )
+        start(self.graph.clone(), self.native.stage(), params, vec![])
     }
 
     async fn next(&self, expected: &str) -> Http {
@@ -292,8 +272,8 @@ async fn watch<T>(f: impl Future<Output = T>) -> T {
 async fn actual_agent_keeps_bulk_pending_through_both_framed_turns_and_its_child() {
     let f = Fixture::new().await;
     let mut run = start(
-        f.agent.clone(),
-        f.native.stage.clone(),
+        f.graph.clone(),
+        f.native.stage(),
         AgentParams::default(),
         vec![
             HistoryMessage {
@@ -407,8 +387,8 @@ async fn actual_agent_schema_rejection_settles_without_lending() {
 #[tokio::test]
 async fn owner_rejects_out_of_bounds_policy_before_offering_a_search() {
     let f = Fixture::new().await;
-    let mut run = f.native.stage.clone().start(
-        f.agent.graph.clone(),
+    let mut run = f.native.stage().start(
+        f.graph.clone(),
         NativeSearchPolicy {
             validate: |_| {
                 Ok(NativeSearchOptions {
@@ -473,8 +453,8 @@ async fn matching_visible_history_cannot_prequeue_or_swap_an_owned_answer() {
     let a = Fixture::new().await;
     let b = Fixture::new().await;
     let (offer, offered) = tokio::sync::oneshot::channel();
-    let a_run = a.native.stage.clone().start(
-        a.agent.graph.clone(),
+    let a_run = a.native.stage().start(
+        a.graph.clone(),
         PREDICTABLE_POLICY,
         CancellationToken::new(),
         |run, _| async move {
@@ -491,8 +471,8 @@ async fn matching_visible_history_cannot_prequeue_or_swap_an_owned_answer() {
     a.child().await.vector().await;
     let foreign = watch(offered).await.unwrap();
 
-    let b_run = b.native.stage.clone().start(
-        b.agent.graph.clone(),
+    let b_run = b.native.stage().start(
+        b.graph.clone(),
         PREDICTABLE_POLICY,
         CancellationToken::new(),
         |run, _| async move {
@@ -533,8 +513,8 @@ async fn matching_visible_history_cannot_prequeue_or_swap_an_owned_answer() {
 async fn dropping_the_event_receiver_retires_an_unspent_answer_capability() {
     let f = Fixture::new().await;
     let (offer, offered) = tokio::sync::oneshot::channel();
-    let run = f.native.stage.clone().start(
-        f.agent.graph.clone(),
+    let run = f.native.stage().start(
+        f.graph.clone(),
         PREDICTABLE_POLICY,
         CancellationToken::new(),
         |run, _sink| async move {
@@ -577,8 +557,8 @@ async fn owned_answer_rejects_rewritten_history_before_dispatch() {
         ("/messages/2/content", json!("A different result")),
     ] {
         let f = Fixture::new().await;
-        let run = f.native.stage.clone().start(
-            f.agent.graph.clone(),
+        let run = f.native.stage().start(
+            f.graph.clone(),
             PREDICTABLE_POLICY,
             CancellationToken::new(),
             move |run, _| async move {
@@ -775,6 +755,221 @@ async fn actual_agent_turn_budget_prevents_native_continuation() {
     f.settle_bulk(bulk).await;
 }
 
+async fn activate_cpu(f: &Fixture) -> u_forge_core::lemonade::NativeCpuRoutingFixture {
+    watch(async {
+        let (cpu, ()) = tokio::join!(f.native.activate_cpu(), f.health(4096, true));
+        cpu.unwrap()
+    })
+    .await
+}
+
+#[tokio::test]
+async fn desktop_route_shares_the_first_send_gate_and_releases_only_after_both_turns() {
+    use u_forge_core::{
+        lemonade::ChatRequest,
+        routing_activation::{RoutingMode, RoutingPhase},
+    };
+
+    let f = Fixture::new().await;
+    let cpu = activate_cpu(&f).await;
+    let stage = cpu.prepare().unwrap();
+    assert!(matches!(
+        cpu.start_direct(ChatRequest::new(vec![])),
+        Err(InferenceError::FabricBusy)
+    ));
+    let mut run = start(f.graph.clone(), stage, AgentParams::default(), vec![]);
+    let mut first = f.first(&run).await;
+    let bulk = f.bulk().await;
+    cpu.request_mode(RoutingMode::PowerSaver);
+    assert_eq!(cpu.control().status().phase, RoutingPhase::Draining);
+    first.call(QUERY).await;
+    f.no_new_wire().await; // [DONE] isn't enough to lend or release admission
+    first.end().await;
+    f.health(4096, true).await; // retained chat before lending, no semantic loan
+    let mut answer = f.answer_with_residency(true).await;
+    let tool = answer.body["messages"].as_array().unwrap().last().unwrap()["content"]
+        .as_str()
+        .unwrap();
+    assert!(tool.contains("[FTS]") && tool.contains("standard semantic:"));
+    answer.final_text().await;
+    assert!(!bulk.is_finished());
+    assert_eq!(cpu.control().status().phase, RoutingPhase::Draining);
+    answer.end().await;
+    assert!(matches!(watch(run.completion).await, Ok(Some(text)) if text == LOCATION));
+    assert!(
+        std::iter::from_fn(|| run.events.try_recv().ok())
+            .any(|event| matches!(event, ChatEvent::TextDelta(text) if text == LOCATION))
+    );
+    f.settle_bulk(bulk).await;
+    let mut changes = cpu.control().changes();
+    watch(changes.wait_for(|status| {
+        status
+            .effective()
+            .is_some_and(|active| active.mode == RoutingMode::PowerSaver)
+    }))
+    .await
+    .unwrap();
+    assert!(cpu.prepare().is_ok());
+    f.no_new_wire().await;
+}
+
+#[tokio::test]
+async fn desktop_route_refuses_revoked_or_stale_preparation_without_posting() {
+    use u_forge_core::routing_activation::RoutingMode;
+
+    for revoke in [true, false] {
+        let f = Fixture::new().await;
+        let cpu = activate_cpu(&f).await;
+        let mut run = start(
+            f.graph.clone(),
+            cpu.prepare().unwrap(),
+            AgentParams::default(),
+            vec![],
+        );
+        let health = f.next("GET /v1/health HTTP/1.1").await;
+        if revoke {
+            cpu.request_mode(RoutingMode::PowerSaver);
+        }
+        health.json(json!({"status":"ok","version":"2026.50.10","all_models_loaded":[{
+            "model_name":"chat", "type":"llm", "recipe":"llamacpp", "device":"cpu",
+            "checkpoint":"fixture/weights.gguf", "recipe_options":{"ctx_size": if revoke {4096} else {2048}, "llamacpp_backend":"cpu", "llamacpp_args":"--ubatch-size 4096"}
+        }]})).await;
+        let outcome = watch(run.completion).await;
+        assert!(
+            matches!(outcome, Err(ChatRunError::Provider(_))),
+            "{outcome:?}"
+        );
+        assert!(run.events.recv().await.is_none());
+        f.no_new_wire().await;
+    }
+}
+
+#[tokio::test]
+async fn desktop_route_does_not_lend_for_unsupported_semantic_only_turn() {
+    let f = Fixture::new().await;
+    let cpu = activate_cpu(&f).await;
+    let mut run = start(
+        f.graph.clone(),
+        cpu.prepare().unwrap(),
+        AgentParams::default(),
+        vec![],
+    );
+    let mut first = f.first(&run).await;
+    let bulk = f.bulk().await;
+    first
+        .call(r#"{"query":"coral","limit":1,"alpha":1,"rerank":false}"#)
+        .await;
+    first.end().await;
+    assert!(
+        matches!(watch(run.completion).await, Err(ChatRunError::Provider(error)) if error.contains("requires keyword retrieval"))
+    );
+    assert!(run.events.recv().await.is_none());
+    assert!(cpu.prepare().is_ok());
+    f.settle_bulk(bulk).await;
+    f.no_new_wire().await;
+}
+
+#[tokio::test]
+async fn desktop_route_cancel_drop_and_exit_discard_inflight_tool_and_drain() {
+    #[derive(Clone, Copy)]
+    enum Stop {
+        Retire,
+        Drop,
+        Cancel,
+    }
+
+    for stop in [Stop::Retire, Stop::Drop, Stop::Cancel] {
+        let f = Fixture::new().await;
+        let cpu = activate_cpu(&f).await;
+        let run = start(
+            f.graph.clone(),
+            cpu.prepare().unwrap(),
+            AgentParams::default(),
+            vec![],
+        );
+        let mut first = f.first(&run).await;
+        let bulk = f.bulk().await;
+        let (events, cancellation, completion) = (run.events, run.cancellation, run.completion);
+        let retained = match stop {
+            Stop::Retire => {
+                cpu.detach();
+                Some(events)
+            }
+            Stop::Drop => {
+                drop(events);
+                None
+            }
+            Stop::Cancel => {
+                cancellation.cancel();
+                Some(events)
+            }
+        };
+        let outcome = watch(completion).await;
+        if let Some(mut events) = retained {
+            assert!(matches!(
+                outcome,
+                Err(ChatRunError::Interrupted(InferenceError::Cancelled))
+            ));
+            assert!(events.recv().await.is_none());
+        } else {
+            assert!(matches!(outcome, Err(ChatRunError::ReceiverClosed)));
+        }
+        assert!(cpu.prepare().is_err());
+        assert!(!bulk.is_finished());
+        first.call(QUERY).await;
+        first.end().await;
+        f.settle_bulk(bulk).await;
+        assert_eq!(cpu.prepare().is_err(), matches!(stop, Stop::Retire));
+        f.no_new_wire().await;
+    }
+}
+
+#[tokio::test]
+async fn desktop_route_ambiguous_answer_fences_the_shared_gate_without_replay() {
+    use u_forge_core::{lemonade::ChatRequest, routing_activation::RoutingPhase};
+
+    let f = Fixture::new().await;
+    let cpu = activate_cpu(&f).await;
+    let mut run = start(
+        f.graph.clone(),
+        cpu.prepare().unwrap(),
+        AgentParams::default(),
+        vec![],
+    );
+    let mut first = f.first(&run).await;
+    let bulk = f.bulk().await;
+    first.call(QUERY).await;
+    first.end().await;
+    f.health(4096, false).await;
+    let mut answer = f.answer_with_residency(false).await;
+    answer.final_text().await;
+    drop(answer); // Canonical SSE markers, but no terminating HTTP chunk.
+    assert!(matches!(
+        watch(run.completion).await,
+        Err(ChatRunError::Provider(_))
+    ));
+    assert!(matches!(
+        watch(bulk).await.unwrap(),
+        Err(InferenceError::FabricUncertain)
+    ));
+    assert_eq!(cpu.control().status().phase, RoutingPhase::RecoveryRequired);
+    assert!(matches!(
+        cpu.prepare(),
+        Err(InferenceError::FabricUncertain)
+    ));
+    assert!(matches!(
+        cpu.start_direct(ChatRequest::new(vec![])),
+        Err(InferenceError::FabricUncertain)
+    ));
+    while let Some(event) = run.events.recv().await {
+        assert!(matches!(
+            event,
+            ChatEvent::ToolCallStart { .. } | ChatEvent::ToolResult { .. }
+        ));
+    }
+    f.no_new_wire().await;
+}
+
 #[tokio::test]
 #[ignore = "requires the private cached CPU desktop fixture"]
 async fn private_cached_native_rig_search() {
@@ -785,7 +980,7 @@ async fn private_cached_native_rig_search() {
         temperature: Some(0.0),
         ..Default::default()
     };
-    let mut run = start(graph_agent(graph), stage, params, vec![]);
+    let mut run = start(graph, stage, params, vec![]);
     let result = timeout(Duration::from_secs(90), async {
         let mut tool_content = String::new();
         let mut final_text = String::new();

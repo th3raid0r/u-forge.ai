@@ -31,7 +31,10 @@ pub(super) const MAX_TOOL_RESULT_BYTES: usize = 8 * 1024;
 pub(super) enum Turn {
     #[cfg(test)]
     Search,
-    RigSearch(NativeSearchPolicy),
+    RigSearch {
+        policy: NativeSearchPolicy,
+        keyword_only: bool,
+    },
     Answer,
 }
 
@@ -237,7 +240,22 @@ impl CallFragments {
         );
         let arguments = parse_search_arguments(&self.arguments)?;
         let config = match turn {
-            Turn::RigSearch(policy) => (policy.validate)(&arguments)?.bounded_config()?,
+            Turn::RigSearch {
+                policy,
+                keyword_only,
+            } => {
+                let options = (policy.validate)(&arguments)?;
+                ensure!(
+                    !keyword_only
+                        || (options.alpha < 1.0
+                            && arguments["query"]
+                                .as_str()
+                                .and_then(crate::search::fts5_sanitize)
+                                .is_some()),
+                    "unsupported native CPU search: this route requires keyword retrieval"
+                );
+                options.bounded_config()?
+            }
             #[cfg(test)]
             Turn::Search => {
                 ensure!(

@@ -168,6 +168,18 @@ impl Session {
             .start_run(request, cancellation)
     }
 
+    pub(super) fn prepare_native_search(
+        &self,
+    ) -> InferenceResult<crate::lemonade::StagedNativeSearch> {
+        self.routing
+            .lock()
+            .as_ref()
+            .ok_or(InferenceError::CapabilityUnavailable {
+                capability: "staged native CPU graph search on a retired session",
+            })?
+            .prepare_native_search()
+    }
+
     pub(super) async fn shutdown(&self) -> Result<()> {
         if let Some(routing) = self.routing.lock().take() {
             routing.detach();

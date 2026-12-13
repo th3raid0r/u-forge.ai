@@ -23,6 +23,7 @@ use rig::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use u_forge_core::{
+    KnowledgeGraph,
     lemonade::{
         ChatRunError, ChatRunHandle, ChatUsage, NativeAnswer, NativeCall, NativeSearchOptions,
         NativeSearchPolicy, NativeSearchRun, StagedNativeSearch,
@@ -32,17 +33,18 @@ use u_forge_core::{
 
 use crate::{
     GraphAgent,
-    budget::estimate_tool_definitions,
+    budget::{BudgetController, estimate_tool_definitions},
     stream::{AgentRunRequest, drive_turns, rig_history},
     tools::{HybridSearchArgs, ToolError, format_search_response, validation},
 };
 
 impl GraphAgent {
-    /// Staged proof only. This run retains the qualified route, uses one
-    /// read-only tool, and has no legacy provider, GPU or profile fallback.
+    /// Start a single read-only search and answer using only the qualified
+    /// owner. Do not construct a legacy client or queue for this runner.
     pub fn start_native_search(
-        self: Arc<Self>,
+        graph: Arc<KnowledgeGraph>,
         route: StagedNativeSearch,
+        system_prompt: String,
         request: AgentRunRequest,
     ) -> anyhow::Result<ChatRunHandle> {
         ensure!(
@@ -59,11 +61,18 @@ impl GraphAgent {
         params.budget.context_tokens = params.budget.context_tokens.min(route.context_tokens());
         let spec = validation::find(validation::HYBRID_NAME).expect("registered hybrid search");
         let definitions = [json!({"type":"function", "function":spec.definition()}).to_string()];
-        let budget = self.budget_for(
-            &request.prompt,
-            &request.history,
-            &params,
-            "Use search_hybrid once to look up relevant facts, then answer from the result.",
+        let budget = BudgetController::new(
+            params.budget.clone(),
+            graph.merged_schema_definition()?,
+            system_prompt,
+            "Use search_hybrid once to look up relevant facts, then answer from the result.".into(),
+            request.prompt.clone(),
+            request
+                .history
+                .iter()
+                .map(|message| message.content.as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
             estimate_tool_definitions(&definitions),
         );
         let history = rig_history(&request.history);
@@ -74,7 +83,6 @@ impl GraphAgent {
                 .cloned()
                 .chain([Message::user(&request.prompt)]),
         )?;
-        let graph = self.graph.clone();
         Ok(route.start(
             graph,
             NativeSearchPolicy { validate, present },
