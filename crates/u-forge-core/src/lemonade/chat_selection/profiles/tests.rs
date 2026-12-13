@@ -81,6 +81,72 @@ fn presets_rank_only_proven_devices_and_keep_cpu_beside_gpu() {
 }
 
 #[test]
+fn policy_resolves_full_load_profiles_and_reports_constraints() {
+    use RouteClass::{Cpu, Gpu, Npu};
+    for (cpu, gpu, npu, performance, saver) in [
+        (true, true, true, Some(Gpu), Some(Npu)),
+        (true, true, false, Some(Gpu), Some(Cpu)),
+        (true, false, true, Some(Npu), Some(Npu)),
+        (true, false, false, Some(Cpu), Some(Cpu)),
+        (false, true, false, Some(Gpu), None),
+        (false, false, false, None, None),
+    ] {
+        let mut config = AppConfig::default();
+        let catalog = fixture(cpu, gpu, npu);
+        config.initialize_hardware_profile(&catalog);
+        let profiles = ChatProfiles::from_catalog(&catalog, &config);
+        let selector = ModelSelector::new(&catalog, &config.models, &config.embedding);
+        for (mode, expected) in [(Performance, performance), (PowerSaver, saver)] {
+            let selection = profiles.resolve(mode, &config.chat);
+            assert_eq!(selection.profile.map(|p| p.class), expected);
+            if let Some(profile) = selection.profile {
+                let model = profile.selected_model(&selector).unwrap();
+                assert_eq!(model.model_id, profile.model);
+                assert_eq!(
+                    model.backend.as_deref(),
+                    match profile.class {
+                        Cpu => Some("cpu"),
+                        Gpu => Some("vulkan"),
+                        Npu => None,
+                        _ => unreachable!(),
+                    }
+                );
+            }
+        }
+    }
+
+    let mut config = AppConfig::default();
+    let mut catalog = fixture(true, true, true);
+    catalog.models.push(model(super::super::GUFO, "gufo"));
+    let profiles = ChatProfiles::from_catalog(&catalog, &config);
+    assert_eq!(
+        profiles
+            .resolve(Performance, &config.chat)
+            .profile
+            .unwrap()
+            .class,
+        RouteClass::GpuWithXdna
+    );
+    config.chat.cpu.model = Some("B".into());
+    config.chat.preferred_device = ChatDevice::Cpu;
+    let chosen = profiles.resolve(Performance, &config.chat).profile.unwrap();
+    assert_eq!((chosen.class, chosen.model.as_str()), (Cpu, "B"));
+    config.chat.preferred_device = ChatDevice::Gpu;
+    assert!(profiles.resolve(PowerSaver, &config.chat).profile.is_none());
+    config.chat.preferred_device = ChatDevice::Auto;
+    config.chat.gpu.model = Some(super::super::GUFO.into());
+    assert!(profiles.resolve(PowerSaver, &config.chat).profile.is_none());
+    config.chat.gpu.model = Some("missing".into());
+    let fallback = profiles.resolve(PowerSaver, &config.chat);
+    assert_eq!(fallback.profile.unwrap().class, Npu);
+    assert!(fallback.reason.contains("unavailable"));
+    assert_eq!(config.chat.gpu.model.as_deref(), Some("missing"));
+    config.chat.gpu.model = Some("A".into());
+    let selected = profiles.resolve(PowerSaver, &config.chat).profile.unwrap();
+    assert_eq!((selected.class, selected.model.as_str()), (Cpu, "A"));
+}
+
+#[test]
 fn presets_honor_per_device_pins_and_combined_requirements() {
     let mut config = AppConfig::default();
     config.models.llm_model_preferences = vec!["B".into()];

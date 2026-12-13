@@ -98,5 +98,7 @@ test = true
 
 [features]
 default = []
+# Deterministic expiration for cross-crate desktop discovery tests.
+catalog-fixture = []
 # Cross-crate tests of the actual GraphAgent against private loopback fixtures.
 native-search-fixture = []

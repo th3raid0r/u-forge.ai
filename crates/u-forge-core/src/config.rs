@@ -641,15 +641,15 @@ impl Default for ModelConfig {
 pub enum ChatDevice {
     /// Let u-forge choose based on available hardware.
     ///
-    /// Currently resolves to `gpu`; automatic selection does not score latency,
-    /// model quality, or task complexity.
+    /// Uses the GPU pin when present. Manual routing ranks eligible profiles;
+    /// automatic selection does not measure latency or power.
     #[default]
     Auto,
     /// AMD/Nvidia GPU — llamacpp GGUF models via ROCm / Vulkan / CUDA.
     Gpu,
     /// AMD NPU — FLM models via the Ryzen AI stack.
     Npu,
-    /// Host CPU — llamacpp GGUF models, lowest power.
+    /// Host CPU — llama.cpp GGUF models.
     Cpu,
 }
 
@@ -837,6 +837,11 @@ pub struct ChatConfig {
     #[serde(default)]
     pub preferred_device: ChatDevice,
 
+    /// Optional ordinary chat policy. Unlike the top-level private CPU pilot
+    /// key, this never changes which runtime owns the desktop connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing_preference: Option<crate::routing_policy::ManualRoutingPreference>,
+
     /// Whether reasoning is request-scoped or part of loaded-model identity.
     #[serde(default)]
     pub reasoning_control: ReasoningControl,
@@ -919,8 +924,8 @@ pub struct ChatConfig {
 impl ChatConfig {
     /// Return the device config that matches the current `preferred_device`.
     ///
-    /// `Auto` currently resolves to `Gpu`.  When a smarter selection policy
-    /// lands, this method is the single place to update.
+    /// Auto reads the GPU pin for compatibility. The effective route may
+    /// select a different device; use its own sampling settings at activation.
     pub fn active_device_config(&self) -> &ChatDeviceConfig {
         match self.preferred_device {
             ChatDevice::Auto | ChatDevice::Gpu => &self.gpu,
@@ -981,6 +986,7 @@ impl Default for ChatConfig {
     fn default() -> Self {
         Self {
             preferred_device: ChatDevice::Auto,
+            routing_preference: None,
             reasoning_control: ReasoningControl::Request,
             gpu: ChatDeviceConfig::default(),
             npu: ChatDeviceConfig::default(),
@@ -1185,7 +1191,7 @@ pub struct AppConfig {
     #[serde(skip)]
     pub source_path: Option<PathBuf>,
 
-    /// Explicit opt-in to isolated native CPU desktop chat. Absence is Legacy.
+    /// Explicit opt-in to isolated native CPU chat. Absence uses ordinary chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manual_routing_preference: Option<crate::routing_policy::ManualRoutingPreference>,
 
@@ -1349,6 +1355,55 @@ impl AppConfig {
         UserPaths::discover().ok().map(|paths| paths.config_file)
     }
 
+    /// Both Setup and Settings depend on the saved inference choices. Check
+    /// them under the writer lock using startup defaults and legacy migration,
+    /// without rejecting unrelated sections in a narrow Setup edit.
+    fn check_inference_baseline(
+        &self,
+        path: &Path,
+        document: &toml_edit::DocumentMut,
+    ) -> Result<()> {
+        let mut inputs = document.clone();
+        inputs.as_table_mut().retain(|key, _| {
+            matches!(
+                key,
+                "manual_routing_preference"
+                    | "chat"
+                    | "embedding"
+                    | "reranking"
+                    | "models"
+                    | "lemonade"
+            )
+        });
+        // A missing profile uses AppConfig::default; a present, empty
+        // profile still goes through legacy migration, as in load().
+        let disk = if document.is_empty() && !path.try_exists()? {
+            Self::default()
+        } else {
+            Self::parse_profile(&inputs.to_string())?
+        };
+        if disk.manual_routing_preference != self.manual_routing_preference
+            || disk.chat.routing_preference != self.chat.routing_preference
+            || disk.chat.preferred_device != self.chat.preferred_device
+            || disk.chat.gpu.model != self.chat.gpu.model
+            || disk.chat.cpu.model != self.chat.cpu.model
+            || disk.chat.npu.model != self.chat.npu.model
+            || disk.chat.reasoning_control != self.chat.reasoning_control
+            || disk.embedding.high_quality_embedding != self.embedding.high_quality_embedding
+            || disk.embedding.standard != self.embedding.standard
+            || disk.embedding.high_quality != self.embedding.high_quality
+            || disk.chat.rerank != self.chat.rerank
+            || disk.reranking != self.reranking
+            || disk.models.default_gpu_runtime != self.models.default_gpu_runtime
+            || disk.models.llm_model_preferences != self.models.llm_model_preferences
+            || disk.lemonade.hardware_profile_initialized
+                != self.lemonade.hardware_profile_initialized
+        {
+            bail!("Inference preferences changed on disk. Reload the profile before saving.");
+        }
+        Ok(())
+    }
+
     /// Persist setup choices while preserving comments and unknown keys.
     pub fn persist_lemonade_setup(
         &self,
@@ -1371,8 +1426,9 @@ impl AppConfig {
         } else {
             text.parse::<DocumentMut>()?
         };
+        self.check_inference_baseline(&path, &document)?;
         for section in ["embedding", "chat"] {
-            if document.get(section).is_none_or(|item| !item.is_table()) {
+            if document.get(section).is_none() {
                 document[section] = Item::Table(Table::new());
             }
         }
@@ -1386,10 +1442,7 @@ impl AppConfig {
         // An automatic provisioning target is not a model preference.
         if let Some(pin) = chat_pin {
             let section = if device == "auto" { "gpu" } else { device };
-            if document["chat"]
-                .get(section)
-                .is_none_or(|item| !item.is_table())
-            {
+            if document["chat"].is_table() && document["chat"].get(section).is_none() {
                 document["chat"][section] = Item::Table(Table::new());
             }
             document["chat"][section]["model"] = value(pin);
@@ -1523,35 +1576,24 @@ impl AppConfig {
         } else {
             existing.parse::<DocumentMut>()?
         };
-        // Setup can change the device without touching any pin. Compare both
-        // while holding the same lock as the atomic write.
-        let device = document
-            .get("chat")
-            .and_then(|chat| chat.get("preferred_device"))
-            .map_or(Some("auto"), Item::as_str);
-        if device != Some(self.chat.preferred_device.config_key()) {
-            bail!("The preferred chat device changed on disk. Reload the profile before saving.");
+        self.check_inference_baseline(&path, &document)?;
+        if settings.chat.routing_preference.is_none()
+            && let Some(chat) = document.get_mut("chat").and_then(Item::as_table_like_mut)
+        {
+            chat.remove("routing_preference");
         }
-        for (device, previous, next) in [
-            ("gpu", &self.chat.gpu, &settings.chat.gpu),
-            ("npu", &self.chat.npu, &settings.chat.npu),
-            ("cpu", &self.chat.cpu, &settings.chat.cpu),
+        // Serde omits None, so merging the serialized tables alone can't
+        // clear a pin (notably the GPU pin used by Auto).
+        for (device, next) in [
+            ("gpu", &settings.chat.gpu),
+            ("npu", &settings.chat.npu),
+            ("cpu", &settings.chat.cpu),
         ] {
-            let table = document
-                .get_mut("chat")
-                .and_then(|chat| chat.get_mut(device))
-                .and_then(Item::as_table_like_mut);
-            let model = table
-                .as_ref()
-                .and_then(|table| table.get("model"))
-                .and_then(Item::as_str);
-            if model != previous.model.as_deref() {
-                bail!("The {device} chat pin changed on disk. Reload the profile before saving.");
-            }
-            // Serde omits None, so merging the serialized tables alone can't
-            // clear a pin (notably the GPU pin used by Auto).
             if next.model.is_none()
-                && let Some(table) = table
+                && let Some(table) = document
+                    .get_mut("chat")
+                    .and_then(|chat| chat.get_mut(device))
+                    .and_then(Item::as_table_like_mut)
             {
                 table.remove("model");
             }
@@ -1854,6 +1896,84 @@ mod tests {
     }
 
     #[test]
+    fn setup_and_mode_saves_reject_competing_profile_edits_before_writing() {
+        use crate::routing_policy::ManualRoutingPreference::{Performance, PowerSaver};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("u-forge.toml");
+        for mode in [None, Some(Performance)] {
+            let mut baseline = AppConfig::default();
+            baseline.lemonade.hardware_profile_initialized = true;
+            baseline.chat.routing_preference = mode;
+            for edit in 0..8 {
+                std::fs::write(&path, toml::to_string(&baseline).unwrap()).unwrap();
+                let stale = AppConfig::load(&path).unwrap();
+                let mut other = stale.clone();
+                match edit {
+                    0 => other.chat.routing_preference = Some(PowerSaver),
+                    1 => other.chat.preferred_device = ChatDevice::Cpu,
+                    2 => other.chat.gpu.model = Some("new".into()),
+                    3 => other.chat.cpu.model = Some("cpu-pin".into()),
+                    4 => other.chat.reasoning_control = ReasoningControl::Reload,
+                    5 => other.embedding.high_quality_embedding = true,
+                    6 => other.models.default_gpu_runtime = GpuRuntimePreference::Vulkan,
+                    _ => other.embedding.standard.llamacpp_device = LlamaCppDevice::Disabled,
+                }
+                stale.persist_settings(&other).unwrap();
+                let before = std::fs::read(&path).unwrap();
+                let mut mode_only = stale.clone();
+                mode_only.chat.routing_preference = Some(PowerSaver);
+                assert!(
+                    stale.persist_settings(&mode_only).is_err(),
+                    "Settings {mode:?} edit {edit}"
+                );
+                assert_eq!(std::fs::read(&path).unwrap(), before);
+                assert!(
+                    stale
+                        .persist_lemonade_setup(
+                            false,
+                            ChatDevice::Gpu,
+                            Some("old"),
+                            ReasoningControl::Request
+                        )
+                        .is_err(),
+                    "{mode:?} edit {edit}"
+                );
+                assert_eq!(std::fs::read(&path).unwrap(), before);
+            }
+        }
+    }
+
+    #[test]
+    fn setup_keeps_inline_tables_narrow_and_protects_private_opt_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("u-forge.toml");
+        let save = |config: &AppConfig| {
+            config.persist_lemonade_setup(
+                false,
+                ChatDevice::Cpu,
+                Some("selected"),
+                ReasoningControl::Request,
+            )
+        };
+        save(&AppConfig::load(&path).unwrap()).unwrap();
+        let inline = "chat = { routing_preference = 'performance', gpu = { model = 'untouched' } }\nembedding = { gpu_weight = 47 }\n";
+        std::fs::write(&path, inline).unwrap();
+        save(&AppConfig::load(&path).unwrap()).unwrap();
+        let saved = AppConfig::load(&path).unwrap();
+        assert_eq!(saved.chat.cpu.model.as_deref(), Some("selected"));
+        assert_eq!(saved.chat.gpu.model.as_deref(), Some("untouched"));
+        assert_eq!(saved.embedding.gpu_weight, 47);
+        assert!(saved.chat.routing_preference.is_some());
+        let opted_in = format!(
+            "manual_routing_preference = 'power_saver'\n{}",
+            std::fs::read_to_string(&path).unwrap()
+        );
+        std::fs::write(&path, &opted_in).unwrap();
+        assert!(save(&saved).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), opted_in);
+    }
+
+    #[test]
     fn setup_persistence_preserves_comments_and_unknown_keys() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("config.toml");
@@ -1862,12 +1982,15 @@ mod tests {
             "# keep this comment\nunknown = 42\n\n[chat]\npreferred_device = \"cpu\"\n",
         )
         .unwrap();
-        // Persistence is a lossless TOML edit, independent of strict runtime
-        // deserialization (which intentionally rejects unknown config keys).
-        let config = AppConfig {
-            source_path: Some(path.clone()),
-            ..AppConfig::default()
+        // Match the known profile at each Save. An unrelated unknown key
+        // still survives even though full startup parsing would reject it.
+        let load_known = || {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let mut config = AppConfig::parse_profile(&text.replace("unknown = 42", "")).unwrap();
+            config.source_path = Some(path.clone());
+            config
         };
+        let config = load_known();
         let written = config
             .persist_lemonade_setup(
                 true,
@@ -1877,7 +2000,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(written, path);
-        config
+        load_known()
             .persist_lemonade_setup(false, ChatDevice::Auto, None, ReasoningControl::Reload)
             .unwrap();
         let text = std::fs::read_to_string(written).unwrap();
@@ -1939,6 +2062,65 @@ mod tests {
         assert_eq!(reloaded.chat.fts_limit, 35);
         assert_eq!(reloaded.chat.semantic_limit, 45);
         assert!(!reloaded.chat.rerank);
+    }
+
+    #[test]
+    fn ordinary_chat_policy_round_trips_without_migrating_weights_or_opt_in() {
+        use crate::routing_policy::ManualRoutingPreference::{Performance, PowerSaver};
+
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.toml");
+        std::fs::write(
+            &path,
+            r#"# custom
+[embedding]
+gpu_weight = 77
+gpu_enabled = false
+cpu_enabled = false
+npu_enabled = false
+[models]
+default_gpu_runtime = "vulkan"
+[lemonade]
+hardware_profile_initialized = true
+[chat.gpu]
+model = "keep"
+"#,
+        )
+        .unwrap();
+        let original = AppConfig::load(&path).unwrap();
+        assert_eq!(original.chat.routing_preference, None);
+        for mode in [Some(Performance), Some(PowerSaver), None] {
+            let previous = AppConfig::load(&path).unwrap();
+            let mut desired = previous.clone();
+            desired.chat.routing_preference = mode;
+            previous.persist_settings(&desired).unwrap();
+            let saved = AppConfig::load(&path).unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            assert_eq!(saved.chat.routing_preference, mode);
+            assert_eq!(saved.manual_routing_preference, None);
+            assert_eq!(saved.chat.gpu.model.as_deref(), Some("keep"));
+            assert_eq!(
+                saved.models.default_gpu_runtime,
+                GpuRuntimePreference::Vulkan
+            );
+            assert!(saved.lemonade.hardware_profile_initialized);
+            assert_eq!(saved.embedding.gpu_weight, 77);
+            assert!(!saved.embedding.standard.npu_enabled);
+            assert_eq!(
+                saved.embedding.standard.llamacpp_device,
+                LlamaCppDevice::Disabled
+            );
+            assert!(previous.persist_settings(&previous).is_err());
+            saved.persist_settings(&saved).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("# custom"));
+        assert!(!text.contains("routing_preference"));
+        let pilot = format!("manual_routing_preference = 'performance'\n{text}");
+        std::fs::write(&path, &pilot).unwrap();
+        assert!(original.persist_settings(&original).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), pilot);
     }
 
     #[test]
@@ -2049,10 +2231,11 @@ model = "also-keep"
             "# retained header\ncustom_key = 42\n\n[chat]\nfts_limit = 7 # retained scalar comment\n\n[chat.agent]\ncumulative_request_tokens = 1234\ncumulative_tool_output_tokens = 567\n",
         )
         .unwrap();
-        let current = AppConfig {
-            source_path: Some(path.clone()),
-            ..AppConfig::default()
-        };
+        // Start from the actual migrated lanes, not the missing-file defaults.
+        // Keep the unknown top-level key on disk to exercise the lossless merge.
+        let source = std::fs::read_to_string(&path).unwrap();
+        let mut current = AppConfig::parse_profile(&source.replace("custom_key = 42", "")).unwrap();
+        current.source_path = Some(path.clone());
         let mut desired = current.clone();
         desired.chat.fts_limit = 37;
         desired.chat.semantic_limit = 29;

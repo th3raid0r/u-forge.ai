@@ -4,12 +4,12 @@ use super::{ChatPhase, recommend_chat};
 use crate::{
     AppConfig, ChatConfig, ChatDevice,
     lemonade::{
-        Capability, LemonadeServerCatalog, ModelSelector, selector::is_gpu_backend,
+        Capability, LemonadeServerCatalog, ModelSelector, SelectedModel, selector::is_gpu_backend,
         topology::DeviceKind,
     },
     routing_policy::{
-        EligibleRoute, ManualRoutingPreference, RouteClass, RouteDecision, RoutePreferences,
-        RoutingRole, resolve_route,
+        DeviceStatus, EligibleRoute, ManualRoutingPreference, PinStatus, RouteClass, RouteDecision,
+        RoutePreferences, RoutingRole, SaverDeferral, SelectionReason, resolve_route,
     },
 };
 
@@ -25,6 +25,25 @@ pub struct ChatProfile {
 }
 
 impl ChatProfile {
+    /// Materialize the exact load profile, not just the GGUF registration:
+    /// Auto and CPU can expose the same model with different backends.
+    pub fn selected_model(&self, selector: &ModelSelector<'_>) -> Option<SelectedModel> {
+        selector
+            .chat_picker_models(&self.device())
+            .into_iter()
+            .find(|model| {
+                model.model_id == self.model
+                    && model.recipe == self.recipe
+                    && model.checkpoint == self.checkpoint
+                    && (model.recipe != "llamacpp" || model.backend.as_ref() == Some(&self.backend))
+            })
+    }
+
+    /// Exact recipe backend assessed by the catalog, for Setup preflight.
+    pub fn backend(&self) -> &str {
+        &self.backend
+    }
+
     pub fn device(&self) -> ChatDevice {
         match self.class {
             RouteClass::Cpu => ChatDevice::Cpu,
@@ -32,6 +51,13 @@ impl ChatProfile {
             RouteClass::Gpu | RouteClass::GpuWithXdna => ChatDevice::Gpu,
         }
     }
+}
+
+/// Catalog result, not evidence of a live load or an admission grant.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ChatSelection<'a> {
+    pub profile: Option<&'a ChatProfile>,
+    pub reason: &'static str,
 }
 
 #[derive(Default)]
@@ -128,6 +154,29 @@ impl ChatProfiles {
         mode: ManualRoutingPreference,
         chat: &ChatConfig,
     ) -> Option<&ChatProfile> {
+        self.rank(mode, chat, RoutePreferences::default()).profile
+    }
+
+    /// Unlike the independent suggestions, a saved mode respects the
+    /// requested device and active pin (the GPU pin for Auto). Keep inactive
+    /// pins local to their device; they don't force that device to win.
+    pub fn resolve(&self, mode: ManualRoutingPreference, chat: &ChatConfig) -> ChatSelection<'_> {
+        self.rank(
+            mode,
+            chat,
+            RoutePreferences {
+                device: Some(&chat.preferred_device),
+                model_pin: chat.active_device_config().model.as_deref(),
+            },
+        )
+    }
+
+    fn rank(
+        &self,
+        mode: ManualRoutingPreference,
+        chat: &ChatConfig,
+        preferences: RoutePreferences<'_>,
+    ) -> ChatSelection<'_> {
         let mut candidates = Vec::new();
         for (device, key, pin) in [
             (ChatDevice::Gpu, "gpu", &chat.gpu.model),
@@ -138,7 +187,12 @@ impl ChatProfiles {
                 .0
                 .iter()
                 .filter(|p| p.device() == device)
-                .min_by_key(|p| Some(&p.model) != pin.as_ref())
+                .min_by_key(|p| {
+                    (
+                        Some(p.model.as_str()) != preferences.model_pin,
+                        Some(&p.model) != pin.as_ref(),
+                    )
+                })
             {
                 candidates.push(EligibleRoute {
                     target_id: key,
@@ -147,20 +201,46 @@ impl ChatProfiles {
                 });
             }
         }
-        match resolve_route(
-            Some(mode),
-            RoutingRole::Chat,
-            RoutePreferences::default(),
-            &candidates,
-        )
-        .decision
-        {
-            RouteDecision::Selected { target, .. } => self
-                .0
-                .iter()
-                .find(|p| p.class == target.class && p.model == target.model_id),
-            _ => None,
-        }
+        let resolution = resolve_route(Some(mode), RoutingRole::Chat, preferences, &candidates);
+        let RouteDecision::Selected { target, reason } = resolution.decision else {
+            return ChatSelection {
+                profile: None,
+                reason: match resolution.decision {
+                    RouteDecision::Deferred {
+                        reason: SaverDeferral::ExplicitGpuRequest,
+                        ..
+                    } => {
+                        "Power saver excludes the requested GPU. Choose Auto or a CPU/NPU profile."
+                    }
+                    RouteDecision::Deferred { .. } => {
+                        "Power saver needs an eligible NPU or CPU chat model."
+                    }
+                    _ => {
+                        "No confirmed route. Refresh inventory or check downloaded models and installed backends."
+                    }
+                },
+            };
+        };
+        let profile = self
+            .0
+            .iter()
+            .find(|p| p.class == target.class && p.model == target.model_id);
+        let reason = match (resolution.device, resolution.pin, reason) {
+            (DeviceStatus::Ineligible, _, _) => {
+                "Preferred device unavailable; using a compatible route."
+            }
+            (_, PinStatus::Ineligible, _) => "Pinned model unavailable; using a compatible model.",
+            (_, PinStatus::ConflictsWithPreferredDevice, _) => {
+                "Pin conflicts with device; using the preferred device."
+            }
+            (_, _, SelectionReason::ExplicitPin) => "Pinned model.",
+            (_, _, SelectionReason::PreferredDevice) => "Preferred device.",
+            (_, _, SelectionReason::CompatibleFallback) => {
+                "Higher-priority devices have no eligible model."
+            }
+            _ => "Automatic selection.",
+        };
+        ChatSelection { profile, reason }
     }
 }
 

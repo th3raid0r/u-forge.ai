@@ -170,14 +170,18 @@ submission slot across lanes and queue generations; the [fabric admission
 boundary](docs/fabric-admission.md) separately stages the shared owner for
 physical execution and recovery. Existing workers do not use that owner yet.
 The [manual routing policy](docs/manual-routing-policy.md) ranks eligible
-targets. One explicit XDG profile opt-in uses it for isolated native CPU
+targets. An optional `[chat].routing_preference` selects a single eligible
+ordinary Assistant profile before activation. Settings and Setup use the same
+catalog evidence. Manual changes and rollback are saved for the next launch;
+no pending inference settings are published into running queues or reconnects.
+An independent top-level XDG opt-in uses it for isolated native CPU
 direct chat. That startup path owns an offline private runtime and never
 publishes a general connection or Rig agent. A separate explicit
 [standard embedding request](docs/native-cpu-embedding.md) can add one
 attested CPU-only lane to the same owner without changing the chat-only
 default. Settings changes share the first-send gate across both paths and
 persist at trusted drain. Keyword search stays independent of the pilot.
-Default profiles use the ordinary selection flow above.
+Profiles without either opt-in use the ordinary Legacy selection flow above.
 
 **`already_loaded`:** catalog IDs are only a warm-start optimization. LLM requests acquire a runtime lease, compare their effective loaded profile against live health, and reload when live state differs. The lease remains held through direct stream completion or the complete Rig tool loop.
 
@@ -189,7 +193,7 @@ Default profiles use the ordinary selection flow above.
 - other recipes (e.g. `whispercpp`, `kokoro`) → recipe name
 
 Fresh profiles keep the chat device on Auto across hardware discovery and leave
-the GPU chat model unpinned. For GPU/Auto, Setup and
+the GPU chat model unpinned. In Legacy, for GPU/Auto, Setup and
 startup prefer `Qwen4-35B-A3B-Gufo`, which needs both a supported AMD GPU
 and an XDNA NPU (not FLM), then `gemma-4-E4B-it-Loom` on eligible AMD GPUs. Both consult device
 availability/family, the exact backend state and the chat catalog. Setup may

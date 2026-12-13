@@ -1037,6 +1037,17 @@ impl ChatPanel {
     }
 
     /// Label for the currently selected model (or a placeholder).
+    /// The profile installed in the Assistant, not a claim of residency.
+    pub(crate) fn selected_chat_route(&self) -> Option<String> {
+        let model = self.available_models.get(self.selected_model_idx)?;
+        let device = if model.recipe == "gufo" {
+            "GPU + XDNA NPU"
+        } else {
+            model.device_label()
+        };
+        Some(format!("{device} · {}", model.model_id))
+    }
+
     fn selected_model_label(&self) -> String {
         if self.available_models.is_empty() {
             return "No models".to_string();
@@ -1058,6 +1069,23 @@ mod tests {
     use super::*;
 
     impl ChatPanel {
+        pub(crate) fn queue_startup_turn(&mut self, cx: &mut Context<Self>) {
+            self.input_field
+                .update(cx, |field, cx| field.set_content("Hello", cx));
+            self.do_send(cx);
+            assert!(self.queued_send.is_some());
+            assert!(self.stream_completion.is_none());
+        }
+
+        pub(crate) fn assert_startup_dispatch(&mut self, dispatched: bool, cx: &mut Context<Self>) {
+            assert!(self.queued_send.is_none());
+            assert_eq!(self.stream_completion.is_some(), dispatched);
+            assert_eq!(self.has_active_run(), dispatched);
+            // Join before GPUI polls the observer: a Tokio wake on a different
+            // thread would violate the deterministic test scheduler.
+            self.shutdown_run(cx);
+        }
+
         pub(crate) fn assert_send_and_retry_blocked(
             &mut self,
             connecting: bool,

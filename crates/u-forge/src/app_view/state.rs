@@ -4,7 +4,9 @@ use parking_lot::{Mutex, RwLock};
 use u_forge_core::{
     AppConfig, ChatDevice, EmbeddingOutcome, EmbeddingPlan, EmbeddingProgress, KnowledgeGraph,
     LlamaCppDevice, ReasoningControl,
-    lemonade::{EmbeddedLemonade, LemonadeConnection, LemonadeServerCatalog},
+    lemonade::{
+        EmbeddedLemonade, LemonadeConnection, LemonadeServerCatalog, chat_selection::ChatProfile,
+    },
     queue::{CancellationToken, InferenceQueue},
     types::ObjectId,
 };
@@ -32,6 +34,9 @@ pub(crate) struct AppState {
     pub(crate) lemonade_connection: Option<Arc<LemonadeConnection>>,
     /// Last live catalog snapshot used to explain setup/readiness state.
     pub(crate) lemonade_catalog: Option<LemonadeServerCatalog>,
+    /// Manual launch profile at catalog publication. For revocation only,
+    /// never for selecting a new route or validating a Settings draft.
+    pub(super) catalog_chat_profile: Option<ChatProfile>,
     /// App-level management bus. Setup can close/reopen without interrupting
     /// backend/model SSE streams owned by the root lifecycle.
     pub(crate) management_events:
@@ -315,6 +320,7 @@ impl AppState {
             embedded_lemonade: None,
             lemonade_connection: None,
             lemonade_catalog: None,
+            catalog_chat_profile: None,
             management_events,
             management_lock: Arc::new(tokio::sync::Mutex::new(())),
             data_status: None,
@@ -511,9 +517,11 @@ mod tests {
         cx.update(UiTheme::init);
         let tmp = tempfile::tempdir().unwrap();
         let server = FakeLemonade::configured();
-        let mut config = AppConfig::load(&tmp.path().join("config.toml")).unwrap();
+        let baseline = AppConfig::load(&tmp.path().join("config.toml")).unwrap();
+        let mut config = baseline.clone();
         config.storage.db_path = tmp.path().join("db");
         config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Cpu;
+        baseline.persist_settings(&config).unwrap();
         let graph = Arc::new(KnowledgeGraph::with_storage_config(&config.storage).unwrap());
         let id = ObjectBuilder::location("Oldbeacon".into())
             .add_to_graph(&graph)
@@ -577,7 +585,11 @@ mod tests {
         view.update(cx, |view, cx| {
             view.do_provision_lemonade(
                 SetupRequested {
-                    chat_model: "Gemma-4-E4B-it-GGUF".into(),
+                    chat_model: crate::setup_panel::SetupChatTarget {
+                        id: "Gemma-4-E4B-it-GGUF".into(),
+                        recipe: "llamacpp".into(),
+                        checkpoint: "Gemma-4-E4B-it-GGUF".into(),
+                    },
                     chat_pin: None,
                     high_quality_embedding: true,
                     preferred_device: ChatDevice::Cpu,
