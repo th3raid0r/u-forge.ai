@@ -221,13 +221,8 @@ pub async fn load_model(
     load_model_with_connection(connection, model_name, opts, already_loaded).await
 }
 
-pub async fn load_model_with_connection(
-    connection: Arc<LemonadeConnection>,
-    model_name: &str,
-    opts: &ModelLoadOptions,
-    already_loaded: &[String],
-) -> Result<()> {
-    let inferred_recipe = if is_flm_model(model_name) {
+pub(super) fn inferred_recipe(model_name: &str) -> &'static str {
+    if is_flm_model(model_name) {
         "flm"
     } else if model_name.ends_with("-Loom") {
         "loom"
@@ -235,11 +230,19 @@ pub async fn load_model_with_connection(
         "gufo"
     } else {
         "llamacpp"
-    };
+    }
+}
+
+pub async fn load_model_with_connection(
+    connection: Arc<LemonadeConnection>,
+    model_name: &str,
+    opts: &ModelLoadOptions,
+    already_loaded: &[String],
+) -> Result<()> {
     load_model_for_recipe_with_connection(
         connection,
         model_name,
-        inferred_recipe,
+        inferred_recipe(model_name),
         opts,
         already_loaded,
     )

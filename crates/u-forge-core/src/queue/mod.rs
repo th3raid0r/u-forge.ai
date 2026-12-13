@@ -91,6 +91,8 @@ mod builder;
 mod dispatch;
 mod jobs;
 mod lifecycle;
+#[cfg(test)]
+mod retrieval_tests;
 mod telemetry;
 mod weighted;
 mod workers;

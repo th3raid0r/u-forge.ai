@@ -49,6 +49,7 @@ mod owned_native;
 mod process_artifact;
 pub mod provider_factory;
 pub mod rerank;
+mod retrieval;
 pub mod runtime;
 pub mod selector;
 // Staged for the typed caller cutover in #112/#113.
