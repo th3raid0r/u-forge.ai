@@ -653,6 +653,17 @@ pub enum ChatDevice {
     Cpu,
 }
 
+impl ChatDevice {
+    fn config_key(&self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Gpu => "gpu",
+            Self::Npu => "npu",
+            Self::Cpu => "cpu",
+        }
+    }
+}
+
 /// How reasoning policy affects the loaded Lemonade model.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -1366,12 +1377,7 @@ impl AppConfig {
             }
         }
         document["embedding"]["high_quality_embedding"] = value(high_quality_embedding);
-        let device = match preferred_device {
-            ChatDevice::Auto => "auto",
-            ChatDevice::Gpu => "gpu",
-            ChatDevice::Npu => "npu",
-            ChatDevice::Cpu => "cpu",
-        };
+        let device = preferred_device.config_key();
         document["chat"]["preferred_device"] = value(device);
         document["chat"]["reasoning_control"] = value(match reasoning_control {
             ReasoningControl::Request => "request",
@@ -1517,8 +1523,15 @@ impl AppConfig {
         } else {
             existing.parse::<DocumentMut>()?
         };
-        // A full Settings save must not restore an old pin over a newer Setup
-        // choice. Compare while holding the same lock as the atomic write.
+        // Setup can change the device without touching any pin. Compare both
+        // while holding the same lock as the atomic write.
+        let device = document
+            .get("chat")
+            .and_then(|chat| chat.get("preferred_device"))
+            .map_or(Some("auto"), Item::as_str);
+        if device != Some(self.chat.preferred_device.config_key()) {
+            bail!("The preferred chat device changed on disk. Reload the profile before saving.");
+        }
         for (device, previous, next) in [
             ("gpu", &self.chat.gpu, &settings.chat.gpu),
             ("npu", &self.chat.npu, &settings.chat.npu),
@@ -1926,6 +1939,29 @@ mod tests {
         assert_eq!(reloaded.chat.fts_limit, 35);
         assert_eq!(reloaded.chat.semantic_limit, 45);
         assert!(!reloaded.chat.rerank);
+    }
+
+    #[test]
+    fn settings_reject_concurrent_device_only_changes_including_implicit_auto() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.toml");
+        std::fs::write(&path, "[chat]\n").unwrap();
+        let current = AppConfig::load(&path).unwrap();
+        let mut desired = current.clone();
+        desired.ui.font_size = 19.0;
+        let other = AppConfig::load(&path).unwrap();
+        other
+            .persist_lemonade_setup(false, ChatDevice::Cpu, None, ReasoningControl::Request)
+            .unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(current.persist_settings(&desired).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        let cpu = AppConfig::load(&path).unwrap();
+        std::fs::write(&path, "[chat]\n").unwrap();
+        assert!(cpu.persist_settings(&cpu).is_err());
+        current.persist_settings(&desired).unwrap();
+        assert_eq!(AppConfig::load(&path).unwrap().ui.font_size, 19.0);
     }
 
     #[test]
