@@ -100,6 +100,17 @@ impl DirectTrust {
         }
     }
 
+    pub(super) fn check_before_output(&self, proof: Option<&BoundBackend>) -> Result<()> {
+        match self {
+            Self::Owned(owned) => proof
+                .context("missing executing CPU chat child proof")?
+                .proof
+                .check(owned),
+            #[cfg(test)]
+            Self::Fixture => Ok(()),
+        }
+    }
+
     pub(super) async fn confirm_backend(
         &self,
         client: &LemonadeHttpClient,

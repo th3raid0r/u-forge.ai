@@ -777,6 +777,61 @@ async fn ambiguous_http_response_framing_never_releases_the_claim() {
 }
 
 #[tokio::test]
+async fn failed_first_output_proof_fences_without_publishing() {
+    let http = Http::new().await;
+    let runtime = http.runtime();
+    let client = LemonadeHttpClient::from_connection(runtime.connection().clone());
+    let serving = ServingAdmission::fixture(runtime.connection(), http.owner.clone());
+    let cancellation = CancellationToken::new();
+    let token = cancellation.clone();
+    let mut run = ChatRunContext {
+        gpu: None,
+        profile: None,
+        cancellation,
+    }
+    .start(move |sink, _| async move {
+        serving
+            .run_owned_exclusive(&token, move |session| {
+                Box::pin(async move {
+                    session
+                        .exchange(|wire| async move {
+                            stream_exchange(
+                                &client,
+                                json!({}),
+                                sink.downgrade(),
+                                wire.discard_output,
+                                || anyhow::bail!("executing child changed before output"),
+                            )
+                            .await
+                        })
+                        .await
+                })
+            })
+            .await
+            .map_err(|e| ChatRunError::Provider(e.to_string()))?;
+        Ok(None)
+    });
+    let mut stream = http.next("POST /v1/chat/completions HTTP/1.1").await;
+    stream.start_sse().await;
+    let events = format!("{DELTA}{FINISH}{DONE}");
+    stream
+        .stream
+        .write_all(format!("{:x}\r\n{events}\r\n0\r\n\r\n", events.len()).as_bytes())
+        .await
+        .unwrap();
+    assert!(
+        matches!(run.completion.await, Err(ChatRunError::Provider(message)) if message.contains("executing child changed before output"))
+    );
+    assert!(run.events.recv().await.is_none());
+    assert!(matches!(
+        http.route(runtime, "one")
+            .activate(&CancellationToken::new())
+            .await,
+        Err(InferenceError::FabricUncertain)
+    ));
+}
+
+#[tokio::test]
 async fn incorrect_load_ack_fences_before_a_health_recheck_or_chat_send() {
     let http = Http::new().await;
     let route = http.route(http.runtime(), "one");

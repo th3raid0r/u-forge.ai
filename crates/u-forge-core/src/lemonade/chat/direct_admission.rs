@@ -184,7 +184,10 @@ impl StagedDirectChat {
                                 } = wire;
                                 trust.retain_recovery(recovery);
                                 let outcome =
-                                    stream_exchange(&client, body, sink, discard_output).await;
+                                    stream_exchange(&client, body, sink, discard_output, || {
+                                        trust.check_before_output(proof.as_ref())
+                                    })
+                                    .await;
                                 if matches!(outcome, WireOutcome::TrustedCompletion(_)) {
                                     // The SSE protocol is only terminal for this same
                                     // route. A crash/reload or differing child is not
@@ -218,6 +221,7 @@ async fn stream_exchange(
     body: serde_json::Value,
     sink: WeakChatEventSink,
     discard_output: tokio_util::sync::CancellationToken,
+    check_before_output: impl FnOnce() -> anyhow::Result<()>,
 ) -> WireOutcome<()> {
     let result = async {
         let timeouts = client.connection().timeouts();
@@ -247,6 +251,7 @@ async fn stream_exchange(
         let mut buffer = Vec::new();
         let mut bytes = response.bytes_stream();
         let mut semantic_seen = false;
+        let mut check_before_output = Some(check_before_output);
         let mut finished = false;
         let mut usage_seen = false;
         let mut terminal = None;
@@ -268,7 +273,15 @@ async fn stream_exchange(
                         terminal = Some(&buffer[start..consumed] == CANONICAL_DONE);
                     }
                     SseEvent::Tokens(tokens) => {
-                        semantic_seen |= !tokens.is_empty();
+                        if !tokens.is_empty() {
+                            // The pinned router can retry before it sends any
+                            // output. Recheck the original process before
+                            // publishing a newly observed answer.
+                            if let Some(check) = check_before_output.take() {
+                                check()?;
+                            }
+                            semantic_seen = true;
+                        }
                         for token in tokens {
                             match &token {
                                 StreamToken::FinishReason(reason) => {
