@@ -243,6 +243,99 @@ async fn optional_backend_update_does_not_install_or_block_chat_provisioning() {
     assert_eq!(f.paths(), ["/v1/pull"]);
 }
 
+fn chat_only_config(dir: &std::path::Path) -> AppConfig {
+    let path = dir.join("u-forge.toml");
+    std::fs::write(
+        &path,
+        r#"
+[lemonade]
+hardware_profile_initialized = true
+[embedding]
+high_quality_embedding = false
+[embedding.standard]
+npu_enabled = false
+llamacpp_device = "disabled"
+[embedding.high_quality]
+llamacpp_device = "disabled"
+[reranking]
+llamacpp_device = "disabled"
+"#,
+    )
+    .unwrap();
+    AppConfig::load(&path).unwrap()
+}
+
+fn chat_setup_request(high_quality_embedding: bool) -> SetupRequested {
+    SetupRequested {
+        chat_model: MODEL.into(),
+        chat_pin: None,
+        high_quality_embedding,
+        preferred_device: u_forge_core::ChatDevice::Gpu,
+        reasoning_control: Default::default(),
+        confirmed_external: false,
+    }
+}
+
+#[tokio::test]
+async fn setup_provisions_chat_with_all_embedding_lanes_disabled() {
+    let f = Fixture::new(LemonadeOwnership::Embedded).await;
+    f.state.lock().backend = "update_available";
+    let dir = tempfile::tempdir().unwrap();
+    let config = chat_only_config(dir.path());
+    let standard_device = config.embedding.standard.llamacpp_device;
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+    let (events, _) = tokio::sync::broadcast::channel(16);
+    let (catalog, downloads, _) = provision_lemonade(
+        f.connection.clone(),
+        config,
+        chat_setup_request(false),
+        events.clone(),
+        f.lock.clone(),
+        ready_tx,
+    )
+    .await
+    .unwrap();
+
+    assert!(startup_lists_gufo(&catalog));
+    assert_eq!(downloads, json!([]));
+    assert!(ready_rx.await.is_err());
+    // The metadata refresh after Setup must not pull the default CPU embedding either.
+    assert!(
+        !provision_managed_baseline(
+            f.connection.clone(),
+            standard_device,
+            events,
+            f.lock.clone()
+        )
+        .await
+        .unwrap()
+    );
+    assert_eq!(f.paths(), ["/v1/pull"]);
+}
+
+#[tokio::test]
+async fn setup_rejects_requested_hq_without_an_embedding_lane() {
+    let f = Fixture::new(LemonadeOwnership::Embedded).await;
+    f.state.lock().backend = "installable";
+    let dir = tempfile::tempdir().unwrap();
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+    let error = provision_lemonade(
+        f.connection.clone(),
+        chat_only_config(dir.path()),
+        chat_setup_request(true),
+        tokio::sync::broadcast::channel(16).0,
+        f.lock.clone(),
+        ready_tx,
+    )
+    .await
+    .err()
+    .expect("an explicit HQ request without an eligible lane should fail");
+
+    assert!(error.to_string().contains("embedding setup component"));
+    assert!(ready_rx.await.is_err());
+    assert!(f.paths().is_empty());
+}
+
 #[tokio::test]
 async fn required_backend_update_blocks_activation_until_explicitly_provisioned() {
     use u_forge_core::{

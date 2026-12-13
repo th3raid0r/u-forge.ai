@@ -135,14 +135,18 @@ async fn forward_management_events(
     anyhow::bail!("Lemonade management stream closed without completion")
 }
 
-/// Ensure the small CPU retrieval baseline for the runtime owned by u-forge.
-/// Optional accelerators and chat models remain explicit setup choices.
+/// Ensure the small CPU retrieval baseline for the runtime owned by u-forge,
+/// unless the standard llama.cpp embedding lane is disabled. Optional
+/// accelerators and chat models remain explicit setup choices.
 async fn provision_managed_baseline(
     connection: Arc<LemonadeConnection>,
+    standard_device: u_forge_core::LlamaCppDevice,
     events: tokio::sync::broadcast::Sender<ManagementProgressEvent>,
     management_lock: Arc<tokio::sync::Mutex<()>>,
 ) -> anyhow::Result<bool> {
-    if connection.ownership() != LemonadeOwnership::Embedded {
+    if connection.ownership() != LemonadeOwnership::Embedded
+        || standard_device == u_forge_core::LlamaCppDevice::Disabled
+    {
         return Ok(false);
     }
     let mut session = SetupSession::start(connection, events, management_lock, true).await?;
@@ -931,6 +935,7 @@ impl AppView {
         if connection.ownership() != LemonadeOwnership::Embedded {
             return;
         }
+        let standard_device = self.state.app_config.embedding.standard.llamacpp_device;
         let tokio_rt = self.state.tokio_rt.clone();
         let events = self.state.management_events.clone();
         let management_lock = self.state.management_lock.clone();
@@ -940,6 +945,7 @@ impl AppView {
                 .spawn(async move {
                     tokio_rt.block_on(provision_managed_baseline(
                         connection,
+                        standard_device,
                         events,
                         management_lock,
                     ))
@@ -1283,15 +1289,12 @@ async fn provision_lemonade(
     });
     let readiness_index = components
         .iter()
-        .rposition(|component| {
-            matches!(
-                component.role,
-                SetupRole::StandardEmbedding
-                    | SetupRole::NpuEmbedding
-                    | SetupRole::HighQualityEmbedding
-            )
-        })
-        .ok_or_else(|| anyhow::anyhow!("standard embedding setup component is missing"))?;
+        .rposition(|component| component.is_embedding());
+    if readiness_index.is_none() && request.high_quality_embedding {
+        anyhow::bail!(
+            "No eligible embedding setup component for the high-quality embedding request"
+        );
+    }
     let mut embedding_ready = Some(embedding_ready);
     for (index, component) in components.iter().enumerate() {
         let state = component_state(&session.catalog, component);
@@ -1333,7 +1336,7 @@ async fn provision_lemonade(
         if session.pull_component(component, false).await? {
             jobs_started += 1;
         }
-        if index == readiness_index
+        if Some(index) == readiness_index
             && let Some(sender) = embedding_ready.take()
         {
             let _ = sender.send(());
