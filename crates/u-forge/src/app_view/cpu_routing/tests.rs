@@ -2,9 +2,9 @@
 use std::time::Duration;
 use std::{fs, path::Path};
 
-#[cfg(target_os = "linux")]
-use gpui::Modifiers;
 use gpui::TestAppContext;
+#[cfg(target_os = "linux")]
+use gpui::{AppContext, Modifiers};
 use u_forge_core::{
     AppConfig, KnowledgeGraph,
     lemonade::{LemonadeConnection, cpu_chat::MODEL},
@@ -339,6 +339,38 @@ fn desktop_native_cpu_embedding_index_and_search(cx: &mut TestAppContext) {
         panel.read_with(cx, |panel, _| panel.test_standard_semantics_applied()
             && panel.has_test_result(node))
     );
+
+    // Reuse the verified, resident route with an unbound graph as after an
+    // aborted first sweep. The panel alone cannot populate that graph.
+    let empty_graph = Arc::new(KnowledgeGraph::new(root.path().join("empty-index")).unwrap());
+    let unindexed = ObjectBuilder::location("Unindexed harbor".into())
+        .add_to_graph(&empty_graph)
+        .unwrap();
+    empty_graph
+        .add_text_chunk(unindexed, "Old watchtower".into(), ChunkType::UserNote)
+        .unwrap();
+    let empty_panel = view.update(cx, |view, cx| {
+        let selection = view.selection.clone();
+        let config = view.state.app_config.clone();
+        let queue = view.state.inference_queue.clone().unwrap();
+        cx.new(|cx| {
+            let mut panel = crate::search_panel::SearchPanel::new(
+                selection,
+                empty_graph.clone(),
+                config,
+                rt.clone(),
+                cx,
+            );
+            panel.use_cpu_standard_queue(queue);
+            panel
+        })
+    });
+    empty_panel.update(cx, |panel, cx| panel.submit_test_query("watchtower", cx));
+    cx.run_until_parked();
+    assert!(empty_panel.read_with(cx, |panel, _| {
+        panel.test_used_words_without_standard_semantics() && panel.has_test_result(unindexed)
+    }));
+    assert_eq!(empty_graph.get_stats().unwrap().embedded_count, 0);
 
     // A retired lane still referenced by a panel must degrade to FTS, even
     // when Best Match has a saved pure-semantic weight. Never attach legacy.

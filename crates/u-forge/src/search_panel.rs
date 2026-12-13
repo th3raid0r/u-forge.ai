@@ -284,6 +284,14 @@ impl SearchPanel {
         })
     }
 
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn test_used_words_without_standard_semantics(&self) -> bool {
+        self.stage_outcomes.as_ref().is_some_and(|outcomes| {
+            outcomes.fts.status == SearchStageStatus::Applied
+                && outcomes.standard_semantic.status == SearchStageStatus::Unavailable
+        })
+    }
+
     /// Execute a search using the current query and mode.
     pub(crate) fn do_search(&mut self, cx: &mut Context<Self>) {
         let query = self.query_field.read(cx).content.clone();
@@ -382,16 +390,18 @@ impl SearchPanel {
                                 cancellation.clone(),
                             )
                             .await?;
-                            // The saved ranking weight is not permission to
-                            // lose Words when the isolated semantic lane is
-                            // busy, evicted or incompatible. Preserve its
-                            // failure outcome and make no second model call.
-                            if native_cpu
-                                && mode == SearchMode::Hybrid
-                                && alpha >= 1.0
-                                && response.outcomes.standard_semantic.status
-                                    != SearchStageStatus::Applied
+                            // Best Match must still find Words when the native
+                            // semantic lane is busy, incompatible, or yielded
+                            // no usable results (e.g. after an aborted first sweep).
+                            if native_cpu && mode == SearchMode::Hybrid && alpha >= 1.0
+                                && (response.outcomes.standard_semantic.status
+                                    != SearchStageStatus::Applied || response.results.is_empty())
                             {
+                                let semantic = &mut response.outcomes.standard_semantic;
+                                if semantic.status == SearchStageStatus::Applied {
+                                    semantic.status = SearchStageStatus::Unavailable;
+                                    semantic.diagnostic = Some("No usable standard semantic results; showing keyword matches.".into());
+                                }
                                 let lexical = search_user_hybrid_response_with_cancellation(
                                     &graph,
                                     queue,
@@ -399,6 +409,7 @@ impl SearchPanel {
                                     &query,
                                     &HybridSearchConfig {
                                         alpha: 0.0,
+                                        rerank: false,
                                         ..config
                                     },
                                     cancellation,
