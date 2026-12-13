@@ -96,6 +96,22 @@ impl ServingAdmission {
             .await
     }
 
+    /// The staged Vulkan supervisor owns the wire executor. Keep the original
+    /// reply receiver with the caller so dropping its runtime is observed by
+    /// the wire task itself, without an intermediate forwarding task.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub(in crate::lemonade) async fn run_owned_exclusive_on<T: Send + 'static>(
+        &self,
+        executor: &tokio::runtime::Handle,
+        cancellation: &CancellationToken,
+        drive: impl for<'a> FnOnce(&'a mut OwnedTransport<'_, T>) -> BoxFuture<'a, InferenceResult<T>>
+        + Send
+        + 'static,
+    ) -> InferenceResult<T> {
+        self.run_owned_transport(None, cancellation, None, drive, Some(executor))
+            .await
+    }
+
     pub(crate) async fn run_owned_exclusive_with_policy<T: Send + 'static>(
         &self,
         cancellation: &CancellationToken,
@@ -104,7 +120,7 @@ impl ServingAdmission {
         + Send
         + 'static,
     ) -> InferenceResult<T> {
-        self.run_owned_transport(None, cancellation, policy, drive)
+        self.run_owned_transport(None, cancellation, policy, drive, None)
             .await
     }
 
@@ -131,7 +147,7 @@ impl ServingAdmission {
         + Send
         + 'static,
     ) -> InferenceResult<T> {
-        self.run_owned_transport(Some(origin), cancellation, policy, drive)
+        self.run_owned_transport(Some(origin), cancellation, policy, drive, None)
             .await
     }
 
@@ -143,6 +159,7 @@ impl ServingAdmission {
         drive: impl for<'a> FnOnce(&'a mut OwnedTransport<'_, T>) -> BoxFuture<'a, InferenceResult<T>>
         + Send
         + 'static,
+        executor: Option<&tokio::runtime::Handle>,
     ) -> InferenceResult<T> {
         cancellation.check_cancelled()?;
         let serving = self.clone();
@@ -150,7 +167,7 @@ impl ServingAdmission {
         let (mut finished, result) = oneshot::channel();
         // The transport task (and its claim), not the result future or worker
         // generation, owns physical execution. Receiver drop must not abort it.
-        tokio::spawn(async move {
+        let task = async move {
             let started = Instant::now();
             let admission = tokio::select! {
                 biased;
@@ -190,7 +207,11 @@ impl ServingAdmission {
             }
             drop(control.policy_claim);
             let _ = control.finished.send(outcome);
-        }.instrument(tracing::debug_span!("lemonade_transport")));
+        }.instrument(tracing::debug_span!("lemonade_transport"));
+        match executor {
+            Some(executor) => executor.spawn(task),
+            None => tokio::spawn(task),
+        };
         let outcome = tokio::select! {
             biased;
             _ = cancellation.cancelled() => return Err(cancellation.error()),

@@ -165,12 +165,14 @@ snapshot, a PID change, proxy EOF, disconnect, or elapsed time as a substitute.
 application caller. It launches a private offline 2026.50.10 router from
 verified files, with a generated catalog/configuration and exclusive serving
 claim. It publishes neither credentials nor a general connection. The
-adapter verifies a single-UID-owned loopback-only network namespace; the
-cached live runner creates that dedicated namespace without elevated host
-privileges. The trust base includes the host kernel, system Vulkan loader and
-RADV ICD, stable private files and a cooperating runner with no other clients
-inside its namespace. It is not containment against hostile same-UID code
-with access to that namespace (in particular, the native child listener).
+adapter verifies single-UID-owned network and PID namespaces, loopback-only
+networking, and procfs matching the PID namespace. The cached live runner
+creates these without elevated host privileges and owns namespace init as a
+process-crash backstop. The trust base includes the host kernel, system
+Vulkan loader and RADV ICD, stable private files and a cooperating runner
+with no other clients inside its namespace. It is not containment against
+hostile same-UID code with access to that namespace (in particular, the
+native child listener).
 
 - **Artifacts and residency:** #161's static checks pin the release manifest,
   full b12973 Vulkan archive layout and Gemma-4-E4B-it Q4_K_M GGUF. One
@@ -201,13 +203,17 @@ with access to that namespace (in particular, the native child listener).
   exchange. The API buffers bounded text and returns it only after the full
   witness; requests too short to observe live compute fail closed. It does
   not offer token-by-token application delivery or a reusable work seal.
-- **Cancellation and recovery:** logical cancellation discards text but the
-  owned task still holds the profile guard and admission through the same
-  bounded drain. Missing work/terminal or identity after possible dispatch
-  is conservatively uncertain. No retry, healthy replacement or socket close
-  clears the fence. The private launcher retains only the exact attempt's
-  recovery handle and can settle it after confirmed retirement of its owned
-  serving tree. A new launch must qualify itself.
+- **Cancellation and recovery:** one private supervisor drives startup,
+  transport and exact retirement independently of the caller's executor.
+  Cancellation or loss of the reply waiter discards text, but the owned task
+  retains the profile guard and admission through the same bounded drain.
+  Retirement closes ingress and waits for the guard; new and still-unarmed
+  calls cannot send after closure wins. Missing work/terminal or identity
+  after possible dispatch is conservatively uncertain. No retry, healthy
+  replacement, socket close or unconfirmed retirement clears the fence. The
+  private launcher retains only the exact attempt's recovery handle and can
+  settle it after confirmed retirement of its owned serving tree. A new
+  launch must qualify itself.
 
 Before an application opt-in, establish equivalent caller exclusion on the
 real serving environment, verify attribution without relying on a dedicated

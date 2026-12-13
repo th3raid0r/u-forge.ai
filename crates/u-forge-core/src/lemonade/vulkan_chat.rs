@@ -16,7 +16,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use hyper::Method;
 use serde_json::{Value, json};
-use tokio::{net::TcpListener, runtime::Handle, sync::Mutex, time::timeout};
+use tokio::{net::TcpListener, sync::Mutex, time::timeout};
 
 use super::{
     EmbeddedLemonade,
@@ -31,6 +31,9 @@ mod exchange;
 mod frames;
 #[cfg(test)]
 mod live;
+mod supervisor;
+
+use supervisor::{Supervisor, check_open};
 
 const MODEL: &str = "owned-vulkan-fixture";
 const MAX_TOKENS: u64 = 96;
@@ -38,16 +41,18 @@ const MAX_PROMPT_BYTES: usize = 512;
 const REQUEST_LIMIT: Duration = Duration::from_secs(90);
 
 pub(super) struct OwnedVulkanChat {
+    supervisor: Supervisor,
+    session: Arc<Session>,
+}
+
+struct Session {
     http: Arc<OwnedHttp>,
     model: PathBuf,
     resident: Arc<Mutex<Option<exchange::Resident>>>,
-    retirement: Retirement,
 }
 
-impl OwnedVulkanChat {
-    /// Launch from the fixed extracted cache layout, never from a running
-    /// endpoint. This staged path requires a dedicated loopback namespace.
-    pub(super) async fn launch(inputs: &Path, cancellation: &CancellationToken) -> Result<Self> {
+impl Session {
+    async fn start(inputs: PathBuf, cancellation: &CancellationToken) -> Result<Arc<Self>> {
         cancellation.check_cancelled()?;
         check_namespace()?;
         ensure!(
@@ -72,32 +77,42 @@ impl OwnedVulkanChat {
             cancellation,
         )
         .await?;
-        let retirement = Retirement {
-            launcher: launcher.clone(),
-            executor: Handle::current(),
-        };
-        let router = match OwnedNative::attest(launcher.clone()).await {
-            Ok(router) => router,
-            Err(error) => {
-                retirement
-                    .retire()
-                    .await
-                    .context("could not retire rejected Vulkan router")?;
-                return Err(error);
-            }
-        };
-        if let Err(error) = cancellation.check_cancelled() {
-            retirement
-                .retire()
-                .await
-                .context("could not retire cancelled Vulkan router")?;
-            return Err(error.into());
+        let http = async {
+            let router = OwnedNative::attest(launcher.clone()).await?;
+            cancellation.check_cancelled()?;
+            OwnedHttp::new(Arc::new(router), launcher.connection())
         }
+        .await;
+        match http {
+            Ok(http) => Ok(Arc::new(Self {
+                http: Arc::new(http),
+                model: snapshot.model,
+                resident: Arc::default(),
+            })),
+            Err(error) => {
+                launcher.retire_isolated().await.with_context(|| {
+                    format!("could not retire unpublished Vulkan router after {error:#}")
+                })?;
+                Err(error)
+            }
+        }
+    }
+}
+
+impl OwnedVulkanChat {
+    /// Launch from the fixed extracted cache layout, never from a running
+    /// endpoint. The private supervisor owns startup through exact retirement.
+    pub(super) async fn launch(inputs: &Path, cancellation: &CancellationToken) -> Result<Self> {
+        let inputs = inputs.to_owned();
+        let (supervisor, session) = Supervisor::launch(
+            cancellation,
+            async move |token| Session::start(inputs, token).await,
+            async |session| session.http.router.launcher.retire_isolated().await,
+        )
+        .await?;
         Ok(Self {
-            http: Arc::new(OwnedHttp::new(Arc::new(router), launcher.connection())?),
-            model: snapshot.model,
-            resident: Arc::default(),
-            retirement,
+            supervisor,
+            session,
         })
     }
 
@@ -124,36 +139,46 @@ impl OwnedVulkanChat {
         #[cfg(test)] barrier: Option<live::FirstTextBarrier>,
     ) -> InferenceResult<String> {
         cancellation.check_cancelled()?;
+        check_open(&self.supervisor.stopping)?;
         let body = chat_body(prompt).map_err(InferenceError::provider)?;
-        let http = self.http.clone();
-        let model = self.model.clone();
-        let resident = self.resident.clone();
-        let connection = http.router.launcher.connection();
-        connection
+        let state = self.session.clone();
+        let stopping = self.supervisor.stopping.clone();
+        let connection = state.http.router.launcher.connection();
+        let result = connection
             .serving_admission()
-            .run_owned_exclusive(cancellation, move |session| {
+            .run_owned_exclusive_on(&self.supervisor.executor, cancellation, move |session| {
                 Box::pin(async move {
                     // Retirement waits on this guard through the detached drain. No
                     // replacement or second route can reuse the resident allocation.
                     let _profile = session
                         .prepare(async { Ok(connection.llm_runtime_gate().lock_owned().await) })
                         .await?;
+                    check_open(&stopping)?;
+                    let Session {
+                        http,
+                        model,
+                        resident,
+                    } = &*state;
                     let mut resident = session.prepare(async { Ok(resident.lock().await) }).await?;
                     if resident.is_none() {
                         let (pinned, request) = session
                             .prepare(async {
-                                prepare_load(&http, &model)
+                                prepare_load(http, model)
                                     .await
                                     .map_err(InferenceError::provider)
                             })
                             .await?;
+                        // No yield between observing open and arming. Once
+                        // armed, the same executor drives the exchange to
+                        // terminal or fence before retirement takes the gate.
+                        check_open(&stopping)?;
                         session
                             .exchange(|wire| async {
                                 http.router
                                     .launcher
                                     .retain_native_attempt_recovery(wire.recovery);
                                 let loaded = bounded(async {
-                                    let child = load(&http, &model, request, pinned).await?;
+                                    let child = load(http, model, request, pinned).await?;
                                     // Record the one allocation even if the caller has gone
                                     // away during a successfully drained load. It is not a
                                     // work witness and cannot authorize a continuation.
@@ -165,13 +190,14 @@ impl OwnedVulkanChat {
                             })
                             .await?;
                     }
+                    check_open(&stopping)?;
                     let child = resident
                         .as_ref()
                         .expect("a settled load binds the resident child");
                     let request = session
                         .prepare(async {
                             child
-                                .check_ready(&http)
+                                .check_ready(http)
                                 .await
                                 .map_err(InferenceError::provider)?;
                             PreparedRequest::connect(
@@ -186,13 +212,14 @@ impl OwnedVulkanChat {
                             .map_err(InferenceError::provider)
                         })
                         .await?;
+                    check_open(&stopping)?;
                     session
                         .exchange(|wire| async move {
                             http.router
                                 .launcher
                                 .retain_native_attempt_recovery(wire.recovery);
                             let result = bounded(child.run(
-                                &http,
+                                http,
                                 request,
                                 &wire.discard_output,
                                 #[cfg(test)]
@@ -204,11 +231,17 @@ impl OwnedVulkanChat {
                         .await
                 })
             })
-            .await
+            .await;
+        // Shutdown may finish while an unarmed contender is still queued.
+        // Such a task cannot send again on the stopped supervisor.
+        if matches!(result, Err(InferenceError::WorkerDropped)) {
+            check_open(&self.supervisor.stopping)?;
+        }
+        result
     }
 
     pub(super) async fn retire(&self) -> Result<()> {
-        self.retirement.retire().await
+        self.supervisor.retire().await
     }
 }
 
@@ -302,25 +335,34 @@ fn wire_outcome<T>(outcome: Result<T>) -> WireOutcome<T> {
     }
 }
 
-// Check the actual namespace, not a caller's assertion or environment flag.
-// This is for a dedicated, cooperating single-UID runner, not hostile peers
-// with access to that runner's namespace or device.
+// Check the actual namespaces, not a caller's assertion or environment flag.
+// The cooperating lab runner owns PID namespace init as its crash backstop;
+// normal retirement still has to prove that this exact tree stopped.
 fn check_namespace() -> Result<()> {
-    let net = File::open("/proc/self/ns/net")?;
-    // SAFETY: the ioctl returns a new namespace fd and takes no pointer.
-    let fd = unsafe { libc::ioctl(net.as_raw_fd(), libc::NS_GET_USERNS) };
-    ensure!(
-        fd >= 0,
-        "cannot verify ownership of the private network namespace"
-    );
-    // SAFETY: the successful ioctl transferred ownership of this fd.
-    let owner = unsafe { File::from_raw_fd(fd) }.metadata()?;
-    let me = fs::metadata("/proc/self/ns/user")?;
+    fn identity(meta: fs::Metadata) -> (u64, u64) {
+        (meta.dev(), meta.ino())
+    }
+    fn owner(namespace: &File) -> Result<(u64, u64)> {
+        // SAFETY: the ioctl returns a new namespace fd and takes no pointer.
+        let fd = unsafe { libc::ioctl(namespace.as_raw_fd(), libc::NS_GET_USERNS) };
+        ensure!(fd >= 0, "cannot verify ownership of the private namespace");
+        // SAFETY: the successful ioctl transferred ownership of this fd.
+        Ok(identity(unsafe { File::from_raw_fd(fd) }.metadata()?))
+    }
+    let me = identity(fs::metadata("/proc/self/ns/user")?);
     let uid_map = fs::read_to_string("/proc/self/uid_map")?;
     let map: Vec<_> = uid_map.split_whitespace().collect();
     ensure!(
-        (owner.dev(), owner.ino()) == (me.dev(), me.ino()) && matches!(map.as_slice(), [_, _, "1"]),
+        matches!(map.as_slice(), [_, _, "1"]) && owner(&File::open("/proc/self/ns/net")?)? == me,
         "staged Vulkan requires a single-UID owned network namespace"
+    );
+    let pid = File::open("/proc/self/ns/pid")?;
+    ensure!(
+        owner(&pid)? == me
+            && identity(pid.metadata()?)
+                == identity(fs::metadata("/proc/self/ns/pid_for_children")?)
+            && fs::read_link("/proc/self")? == Path::new(&std::process::id().to_string()),
+        "staged Vulkan requires an owned PID namespace and matching procfs"
     );
     let dev = fs::read_to_string("/proc/self/net/dev")?;
     let mut interfaces = dev
@@ -395,31 +437,6 @@ fn snapshot(inputs: &Path, websocket_port: u16) -> Result<Snapshot> {
         data,
         model,
     })
-}
-
-struct Retirement {
-    launcher: Arc<EmbeddedLemonade>,
-    executor: Handle,
-}
-
-impl Retirement {
-    async fn retire(&self) -> Result<()> {
-        let launcher = self.launcher.clone();
-        self.executor
-            .spawn(async move { launcher.retire_isolated().await })
-            .await?
-    }
-}
-
-impl Drop for Retirement {
-    fn drop(&mut self) {
-        let launcher = self.launcher.clone();
-        self.executor.spawn(async move {
-            if let Err(error) = launcher.retire_isolated().await {
-                tracing::error!(%error, "Unconfirmed native Vulkan retirement");
-            }
-        });
-    }
 }
 
 #[cfg(test)]

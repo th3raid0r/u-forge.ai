@@ -1,5 +1,5 @@
-//! The cached lab drives the real staged owner. The only instrumentation is
-//! a first-text barrier for deterministic cancellation; it supplies no proof.
+//! The cached lab drives the real staged owner. The first-text barrier and
+//! retirement poll acknowledgement only synchronize the test; neither supplies proof.
 use std::{net::SocketAddrV4, time::Duration};
 
 use tokio::{net::TcpStream, sync::oneshot};
@@ -43,7 +43,8 @@ async fn cancel(owner: &OwnedVulkanChat, drain: bool) -> Result<()> {
         discarded,
         resume: wait,
     };
-    let serving = owner.http.router.launcher.connection().serving_admission();
+    let launcher = &owner.session.http.router.launcher;
+    let serving = launcher.connection().serving_admission();
     let cancellation = CancellationToken::new();
     let run = owner.drive(PROMPT, &cancellation, Some(barrier));
     tokio::pin!(run);
@@ -74,14 +75,14 @@ async fn cancel(owner: &OwnedVulkanChat, drain: bool) -> Result<()> {
             .send(())
             .map_err(|_| anyhow::anyhow!("request did not retain its drain"))?;
         let _lease = timeout(IO, contender).await??;
-        ensure!(!owner.http.router.launcher.has_fenced_native_attempt());
+        ensure!(!launcher.has_fenced_native_attempt());
     } else {
         // Keep the child stopped and the same body unread past cleanup expiry.
         ensure!(matches!(
             timeout(IO, contender).await?,
             Err(InferenceError::FabricUncertain)
         ));
-        ensure!(owner.http.router.launcher.has_fenced_native_attempt());
+        ensure!(launcher.has_fenced_native_attempt());
         ensure!(matches!(
             owner.chat(PROMPT, &CancellationToken::new()).await,
             Err(InferenceError::FabricUncertain)
@@ -91,13 +92,92 @@ async fn cancel(owner: &OwnedVulkanChat, drain: bool) -> Result<()> {
     Ok(())
 }
 
-async fn retire(owner: &OwnedVulkanChat, fenced: bool) -> Result<()> {
-    let launcher = &owner.http.router.launcher;
+async fn retire_with_caller_loss(owner: &Arc<OwnedVulkanChat>) -> Result<()> {
+    let (paused, first_text) = oneshot::channel();
+    let (discarded, saw_discard) = oneshot::channel();
+    let (resume, wait) = oneshot::channel();
+    let barrier = FirstTextBarrier {
+        paused,
+        discarded,
+        resume: wait,
+    };
+    let (shutdown, stop) = oneshot::channel::<()>();
+    let caller = {
+        let owner = owner.clone();
+        std::thread::spawn(move || -> Result<()> {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            let exchange = runtime.spawn(async move {
+                owner
+                    .drive(PROMPT, &CancellationToken::new(), Some(barrier))
+                    .await
+            });
+            runtime.block_on(async {
+                tokio::select! {
+                    result = exchange => anyhow::bail!("chat ended before caller runtime loss: {result:?}"),
+                    _ = stop => Ok(()),
+                }
+            })
+            // Dropping the runtime drops its reply future, not the armed task.
+        })
+    };
+    let pause = timeout(REQUEST_LIMIT, first_text).await??;
+    let launcher = &owner.session.http.router.launcher;
+    let serving = launcher.connection().serving_admission();
+    let token = CancellationToken::new();
+    let contender = owner.chat(PROMPT, &token);
+    tokio::pin!(contender);
+    ensure!(futures::poll!(&mut contender).is_pending());
+    timeout(IO, async {
+        while serving.owner().pending_count() != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+
+    let retirement = owner.retire();
+    tokio::pin!(retirement);
+    ensure!(futures::poll!(&mut retirement).is_pending());
+    timeout(IO, owner.supervisor.retirement_polled.notified()).await?;
+    ensure!(
+        !launcher.is_shutting_down(),
+        "retirement bypassed the armed profile guard"
+    );
+    ensure!(matches!(
+        owner.chat(PROMPT, &token).await,
+        Err(InferenceError::FabricUncertain)
+    ));
+
+    drop(shutdown);
+    tokio::task::spawn_blocking(move || caller.join().expect("caller thread panicked")).await??;
+    timeout(IO, saw_discard).await??;
+    ensure!(futures::poll!(&mut retirement).is_pending() && !launcher.is_shutting_down());
+    ensure!(futures::poll!(&mut contender).is_pending() && serving.owner().pending_count() == 1);
+    // The barrier only withholds observation of the terminal; first text is
+    // not evidence that the backend had not generated its terminal already.
+    drop(pause);
+    resume
+        .send(())
+        .map_err(|_| anyhow::anyhow!("lost the same-exchange drain"))?;
+    ensure!(matches!(
+        timeout(IO, contender).await?,
+        Err(InferenceError::FabricUncertain)
+    ));
+    timeout(IO, retirement).await?
+}
+
+async fn retire(
+    owner: &OwnedVulkanChat,
+    fenced: bool,
+    shutdown: impl Future<Output = Result<()>>,
+) -> Result<()> {
+    let launcher = &owner.session.http.router.launcher;
     let root = launcher.data_root().parent().context("missing snapshot")?;
-    let address = owner.http.router.address();
-    let router = Pid::open(owner.http.router.pid())?;
+    let address = owner.session.http.router.address();
+    let router = Pid::open(owner.session.http.router.pid())?;
     let (child, child_address) = {
-        let resident = owner.resident.lock().await;
+        let resident = owner.session.resident.lock().await;
         let child = resident
             .as_ref()
             .context("no resident child")?
@@ -106,7 +186,7 @@ async fn retire(owner: &OwnedVulkanChat, fenced: bool) -> Result<()> {
         let (_, _, address) = child.process();
         (child, address)
     };
-    owner.retire().await?;
+    shutdown.await?;
     ensure!(router.exited()? && child.exited()? && !root.exists());
     ensure!(child.check_process().is_err());
     for address in [address, child_address] {
@@ -138,9 +218,24 @@ async fn private_pinned_owned_vulkan_chat_proof() -> Result<()> {
     let outer = std::env::var("UFORGE_VULKAN_OUTER_NETNS")?;
     ensure!(fs::read_link("/proc/self/ns/net")? != Path::new(&outer));
     let token = CancellationToken::new();
-    let first = OwnedVulkanChat::launch(&root, &token).await?;
-    let first_listener =
-        loopback_listener(first.http.router.pid(), first.http.router.address().port())?;
+    // The callable must survive complete shutdown of the launch executor.
+    let launch_root = root.clone();
+    let first = Arc::new(
+        tokio::task::spawn_blocking(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(OwnedVulkanChat::launch(
+                    &launch_root,
+                    &CancellationToken::new(),
+                ))
+        })
+        .await??,
+    );
+    let first_listener = loopback_listener(
+        first.session.http.router.pid(),
+        first.session.http.router.address().port(),
+    )?;
     cancel(&first, true)
         .await
         .context("same-attempt cancellation and drain")?;
@@ -151,20 +246,33 @@ async fn private_pinned_owned_vulkan_chat_proof() -> Result<()> {
         .await
         .context("same-owner unpaused chat")?;
     ensure!(answer.contains("1."));
-    let old = first.resident.lock().await.as_ref().unwrap().child.clone();
-    retire(&first, false).await?;
+    let old = first
+        .session
+        .resident
+        .lock()
+        .await
+        .as_ref()
+        .unwrap()
+        .child
+        .clone();
     eprintln!(
-        "Vulkan: cancelled output discarded, same-attempt terminal released the claim, unpaused same-owner chat independently completed, exact tree retired"
+        "Vulkan: launch executor gone; logical cancel drained and an unpaused same-owner chat independently completed"
+    );
+    retire(&first, false, retire_with_caller_loss(&first))
+        .await
+        .context("retirement concurrent with a possibly-sent exchange and caller executor loss")?;
+    eprintln!(
+        "Vulkan: armed caller runtime gone; retirement waited through drain, queued and new calls rejected, exact tree retired"
     );
 
     let replacement = OwnedVulkanChat::launch(&root, &token).await?;
     let next_listener = loopback_listener(
-        replacement.http.router.pid(),
-        replacement.http.router.address().port(),
+        replacement.session.http.router.pid(),
+        replacement.session.http.router.address().port(),
     )?;
     ensure!(first_listener != next_listener);
     let error = old
-        .check_ready(&replacement.http)
+        .check_ready(&replacement.session.http)
         .await
         .expect_err("replacement inherited old readiness");
     ensure!(error.to_string() == "not the attested Vulkan owner");
@@ -178,6 +286,7 @@ async fn private_pinned_owned_vulkan_chat_proof() -> Result<()> {
     ensure!(
         old.process().1
             != replacement
+                .session
                 .resident
                 .lock()
                 .await
@@ -194,7 +303,7 @@ async fn private_pinned_owned_vulkan_chat_proof() -> Result<()> {
     cancel(&replacement, false)
         .await
         .context("lost terminal after first text")?;
-    retire(&replacement, true).await?;
+    retire(&replacement, true, replacement.retire()).await?;
     eprintln!("Vulkan: timed-out drain fenced the exact exchange until confirmed tree retirement");
     Ok(())
 }
