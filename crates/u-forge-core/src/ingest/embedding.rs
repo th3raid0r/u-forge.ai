@@ -626,6 +626,8 @@ pub async fn build_hq_embed_queue_with_connection(
 
 #[cfg(test)]
 mod tests {
+    mod projection;
+
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
