@@ -209,6 +209,10 @@ impl SearchPanel {
     pub(crate) fn set_queues(&mut self, queue: Option<InferenceQueue>, hq: Option<InferenceQueue>) {
         self.inference_queue = queue;
         self.hq_queue = hq;
+        self.refresh_semantic_lane();
+    }
+
+    pub(crate) fn refresh_semantic_lane(&mut self) {
         self.compatible_semantic_lane = self.resolve_compatible_semantic_lane();
     }
 

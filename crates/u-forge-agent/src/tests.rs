@@ -110,6 +110,17 @@ impl EmbeddingProvider for CountingEmbeddingProvider {
         EmbeddingProviderType::Lemonade
     }
 
+    fn embedding_space(&self) -> Option<u_forge_core::EmbeddingSpace> {
+        Some(u_forge_core::EmbeddingSpace {
+            model: "agent-edge-test".into(),
+            checkpoint_revision: "fixture:v1".into(),
+            preprocessing: "text-length:v1".into(),
+            output_transform: "fixture:f32".into(),
+            implementation: "agent-edge-test:v1".into(),
+            dimensions: 768,
+        })
+    }
+
     fn model_info(&self) -> Option<EmbeddingModelInfo> {
         Some(EmbeddingModelInfo {
             name: "agent-edge-test".to_string(),

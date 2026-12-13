@@ -119,8 +119,8 @@ key TEXT PRIMARY KEY, value TEXT NOT NULL
 Holds `chunks_vec_dims` and `chunks_vec_hq_dims`. The first open records the
 configured lane widths; subsequent opens return `EmbeddingDimensionMismatch`
 if either configured width differs from the stored value. Keep the original
-widths or rebuild the database to change them. Model fingerprint checks are
-separate: equal widths alone do not make existing vectors reusable.
+widths or rebuild the database to change them. Vector-space identity is separate:
+equal widths alone do not make existing vectors reusable.
 
 ### Storage Design Notes
 
@@ -260,7 +260,7 @@ config, token)` is the full response/cancellation boundary:
    when `alpha == 0.0` or the compatible lane is unavailable.
 3. **Semantic ANN** — query `chunks_vec` (standard) and `chunks_vec_hq` (HQ)
    independently. A lane is skipped if embedding was skipped/failed or its
-   provider fingerprint does not match stored vectors.
+   verified embedding space does not match the stored identity.
 4. **RRF merge** — Reciprocal Rank Fusion (`score = weight / (k + rank)`,
    k=60). Deduplicates by `chunk_id` and sums contributions from all requested
    paths. Chunks found through multiple paths naturally outscore single-path
@@ -283,10 +283,40 @@ the operation instead of becoming a degraded response. The older
 
 The standard and high-quality vector spaces are independently configured and incompatible — do not mix model families within a lane. The standard lane is the required baseline; the optional HQ lane is populated only after standard coverage is complete. Their configured dimensions are recorded in `schema_metadata`; changing either dimension requires rebuilding the database and is rejected at open time (`EmbeddingDimensionMismatch`) rather than silently corrupting the vector index.
 
-Each lane also records its sorted embedding-provider fingerprint on first use.
-Populated legacy lanes without identity and lanes whose provider set changed
-are excluded from semantic search until re-indexed; hybrid search degrades to
-FTS5 instead of querying incompatible vectors.
+Each lane binds an `EmbeddingSpace` on its first committed vector write.
+The versioned record covers the checkpoint and revision (including
+quantization), text processing, pooling/normalization, proven execution
+profile, and dimensions. Queue order, worker count, scheduling weights, and
+process IDs do not participate. All workers that can dispatch or steal a
+persisted lane job must provide the same verified space. A sole known space
+can still run if unverified workers are dropped from its cohort; distinct
+known spaces do not implicitly elect a winner.
+
+Both batch publication and ANN recheck the lane under a SQLite transaction.
+Readiness checks and query embeddings never bind an empty lane. An explicit
+same-width reset reserves the replacement space and changes a generation
+marker, fencing results still in flight, including from the same space.
+
+A legacy model-name/width fingerprint, even for one model, cannot establish
+the artifact or processing profile that produced stored vectors. Missing,
+malformed, legacy, and ambiguous populated lanes are left untouched and
+unavailable for ANN and embedding writes. Hybrid search can still use FTS5.
+Restore the original verified model revision and settings if the space is
+known, or use **Rebuild Index** with a verified same-width model to explicitly
+replace derivable vectors. Do not run older binaries against a world using
+typed space metadata; downgrading does not establish compatibility.
+
+The current Lemonade evidence implementation covers supported single-file
+CPU llama.cpp GGUF profiles in the owned Linux runtime. It checks live
+resident process identity, the mapped artifact and executable bytes, and the
+effective arguments. PID/port changes alone do not cause a new space; changed
+artifact or runtime/profile evidence does. Unsupported profiles, FLM, GPU
+variants and external endpoints do not assert a persisted space. There are no
+approved cross-backend or cross-quantization pairs. The live EmbeddingGemma
+fixture checks same-profile batch versus query retrieval after a process
+restart (cosine distance within `1e-5`; distractor separated by `>0.01`).
+Approving another variant requires reproducible checkpoint/profile evidence
+and fixed vector and retrieval fixtures with explicit tolerances.
 
 ---
 

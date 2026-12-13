@@ -716,8 +716,24 @@ impl AppView {
                     cx.notify();
                     return;
                 };
+                if target == u_forge_core::EmbeddingTarget::HighQuality
+                    && !this.state.inference_queue.as_ref().and_then(|queue| queue.embedding_space())
+                        .is_some_and(|standard| this.state.graph.check_embedding_space(
+                            u_forge_core::EmbeddingTarget::Standard, standard
+                        ).is_ok())
+                {
+                    this.state.embedding_status = Some("Restore a compatible standard embedding model before rebuilding the high-quality index.".into());
+                    cx.notify();
+                    return;
+                }
                 match this.state.graph.reset_embedding_space(target, space) {
-                    Ok(()) => this.run_embedding_plan(EmbeddingPlan::embed_all(), cx),
+                    Ok(()) => {
+                        this.search_panel.update(cx, |panel, cx| {
+                            panel.refresh_semantic_lane();
+                            cx.notify();
+                        });
+                        this.run_embedding_plan(EmbeddingPlan::embed_all(), cx);
+                    }
                     Err(error) => {
                         this.state.embedding_status =
                             Some(format!("Could not reset {lane} semantic index: {error:#}"));
@@ -2231,6 +2247,20 @@ impl AppView {
         }
         let graph = self.state.graph.clone();
         let tokio_rt = self.state.tokio_rt.clone();
+        let Some(space) = queue.embedding_space() else {
+            self.state.embedding_status = Some(
+                "Semantic indexing requires a verified standard embedding model. Check Settings or use keyword search.".into()
+            );
+            cx.notify();
+            return;
+        };
+        if let Err(error) =
+            graph.check_embedding_space(u_forge_core::EmbeddingTarget::Standard, space)
+        {
+            self.state.embedding_status = Some(format!("Semantic indexing unavailable: {error}"));
+            cx.notify();
+            return;
+        }
 
         let plan_kind = plan.kind();
         match plan.has_pending_work(

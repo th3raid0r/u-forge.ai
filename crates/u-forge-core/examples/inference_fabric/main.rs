@@ -490,7 +490,9 @@ async fn embedding(
     trace: &Trace,
 ) -> Result<(BuiltProvider, usize, f64)> {
     let start = Instant::now();
-    let inner = LemonadeProvider::from_connection(connection.clone(), &model.id).await?;
+    let inner =
+        LemonadeProvider::from_connection_for_lane(connection.clone(), &model.id, &model.options())
+            .await?;
     let elapsed = ms(start, Instant::now());
     let dims = inner.dimensions()?;
     Ok((
@@ -545,6 +547,15 @@ async fn backfill(
                 .build(),
         ]
     };
+    ensure!(
+        queues.iter().all(|queue| queue.embedding_space().is_some())
+            && queues
+                .iter()
+                .map(|queue| queue.embedding_worker_count())
+                .sum::<usize>()
+                == models.len(),
+        "benchmark routes do not all have verified embedding spaces for the requested index layout"
+    );
     let graphs = (0..queues.len())
         .map(|i| corpus((i..config.chunks).step_by(queues.len()), dims))
         .collect::<Result<Vec<_>>>()?;

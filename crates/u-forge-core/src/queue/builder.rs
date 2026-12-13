@@ -1,6 +1,6 @@
 //! [`InferenceQueueBuilder`] — register providers and spawn background tasks.
 
-use std::sync::{Arc, atomic::AtomicU64};
+use std::sync::Arc;
 
 use tracing::{debug, warn};
 
@@ -12,7 +12,7 @@ use crate::lemonade::{CoordinatedChatProvider, LemonadeTtsProvider, RerankProvid
 
 use super::dispatch::InferenceQueue;
 use super::jobs::{
-    EmbedJob, GenerateJob, GenerateStreamJob, RerankJob, SynthesizeJob, TranscribeJob, WorkQueue,
+    GenerateJob, GenerateStreamJob, RerankJob, SynthesizeJob, TranscribeJob, WorkQueue,
 };
 use super::telemetry::QueueMetrics;
 use super::weighted::WeightedEmbedDispatcher;
@@ -24,8 +24,8 @@ use super::workers::{
 /// Collected information for a single embedding worker, deferred until the
 /// dispatcher is fully built and wrapped in an `Arc`.
 struct EmbedWorkerSpec {
-    queue: Arc<WorkQueue<EmbedJob>>,
-    ewma_us: Arc<AtomicU64>,
+    weight: u32,
+    space: Option<EmbeddingSpace>,
     provider: Arc<dyn EmbeddingProvider>,
     name: String,
 }
@@ -60,7 +60,6 @@ struct ProviderCounts {
 }
 
 struct RegistrationState {
-    embed_dispatcher: WeightedEmbedDispatcher,
     embed_specs: Vec<EmbedWorkerSpec>,
     counts: ProviderCounts,
 }
@@ -74,7 +73,6 @@ struct RegistrationOutput {
 impl RegistrationState {
     fn new() -> Self {
         Self {
-            embed_dispatcher: WeightedEmbedDispatcher::new(),
             embed_specs: Vec::new(),
             counts: ProviderCounts::default(),
         }
@@ -115,15 +113,15 @@ impl RegistrationState {
         weight: u32,
         provider: Arc<dyn EmbeddingProvider>,
     ) {
-        let (queue, ewma_us) = self.embed_dispatcher.add_worker(weight, &name);
-        debug!(%name, weight, "Registered embedding worker");
+        let space = provider.embedding_space().filter(|space| {
+            space.is_valid() && provider.dimensions().ok() == Some(space.dimensions)
+        });
         self.embed_specs.push(EmbedWorkerSpec {
-            queue,
-            ewma_us,
+            weight,
+            space,
             provider,
             name,
         });
-        self.counts.embedding += 1;
     }
 
     fn register_transcription(
@@ -183,34 +181,48 @@ impl RegistrationState {
         self.counts.reranking += 1;
     }
 
-    fn finish(self) -> RegistrationOutput {
-        // Dispatch (including steals and retries) may execute on any registered
-        // worker. An unverified or different worker invalidates lane eligibility,
-        // not the ability to use this queue for ad-hoc inference.
-        let mut spaces = self.embed_specs.iter().map(|spec| {
-            spec.provider.embedding_space().filter(|space| {
-                space.is_valid() && spec.provider.dimensions().ok() == Some(space.dimensions)
+    fn finish(mut self) -> RegistrationOutput {
+        // Without proof, workers remain usable for ad-hoc inference only. If
+        // we have one evidenced space, exclude every unidentified worker from
+        // its worker/steal set rather than jeopardize semantic retrieval.
+        // Distinct proven spaces do not elect a winner here: the lane is
+        // unavailable until a compatible cohort is selected.
+        let embedding_space = self
+            .embed_specs
+            .iter()
+            .find_map(|spec| spec.space.as_ref())
+            .filter(|first| {
+                self.embed_specs
+                    .iter()
+                    .filter_map(|spec| spec.space.as_ref())
+                    .all(|space| space == *first)
             })
-        });
-        let embedding_space = spaces
-            .next()
-            .flatten()
-            .filter(|first| spaces.all(|candidate| candidate.as_ref() == Some(first)))
+            .cloned()
             .map(Arc::new);
-        let embed_dispatcher = Arc::new(self.embed_dispatcher);
-
-        for spec in self.embed_specs {
+        if embedding_space.is_some() {
+            self.embed_specs.retain(|spec| {
+                if spec.space.is_none() {
+                    warn!(worker = %spec.name, "Excluding worker without proof from the verified embedding cohort");
+                }
+                spec.space.is_some()
+            });
+        }
+        self.counts.embedding = self.embed_specs.len();
+        let mut embed_dispatcher = WeightedEmbedDispatcher::new();
+        let workers = self
+            .embed_specs
+            .into_iter()
+            .map(|spec| {
+                let (queue, ewma_us) = embed_dispatcher.add_worker(spec.weight, &spec.name);
+                (spec, queue, ewma_us)
+            })
+            .collect::<Vec<_>>();
+        let embed_dispatcher = Arc::new(embed_dispatcher);
+        for (spec, queue, ewma_us) in workers {
             let dispatcher = Arc::clone(&embed_dispatcher);
             debug!(name = %spec.name, "Spawning embed worker");
             tokio::spawn(async move {
-                run_embed_worker(
-                    spec.queue,
-                    spec.provider,
-                    spec.name,
-                    spec.ewma_us,
-                    dispatcher,
-                )
-                .await;
+                run_embed_worker(queue, spec.provider, spec.name, ewma_us, dispatcher).await;
             });
         }
 

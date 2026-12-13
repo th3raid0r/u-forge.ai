@@ -666,7 +666,17 @@ mod tests {
     struct LateEmbeddingProvider {
         started: Arc<Semaphore>,
         release: Arc<Semaphore>,
-        cancellation: CancellationToken,
+        cancellation: Option<CancellationToken>,
+    }
+
+    impl LateEmbeddingProvider {
+        async fn wait_for_release(&self) {
+            self.started.add_permits(1);
+            self.release.acquire().await.unwrap().forget();
+            if let Some(token) = &self.cancellation {
+                token.supersede();
+            }
+        }
     }
 
     struct CountingEmbeddingProvider {
@@ -744,13 +754,16 @@ mod tests {
     #[async_trait]
     impl EmbeddingProvider for LateEmbeddingProvider {
         async fn embed(&self, _text: &str) -> anyhow::Result<Vec<f32>> {
-            unreachable!("backfill must use the batch endpoint")
+            assert!(
+                self.cancellation.is_none(),
+                "backfill must use the batch endpoint"
+            );
+            self.wait_for_release().await;
+            Ok(vec![1.0; EMBEDDING_DIMENSIONS])
         }
 
         async fn embed_batch(&self, texts: Vec<String>) -> anyhow::Result<Vec<Vec<f32>>> {
-            self.started.add_permits(1);
-            self.release.acquire().await.unwrap().forget();
-            self.cancellation.supersede();
+            self.wait_for_release().await;
             Ok(vec![vec![1.0; EMBEDDING_DIMENSIONS]; texts.len()])
         }
 
@@ -1064,7 +1077,7 @@ mod tests {
                 provider: ProviderSlot::Embedding(Arc::new(LateEmbeddingProvider {
                     started: started.clone(),
                     release: release.clone(),
-                    cancellation: cancellation.clone(),
+                    cancellation: Some(cancellation.clone()),
                 })),
                 weight: 100,
             })
@@ -1100,6 +1113,85 @@ mod tests {
             (1, 0, 1)
         );
         assert_eq!(graph.get_stats().unwrap().embedded_count, 0);
+    }
+
+    #[tokio::test]
+    async fn lane_change_during_backfill_and_search_preserves_the_new_space_and_fts() {
+        use crate::{HybridSearchConfig, SearchStageStatus, search_hybrid_response};
+
+        let (graph, _tmp) = make_graph();
+        let node = ObjectBuilder::location("Harbor".into())
+            .add_to_graph(&graph)
+            .unwrap();
+        let old_chunk = graph
+            .add_text_chunk(node, "Harbor beside a reef".into(), ChunkType::Description)
+            .unwrap()[0];
+        graph
+            .add_text_chunk(node, "Harbor logs".into(), ChunkType::UserNote)
+            .unwrap();
+        let started = Arc::new(Semaphore::new(0));
+        let release = Arc::new(Semaphore::new(0));
+        let queue = || {
+            InferenceQueueBuilder::new()
+                .with_provider(BuiltProvider {
+                    name: "delayed fixture".into(),
+                    capability: Capability::Embedding,
+                    provider: ProviderSlot::Embedding(Arc::new(LateEmbeddingProvider {
+                        started: started.clone(),
+                        release: release.clone(),
+                        cancellation: None,
+                    })),
+                    weight: 10,
+                })
+                .build()
+        };
+        let (search_queue, ingest_queue) = (queue(), queue());
+        let space = search_queue.embedding_space().unwrap();
+        let changed = crate::EmbeddingSpace {
+            checkpoint_revision: "replacement".into(),
+            ..space.clone()
+        };
+        let mut vector = vec![0.0; EMBEDDING_DIMENSIONS];
+        vector[0] = 1.0;
+        graph
+            .upsert_chunk_embedding(space, old_chunk, &vector)
+            .unwrap();
+        let config = HybridSearchConfig {
+            rerank: false,
+            ..Default::default()
+        };
+        let change_index = async {
+            tokio::time::timeout(std::time::Duration::from_secs(2), started.acquire_many(2))
+                .await
+                .unwrap()
+                .unwrap()
+                .forget();
+            graph
+                .reset_embedding_space(EmbeddingTarget::Standard, &changed)
+                .unwrap();
+            graph
+                .upsert_chunk_embedding(&changed, old_chunk, &vector)
+                .unwrap();
+            release.add_permits(2);
+        };
+        let (search, backfill, ()) = tokio::join!(
+            search_hybrid_response(&graph, &search_queue, None, "reef", &config),
+            embed_all_chunks(&graph, &ingest_queue, EmbeddingTarget::Standard),
+            change_index,
+        );
+        let search = search.unwrap();
+        assert_eq!(search.outcomes.fts.status, SearchStageStatus::Applied);
+        assert_eq!(
+            search.outcomes.standard_semantic.status,
+            SearchStageStatus::Unavailable
+        );
+        assert!(!search.results.is_empty());
+        let backfill = backfill.unwrap();
+        assert_eq!((backfill.stored, backfill.skipped), (0, 1));
+        let results = graph.search_chunks_semantic(&changed, &vector, 5).unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].0, old_chunk);
+        assert!(results[0].3.abs() < 1e-6);
     }
 
     #[tokio::test]

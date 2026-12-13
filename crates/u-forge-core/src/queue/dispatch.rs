@@ -896,13 +896,17 @@ mod tests {
         ]);
         assert_eq!(one.embedding_space(), Some(&space));
         assert_eq!(two.embedding_space(), one.embedding_space());
-        for rejected in [Some(other), None] {
-            let mixed = build(vec![
-                ("same name", Some(space.clone())),
-                ("same name", rejected),
-            ]);
-            assert!(mixed.embedding_space().is_none());
-        }
+        let mixed = build(vec![
+            ("same name", Some(space.clone())),
+            ("same name", Some(other)),
+        ]);
+        assert!(mixed.embedding_space().is_none());
+        let fallback = build(vec![
+            ("unverified preferred target", None),
+            ("verified", Some(space)),
+        ]);
+        assert_eq!(fallback.embedding_worker_count(), 1);
+        assert_eq!(fallback.embedding_space(), one.embedding_space());
     }
 
     #[tokio::test]
