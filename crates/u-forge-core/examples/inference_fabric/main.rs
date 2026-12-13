@@ -526,6 +526,12 @@ impl PreflightFailure {
             reason,
         }
     }
+
+    fn redact<T, E>(self, result: Result<T, E>) -> Result<T> {
+        // Both backfill and paired search display the full error chain.
+        // Replace the cause rather than adding public context to it.
+        result.map_err(|_| anyhow::Error::msg(self))
+    }
 }
 
 impl std::fmt::Display for PreflightFailure {
@@ -564,24 +570,20 @@ async fn embedding_preflight(
     trace: &Trace,
 ) -> Result<PreparedEmbedding> {
     let fail = |reason| PreflightFailure::for_route(route_name, reason);
-    let load = model
-        .load(connection)
-        .await
-        .context(fail("embedding_load_failed"))?;
+    let load = fail("embedding_load_failed").redact(model.load(connection).await)?;
     let start = Instant::now();
-    let inner =
+    let inner = fail("embedding_probe_failed").redact(
         LemonadeProvider::from_connection_for_lane(connection.clone(), &model.id, &model.options())
-            .await
-            .context(fail("embedding_probe_failed"))?;
+            .await,
+    )?;
     let probe = ms(start, Instant::now());
-    let dims = inner.dimensions().context(fail("embedding_probe_failed"))?;
+    let dims = fail("embedding_probe_failed").redact(inner.dimensions())?;
     ensure!(
         inner.embedding_space().is_some(),
         fail("embedding_space_unverified")
     );
-    let resident = snapshot(connection, &[model])
-        .await
-        .context(fail("embedding_profile_not_confirmed"))?;
+    let resident =
+        fail("embedding_profile_not_confirmed").redact(snapshot(connection, &[model]).await)?;
     Ok(PreparedEmbedding {
         provider: BuiltProvider {
             name: model.id.clone(),
@@ -1038,8 +1040,15 @@ mod tests {
 
     #[test]
     fn preflight_record_names_the_failed_route_but_does_not_expose_runtime_errors() {
-        let raw = anyhow::anyhow!("private runtime URL, argv, response and path");
-        let error = raw.context(PreflightFailure::for_route("cpu", "embedding_probe_failed"));
+        let raw = anyhow::anyhow!("http://private-runtime.invalid/v1: private response body");
+        let error = PreflightFailure::for_route("cpu", "embedding_probe_failed")
+            .redact(Err::<(), _>(raw))
+            .unwrap_err();
+        assert_eq!(
+            format!("{error:#}"),
+            "embedding preflight for cpu: embedding_probe_failed"
+        );
+        assert_eq!(error.chain().count(), 1);
         assert_eq!(
             failed_sample(&error, "backfill_failed_see_stderr"),
             json!({"status": "failed", "stage": "preflight", "route": "cpu", "reason": "embedding_probe_failed"})

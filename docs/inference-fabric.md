@@ -51,6 +51,11 @@ mechanics, not for speed, memory bandwidth, or energy claims.
    `ubatch_size` (physical token microbatch, defaulting to `ctx`). Omitted
    overrides other than microbatch leave the pinned engine defaults alone.
    None of these settings changes the 32-input application request batch.
+   For older copied llama.cpp configs, the previous runner implicitly used
+   `threads_batch = threads`, `batch_size = ctx`, and `ubatch_size = ctx`.
+   Set those values explicitly on each llama.cpp embedding, chat, or rerank
+   entry to reproduce its old launch profile. The attestation gate still
+   applies; treat changed arguments as a separate cohort.
    Verify explicit GPU device identifiers against the pinned backend's
    `--list-devices` and inventory the memory domains and actual offload; a
    backend name, device string or client RPC overlap is not proof of independent
