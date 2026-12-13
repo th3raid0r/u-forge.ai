@@ -113,6 +113,21 @@ impl Model {
         }
     }
 
+    fn expected_health_args(&self, runtime: Option<&str>, model_type: &str) -> Option<String> {
+        let mut args = self.options().llamacpp_args?;
+        if self.parallel.is_none()
+            && self.backend == "cpu"
+            && self.backend_version == "b12973"
+            && runtime == Some("2026.50.10")
+            && model_type == "embedding"
+        {
+            // The pinned runtime appends one engine slot to embedding loads
+            // without an override. Confirm that exact effective profile.
+            args.push_str(" --parallel 1");
+        }
+        Some(args)
+    }
+
     fn validate(&self) -> Result<()> {
         ensure!(
             !self.artifact.is_empty()
@@ -398,7 +413,8 @@ async fn snapshot(connection: &Connection, models: &[&Model]) -> Result<Vec<Resi
                 model.id
             );
             if model.recipe == "llamacpp" {
-                let opts = model.options();
+                let expected_args =
+                    model.expected_health_args(health.version.as_deref(), &loaded.model_type);
                 if let Some(ref device) = model.device {
                     ensure!(
                         loaded
@@ -420,7 +436,7 @@ async fn snapshot(connection: &Connection, models: &[&Model]) -> Result<Vec<Resi
                             .recipe_options
                             .get("llamacpp_args")
                             .and_then(Value::as_str)
-                            == opts.llamacpp_args.as_deref(),
+                            == expected_args.as_deref(),
                     "load options not confirmed for {}",
                     model.id
                 );
@@ -982,6 +998,16 @@ mod tests {
                 llamacpp_args: Some("--ubatch-size 2048".into()),
                 ..Default::default()
             }
+        );
+        assert_eq!(
+            cpu.expected_health_args(Some(&config.runtime_version), "embedding")
+                .as_deref(),
+            Some("--ubatch-size 2048 --parallel 1")
+        );
+        assert_eq!(
+            cpu.expected_health_args(Some(&config.runtime_version), "chat")
+                .as_deref(),
+            Some("--ubatch-size 2048")
         );
         assert_eq!(BATCH, 32);
     }

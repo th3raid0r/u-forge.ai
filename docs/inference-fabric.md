@@ -43,8 +43,10 @@ mechanics, not for speed, memory bandwidth, or energy claims.
    It does not change the machine's settings. Keep the packaged backend defaults
    and per-model recipe files fixed. The CPU fixture uses the same `/load`
    profile as the owned production attestation test: CPU, context 2048, and
-   the context-derived `--ubatch-size 2048`. Optional overrides are separate:
-   `threads` (engine threads), `threads_batch` (batch-processing threads),
+   the context-derived `--ubatch-size 2048`. The pinned runtime appends
+   `--parallel 1` to that profile, which the runner confirms in `/health`.
+   Optional overrides are separate: `threads` (engine threads),
+   `threads_batch` (batch-processing threads),
    `parallel` (engine slots), `batch_size` (logical token batch) and
    `ubatch_size` (physical token microbatch, defaulting to `ctx`). Omitted
    overrides other than microbatch leave the pinned engine defaults alone.
