@@ -123,6 +123,35 @@
     }
   },
   {
+    "adapter": "ordinary_alias_target",
+    "method": "GET",
+    "path": "aliases",
+    "prefixes": "Internal",
+    "request_format": "Raw",
+    "error_format": "Plain",
+    "responses": {
+      "Json": {
+        "type": "object",
+        "required": ["aliases"],
+        "properties": {
+          "aliases": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["alias","target","downloaded","recipe"],
+              "properties": {
+                "alias": {"type":"string"},
+                "target": {"type":"string"},
+                "downloaded": {"type":"boolean"},
+                "recipe": {"type":"string"}
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  {
     "adapter": "LoadRequest / load_chat_acknowledged",
     "method": "POST",
     "path": "load",

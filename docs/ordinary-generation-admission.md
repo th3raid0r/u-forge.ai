@@ -34,9 +34,18 @@ and model-correlated refusals (missing or unsupported model, pinned capacity,
 residency conflict or explicit pre-start refusal) fail activation without
 claiming the slot or fencing later work. A status, error code or partial body
 alone is not evidence of refusal. Generic load failures remain uncertain.
-Streaming requires
-an ordered final choice, `[DONE]` and clean response-body end. The pinned proxy
-can append one duplicate canonical marker when the original was split. Neither
+
+For a concrete picker profile not listed by name in health, read the pin's
+`GET /internal/aliases` mapping with the management client. Keep the selected
+ID on the request. A different load acknowledgement must name the mapped
+target and match the selected recipe and checkpoint. Health reuse, slot
+ownership and later unload use the target, not the alias. An unavailable
+mapping (including on an external server without admin access) does not
+authorize a different name. Matching weights alone never prove an alias.
+
+Streaming requires an ordered final choice, `[DONE]` and clean response-body
+end. The pinned proxy can append one duplicate canonical marker when the
+original was split. Neither
 Rig's final logical delta nor dropping a stream is settlement. The compatibility
 GPU guards still model the existing device-facing behavior; they are not
 quiescence evidence. Retire them only after all integrated callers demonstrate

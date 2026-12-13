@@ -12,7 +12,7 @@ use crate::{
 
 use super::{
     LemonadeConnection, LemonadeHealth, LemonadeHttpClient, LoadedModelEntry, ModelLoadOptions,
-    load::{LoadRequest, OrdinaryLoad},
+    load::{LoadRequest, OrdinaryLoad, ordinary_alias_target},
     serving_admission::{
         ServingAdmission,
         transport::{ServiceSession, WireOutcome},
@@ -243,29 +243,40 @@ impl LemonadeRuntime {
         session: &ServiceSession,
         cancellation: &CancellationToken,
     ) -> Result<(bool, Option<String>)> {
-        let (key, load_options) = profile.loaded_key_and_options()?;
-
-        let (live_matches, degraded_authority) =
-            match LemonadeHealth::fetch_with_connection(self.connection.clone()).await {
-                Ok(health) => {
-                    // Another client may already have evicted the slot.
-                    // Missing health, unlike observed absence, cannot retire it.
-                    let mut active = self.active.lock().expect("runtime state mutex poisoned");
-                    if active
-                        .as_ref()
-                        .is_some_and(|slot| !health.is_model_loaded(&slot.model_id))
-                    {
-                        *active = None;
-                    }
-                    (health_matches(&health.all_models_loaded, &key), None)
+        let (mut key, load_options) = profile.loaded_key_and_options()?;
+        let client = LemonadeHttpClient::from_connection(self.connection.clone());
+        let live = LemonadeHealth::fetch_with_connection(self.connection.clone()).await;
+        // Keep the selected name on the wire. Only the loaded slot uses the
+        // verified target; refresh this evidence on each alias activation.
+        if key.checkpoint.is_some()
+            && !key.recipe.is_empty()
+            && !live
+                .as_ref()
+                .is_ok_and(|health| health.is_model_loaded(&key.model_id))
+            && let Some(target) = ordinary_alias_target(&client, &key.model_id, &key.recipe).await
+        {
+            key.model_id = target;
+        }
+        let (live_matches, degraded_authority) = match live {
+            Ok(health) => {
+                // Another client may already have evicted the slot.
+                // Missing health, unlike observed absence, cannot retire it.
+                let mut active = self.active.lock().expect("runtime state mutex poisoned");
+                if active
+                    .as_ref()
+                    .is_some_and(|slot| !health.is_model_loaded(&slot.model_id))
+                {
+                    *active = None;
                 }
-                Err(error) => (
-                    false,
-                    Some(format!(
-                        "health unavailable; profile was explicitly loaded: {error:#}"
-                    )),
-                ),
-            };
+                (health_matches(&health.all_models_loaded, &key), None)
+            }
+            Err(error) => (
+                false,
+                Some(format!(
+                    "health unavailable; profile was explicitly loaded: {error:#}"
+                )),
+            ),
+        };
 
         // A runtime represents one feature's model slot. Release the model
         // previously owned by that slot before activating a different model so
@@ -280,7 +291,7 @@ impl LemonadeRuntime {
             .filter(|active| active.model_id != key.model_id)
             .map(|active| active.model_id.clone());
         if let Some(previous_model) = previous_model {
-            let client = LemonadeHttpClient::from_connection(self.connection.clone());
+            let client = client.clone();
             let model = previous_model.clone();
             let runtime = self.clone();
             session
@@ -303,14 +314,13 @@ impl LemonadeRuntime {
         if live_matches {
             *self.active.lock().expect("runtime state mutex poisoned") = Some(key);
         } else {
-            let client = LemonadeHttpClient::from_connection(self.connection.clone());
             let model = profile.model_id.clone();
             let recipe = profile.recipe.clone();
             let runtime = self.clone();
             session
                 .exchange(cancellation, move |_| async move {
                     let body = LoadRequest::for_recipe(&model, &recipe, &load_options);
-                    match body.post_ordinary(&client).await {
+                    match body.post_ordinary(&client, &key).await {
                         Ok(OrdinaryLoad::Acknowledged) => {
                             // Acknowledgement during drain still owns the slot.
                             *runtime.active.lock().expect("runtime state mutex poisoned") =
@@ -551,7 +561,7 @@ mod tests {
                                 "llamacpp_backend": request_body["llamacpp_backend"],
                             }
                         }));
-                        serde_json::json!({"status":"success"})
+                        serde_json::json!({"status":"success","model_name":model_name})
                     } else if path == "/v1/unload" {
                         let request_body: serde_json::Value =
                             serde_json::from_slice(&request[header_end..]).unwrap();

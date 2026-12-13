@@ -456,6 +456,11 @@ impl LemonadeHttpClient {
             .send()
             .await
             .with_context(|| format!("GET {url} failed"))?;
+        // Internal metadata can establish the canonical owner of a loaded slot.
+        anyhow::ensure!(
+            response.url() == &reqwest::Url::parse(&url)?,
+            "redirected Lemonade management response"
+        );
         parse_json_response(response, "GET", &url).await
     }
 

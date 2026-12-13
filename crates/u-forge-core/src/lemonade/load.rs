@@ -174,23 +174,75 @@ impl<'a> LoadRequest<'a> {
     }
 }
 
+/// /models lists aliases as copies. Check the pin's explicit mapping rather
+/// than inferring identity from a shared checkpoint or the load reply itself.
+/// Unavailable metadata leaves the exact-name contract in force.
+pub(super) async fn ordinary_alias_target(
+    client: &LemonadeHttpClient,
+    name: &str,
+    recipe: &str,
+) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Aliases {
+        aliases: Vec<Alias>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Alias {
+        alias: String,
+        target: String,
+        recipe: String,
+        downloaded: bool,
+    }
+    let listing: Aliases = client.get_admin_json("/aliases").await.ok()?;
+    let mut current = name;
+    // AliasManager allows up to ten hops. Intermediate aliases need not
+    // themselves be registry entries; only the terminal row reports the model.
+    for _ in 0..10 {
+        let mut rows = listing.aliases.iter().filter(|row| row.alias == current);
+        let row = rows.next()?;
+        if rows.next().is_some() || row.target.trim().is_empty() {
+            return None;
+        }
+        current = &row.target;
+        if !listing.aliases.iter().any(|other| other.alias == current) {
+            return (row.downloaded && row.recipe == recipe).then(|| row.target.clone());
+        }
+    }
+    None
+}
+
 pub(super) enum OrdinaryLoad {
     Acknowledged,
     Refused(String),
 }
 
 impl LoadRequest<'_> {
-    pub(super) async fn post_ordinary(&self, client: &LemonadeHttpClient) -> Result<OrdinaryLoad> {
+    pub(super) async fn post_ordinary(
+        &self,
+        client: &LemonadeHttpClient,
+        expected: &super::runtime::LoadedProfileKey,
+    ) -> Result<OrdinaryLoad> {
         let (response, url) = client.post_model_load_response(self).await?;
         let status = response.status();
         if status.is_success() {
-            let ack: serde_json::Value = response.json().await?;
+            anyhow::ensure!(response.url() == &reqwest::Url::parse(&url)?);
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Acknowledgement {
+                status: String,
+                model_name: String,
+                recipe: Option<String>,
+                checkpoint: Option<String>,
+            }
+            let ack: Acknowledgement = response.json().await?;
             anyhow::ensure!(
-                ack["status"] == "success"
-                    && ack.get("error").is_none()
-                    && ack
-                        .get("model_name")
-                        .is_none_or(|name| name == self.model_name),
+                ack.status == "success"
+                    && ack.model_name == expected.model_id
+                    && (self.model_name == expected.model_id
+                        || (ack.recipe.as_deref() == Some(&expected.recipe)
+                            && expected.checkpoint.is_some()
+                            && ack.checkpoint == expected.checkpoint)),
                 "Lemonade did not acknowledge the requested profile change"
             );
             return Ok(OrdinaryLoad::Acknowledged);
@@ -199,7 +251,7 @@ impl LoadRequest<'_> {
         validate_load_refusal(
             response,
             &url,
-            self.model_name,
+            &expected.model_id,
             self.llamacpp_args.is_some(),
         )
         .await
