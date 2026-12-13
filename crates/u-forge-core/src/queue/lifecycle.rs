@@ -50,6 +50,10 @@ pub enum InferenceError {
     WorkerDropped,
     #[error("no {capability} inference provider is registered")]
     CapabilityUnavailable { capability: &'static str },
+    #[error("the inference fabric is busy")]
+    FabricBusy,
+    #[error("inference is unavailable until prior backend work is confirmed quiescent")]
+    FabricUncertain,
 }
 
 impl InferenceError {
@@ -586,6 +590,8 @@ pub(super) fn finish_queue_span<T>(
         Err(InferenceError::ProviderFailed { .. }) => ("provider_failed", None, None),
         Err(InferenceError::WorkerDropped) => ("worker_dropped", None, None),
         Err(InferenceError::CapabilityUnavailable { .. }) => ("unavailable", None, None),
+        Err(InferenceError::FabricBusy) => ("fabric_busy", None, None),
+        Err(InferenceError::FabricUncertain) => ("fabric_uncertain", None, None),
     };
     span.record("outcome", outcome);
     if let Some(point) = cancellation_point {
