@@ -257,6 +257,82 @@ async fn retained_claim_degrades_both_search_callers_once_without_losing_fts() {
     }
 }
 
+#[test]
+fn ordinary_routes_retire_before_first_poll_even_without_a_receiver() {
+    use crate::lemonade::{BuiltProvider, LemonadeRerankProvider, ProviderSlot};
+    let _guard = SHARED_OWNER_TEST.blocking_lock();
+    let driver = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let service = driver.block_on(Service::new());
+    let embedding = driver.block_on(service.embedding("standard"));
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let queue = {
+        let _entered = executor.enter();
+        InferenceQueueBuilder::new()
+            .with_provider(embedding)
+            .with_provider(BuiltProvider {
+                name: "rank".into(),
+                capability: Capability::Reranking,
+                weight: 1,
+                provider: ProviderSlot::Rerank(Arc::new(LemonadeRerankProvider::from_connection(
+                    service.connection(),
+                    "rank",
+                ))),
+            })
+            .build()
+    };
+    let superseded = queue.submit_embed("obsolete");
+    superseded.supersede();
+    let (abandoned, receiver) = queue
+        .submit_rerank("term", vec!["doc".into()], None)
+        .into_parts();
+    drop(receiver);
+    let mut batch = Box::pin(queue.embed_many(vec!["tail".into()]));
+    driver.block_on(async {
+        // Another parallel test may hold the shared bulk slot until it completes.
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            std::future::poll_fn(|cx| {
+                assert!(batch.as_mut().poll(cx).is_pending());
+                if queue.stats().counters.submitted == 3 {
+                    std::task::Poll::Ready(())
+                } else {
+                    std::task::Poll::Pending
+                }
+            }),
+        )
+        .await
+        .unwrap();
+    });
+    // The queue and receivers outlive their executor, which never ran.
+    drop(executor);
+    let retired = queue.stats().counters;
+    assert!(matches!(
+        driver.block_on(superseded),
+        Err(InferenceError::Superseded)
+    ));
+    assert!(matches!(
+        driver.block_on(batch),
+        Err(InferenceError::WorkerDropped)
+    ));
+    assert!(abandoned.is_cancelled());
+    assert_eq!(
+        retired,
+        QueueCounters {
+            submitted: 3,
+            worker_dropped: 1,
+            cancelled_pending: 2,
+            superseded: 1,
+            ..Default::default()
+        }
+    );
+    assert_eq!(queue.stats().counters, retired);
+}
+
 #[tokio::test]
 async fn pending_rerank_cancellation_and_input_limits_do_not_reach_service() {
     let _guard = SHARED_OWNER_TEST.lock().await;

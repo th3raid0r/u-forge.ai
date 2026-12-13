@@ -47,9 +47,39 @@ impl<T> Route<T> {
     }
 }
 
+type Response<T> = tokio::sync::oneshot::Sender<super::InferenceResult<T>>;
+
+/// A runtime may drop a spawned task without ever polling it. Until the
+/// first poll transfers ownership to OneShotReporter, retire it as pending.
+struct Pending<T> {
+    job: Option<(JobContext, Response<T>)>,
+    capability: &'static str,
+}
+
+impl<T> Pending<T> {
+    fn new(context: JobContext, response: Response<T>, capability: &'static str) -> Self {
+        Self {
+            job: Some((context, response)),
+            capability,
+        }
+    }
+
+    fn into_parts(mut self) -> (JobContext, Response<T>) {
+        self.job.take().expect("pending job is consumed only once")
+    }
+}
+
+impl<T> Drop for Pending<T> {
+    fn drop(&mut self) {
+        if let Some((context, response)) = self.job.take() {
+            OneShotReporter::retire_pending(context, response, self.capability);
+        }
+    }
+}
+
 fn unavailable<T>(
     context: JobContext,
-    response: tokio::sync::oneshot::Sender<super::InferenceResult<T>>,
+    response: Response<T>,
     capability: &'static str,
     error: InferenceError,
 ) {
@@ -87,7 +117,9 @@ impl Route<LemonadeProvider> {
                 let Ok(permit) = demand.try_acquire() else {
                     return unavailable(context, response, "embedding", InferenceError::FabricBusy);
                 };
+                let pending = Pending::new(context, response, "embedding");
                 self.executor.spawn(async move {
+                    let (context, response) = pending.into_parts();
                     execute_service_embedding(
                         context,
                         response,
@@ -105,8 +137,10 @@ impl Route<LemonadeProvider> {
                 response,
             } => {
                 // JobContext already owns bulk demand, including in backoff.
+                let pending = Pending::new(context, response, "embedding");
                 self.executor.spawn(async move {
                     let bytes = texts.iter().map(String::len).sum();
+                    let (context, response) = pending.into_parts();
                     execute_service_embedding(
                         context,
                         response,
@@ -148,7 +182,9 @@ impl Route<LemonadeRerankProvider> {
             return unavailable(context, response, "reranking", InferenceError::FabricBusy);
         };
         let provider = self.provider.clone();
+        let pending = Pending::new(context, response, "reranking");
         self.executor.spawn(async move {
+            let (context, response) = pending.into_parts();
             let Some(mut reporter) =
                 OneShotReporter::begin(context, response, "reranking", "Lemonade", false)
             else {
