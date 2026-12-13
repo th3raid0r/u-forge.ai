@@ -499,10 +499,13 @@ pub async fn embed_all_chunks_with_cancellation(
     };
 
     let total = chunks_to_embed.len();
-    let texts: Vec<String> = chunks_to_embed.iter().map(|c| c.content.clone()).collect();
+    fn clone_content(chunk: &crate::TextChunk) -> String {
+        chunk.content.clone()
+    }
+    let texts = chunks_to_embed.iter().map(clone_content);
 
     match queue
-        .embed_backfill_with_cancellation(texts, cancellation.clone())
+        .embed_bulk_with_cancellation(texts, cancellation.clone())
         .await
     {
         Err(_) if cancellation.is_cancelled() => Err(cancellation.error().into()),

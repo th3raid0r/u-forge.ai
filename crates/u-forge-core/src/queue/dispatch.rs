@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use anyhow::anyhow;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Semaphore, SemaphorePermit, mpsc, oneshot};
 use tracing::instrument;
 
 use crate::ai::embeddings::EmbeddingSpace;
@@ -25,6 +25,25 @@ use super::weighted::WeightedEmbedDispatcher;
 /// On a 1,024-chunk Lemonade CPU fixture, throughput plateaued around 16–32
 /// inputs. Use 32 to halve the request count again without doubling payloads to 64.
 const BACKFILL_BATCH_SIZE: usize = 32;
+
+// Lemonade exposes only a server-exclusive fabric claim; neither recipe slots
+// nor endpoint aliases prove independent capacity. Until routing can prove
+// disjoint compatible pools, all bulk producers share a single submission slot,
+// across standard/HQ queues and rebuilds. Unknown adapters get the same bound.
+// This does not govern interactive jobs or establish backend quiescence.
+static BULK_EMBEDDING_DEMAND: Semaphore = Semaphore::const_new(1);
+
+async fn acquire_bulk_embedding_demand(
+    cancellation: &CancellationToken,
+) -> InferenceResult<SemaphorePermit<'static>> {
+    tokio::select! {
+        biased;
+        _ = cancellation.cancelled() => Err(cancellation.error()),
+        permit = BULK_EMBEDDING_DEMAND.acquire() => {
+            Ok(permit.expect("the bulk embedding demand semaphore is never closed"))
+        }
+    }
+}
 
 // ── Public queue state exposed via QueueStats ─────────────────────────────────
 
@@ -111,14 +130,27 @@ impl InferenceQueue {
         text: impl Into<String>,
         cancellation: CancellationToken,
     ) -> InferenceJob<Vec<f32>> {
+        self.submit_embed_job(text, cancellation, None)
+    }
+
+    fn submit_embed_job(
+        &self,
+        text: impl Into<String>,
+        cancellation: CancellationToken,
+        bulk_demand: Option<SemaphorePermit<'static>>,
+    ) -> InferenceJob<Vec<f32>> {
         let span = tracing::Span::current();
         let t0 = std::time::Instant::now();
         let job = submit_one_shot(
-            self.embedding_workers > 0,
+            self.has_embedding(),
             "embedding",
             cancellation,
             Arc::clone(&self.metrics),
             |context, response| {
+                let context = match bulk_demand {
+                    Some(demand) => context.with_bulk_embedding_demand(demand),
+                    None => context,
+                };
                 let text = text.into();
                 span.record("text_len", text.len());
                 span.record("pending_jobs", self.embed_dispatcher.pending());
@@ -144,13 +176,13 @@ impl InferenceQueue {
     }
 
     /// Embed multiple texts as individual jobs, returning results in input order.
-    /// At most `(embedding_workers * 2).max(4)` jobs are in flight.
+    /// Uses the conservative shared bulk demand bound, not the worker count.
     pub async fn embed_many(&self, texts: Vec<String>) -> InferenceResult<Vec<Vec<f32>>> {
         self.embed_many_with_cancellation(texts, CancellationToken::new())
             .await
     }
 
-    /// Embed a bounded fan-out under one parent cancellation token.
+    /// Embed texts under one parent token, with bounded bulk submissions.
     pub async fn embed_many_with_cancellation(
         &self,
         texts: Vec<String>,
@@ -162,57 +194,50 @@ impl InferenceQueue {
             });
         }
 
-        use futures::{StreamExt, TryStreamExt};
-        let concurrency = (self.embedding_workers * 2).max(4);
-        futures::stream::iter(texts)
-            .map(|text| {
-                let q = self.clone();
-                let cancellation = cancellation.clone();
-                async move { q.submit_embed_with_cancellation(text, cancellation).await }
-            })
-            .buffered(concurrency)
-            .try_collect()
-            .await
+        let mut vectors = Vec::with_capacity(texts.len());
+        for text in texts {
+            let demand = acquire_bulk_embedding_demand(&cancellation).await?;
+            vectors.push(
+                self.submit_embed_job(text, cancellation.clone(), Some(demand))
+                    .await?,
+            );
+        }
+        cancellation.check_cancelled()?;
+        Ok(vectors)
     }
 
-    /// Backfills submit bounded provider batches rather than individual texts.
-    /// Keep the lane-wide result ordered and fail the sweep on any failed batch.
-    pub(crate) async fn embed_backfill_with_cancellation(
+    /// Submit ordered provider batches under the shared bulk demand bound.
+    /// Take only the next batch from the caller's snapshot. A partial tail is
+    /// still bulk work, and any failed batch discards the lane-wide result.
+    pub(crate) async fn embed_bulk_with_cancellation(
         &self,
-        texts: Vec<String>,
+        texts: impl Iterator<Item = String>,
         cancellation: CancellationToken,
     ) -> InferenceResult<Vec<Vec<f32>>> {
-        use futures::{StreamExt, TryStreamExt};
-
-        let mut texts = texts.into_iter();
-        let batches = std::iter::from_fn(|| {
-            let batch: Vec<_> = texts.by_ref().take(BACKFILL_BATCH_SIZE).collect();
-            (!batch.is_empty()).then_some(batch)
-        });
-        let ordered: Vec<Vec<Vec<f32>>> = futures::stream::iter(batches)
-            .map(|texts| async {
-                cancellation.check_cancelled()?;
-                submit_one_shot(
-                    self.has_embedding(),
-                    "embedding",
-                    cancellation.clone(),
-                    Arc::clone(&self.metrics),
-                    |context, response| EmbedJob::Batch {
-                        context: context.isolate_receiver_drop(),
-                        texts,
-                        response,
-                    },
-                    |job| {
-                        self.embed_dispatcher.submit(job);
-                    },
-                )
-                .await
-            })
-            .buffered((self.embedding_workers * 2).max(4))
-            .try_collect()
+        let mut vectors = Vec::with_capacity(texts.size_hint().0);
+        let mut texts = texts.peekable();
+        while texts.peek().is_some() {
+            let demand = acquire_bulk_embedding_demand(&cancellation).await?;
+            let texts = texts.by_ref().take(BACKFILL_BATCH_SIZE).collect();
+            let batch = submit_one_shot(
+                self.has_embedding(),
+                "embedding",
+                cancellation.clone(),
+                Arc::clone(&self.metrics),
+                |context, response| EmbedJob::Batch {
+                    context: context.with_bulk_embedding_demand(demand),
+                    texts,
+                    response,
+                },
+                |job| {
+                    self.embed_dispatcher.submit(job);
+                },
+            )
             .await?;
+            vectors.extend(batch);
+        }
         cancellation.check_cancelled()?;
-        Ok(ordered.into_iter().flatten().collect())
+        Ok(vectors)
     }
 
     /// Submit an audio transcription request and await the result.
@@ -591,7 +616,6 @@ mod tests {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
-    use std::time::Duration;
 
     use anyhow::Result;
     use tokio::sync::Semaphore;
@@ -1033,34 +1057,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_backfill_cancels_queued_siblings_without_cancelling_the_parent() {
+    async fn failed_backfill_never_submits_the_next_batch_or_cancels_the_parent() {
         let queue = build_embedding_queue(Arc::new(FailingEmbeddingProvider {
             calls: Arc::new(AtomicUsize::new(0)),
             started: Arc::new(Semaphore::new(0)),
         }));
         let cancellation = CancellationToken::new();
         let result = queue
-            .embed_backfill_with_cancellation(
-                vec!["fixture".into(); BACKFILL_BATCH_SIZE * 5],
+            .embed_bulk_with_cancellation(
+                std::iter::repeat_n("fixture".to_owned(), BACKFILL_BATCH_SIZE * 5),
                 cancellation.clone(),
             )
             .await;
         assert!(matches!(result, Err(InferenceError::ProviderFailed { .. })));
-        tokio::time::timeout(Duration::from_secs(1), async {
-            loop {
-                let counters = queue.stats().counters;
-                if counters.provider_failed + counters.cancelled_active + counters.cancelled_pending
-                    == counters.submitted
-                {
-                    assert_eq!(counters.provider_failed, 1);
-                    assert_eq!(counters.submitted, 4, "fan-out must be bounded");
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("accepted jobs must all report a terminal outcome");
+        let counters = queue.stats().counters;
+        assert_eq!(counters.submitted, 1);
+        assert_eq!(counters.provider_failed, 1);
+        assert_eq!(counters.retries, 2);
         assert!(!cancellation.is_cancelled());
     }
 

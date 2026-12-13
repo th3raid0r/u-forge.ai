@@ -8,7 +8,7 @@ use std::sync::{
 use std::time::Instant;
 
 use parking_lot::Mutex;
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::sync::{Notify, SemaphorePermit, mpsc, oneshot};
 
 use crate::lemonade::{
     ChatCompletionResponse, ChatRequest, KokoroVoice, RerankDocument, StreamToken,
@@ -24,7 +24,7 @@ pub(super) struct JobContext {
     pub(super) cancellation: CancellationToken,
     pub(super) enqueued_at: Instant,
     pub(super) metrics: Arc<QueueMetrics>,
-    isolate_receiver_drop: bool,
+    bulk_embedding_demand: Option<SemaphorePermit<'static>>,
 }
 
 impl JobContext {
@@ -35,18 +35,20 @@ impl JobContext {
             cancellation,
             enqueued_at: Instant::now(),
             metrics,
-            isolate_receiver_drop: false,
+            bulk_embedding_demand: None,
         }
     }
 
-    /// A failed backfill batch drops its siblings without cancelling the parent.
-    pub(super) fn isolate_receiver_drop(mut self) -> Self {
-        self.isolate_receiver_drop = true;
+    /// Count this submission until the worker retires it, not just until the
+    /// producer stops awaiting it. This is local demand, not a backend lease.
+    pub(super) fn with_bulk_embedding_demand(mut self, demand: SemaphorePermit<'static>) -> Self {
+        self.bulk_embedding_demand = Some(demand);
         self
     }
 
     pub(super) fn on_receiver_drop(&self) -> InferenceError {
-        if !self.isolate_receiver_drop {
+        // A bulk job can be abandoned without cancelling its parent's token.
+        if self.bulk_embedding_demand.is_none() {
             self.cancellation.cancel();
         }
         self.cancellation.error()
