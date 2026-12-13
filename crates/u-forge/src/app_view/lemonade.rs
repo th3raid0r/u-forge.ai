@@ -448,13 +448,8 @@ fn picker_provider(
 }
 
 impl AppView {
-    /// Asynchronously discover Lemonade Server and build the InferenceQueue + ChatProvider.
-    /// FTS5 search works immediately even if this fails.
-    pub(crate) fn do_refresh_lemonade_setup(
-        &mut self,
-        activate_if_complete: bool,
-        cx: &mut Context<Self>,
-    ) {
+    /// Read-only: a recheck cannot switch the running generation.
+    pub(crate) fn do_refresh_lemonade_setup(&mut self, cx: &mut Context<Self>) {
         let Some(connection) = self.state.lemonade_connection.clone() else {
             self.setup_panel.update(cx, |panel, cx| {
                 panel.set_busy(
@@ -486,10 +481,10 @@ impl AppView {
             this.update(cx, |view, cx| match result {
                 Ok((catalog, downloads)) => {
                     let catalog = view.publish_catalog(catalog, cx);
-                    let mut complete = false;
+
                     view.setup_panel.update(cx, |panel, cx| {
                         panel.refresh_catalog(&catalog);
-                        complete = panel.is_complete();
+                        let complete = panel.is_complete();
                         let status = match downloads {
                             Ok(value) => {
                                 panel.set_downloads(&value);
@@ -509,9 +504,6 @@ impl AppView {
                         panel.set_busy(false, status);
                         cx.notify();
                     });
-                    if activate_if_complete && complete {
-                        view.do_init_lemonade(cx);
-                    }
                 }
                 Err(error) => view.setup_panel.update(cx, |panel, cx| {
                     panel.set_busy(false, format!("Setup refresh failed: {error}"));
@@ -760,7 +752,7 @@ impl AppView {
         let tokio_rt = self.state.tokio_rt.clone();
         let events = self.state.management_events.clone();
         let management_lock = self.state.management_lock.clone();
-        let (embedding_ready_tx, _embedding_ready_rx) = tokio::sync::oneshot::channel();
+
         self.setup_panel.update(cx, |panel, cx| {
             panel.set_busy(true, "Starting server-owned provisioning jobs…");
             cx.notify();
@@ -779,7 +771,6 @@ impl AppView {
                         request,
                         events,
                         management_lock,
-                        embedding_ready_tx,
                     ))
                 })
                 .await;
@@ -1077,13 +1068,14 @@ impl AppView {
                 cx.notify();
             });
         }
-        let mut setup = SetupPanel::new(
-            metadata.connection.ownership(),
-            &metadata.catalog,
-            &self.state.app_config,
-        )
-        .with_schema_loaded(self.state.schema_loaded)
-        .with_startup_timeline(self.startup.clone());
+        let profile = self.settings_view.as_ref().map_or_else(
+            || self.saved_settings().clone(),
+            |s| s.read(cx).candidate(self.saved_settings(), true),
+        );
+        let mut setup =
+            SetupPanel::new(metadata.connection.ownership(), &metadata.catalog, &profile)
+                .with_schema_loaded(self.state.schema_loaded)
+                .with_startup_timeline(self.startup.clone());
         match metadata.downloads {
             Ok(downloads) => {
                 setup.set_downloads(&downloads);
@@ -1198,7 +1190,7 @@ impl AppView {
         if has_embedding {
             self.run_embedding_plan(true, cx);
         }
-        self.sync_world_setup_readiness(cx);
+
         self.startup.milestone(StartupMilestone::StartupReady);
         cx.notify();
         if self
@@ -1232,7 +1224,6 @@ async fn provision_lemonade(
     request: SetupRequested,
     events: tokio::sync::broadcast::Sender<ManagementProgressEvent>,
     management_lock: Arc<tokio::sync::Mutex<()>>,
-    embedding_ready: tokio::sync::oneshot::Sender<()>,
 ) -> anyhow::Result<(LemonadeServerCatalog, serde_json::Value, String)> {
     let roles = SetupRoles::from_config(&config, connection.ownership());
     let mut session = SetupSession::start(
@@ -1260,12 +1251,9 @@ async fn provision_lemonade(
         SetupRole::Reranking => 3,
         SetupRole::Chat => 4,
     });
-    let readiness_index = components
-        .iter()
-        .rposition(|component| component.is_embedding());
-    let mut embedding_ready = Some(embedding_ready);
+
     let mut skipped_reranker = false;
-    for (index, component) in components.iter().enumerate() {
+    for component in &components {
         let backend = component_backend(component, &config, &session.catalog);
         if matches!(backend, ComponentBackend::UnavailableGpu) {
             skipped_reranker = true;
@@ -1305,11 +1293,6 @@ async fn provision_lemonade(
         if session.pull_component(component, false).await? {
             request.chat_model.validate(&session.catalog)?;
             jobs_started += 1;
-        }
-        if Some(index) == readiness_index
-            && let Some(sender) = embedding_ready.take()
-        {
-            let _ = sender.send(());
         }
     }
 

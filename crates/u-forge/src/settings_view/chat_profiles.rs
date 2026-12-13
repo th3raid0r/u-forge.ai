@@ -244,13 +244,13 @@ impl SettingsView {
     fn choice_row(
         &self,
         id: String,
-        label: String,
+
         profile: Option<&ChatProfile>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let device = profile.map_or(ChatDevice::Auto, ChatProfile::device);
         let previous = pin(&self.draft.chat, &device).map(str::to_owned);
-        let mut description = label;
+        let mut description = String::new();
         let action = if let Some(profile) = profile {
             description.push_str(&format!(
                 "{} · {}",
@@ -264,9 +264,10 @@ impl SettingsView {
                 "Pin model"
             }
         } else if let Some(old) = &previous {
-            description.push_str(&format!(" · clears GPU pin {old}"));
+            description.push_str(&format!("Auto · clears GPU pin {old}"));
             "Clear GPU pin"
         } else {
+            description.push_str("Auto · keep CPU and NPU pins");
             "Use Auto"
         };
         let profile = profile.cloned();
@@ -443,56 +444,39 @@ impl SettingsView {
             section =
                 section.child("No confirmed models. Recheck installed engines and downloads.");
         } else {
-            for (mode, id, label) in [
-                (Performance, "chat-performance", "Performance"),
-                (PowerSaver, "chat-saver", "Power saver"),
-            ] {
-                section = if let Some(profile) = profiles.recommend(mode, chat) {
-                    section.child(self.choice_row(
-                        id.into(),
-                        format!("{label} suggestion: "),
-                        Some(profile),
-                        cx,
-                    ))
-                } else {
-                    section.child(
-                        "Power saver: no eligible NPU or CPU model. GPU models are excluded.",
-                    )
-                };
+            const VISIBLE: usize = 3;
+            let count = if self.chooser.expanded {
+                usize::MAX
+            } else {
+                VISIBLE
+            };
+            for (index, profile) in profiles.choices().iter().take(count).enumerate() {
+                section = section.child(self.choice_row(
+                    format!("chat-model-{index}"),
+                    Some(profile),
+                    cx,
+                ));
             }
-            section = section.child(
-                div().debug_selector(|| "chat-exact".into()).child(
-                    Button::new(
-                        "chat-exact",
-                        if self.chooser.expanded {
-                            "Hide models"
-                        } else {
-                            "Choose a specific model"
-                        },
-                    )
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.chooser.expanded = !view.chooser.expanded;
-                        cx.notify();
-                    })),
-                ),
-            );
-            if self.chooser.expanded {
-                for (index, profile) in profiles.choices().iter().enumerate() {
-                    section = section.child(self.choice_row(
-                        format!("chat-model-{index}"),
-                        String::new(),
-                        Some(profile),
-                        cx,
-                    ));
-                }
+            if profiles.choices().len() > VISIBLE {
+                section = section.child(
+                    div().debug_selector(|| "chat-exact".into()).child(
+                        Button::new(
+                            "chat-exact",
+                            if self.chooser.expanded {
+                                "Fewer models"
+                            } else {
+                                "All models"
+                            },
+                        )
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.chooser.expanded = !view.chooser.expanded;
+                            cx.notify();
+                        })),
+                    ),
+                );
             }
         }
-        section = section.child(self.choice_row(
-            "chat-auto".into(),
-            "Auto · keeps CPU and NPU pins".into(),
-            None,
-            cx,
-        ));
+        section = section.child(self.choice_row("chat-auto".into(), None, cx));
         if !self.chooser.matches_saved(chat) || !self.chooser.applied.is_empty() {
             section = section.child(Button::new("undo-chat", "Undo profile changes").on_click(
                 cx.listener(|view, _, _, cx| {

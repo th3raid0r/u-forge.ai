@@ -200,7 +200,7 @@ fn legacy_missing_selection_does_not_diagnose_missing_eligible_targets() {
         Some(DispatchBlocked::LegacyNoSelection)
     );
     let lines = status_lines(&control.status(), None).join(" ");
-    assert!(lines.contains("Legacy has no eligible selection"));
+    assert!(lines.contains("no eligible selection"));
     assert!(!lines.contains("no eligible target"));
     assert!(!lines.contains("Selected route:"));
 }

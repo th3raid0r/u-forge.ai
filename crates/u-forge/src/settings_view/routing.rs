@@ -144,10 +144,10 @@ fn status_lines(status: &RoutingStatus, saved_mode: Option<RoutingMode>) -> Vec<
                 }
             }
             ActiveRoute::LegacyPerDispatch => {
-                lines.push("Legacy chooses an eligible worker for each dispatch.".into());
+                lines.push("No fixed route selected.".into());
             }
             ActiveRoute::LegacyNoSelection => {
-                lines.push("Route unavailable: Legacy has no eligible selection.".into());
+                lines.push("Route unavailable: no eligible selection.".into());
             }
             ActiveRoute::NoEligibleRoute => {
                 lines.push("Route unavailable: no eligible target for this operation.".into());

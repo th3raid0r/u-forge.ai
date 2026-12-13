@@ -27,7 +27,7 @@ fn graph_only_settings_offer_no_model_and_auto_explicitly_clears_only_gpu(cx: &m
     });
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
-    for id in ["chat-saver", "chat-performance", "chat-exact"] {
+    for id in ["chat-model-0", "chat-exact"] {
         assert!(cx.debug_bounds(id).is_none());
     }
     click(cx, "chat-auto");
@@ -118,7 +118,7 @@ fn preview_apply_and_save_reopen_the_exact_preference(cx: &mut TestAppContext) {
     let path = temp.path().join("u-forge.toml");
     let server = FakeLemonade::configured();
     let (app, settings, cx) = open(cx, &server, &path);
-    click(cx, "chat-exact");
+    assert!(cx.debug_bounds("chat-exact").is_none());
     assert!(!settings.read_with(cx, |s, _| s.is_dirty()));
     click(cx, "chat-model-0");
     settings.read_with(cx, |view, cx| {
@@ -156,7 +156,7 @@ fn recovered_inventory_uses_first_startup_policy_for_preview_and_save(cx: &mut T
     let server = FakeLemonade::configured();
     server.respond("/v1/system-info", None);
     let (app, settings, cx) = open_existing(cx, &server, &path);
-    assert!(cx.debug_bounds("chat-exact").is_none());
+    assert!(cx.debug_bounds("chat-model-0").is_none());
     let before = std::fs::read(&path).unwrap();
     let recover = |cpu_state| {
         server.respond(
@@ -184,7 +184,7 @@ fn recovered_inventory_uses_first_startup_policy_for_preview_and_save(cx: &mut T
         view.sync_hardware_profile(&changed, &catalog, cx);
         assert!(!view.draft.lemonade.hardware_profile_initialized);
     });
-    click(cx, "chat-saver");
+    click(cx, "chat-model-1");
     settings.update(cx, |view, cx| {
         let catalog = view.chooser.catalog.clone().unwrap();
         let saved = view.chooser.saved.clone();
@@ -227,8 +227,8 @@ fn recovered_inventory_uses_first_startup_policy_for_preview_and_save(cx: &mut T
             ChatDevice::Cpu
         );
     });
-    assert!(cx.debug_bounds("chat-saver").is_none());
-    assert!(cx.debug_bounds("chat-performance").is_some());
+    assert!(cx.debug_bounds("chat-model-1").is_none());
+    assert!(cx.debug_bounds("chat-model-0").is_some());
     click(cx, "settings-save");
     assert!(settings.read_with(cx, |view, _| view.is_dirty()
         && view.status.as_deref().unwrap().contains("expired")));
@@ -325,9 +325,9 @@ fn reapplying_the_saved_choice_cannot_block_unrelated_edits(cx: &mut TestAppCont
     let path = temp.path().join("u-forge.toml");
     let server = FakeLemonade::configured();
     let (app, settings, cx) = open(cx, &server, &path);
-    click(cx, "chat-saver");
+    click(cx, "chat-model-0");
     click(cx, "settings-save");
-    click(cx, "chat-saver");
+    click(cx, "chat-model-0");
     assert!(settings.read_with(cx, |s, _| s.chooser.applied.is_empty()));
     cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
     settings.update(cx, |view, cx| {
@@ -353,7 +353,7 @@ fn stale_save_and_close_save_leave_draft_open_until_refresh(cx: &mut TestAppCont
     let server = FakeLemonade::configured();
     let (app, settings, cx) = open(cx, &server, &path);
     let before = std::fs::read(&path).unwrap();
-    click(cx, "chat-saver");
+    click(cx, "chat-model-0");
     app.update(cx, |app, _| {
         app.state
             .lemonade_catalog
@@ -389,7 +389,7 @@ fn refresh_publishes_removed_models_after_settings_closes(cx: &mut TestAppContex
     let path = temp.path().join("u-forge.toml");
     let server = FakeLemonade::configured();
     let (app, settings, cx) = open(cx, &server, &path);
-    assert!(cx.debug_bounds("chat-saver").is_some());
+    assert!(cx.debug_bounds("chat-model-0").is_some());
     server.respond("/v1/models", Some(serde_json::json!({"data": []})));
 
     // Start the real discovery subscription, but close the clean tab before
@@ -412,7 +412,7 @@ fn refresh_publishes_removed_models_after_settings_closes(cx: &mut TestAppContex
             .models
             .is_empty()
     }));
-    assert!(cx.debug_bounds("chat-saver").is_none());
+    assert!(cx.debug_bounds("chat-model-0").is_none());
     assert!(cx.debug_bounds("chat-exact").is_none());
     assert!(settings.read_with(cx, |view, _| view.chooser.refreshing));
 }
@@ -423,7 +423,7 @@ fn late_discovery_cannot_restore_a_removed_chat_model(cx: &mut TestAppContext) {
     let path = temp.path().join("u-forge.toml");
     let server = FakeLemonade::configured();
     let (app, settings, cx) = open(cx, &server, &path);
-    click(cx, "chat-saver");
+    click(cx, "chat-model-0");
     let before = std::fs::read(&path).unwrap();
     // Complete two real observations on the same connection, then deliver
     // them in reverse order as if the first was held up by downloads.
@@ -445,7 +445,7 @@ fn late_discovery_cannot_restore_a_removed_chat_model(cx: &mut TestAppContext) {
         assert!(!effective.models.iter().any(|m| m.labels.contains("chat")));
     });
     cx.run_until_parked();
-    assert!(cx.debug_bounds("chat-saver").is_none());
+    assert!(cx.debug_bounds("chat-model-0").is_none());
     click(cx, "settings-save");
     assert!(settings.read_with(cx, |view, _| view.is_dirty()
         && view.status.as_deref().unwrap().contains("expired")));
@@ -459,7 +459,7 @@ fn staged_profile_keeps_launch_route_until_explicit_reconnect(cx: &mut TestAppCo
     let server = FakeLemonade::configured();
     let (app, settings, cx) = open(cx, &server, &path);
     let panel = app.read_with(cx, |app, _| app.chat_panel.clone());
-    click(cx, "chat-saver");
+    click(cx, "chat-model-0");
     server.fail_models(true);
     settings.update(cx, |_, cx| cx.emit(SettingsSaveRequested));
     // Saving never tears down the running provider.
@@ -507,12 +507,12 @@ fn failed_rediscovery_can_refresh_and_save_without_claiming_activation(cx: &mut 
         cx.notify();
     });
     cx.run_until_parked();
-    assert!(cx.debug_bounds("chat-saver").is_some());
+    assert!(cx.debug_bounds("chat-model-0").is_some());
     click(cx, "refresh-chat-profiles");
-    assert!(cx.debug_bounds("chat-saver").is_none());
+    assert!(cx.debug_bounds("chat-model-0").is_none());
     server.fail_models(false);
     click(cx, "refresh-chat-profiles");
-    click(cx, "chat-saver");
+    click(cx, "chat-model-0");
     assert!(settings.read_with(cx, |view, _| view.is_dirty()));
     click(cx, "settings-save");
     assert!(!settings.read_with(cx, |view, _| view.is_dirty()));
@@ -899,7 +899,7 @@ fn active_run_rejects_profile_save(cx: &mut TestAppContext) {
     let path = temp.path().join("u-forge.toml");
     let server = FakeLemonade::configured();
     let (app, settings, cx) = open(cx, &server, &path);
-    click(cx, "chat-performance");
+    click(cx, "chat-model-0");
     let before = std::fs::read(&path).unwrap();
     let panel = app.read_with(cx, |app, _| app.chat_panel.clone());
     let completion = cx.update(|_, cx| {

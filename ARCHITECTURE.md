@@ -201,9 +201,12 @@ eligible chat profile before activation. `RetrievalPlan` checks lane restriction
 and stored identity before choosing at most one standard probe. Only a
 compatible attested standard queue can be followed by HQ. The ordinary
 desktop uses these queues for indexing, search and Assistant tools. Setup
-does not require downloads for deferred routes. Settings and Setup use the same
-catalog evidence. Manual changes and rollback are saved for the next launch;
-no pending inference settings are published into running queues or reconnects.
+does not require downloads for deferred routes. The Backend Settings tab
+owns profile and service controls; its Setup page projects the backend draft
+and emits edits and explicit management intents. Application Settings shares
+the editor with separate dirty state. Each Save rebases just that tab on the
+latest saved configuration. No pending backend settings are published into
+running queues or reconnects.
 An independent top-level XDG opt-in uses it for isolated native CPU
 direct chat. That startup path owns an offline private runtime and never
 publishes a general connection or Rig agent. A separate explicit
@@ -573,7 +576,7 @@ panel release and application quit cancel and join any still-active producer.
 
 ### File menu and path picker
 
-The File menu exposes Save Changes, Save All, Lemonade AI Setup…, Import
+The File menu exposes Save Changes, Save All, Backend Settings…, Import
 Schema…, Import Data…, Export Data…, Clear Schema, and Clear Data. Availability
 comes from the shared action descriptors rather than menu-local conditions.
 

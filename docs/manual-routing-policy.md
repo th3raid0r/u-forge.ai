@@ -2,11 +2,11 @@
 
 ## Ordinary chat
 
-[Settings → Chat profile](../README.md#choose-a-chat-model) uses the [#114]
-resolver for ordinary Assistant startup, including tool-capable models.
-No opt-in is needed for the original **Legacy** behavior. To opt in outside
-Settings, close the desktop and edit the existing section of
-`$XDG_CONFIG_HOME/u-forge/u-forge.toml` (default `~/.config/u-forge/u-forge.toml`):
+[File → Backend Settings…](../README.md#choose-a-chat-model) uses the [#114]
+resolver for ordinary Assistant startup, including tools. **Performance** is
+the default. To select **Power saver** outside the desktop, close the app
+and edit `$XDG_CONFIG_HOME/u-forge/u-forge.toml` (default
+`~/.config/u-forge/u-forge.toml`):
 
 ```toml
 [chat]
@@ -14,23 +14,21 @@ routing_preference = "power_saver" # or "performance"
 preferred_device = "auto"
 ```
 
-**Rollback:** choose Legacy and save, or remove only `chat.routing_preference`
-with the app closed. Restart. Do not set the **top-level**
-`manual_routing_preference`: that opts into the separate private CPU pilot
-below and takes precedence over ordinary startup.
+To restore Performance, select it and save or remove `chat.routing_preference`
+with the app closed. Restart. The **top-level** `manual_routing_preference`
+is a separate isolated CPU pilot and still takes precedence.
 
 - **Mode vs pin.** A mode ranks eligible profiles again at startup, not on
-  every turn. The two suggestions compare devices independently; pinning one
-  sets a specific device and model, not the mode. The next-launch preview
-  includes your constraints. Auto uses the GPU model pin if present. The
-  **Auto** action explicitly clears it; CPU/NPU pins still influence model
-  choice on their respective devices. Vendor/Vulkan remains independent.
+  every turn. Choosing a model sets a specific device and pin, not the mode.
+  Auto uses the GPU pin if present. **Use Auto** explicitly clears that pin;
+  CPU and NPU pins continue to influence their devices. Vendor/Vulkan is
+  independent of power mode.
 - **Availability vs readiness.** Only downloaded models with confirmed device
   and backend evidence qualify. Refresh expired inventory before saving a
   new selection. With no eligible route, existing manual profiles leave chat
   unavailable, without falling through to an unrestricted picker. Choose a
-  compatible model, use Setup, or roll back. Setup distinguishes the current
-  catalog choice from the model you consent to provision. It won't provision
+  compatible model or use **Service, engines & downloads…**. Setup distinguishes
+  the catalog choice from the model you consent to provision. It won't provision
   a substitute for a missing pin. Recheck expired choices before saving.
   Setup checks the requested registration (ID, recipe and checkpoint) again
   after discovery, even when a different fallback can run. Downloading a
@@ -38,48 +36,28 @@ below and takes precedence over ordinary startup.
   the Assistant selection made at discovery, but a newer catalog can revoke
   it. Lemonade checks the load profile on actual use.
 - **Restart boundary.** Finish or stop active chat before Save. Conflicting
-  saves leave the draft open. Setup edits only its own fields and refuses
-  competing routing, pin or provisioning changes in Legacy and manual modes.
-  While a manual mode is active or staged,
-  inference settings are saved together for the next process, including
-  device/pin edits, Setup changes and rollback. The current Assistant,
-  queues and reconnects retain the launch policy. Further Settings saves
-  replace the pending draft; restart before changing Setup again. There
-  is no hot cutover or speculative warm load. Legacy-only Settings saves
-  retain the original rediscovery path.
-- **Scope.** This selects one ordinary chat profile for both direct and Rig
-  use. Tool use still requires the model's advertised capability. Without a
-  separate retrieval opt-in, indexing, search and reranking can still use a
-  GPU. Speech never follows the chat mode.
+  saves leave the draft open. Backend Settings and its service page share
+  one draft. The application Settings tab saves independently. Provisioning
+  requires explicit action; opening the tab never starts an install. The
+  current Assistant, queues and reconnects retain the launch policy. Further
+  backend saves replace the pending choice. There is no hot cutover.
+- **Scope.** One profile applies to direct chat, Rig, indexing, retrieval and
+  reranking. Tools require model support. Speech is independent.
 
 ## Ordinary indexing and retrieval
 
-**Off by default**, including on profiles that already have a chat mode.
-In **Settings → Chat profile**, select Performance or Power saver, turn on
-**Use chat mode for indexing and retrieval**, save and restart. Alternatively,
-edit the existing XDG profile with the app closed:
-
-```toml
-[chat]
-routing_preference = "power_saver"
-route_retrieval = true
-```
-
-This is one mode, not a second device preference. The same restart boundary
-applies to changes, second saves, Setup and rollback. Setup and Settings reject saves against
-stale inference preferences. **Rollback to chat only** by switching the
-extension off or removing `chat.route_retrieval` and restarting. Selecting
-Legacy in Settings clears both preferences. Without a chat mode the flag is
-inert. Remove the new key before downgrading to a build that predates it.
-The separate native CPU pilot below still takes precedence.
+Existing chat modes now govern retrieval, too. Older `chat.route_retrieval`
+flags, including `false`, have no effect and disappear on the next Settings
+save. Missing mode means Performance. Device constraints, model pins and
+explicit disables remain in effect. A mode change does not reset vectors.
 
 - **Device restrictions come first.** Standard, HQ and reranking keep their
   own llama.cpp device settings. No CPU ↔ GPU substitution. Disabled devices
   stay disabled; a chat pin is not a retrieval pin. Vendor/Vulkan still
   selects the GPU runtime. Existing dispatch weights are retained for
-  compatibility, not interpreted as user intent. If hardware discovery has
-  not initialized an opted-in profile, it keeps the configured restrictions
-  instead of reseeding them. Setup does not require unsupported or deferred
+  compatibility, not interpreted as user intent. Discovery leaves edited
+  hardware tables intact even when first-run initialization was interrupted.
+  Setup does not require unsupported or deferred
   embedding downloads. World import and FTS do not wait for these queues.
 - **A model name is not a vector space.** Only the [owned Linux CPU
   llama.cpp profile](embedding-attestation.md) currently has a live identity
@@ -98,14 +76,14 @@ The separate native CPU pilot below still takes precedence.
   profile and successful activation. Keep HQ enabled to fill only missing
   coverage when a compatible route becomes available. No mode raises the
   residency limit or establishes independent execution slots.
-- **After restart**, see **Settings → Embedding and Retrieval** for the
+- **After restart**, see **Backend Settings** for the
   launch selection, exclusions and deferred HQ coverage at activation.
   Registration is not a guarantee that a future request will run. Best Match
   retains keyword hits even at the semantic-only slider endpoint if the
   selected lanes produce no hits. Words remains available without a service.
   An explicit Meaning-only query still requires a compatible lane.
 
-This opt-in is not a hardware benchmark, a new default or a live handoff.
+Mode selection is not a hardware benchmark or a live handoff.
 Runtime admission, profile reuse and capacity remain service-boundary work;
 the selector is not a scheduler.
 
@@ -222,13 +200,9 @@ compare-and-swap: editors or older binaries that ignore the lock can still
 write between the final comparison and rename. Close the app before manually
 editing the profile; do not delete the sidecar while writers might be using it.
 
-**Remove opt-in on restart** atomically removes the key after the boundary.
-Settings confirms ordinary routing for the next restart separately from the
-admitted CPU route still serving this launch. If qualification failed, close
-the app and remove the key from TOML before restarting. Remove it before
-downgrading to a binary that does not recognize it. Removal preserves unrelated values (including
-pins, lane policies and weights) but can normalize formatting and remove
-comments attached to the key. Without either opt-in, startup uses Legacy.
+To leave the pilot, close the app and remove the top-level
+`manual_routing_preference` from TOML. The next launch uses ordinary routing
+with the saved chat preference, or Performance if omitted.
 
 ### Handoff to the admitted consumer
 

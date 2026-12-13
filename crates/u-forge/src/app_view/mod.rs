@@ -1315,9 +1315,7 @@ impl AppView {
         );
         let setup_recheck = cx.subscribe(
             &setup_panel,
-            |this: &mut Self, _panel, _: &SetupRecheck, cx| {
-                this.do_refresh_lemonade_setup(false, cx)
-            },
+            |this: &mut Self, _panel, _: &SetupRecheck, cx| this.do_refresh_lemonade_setup(cx),
         );
         let setup_backend_install = cx.subscribe(
             &setup_panel,
@@ -1968,19 +1966,6 @@ impl AppView {
         self.import_task = Some(task);
     }
 
-    fn world_import_ready(&self) -> bool {
-        // Import commits authored data and FTS independently of indexing.
-        // A deliberately absent queue must not look like an endless download.
-        true
-    }
-
-    fn sync_world_setup_readiness(&mut self, cx: &mut Context<Self>) {
-        let ready = self.world_import_ready();
-        if let Some(modal) = &self.world_setup {
-            modal.update(cx, |modal, cx| modal.set_embedding_ready(ready, cx));
-        }
-    }
-
     fn open_world_setup(&mut self, cx: &mut Context<Self>) {
         if self.state.schema_loaded || self.world_setup.is_some() {
             return;
@@ -1988,8 +1973,8 @@ impl AppView {
         self.setup_open = false;
         let schema_dir = self.state.schema_dir.to_string_lossy().into_owned();
         let data_file = self.state.data_file.to_string_lossy().into_owned();
-        let ready = self.world_import_ready();
-        let modal = cx.new(|cx| WorldSetupModal::new(&schema_dir, &data_file, ready, cx));
+        // Initial import commits authored data and FTS even with no inference queue.
+        let modal = cx.new(|cx| WorldSetupModal::new(&schema_dir, &data_file, cx));
         let create = cx.subscribe(
             &modal,
             |this: &mut Self, _modal, request: &WorldCreateRequested, cx| {
@@ -2010,10 +1995,6 @@ impl AppView {
     }
 
     fn do_create_world(&mut self, request: WorldCreateRequested, cx: &mut Context<Self>) {
-        if request.data_file.is_some() && !self.world_import_ready() {
-            self.sync_world_setup_readiness(cx);
-            return;
-        }
         let Some(modal) = self.world_setup.clone() else {
             return;
         };

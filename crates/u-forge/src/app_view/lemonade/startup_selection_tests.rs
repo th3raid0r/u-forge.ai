@@ -271,8 +271,10 @@ llamacpp_device = "gpu"
         })),
     );
     let view = server.desktop(&path, cx);
+    let data = tmp.path().join("initial.jsonl");
+    std::fs::write(&data, "{}\n").unwrap();
+    crate::world_setup::WorldSetupModal::request_initial_import(&data, cx);
     view.read_with(cx, |view, _| {
-        assert!(view.world_import_ready());
         let queue = view.state.inference_queue.as_ref().unwrap();
         assert!(!queue.has_embedding() && !queue.has_reranking());
         assert!(view.state.hq_queue.is_none());

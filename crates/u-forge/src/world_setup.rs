@@ -34,7 +34,6 @@ pub(crate) struct WorldSetupModal {
     data_file: Entity<TextFieldView>,
     focus: FocusHandle,
     status: String,
-    embedding_ready: bool,
     busy: bool,
     browse_generation: u64,
     browse_task: Option<Task<()>>,
@@ -51,12 +50,7 @@ impl Focusable for WorldSetupModal {
 }
 
 impl WorldSetupModal {
-    pub(crate) fn new(
-        schema_dir: &str,
-        data_file: &str,
-        embedding_ready: bool,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub(crate) fn new(schema_dir: &str, data_file: &str, cx: &mut Context<Self>) -> Self {
         let schema_dir = cx.new(|cx| {
             let mut field = TextFieldView::new(false, "", cx);
             field.set_content(schema_dir, cx);
@@ -80,7 +74,6 @@ impl WorldSetupModal {
             data_file,
             focus: cx.focus_handle(),
             status: "Choose the schema that defines your world.".to_string(),
-            embedding_ready,
             busy: false,
             browse_generation: 0,
             browse_task: None,
@@ -88,9 +81,20 @@ impl WorldSetupModal {
         }
     }
 
-    pub(crate) fn set_embedding_ready(&mut self, ready: bool, cx: &mut Context<Self>) {
-        self.embedding_ready = ready;
-        cx.notify();
+    #[cfg(test)]
+    pub(crate) fn request_initial_import(
+        data_file: &std::path::Path,
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::AppContext;
+        let modal = cx.new(|cx| Self::new("schema", &data_file.display().to_string(), cx));
+        let mut requests = cx.events::<WorldCreateRequested, _>(&modal);
+        modal.update(cx, |modal, cx| modal.create(cx));
+        cx.run_until_parked();
+        assert_eq!(
+            requests.try_recv().unwrap().data_file.as_deref(),
+            Some(data_file)
+        );
     }
 
     pub(crate) fn set_busy(
@@ -160,17 +164,12 @@ impl WorldSetupModal {
         let schema_dir = PathBuf::from(self.schema_dir.read(cx).content.trim());
         let data_text = self.data_file.read(cx).content.trim().to_string();
         let data_file = (!data_text.is_empty()).then(|| PathBuf::from(data_text));
-        if let Some(path) = &data_file {
-            if !path.is_file() {
-                self.status = format!("Initial data file does not exist: {}", path.display());
-                cx.notify();
-                return;
-            }
-            if !self.embedding_ready {
-                self.status = "Downloading embedding prerequisites…".to_string();
-                cx.notify();
-                return;
-            }
+        if let Some(path) = &data_file
+            && !path.is_file()
+        {
+            self.status = format!("Initial data file does not exist: {}", path.display());
+            cx.notify();
+            return;
         }
         cx.emit(WorldCreateRequested {
             schema_dir,
@@ -188,14 +187,11 @@ impl Render for WorldSetupModal {
         } else {
             self.data_file.clone()
         };
-        let has_data = !self.data_file.read(cx).content.trim().is_empty();
-        let create_blocked = has_data && !self.embedding_ready;
+
         let primary_label = if self.busy {
             "Creating…"
         } else if schema_page {
             "Next"
-        } else if create_blocked {
-            "Downloading prerequisites…"
         } else {
             "Create"
         };
@@ -322,11 +318,7 @@ impl Render for WorldSetupModal {
                                 .child(
                                     div()
                                         .text_xs()
-                                        .text_color(if create_blocked {
-                                            rgba(0xf9e2afff)
-                                        } else {
-                                            rgba(0xa6adc8ff)
-                                        })
+                                        .text_color(rgba(0xa6adc8ff))
                                         .child(self.status.clone()),
                                 ),
                         )
@@ -370,11 +362,7 @@ impl Render for WorldSetupModal {
                                         .px_3()
                                         .flex()
                                         .items_center()
-                                        .bg(if create_blocked {
-                                            rgb(0x585b70)
-                                        } else {
-                                            rgb(0x89b4fa)
-                                        })
+                                        .bg(rgb(0x89b4fa))
                                         .text_color(rgba(0x1e1e2eff))
                                         .rounded(px(4.0))
                                         .cursor_pointer()

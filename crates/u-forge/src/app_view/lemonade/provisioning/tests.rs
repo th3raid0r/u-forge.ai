@@ -378,7 +378,6 @@ async fn manual_setup_never_pulls_a_replacement_checkpoint() {
             request,
             tokio::sync::broadcast::channel(16).0,
             f.lock.clone(),
-            tokio::sync::oneshot::channel().0,
         )
         .await
         .unwrap_err();
@@ -440,7 +439,6 @@ async fn setup_downloads_cpu_chat_and_provisions_only_eligible_gpu_reranking() {
             request,
             tokio::sync::broadcast::channel(16).0,
             f.lock.clone(),
-            tokio::sync::oneshot::channel().0,
         )
         .await
         .unwrap();
@@ -479,7 +477,7 @@ async fn setup_provisions_chat_with_all_embedding_lanes_disabled() {
     let dir = tempfile::tempdir().unwrap();
     let config = chat_only_config(dir.path());
     let standard_device = config.embedding.standard.llamacpp_device;
-    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+
     let (events, _) = tokio::sync::broadcast::channel(16);
     let (catalog, downloads, _) = provision_lemonade(
         f.connection.clone(),
@@ -487,7 +485,6 @@ async fn setup_provisions_chat_with_all_embedding_lanes_disabled() {
         chat_setup_request(false),
         events.clone(),
         f.lock.clone(),
-        ready_tx,
     )
     .await
     .unwrap();
@@ -498,7 +495,7 @@ async fn setup_provisions_chat_with_all_embedding_lanes_disabled() {
     let refreshed = SetupSession::discover(&f.connection).await.unwrap();
     let panel = SetupPanel::new(LemonadeOwnership::Embedded, &refreshed, &config);
     assert!(panel.is_complete(), "chat-only Setup should stay complete");
-    assert!(ready_rx.await.is_err());
+
     // The metadata refresh after Setup must not pull the default CPU embedding either.
     assert!(
         !provision_managed_baseline(
@@ -518,14 +515,13 @@ async fn setup_rejects_requested_hq_without_an_embedding_lane() {
     let f = Fixture::new(LemonadeOwnership::Embedded).await;
     f.state.lock().backend = "installable";
     let dir = tempfile::tempdir().unwrap();
-    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+
     let error = provision_lemonade(
         f.connection.clone(),
         chat_only_config(dir.path()),
         chat_setup_request(true),
         tokio::sync::broadcast::channel(16).0,
         f.lock.clone(),
-        ready_tx,
     )
     .await
     .err()
@@ -536,7 +532,7 @@ async fn setup_rejects_requested_hq_without_an_embedding_lane() {
             .to_string()
             .contains("high-quality embedding device is disabled")
     );
-    assert!(ready_rx.await.is_err());
+
     assert!(f.paths().is_empty());
 }
 
@@ -554,20 +550,19 @@ async fn assert_invalid_hq_request(
     let dir = tempfile::tempdir().unwrap();
     let mut config = chat_only_config(dir.path());
     configure(&mut config);
-    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+
     let result = provision_lemonade(
         f.connection.clone(),
         config,
         chat_setup_request(true),
         tokio::sync::broadcast::channel(16).0,
         f.lock.clone(),
-        ready_tx,
     )
     .await;
 
     let error = result.err().expect("invalid HQ request was accepted");
     assert!(error.to_string().contains(expected), "{error:#}");
-    assert!(ready_rx.await.is_err());
+
     assert!(f.paths().is_empty());
 }
 
@@ -603,22 +598,17 @@ async fn setup_accepts_requested_hq_with_standard_npu_only() {
     let mut config = chat_only_config(dir.path());
     config.embedding.standard.npu_enabled = true;
     config.embedding.high_quality.llamacpp_device = u_forge_core::LlamaCppDevice::Cpu;
-    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+
     provision_lemonade(
         f.connection.clone(),
         config,
         chat_setup_request(true),
         tokio::sync::broadcast::channel(16).0,
         f.lock.clone(),
-        ready_tx,
     )
     .await
     .unwrap();
 
-    assert!(
-        ready_rx.await.is_err(),
-        "deferred standard does not signal readiness"
-    );
     assert_eq!(f.paths(), ["/v1/pull"]);
 }
 
