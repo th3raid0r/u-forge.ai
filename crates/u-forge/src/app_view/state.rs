@@ -383,7 +383,17 @@ mod tests {
     impl EmbeddingProvider for PausedEmbedding {
         async fn embed(&self, text: &str) -> anyhow::Result<Vec<f32>> {
             if text.contains("Newbeacon") {
-                let pause = self.pause_once.lock().take();
+                let pause = {
+                    let mut gate = self.pause_once.lock();
+                    // A closed gate must also reject queue retries.
+                    anyhow::ensure!(
+                        !gate
+                            .as_ref()
+                            .is_some_and(|(_, release)| release.is_closed()),
+                        "fixture provider unavailable"
+                    );
+                    gate.take()
+                };
                 if let Some((started, release)) = pause {
                     started.add_permits(1);
                     release.acquire().await?.forget();
@@ -463,15 +473,7 @@ mod tests {
         graph.update_object(node).unwrap();
     }
 
-    #[tokio::test]
-    async fn saving_during_legacy_rebuild_projects_the_edit_in_the_successor() -> anyhow::Result<()>
-    {
-        let tmp = tempfile::tempdir()?;
-        let graph = KnowledgeGraph::new(tmp.path())?;
-        let id = ObjectBuilder::location("Port".into())
-            .with_description("Newbeacon".into())
-            .add_to_graph(&graph)?;
-        let neighbor = ObjectBuilder::location("Island".into()).add_to_graph(&graph)?;
+    fn gemma_spaces() -> (EmbeddingSpace, EmbeddingSpace) {
         let legacy = EmbeddingSpace {
             model: "ggml-org/embeddinggemma-300M-GGUF".into(),
             checkpoint_revision: format!("gguf:sha256:{}", "a".repeat(64)),
@@ -490,6 +492,53 @@ mod tests {
             implementation: "lemonade:openai-embeddings:standard:v1".into(),
             dimensions: 768,
         };
+        (legacy, standard)
+    }
+
+    #[tokio::test]
+    async fn failed_legacy_sweep_retains_saved_ids_but_drops_deleted_nodes() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let graph = KnowledgeGraph::new(tmp.path())?;
+        let id = ObjectBuilder::location("Newbeacon".into()).add_to_graph(&graph)?;
+        let deleted = ObjectBuilder::location("Gone".into()).add_to_graph(&graph)?;
+        let (legacy, standard) = gemma_spaces();
+        let initial = EmbeddingPlan::rechunk(vec![id])
+            .execute(&graph, &queue_for_space(legacy, None), None, |_| {})
+            .await;
+        assert_eq!(initial.stored, 1);
+        save_name(&graph, id, "Newharborlight");
+        graph.delete_object(deleted)?;
+
+        // Fail the replacement batch at the provider, before publication.
+        let closed = Arc::new(Semaphore::new(0));
+        closed.close();
+        let queue = queue_for_space(
+            standard.clone(),
+            Some((Arc::new(Semaphore::new(0)), closed)),
+        );
+        let mut authority = EmbeddingPlanAuthority::default();
+        authority.enqueue_rechunks(vec![id, deleted]);
+        let plan = authority.start();
+        let generation = plan.generation;
+        let outcome = plan.execute(&graph, &queue, None, true, |_| {}).await;
+        assert_eq!(outcome.stored, 0);
+        assert!(authority.finish(generation));
+        assert_eq!(authority.waiting_rechunks, HashSet::from([id]));
+        assert!(graph.needs_standard_rebuild(&standard)?);
+        assert_eq!(graph.search_chunks_fts("newbeacon", 1)?.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn saving_during_legacy_rebuild_projects_the_edit_in_the_successor() -> anyhow::Result<()>
+    {
+        let tmp = tempfile::tempdir()?;
+        let graph = KnowledgeGraph::new(tmp.path())?;
+        let id = ObjectBuilder::location("Port".into())
+            .with_description("Newbeacon".into())
+            .add_to_graph(&graph)?;
+        let neighbor = ObjectBuilder::location("Island".into()).add_to_graph(&graph)?;
+        let (legacy, standard) = gemma_spaces();
         let initial = EmbeddingPlan::rechunk(vec![id, neighbor])
             .execute(&graph, &queue_for_space(legacy, None), None, |_| {})
             .await;
