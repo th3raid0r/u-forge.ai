@@ -139,6 +139,18 @@ Choose a model and device in its row, or **Auto** to clear the override.
 Enablement is separate. Missing saved choices stay visible until replaced or
 rediscovered. **Refresh** checks choices without installing anything.
 
+Each profile also has two independent settings:
+
+- **Auto chat** defaults to **Recommended**. **Prefer ready** tries a
+  downloaded model with a compatible, installed engine in this mode before
+  acquiring another one. If none qualifies, normal acquisition still applies.
+  It does not override a model or device choice. Auto preview predicts a
+  route; it does not mean the model is loaded or serving.
+- **Background indexing** defaults to **Throughput** (up to 32 texts per
+  request). **Responsive** uses up to 8, giving chat more opportunities to
+  take over between batches. This applies to standard and HQ indexing, not
+  searches. It does not guarantee a shorter wait.
+
 Use a row’s download arrow to cache the model without selecting,
 saving or activating it. A check means downloaded, not necessarily runnable.
 **Recheck** refreshes service inventory and jobs. Install missing engines

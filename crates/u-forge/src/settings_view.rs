@@ -21,6 +21,7 @@ use u_forge_core::routing_activation::{RoutingControl, RoutingPhase};
 
 mod chat_profiles;
 mod routing;
+mod workload;
 
 pub(crate) use chat_profiles::RefreshChatProfiles;
 
@@ -978,6 +979,7 @@ impl Render for SettingsView {
                         s.child(service.read(cx).header(service, &theme))
                     })
                     .child(self.chat_profile_section(&theme, cx))
+                    .child(self.workload_controls(cx))
                     .child(embedding)
                     .when_some(self.retrieval_status.as_ref(), |s, status| {
                         s.child(
