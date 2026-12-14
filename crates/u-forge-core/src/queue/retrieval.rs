@@ -26,6 +26,7 @@ const MAX_DOCUMENT_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Default)]
 pub(super) struct RetrievalRoutes {
+    pub(super) search_admission: crate::config::SearchAdmission,
     pub(super) embedding: Option<Route<LemonadeProvider>>,
     pub(super) rerank: Option<Route<LemonadeRerankProvider>>,
 }
@@ -99,7 +100,7 @@ impl Route<LemonadeProvider> {
                 response,
             } => {
                 let demand = match origin {
-                    EmbeddingOrigin::UserSearch if text.len() > MAX_QUERY_BYTES => {
+                    EmbeddingOrigin::Search(_) if text.len() > MAX_QUERY_BYTES => {
                         return unavailable(
                             context,
                             response,
@@ -109,7 +110,7 @@ impl Route<LemonadeProvider> {
                             },
                         );
                     }
-                    EmbeddingOrigin::UserSearch => &ADMITTED_SEARCH_DEMAND,
+                    EmbeddingOrigin::Search(_) => &ADMITTED_SEARCH_DEMAND,
                     EmbeddingOrigin::AdHoc => &AD_HOC_DEMAND,
                     EmbeddingOrigin::Bulk => unreachable!("bulk tails are batch jobs"),
                 };
@@ -156,7 +157,7 @@ impl Route<LemonadeProvider> {
 }
 
 impl Route<LemonadeRerankProvider> {
-    pub(super) fn submit(&self, job: RerankJob) {
+    pub(super) fn submit(&self, job: RerankJob, policy: crate::config::SearchAdmission) {
         let RerankJob {
             context,
             response,
@@ -196,7 +197,7 @@ impl Route<LemonadeRerankProvider> {
                     biased;
                     _ = token.cancelled() => Err(token.error()),
                     error = reporter.receiver_closed() => Err(error),
-                    result = provider.rerank_cancellable(&query, documents, top_n, &token) => result,
+                    result = provider.rerank_cancellable(&query, documents, top_n, &token, policy) => result,
                 }
             }
             .instrument(span)

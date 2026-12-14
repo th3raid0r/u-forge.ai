@@ -157,7 +157,13 @@ impl LemonadeRerankProvider {
         top_n: Option<usize>,
     ) -> Result<Vec<RerankDocument>> {
         Ok(self
-            .rerank_cancellable(query, documents, top_n, &CancellationToken::new())
+            .rerank_cancellable(
+                query,
+                documents,
+                top_n,
+                &CancellationToken::new(),
+                crate::config::SearchAdmission::Bounded,
+            )
             .await?)
     }
 
@@ -167,6 +173,7 @@ impl LemonadeRerankProvider {
         documents: Vec<String>,
         top_n: Option<usize>,
         cancellation: &CancellationToken,
+        policy: crate::config::SearchAdmission,
     ) -> InferenceResult<Vec<RerankDocument>> {
         let mut body = serde_json::json!({
             "model":     self.model,
@@ -200,40 +207,44 @@ impl LemonadeRerankProvider {
         }
 
         let mut provider = self.clone();
-        // Reuse the bounded, non-overlapping search admission class. Never
+        // Reuse non-overlapping search admission. Never
         // wait indefinitely on a reservation retained by an awaiting tool.
         let response: InferenceResult<RerankResponse> = self
             .client
             .connection()
             .serving_admission()
-            .run_embedding_sequence(EmbeddingOrigin::UserSearch, cancellation, move |session| {
-                Box::pin(async move {
-                    let expected = if let Some(profile) = &mut provider.profile {
-                        Some(
-                            profile
-                                .activate(
-                                    session,
-                                    &provider.client,
-                                    &provider.model,
-                                    super::Capability::Reranking,
-                                )
-                                .await?,
-                        )
-                    } else {
-                        None
-                    };
-                    let (_, post) = session
-                        .prepare(prepare_inference(
-                            &provider.client,
-                            &body,
-                            super::Capability::Reranking,
-                            provider.profile.as_ref(),
-                            expected.as_deref(),
-                        ))
-                        .await?;
-                    exchange(session, "rerank", TimeoutClass::Provider, post).await
-                })
-            })
+            .run_embedding_sequence(
+                EmbeddingOrigin::Search(policy),
+                cancellation,
+                move |session| {
+                    Box::pin(async move {
+                        let expected = if let Some(profile) = &mut provider.profile {
+                            Some(
+                                profile
+                                    .activate(
+                                        session,
+                                        &provider.client,
+                                        &provider.model,
+                                        super::Capability::Reranking,
+                                    )
+                                    .await?,
+                            )
+                        } else {
+                            None
+                        };
+                        let (_, post) = session
+                            .prepare(prepare_inference(
+                                &provider.client,
+                                &body,
+                                super::Capability::Reranking,
+                                provider.profile.as_ref(),
+                                expected.as_deref(),
+                            ))
+                            .await?;
+                        exchange(session, "rerank", TimeoutClass::Provider, post).await
+                    })
+                },
+            )
             .await;
         if let Some((trace, items, text_bytes)) = measurement {
             let end = Instant::now();

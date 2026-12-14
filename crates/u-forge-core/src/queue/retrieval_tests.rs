@@ -629,6 +629,12 @@ async fn query_waits_at_owner_not_behind_bulk_and_burst_demand_is_shared() {
         .with_providers(vec![service.embedding("preferred").await, alternate])
         .build();
     let other = service.queue(Capability::Reranking, "rank", "flm").await;
+    let mut config = crate::AppConfig::default();
+    config.workload.search_admission = crate::config::SearchAdmission::Immediate;
+    let replacement = InferenceQueueBuilder::new()
+        .with_config(config)
+        .with_provider(service.embedding("replacement").await)
+        .build();
     assert_eq!(queue.embedding_worker_count(), 1);
     assert_eq!(queue.embed_dispatcher.worker_count(), 0);
     let mut bulk = Box::pin(queue.embed_many(vec!["tail".into()]));
@@ -637,6 +643,43 @@ async fn query_waits_at_owner_not_behind_bulk_and_burst_demand_is_shared() {
     assert_eq!(held.body["model"], "preferred");
     assert_eq!(held.body["input"], json!(["tail"]));
 
+    // A new queue can't change a surviving generation's policy or borrow
+    // its service claim.
+    tokio::time::pause();
+    let start = tokio::time::Instant::now();
+    assert!(matches!(
+        replacement
+            .submit_search_embedding("busy", CancellationToken::new(), SearchCaller::User)
+            .await,
+        Err(InferenceError::FabricBusy)
+    ));
+    assert_eq!(start.elapsed(), Duration::ZERO);
+    assert_eq!(replacement.stats().counters.unavailable, 1);
+    assert_eq!(
+        service
+            .connection()
+            .serving_admission()
+            .owner()
+            .pending_count(),
+        0
+    );
+    tokio::time::resume();
+    let token = CancellationToken::new();
+    token.cancel();
+    assert!(matches!(
+        replacement
+            .submit_search_embedding("cancel", token, SearchCaller::User)
+            .await,
+        Err(InferenceError::Cancelled)
+    ));
+    // The caller can observe cancellation before the spawned job retires.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while replacement.stats().counters.cancelled_pending == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
     let query =
         queue.submit_search_embedding("query", CancellationToken::new(), SearchCaller::User);
     service.waiting().await;
@@ -1094,6 +1137,7 @@ async fn gpu_hq_qwen_backfill_query_and_live_revalidation() {
     let mut config: AppConfig =
         toml::from_str(include_str!("../../../../defaults/config/u-forge.toml")).unwrap();
     config.embedding.high_quality_embedding = true;
+    config.workload.search_admission = crate::config::SearchAdmission::Immediate;
     config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Gpu;
     config.models.default_gpu_runtime = GpuRuntimePreference::Vulkan;
     config
@@ -1190,7 +1234,23 @@ async fn gpu_hq_qwen_backfill_query_and_live_revalidation() {
             .total,
         0
     );
-    let (query, ()) = tokio::join!(queue.embed("where?"), respond(ID, 4096));
+    let search = || {
+        queue.submit_search_embedding(
+            "where?",
+            CancellationToken::new(),
+            crate::search::SearchCaller::User,
+        )
+    };
+    let serving = service.connection().serving_admission();
+    let held = serving
+        .owner()
+        .admit_exclusive(serving.claim(), &CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(matches!(search().await, Err(InferenceError::FabricBusy)));
+    assert!(futures::poll!(Box::pin(service.0.accept())).is_pending());
+    drop(held);
+    let (query, ()) = tokio::join!(search(), respond(ID, 4096));
     let hits = graph
         .search_chunks_semantic_hq(queue.embedding_space().unwrap(), &query.unwrap(), 1)
         .unwrap();
@@ -1531,7 +1591,13 @@ async fn refused_automatic_load_on_model_routes_never_runs_bulk_fallback_or_fenc
     }
     assert_eq!(queue.stats().counters.retries, 0);
     let token = CancellationToken::new();
-    let mut rerank = Box::pin(rank.rerank_cancellable("term", vec!["doc".into()], None, &token));
+    let mut rerank = Box::pin(rank.rerank_cancellable(
+        "term",
+        vec!["doc".into()],
+        None,
+        &token,
+        crate::config::SearchAdmission::Bounded,
+    ));
     assert!(futures::poll!(&mut rerank).is_pending());
     missing("POST /v1/rerank", "user.rank").await;
     assert!(matches!(

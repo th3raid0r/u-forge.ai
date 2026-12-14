@@ -10,7 +10,7 @@ use std::{borrow::Borrow, collections::BTreeMap, future::Future, sync::Arc, time
 use parking_lot::Mutex;
 use tokio::{sync::Notify, time::Instant};
 
-use crate::lemonade::topology::FabricClaim;
+use crate::{config::SearchAdmission, lemonade::topology::FabricClaim};
 
 use super::{CancellationToken, InferenceError, InferenceResult, TimeoutClass};
 
@@ -54,14 +54,14 @@ enum Work {
     Exclusive,
     BulkEmbedding,
     Generation,
-    UserSearch,
+    Search(SearchAdmission),
 }
 
 /// The typed embedding producer determines policy before a worker sees inputs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EmbeddingOrigin {
     AdHoc,
-    UserSearch,
+    Search(SearchAdmission),
     Bulk,
 }
 
@@ -270,7 +270,8 @@ impl FabricAdmission {
             id
         };
         let _pending = Pending { owner: self, id };
-        let deadline = (work == Work::UserSearch).then(|| Instant::now() + SEARCH_WAIT);
+        let deadline =
+            (work == Work::Search(SearchAdmission::Bounded)).then(|| Instant::now() + SEARCH_WAIT);
         let sleep_until_deadline = async {
             match deadline {
                 Some(deadline) => tokio::time::sleep_until(deadline).await,
@@ -305,6 +306,11 @@ impl FabricAdmission {
                     self.0.changed.notify_waiters();
                 }
                 return Ok(lease);
+            }
+            // Try the same ordered, fence-aware grant once. Pending removes
+            // the ticket on refusal; a granted lease has no queue deadline.
+            if work == Work::Search(SearchAdmission::Immediate) {
+                return Err(InferenceError::FabricBusy);
             }
             tokio::select! {
                 biased;
@@ -386,7 +392,7 @@ impl FabricAdmission {
     ) -> InferenceResult<ExclusiveAttempt> {
         let work = match origin {
             EmbeddingOrigin::AdHoc => Work::Exclusive,
-            EmbeddingOrigin::UserSearch => Work::UserSearch,
+            EmbeddingOrigin::Search(policy) => Work::Search(policy),
             EmbeddingOrigin::Bulk => Work::BulkEmbedding,
         };
         self.acquire(Claims::Lemonade(claim), work, cancellation, None)
@@ -407,7 +413,7 @@ impl FabricAdmission {
     {
         self.run(
             Claims::Lemonade(claim),
-            Work::UserSearch,
+            Work::Search(SearchAdmission::Bounded),
             cancellation,
             attempt,
         )

@@ -139,11 +139,21 @@ impl InferenceQueue {
         self.submit_embed_with_cancellation(text, CancellationToken::new())
     }
 
+    fn search_admission(
+        &self,
+        caller: crate::search::SearchCaller,
+    ) -> crate::config::SearchAdmission {
+        match caller {
+            crate::search::SearchCaller::User => self.retrieval.search_admission,
+            crate::search::SearchCaller::Unbound => crate::config::SearchAdmission::Bounded,
+        }
+    }
+
     pub(crate) fn submit_search_embedding(
         &self,
         query: &str,
         cancellation: CancellationToken,
-        _caller: crate::search::SearchCaller,
+        caller: crate::search::SearchCaller,
     ) -> InferenceJob<Vec<f32>> {
         #[cfg(target_os = "linux")]
         if let Some(provider) = self.embed_dispatcher.admitted_search.clone() {
@@ -156,7 +166,7 @@ impl InferenceQueue {
                 Arc::clone(&self.metrics),
                 |context, response| (context, response),
                 |(context, response)| {
-                    let demand = match _caller {
+                    let demand = match caller {
                         SearchCaller::User => ADMITTED_SEARCH_DEMAND.try_acquire().ok(),
                         SearchCaller::Unbound => None,
                     };
@@ -179,12 +189,10 @@ impl InferenceQueue {
                 },
             );
         }
-        // Neither independent nor unbound tool searches may borrow another
-        // operation's claim. Both get bounded, non-overlapping admission.
         self.submit_single(
             query.into(),
             cancellation,
-            super::admission::EmbeddingOrigin::UserSearch,
+            super::admission::EmbeddingOrigin::Search(self.search_admission(caller)),
         )
     }
 
@@ -594,6 +602,23 @@ impl InferenceQueue {
         top_n: Option<usize>,
         cancellation: CancellationToken,
     ) -> InferenceJob<Vec<RerankDocument>> {
+        self.submit_search_rerank(
+            query,
+            documents,
+            top_n,
+            cancellation,
+            crate::search::SearchCaller::Unbound,
+        )
+    }
+
+    pub(crate) fn submit_search_rerank(
+        &self,
+        query: impl Into<String>,
+        documents: Vec<String>,
+        top_n: Option<usize>,
+        cancellation: CancellationToken,
+        caller: crate::search::SearchCaller,
+    ) -> InferenceJob<Vec<RerankDocument>> {
         submit_one_shot(
             self.reranking_workers > 0,
             "reranking",
@@ -614,7 +639,7 @@ impl InferenceQueue {
                 }
             },
             |job| match &self.retrieval.rerank {
-                Some(route) => route.submit(job),
+                Some(route) => route.submit(job, self.search_admission(caller)),
                 None => self.rerank_queue.push(job),
             },
         )

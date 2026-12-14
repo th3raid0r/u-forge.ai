@@ -362,7 +362,8 @@ file before cutover if older builds must still read it.
   model + CPU/GPU/NPU target. Absence means Auto, independent of enablement.
   These are preferences, not evidence of eligibility or installed weights.
 - Each profile's `workload` table defaults to `auto_chat = "recommended"`
-  and `indexing = "throughput"`, including when loading older pairs.
+  and `indexing = "throughput"` with `search_admission = "bounded"`,
+  including when loading older pairs.
   `"prefer_ready"` uses the ordinary eligible, downloaded chat selection for
   unpinned Auto before considering provisionable routes. `"ready_only"`
   stops at that selection, even when empty. Managed demand skips chat
@@ -376,8 +377,12 @@ file before cutover if older builds must still read it.
   The queue snapshots the indexing policy at build time: `"balanced"` and
   `"responsive"` bound standard and HQ bulk requests to 16 and 8 texts
   respectively instead of 32. Even a one-text tail stays bulk.
+  Search inference is independent of Activity. Choose **Only if available**
+  (`search_admission = "immediate"`) to skip busy ordinary search stages
+  rather than wait up to 250 ms per grant. This does not limit running
+  inference or change Assistant tools. See [ordinary retrieval admission](docs/ordinary-retrieval-admission.md).
   Plan-only changes use the same live handoff; they do not change
-  workers, priority, admission, residency or embedding-space identity.
+  workers, priority, residency or embedding-space identity.
 - UI, paths, both storage widths, prompt, agent/tool limits, search limits,
   alpha, HQ boost, hardware initialization and the separate native routing
   opt-in stay shared. The pair does not own a service, inventory or cache.
