@@ -186,15 +186,16 @@ mod tests {
         let catalog = crate::lemonade::LemonadeServerCatalog::discover(url)
             .await
             .unwrap();
+        if recipe == "flm" && !crate::test_helpers::flm_speech_available(&catalog) {
+            return None;
+        }
         let model = catalog
             .models
             .iter()
-            .find(|model| {
-                model.downloaded
-                    && model.recipe == recipe
-                    && model.labels.contains("transcription")
-                    && !model.labels.contains("tts")
+            .filter(|model| {
+                model.downloaded && model.recipe == recipe && model.supports_transcription()
             })
+            .min_by_key(|model| model.id != crate::test_helpers::FLM_WHISPER)
             .cloned();
         model.map(|model| (catalog, model))
     }
@@ -245,12 +246,7 @@ mod tests {
         };
         let provider = LemonadeTranscriptionProvider::new(&url, &model.id);
 
-        // Sending an empty byte slice — the server should return an error.
-        let result = provider.transcribe(vec![], "empty.wav").await;
-        assert!(
-            result.is_err(),
-            "Expected error for empty audio, got Ok: {:?}",
-            result.ok()
-        );
+        let error = provider.transcribe(vec![], "empty.wav").await.unwrap_err();
+        assert_eq!(error.to_string(), "transcription audio is empty");
     }
 }

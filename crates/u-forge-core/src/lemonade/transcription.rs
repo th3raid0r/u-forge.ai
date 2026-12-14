@@ -60,6 +60,9 @@ impl LemonadeTranscriptionProvider {
 impl TranscriptionProvider for LemonadeTranscriptionProvider {
     async fn transcribe(&self, audio_bytes: Vec<u8>, filename: &str) -> Result<String> {
         use tracing::debug;
+        // A known-invalid request needs no backend work. After dispatch an
+        // error cannot in general prove that the backend is quiescent.
+        anyhow::ensure!(!audio_bytes.is_empty(), "transcription audio is empty");
         let start = std::time::Instant::now();
 
         let mime = mime_for_filename(filename);
@@ -163,6 +166,10 @@ mod tests {
 
         let provider =
             LemonadeTranscriptionProvider::new(&format!("http://{address}/v1"), "whisper");
+        // The server accepts exactly one request. Invalid local input must not
+        // consume it or leave admission fenced for the valid request.
+        let error = provider.transcribe(vec![], "empty.wav").await.unwrap_err();
+        assert_eq!(error.to_string(), "transcription audio is empty");
         let text = provider
             .transcribe(vec![1, 2, 3], "clip.wav")
             .await
@@ -171,6 +178,7 @@ mod tests {
 
         let request = server.await.unwrap();
         assert!(request.starts_with("POST /v1/audio/transcriptions HTTP/1.1\r\n"));
+        assert!(request.contains("filename=\"clip.wav\""));
         assert!(request.contains("name=\"response_format\""));
         assert!(request.contains("\r\n\r\njson\r\n"));
     }
