@@ -308,11 +308,30 @@ impl Observation {
             baseline.and_then(|base| added_stall(base, gaps, &stream.delivery, windows))
         };
         let ops = self.calls.iter().map(|call| {
-            let added = call.ok.then(|| stall(&[call.span])).flatten();
-            json!({"operation": if call.kind == Kind::Embed { "semantic" } else { "rerank" }, "succeeded": call.ok, "inputs": call.items, "text_bytes": call.text_bytes, "provider_ms": call.span.ms(), "start_offset_ms": ms(stream.start, call.span.start), "added_stall_ms": added, "violated_25_ms": added.map(|t| t > OP_BUDGET_MS)})
+            let added = stall(&[call.span]);
+            let operation = match call.kind {
+                Kind::Embed => "semantic",
+                Kind::Rerank => "rerank",
+                Kind::Batch => "unexpected_batch",
+            };
+            json!({
+                "operation": operation, "succeeded": call.ok,
+                "inputs": call.items, "text_bytes": call.text_bytes,
+                "provider_ms": call.span.ms(), "start_offset_ms": ms(stream.start, call.span.start),
+                "added_stall_ms": added, "violated_25_ms": added.map(|t| t > OP_BUDGET_MS),
+            })
         }).collect::<Vec<_>>();
-        let e2e = self.valid().then(|| stall(&[self.window])).flatten();
-        json!({"search_wall_ms": self.window.ms(), "agent_tool_wait_ms": null, "stages_applied": self.stages_applied(), "stages": self.stages(), "timeouts": self.timeouts, "retries": self.retries, "embedding_request_items": self.embedding_requests, "expected_rerank_candidates": self.expected_candidates, "start_offset_ms": ms(stream.start, self.window.start), "operations": ops, "end_to_end_added_interruption_ms": e2e, "violated_50_ms": e2e.map(|t| t > SEARCH_BUDGET_MS)})
+        let e2e = stall(&[self.window]);
+        json!({
+            "search_wall_ms": self.window.ms(), "agent_tool_wait_ms": null,
+            "stages_applied": self.stages_applied(), "stages": self.stages(),
+            "timeouts": self.timeouts, "retries": self.retries,
+            "embedding_request_items": self.embedding_requests,
+            "expected_rerank_candidates": self.expected_candidates,
+            "start_offset_ms": ms(stream.start, self.window.start),
+            "operations": ops, "end_to_end_added_interruption_ms": e2e,
+            "violated_50_ms": e2e.map(|t| t > SEARCH_BUDGET_MS),
+        })
     }
 
     fn valid(&self) -> bool {
@@ -355,6 +374,45 @@ fn scoring_eligible(
         && residents_unchanged
         && !base.profile_reload
         && !treated.profile_reload
+}
+
+fn pair_report(
+    base: &Stream,
+    treated: &Stream,
+    observations: &[Observation],
+    count: usize,
+    residents_unchanged: bool,
+) -> Value {
+    let base_gaps = base.gaps();
+    let gaps = treated.gaps();
+    let complete = complete_overlap(treated, observations, count);
+    let admissible = scoring_eligible(base, treated, complete, residents_unchanged);
+    // Gate the entire pair before scoring even one successful operation.
+    let reports = observations
+        .iter()
+        .map(|obs| obs.report(treated, admissible.then_some(&base_gaps), &gaps))
+        .collect::<Vec<_>>();
+    let stalls = reports
+        .iter()
+        .flat_map(|s| s["operations"].as_array().unwrap())
+        .filter_map(|op| op["added_stall_ms"].as_f64())
+        .collect::<Vec<_>>();
+    json!({
+        "kind": "chat_search_pair",
+        "requested_searches": count,
+        "matched_delivery": matches_delivery(base, treated),
+        "complete_overlap": complete,
+        "admissible_sample": admissible,
+        "control": base.summary(), "treatment": treated.summary(),
+        "searches": reports,
+        "worst_operation_added_stall_ms": stalls.iter().copied().reduce(f64::max),
+        "operation_violations": admissible.then(|| stalls.iter().filter(|t| **t > OP_BUDGET_MS).count()),
+        "search_violations": admissible.then(|| reports.iter().filter(|r| r["violated_50_ms"] == true).count()),
+        "total_added_interruption_ms": admissible.then(|| {
+            let windows = observations.iter().map(|o| o.window).collect::<Vec<_>>();
+            added_stall(&base_gaps, &gaps, &treated.delivery, &windows)
+        }).flatten(),
+    })
 }
 
 pub async fn run(
@@ -446,9 +504,17 @@ pub async fn run(
             && stable_residency(&cold_embed_residency)
             && stable_residency(&cold_search_residency)
             && !chat_cold.profile_reload;
-        emit(
-            json!({"kind": "chat_search_cold", "embedding_path": path, "rerank_path": super::Dispatch::LemonadeService, "first_search_stages": cold.stages(), "repeat": repeat + 1, "start_c": cold_temp, "chat_load_ms": chat_load, "chat_first_request_delta_ms": ms(chat_cold.start, chat_cold.delivery[0]), "chat_profile_reload_performed": chat_cold.profile_reload, "pins_confirmed": cold_pins_confirmed, "first_search_shape_valid": cold.valid(), "embedding_load_ms": prepared.load_ms, "dimension_probe_ms": prepared.probe_ms, "rerank_load_ms": rerank_load, "first_search_wall_ms": cold.window.ms()}),
-        );
+        emit(json!({
+            "kind": "chat_search_cold", "embedding_path": path,
+            "rerank_path": super::Dispatch::LemonadeService,
+            "first_search_stages": cold.stages(), "repeat": repeat + 1,
+            "start_c": cold_temp, "chat_load_ms": chat_load,
+            "chat_first_request_delta_ms": ms(chat_cold.start, chat_cold.delivery[0]),
+            "chat_profile_reload_performed": chat_cold.profile_reload,
+            "pins_confirmed": cold_pins_confirmed, "first_search_shape_valid": cold.valid(),
+            "embedding_load_ms": prepared.load_ms, "dimension_probe_ms": prepared.probe_ms,
+            "rerank_load_ms": rerank_load, "first_search_wall_ms": cold.window.ms(),
+        }));
         for count in [1, config.repeated_searches] {
             let (chat, search) = (&chat, &search);
             let trial = |searches| async move {
@@ -471,34 +537,22 @@ pub async fn run(
                 let treated = trial(count).await?;
                 (trial(0).await?, treated)
             };
-            let matched = matches_delivery(&base, &treated);
-            let base_gaps = base.gaps();
-            let gaps = treated.gaps();
-            let complete = complete_overlap(&treated, &observations, count);
-            let admissible = scoring_eligible(
+            let mut report = pair_report(
                 &base,
                 &treated,
-                complete,
+                &observations,
+                count,
                 stable_residency(&base_resident) && stable_residency(&treated_resident),
             );
-            let reports = observations
-                .iter()
-                .map(|obs| obs.report(&treated, admissible.then_some(&base_gaps), &gaps))
-                .collect::<Vec<_>>();
-            let stalls = reports
-                .iter()
-                .flat_map(|s| s["operations"].as_array().unwrap())
-                .filter_map(|op| op["added_stall_ms"].as_f64())
-                .collect::<Vec<_>>();
-            emit(
-                json!({"kind": "chat_search_pair", "embedding_path": path, "rerank_path": super::Dispatch::LemonadeService, "repeat": repeat + 1, "requested_searches": count, "matched_delivery": matched, "complete_overlap": complete, "admissible_sample": admissible, "query_bytes": search.query.len(),
-                    "control": base.summary(), "treatment": treated.summary(), "control_start_c": base_temp, "treatment_start_c": treated_temp,
-                    "control_residency": base_resident, "treatment_residency": treated_resident,
-                    "searches": reports, "worst_operation_added_stall_ms": stalls.iter().copied().reduce(f64::max), "operation_violations": admissible.then(|| stalls.iter().filter(|t| **t > OP_BUDGET_MS).count()),
-                    "search_violations": admissible.then(|| reports.iter().filter(|r| r["violated_50_ms"] == true).count()),
-                    "total_added_interruption_ms": admissible.then(|| added_stall(&base_gaps, &gaps, &treated.delivery, &observations.iter().map(|o| o.window).collect::<Vec<_>>())).flatten(),
-                }),
-            );
+            report["embedding_path"] = json!(path);
+            report["rerank_path"] = json!(super::Dispatch::LemonadeService);
+            report["repeat"] = json!(repeat + 1);
+            report["query_bytes"] = json!(search.query.len());
+            report["control_start_c"] = json!(base_temp);
+            report["treatment_start_c"] = json!(treated_temp);
+            report["control_residency"] = base_resident;
+            report["treatment_residency"] = treated_resident;
+            emit(report);
         }
     }
     Ok(())
@@ -573,37 +627,106 @@ mod tests {
             text_bytes: 1,
             ok: true,
         };
-        for (stages_applied, candidates, repetitions) in
-            [(false, 2, 1), (true, 1, 1), (true, 2, 2), (true, 2, 1)]
-        {
-            let observations = [Observation {
-                window,
-                calls: vec![call(Kind::Embed, 1), call(Kind::Rerank, candidates)],
-                fts: SearchStageStatus::Applied,
-                semantic: if stages_applied {
-                    SearchStageStatus::Applied
-                } else {
-                    SearchStageStatus::Unavailable
-                },
-                rerank: SearchStageStatus::Applied,
-                embedding_requests: vec![1],
-                timeouts: 0,
-                retries: 0,
-                expected_candidates: 2,
-            }];
-            let complete = complete_overlap(&stream, &observations, repetitions);
-            let baseline = [19.0];
-            let admitted = scoring_eligible(&stream, &stream, complete, true);
-            let report = observations[0].report(&stream, admitted.then_some(&baseline), &baseline);
-            assert_eq!(
-                report["violated_50_ms"],
-                if stages_applied && candidates == 2 && repetitions == 1 {
-                    json!(false)
-                } else {
-                    Value::Null
+        let sample = || Observation {
+            window,
+            calls: vec![call(Kind::Embed, 1), call(Kind::Rerank, 2)],
+            fts: SearchStageStatus::Applied,
+            semantic: SearchStageStatus::Applied,
+            rerank: SearchStageStatus::Applied,
+            embedding_requests: vec![1],
+            timeouts: 0,
+            retries: 0,
+            expected_candidates: 2,
+        };
+        let valid = pair_report(&stream, &stream, &[sample()], 1, true);
+        assert_eq!(valid["searches"][0]["violated_50_ms"], false);
+        assert_eq!(valid["operation_violations"], 0);
+        assert_eq!(valid["total_added_interruption_ms"], 0.0);
+
+        // Both operations intersect the same delayed gap; the union counts it once.
+        let delayed = Stream {
+            delivery: vec![t(1), t(80)],
+            fingerprints: stream.fingerprints.clone(),
+            ..stream
+        };
+        let slow = pair_report(&stream, &delayed, &[sample()], 1, true);
+        assert_eq!(slow["operation_violations"], 2);
+        assert_eq!(slow["search_violations"], 1);
+        assert_eq!(slow["total_added_interruption_ms"], 60.0);
+
+        let rejected = |report: Value| {
+            assert_eq!(report["admissible_sample"], false);
+            for field in [
+                "operation_violations",
+                "search_violations",
+                "worst_operation_added_stall_ms",
+                "total_added_interruption_ms",
+            ] {
+                assert_eq!(report.get(field), Some(&Value::Null));
+            }
+            for search in report["searches"].as_array().unwrap() {
+                assert!(search["search_wall_ms"].is_number());
+                assert_eq!(search["violated_50_ms"], Value::Null);
+                assert_eq!(search["end_to_end_added_interruption_ms"], Value::Null);
+                for op in search["operations"].as_array().unwrap() {
+                    assert_eq!(op["violated_25_ms"], Value::Null);
+                    assert_eq!(op["added_stall_ms"], Value::Null);
                 }
-            );
-            assert_eq!(report["search_wall_ms"], 4.0);
+            }
+        };
+        rejected(pair_report(&stream, &stream, &[sample()], 2, true));
+        rejected(pair_report(&stream, &stream, &[], 1, true));
+        let mut degraded = sample();
+        degraded.semantic = SearchStageStatus::Unavailable;
+        degraded.rerank = SearchStageStatus::IntentionallySkipped;
+        degraded.calls.clear();
+        degraded.embedding_requests.clear();
+        degraded.timeouts = 1;
+        let pair = pair_report(&stream, &stream, &[sample(), degraded], 2, true);
+        assert_eq!(
+            pair["searches"][1]["stages"],
+            json!({
+                "fts": "applied", "semantic": "unavailable", "rerank": "intentionally_skipped"
+            })
+        );
+        assert_eq!(pair["searches"][1]["timeouts"], 1);
+        rejected(pair);
+
+        let mut reduced = sample();
+        reduced.calls[1].items = 1;
+        let mut queued = sample();
+        queued.window.end = t(25);
+        queued.calls[1].span.end = t(24);
+        let mut failed = sample();
+        failed.calls[1].ok = false;
+        for observation in [
+            reduced,
+            queued,
+            failed,
+            Observation {
+                retries: 1,
+                ..sample()
+            },
+            Observation {
+                timeouts: 1,
+                ..sample()
+            },
+            Observation {
+                embedding_requests: vec![1, 1],
+                ..sample()
+            },
+            Observation {
+                rerank: SearchStageStatus::Failed,
+                ..sample()
+            },
+        ] {
+            rejected(pair_report(&stream, &stream, &[observation], 1, true));
         }
+        let mismatched = Stream {
+            fingerprints: vec![1, 3],
+            delivery: stream.delivery.clone(),
+            ..stream
+        };
+        rejected(pair_report(&stream, &mismatched, &[sample()], 1, true));
     }
 }
