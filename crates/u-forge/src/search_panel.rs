@@ -34,7 +34,30 @@ struct SearchResult {
     node_id: ObjectId,
     name: String,
     object_type: String,
-    evidence: Option<String>,
+    evidence: Option<SearchEvidence>,
+}
+
+#[derive(Clone)]
+struct SearchEvidence {
+    tooltip: String,
+    citation: Arc<str>,
+}
+
+impl SearchEvidence {
+    fn new(node: ObjectId, chunk: u_forge_core::ChunkId, content: &str, query: &str) -> Self {
+        // Multiline lore can itself look like a path. Preserve the cited text
+        // verbatim rather than guessing which line introduced a field.
+        let preview = if content.chars().count() <= 240 && content.lines().count() <= 5 {
+            content.to_owned()
+        } else {
+            evidence_excerpt(content, query)
+        };
+        let ids = format!("Node: {node}\nChunk: {chunk}");
+        Self {
+            tooltip: format!("{preview}\n{ids}\nRight-click to copy full evidence"),
+            citation: format!("{ids}\n{content}").into(),
+        }
+    }
 }
 
 // Prefer a matching field over the document header. A semantic-only match
@@ -49,8 +72,36 @@ fn evidence_excerpt(content: &str, query: &str) -> String {
             terms.iter().filter(|term| lower.contains(**term)).count()
         })
         .unwrap_or_default();
-    let mut chars = line.chars();
-    let mut excerpt: String = chars.by_ref().take(240).collect();
+    if line.chars().count() <= 240 {
+        return line.to_owned();
+    }
+    let lower = line.to_lowercase();
+    let offset = terms
+        .iter()
+        .filter_map(|term| lower.find(term))
+        .min()
+        .unwrap_or(0);
+    // Lowercase can expand a character. Map the match back to the original
+    // character index rather than slicing UTF-8 at a folded byte offset.
+    let mut folded_bytes = 0;
+    let hit = line
+        .chars()
+        .take_while(|ch| {
+            folded_bytes += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+            folded_bytes <= offset
+        })
+        .count();
+    // Keep the opening context alongside a window around a distant hit.
+    const PREFIX: usize = 96;
+    const BEFORE_HIT: usize = 24;
+    let (mut excerpt, start) = if hit > PREFIX + BEFORE_HIT {
+        let prefix: String = line.chars().take(PREFIX).collect();
+        (format!("{prefix}…"), hit - BEFORE_HIT)
+    } else {
+        (String::new(), 0)
+    };
+    let mut chars = line.chars().skip(start);
+    excerpt.extend(chars.by_ref().take(239 - excerpt.chars().count()));
     if chars.next().is_some() {
         excerpt.push('…');
     }
@@ -58,7 +109,7 @@ fn evidence_excerpt(content: &str, query: &str) -> String {
 }
 
 struct CompletedSearch {
-    matches: Vec<(ObjectId, Option<String>)>,
+    matches: Vec<(ObjectId, Option<SearchEvidence>)>,
     outcomes: SearchStageOutcomes,
 }
 
@@ -498,8 +549,7 @@ impl SearchPanel {
                                     .map(|result| {
                                         let id = result.node.id;
                                         let evidence = result.matched_chunks.first().map(|chunk| {
-                                            let excerpt = evidence_excerpt(&chunk.content, &query);
-                                            format!("{excerpt}\nNode: {id}\nChunk: {}",chunk.id)
+                                            SearchEvidence::new(id, chunk.id, &chunk.content, &query)
                                         });
                                         (id, evidence)
                                     })
@@ -840,7 +890,14 @@ impl Render for SearchPanel {
                     )
                     .child(display_name)
                     .when_some(result.evidence, |row, evidence| {
-                        row.tooltip(Tooltip::text(evidence))
+                        row.tooltip(Tooltip::text(evidence.tooltip)).on_mouse_down(
+                            MouseButton::Right,
+                            move |_, _, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    evidence.citation.to_string(),
+                                ));
+                            },
+                        )
                     })
                     .into_any_element()
             },
@@ -867,6 +924,37 @@ impl Render for SearchPanel {
 mod tests {
     use super::{degradation_detail, degradation_hint};
     use u_forge_core::{SearchStageOutcome, SearchStageOutcomes, SearchStageStatus};
+
+    #[test]
+    fn multiline_evidence_keeps_the_whole_cited_chunk() {
+        let doc = "/properties/conditions/0/when: first line\n/properties/fake: lore\nTailmoon";
+        let node = u_forge_core::ObjectId::new_v4();
+        let chunk = u_forge_core::ChunkId::new_v4();
+        let evidence = super::SearchEvidence::new(node, chunk, doc, "Tailmoon");
+        assert!(evidence.tooltip.starts_with(doc));
+        let long = format!(
+            "/properties/conditions/0/when (continued): {}\nTailmoon",
+            "字\n/properties/fake: lore\n".repeat(60)
+        );
+        let evidence = super::SearchEvidence::new(node, chunk, &long, "Tailmoon");
+        assert!(evidence.tooltip.starts_with("Tailmoon\n"));
+        assert_eq!(
+            &*evidence.citation,
+            format!("Node: {node}\nChunk: {chunk}\n{long}")
+        );
+    }
+
+    #[test]
+    fn long_evidence_includes_the_literal_hit() {
+        let doc = format!(
+            "/properties/conditions/0/when: {}Tailmoon",
+            "字İ".repeat(150)
+        );
+        let excerpt = super::evidence_excerpt(&doc, "tailmoon");
+        assert!(excerpt.chars().count() <= 240);
+        assert!(excerpt.starts_with("/properties/conditions/0/when:"));
+        assert!(excerpt.contains("Tailmoon"));
+    }
 
     #[test]
     fn evidence_prefers_matching_paths_to_the_node_header() {
