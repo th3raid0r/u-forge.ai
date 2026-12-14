@@ -357,6 +357,42 @@ fn optional_cpu_update_only_offers_gguf_when_the_picker_would_use_cpu() {
 }
 
 #[test]
+fn picker_exposes_both_gguf_targets_and_pending_gufo_only_with_xdna() {
+    use crate::{
+        config::{ExactSelection, ExecutionTarget},
+        lemonade::selector::retrieval::selection_targets,
+    };
+    let mut config = AppConfig::default();
+    config.chat.routing_preference = Some(PowerSaver);
+    for xdna in [false, true] {
+        let mut catalog = fixture(true, true, xdna);
+        let mut pending = model(super::super::GUFO, "gufo");
+        pending.downloaded = false;
+        pending.checkpoint = "gufo-weights".into();
+        catalog.models.push(pending);
+        let choices = selection_targets(&catalog, &config, Capability::TextGeneration);
+        for target in [ExecutionTarget::Gpu, ExecutionTarget::Cpu] {
+            assert!(choices.contains(&ExactSelection {
+                model: "A".into(),
+                target
+            }));
+        }
+        assert_eq!(
+            choices
+                .iter()
+                .any(|s| s.model == super::super::GUFO && s.target == ExecutionTarget::Gpu),
+            xdna
+        );
+        assert!(
+            !ChatProfiles::from_catalog(&catalog, &config)
+                .choices()
+                .iter()
+                .any(|p| p.model == super::super::GUFO)
+        );
+    }
+}
+
+#[test]
 fn no_guesses_from_weights_slots_or_expired_inventory() {
     let config = AppConfig::default();
     let empty = |catalog| {

@@ -146,6 +146,7 @@ fn gpu_hq_requires_exact_qwen_registration_and_space() {
     row.id = id.into();
     row.checkpoint = checkpoint.into();
     catalog.models.push(row);
+    config.embedding.standard.llamacpp_device = LlamaCppDevice::Cpu;
     config.chat.routing_preference = Some(PowerSaver);
     config.selections.high_quality = Some(ExactSelection {
         model: id.into(),
@@ -166,6 +167,10 @@ fn gpu_hq_requires_exact_qwen_registration_and_space() {
         plan.confirm_embedding(&graph, EmbeddingTarget::HighQuality, Some(&wrong)),
         Err(Skip::Incompatible)
     );
+    let mut disabled = config.clone();
+    disabled.embedding.standard.llamacpp_device = LlamaCppDevice::Disabled;
+    disabled.embedding.standard.npu_enabled = false;
+    assert!(configured_backend(&catalog, &disabled, Some(EmbeddingTarget::HighQuality)).is_none());
     for change in 0..5 {
         let mut catalog = catalog.clone();
         let row = catalog.models.last_mut().unwrap();

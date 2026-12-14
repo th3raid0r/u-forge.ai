@@ -12,7 +12,11 @@ pub fn selection_targets(
 ) -> Vec<ExactSelection> {
     let mut targets = Vec::new();
     if capability == Capability::TextGeneration {
-        for profile in ChatProfiles::provisionable(catalog, config).choices() {
+        let ready = ChatProfiles::from_catalog(catalog, config);
+        let pending = ChatProfiles::provisionable(catalog, config);
+        // A server may omit the checkpoint for a downloaded registration.
+        // Never require acquisition metadata to keep an existing route.
+        for profile in ready.choices().iter().chain(pending.choices()) {
             let choice = ExactSelection {
                 model: profile.model.clone(),
                 target: profile.class.execution_target(),
@@ -109,8 +113,17 @@ pub fn configured_backend(
 ) -> Option<SetupBackendChoice> {
     let (capability, choice) = match lane {
         Some(target) => {
-            if target == EmbeddingTarget::HighQuality && !config.embedding.high_quality_embedding {
-                return None;
+            if target == EmbeddingTarget::HighQuality {
+                let baseline = configured_embedding_eligibility(
+                    config,
+                    EmbeddingTarget::Standard,
+                    catalog.topology().ownership(),
+                );
+                if !config.embedding.high_quality_embedding
+                    || (!baseline.npu && baseline.llamacpp.is_err())
+                {
+                    return None;
+                }
             }
             let choice = config.selections.embedding(target)?;
             if config

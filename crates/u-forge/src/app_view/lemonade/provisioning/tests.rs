@@ -22,6 +22,7 @@ struct Retrieval {
     fail: bool,
     gpu: bool,
     routed: bool,
+    replace_rank_on_pull: bool,
 }
 
 impl Retrieval {
@@ -30,6 +31,8 @@ impl Retrieval {
             "ggml-org/embeddinggemma-300M-GGUF:Q8_0"
         } else if id == HQ {
             "Qwen/Qwen3-Embedding-8B-GGUF:Qwen3-Embedding-8B-Q8_0.gguf"
+        } else if self.replace_rank_on_pull && self.cached.iter().any(|name| name == RERANK) {
+            "replacement"
         } else {
             "bge:Q8_0"
         };
@@ -366,9 +369,21 @@ fn cold_queued_turn_requires_the_original_registration(cx: &mut gpui::TestAppCon
             .build()
             .unwrap(),
     );
-    for (startup, replace) in [(true, false), (false, false), (true, true), (false, true)] {
+    for (startup, replace, exact_saver) in [
+        (true, false, false),
+        (false, false, false),
+        (true, true, false),
+        (false, true, false),
+        (true, false, true),
+        (false, true, true),
+    ] {
         let tmp = tempfile::tempdir().unwrap();
         let mut config = chat_only_config(tmp.path());
+        if exact_saver {
+            config.chat.routing_preference =
+                Some(u_forge_core::routing_policy::ManualRoutingPreference::PowerSaver);
+            config.chat.preferred_device = u_forge_core::ChatDevice::Gpu;
+        }
         config.storage.db_path = tmp.path().join("world.db");
         let graph = Arc::new(KnowledgeGraph::with_storage_config(&config.storage).unwrap());
         let f = rt.block_on(Fixture::new(LemonadeOwnership::Embedded));
@@ -672,6 +687,32 @@ async fn exact_saver_retrieval_pulls_only_selected_ids_and_dispatches_on_selecte
             state.posts
         );
     }
+}
+
+#[tokio::test]
+async fn exact_retrieval_refuses_to_publish_a_replaced_registration() {
+    use u_forge_core::{
+        LlamaCppDevice,
+        config::{ExactSelection, ExecutionTarget},
+    };
+    let f = Fixture::new(LemonadeOwnership::Embedded).await;
+    f.state.lock().retrieval = Some(Retrieval {
+        replace_rank_on_pull: true,
+        ..Default::default()
+    });
+    let mut config = AppConfig::default();
+    config.embedding.standard.llamacpp_device = LlamaCppDevice::Disabled;
+    config.embedding.standard.npu_enabled = false;
+    config.embedding.high_quality_embedding = false;
+    config.chat.rerank = true;
+    config.reranking.llamacpp_device = LlamaCppDevice::Cpu;
+    config.selections.reranking = Some(ExactSelection {
+        model: RERANK.into(),
+        target: ExecutionTarget::Cpu,
+    });
+    let error = f.demand().reconcile(&config).await.err().unwrap();
+    assert!(error.to_string().contains("Registration changed"));
+    assert_eq!(f.paths(), ["/v1/pull"]);
 }
 
 #[tokio::test]

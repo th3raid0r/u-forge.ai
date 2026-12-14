@@ -53,6 +53,7 @@ impl Demand {
             components.sort_by_key(|c| c.role != SetupRole::NpuEmbedding);
         }
         let mut standard = false;
+        let mut registrations = Vec::new();
         for component in components {
             session.check_current()?;
             let role = component.role;
@@ -89,6 +90,14 @@ impl Demand {
                 _ => None,
             };
             let result = if let Some((lane, selection)) = exact {
+                if let Some(row) = session
+                    .catalog
+                    .models
+                    .iter()
+                    .find(|m| m.id == selection.model)
+                {
+                    registrations.push(row.clone());
+                }
                 session.exact_component(config, lane, selection).await
             } else if roles.includes(role, config.embedding.high_quality_embedding) {
                 session.configured_component(&component, config).await
@@ -113,6 +122,13 @@ impl Demand {
         // job. Never activate an inventory that predates the last mutation.
         if !issues.is_empty() || session.catalog.topology_observation.is_stale() {
             session.catalog = SetupSession::discover(&session.connection).await?;
+        }
+        // Later jobs can refresh the entire inventory. Do not publish a
+        // replacement under the same ID, even if the pull itself failed.
+        for row in registrations {
+            if session.catalog.models.iter().any(|m| m.id == row.id) {
+                session.same_registration(&row)?;
+            }
         }
         Ok(Inventory {
             catalog: session.catalog,
