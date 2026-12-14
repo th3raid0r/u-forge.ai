@@ -457,6 +457,16 @@ async fn ordinary_policy_selects_one_actual_backend_in_both_pickers() {
         }
     }
     config.chat.preferred_device = ChatDevice::Gpu;
+    config.chat.gpu.model = Some(GGUF.into());
+    for chat in startup_pickers(catalog.clone(), &config).await {
+        assert_eq!(chat.models[0].backend.as_deref(), Some("cuda"));
+        assert_eq!(
+            chat.models[0].load_options.llamacpp_backend.as_deref(),
+            Some("cuda")
+        );
+        assert_eq!(chat.models[0].sampling.temperature, Some(0.3));
+    }
+    config.chat.gpu.model = None;
     for chat in startup_pickers(catalog, &config).await {
         assert!(chat.provider.is_none() && chat.models.is_empty());
         assert!(chat.unavailable.contains("Power saver"));
@@ -496,6 +506,11 @@ async fn missing_pin_preserves_per_device_limits_and_sampling_in_both_pickers() 
     config.chat.agent.repeated_call_limit = 3;
     config.chat.max_tool_turns = 7;
 
+    for chat in startup_pickers(catalog.clone(), &config).await {
+        assert!(chat.provider.is_none() && chat.models.is_empty());
+        assert!(chat.unavailable.contains("Pinned model unavailable"));
+    }
+    config.chat.npu.model = Some("NPU".into());
     for (device, id, temp, generation, context) in [
         (ChatDevice::Cpu, GGUF, 0.4, 128, usize::MAX),
         (ChatDevice::Gpu, GUFO, 0.3, 256, usize::MAX),
@@ -520,7 +535,7 @@ async fn missing_pin_preserves_per_device_limits_and_sampling_in_both_pickers() 
                 limits
                     .diagnostics
                     .iter()
-                    .any(|d| d.contains("Pinned model unavailable")),
+                    .any(|d| d.contains("Pinned model.")),
                 id == "NPU"
             );
         }
@@ -634,61 +649,42 @@ llm_model_preferences = ["{DEFAULT_CPU}", "{GGUF}"]
             .find(|model| model.id == LOOM)
             .unwrap()
             .downloaded = loom_downloaded;
-        if !loom_downloaded {
-            // Without the pin, both startup paths really do prefer the other
-            // CPU model; falling back to the first model cannot pass below.
-            let mut unpinned = config.clone();
-            unpinned.chat.gpu.model = None;
-            for profile in startup_profiles(catalog.clone(), &unpinned).await {
-                assert_eq!(profile.model_id, DEFAULT_CPU);
-            }
+        // Neither an alternative GPU model nor the right weights on CPU
+        // can satisfy an exact GPU selection.
+        for chat in startup_pickers(catalog.clone(), &config).await {
+            assert!(chat.models.is_empty() && chat.provider.is_none());
+            assert!(chat.unavailable.contains("Pinned model unavailable"));
         }
-        let (id, recipe, device, temperature, load_options) = if loom_downloaded {
-            (
-                LOOM,
-                "loom",
-                "gpu",
-                0.25,
-                ModelLoadOptions {
-                    ctx_size: Some(8192),
-                    ..Default::default()
-                },
-            )
-        } else {
-            (
-                GGUF,
-                "llamacpp",
-                "cpu",
-                0.75,
+        let mut auto = config.clone();
+        auto.chat.preferred_device = ChatDevice::Auto;
+        auto.chat.gpu.model = None;
+        for profile in startup_profiles(catalog.clone(), &auto).await {
+            assert_eq!(
+                profile.model_id,
+                if loom_downloaded { LOOM } else { DEFAULT_CPU }
+            );
+        }
+        let mut recovered = catalog.clone();
+        recovered.backends.push(InstalledBackend {
+            recipe: "llamacpp".into(),
+            backend: "vulkan".into(),
+            state: "installed".into(),
+            devices: vec!["amd_gpu".into()],
+            ..Default::default()
+        });
+        for profile in startup_profiles(recovered, &config).await {
+            assert_eq!(profile.model_id, GGUF);
+            assert_eq!(profile.backend.as_deref(), Some("vulkan"));
+            assert_eq!(
+                profile.load_options,
                 ModelLoadOptions {
                     ctx_size: Some(4096),
                     batch_size: Some(128),
-                    llamacpp_backend: Some("cpu".into()),
+                    llamacpp_backend: Some("vulkan".into()),
                     ..Default::default()
-                },
-            )
-        };
-        for profile in startup_profiles(catalog.clone(), &config).await {
-            assert_eq!(
-                (profile.model_id.as_str(), profile.recipe.as_str()),
-                (id, recipe)
+                }
             );
-            assert_eq!(profile.backend, load_options.llamacpp_backend);
-            assert_eq!(profile.load_options, load_options);
-            assert_eq!(profile.sampling.temperature, Some(temperature));
-            let reason = if device == "cpu" {
-                "Preferred device unavailable"
-            } else {
-                "Pin conflicts with device"
-            };
-            assert!(
-                profile
-                    .effective_limits
-                    .unwrap()
-                    .diagnostics
-                    .iter()
-                    .any(|d| d.contains(reason))
-            );
+            assert_eq!(profile.sampling.temperature, Some(0.25));
         }
         assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
     }

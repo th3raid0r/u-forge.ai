@@ -1607,26 +1607,11 @@ mod tests {
         config.chat.cpu.model = Some("Qwen4-35B-A3B-Gufo".into());
         for cpu_available in [true, false] {
             catalog.models[0].downloaded = cpu_available;
-            let profile = activation(&catalog, &config);
-            let (id, temp) = if cpu_available {
-                ("old-pin", 0.8)
-            } else {
-                ("Qwen4-35B-A3B-Gufo", 0.25)
-            };
-            assert_eq!(profile.model_id, id);
-            assert_eq!(profile.sampling.temperature, Some(temp));
-            assert!(
-                profile
-                    .effective_limits
-                    .unwrap()
-                    .diagnostics
-                    .iter()
-                    .any(|d| d.contains(if cpu_available {
-                        "Pin conflicts with device"
-                    } else {
-                        "Preferred device unavailable"
-                    }))
-            );
+            let connection =
+                Arc::new(LemonadeConnection::external("http://127.0.0.1:1/v1").unwrap());
+            let chat = prepare_lemonade_chat(connection, &catalog, &config);
+            assert!(chat.models.is_empty() && chat.provider.is_none());
+            assert!(chat.unavailable.contains("Pinned model unavailable"));
         }
     }
 

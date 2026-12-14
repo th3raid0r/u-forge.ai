@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use super::{ChatPhase, recommend_chat};
 use crate::{
     AppConfig, ChatConfig, ChatDevice,
+    config::BackendChat,
     lemonade::{
         BackendState, Capability, LemonadeServerCatalog, ModelSelector, SelectedModel,
         selector::is_gpu_backend,
@@ -156,6 +157,10 @@ impl ChatProfiles {
                 if (device == ChatDevice::Cpu) != (class == RouteClass::Cpu)
                     || model.model_id.trim().is_empty()
                     || catalog
+                        .diagnostics
+                        .blocked_acquisitions
+                        .contains(&model.model_id)
+                    || catalog
                         .models
                         .iter()
                         .filter(|m| m.id == model.model_id)
@@ -217,6 +222,15 @@ impl ChatProfiles {
         config: &AppConfig,
     ) -> Option<ChatProfile> {
         let chat = &config.chat;
+        let mut candidates = Self::provisionable(catalog, config);
+        if let Some(pin) = BackendChat::from(chat).legacy_auto_pin() {
+            candidates.choices.retain(|p| p.model == pin);
+        }
+        candidates.resolve(chat.mode(), chat).profile.cloned()
+    }
+
+    pub(crate) fn provisionable(catalog: &LemonadeServerCatalog, config: &AppConfig) -> Self {
+        let chat = &config.chat;
         let pin = chat.active_device_config().model.as_deref();
         let preferred = recommend_chat(catalog, ChatPhase::Setup, &chat.preferred_device, pin);
         let mut models = crate::lemonade::setup_chat_models(catalog);
@@ -234,8 +248,7 @@ impl ChatProfiles {
         });
         let mut candidates = Self::default();
         for model in models {
-            if pin.is_some_and(|id| id != model.id)
-                || model.id.trim().is_empty()
+            if model.id.trim().is_empty()
                 || model.checkpoint.trim().is_empty()
                 || catalog.models.iter().filter(|m| m.id == model.id).count() != 1
                 || catalog.diagnostics.blocked_acquisitions.contains(&model.id)
@@ -276,7 +289,7 @@ impl ChatProfiles {
                 }
             }
         }
-        candidates.resolve(chat.mode(), chat).profile.cloned()
+        candidates
     }
 
     pub fn choices(&self) -> &[ChatProfile] {
@@ -297,12 +310,17 @@ impl ChatProfiles {
     /// requested device and active pin (the GPU pin for Auto). Keep inactive
     /// pins local to their device; they don't force that device to win.
     pub fn resolve(&self, mode: ManualRoutingPreference, chat: &ChatConfig) -> ChatSelection<'_> {
+        let intent = BackendChat::from(chat);
+        let exact = intent.selection();
         self.rank(
             mode,
             chat,
             RoutePreferences {
                 device: Some(&chat.preferred_device),
-                model_pin: chat.active_device_config().model.as_deref(),
+                model_pin: exact
+                    .as_ref()
+                    .map(|choice| choice.model.as_str())
+                    .or_else(|| intent.legacy_auto_pin()),
             },
         )
     }
@@ -369,6 +387,7 @@ impl ChatProfiles {
                     RouteDecision::Deferred { .. } => {
                         "Power saver needs an eligible NPU or CPU chat model."
                     }
+                    _ if preferences.model_pin.is_some() => "Pinned model unavailable on this device. Check Downloads or Backend Settings.",
                     _ => {
                         "No confirmed route. Refresh inventory or check downloaded models and installed backends."
                     }

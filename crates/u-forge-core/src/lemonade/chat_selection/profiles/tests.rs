@@ -70,7 +70,7 @@ fn flm_chat_depends_on_the_serving_catalog_not_embedding_weights_or_ownership() 
         catalog.models.push(embed);
         let profiles = ChatProfiles::from_catalog(&catalog, &config);
         let fallback = profiles.resolve(PowerSaver, &config.chat);
-        assert_eq!(fallback.profile.unwrap().class, RouteClass::Cpu);
+        assert!(fallback.profile.is_none());
         assert!(fallback.reason.contains("FLM chat weights"), "{fallback:?}");
         let auto = ChatConfig::default();
         assert_eq!(
@@ -95,7 +95,7 @@ fn flm_chat_depends_on_the_serving_catalog_not_embedding_weights_or_ownership() 
         catalog.models.push(model("alternate", "flm"));
         let profiles = ChatProfiles::from_catalog(&catalog, &config);
         let alternate = profiles.resolve(Performance, &config.chat);
-        assert_eq!(alternate.profile.unwrap().model, "alternate");
+        assert!(alternate.profile.is_none());
         assert!(alternate.reason.contains("FLM chat weights"));
 
         catalog.models[2].downloaded = true;
@@ -120,7 +120,10 @@ fn flm_discovery_failures_do_not_masquerade_as_missing_weights() {
     let reason = |catalog: &LemonadeServerCatalog| {
         let profiles = ChatProfiles::from_catalog(catalog, &config);
         let resolved = profiles.resolve(Performance, &config.chat);
-        assert_eq!(resolved.profile.map(|p| p.class), Some(RouteClass::Cpu));
+        assert!(
+            resolved.profile.is_none(),
+            "NPU-only restriction must survive discovery failure"
+        );
         resolved.reason
     };
     assert!(reason(&catalog).contains("XDNA"));
@@ -225,8 +228,16 @@ fn policy_resolves_full_load_profiles_and_reports_constraints() {
     assert_eq!((chosen.class, chosen.model.as_str()), (Cpu, "B"));
     config.chat.preferred_device = ChatDevice::Gpu;
     assert!(profiles.resolve(PowerSaver, &config.chat).profile.is_none());
-    config.chat.preferred_device = ChatDevice::Auto;
     config.chat.gpu.model = Some(super::super::GUFO.into());
+    assert_eq!(
+        profiles
+            .resolve(PowerSaver, &config.chat)
+            .profile
+            .unwrap()
+            .class,
+        RouteClass::GpuWithXdna
+    );
+    config.chat.preferred_device = ChatDevice::Auto;
     assert!(profiles.resolve(PowerSaver, &config.chat).profile.is_none());
     config.chat.gpu.model = Some("missing".into());
     let fallback = profiles.resolve(PowerSaver, &config.chat);

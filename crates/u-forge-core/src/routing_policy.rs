@@ -13,7 +13,7 @@ pub enum ManualRoutingPreference {
 }
 
 impl ManualRoutingPreference {
-    /// Early exclusion for devices that must not even be probed. This
+    /// Automatic default, not a veto of an exact GPU selection. This
     /// cannot grant eligibility; rank verified targets with resolve_route.
     pub fn defers_gpu(self) -> bool {
         self == Self::PowerSaver
@@ -38,6 +38,15 @@ pub enum RouteClass {
 }
 
 impl RouteClass {
+    pub fn execution_target(self) -> crate::config::ExecutionTarget {
+        use crate::config::ExecutionTarget;
+        match self {
+            Self::Gpu | Self::GpuWithXdna => ExecutionTarget::Gpu,
+            Self::Cpu => ExecutionTarget::Cpu,
+            Self::Npu => ExecutionTarget::Npu,
+        }
+    }
+
     fn uses_gpu(self) -> bool {
         matches!(self, Self::Gpu | Self::GpuWithXdna)
     }
@@ -112,7 +121,7 @@ pub enum SaverDeferral {
     /// Only GPU-backed candidates were eligible for this operation.
     NoOrdinarySaverRoute,
     /// An otherwise honored pin or device preference would use the GPU.
-    /// Whether to run it in Saver is not settled; do not silently substitute.
+    /// Only one constraint was provided, so there is no exact consent.
     ExplicitGpuRequest,
 }
 
@@ -167,11 +176,11 @@ pub fn resolve_route<'a>(
     let matches_pin = |target: &EligibleRoute<'_>| preferences.model_pin == Some(target.model_id);
     let device_available = requested_device.is_some() && eligible.iter().any(on_requested_device);
     let pin_available = eligible.iter().any(matches_pin);
-    // As in chat startup, prefer the requested device if it has a runnable
-    // route; otherwise keep a runnable pin. A missing pin never admits an
-    // ineligible substitute, and the saved pin is left intact.
+    // A model plus a non-Auto device is an exact request. Neither half
+    // alone authorizes a GPU override, nor may either half be substituted.
+    let exact = requested_device.is_some() && preferences.model_pin.is_some();
     let honor_pin = pin_available
-        && (!device_available
+        && (!exact
             || eligible
                 .iter()
                 .any(|route| on_requested_device(route) && matches_pin(route)));
@@ -196,8 +205,7 @@ pub fn resolve_route<'a>(
     let selected = eligible
         .iter()
         .filter(|target| {
-            (!device_available || on_requested_device(target))
-                && (!honor_pin || matches_pin(target))
+            on_requested_device(target) && (!(honor_pin || exact) || matches_pin(target))
         })
         .filter_map(|target| {
             let rank = match (mode, target.class) {
@@ -214,6 +222,10 @@ pub fn resolve_route<'a>(
                 (ManualRoutingPreference::Performance, RouteClass::Npu)
                 | (ManualRoutingPreference::PowerSaver, RouteClass::Cpu) => 2,
                 (ManualRoutingPreference::Performance, RouteClass::Cpu) => 3,
+                (
+                    ManualRoutingPreference::PowerSaver,
+                    RouteClass::Gpu | RouteClass::GpuWithXdna,
+                ) if exact => 1,
                 (
                     ManualRoutingPreference::PowerSaver,
                     RouteClass::Gpu | RouteClass::GpuWithXdna,
