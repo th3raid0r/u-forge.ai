@@ -510,6 +510,30 @@ impl EdgeTypeSchema {
         }
     }
 
+    /// Import reports the first violation; graph validation collects them all.
+    pub(crate) fn endpoint_errors(
+        &self,
+        source: &str,
+        target: &str,
+    ) -> Vec<(&'static str, String)> {
+        let mut errors = Vec::new();
+        for (property, role, kind, allowed) in [
+            ("source_type", "source", source, &self.allowed_source_types),
+            ("target_type", "target", target, &self.allowed_target_types),
+        ] {
+            if !allowed.is_empty() && !allowed.iter().any(|value| value == kind) {
+                errors.push((
+                    property,
+                    format!(
+                        "Edge type '{}' does not allow {role} type '{kind}'. Allowed: {allowed:?}",
+                        self.name
+                    ),
+                ));
+            }
+        }
+        errors
+    }
+
     pub fn with_source_types(mut self, types: Vec<String>) -> Self {
         self.allowed_source_types = types;
         self

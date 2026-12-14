@@ -1044,26 +1044,12 @@ impl<'a> DataIngestion<'a> {
             .node_type_for_id(to_id, id_to_type)?
             .ok_or_else(|| anyhow::anyhow!("Edge target node '{to_id}' does not exist"))?;
 
-        if !edge_schema.allowed_source_types.is_empty()
-            && !edge_schema.allowed_source_types.contains(&source_type)
+        if let Some((_, message)) = edge_schema
+            .endpoint_errors(&source_type, &target_type)
+            .into_iter()
+            .next()
         {
-            bail!(
-                "Edge type '{}' does not allow source type '{}'. Allowed: {:?}",
-                edge_type,
-                source_type,
-                edge_schema.allowed_source_types
-            );
-        }
-
-        if !edge_schema.allowed_target_types.is_empty()
-            && !edge_schema.allowed_target_types.contains(&target_type)
-        {
-            bail!(
-                "Edge type '{}' does not allow target type '{}'. Allowed: {:?}",
-                edge_type,
-                target_type,
-                edge_schema.allowed_target_types
-            );
+            bail!(message);
         }
 
         Ok(())
