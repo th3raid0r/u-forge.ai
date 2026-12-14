@@ -42,29 +42,38 @@ struct LemonadeChatReq<'a> {
     messages: &'a [ChatMessage],
     max_completion_tokens: u32,
     temperature: f32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    top_p: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    top_k: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    min_p: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    frequency_penalty: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    presence_penalty: Option<f32>,
-    /// Lemonade's current wire name is `repeat_penalty`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    repeat_penalty: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    seed: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    stop: Option<&'a [String]>,
-    /// Lemonade-specific field — absent when `None` (uses model default).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    enable_thinking: Option<bool>,
+    #[serde(flatten)]
+    sampling: ChatSampling<'a, f32>,
     stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     stream_options: Option<StreamOptions>,
+}
+
+/// Flat Lemonade extensions shared by direct requests and Rig's additional_params.
+/// Rig owns its typed temperature, output limit and streaming usage fields.
+#[derive(Serialize)]
+pub struct ChatSampling<'a, T> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub top_p: Option<T>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub top_k: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_p: Option<T>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frequency_penalty: Option<T>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub presence_penalty: Option<T>,
+    /// Lemonade's current wire name is `repeat_penalty`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "repeat_penalty")]
+    pub repetition_penalty: Option<T>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop: Option<&'a [String]>,
+    /// Lemonade-specific field — absent when `None` (uses model default).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enable_thinking: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -561,15 +570,17 @@ impl LemonadeChatProvider {
             messages: &req.messages,
             max_completion_tokens: req.max_tokens.unwrap_or(self.default_max_tokens),
             temperature: req.temperature.unwrap_or(self.default_temperature),
-            top_p: req.top_p,
-            top_k: req.top_k,
-            min_p: req.min_p,
-            frequency_penalty: req.frequency_penalty,
-            presence_penalty: req.presence_penalty,
-            repeat_penalty: req.repetition_penalty,
-            seed: req.seed,
-            stop: req.stop.as_deref(),
-            enable_thinking: req.enable_thinking,
+            sampling: ChatSampling {
+                top_p: req.top_p,
+                top_k: req.top_k,
+                min_p: req.min_p,
+                frequency_penalty: req.frequency_penalty,
+                presence_penalty: req.presence_penalty,
+                repetition_penalty: req.repetition_penalty,
+                seed: req.seed,
+                stop: req.stop.as_deref(),
+                enable_thinking: req.enable_thinking,
+            },
             stream,
             // FastFlowLM no longer sends streaming usage unless requested.
             stream_options: stream.then_some(StreamOptions {
@@ -960,28 +971,29 @@ mod tests {
 
     #[test]
     fn direct_chat_serializes_the_complete_sampling_profile() {
-        let messages = vec![ChatMessage::user("hello")];
-        let stop = vec!["END".to_string()];
-        let body = LemonadeChatReq {
-            model: "test-model",
-            messages: &messages,
-            max_completion_tokens: 321,
-            temperature: 0.25,
+        let provider = LemonadeChatProvider::new("http://127.0.0.1:1/v1", "test-model");
+        let req = ChatRequest {
+            max_tokens: Some(321),
+            temperature: Some(0.25),
             top_p: Some(0.8),
             top_k: Some(40),
             min_p: Some(0.05),
             frequency_penalty: Some(0.1),
             presence_penalty: Some(0.2),
-            repeat_penalty: Some(1.1),
+            repetition_penalty: Some(1.1),
             seed: Some(7),
-            stop: Some(&stop),
+            stop: Some(vec!["END".into()]),
             enable_thinking: Some(false),
-            stream: true,
-            stream_options: Some(StreamOptions {
-                include_usage: true,
-            }),
+            ..ChatRequest::new(vec![ChatMessage::user("hello")])
         };
-        let value = serde_json::to_value(body).unwrap();
+        let value = serde_json::to_value(provider.stream_body(&req)).unwrap();
+        let mut plain = serde_json::to_value(provider.request_body(&req, false)).unwrap();
+        assert_eq!(plain["stream"], false);
+        assert!(plain.get("stream_options").is_none());
+        plain["stream"] = true.into();
+        plain["stream_options"] = value["stream_options"].clone();
+        assert_eq!(plain, value);
+        assert_eq!(value["temperature"], 0.25);
         assert_eq!(value["stream_options"]["include_usage"], true);
         assert_eq!(value["max_completion_tokens"], 321);
         assert!((value["top_p"].as_f64().unwrap() - 0.8).abs() < 1e-6);
@@ -998,25 +1010,9 @@ mod tests {
 
     #[test]
     fn direct_chat_omits_unconfigured_optional_sampling_fields() {
-        let messages = vec![ChatMessage::user("hello")];
-        let body = LemonadeChatReq {
-            model: "test-model",
-            messages: &messages,
-            max_completion_tokens: 10,
-            temperature: 0.7,
-            top_p: None,
-            top_k: None,
-            min_p: None,
-            frequency_penalty: None,
-            presence_penalty: None,
-            repeat_penalty: None,
-            seed: None,
-            stop: None,
-            enable_thinking: None,
-            stream: false,
-            stream_options: None,
-        };
-        let value = serde_json::to_value(body).unwrap();
+        let provider = LemonadeChatProvider::new("http://127.0.0.1:1/v1", "test-model");
+        let req = ChatRequest::new(vec![ChatMessage::user("hello")]);
+        let value = serde_json::to_value(provider.request_body(&req, false)).unwrap();
         for field in [
             "stream_options",
             "top_p",
