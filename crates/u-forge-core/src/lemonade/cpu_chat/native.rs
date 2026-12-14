@@ -14,7 +14,7 @@ use super::{standard, *};
 use crate::lemonade::{
     EmbeddedLemonade, ModelLoadOptions, ProviderFactory, QualityTier, SelectedModel,
     chat::direct_admission::routing::OwnedChatRouting,
-    embedded::private_cache_root,
+    embedded::{private_cache_root, private_telemetry},
     owned_native::cpu_members,
     process_artifact::{LEMOND_2026_50_10_SHA256, digest_file},
 };
@@ -337,7 +337,7 @@ fn snapshot_inputs(
             "host": "127.0.0.1", "broadcast": false, "offline": true,
             "no_fetch_executables": true, "websocket_port": websocket_port,
             "extra_models_dir": data.join("local"), "models_dir": data.join("models"),
-            "telemetry": {"enabled": false},
+            "telemetry": private_telemetry(),
         })
         .to_string(),
     )?;

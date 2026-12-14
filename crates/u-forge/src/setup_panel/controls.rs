@@ -8,6 +8,59 @@ use crate::ui::{
 };
 use gpui::{AnyElement, Entity, canvas, div, prelude::*, px};
 
+fn capture_status(catalog: &LemonadeServerCatalog) -> Option<String> {
+    if catalog.base_url.is_empty() {
+        return None;
+    }
+    let policy = &catalog.diagnostics.capture_policy;
+    let traces = match (policy.telemetry, policy.captures.as_deref()) {
+        (Some(false), None | Some([])) => "off".into(),
+        (Some(true), Some([])) => "on (no content listed)".into(),
+        (Some(true), None) => "on (content unknown)".into(),
+        (Some(true), Some(parts)) => format!("captures {}", parts.join(", ")),
+        _ => "unverified".into(),
+    };
+    let usage = match policy.usage_log {
+        Some(true) => "on (content unknown)",
+        Some(false) => "off",
+        None => "unverified",
+    };
+    Some(format!(
+        "Server report: telemetry {traces} · usage log {usage}"
+    ))
+}
+
+#[test]
+fn service_capture_status_distinguishes_missing_and_independent_reports() {
+    use u_forge_core::lemonade::health::CapturePolicy;
+
+    let mut catalog = LemonadeServerCatalog::default();
+    assert!(capture_status(&catalog).is_none());
+    catalog.base_url = "http://external.invalid/v1".into();
+    assert_eq!(
+        capture_status(&catalog).unwrap(),
+        "Server report: telemetry unverified · usage log unverified"
+    );
+    catalog.diagnostics.capture_policy = CapturePolicy {
+        telemetry: Some(false),
+        captures: None,
+        usage_log: Some(true),
+    };
+    assert_eq!(
+        capture_status(&catalog).unwrap(),
+        "Server report: telemetry off · usage log on (content unknown)"
+    );
+    catalog.diagnostics.capture_policy = CapturePolicy {
+        telemetry: Some(true),
+        captures: Some(vec!["inputs", "thinking"]),
+        usage_log: Some(false),
+    };
+    assert_eq!(
+        capture_status(&catalog).unwrap(),
+        "Server report: telemetry captures inputs, thinking · usage log off"
+    );
+}
+
 impl SetupPanel {
     pub(crate) fn feedback(&self) -> Option<String> {
         (!self.status.is_empty()).then(|| self.status.clone())
@@ -45,6 +98,9 @@ impl SetupPanel {
                     }),
                 ),
             )
+            .when_some(capture_status(&self.catalog), |row, status| {
+                row.child(div().w_full().child(status))
+            })
             .when_some(self.startup.clone(), |row, startup| {
                 row.child(
                     canvas(

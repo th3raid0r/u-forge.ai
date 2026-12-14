@@ -101,7 +101,41 @@ impl LoadedModelEntry {
     }
 }
 
-/// Snapshot from `GET /api/v1/health`.
+/// Server-reported policy. Health does not disclose usage-log content mode.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CapturePolicy {
+    pub telemetry: Option<bool>,
+    pub captures: Option<Vec<&'static str>>,
+    pub usage_log: Option<bool>,
+}
+
+// Optional metadata must not invalidate residency checks. Never retain the
+// usage path or arbitrary strings from an operator's server.
+fn capture_policy<'de, D: serde::Deserializer<'de>>(de: D) -> Result<CapturePolicy, D::Error> {
+    let value = serde_json::Value::deserialize(de)?;
+    let captures = value["captures"].as_array().map(|items| {
+        let mut labels = Vec::new();
+        for item in items {
+            let label = match item.as_str() {
+                Some("inputs") => "inputs",
+                Some("outputs") => "outputs",
+                Some("thinking") => "thinking",
+                _ => "unknown",
+            };
+            if !labels.contains(&label) {
+                labels.push(label);
+            }
+        }
+        labels
+    });
+    Ok(CapturePolicy {
+        telemetry: value["enabled"].as_bool(),
+        captures,
+        usage_log: value["usage_log"]["enabled"].as_bool(),
+    })
+}
+
+/// Snapshot from `GET /v1/health`.
 ///
 /// Fetches reject missing residency and unhealthy responses. Discovery
 /// can still proceed without them; absence of evidence is not eviction.
@@ -116,6 +150,8 @@ pub struct LemonadeHealth {
     pub all_models_loaded: Vec<LoadedModelEntry>,
     #[serde(default)]
     pub max_models: HashMap<String, usize>,
+    #[serde(default, rename = "telemetry", deserialize_with = "capture_policy")]
+    pub capture_policy: CapturePolicy,
 }
 
 impl LemonadeHealth {
@@ -141,5 +177,43 @@ impl LemonadeHealth {
         self.all_models_loaded
             .iter()
             .any(|m| m.model_name == model_name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn optional_capture_metadata_is_bounded_and_independent() {
+        let parse = |telemetry| {
+            serde_json::from_value::<LemonadeHealth>(serde_json::json!({
+                "status":"ok", "all_models_loaded":[], "telemetry":telemetry
+            }))
+            .unwrap()
+            .capture_policy
+        };
+        let policy = parse(serde_json::json!({
+            "enabled":true, "captures":["inputs","outputs","thinking","discard",null],
+            "usage_log":{"enabled":false,"path":"discard"}
+        }));
+        assert_eq!(policy.telemetry, Some(true));
+        assert_eq!(policy.usage_log, Some(false));
+        assert_eq!(
+            policy.captures.as_deref().unwrap(),
+            ["inputs", "outputs", "thinking", "unknown"]
+        );
+        assert!(!format!("{policy:?}").contains("discard"));
+        let partial = parse(
+            serde_json::json!({"enabled":"false","captures":{},"usage_log":{"enabled":true}}),
+        );
+        assert_eq!(
+            partial,
+            CapturePolicy {
+                usage_log: Some(true),
+                ..Default::default()
+            }
+        );
+        assert_eq!(parse(serde_json::Value::Null), CapturePolicy::default());
     }
 }

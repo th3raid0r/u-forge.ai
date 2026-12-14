@@ -980,6 +980,14 @@ fn move_missing_entries(source: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The local usage log operates independently of trace export.
+pub(super) fn private_telemetry() -> serde_json::Value {
+    serde_json::json!({
+        "enabled": false,
+        "usage_log": { "enabled": false, "content": "none" },
+    })
+}
+
 fn prepare_private_root(package_root: &Path, data_root: &Path) -> Result<()> {
     std::fs::create_dir_all(data_root.join("resources"))?;
     std::fs::create_dir_all(data_root.join("models"))?;
@@ -1001,7 +1009,7 @@ fn prepare_private_root(package_root: &Path, data_root: &Path) -> Result<()> {
             "host": "127.0.0.1",
             "broadcast": false,
             "models_dir": data_root.join("models"),
-            "telemetry": { "enabled": false },
+            "telemetry": private_telemetry(),
         });
         atomic_write(&config, &serde_json::to_vec_pretty(&overrides)?)?;
     } else {
@@ -1495,9 +1503,13 @@ mod tests {
             config["models_dir"],
             data.path().join("models").to_string_lossy().as_ref()
         );
-        assert_eq!(config["telemetry"], serde_json::json!({ "enabled": false }));
+        assert_eq!(config["telemetry"]["enabled"], false);
+        assert_eq!(config["telemetry"]["usage_log"]["enabled"], false);
+        assert_eq!(config["telemetry"]["usage_log"]["content"], "none");
         assert!(config.get("global_timeout").is_none());
-        std::fs::write(data.path().join("config.json"), b"{\"preserve\":true}").unwrap();
+        let existing =
+            br#"{"telemetry":{"enabled":true,"usage_log":{"enabled":true,"content":"full"}}}"#;
+        std::fs::write(data.path().join("config.json"), existing).unwrap();
         std::fs::write(
             data.path().join("recipe_options.json"),
             b"{\"recipe\":true}",
@@ -1507,7 +1519,7 @@ mod tests {
         prepare_private_root(package.path(), data.path()).unwrap();
         assert_eq!(
             std::fs::read(data.path().join("config.json")).unwrap(),
-            b"{\"preserve\":true}"
+            existing
         );
         assert_eq!(
             std::fs::read(data.path().join("recipe_options.json")).unwrap(),
