@@ -219,13 +219,13 @@ impl Service {
     }
 
     async fn embedding(&self, model: &str) -> crate::lemonade::BuiltProvider {
-        self.embedding_with_trace(model, Default::default()).await
+        self.embedding_with_trace(model, None).await
     }
 
     async fn embedding_with_trace(
         &self,
         model: &str,
-        trace: crate::lemonade::embedding::EmbeddingTrace,
+        trace: Option<crate::lemonade::embedding::EmbeddingTrace>,
     ) -> crate::lemonade::BuiltProvider {
         let mut build = Box::pin(crate::LemonadeProvider::from_connection(
             self.connection(),
@@ -236,12 +236,14 @@ impl Service {
             .await
             .vector(model, 1.0)
             .await;
+        let mut provider = build.await.unwrap();
+        if let Some(trace) = trace {
+            provider = provider.with_trace(trace);
+        }
         crate::lemonade::BuiltProvider {
             name: model.into(),
             capability: Capability::Embedding,
-            provider: crate::lemonade::ProviderSlot::Embedding(Arc::new(
-                build.await.unwrap().with_trace(trace),
-            )),
+            provider: crate::lemonade::ProviderSlot::Embedding(Arc::new(provider)),
             weight: 1,
         }
     }
@@ -1194,7 +1196,11 @@ async fn wrong_width_fallback_retries_bulk_before_sending_another_singleton() {
     let service = Service::new().await;
     let trace = crate::lemonade::embedding::EmbeddingTrace::default();
     let queue = InferenceQueueBuilder::new()
-        .with_provider(service.embedding_with_trace("embed", trace.clone()).await)
+        .with_provider(
+            service
+                .embedding_with_trace("embed", Some(trace.clone()))
+                .await,
+        )
         .build();
     let mut bulk = Box::pin(queue.embed_many(vec!["a".into(), "b".into()]));
     let batch = drive_bulk_until(&mut bulk, service.next("POST /v1/embeddings")).await;

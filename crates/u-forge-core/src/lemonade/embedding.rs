@@ -475,19 +475,25 @@ impl LemonadeProvider {
                         })
                     })
                     .await?;
-                vectors.push(single_vector(data).map_err(InferenceError::provider)?);
+                let vector = single_vector(data).map_err(InferenceError::provider)?;
+                self.validate_vector(&vector)?;
+                vectors.push(vector);
             }
-            vectors
+            return Ok(vectors);
         };
-        if vectors
-            .iter()
-            .any(|v| v.len() != self.dimensions || !v.iter().all(|x| x.is_finite()))
-        {
+        for vector in &vectors {
+            self.validate_vector(vector)?;
+        }
+        Ok(vectors)
+    }
+
+    fn validate_vector(&self, vector: &[f32]) -> InferenceResult<()> {
+        if vector.len() != self.dimensions || !vector.iter().all(|x| x.is_finite()) {
             return Err(InferenceError::provider(
                 "incorrectly sized or non-finite embedding",
             ));
         }
-        Ok(vectors)
+        Ok(())
     }
 }
 
