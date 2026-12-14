@@ -10046,7 +10046,6 @@ dependencies = [
  "u-forge-agent",
  "u-forge-core",
  "u-forge-graph-view",
- "u-forge-ui-traits",
  "uuid",
 ]
 
@@ -10117,17 +10116,8 @@ dependencies = [
  "rstar",
  "serde_json",
  "tempfile",
- "tokio",
  "tracing",
  "u-forge-core",
-]
-
-[[package]]
-name = "u-forge-ui-traits"
-version = "0.1.1"
-dependencies = [
- "glam",
- "u-forge-graph-view",
 ]
 
 [[package]]

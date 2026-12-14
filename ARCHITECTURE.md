@@ -11,8 +11,7 @@ wiring and the separation between graph and inference.
 | Crate | Kind | Status | Purpose |
 |-------|------|--------|---------|
 | `u-forge-core` | lib | Complete | Storage, AI traits, Lemonade integration, queue, search, schema, ingest |
-| `u-forge-graph-view` | lib | Complete | Graph view model + force-directed layout + R-tree spatial index |
-| `u-forge-ui-traits` | lib | Complete | Framework-agnostic rendering contracts (`DrawCommands`, `Viewport`, `generate_draw_commands`) |
+| `u-forge-graph-view` | lib | Complete | Graph snapshots, force-directed layout, R-tree queries, viewport transforms and zoom levels |
 | `u-forge` | lib + bin | Alpha | Authoritative application package; currently the GPUI native desktop app — DM workspace, World Canvas, Details editing, search, chat, and managed setup |
 | `u-forge-agent` | lib | Complete | Rig-based LLM agent with five graph tools and streaming event loop |
 
@@ -747,8 +746,11 @@ and server-decorated Linux; GNOME X11 is unsupported.
 - **Schema naming `add_npc` vs `npc`** — `.schema.json` files are named after MCP tool actions. `SchemaIngestion` strips the `add_` prefix, but the file names leak an external convention.
 - **`embedding_manager` not in `KnowledgeGraph`** — embedding is now a caller concern. Simplifies the core struct but means callers must manage the embedding lifecycle separately from storage.
 - **Panel behavior is GPUI-local** — `DockState` and GPUI panel contracts own
-  placement, resizing, activation, and focus. `u-forge-ui-traits` remains
-  limited to framework-agnostic graph drawing contracts.
+  placement, resizing, activation, and focus. `u-forge-graph-view` has no
+  GPUI dependency. The desktop’s `graph_canvas::scene` prepares owned visible
+  geometry in canvas-local coordinates using the snapshot’s spatial queries.
+  GPUI clips and paints it after the snapshot lock is released. The canvas,
+  legend, node panel and search share `ui::graph_colors`.
 - **Inference lifetime is explicit** — queue submissions return typed job
   handles, and multi-step operations share a parent token. UI task ownership
   prevents stale presentation; the inference token stops pending and active
@@ -783,7 +785,7 @@ and server-decorated Linux; GNOME X11 is unsupported.
 | `tracing` / `tracing-subscriber` | 0.1.44 / 0.3.23 | Structured logging |
 | `rig` | 0.41.0 | LLM agent framework facade (`u-forge-agent`) |
 | `gpui`, `gpui_platform` | 0.3.0 | Zed’s UI framework and native platform selection (Wayland and X11 on Linux) |
-| `glam` | 0.33.3 | Vector math (`u-forge-graph-view`, `u-forge-ui-traits`) |
+| `glam` | 0.33.3 | Vector math (`u-forge-graph-view`, `u-forge`) |
 | `rstar` | 0.13.0 | R-tree spatial index (`u-forge-graph-view`) |
 | `tempfile` | 3.27.0 | Test isolation (dev/test) |
 

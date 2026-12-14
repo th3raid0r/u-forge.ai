@@ -1,0 +1,218 @@
+//! Owned canvas-local geometry. Painting needs no snapshot borrow.
+use glam::Vec2;
+use u_forge_graph_view::{GraphSnapshot, LodLevel, Viewport};
+
+use crate::ui::graph_colors::node_type_color;
+
+/// A node primitive (circle / squircle) in screen space.
+#[derive(Debug, Clone)]
+pub(super) struct NodeCmd {
+    pub(super) center: Vec2,
+    pub(super) radius: f32,
+    pub(super) color: u32,
+    /// Whether this node is the currently selected node.
+    pub(super) selected: bool,
+}
+
+/// An edge primitive (straight line) in screen space.
+#[derive(Debug, Clone)]
+pub(super) struct LineCmd {
+    pub(super) from: Vec2,
+    pub(super) to: Vec2,
+}
+
+/// A text primitive (node label, etc.) in screen space.
+#[derive(Debug, Clone)]
+pub(super) struct TextCmd {
+    pub(super) position: Vec2,
+    pub(super) content: String,
+    pub(super) size: f32,
+    pub(super) color: [u8; 4],
+}
+
+/// Visible geometry grouped in paint order.
+#[derive(Debug, Clone, Default)]
+pub(super) struct PreparedScene {
+    pub(super) use_dots: bool,
+    pub(super) nodes: Vec<NodeCmd>,
+    pub(super) edges: Vec<LineCmd>,
+    pub(super) labels: Vec<TextCmd>,
+}
+
+/// Node radius in world units. Exported so the GPUI renderer can compute hit-test distances.
+pub(super) const NODE_RADIUS: f32 = 10.0;
+const DOT_RADIUS: f32 = 3.0;
+
+/// Prepare visible geometry from a graph snapshot and viewport.
+///
+/// - `selected_idx`: index into `snapshot.nodes` of the currently selected node, if any.
+/// - `font_scale`: multiplier applied to node label font size clamp bounds
+///   (`rem_size / 16.0` keeps labels proportional to the configured UI font size).
+pub(super) fn prepare_scene(
+    snapshot: &GraphSnapshot,
+    viewport: &Viewport,
+    selected_idx: Option<usize>,
+    font_scale: f32,
+) -> PreparedScene {
+    let (world_min, world_max) = viewport.world_rect();
+    let lod = viewport.lod_level();
+
+    // Determine which nodes are visible using the R-tree spatial index
+    let visible_indices = snapshot.nodes_in_viewport(
+        world_min - Vec2::splat(NODE_RADIUS),
+        world_max + Vec2::splat(NODE_RADIUS),
+    );
+
+    // Build a visibility bitset for edge culling
+    let mut visible_set = vec![false; snapshot.nodes.len()];
+    for &idx in &visible_indices {
+        visible_set[idx] = true;
+    }
+
+    let mut out = PreparedScene {
+        use_dots: lod == LodLevel::Dot,
+        ..Default::default()
+    };
+
+    // Edges first (drawn behind nodes)
+    if lod != LodLevel::Dot {
+        let visible_edge_indices = snapshot.edges_in_viewport(&visible_set);
+        out.edges.reserve(visible_edge_indices.len());
+        for idx in visible_edge_indices {
+            let edge = &snapshot.edges[idx];
+            let from = viewport.world_to_screen(snapshot.nodes[edge.source_idx].position);
+            let to = viewport.world_to_screen(snapshot.nodes[edge.target_idx].position);
+            out.edges.push(LineCmd { from, to });
+        }
+    }
+
+    let screen_radius = if out.use_dots {
+        DOT_RADIUS
+    } else {
+        NODE_RADIUS * viewport.zoom()
+    };
+
+    out.nodes.reserve(visible_indices.len());
+    for &idx in &visible_indices {
+        let node = &snapshot.nodes[idx];
+        let screen_pos = viewport.world_to_screen(node.position);
+        let is_selected = selected_idx == Some(idx);
+        let base_color = node_type_color(&node.object_type);
+        let color = if is_selected {
+            brighten(base_color, 1.45)
+        } else {
+            base_color
+        };
+
+        out.nodes.push(NodeCmd {
+            center: screen_pos,
+            radius: screen_radius,
+            color,
+            selected: is_selected,
+        });
+
+        // Node label — rendered inside the squircle when the node is large enough on screen.
+        if lod != LodLevel::Dot && screen_radius > 10.0 {
+            // Font size proportional to node screen size, clamped to a readable range.
+            // Clamp bounds scale with font_scale so labels stay proportional to the UI font size.
+            let font_size = (screen_radius * 0.75).clamp(7.0 * font_scale, 16.0 * font_scale);
+            // Approximate max chars that fit horizontally inside the squircle.
+            let max_chars = ((screen_radius * 2.0 * 0.8) / (font_size * 0.55)) as usize;
+            let max_chars = max_chars.max(2);
+            let display_name = if node.name.chars().count() > max_chars {
+                let mut s: String = node
+                    .name
+                    .chars()
+                    .take(max_chars.saturating_sub(1))
+                    .collect();
+                s.push('…');
+                s
+            } else {
+                node.name.clone()
+            };
+            out.labels.push(TextCmd {
+                // Center position — the renderer centers the text here.
+                position: screen_pos,
+                content: display_name,
+                size: font_size,
+                // Dark text for contrast against the pastel node fills.
+                color: [10, 8, 20, 220],
+            });
+        }
+    }
+
+    out
+}
+
+fn brighten(color: u32, factor: f32) -> u32 {
+    let [_, r, g, b] = color.to_be_bytes();
+    let scale = |channel: u8| (channel as f32 * factor).min(255.0) as u8;
+    u32::from_be_bytes([0, scale(r), scale(g), scale(b)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+    use u_forge_core::{EdgeType, KnowledgeGraph, ObjectBuilder};
+    use u_forge_graph_view::build_snapshot;
+
+    #[test]
+    fn scene_keeps_partial_nodes_and_edges_with_one_visible_endpoint() {
+        let temp = TempDir::new().unwrap();
+        let graph = KnowledgeGraph::new(temp.path()).unwrap();
+        let [near, far, other] = ["Éowyn", "East", "West"].map(|name| {
+            ObjectBuilder::character(name.into())
+                .add_to_graph(&graph)
+                .unwrap()
+        });
+        graph
+            .save_layout(&[(near, 55.0, 0.0), (far, 80.0, 0.0), (other, -80.0, 0.0)])
+            .unwrap();
+        for source in [near, other] {
+            graph
+                .connect_objects(source, far, EdgeType::new("knows"))
+                .unwrap();
+        }
+        let snapshot = build_snapshot(&graph).unwrap();
+        let viewport = Viewport::new(Vec2::ZERO, Vec2::splat(200.0), 2.0).unwrap();
+        let scene = prepare_scene(&snapshot, &viewport, None, 1.0);
+        // The circle crosses the right clip boundary. Both endpoints of
+        // the second edge are outside, even though it crosses the viewport.
+        assert_eq!(scene.nodes.len(), 1);
+        let node = &scene.nodes[0];
+        assert_eq!(node.center, Vec2::new(210.0, 100.0));
+        assert_eq!(node.radius, 20.0);
+        assert_eq!(node.color, 0x94f0ac);
+        assert_eq!(node.color, node_type_color("character"));
+        assert_eq!(scene.edges.len(), 1);
+        assert_eq!(scene.edges[0].from, node.center);
+        assert_eq!(scene.edges[0].to, Vec2::new(260.0, 100.0));
+        assert_eq!(scene.labels.len(), 1);
+        assert_eq!(scene.labels[0].position, node.center);
+        assert_eq!(scene.labels[0].content, "Éo…");
+        assert_eq!(scene.labels[0].size, 15.0);
+
+        let hit = snapshot.node_at_point_aabb(
+            viewport.screen_to_world(Vec2::new(195.0, 100.0)),
+            NODE_RADIUS * 1.5,
+        );
+        assert_eq!(hit, Some(snapshot.id_to_idx[&near]));
+        let selected = prepare_scene(&snapshot, &viewport, hit, 1.0);
+        assert!(selected.nodes[0].selected);
+        assert_ne!(selected.nodes[0].color, node.color);
+
+        let zoomed_out = |zoom| {
+            let vp = Viewport::new(Vec2::ZERO, Vec2::splat(200.0), zoom).unwrap();
+            prepare_scene(&snapshot, &vp, None, 1.0)
+        };
+        let normal = zoomed_out(1.0);
+        assert_eq!(normal.edges.len(), 2);
+        assert!(normal.labels.is_empty());
+        let dots = zoomed_out(0.2);
+        assert!(dots.use_dots);
+        assert_eq!(dots.nodes.len(), 3);
+        assert!(dots.nodes.iter().all(|node| node.radius == 3.0));
+        assert!(dots.edges.is_empty() && dots.labels.is_empty());
+    }
+}

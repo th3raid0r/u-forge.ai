@@ -73,6 +73,7 @@ help:
 	@printf '%s\n' '  make test       Test serially with one pinned embedded Lemonade server'
 	@printf '%s\n' '  make test TEST_FILTER=substring  Focus owned tests and speech preparation'
 	@printf '%s\n' '  make test-flm-preparation        Check speech fixtures offline (requires ffmpeg)'
+	@printf '%s\n' '  make test-canvas  Test graph view and desktop canvas offline'
 	@printf '%s\n' '  make test-ci    Test serially without provisioning or Lemonade tests'
 	@printf '%s\n' '  make test-backend-settings  Run offline GPUI, startup and provisioning fixtures'
 	@printf '%s\n' '  make check-lemonade-routes       Check the owned runtime pin (see BUILD.md)'
@@ -121,6 +122,11 @@ test:
 .PHONY: test-managed-demand
 test-managed-demand:
 	$(call run_tests,desktop managed model demand,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge --lib app_view::lemonade:: -- --test-threads=1)
+
+.PHONY: test-canvas
+test-canvas:
+	$(call run_tests,graph viewport and snapshots,$(CI_OFFLINE_ENV) $(CARGO) test --locked --offline -p u-forge-graph-view --lib)
+	$(call run_tests,desktop graph canvas,$(CI_OFFLINE_ENV) $(CARGO) test --locked --offline -p u-forge --lib graph_canvas::)
 
 test-ci:
 	$(call run_tests,workspace,$(CI_OFFLINE_ENV) $(CARGO) test --workspace -- --test-threads=$(TEST_THREADS) $(CI_LEMONADE_TEST_FILTERS))

@@ -1,3 +1,5 @@
+mod scene;
+
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use glam::Vec2;
@@ -9,12 +11,11 @@ use gpui::{
 };
 use parking_lot::RwLock;
 use u_forge_core::{KnowledgeGraph, ObjectId};
-use u_forge_graph_view::{GraphSnapshot, LodLevel};
-use u_forge_ui_traits::{
-    NODE_RADIUS, Viewport, ViewportError, generate_draw_commands, node_color_for_type,
-};
+use u_forge_graph_view::{GraphSnapshot, Viewport, ViewportError};
 
 use crate::selection_model::SelectionModel;
+use crate::ui::graph_colors::node_type_color;
+use scene::{NODE_RADIUS, prepare_scene};
 
 // ── Graph canvas ─────────────────────────────────────────────────────────────
 
@@ -157,11 +158,6 @@ fn reconcile_dragged_node(
     refreshed.nodes[refreshed_index].position = transient_position;
     refreshed.rebuild_spatial_index();
     Some(id)
-}
-
-/// Convert draw-command color `[u8;4]` → gpui `rgb` u32 (ignores alpha).
-fn color_to_rgb(c: [u8; 4]) -> u32 {
-    ((c[0] as u32) << 16) | ((c[1] as u32) << 8) | (c[2] as u32)
 }
 
 /// Convert `[u8;4]` RGBA → `Hsla` for use with the text system.
@@ -342,9 +338,7 @@ impl Render for GraphCanvas {
                         let snap = snapshot.read();
                         let selected_idx = selected_node_id
                             .and_then(|id| snap.nodes.iter().position(|n| n.id == id));
-                        let commands =
-                            generate_draw_commands(&snap, &viewport, selected_idx, font_scale);
-                        let lod = viewport.lod_level();
+                        let commands = prepare_scene(&snap, &viewport, selected_idx, font_scale);
                         // Clone the precomputed legend so we can drop the read lock.
                         // `legend_types` is built once in `build_snapshot()` and only
                         // changes when the snapshot is rebuilt — no per-frame scan.
@@ -378,17 +372,13 @@ impl Render for GraphCanvas {
                         }
 
                         // ── Nodes (squircles) ────────────────────────────────────────
-                        let use_dots = lod == LodLevel::Dot;
+                        let use_dots = commands.use_dots;
                         for node in &commands.nodes {
-                            let r = if use_dots {
-                                px(3.0)
-                            } else {
-                                px(node.radius * zoom)
-                            };
+                            let r = px(node.radius);
                             let c = point(px(node.center.x + ox), px(node.center.y + oy));
                             let node_bounds =
                                 Bounds::new(point(c.x - r, c.y - r), size(r * 2.0, r * 2.0));
-                            let col = color_to_rgb(node.color);
+                            let col = node.color;
 
                             if use_dots {
                                 window.paint_quad(fill(node_bounds, rgb(col)));
@@ -473,9 +463,7 @@ impl Render for GraphCanvas {
                                 let row_y = ly + pad + i as f32 * entry_h;
                                 let center_y = row_y + entry_h / 2.0;
 
-                                let [r, g, b, _] = node_color_for_type(type_name);
-                                let color_hex = ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
-
+                                let color_hex = node_type_color(type_name);
                                 window.paint_quad(
                                     fill(
                                         Bounds::new(
