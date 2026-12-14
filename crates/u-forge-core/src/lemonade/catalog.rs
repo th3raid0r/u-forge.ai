@@ -781,7 +781,50 @@ mod tests {
         assert_eq!(catalog.diagnostics.capture_policy.usage_log, Some(true));
     }
 
-    async fn check_discovery(status: &'static str, body: &'static str) -> LemonadeServerCatalog {
+    type Reply = (&'static str, &'static str);
+
+    const MISSING: Reply = ("404 Not Found", "{}");
+
+    #[tokio::test]
+    async fn cold_discovery_keeps_builtin_models_without_optional_endpoints() {
+        let models = (
+            "200 OK",
+            r#"{"data":[{"id":"cold-model","recipe":"llamacpp","downloaded":false}]}"#,
+        );
+        let catalog = discover_with_replies(models, MISSING, MISSING)
+            .await
+            .unwrap();
+        assert_eq!(catalog.models.len(), 1);
+        assert_eq!(catalog.models[0].id, "cold-model");
+        assert!(!catalog.models[0].downloaded);
+        assert!(catalog.backends.is_empty());
+        assert!(catalog.processor.is_empty());
+        assert_eq!(catalog.memory_gb, 0.0);
+        assert!(catalog.loaded.is_empty());
+        assert!(catalog.health_status.is_none());
+        assert!(catalog.diagnostics.system_info.unwrap().contains("404"));
+        assert!(catalog.diagnostics.health.unwrap().contains("404"));
+    }
+
+    #[tokio::test]
+    async fn discovery_requires_models_even_when_optional_endpoints_succeed() {
+        let error = discover_with_replies(
+            ("503 Service Unavailable", "{}"),
+            ("200 OK", "{}"),
+            ("200 OK", r#"{"status":"ok","all_models_loaded":[]}"#),
+        )
+        .await
+        .unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("/models?show_all=true"), "{message}");
+        assert!(message.contains("503"), "{message}");
+    }
+
+    async fn discover_with_replies(
+        models: Reply,
+        system_info: Reply,
+        health: Reply,
+    ) -> Result<LemonadeServerCatalog> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -814,15 +857,9 @@ mod tests {
                 let path = parts.next().unwrap().to_owned();
                 paths.push(path.clone());
                 let (status, body) = match path.as_str() {
-                    "/v1/models?show_all=true" => (
-                        "200 OK",
-                        r#"{"data":[{"id":"tool-model","recipe":"llamacpp","labels":["tool-calling","reasoning"],"downloaded":true,"max_context_window":8192,"future_field":true}],"unknown":1}"#,
-                    ),
-                    "/v1/system-info" => (
-                        "200 OK",
-                        r#"{"cpu":{"name":"Test CPU"},"devices":{"cpu":{"available":true},"amd_gpu":[{"available":true,"family":"gfx1151","integrated":true,"pci_bus_id":"0000:c3:00.0"}],"amd_npu":{"available":true,"family":"XDNA2"}},"recipes":{"next":{"display_name":"Future","modality":"Text","supported_modes":["chat",null],"order":8,"selectable_backend":true,"uses_ctx_size":false,"slot_policy":"exclusive_host","options":[{"name":"next_backend"}],"default_backend":"fast","backends":{"fast":{"state":"installable","description":"New engine","message":"Install first","action":"do not run"}}}},"future_field":true}"#,
-                    ),
-                    "/v1/health" => (status, body),
+                    "/v1/models?show_all=true" => models,
+                    "/v1/system-info" => system_info,
+                    "/v1/health" => health,
                     _ => panic!("unexpected path {path}"),
                 };
                 let response = format!(
@@ -843,12 +880,39 @@ mod tests {
             )
             .unwrap(),
         );
-        let catalog = LemonadeServerCatalog::discover_with_connection(connection)
+        let result = LemonadeServerCatalog::discover_with_connection(connection).await;
+        let mut paths = tokio::time::timeout(std::time::Duration::from_secs(5), server)
+            .await
+            .expect("discovery should request all three endpoints")
+            .unwrap();
+        paths.sort();
+        assert_eq!(
+            paths,
+            ["/v1/health", "/v1/models?show_all=true", "/v1/system-info"]
+        );
+        let catalog = result?;
+        assert_eq!(
+            catalog.topology().server().api_base(),
+            format!("http://{address}/v1")
+        );
+        Ok(catalog)
+    }
+
+    async fn check_discovery(status: &'static str, body: &'static str) -> LemonadeServerCatalog {
+        let models = (
+            "200 OK",
+            r#"{"data":[{"id":"tool-model","recipe":"llamacpp","labels":["tool-calling","reasoning"],"downloaded":true,"max_context_window":8192,"future_field":true}],"unknown":1}"#,
+        );
+        let system_info = (
+            "200 OK",
+            r#"{"Physical Memory":"32.5 GB","cpu":{"name":"Test CPU"},"devices":{"cpu":{"available":true},"amd_gpu":[{"available":true,"family":"gfx1151","integrated":true,"pci_bus_id":"0000:c3:00.0"}],"amd_npu":{"available":true,"family":"XDNA2"}},"recipes":{"next":{"display_name":"Future","modality":"Text","supported_modes":["chat",null],"order":8,"selectable_backend":true,"uses_ctx_size":false,"slot_policy":"exclusive_host","options":[{"name":"next_backend"}],"default_backend":"fast","backends":{"fast":{"state":"installable","description":"New engine","message":"Install first","action":"do not run"}}}},"future_field":true}"#,
+        );
+        let catalog = discover_with_replies(models, system_info, (status, body))
             .await
             .unwrap();
-        let paths = server.await.unwrap();
-        assert_eq!(paths.len(), 3);
+        assert_eq!(catalog.memory_gb, 32.5);
         assert_eq!(catalog.models.len(), 1);
+        assert!(catalog.models[0].downloaded);
         assert!(catalog.models[0].supports_tool_calling());
         assert_eq!(catalog.models[0].max_context_window, Some(8192));
         assert_eq!(catalog.processor, "Test CPU");
@@ -876,7 +940,6 @@ mod tests {
         assert!(catalog.max_models.is_empty());
         assert!(catalog.diagnostics.system_info.is_none());
         let topology = catalog.topology();
-        assert_eq!(topology.server().api_base(), format!("http://{address}/v1"));
         assert_eq!(
             topology.ownership(),
             Some(super::super::LemonadeOwnership::External)
@@ -906,20 +969,12 @@ mod tests {
             "Catalog must contain at least one model"
         );
 
-        let downloaded: Vec<_> = catalog.models.iter().filter(|m| m.downloaded).collect();
         assert!(
-            !downloaded.is_empty(),
-            "At least one model should be downloaded"
-        );
-
-        assert!(
-            !catalog.processor.is_empty(),
-            "Processor string should be non-empty"
-        );
-        assert!(catalog.memory_gb > 0.0, "Memory should be > 0 GB");
-        assert!(
-            !catalog.backends.is_empty(),
-            "At least one backend should be present"
+            catalog
+                .models
+                .iter()
+                .all(|model| !model.id.trim().is_empty()),
+            "Every catalog model must have an ID"
         );
     }
 }
