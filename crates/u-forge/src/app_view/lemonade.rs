@@ -173,15 +173,6 @@ pub(crate) fn enable_hq_device(config: &mut AppConfig, catalog: Option<&Lemonade
     if config.embedding.high_quality.llamacpp_device != LlamaCppDevice::Disabled {
         return;
     }
-    if let Some(choice) = &config.selections.high_quality {
-        use u_forge_core::config::ExecutionTarget;
-        config.embedding.high_quality.llamacpp_device = match choice.target {
-            ExecutionTarget::Cpu => LlamaCppDevice::Cpu,
-            ExecutionTarget::Gpu => LlamaCppDevice::Gpu,
-            ExecutionTarget::Npu => return,
-        };
-        return;
-    }
     let gpu = catalog.is_some_and(|catalog| {
         select_setup_backend(
             catalog,

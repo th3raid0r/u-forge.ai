@@ -117,30 +117,14 @@ fn selected(profile: &BackendProfile, role: SetupRole) -> Option<ExactSelection>
 }
 
 fn select(profile: &mut BackendProfile, role: SetupRole, choice: Option<ExactSelection>) {
+    // The lane stores Auto's preference (or a disable veto). Exact intent
+    // overrides it at resolution time only, even across Save and reopen.
     match role {
-        SetupRole::Chat => {
-            profile.chat.select(choice);
-            return;
-        }
-        SetupRole::StandardEmbedding => profile.selections.standard = choice.clone(),
-        SetupRole::HighQualityEmbedding => profile.selections.high_quality = choice.clone(),
-        SetupRole::Reranking => profile.selections.reranking = choice.clone(),
+        SetupRole::Chat => profile.chat.select(choice),
+        SetupRole::StandardEmbedding => profile.selections.standard = choice,
+        SetupRole::HighQualityEmbedding => profile.selections.high_quality = choice,
+        SetupRole::Reranking => profile.selections.reranking = choice,
         SetupRole::NpuEmbedding => unreachable!("part of standard"),
-    }
-    // A target can be staged while a lane is disabled; never re-enable a
-    // feature just by picking its model. Keep enabled legacy lanes coherent.
-    let lane = match role {
-        SetupRole::StandardEmbedding => &mut profile.embedding.standard.llamacpp_device,
-        SetupRole::HighQualityEmbedding => &mut profile.embedding.high_quality.llamacpp_device,
-        SetupRole::Reranking => &mut profile.reranking.llamacpp_device,
-        _ => unreachable!(),
-    };
-    if *lane != LlamaCppDevice::Disabled {
-        match choice.map(|c| c.target) {
-            Some(ExecutionTarget::Cpu) => *lane = LlamaCppDevice::Cpu,
-            Some(ExecutionTarget::Gpu) => *lane = LlamaCppDevice::Gpu,
-            _ => (),
-        }
     }
 }
 

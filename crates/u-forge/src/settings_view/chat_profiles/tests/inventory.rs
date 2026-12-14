@@ -489,6 +489,60 @@ fn edit_both_profiles_save_once_reopen_and_change_only_inactive(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn saver_gpu_then_auto_reopens_with_cpu_retrieval(cx: &mut TestAppContext) {
+    use u_forge_core::lemonade::selector::retrieval::RetrievalPlan;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    std::fs::write(&path, "[lemonade]\nhardware_profile_initialized=true\n[chat]\nrouting_preference='power_saver'\nrerank=true\n[embedding.standard]\nnpu_enabled=false\nllamacpp_device='cpu'\n[reranking]\nllamacpp_device='cpu'\n").unwrap();
+    let server = cpu_gpu_server();
+    server.respond("/v1/models", Some(json!({"data":[
+        {"id":"Chat-GGUF","recipe":"llamacpp","labels":["chat"],"checkpoint":"same","downloaded":true},
+        {"id":"ggml-org/embeddinggemma-300M-GGUF","recipe":"llamacpp","labels":["embeddings"],"checkpoint":"ggml-org/embeddinggemma-300M-GGUF:Q8_0","downloaded":true},
+        {"id":"Rank","recipe":"llamacpp","labels":["reranking"],"checkpoint":"rank","downloaded":true}
+    ]})));
+    let (app, settings, cx) = open_existing(cx, &server, &path);
+    let graph = app.read_with(cx, |app, _| app.state.graph.clone());
+    let assert_cpu = |s: &SettingsView| {
+        assert_eq!(s.draft.chat.mode(), PowerSaver);
+        let plan =
+            RetrievalPlan::for_startup(s.chooser.catalog.as_ref().unwrap(), &s.draft, &graph)
+                .unwrap();
+        assert_eq!(plan.standard.unwrap().backend.as_deref(), Some("cpu"));
+        assert_eq!(plan.rerank.unwrap().backend.as_deref(), Some("cpu"));
+    };
+    settings.read_with(cx, |s, _| assert_cpu(s));
+    press(cx, "settings-expert");
+    press(cx, "settings-cpu-temp-plus"); // Keep Save meaningful after returning to Auto.
+    press(
+        cx,
+        "select-StandardEmbedding-Gpu-ggml-org/embeddinggemma-300M-GGUF",
+    );
+    assert!(cx.debug_bounds("StandardEmbedding-power-warning").is_some());
+    press(cx, "StandardEmbedding-auto");
+    press(cx, "select-Reranking-Gpu-Rank");
+    assert!(cx.debug_bounds("Reranking-power-warning").is_some());
+    press(cx, "Reranking-auto");
+    click(cx, "settings-save");
+    let saved = AppConfig::load(&path).unwrap().backend_profiles();
+    assert!(saved.power_saver.selections.standard.is_none());
+    assert!(saved.power_saver.selections.reranking.is_none());
+    assert!(saved.power_saver.chat.cpu.temperature.is_some());
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.request_close_settings(window, cx);
+            app.world_setup = None;
+            app.open_backend_settings(window, cx);
+        })
+    });
+    cx.run_until_parked();
+    app.read_with(cx, |app, cx| {
+        let view = app.settings_view.as_ref().unwrap().read(cx);
+        assert_eq!(view.draft.backend_profiles(), saved);
+        assert_cpu(view);
+    });
+}
+
+#[gpui::test]
 fn saver_gufo_requires_xdna_and_changed_inactive_row_blocks_save(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("u-forge.toml");

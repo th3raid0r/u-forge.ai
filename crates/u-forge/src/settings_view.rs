@@ -379,16 +379,11 @@ impl SettingsView {
     }
 }
 
-fn enabled_lane(
-    choice: Option<&u_forge_core::config::ExactSelection>,
-    mode: u_forge_core::routing_policy::ManualRoutingPreference,
-) -> LlamaCppDevice {
-    use u_forge_core::config::ExecutionTarget;
-    match choice.map(|s| s.target) {
-        Some(ExecutionTarget::Gpu) => LlamaCppDevice::Gpu,
-        Some(ExecutionTarget::Cpu) => LlamaCppDevice::Cpu,
-        _ if !mode.defers_gpu() => LlamaCppDevice::Gpu,
-        _ => LlamaCppDevice::Cpu,
+fn enabled_lane(mode: u_forge_core::routing_policy::ManualRoutingPreference) -> LlamaCppDevice {
+    if mode.defers_gpu() {
+        LlamaCppDevice::Cpu
+    } else {
+        LlamaCppDevice::Gpu
     }
 }
 
@@ -591,10 +586,7 @@ impl Render for SettingsView {
                     Box::new(|view| {
                         let lane = &mut view.draft.embedding.standard.llamacpp_device;
                         *lane = if *lane == LlamaCppDevice::Disabled {
-                            enabled_lane(
-                                view.draft.selections.standard.as_ref(),
-                                view.draft.chat.mode(),
-                            )
+                            enabled_lane(view.draft.chat.mode())
                         } else {
                             LlamaCppDevice::Disabled
                         };
@@ -654,10 +646,7 @@ impl Render for SettingsView {
                         if v.draft.chat.rerank
                             && v.draft.reranking.llamacpp_device == LlamaCppDevice::Disabled
                         {
-                            v.draft.reranking.llamacpp_device = enabled_lane(
-                                v.draft.selections.reranking.as_ref(),
-                                v.draft.chat.mode(),
-                            );
+                            v.draft.reranking.llamacpp_device = enabled_lane(v.draft.chat.mode());
                         }
                     }),
                 ),
