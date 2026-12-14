@@ -13,6 +13,7 @@ use crate::{
     Edge, EdgeType, EffectiveOntology, GraphChange, KnowledgeGraph, ObjectId, ObjectMetadata,
 };
 
+mod resolution;
 #[cfg(test)]
 mod tests;
 
@@ -66,6 +67,7 @@ impl EditSnapshot {
             subject: self.node.id,
             ontology: self.ontology.clone(),
             original: Some(self),
+            resolutions: HashMap::new(),
             edges: Vec::new(),
         }
     }
@@ -81,6 +83,7 @@ pub struct GraphEdit {
     subject: ObjectId,
     ontology: Arc<EffectiveOntology>,
     original: Option<EditSnapshot>,
+    resolutions: HashMap<String, ObjectId>,
 }
 
 impl GraphEdit {
@@ -152,6 +155,7 @@ impl KnowledgeGraph {
             node,
             ontology: self.ontology(),
             original: None,
+            resolutions: HashMap::new(),
             edges: Vec::new(),
         }
     }
@@ -203,7 +207,8 @@ impl KnowledgeGraph {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         token.check_cancelled()?;
         check_ontology(&tx, &edit.ontology)?;
-        let receipt = self.stage_edit(&tx, edit)?;
+        let prepared = edit.prepare_resolutions().map_err(EditError::InvalidNode)?;
+        let receipt = self.stage_edit(&tx, &prepared)?;
         {
             let _permit = token.publication_permit()?;
             tx.commit()?;
@@ -229,6 +234,7 @@ impl KnowledgeGraph {
             _ => {}
         }
         let mut edges = incident(tx, id)?;
+        edit.check_resolution_baseline(&edges)?;
         let retyped = original.is_some_and(|old| old.node.object_type != edit.node.object_type);
         let renamed = original.is_some_and(|old| old.node.name != edit.node.name);
         let operations = edit.checked_operations(&edges, retyped)?;
@@ -297,6 +303,8 @@ impl KnowledgeGraph {
                     })?;
             }
         }
+        edit.check_resolution_targets(&edges)
+            .map_err(EditError::InvalidNode)?;
         Ok(EditReceipt {
             operation_id: edit.operation_id,
             committed: EditSnapshot {

@@ -345,7 +345,7 @@ impl SchemaIngestion {
                 })?;
                 Self::reject_unknown_keys(
                     binding,
-                    &["inverseLabel", "cardinality"],
+                    &["inverseLabel", "cardinality", "evidenceField"],
                     property_path,
                 )?;
                 if required
@@ -353,6 +353,19 @@ impl SchemaIngestion {
                     || relationship_def.target_type.is_none()
                 {
                     bail!("{property_path}: idField requires an optional string and targetType");
+                }
+                if let Some(field) = binding.get("evidenceField") {
+                    relationship_def.evidence_field = Some(
+                        field
+                            .as_str()
+                            .filter(|v| !v.trim().is_empty())
+                            .ok_or_else(|| {
+                                anyhow::anyhow!(
+                                    "{property_path}: evidenceField must be a property name"
+                                )
+                            })?
+                            .into(),
+                    );
                 }
                 relationship_def.inverse_label = Some(
                     binding

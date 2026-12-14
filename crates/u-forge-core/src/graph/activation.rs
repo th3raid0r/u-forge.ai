@@ -120,6 +120,29 @@ impl SchemaPreview {
         // Even compatible facts can switch definitions via fallback.
         for node in self.facts.nodes.values() {
             let binding = node.schema_name.as_deref();
+            for (label, field) in self.after.id_fields(&node.object_type, binding) {
+                let text = node.properties.get(&field.field).and_then(|v| v.as_str());
+                let targets = self
+                    .facts
+                    .edges
+                    .values()
+                    .filter(|e| e.from == node.id && e.edge_type.as_str() == label)
+                    .filter_map(|e| self.facts.nodes.get(&e.to))
+                    .map(|n| (n.id, n.name.as_str()))
+                    .collect::<Vec<_>>();
+                let candidates = self
+                    .facts
+                    .nodes
+                    .values()
+                    .filter(|n| n.object_type == field.target && Some(n.name.as_str()) == text)
+                    .map(|n| n.id);
+                self.changes.push(format!(
+                    "{} [{}] {label}: {}",
+                    node.name,
+                    node.id,
+                    field.review(text, &targets, candidates)
+                ));
+            }
             let old = self
                 .before
                 .object(&node.object_type, binding)

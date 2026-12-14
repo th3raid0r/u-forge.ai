@@ -456,6 +456,8 @@ pub struct RelationshipDefinition {
     /// Present only for explicit ID-backed fields. Never infer from target_type.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inverse_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence_field: Option<String>,
 }
 
 impl RelationshipDefinition {
@@ -466,6 +468,7 @@ impl RelationshipDefinition {
             description,
             cardinality: Cardinality::ManyToMany,
             inverse_label: None,
+            evidence_field: None,
         }
     }
 

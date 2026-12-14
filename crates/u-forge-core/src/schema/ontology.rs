@@ -13,7 +13,52 @@ pub struct IdField {
     pub field: String,
     pub target: String,
     pub inverse: String,
+    pub evidence: Option<String>,
     pub single: bool,
+}
+
+impl IdField {
+    /// Literal matches are suggestions only. Import identity resolution stays
+    /// separate; even a single matching name never authorizes a write.
+    pub fn review<'a>(
+        &self,
+        text: Option<&str>,
+        targets: &[(crate::ObjectId, &'a str)],
+        candidates: impl Iterator<Item = crate::ObjectId>,
+    ) -> String {
+        let mut candidates: Vec<_> = candidates.map(|id| id.to_string()).collect();
+        candidates.sort();
+        let status = match (text, targets, candidates.as_slice()) {
+            (None, [], _) => "missing",
+            (None, _, _) => "edge-only",
+            (Some(_), _, [_, _, ..]) => "ambiguous",
+            (Some(_), [], []) => "missing target",
+            (Some(_), [], _) => "text-only",
+            (Some(_), _, [id]) if targets.iter().any(|(to, _)| to.to_string() == *id) => "matching",
+            _ => "conflicting",
+        };
+        let mut edges = targets
+            .iter()
+            .map(|(id, name)| format!("{name} [{id}]"))
+            .collect::<Vec<_>>();
+        edges.sort();
+        let mut result = format!(
+            "{} · {status} · edge: {}",
+            self.field,
+            if edges.is_empty() {
+                "none".into()
+            } else {
+                edges.join(", ")
+            }
+        );
+        if let Some(value) = text {
+            result.push_str(&format!(
+                " · original text: {value:?} · candidate IDs: [{}]",
+                candidates.join(", ")
+            ));
+        }
+        result
+    }
 }
 
 impl Selected<'_, EdgeTypeSchema> {
@@ -70,7 +115,38 @@ fn compile_pairs(schema: &SchemaDefinition, label: &str) -> Result<Vec<IdField>>
                 !pairs.iter().any(|p: &IdField| p.source == *source),
                 "{label}: duplicate ID field on {source}"
             );
+            anyhow::ensure!(
+                field != "name"
+                    && !inverse.trim().is_empty()
+                    && property.property_type == super::PropertyType::String
+                    && !object.required_properties.contains(field)
+                    && matches!(
+                        rel.cardinality,
+                        super::Cardinality::ManyToOne | super::Cardinality::ManyToMany
+                    ),
+                "{source}.{field}: invalid ID field"
+            );
+            if let Some(key) = &rel.evidence_field {
+                anyhow::ensure!(
+                    key != "name"
+                        && !object.required_properties.contains(key)
+                        && object
+                            .properties
+                            .get(key)
+                            .is_some_and(|p| p.property_type == super::PropertyType::String
+                                && p.relationship.is_none())
+                        && object
+                            .properties
+                            .values()
+                            .filter_map(|p| p.relationship.as_ref())
+                            .filter(|r| r.evidence_field.as_ref() == Some(key))
+                            .count()
+                            == 1,
+                    "{source}.{field}: evidenceField must name a separate optional string used by no other ID field"
+                );
+            }
             pairs.push(IdField {
+                evidence: rel.evidence_field.clone(),
                 source: source.clone(),
                 field: field.clone(),
                 target: target.clone(),
