@@ -92,6 +92,8 @@ fn is_empty_control(key: &str, value: &serde_json::Value) -> bool {
 /// because a freshly-added row starts with both endpoints unset until the user
 /// picks nodes from the dropdowns.
 pub(crate) struct EditableEdge {
+    /// Identity in the tab's baseline, independent of row position or edited endpoints.
+    pub(super) original_key: Option<EdgeKey>,
     /// Source node (left-hand side of the relationship).
     pub(crate) from: Option<ObjectId>,
     /// Target node (right-hand side of the relationship).
@@ -109,6 +111,7 @@ impl EditableEdge {
     /// names from the provided lookup map.
     pub(crate) fn from_edge(edge: &Edge, names: &HashMap<ObjectId, String>) -> Self {
         Self {
+            original_key: Some(edge.into()),
             from: Some(edge.from),
             to: Some(edge.to),
             edge_type: edge.edge_type.as_str().to_string(),
@@ -126,6 +129,7 @@ impl EditableEdge {
     /// Create a blank edge row (user will fill via dropdowns).
     pub(crate) fn empty() -> Self {
         Self {
+            original_key: None,
             from: None,
             to: None,
             edge_type: String::new(),
@@ -135,10 +139,17 @@ impl EditableEdge {
     }
 
     pub(super) fn key(&self) -> Option<EdgeKey> {
-        let label = self.edge_type.trim();
-        if label.is_empty() {
-            return None;
-        }
+        // A stored label is an exact key. Only normalize newly authored text.
+        let label = match &self.original_key {
+            Some(key) if key.edge_type.as_str() == self.edge_type => self.edge_type.as_str(),
+            _ => {
+                let label = self.edge_type.trim();
+                if label.is_empty() {
+                    return None;
+                }
+                label
+            }
+        };
         Some(EdgeKey {
             from: self.from?,
             to: self.to?,
@@ -329,14 +340,11 @@ impl EditorTab {
         let Some(snapshot) = self.baseline.original() else {
             return true;
         };
-        let keys: std::collections::HashSet<_> = self
-            .edited_edges
-            .iter()
-            .filter_map(EditableEdge::key)
-            .collect();
-        keys.len() != self.edited_edges.len()
-            || keys.len() != snapshot.edges().len()
-            || keys.iter().any(|key| !snapshot.edges().contains_key(key))
+        self.edited_edges.len() != snapshot.edges().len()
+            || self
+                .edited_edges
+                .iter()
+                .any(|row| row.original_key.is_none() || row.key() != row.original_key)
     }
 }
 

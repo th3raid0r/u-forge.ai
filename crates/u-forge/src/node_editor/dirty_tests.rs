@@ -171,6 +171,33 @@ fn shipped_currency_quantity_edit_round_trips_without_synthetic_optional_fields(
 }
 
 #[gpui::test]
+fn name_only_save_preserves_exact_relationship(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(temp.path()).unwrap());
+    let add = |name: &str| {
+        graph
+            .add_object(ObjectMetadata::new("Service".into(), name.into()))
+            .unwrap()
+    };
+    let (id, other) = (add("Store"), add("Cache"));
+    graph
+        .connect_objects_weighted_str(id, other, " calls ", 0.75)
+        .unwrap();
+    let before = graph.get_relationships(id).unwrap();
+    let (panel, cx) = open_panel(graph.clone(), id, cx);
+    panel.update(cx, |panel, cx| {
+        let tab = &mut panel.tabs[0];
+        tab.edited_values.insert("name".into(), json!("Shop"));
+        tab.recompute_dirty();
+        let result = panel.save_active_tab(cx);
+        assert_eq!(result.saved_ids, [id], "{result:?}");
+        assert_eq!(graph.get_object(id).unwrap().unwrap().name, "Shop");
+        assert_eq!(graph.get_relationships(id).unwrap(), before);
+        assert!(!panel.tabs[0].dirty);
+    });
+}
+
+#[gpui::test]
 fn replacement_is_atomic_through_incomplete_invalid_and_storage_failures(cx: &mut TestAppContext) {
     let temp = TempDir::new().unwrap();
     let graph = Arc::new(KnowledgeGraph::new(temp.path()).unwrap());
@@ -183,6 +210,7 @@ fn replacement_is_atomic_through_incomplete_invalid_and_storage_failures(cx: &mu
         schema.add_edge_type(
             label.into(),
             u_forge_core::EdgeTypeSchema::new(label.into(), String::new())
+                .with_property("context".into(), PropertySchema::string("Context"))
                 .with_source_types(vec!["Service".into()])
                 .with_target_types(vec!["Service".into()]),
         );
@@ -194,9 +222,13 @@ fn replacement_is_atomic_through_incomplete_invalid_and_storage_failures(cx: &mu
             .unwrap()
     };
     let (id, other) = (add("Store"), add("Cache"));
-    graph
-        .connect_objects_weighted_str(id, other, "calls", 0.75)
-        .unwrap();
+    let mut seed = graph.begin_patch(id).unwrap();
+    seed.edges.push(EdgeEdit::Put(
+        Edge::new(id, other, u_forge_core::EdgeType::new("calls"))
+            .with_weight(0.75)
+            .with_metadata("context".into(), "inventory".into()),
+    ));
+    graph.commit_edit(&seed, &CancellationToken::new()).unwrap();
     let original = graph.get_object(id).unwrap().unwrap();
     let edges = graph.get_relationships(id).unwrap();
     let (panel, cx) = open_panel(graph.clone(), id, cx);
@@ -238,8 +270,9 @@ fn replacement_is_atomic_through_incomplete_invalid_and_storage_failures(cx: &mu
         assert!(!tab.dirty && tab.save_error.is_none());
         assert_eq!(graph.get_object(id).unwrap().unwrap().name, "Shop");
         let saved = graph.get_relationships(id).unwrap();
-        assert_eq!(saved.len(), 1);
-        assert_eq!(saved[0].edge_type.as_str(), "uses");
+        let mut expected = edges[0].clone();
+        expected.edge_type = u_forge_core::EdgeType::new("uses");
+        assert_eq!(saved, [expected]);
         panel.remove_edge_row(0, cx);
         assert_eq!(panel.save_and_close_tab(0, cx).saved_ids, [id]);
         assert!(panel.tabs.is_empty());

@@ -800,9 +800,17 @@ fn persist_editor_values(
             problems.push(format!(
                 "Relationship {number}: select this item as source or target"
             ));
-        } else if !original.is_some_and(|edges| edges.contains_key(&key)) {
-            edit.edges
-                .push(EdgeEdit::Put(Edge::new(key.from, key.to, key.edge_type)));
+        } else if row.original_key.as_ref() != Some(&key) {
+            let edge = match &row.original_key {
+                Some(source) => Edge {
+                    from: key.from,
+                    to: key.to,
+                    edge_type: key.edge_type,
+                    ..original.expect("persisted row has a baseline")[source].clone()
+                },
+                None => Edge::new(key.from, key.to, key.edge_type),
+            };
+            edit.edges.push(EdgeEdit::Put(edge));
         }
     }
     if !problems.is_empty() {
