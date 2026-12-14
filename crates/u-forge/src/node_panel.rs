@@ -26,7 +26,7 @@ pub(crate) struct CreateNodeRequest(pub String);
 pub(crate) struct DeleteNodeRequest(pub ObjectId);
 
 #[derive(Clone)]
-struct TypeGroup {
+pub(crate) struct TypeGroup {
     type_name: String,
     entries: Vec<(String, ObjectId)>,
 }
@@ -93,15 +93,55 @@ impl NodePanel {
         }
     }
 
-    pub(crate) fn refresh_groups(&mut self, cx: &mut Context<Self>) {
-        self.groups = Self::build_groups(&self.snapshot.read());
+    /// A rename can reorder one group but cannot change its membership.
+    /// Preserve the list's scroll state and avoid rebuilding unrelated rows.
+    pub(crate) fn refresh_metadata(&mut self, ids: &HashSet<ObjectId>, cx: &mut Context<Self>) {
+        let snapshot = self.snapshot.read();
+        let mut row = 0;
+        for group in &mut self.groups {
+            row += 1; // group header
+            let visible = !self.collapsed.contains(&group.type_name);
+            let mut renamed = false;
+            for (name, id) in &mut group.entries {
+                if ids.contains(id) {
+                    let node = &snapshot.nodes[snapshot.id_to_idx[id]];
+                    if *name != node.name {
+                        name.clone_from(&node.name);
+                        renamed = true;
+                    }
+                }
+            }
+            if renamed {
+                group
+                    .entries
+                    .sort_by_cached_key(|(name, id)| (name.to_lowercase(), snapshot.id_to_idx[id]));
+                if visible {
+                    for (slot, (name, id)) in
+                        self.visible_rows[row..].iter_mut().zip(&group.entries)
+                    {
+                        *slot = WorldRow::Item {
+                            name: name.clone(),
+                            node_id: *id,
+                        };
+                    }
+                }
+            }
+            if visible {
+                row += group.entries.len();
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn refresh_groups(&mut self, groups: Vec<TypeGroup>, cx: &mut Context<Self>) {
+        self.groups = groups;
         self.collapsed
             .retain(|name| self.groups.iter().any(|group| group.type_name == *name));
         self.rebuild_visible_rows();
         cx.notify();
     }
 
-    fn build_groups(snapshot: &GraphSnapshot) -> Vec<TypeGroup> {
+    pub(crate) fn build_groups(snapshot: &GraphSnapshot) -> Vec<TypeGroup> {
         let mut by_type: BTreeMap<String, Vec<(String, ObjectId)>> = BTreeMap::new();
         for node in &snapshot.nodes {
             by_type
