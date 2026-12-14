@@ -126,6 +126,17 @@ fn open_with_connection<'a>(
     (app, settings, cx)
 }
 
+fn world_schema(temp: &tempfile::TempDir) -> std::path::PathBuf {
+    let dir = temp.path().join("schemas");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(
+        dir.join("character.json"),
+        r#"{"name":"add_character","description":"Character","properties":{"name":{"type":"string","required":true}}}"#,
+    )
+    .unwrap();
+    dir
+}
+
 #[gpui::test]
 fn first_run_settings_font_save_keeps_world_paths(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
@@ -137,8 +148,13 @@ fn first_run_settings_font_save_keeps_world_paths(cx: &mut TestAppContext) {
         cx.emit(crate::setup_panel::SetupClosed::ContinueOffline)
     });
     let modal = app.read_with(cx, |app, _| app.world_setup.clone().unwrap());
-    let schema = temp.path().join("schemas");
+    let schema = world_schema(&temp);
     let import = temp.path().join("world.jsonl");
+    std::fs::write(
+        &import,
+        r#"{"entitytype":"node","id":"source-1","nodetype":"character","properties":{"name":"Hardin"}}"#,
+    )
+    .unwrap();
     modal.update(cx, |_, cx| {
         cx.emit(crate::world_setup::WorldCreateRequested {
             schema_dir: schema.clone(),
@@ -146,6 +162,11 @@ fn first_run_settings_font_save_keeps_world_paths(cx: &mut TestAppContext) {
         })
     });
     assert_eq!(AppConfig::load(&path).unwrap().data.schema_dir, schema);
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| {
+        assert!(app.state.schema_loaded && app.world_setup.is_none());
+        assert_eq!(app.state.graph.get_stats().unwrap().node_count, 1);
+    });
     cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
     settings.update(cx, |view, cx| {
         view.draft.ui.font_size = 19.0;
@@ -173,12 +194,11 @@ fn live_save_rebases_world_paths_and_rejects_a_revoked_activation(cx: &mut TestA
     let server = Arc::new(cpu_gpu_server());
     std::fs::write(&path, "[lemonade]\nhardware_profile_initialized = true\n").unwrap();
     let (app, settings, cx) = open_existing(cx, &server, &path);
-    let (panel, search, graph, setup) = app.read_with(cx, |app, _| {
+    let (panel, search, graph) = app.read_with(cx, |app, _| {
         (
             app.chat_panel.clone(),
             app.search_panel.clone(),
             app.state.graph.clone(),
-            app.setup_panel.clone(),
         )
     });
     let id = u_forge_core::ObjectBuilder::character("Hardin".into())
@@ -187,7 +207,7 @@ fn live_save_rebases_world_paths_and_rejects_a_revoked_activation(cx: &mut TestA
     graph
         .add_text_chunk(id, "Seldon Vault".into(), u_forge_core::ChunkType::UserNote)
         .unwrap();
-    let schema = temp.path().join("schemas");
+    let schema = world_schema(&temp);
     let initial = settings.read_with(cx, |s, _| {
         s.chooser
             .catalog
@@ -228,16 +248,18 @@ fn live_save_rebases_world_paths_and_rejects_a_revoked_activation(cx: &mut TestA
     search.update(cx, |p, cx| p.submit_test_query("Vault", cx));
     settings.update(cx, |_, cx| cx.emit(SettingsSaveRequested));
     assert!(settings.read_with(cx, |s, _| s.chooser.live_pending));
-    setup.update(cx, |_, cx| {
-        cx.emit(crate::setup_panel::SetupClosed::ContinueOffline)
+    // Hardin already exists. Change the path through Application Settings,
+    // not first-run setup, without draining the pending search or discovery.
+    cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
+    let field = settings.read_with(cx, |s, _| s.schema_dir.clone());
+    field.update(cx, |field, cx| {
+        field.set_content("", cx);
+        field.insert_at_cursor(schema.to_str().unwrap(), cx);
     });
-    let modal = app.read_with(cx, |app, _| app.world_setup.clone().unwrap());
-    modal.update(cx, |_, cx| {
-        cx.emit(crate::world_setup::WorldCreateRequested {
-            schema_dir: schema.clone(),
-            data_file: None,
-        })
-    });
+    settings.update(cx, |_, cx| cx.emit(SettingsSaveRequested));
+    assert_eq!(AppConfig::load(&path).unwrap().data.schema_dir, schema);
+    cx.update(|window, cx| app.update(cx, |app, cx| app.open_backend_settings(window, cx)));
+    assert!(settings.read_with(cx, |s, _| s.chooser.live_pending));
     // Supersede the first discovery before driving its GPUI completion.
     // Same mode, explicit pin: only this revision may reach activation.
     settings.update(cx, |s, cx| {
@@ -290,9 +312,10 @@ fn first_run_settings_conflict_requires_resolving_the_draft(cx: &mut TestAppCont
     });
     let modal = app.read_with(cx, |app, _| app.world_setup.clone().unwrap());
     let before = std::fs::read(&path).unwrap();
+    let schema = world_schema(&temp);
     modal.update(cx, |_, cx| {
         cx.emit(crate::world_setup::WorldCreateRequested {
-            schema_dir: temp.path().join("world"),
+            schema_dir: schema,
             data_file: None,
         })
     });
