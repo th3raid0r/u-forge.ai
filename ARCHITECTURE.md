@@ -672,6 +672,19 @@ The World panel is a grouped virtual list over the current graph snapshot.
 Selection opens a preview Details tab; editing pins it, and new objects remain
 in-memory drafts until explicit save. Details owns pinned tabs, dirty state,
 relationship validation, reorder/close behavior, and Save Changes/Save All.
+
+The Details save unit is **one tab**, never one field or an entire workspace.
+Capture `begin_patch` (including incident edges) or `begin_create` when opening
+it. Submit properties and explicit relationship changes together via
+`commit_edit`; use the committed snapshot as the next baseline. Only a receipt
+cleans a saved tab. Save & Close must not close a failed draft.
+
+Yellow indicates edits. Red with a warning and reason means the tab cannot
+save: finish or remove incomplete rows, correct invalid input, or retry a
+storage failure. For a stale draft, copy edits before deliberately discarding
+and reopening to reconcile against current data. Never infer deletion from
+an unfinished replacement. Save All continues with other tabs and reports
+saved and unsaved counts; search publication is separate from save success.
 `actions.rs` is the single descriptor source for menus, shortcuts, tooltips,
 context actions, enabled state, and status toggles.
 
