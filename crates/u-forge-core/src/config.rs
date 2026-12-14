@@ -58,7 +58,7 @@ mod backend_file;
 mod backend_tests;
 pub use backend::{
     AutoChat, BackendChat, BackendProfile, BackendProfiles, BackendSelections, BackgroundIndexing,
-    ExactSelection, ExecutionTarget, RemoteChat, SearchAdmission, WorkloadPlan,
+    ChatLineup, ExactSelection, ExecutionTarget, RemoteChat, SearchAdmission, WorkloadPlan,
 };
 
 const DEFAULTS_REVISION: u32 = 1;
@@ -602,6 +602,10 @@ pub struct ModelConfig {
     #[serde(default = "default_stt_model_preferences")]
     pub stt_model_preferences: Vec<String>,
 
+    /// Optional tie-breaker for runnable models under unpinned Auto only.
+    #[serde(default)]
+    pub chat_lineup: ChatLineup,
+
     /// Preference list for LLM models.
     #[serde(default = "default_llm_model_preferences")]
     pub llm_model_preferences: Vec<String>,
@@ -667,6 +671,7 @@ impl Default for ModelConfig {
             embedding_model_preferences: default_embedding_model_preferences(),
             reranker_model_preferences: default_reranker_model_preferences(),
             stt_model_preferences: default_stt_model_preferences(),
+            chat_lineup: ChatLineup::default(),
             llm_model_preferences: default_llm_model_preferences(),
             tts_model_preferences: default_tts_model_preferences(),
         }

@@ -789,6 +789,75 @@ fn saver_gufo_requires_xdna_and_changed_inactive_row_blocks_save(cx: &mut TestAp
     assert!(server.pulls().is_empty());
 }
 
+fn add_favorite(cx: &mut VisualTestContext, id: &str) {
+    press(cx, "lineup-input");
+    cx.simulate_input(id);
+    press(cx, "lineup-add");
+}
+
+#[gpui::test]
+fn lineup_only_save_replaces_the_live_chat_and_clear_restores_auto(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    std::fs::write(&path, "[lemonade]\nhardware_profile_initialized=true\n[chat]\nrouting_preference='performance'\n[models]\nllm_model_preferences=['A','B']\n").unwrap();
+    let server = cpu_gpu_server();
+    server.respond(
+        "/v1/models",
+        Some(json!({"data":[
+            {"id":"A","recipe":"llamacpp","labels":["chat"],"checkpoint":"a","downloaded":true},
+            {"id":"B","recipe":"llamacpp","labels":["chat"],"checkpoint":"b","downloaded":true}
+        ]})),
+    );
+    let (app, settings, cx) = open_existing(cx, &server, &path);
+    let route = |cx: &mut VisualTestContext| {
+        app.read_with(cx, |app, cx| {
+            app.chat_panel.read(cx).selected_chat_route().unwrap()
+        })
+    };
+    let preview = |cx: &mut VisualTestContext| {
+        settings.read_with(cx, |s, _| {
+            s.chat_choices()
+                .unwrap()
+                .preview(&s.draft.chat)
+                .profile
+                .unwrap()
+                .model
+                .clone()
+        })
+    };
+    assert_eq!(route(cx), "GPU · A");
+    add_favorite(cx, "A");
+    add_favorite(cx, "B");
+    press(cx, "lineup-up-1");
+    assert_eq!(preview(cx), "B");
+    assert_eq!(route(cx), "GPU · A");
+    click(cx, "settings-save");
+    assert_eq!(route(cx), "GPU · B");
+    let saved = AppConfig::load(&path).unwrap();
+    assert_eq!(saved.models.chat_lineup.ids(), ["B", "A"]);
+    press(cx, "lineup-down-0");
+    assert_eq!(preview(cx), "A");
+    press(cx, "lineup-remove-0");
+    assert_eq!(preview(cx), "B");
+    settings.update(cx, |s, cx| s.discard(&saved, cx));
+    assert_eq!(
+        settings.read_with(cx, |s, _| s.draft.models.chat_lineup.clone()),
+        saved.models.chat_lineup
+    );
+    press(cx, "lineup-clear");
+    click(cx, "settings-save");
+    assert_eq!(route(cx), "GPU · A");
+    assert!(
+        AppConfig::load(&path)
+            .unwrap()
+            .models
+            .chat_lineup
+            .ids()
+            .is_empty()
+    );
+    assert!(server.pulls().is_empty());
+}
+
 #[gpui::test]
 fn offline_saved_override_survives_conflict_discard_and_reopen(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -830,11 +899,13 @@ fn offline_saved_override_survives_conflict_discard_and_reopen(cx: &mut TestAppC
     let (app, reopened, cx) = open_existing(cx, &server, &path);
     app.update(cx, |app, _| app.state.lemonade_catalog = None);
     reopened.update(cx, |s, cx| s.set_chat_catalog(None, cx));
+    add_favorite(cx, "Offline");
     press(cx, "policy-saver");
     click(cx, "settings-save");
     let pair = AppConfig::load(&path).unwrap().backend_profiles();
     assert_eq!(pair.active, PowerSaver);
     assert_eq!(pair.performance.chat.selection().unwrap().model, "Missing");
+    assert_eq!(pair.performance.models.chat_lineup.ids(), ["Offline"]);
     assert_eq!(pair.power_saver, external.power_saver);
 }
 

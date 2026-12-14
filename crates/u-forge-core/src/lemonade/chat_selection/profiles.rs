@@ -68,6 +68,9 @@ pub struct ChatSelection<'a> {
 pub struct ChatProfiles {
     auto_chat: AutoChat,
     choices: Vec<ChatProfile>,
+    // Full activation identities, never just IDs: a ready CPU registration
+    // must not promote an installable GPU backend for the same weights.
+    lineup: Vec<ChatProfile>,
     // Prediction for the active profile at discovery time. Never insert a
     // provisionable registration into the serving choices.
     configured: Option<ChatProfile>,
@@ -213,6 +216,14 @@ impl ChatProfiles {
         let flm_failure = (!profiles.iter().any(|p| p.class == RouteClass::Npu))
             .then(|| FlmFailure::from_catalog(catalog, &flm_downloads));
         let mut result = Self {
+            lineup: config
+                .models
+                .chat_lineup
+                .ids()
+                .iter()
+                .flat_map(|id| profiles.iter().filter(move |p| &p.model == id))
+                .cloned()
+                .collect(),
             choices: profiles,
             auto_chat: config.workload.auto_chat,
             configured: None,
@@ -270,6 +281,7 @@ impl ChatProfiles {
         }
 
         let mut candidates = Self::provisionable(catalog, config);
+        candidates.lineup.clone_from(&self.lineup);
         if let Some(pin) = intent.legacy_auto_pin() {
             candidates.choices.retain(|p| p.model == pin);
         }
@@ -392,7 +404,14 @@ impl ChatProfiles {
         chat: &ChatConfig,
         preferences: RoutePreferences<'_>,
     ) -> ChatSelection<'_> {
-        let mut candidates = Vec::new();
+        let lineup = if chat.unpinned_auto() {
+            self.lineup.as_slice()
+        } else {
+            &[]
+        };
+        // One route key per device. Keep its exact winner: a model and
+        // class can name multiple backends with different readiness.
+        let mut winners = Vec::new();
         for (device, key, pin) in [
             (ChatDevice::Gpu, "gpu", &chat.gpu.model),
             (ChatDevice::Npu, "npu", &chat.npu.model),
@@ -406,16 +425,24 @@ impl ChatProfiles {
                     (
                         Some(p.model.as_str()) != preferences.model_pin,
                         Some(&p.model) != pin.as_ref(),
+                        lineup
+                            .iter()
+                            .position(|ready| ready == *p)
+                            .unwrap_or(usize::MAX),
                     )
                 })
             {
-                candidates.push(EligibleRoute {
-                    target_id: key,
-                    model_id: &profile.model,
-                    class: profile.class,
-                });
+                winners.push((key, profile));
             }
         }
+        let candidates: Vec<_> = winners
+            .iter()
+            .map(|&(key, profile)| EligibleRoute {
+                target_id: key,
+                model_id: &profile.model,
+                class: profile.class,
+            })
+            .collect();
         let resolution = resolve_route(Some(mode), RoutingRole::Chat, preferences, &candidates);
         // Saver prefers NPU; only explain a missing download on Auto
         // when the server actually confirms the engine and device.
@@ -455,10 +482,9 @@ impl ChatProfiles {
                 }),
             };
         };
-        let profile = self
-            .choices
-            .iter()
-            .find(|p| p.class == target.class && p.model == target.model_id);
+        let profile = winners
+            .into_iter()
+            .find_map(|(key, profile)| (key == target.target_id).then_some(profile));
         let reason = failure.unwrap_or(match (resolution.device, resolution.pin, reason) {
             (DeviceStatus::Ineligible, _, _) => {
                 "Preferred device unavailable; using a compatible route."
@@ -469,6 +495,9 @@ impl ChatProfiles {
             }
             (_, _, SelectionReason::ExplicitPin) => "Pinned model.",
             (_, _, SelectionReason::PreferredDevice) => "Preferred device.",
+            _ if profile.is_some_and(|p| lineup.contains(p)) => {
+                "First runnable lineup choice on this device."
+            }
             (_, _, SelectionReason::CompatibleFallback) => {
                 "Higher-priority devices have no eligible model."
             }
