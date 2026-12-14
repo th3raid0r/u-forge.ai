@@ -8,7 +8,7 @@ use crate::setup_panel::{ComponentBackend, SetupRoles, component_backend};
 mod live;
 pub(super) use live::profile_changed;
 mod provisioning;
-use provisioning::SetupSession;
+use provisioning::{Demand, Inventory, SetupSession};
 use u_forge_core::{
     EmbeddingTarget,
     lemonade::{
@@ -164,31 +164,24 @@ async fn forward_management_events(
     anyhow::bail!("Lemonade management stream closed without completion")
 }
 
-/// Ensure the small CPU retrieval baseline for the runtime owned by u-forge,
-/// only when standard llama.cpp explicitly targets CPU. Optional
-/// accelerators and chat models remain explicit setup choices.
-async fn provision_managed_baseline(
-    connection: Arc<LemonadeConnection>,
-    standard_device: u_forge_core::LlamaCppDevice,
-    events: tokio::sync::broadcast::Sender<ManagementProgressEvent>,
-    management_lock: Arc<tokio::sync::Mutex<()>>,
-) -> anyhow::Result<bool> {
-    if connection.ownership() != LemonadeOwnership::Embedded
-        || standard_device != u_forge_core::LlamaCppDevice::Cpu
-    {
-        return Ok(false);
+pub(super) fn enable_hq_device(config: &mut AppConfig, catalog: Option<&LemonadeServerCatalog>) {
+    use u_forge_core::LlamaCppDevice;
+    if config.embedding.high_quality.llamacpp_device != LlamaCppDevice::Disabled {
+        return;
     }
-    let mut session = SetupSession::start(connection, events, management_lock, true).await?;
-    let mut changed = session
-        .ensure_backend("llamacpp", &["cpu".into()], false)
-        .await?;
-    for component in initial_setup_components()
-        .into_iter()
-        .filter(|c| c.role == SetupRole::StandardEmbedding)
-    {
-        changed |= session.pull_component(&component, false).await?;
-    }
-    Ok(changed)
+    let gpu = catalog.is_some_and(|catalog| {
+        select_setup_backend(
+            catalog,
+            "llamacpp",
+            &config.models.gpu_backend_preference(catalog),
+        )
+        .is_some()
+    });
+    config.embedding.high_quality.llamacpp_device = if gpu && !config.chat.mode().defers_gpu() {
+        LlamaCppDevice::Gpu
+    } else {
+        LlamaCppDevice::Cpu
+    };
 }
 
 /// Build chat-facing catalog/profile state without loading a model. This is
@@ -375,7 +368,12 @@ async fn activate_lemonade_capabilities(
     };
     let retrieval_status = Some({
         let standard = route_status(&plan.standard, queue.has_embedding(), standard_failure);
-        let hq = if !queue.has_embedding() && plan.hq.is_ok() {
+        let hq = if app_config.embedding.high_quality_embedding
+            && catalog.capacity_for("embedding") < 2
+            && !matches!(plan.hq, Err(Skip::Disabled | Skip::DeferredGpu))
+        {
+            "needs max_loaded_models ≥ 2; set the limit and restart".to_string()
+        } else if !queue.has_embedding() && plan.hq.is_ok() {
             "waiting for compatible standard indexing".to_string()
         } else {
             route_status(&plan.hq, hq_queue.is_some(), hq_failure)
@@ -1023,6 +1021,53 @@ impl AppView {
                 return;
             }
 
+            let mut chat = chat;
+            if metadata.connection.ownership() == LemonadeOwnership::Embedded {
+                let Ok(demand) =
+                    this.update(cx, |view, _| view.demand(metadata.connection.clone()))
+                else {
+                    return;
+                };
+                let config = effective_config.clone();
+                let rt = tokio_rt.clone();
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { rt.block_on(demand.reconcile(&config)) })
+                    .await;
+                let Ok(Some(catalog)) = this.update(cx, |view, cx| {
+                    if view.lemonade_init_generation != generation {
+                        return None;
+                    }
+                    if view.profile_pending {
+                        view.lemonade_init_state = LemonadeInitState::Offline;
+                        view.chat_panel
+                            .update(cx, |panel, cx| panel.finish_capability_initialization(cx));
+                        view.advance_live_profile(cx);
+                        return None;
+                    }
+                    match result {
+                        Ok(inventory) => Some(view.publish_inventory(inventory, cx)),
+                        Err(_) => {
+                            view.acquisition_issues = vec![
+                                "Acquisition failed; check Backend Settings and retry.".into(),
+                            ];
+                            Some(metadata.catalog.clone())
+                        }
+                    }
+                }) else {
+                    return;
+                };
+                metadata.catalog = catalog;
+                let refreshed = prepare_lemonade_chat(
+                    metadata.connection.clone(),
+                    &metadata.catalog,
+                    &effective_config,
+                );
+                if chat.profile == refreshed.profile || chat.profile.is_none() {
+                    chat = refreshed;
+                }
+            }
+
             let activation_runtime = tokio_rt;
             let activation_config = effective_config;
             let activation_timeline = startup.clone();
@@ -1077,50 +1122,33 @@ impl AppView {
         .detach();
     }
 
-    fn start_managed_baseline_provisioning(
-        &mut self,
-        connection: Arc<LemonadeConnection>,
-        cx: &mut Context<Self>,
-    ) {
-        if connection.ownership() != LemonadeOwnership::Embedded
-            || !SetupRoles::from_config(&self.state.app_config, connection.ownership())
-                .includes(SetupRole::StandardEmbedding, false)
-        {
-            return;
+    fn demand(&self, connection: Arc<LemonadeConnection>) -> Demand {
+        Demand {
+            connection,
+            events: self.state.management_events.clone(),
+            lock: self.state.management_lock.clone(),
+            cancellation: self.demand_token.clone(),
         }
-        let standard_device = self.state.app_config.embedding.standard.llamacpp_device;
-        let tokio_rt = self.state.tokio_rt.clone();
-        let events = self.state.management_events.clone();
-        let management_lock = self.state.management_lock.clone();
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    tokio_rt.block_on(provision_managed_baseline(
-                        connection,
-                        standard_device,
-                        events,
-                        management_lock,
-                    ))
-                })
-                .await;
-            this.update(cx, |view: &mut AppView, cx| match result {
-                Ok(true) => {
-                    view.state.management_status =
-                        Some("Standard embedding model downloaded".to_string());
-                    cx.notify();
-                }
-                Ok(false) => {}
-                Err(error) => {
-                    view.state.embedding_status = Some(format!(
-                        "Default retrieval model provisioning failed: {error}"
-                    ));
-                    cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
+    }
+
+    fn publish_inventory(
+        &mut self,
+        inventory: Inventory,
+        cx: &mut Context<Self>,
+    ) -> LemonadeServerCatalog {
+        self.acquisition_issues = inventory.issues;
+        let catalog = self.publish_catalog(inventory.catalog, cx);
+        self.setup_panel.update(cx, |panel, cx| {
+            panel.refresh_catalog(&catalog);
+            if !self.acquisition_issues.is_empty() {
+                panel.set_busy(false, self.acquisition_issues.join(". "));
+            }
+            cx.notify();
+        });
+        if inventory.changed || !self.acquisition_issues.is_empty() {
+            self.refresh_downloads_on_open(cx);
+        }
+        catalog
     }
 
     fn apply_lemonade_metadata(
@@ -1198,7 +1226,6 @@ impl AppView {
         if !setup_incomplete && !self.state.schema_loaded {
             self.open_world_setup(cx);
         }
-        self.start_managed_baseline_provisioning(metadata.connection.clone(), cx);
         eprintln!("{LEMONADE_METADATA_READY_MESSAGE}");
         self.startup
             .milestone(StartupMilestone::LemonadeMetadataReady);
@@ -1235,7 +1262,13 @@ impl AppView {
         if !self.profile_pending {
             self.state
                 .replace_embedding_queues(queue.clone(), hq_queue.clone());
-            self.state.retrieval_status = retrieval_status;
+            self.state.retrieval_status = retrieval_status.map(|mut status| {
+                for issue in &self.acquisition_issues {
+                    status.push(' ');
+                    status.push_str(issue);
+                }
+                status
+            });
             if let Some(settings) = &self.settings_view {
                 settings.update(cx, |view, cx| {
                     view.set_retrieval_status(self.state.retrieval_status.clone(), cx);

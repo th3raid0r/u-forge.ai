@@ -8,7 +8,11 @@ use u_forge_core::lemonade::{
     BackendState, DownloadAction, SetupBackendChoice, SetupComponent, SetupComponentState,
 };
 
+mod configured;
+pub(super) use configured::{Demand, Inventory};
+
 pub(super) struct SetupSession {
+    cancellation: Option<CancellationToken>,
     _guard: tokio::sync::OwnedMutexGuard<()>,
     connection: Arc<LemonadeConnection>,
     pub(super) manager: LemonadeManagement,
@@ -33,6 +37,7 @@ impl SetupSession {
         let catalog = Self::discover(&connection).await?;
         Ok(Self {
             _guard: guard,
+            cancellation: None,
             connection,
             manager,
             catalog,
@@ -49,12 +54,24 @@ impl SetupSession {
         Ok(catalog)
     }
 
+    fn check_current(&self) -> Result<()> {
+        ensure!(
+            !self
+                .cancellation
+                .as_ref()
+                .is_some_and(CancellationToken::is_cancelled),
+            "Profile superseded"
+        );
+        Ok(())
+    }
+
     // An observer can be lost while the server still owns the download.
     // Join a running job by observing its durable record, never POST twice.
     // Return false when the caller must verify a recovered result instead.
     async fn prepare_job(&mut self, id: &str, retry: bool) -> Result<bool> {
         let mut joined = false;
         for _ in 0..3600 {
+            self.check_current()?;
             let jobs = crate::setup_panel::parse_download_jobs(&self.manager.downloads().await?)?;
             let job = jobs.iter().find(|job| job.id == id);
             let Some(job) = job else {
@@ -141,6 +158,7 @@ impl SetupSession {
             );
             return Ok(false);
         }
+        self.check_current()?;
         let stream = self
             .manager
             .install_backend_stream(recipe, &choice.backend, self.confirmed)
@@ -203,6 +221,7 @@ impl SetupSession {
         recipe: Option<&str>,
         embedding: Option<bool>,
     ) -> Result<()> {
+        self.check_current()?;
         let stream = self
             .manager
             .pull_stream(model, checkpoint, recipe, embedding, self.confirmed)

@@ -210,6 +210,77 @@ impl ChatProfiles {
         }
     }
 
+    /// Apply ordinary pin, mode and fallback ranking to *downloadable*
+    /// registrations. Never add these to the activation picker.
+    pub fn acquisition_target(
+        catalog: &LemonadeServerCatalog,
+        config: &AppConfig,
+    ) -> Option<ChatProfile> {
+        let chat = &config.chat;
+        let pin = chat.active_device_config().model.as_deref();
+        let preferred = recommend_chat(catalog, ChatPhase::Setup, &chat.preferred_device, pin);
+        let mut models = crate::lemonade::setup_chat_models(catalog);
+        models.sort_by_key(|m| {
+            (
+                Some(m.id.as_str()) != preferred.model,
+                config
+                    .models
+                    .llm_model_preferences
+                    .iter()
+                    .position(|id| id == &m.id)
+                    .unwrap_or(usize::MAX),
+                !m.downloaded,
+            )
+        });
+        let mut candidates = Self::default();
+        for model in models {
+            if pin.is_some_and(|id| id != model.id)
+                || model.id.trim().is_empty()
+                || model.checkpoint.trim().is_empty()
+                || catalog.models.iter().filter(|m| m.id == model.id).count() != 1
+                || ["cloud", "router", "classifier", "collection"]
+                    .iter()
+                    .any(|l| model.labels.contains(*l))
+            {
+                continue;
+            }
+            let backends = match model.recipe.as_str() {
+                "llamacpp" => {
+                    let mut choices = config.models.gpu_backend_preference(catalog);
+                    choices.push("cpu".into());
+                    choices
+                }
+                "flm" => vec!["npu".into()],
+                recipe => super::amd_chat_backend(recipe)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+            };
+            for backend in backends {
+                let class = match backend.as_str() {
+                    "cpu" => RouteClass::Cpu,
+                    "npu" => RouteClass::Npu,
+                    _ if model.recipe == "gufo" => RouteClass::GpuWithXdna,
+                    _ => RouteClass::Gpu,
+                };
+                if catalog
+                    .topology()
+                    .assess(&model.id, Capability::TextGeneration, &backend)
+                    .can_provision(class)
+                {
+                    candidates.choices.push(ChatProfile {
+                        class,
+                        model: model.id.clone(),
+                        recipe: model.recipe.clone(),
+                        backend,
+                        checkpoint: model.checkpoint.clone(),
+                    });
+                }
+            }
+        }
+        candidates.resolve(chat.mode(), chat).profile.cloned()
+    }
+
     pub fn choices(&self) -> &[ChatProfile] {
         &self.choices
     }

@@ -31,6 +31,8 @@ impl AppView {
     }
 
     pub(in crate::app_view) fn request_live_profile(&mut self, cx: &mut Context<Self>) {
+        self.demand_token.supersede();
+        self.demand_token = CancellationToken::new();
         self.profile_revision = self.profile_revision.wrapping_add(1);
         if self.profile_pending {
             return;
@@ -84,6 +86,8 @@ impl AppView {
             return;
         };
         let revision = self.profile_revision;
+        let demand = self.demand(connection.clone());
+        let requested = self.live_config();
         let runtime = self.state.tokio_rt.clone();
         let graph = self.state.graph.clone();
         let startup = self.startup.clone();
@@ -97,11 +101,9 @@ impl AppView {
                         client.wait_for_serving_drain().await.map_err(
                             |_| "Serving is fenced: previous request completion is uncertain.",
                         )?;
-                        LemonadeServerCatalog::discover_with_connection(client)
-                            .await
-                            .map_err(
-                                |_| "Discovery failed. Check Lemonade and use Connect to retry.",
-                            )
+                        demand.reconcile(&requested).await.map_err(
+                            |_| "Discovery failed. Check Lemonade and use Connect to retry.",
+                        )
                     })
                 })
                 .await;
@@ -110,7 +112,7 @@ impl AppView {
                     return None;
                 }
                 let catalog = match discovery {
-                    Ok(catalog) => view.publish_catalog(catalog, cx),
+                    Ok(inventory) => view.publish_inventory(inventory, cx),
                     Err(reason) => {
                         view.fail_live_profile(reason, cx);
                         return None;

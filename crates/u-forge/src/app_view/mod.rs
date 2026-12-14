@@ -196,6 +196,8 @@ pub struct AppView {
     saved_config: Option<AppConfig>,
     setup_staged: bool,
     profile_revision: u64,
+    demand_token: CancellationToken,
+    acquisition_issues: Vec<String>,
     profile_pending: bool,
     cpu_launch: Option<cpu_routing::CpuLaunch>,
     cpu_chat: Option<Arc<u_forge_core::lemonade::cpu_chat::CpuChat>>,
@@ -828,6 +830,17 @@ impl AppView {
         }
         let mut next_config = settings.read(cx).candidate(self.saved_settings(), backend);
         next_config.source_path = self.state.app_config.source_path.clone();
+        if backend
+            && !self.saved_settings().embedding.high_quality_embedding
+            && next_config.embedding.high_quality_embedding
+            && self
+                .state
+                .lemonade_connection
+                .as_ref()
+                .is_some_and(|c| c.ownership() == LemonadeOwnership::Embedded)
+        {
+            lemonade::enable_hq_device(&mut next_config, self.chat_catalog());
+        }
         if next_config.lemonade.max_loaded_models == 0 {
             settings.update(cx, |settings, cx| {
                 settings.set_error(
@@ -858,7 +871,13 @@ impl AppView {
         let agent_changed = next_config.chat.system_prompt != running.system_prompt
             || next_config.chat.max_tool_turns != running.max_tool_turns
             || next_config.chat.agent.repeated_call_limit != running.agent.repeated_call_limit;
-        let switch = backend && lemonade::profile_changed(self.saved_settings(), &next_config);
+        let switch = backend
+            && (lemonade::profile_changed(self.saved_settings(), &next_config)
+                || self
+                    .state
+                    .lemonade_connection
+                    .as_ref()
+                    .is_some_and(|c| c.ownership() == LemonadeOwnership::Embedded));
         match self.saved_settings().persist_settings(&next_config) {
             Ok(path) => {
                 self.ui_font_size = next_config.ui.font_size.clamp(10.0, 28.0);
@@ -1428,6 +1447,8 @@ impl AppView {
             saved_config: None,
             setup_staged: false,
             profile_revision: 0,
+            demand_token: CancellationToken::new(),
+            acquisition_issues: vec![],
             profile_pending: false,
             lemonade_init_started: std::time::Instant::now(),
             cpu_launch: None,
