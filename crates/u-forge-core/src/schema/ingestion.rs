@@ -12,11 +12,19 @@ use std::path::{Path, PathBuf};
 pub struct SchemaIngestion;
 
 /// JSON schema structure as parsed from files
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct JsonSchemaFile {
     name: String,
+    #[serde(default = "default_description")]
     description: String,
     properties: Map<String, Value>,
+    #[serde(default, rename = "additionalProperties")]
+    _additional_properties: bool,
+}
+
+fn default_description() -> String {
+    "No description".into()
 }
 
 impl SchemaIngestion {
@@ -89,51 +97,12 @@ impl SchemaIngestion {
         let content = fs::read_to_string(&file_path)
             .with_context(|| format!("Failed to read file: {:?}", file_path.as_ref()))?;
 
-        let json: Value = serde_json::from_str(&content)
+        let schema: JsonSchemaFile = serde_json::from_str(&content)
             .with_context(|| format!("Failed to parse JSON in file: {:?}", file_path.as_ref()))?;
-
-        let obj = json
-            .as_object()
-            .ok_or_else(|| anyhow::anyhow!("JSON file must contain an object"))?;
-
-        Self::reject_unknown_keys(
-            obj,
-            &["name", "description", "properties", "additionalProperties"],
-            "schema",
-        )?;
-
-        let name = obj
-            .get("name")
-            .and_then(|v| v.as_str())
-            .filter(|name| !name.is_empty())
-            .ok_or_else(|| anyhow::anyhow!("Field 'name' must be a non-empty string"))?
-            .to_string();
-
-        let description = match obj.get("description") {
-            Some(value) => value
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Field 'description' must be a string"))?
-                .to_string(),
-            None => "No description".to_string(),
-        };
-
-        if let Some(additional_properties) = obj.get("additionalProperties") {
-            additional_properties
-                .as_bool()
-                .ok_or_else(|| anyhow::anyhow!("Field 'additionalProperties' must be a boolean"))?;
+        if schema.name.is_empty() {
+            bail!("Field 'name' must be a non-empty string");
         }
-
-        let properties = obj
-            .get("properties")
-            .and_then(|v| v.as_object())
-            .ok_or_else(|| anyhow::anyhow!("Missing or invalid 'properties' field"))?
-            .clone();
-
-        Ok(JsonSchemaFile {
-            name,
-            description,
-            properties,
-        })
+        Ok(schema)
     }
 
     /// Convert a JSON schema to an ObjectTypeSchema

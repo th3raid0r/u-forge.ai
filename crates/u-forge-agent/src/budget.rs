@@ -1008,7 +1008,7 @@ mod tests {
                 .with_source_types(vec!["character".into()])
                 .with_target_types(vec!["location".into()]),
         );
-        schema.into()
+        schema.try_into().unwrap()
     }
 
     fn measure_fit<T>(fit: impl FnOnce() -> T) -> (T, FitWork) {
@@ -1145,7 +1145,7 @@ mod tests {
                 ObjectTypeSchema::new(name, "Description".into()),
             );
         }
-        let schema = EffectiveOntology::from(schema);
+        let schema = EffectiveOntology::try_from(schema).unwrap();
         let (empty, zero_work) =
             measure_fit(|| bounded_schema_summary(&schema, SchemaPriorityContext::default(), 0));
         let full = bounded_schema_summary(&schema, SchemaPriorityContext::default(), usize::MAX);

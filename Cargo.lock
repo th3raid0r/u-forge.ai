@@ -10083,6 +10083,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "jsonschema",
  "libc",
  "mime_guess",
  "parking_lot",

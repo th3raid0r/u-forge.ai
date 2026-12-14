@@ -56,7 +56,8 @@ parking_lot = "0.12.5"
 # MIME type inference (audio file uploads)
 mime_guess = "2.0.5"
 
-# Regular expressions (schema property validation)
+# Offline structural validation and legacy Rust regular expressions
+jsonschema.workspace = true
 regex = "1.13.1"
 
 # Tokenizer (real token counting for chunk splitting and RAG context assembly)

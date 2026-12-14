@@ -1,11 +1,8 @@
-//! Pure property normalization and validation.
-//!
-//! Cache lookup and persistence stay in [`super::SchemaManager`]. This module
-//! owns the one recursive interpretation of [`PropertyType`] and
-//! [`ValidationRule`] used by strict mutations, preflight coercion, and import.
-
-use super::{ObjectTypeSchema, PropertySchema, PropertyType, ValidationRule};
+//! Normalize by source, then adapt compiled failures to world diagnostics.
+use super::{ObjectTypeSchema, PropertySchema, PropertyType, Selected};
+use jsonschema::{Validator, error::ValidationErrorKind as Failure};
 use serde_json::{Map, Number, Value};
+use std::collections::HashMap;
 use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,231 +46,58 @@ impl NormalizationPolicy {
     };
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct PropertyNormalization {
-    pub normalized: Value,
-    pub errors: Vec<PropertyIssue>,
-    pub warnings: Vec<PropertyIssue>,
-}
-
-impl PropertyNormalization {
-    fn valid(normalized: Value) -> Self {
-        Self {
-            normalized,
-            errors: Vec::new(),
-            warnings: Vec::new(),
-        }
-    }
-
-    fn error(original: &Value, issue: PropertyIssue) -> Self {
-        Self {
-            normalized: original.clone(),
-            errors: vec![issue],
-            warnings: Vec::new(),
-        }
-    }
-
-    fn append(&mut self, mut other: Self) {
-        self.errors.append(&mut other.errors);
-        self.warnings.append(&mut other.warnings);
-    }
-}
-
-#[derive(Debug, Clone)]
 pub(crate) struct ObjectNormalization {
     pub normalized: Map<String, Value>,
     pub errors: Vec<PropertyIssue>,
     pub warnings: Vec<PropertyIssue>,
 }
 
-pub(crate) fn normalize_object_properties(
+impl Selected<'_, ObjectTypeSchema> {
+    pub(crate) fn normalize(
+        &self,
+        properties: &Map<String, Value>,
+        policy: NormalizationPolicy,
+    ) -> ObjectNormalization {
+        normalize(self.definition, self.validator, properties, policy)
+    }
+}
+
+fn normalize(
     schema: &ObjectTypeSchema,
+    validator: &Validator,
     properties: &Map<String, Value>,
     policy: NormalizationPolicy,
-) -> ObjectNormalization {
-    normalize_object_map(
-        &schema.properties,
-        &schema.required_properties,
-        properties,
-        policy,
-        "",
-        true,
-    )
-}
-
-pub(crate) fn normalize_property_value(
-    path: &str,
-    value: &Value,
-    schema: &PropertySchema,
-    policy: NormalizationPolicy,
-) -> PropertyNormalization {
-    if value.is_null() {
-        return PropertyNormalization::error(
-            value,
-            PropertyIssue::TypeMismatch {
-                key: path.to_string(),
-                expected: schema.property_type.name().to_string(),
-                actual: "null".to_string(),
-            },
-        );
-    }
-
-    let mut result = match &schema.property_type {
-        PropertyType::String | PropertyType::Text | PropertyType::Reference(_) => {
-            if value.is_string() {
-                PropertyNormalization::valid(value.clone())
-            } else {
-                type_mismatch(path, value, &schema.property_type)
-            }
-        }
-        PropertyType::Number => match value {
-            Value::Number(_) => PropertyNormalization::valid(value.clone()),
-            Value::String(string) if policy.coercion == CoercionPolicy::PrimitiveStrings => string
-                .parse::<f64>()
-                .ok()
-                .and_then(Number::from_f64)
-                .map_or_else(
-                    || type_mismatch(path, value, &schema.property_type),
-                    |number| PropertyNormalization::valid(Value::Number(number)),
-                ),
-            _ => type_mismatch(path, value, &schema.property_type),
-        },
-        PropertyType::Boolean => match value {
-            Value::Bool(_) => PropertyNormalization::valid(value.clone()),
-            Value::String(string) if policy.coercion == CoercionPolicy::PrimitiveStrings => {
-                match string.to_lowercase().as_str() {
-                    "true" | "yes" | "1" => PropertyNormalization::valid(Value::Bool(true)),
-                    "false" | "no" | "0" => PropertyNormalization::valid(Value::Bool(false)),
-                    _ => type_mismatch(path, value, &schema.property_type),
-                }
-            }
-            _ => type_mismatch(path, value, &schema.property_type),
-        },
-        PropertyType::Enum(allowed) => match value {
-            Value::String(string) if allowed.contains(string) => {
-                PropertyNormalization::valid(value.clone())
-            }
-            Value::String(string) => PropertyNormalization::error(
-                value,
-                PropertyIssue::InvalidEnum {
-                    key: path.to_string(),
-                    value: string.clone(),
-                    allowed: allowed.clone(),
-                },
-            ),
-            _ => type_mismatch(path, value, &schema.property_type),
-        },
-        PropertyType::Array(element_type) => match value {
-            Value::Array(elements) => {
-                let mut normalized = elements.clone();
-                let mut result = PropertyNormalization::valid(Value::Null);
-                let element_schema =
-                    PropertySchema::new((**element_type).clone(), "Array element".to_string());
-                for (index, element) in elements.iter().enumerate() {
-                    let element_result = normalize_property_value(
-                        &format!("{path}[{index}]"),
-                        element,
-                        &element_schema,
-                        policy,
-                    );
-                    normalized[index] = element_result.normalized.clone();
-                    result.append(element_result);
-                }
-                result.normalized = Value::Array(normalized);
-                result
-            }
-            _ => type_mismatch(path, value, &schema.property_type),
-        },
-        PropertyType::Object(nested_schema) => match value {
-            Value::Object(object) => {
-                let required = nested_schema
-                    .iter()
-                    .filter_map(|(name, schema)| {
-                        schema
-                            .validation
-                            .as_ref()
-                            .is_some_and(|validation| validation.required)
-                            .then_some(name.clone())
-                    })
-                    .collect::<Vec<_>>();
-                let nested =
-                    normalize_object_map(nested_schema, &required, object, policy, path, false);
-                PropertyNormalization {
-                    normalized: Value::Object(nested.normalized),
-                    errors: nested.errors,
-                    warnings: nested.warnings,
-                }
-            }
-            _ => type_mismatch(path, value, &schema.property_type),
-        },
-    };
-
-    if result.errors.is_empty()
-        && let Some(validation) = &schema.validation
-    {
-        apply_validation_rules(path, &result.normalized, validation, &mut result.errors);
-    }
-    result
-}
-
-fn normalize_object_map(
-    schema: &std::collections::HashMap<String, PropertySchema>,
-    required_properties: &[String],
-    properties: &Map<String, Value>,
-    policy: NormalizationPolicy,
-    parent_path: &str,
-    top_level: bool,
 ) -> ObjectNormalization {
     let mut normalized = properties.clone();
-    let mut errors = Vec::new();
     let mut warnings = Vec::new();
-
-    let mut required = required_properties.to_vec();
-    required.sort();
-    required.dedup();
-    for name in required {
-        if top_level && name == "name" {
-            continue;
-        }
-        let path = join_path(parent_path, &name);
-        if properties.get(&name).is_none_or(|value| value.is_null()) {
-            errors.push(PropertyIssue::MissingRequired { key: path });
+    if policy.coercion == CoercionPolicy::PrimitiveStrings {
+        normalize_map(
+            &schema.properties,
+            &mut normalized,
+            policy,
+            "",
+            &mut warnings,
+        );
+    }
+    let instance = Value::Object(normalized);
+    let mut errors = Vec::new();
+    for issue in diagnostics(
+        validator,
+        &schema.properties,
+        &schema.required_properties,
+        &instance,
+    ) {
+        if matches!(issue, PropertyIssue::UnknownProperty { .. })
+            && policy.unknown_properties == UnknownPropertyPolicy::Warning
+        {
+            warnings.push(issue);
+        } else {
+            errors.push(issue);
         }
     }
-
-    let mut keys = properties.keys().cloned().collect::<Vec<_>>();
-    keys.sort();
-    for key in keys {
-        let value = properties
-            .get(&key)
-            .expect("key was collected from this property map");
-        let path = join_path(parent_path, &key);
-        let Some(property_schema) = schema.get(&key) else {
-            let issue = PropertyIssue::UnknownProperty { key: path };
-            match policy.unknown_properties {
-                UnknownPropertyPolicy::Error => errors.push(issue),
-                UnknownPropertyPolicy::Warning | UnknownPropertyPolicy::Drop => {
-                    warnings.push(issue)
-                }
-            }
-            if policy.unknown_properties == UnknownPropertyPolicy::Drop {
-                normalized.remove(&key);
-            }
-            continue;
-        };
-
-        // A required null has already produced the more actionable missing
-        // diagnostic; avoid a duplicate type mismatch for the same value.
-        if value.is_null() && required_properties.contains(&key) {
-            continue;
-        }
-
-        let value_result = normalize_property_value(&path, value, property_schema, policy);
-        normalized.insert(key, value_result.normalized);
-        errors.extend(value_result.errors);
-        warnings.extend(value_result.warnings);
-    }
-
+    let Value::Object(normalized) = instance else {
+        unreachable!()
+    };
     ObjectNormalization {
         normalized,
         errors,
@@ -281,86 +105,191 @@ fn normalize_object_map(
     }
 }
 
-fn type_mismatch(path: &str, value: &Value, expected: &PropertyType) -> PropertyNormalization {
-    PropertyNormalization::error(
-        value,
-        PropertyIssue::TypeMismatch {
-            key: path.to_string(),
-            expected: expected.name().to_string(),
-            actual: value_kind(value).to_string(),
-        },
-    )
+// Failed conversions keep the source value for the validator to diagnose.
+fn normalize_map(
+    fields: &HashMap<String, PropertySchema>,
+    map: &mut Map<String, Value>,
+    policy: NormalizationPolicy,
+    parent: &str,
+    warnings: &mut Vec<PropertyIssue>,
+) {
+    map.retain(|key, value| {
+        let path = join_path(parent, key);
+        if let Some(field) = fields.get(key) {
+            normalize_value(&field.property_type, value, policy, &path, warnings);
+        } else if policy.unknown_properties == UnknownPropertyPolicy::Drop {
+            warnings.push(PropertyIssue::UnknownProperty { key: path });
+            return false;
+        }
+        true
+    });
 }
 
-fn apply_validation_rules(
+fn normalize_value(
+    kind: &PropertyType,
+    value: &mut Value,
+    policy: NormalizationPolicy,
     path: &str,
-    value: &Value,
-    validation: &ValidationRule,
-    issues: &mut Vec<PropertyIssue>,
+    warnings: &mut Vec<PropertyIssue>,
 ) {
-    if let Value::String(string) = value {
-        if let Some(minimum) = validation.min_length
-            && string.len() < minimum
-        {
-            issues.push(PropertyIssue::ValidationFailed {
-                key: path.to_string(),
-                message: format!("minimum length is {minimum}"),
-            });
+    match (kind, &mut *value) {
+        (PropertyType::Object(fields), Value::Object(map)) => {
+            normalize_map(fields, map, policy, path, warnings)
         }
-        if let Some(maximum) = validation.max_length
-            && string.len() > maximum
-        {
-            issues.push(PropertyIssue::ValidationFailed {
-                key: path.to_string(),
-                message: format!("maximum length is {maximum}"),
-            });
-        }
-        if let Some(pattern) = &validation.pattern {
-            match regex::Regex::new(pattern) {
-                Ok(regex) if !regex.is_match(string) => {
-                    issues.push(PropertyIssue::ValidationFailed {
-                        key: path.to_string(),
-                        message: format!("must match pattern {pattern}"),
-                    });
-                }
-                Err(_) => issues.push(PropertyIssue::ValidationFailed {
-                    key: path.to_string(),
-                    message: format!("schema contains invalid regex pattern {pattern}"),
-                }),
-                Ok(_) => {}
+        (PropertyType::Array(item), Value::Array(items)) => {
+            for (index, value) in items.iter_mut().enumerate() {
+                normalize_value(item, value, policy, &format!("{path}[{index}]"), warnings);
             }
         }
-        if let Some(allowed) = &validation.allowed_values
-            && !allowed.contains(string)
-        {
-            issues.push(PropertyIssue::InvalidEnum {
-                key: path.to_string(),
-                value: string.clone(),
-                allowed: allowed.clone(),
-            });
+        (PropertyType::Number, Value::String(text)) => {
+            if let Some(number) = text.parse().ok().and_then(Number::from_f64) {
+                *value = Value::Number(number);
+            }
         }
+        (PropertyType::Boolean, Value::String(text)) => match text.to_lowercase().as_str() {
+            "true" | "yes" | "1" => *value = Value::Bool(true),
+            "false" | "no" | "0" => *value = Value::Bool(false),
+            _ => {}
+        },
+        _ => {}
     }
+}
 
-    if let Value::Number(number) = value
-        && let Some(number) = number.as_f64()
-    {
-        if let Some(minimum) = validation.min_value
-            && number < minimum
-        {
-            issues.push(PropertyIssue::ValidationFailed {
-                key: path.to_string(),
-                message: format!("minimum value is {minimum}"),
-            });
+// Preserve the old traversal order independently of keyword/hash iteration:
+// required before other siblings, keys lexical, array indices numeric.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Segment {
+    Missing(String),
+    Key(String),
+    Index(usize),
+}
+
+pub(super) fn diagnostics(
+    validator: &Validator,
+    fields: &HashMap<String, PropertySchema>,
+    required: &[String],
+    instance: &Value,
+) -> Vec<PropertyIssue> {
+    let mut issues = Vec::new();
+    for error in validator.iter_errors(instance) {
+        let mut path = Vec::new();
+        let mut key = String::new();
+        let mut kind: Option<&PropertyType> = None;
+        let mut is_required = false;
+        // Decode by parent type: numeric keys aren't necessarily array indices.
+        for token in error.instance_path().as_str().split('/').skip(1) {
+            let name = token.replace("~1", "/").replace("~0", "~");
+            let field = match kind {
+                Some(PropertyType::Array(item)) => {
+                    path.push(Segment::Index(name.parse().expect("array index")));
+                    key.push_str(&format!("[{name}]"));
+                    kind = Some(item.as_ref());
+                    is_required = false;
+                    continue;
+                }
+                Some(PropertyType::Object(nested)) => &nested[&name],
+                _ => &fields[&name],
+            };
+            is_required = if path.is_empty() {
+                required.contains(&name)
+            } else {
+                field.validation.as_ref().is_some_and(|rule| rule.required)
+            };
+            kind = Some(&field.property_type);
+            key = join_path(&key, &name);
+            path.push(Segment::Key(name));
         }
-        if let Some(maximum) = validation.max_value
-            && number > maximum
-        {
-            issues.push(PropertyIssue::ValidationFailed {
-                key: path.to_string(),
-                message: format!("maximum value is {maximum}"),
-            });
-        }
+        let value = error.instance().as_ref();
+        let failed = |message| PropertyIssue::ValidationFailed {
+            key: key.clone(),
+            message,
+        };
+        let (rank, issue) = match error.kind() {
+            Failure::AdditionalProperties { unexpected } => {
+                for name in unexpected {
+                    let mut order = path.clone();
+                    order.push(Segment::Key(name.clone()));
+                    issues.push((
+                        order,
+                        0,
+                        PropertyIssue::UnknownProperty {
+                            key: join_path(&key, name),
+                        },
+                    ));
+                }
+                continue;
+            }
+            Failure::Required { property } => {
+                let name = property.as_str().unwrap();
+                path.push(Segment::Missing(name.into()));
+                (
+                    0,
+                    PropertyIssue::MissingRequired {
+                        key: join_path(&key, name),
+                    },
+                )
+            }
+            Failure::Type { .. } if value.is_null() && is_required => {
+                if let Some(Segment::Key(name)) = path.pop() {
+                    path.push(Segment::Missing(name));
+                }
+                (0, PropertyIssue::MissingRequired { key })
+            }
+            Failure::Type { .. } => (
+                0,
+                PropertyIssue::TypeMismatch {
+                    key,
+                    expected: kind.expect("property type").name().into(),
+                    actual: value_kind(value).into(),
+                },
+            ),
+            Failure::Enum { options } => {
+                let Some(text) = value.as_str() else {
+                    continue;
+                }; // reported by type
+                let rank = if matches!(kind, Some(PropertyType::Enum(_)))
+                    && !error.schema_path().as_str().contains("/allOf/0/enum")
+                {
+                    0
+                } else {
+                    4
+                };
+                (
+                    rank,
+                    PropertyIssue::InvalidEnum {
+                        key,
+                        value: text.into(),
+                        allowed: serde_json::from_value(options.clone()).unwrap(),
+                    },
+                )
+            }
+            Failure::Minimum { limit } => (
+                1,
+                failed(format!("minimum value is {}", limit.as_f64().unwrap())),
+            ),
+            Failure::Maximum { limit } => (
+                2,
+                failed(format!("maximum value is {}", limit.as_f64().unwrap())),
+            ),
+            Failure::Pattern { pattern } => (3, failed(format!("must match pattern {pattern}"))),
+            Failure::Custom { keyword, message } => (
+                match keyword.as_str() {
+                    "minBytes" => 1,
+                    "maxBytes" => 2,
+                    _ => 3,
+                },
+                failed(message.clone()),
+            ),
+            _ => (5, failed(error.to_string())),
+        };
+        issues.push((path, rank, issue));
     }
+    issues.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
+    // A type-level enum failure takes precedence over any supplemental rules.
+    issues.dedup_by(|next, prev| {
+        next.0 == prev.0 && prev.1 == 0 && matches!(prev.2, PropertyIssue::InvalidEnum { .. })
+    });
+    issues.into_iter().map(|(_, _, issue)| issue).collect()
 }
 
 fn join_path(parent: &str, key: &str) -> String {
@@ -464,6 +393,17 @@ mod tests {
     use crate::schema::ValidationRule;
     use serde_json::json;
     use std::collections::HashMap;
+
+    fn normalize_object_properties(
+        schema: &ObjectTypeSchema,
+        properties: &Map<String, Value>,
+        policy: NormalizationPolicy,
+    ) -> ObjectNormalization {
+        let validator =
+            crate::schema::compiled::compile(&schema.properties, &schema.required_properties)
+                .unwrap();
+        normalize(schema, &validator, properties, policy)
+    }
 
     fn comprehensive_schema() -> ObjectTypeSchema {
         let nested = HashMap::from([
@@ -636,6 +576,67 @@ mod tests {
             normalize_object_properties(&schema, &properties, NormalizationPolicy::IMPORT);
         assert_eq!(imported.warnings.len(), 1);
         assert!(!imported.normalized.contains_key("unknown"));
+    }
+
+    #[test]
+    fn byte_limits_rust_escapes_and_nested_diagnostic_paths_survive_compilation() {
+        let nested = HashMap::from([
+            (
+                "0/~".into(),
+                PropertySchema::string("code").with_validation(
+                    ValidationRule::required()
+                        .with_length_range(Some(2), Some(2))
+                        .with_pattern(r"^\d$".into()),
+                ),
+            ),
+            ("flag".into(), PropertySchema::boolean("flag")),
+            (
+                "color".into(),
+                PropertySchema::new(PropertyType::Enum(vec!["blue".into()]), "color".into()),
+            ),
+        ]);
+        let schema = ObjectTypeSchema::new("record".into(), String::new()).with_property(
+            "rows".into(),
+            PropertySchema::array(PropertyType::Object(nested)),
+        );
+        let input = json!({"rows":[
+            {"0/~":"٣","flag":"YES","$ref":"file:///not-a-schema"},
+            {"0/~":"3","color":false},
+            {"0/~":"éé","color":"red"},
+            {"0/~":null,"flag":null},
+            {},
+            null
+        ]});
+        let result = normalize_object_properties(
+            &schema,
+            input.as_object().unwrap(),
+            NormalizationPolicy::IMPORT,
+        );
+        assert_eq!(result.normalized["rows"][0], json!({"0/~":"٣","flag":true}));
+        assert_eq!(
+            result.warnings,
+            vec![PropertyIssue::UnknownProperty {
+                key: "rows[0].$ref".into()
+            }]
+        );
+        assert_eq!(
+            result
+                .errors
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            [
+                "property 'rows[1].0/~': minimum length is 2",
+                "property 'rows[1].color': expected enum, got boolean",
+                "property 'rows[2].0/~': maximum length is 2",
+                r"property 'rows[2].0/~': must match pattern ^\d$",
+                "property 'rows[2].color': 'red' is not an allowed value (allowed: blue)",
+                "required property 'rows[3].0/~' is missing",
+                "property 'rows[3].flag': expected boolean, got null",
+                "required property 'rows[4].0/~' is missing",
+                "property 'rows[5]': expected object, got null",
+            ]
+        );
     }
 
     #[test]

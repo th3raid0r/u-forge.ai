@@ -1,4 +1,5 @@
 //! Schema system: definition types, runtime manager, JSON ingestion.
+mod compiled;
 mod definition;
 mod ingestion;
 mod manager;

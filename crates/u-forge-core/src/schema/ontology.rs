@@ -1,5 +1,8 @@
 //! Immutable selection over one active set of schema definitions. No validation policy here.
+use super::compiled::compile;
 use super::{EdgeTypeSchema, ObjectTypeSchema, SchemaDefinition};
+use anyhow::{Context, Result};
+use jsonschema::Validator;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -10,21 +13,61 @@ use std::sync::Arc;
 pub struct Selected<'a, T> {
     pub schema: &'a SchemaDefinition,
     pub definition: &'a T,
+    pub(crate) validator: &'a Validator,
+}
+
+/// A namespace is immutable. Replacing it (even with reused IDs and versions)
+/// always builds new validators, while untouched namespaces stay shared.
+#[derive(Debug)]
+struct Revision {
+    schema: Arc<SchemaDefinition>,
+    objects: HashMap<String, Validator>,
+    edges: HashMap<String, Validator>,
+}
+
+impl Revision {
+    fn compile(schema: Arc<SchemaDefinition>) -> Result<Arc<Self>> {
+        let mut objects = HashMap::new();
+        let mut edges = HashMap::new();
+        for (label, object) in &schema.object_types {
+            let validator = compile(&object.properties, &object.required_properties)
+                .with_context(|| format!("Invalid object {}/{label}", schema.name))?;
+            objects.insert(label.clone(), validator);
+        }
+        for (label, edge) in &schema.edge_types {
+            let validator = compile(&edge.properties, &[])
+                .with_context(|| format!("Invalid edge {}/{label}", schema.name))?;
+            edges.insert(label.clone(), validator);
+        }
+        Ok(Arc::new(Self {
+            schema,
+            objects,
+            edges,
+        }))
+    }
 }
 
 /// Published by `SchemaManager` on open and when the active set changes.
 /// The indexes share definitions; no property trees are copied on lookup.
 #[derive(Debug, Default)]
 pub struct EffectiveOntology {
-    schemas: HashMap<String, Arc<SchemaDefinition>>,
-    objects: BTreeMap<String, Vec<Arc<SchemaDefinition>>>,
-    edges: BTreeMap<String, Arc<SchemaDefinition>>,
+    schemas: HashMap<String, Arc<Revision>>,
+    objects: BTreeMap<String, Vec<Arc<Revision>>>,
+    edges: BTreeMap<String, Arc<Revision>>,
 }
 
 impl EffectiveOntology {
-    pub(super) fn new(schemas: HashMap<String, Arc<SchemaDefinition>>) -> Self {
+    pub(super) fn new(definitions: Vec<SchemaDefinition>) -> Result<Self> {
+        let mut schemas = HashMap::new();
+        for schema in definitions {
+            schemas.insert(schema.name.clone(), Revision::compile(Arc::new(schema))?);
+        }
+        Ok(Self::index(schemas))
+    }
+
+    fn index(schemas: HashMap<String, Arc<Revision>>) -> Self {
         let mut ordered: Vec<_> = schemas.values().collect();
-        ordered.sort_by_key(|schema| match schema.name.as_str() {
+        ordered.sort_by_key(|schema| match schema.schema.name.as_str() {
             "imported_schemas" => (0, ""),
             "default" => (1, ""),
             name => (2, name),
@@ -32,13 +75,13 @@ impl EffectiveOntology {
         let mut objects = BTreeMap::<_, Vec<_>>::new();
         let mut edges = BTreeMap::new();
         for schema in ordered {
-            for label in schema.object_types.keys() {
+            for label in schema.objects.keys() {
                 objects
                     .entry(label.clone())
                     .or_default()
                     .push(schema.clone());
             }
-            for label in schema.edge_types.keys() {
+            for label in schema.edges.keys() {
                 edges.entry(label.clone()).or_insert_with(|| schema.clone());
             }
         }
@@ -49,27 +92,36 @@ impl EffectiveOntology {
         }
     }
 
-    pub(super) fn replacing(&self, name: &str, replacement: Option<Arc<SchemaDefinition>>) -> Self {
+    pub(super) fn replacing(
+        &self,
+        name: &str,
+        replacement: Option<Arc<SchemaDefinition>>,
+    ) -> Result<Self> {
         let mut schemas = self.schemas.clone();
         if let Some(schema) = replacement {
-            schemas.insert(name.to_owned(), schema);
+            schemas.insert(name.to_owned(), Revision::compile(schema)?);
         } else {
             schemas.remove(name);
         }
-        Self::new(schemas)
+        Ok(Self::index(schemas))
     }
 
     pub(super) fn schema(&self, name: &str) -> Option<Arc<SchemaDefinition>> {
-        self.schemas.get(name).cloned()
+        self.schemas
+            .get(name)
+            .map(|revision| revision.schema.clone())
     }
 
     /// IDs, versions and timestamps can all be reused on replacement. Compare
     /// the complete namespace set and definitions, independent of map order.
     pub(crate) fn matches_definitions(&self, definitions: &[SchemaDefinition]) -> bool {
         definitions.len() == self.schemas.len()
-            && definitions
-                .iter()
-                .all(|schema| self.schemas.get(&schema.name).map(Arc::as_ref) == Some(schema))
+            && definitions.iter().all(|schema| {
+                self.schemas
+                    .get(&schema.name)
+                    .map(|revision| revision.schema.as_ref())
+                    == Some(schema)
+            })
     }
 
     /// Even an empty persisted namespace enforces strict writes.
@@ -89,17 +141,27 @@ impl EffectiveOntology {
             None => self.objects.get(label)?.first()?,
         };
         Some(Selected {
-            schema,
-            definition: schema.object_types.get(label)?,
+            schema: &schema.schema,
+            definition: schema.schema.object_types.get(label)?,
+            validator: &schema.objects[label],
         })
     }
 
     /// Edges have no namespace binding, even between two bound nodes.
     pub fn edge(&self, label: &str) -> Option<Selected<'_, EdgeTypeSchema>> {
-        let schema = self.edges.get(label)?;
+        self.edge_bound(label, &self.edges.get(label)?.schema.name)
+    }
+
+    pub(super) fn edge_bound(
+        &self,
+        label: &str,
+        name: &str,
+    ) -> Option<Selected<'_, EdgeTypeSchema>> {
+        let schema = self.schemas.get(name)?;
         Some(Selected {
-            schema,
-            definition: &schema.edge_types[label],
+            schema: &schema.schema,
+            definition: schema.schema.edge_types.get(label)?,
+            validator: &schema.edges[label],
         })
     }
 
@@ -123,14 +185,16 @@ impl EffectiveOntology {
             .unwrap_or_default()
             .iter()
             .map(move |schema| Selected {
-                schema,
-                definition: &schema.object_types[label],
+                schema: &schema.schema,
+                definition: &schema.schema.object_types[label],
+                validator: &schema.objects[label],
             })
     }
 }
 
-impl From<SchemaDefinition> for EffectiveOntology {
-    fn from(schema: SchemaDefinition) -> Self {
-        Self::new(HashMap::from([(schema.name.clone(), Arc::new(schema))]))
+impl TryFrom<SchemaDefinition> for EffectiveOntology {
+    type Error = anyhow::Error;
+    fn try_from(schema: SchemaDefinition) -> Result<Self> {
+        Self::new(vec![schema])
     }
 }
