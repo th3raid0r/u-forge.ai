@@ -210,12 +210,13 @@ impl BackendState {
 /// Discovery hint only. Reuse requires fresh health under the serving grant.
 pub use super::health::LoadedModelEntry as LoadedModel;
 
-/// Optional discovery failures retained for degraded-mode UI diagnostics.
+/// Optional discovery metadata and failures for UI diagnostics.
 #[derive(Debug, Clone, Default)]
 pub struct CatalogDiagnostics {
     /// Registration ids carrying non-local or indirect routing metadata.
     pub blocked_acquisitions: HashSet<String>,
     pub health: Option<String>,
+    pub capture_policy: super::health::CapturePolicy,
     pub system_info: Option<String>,
 }
 
@@ -361,6 +362,7 @@ impl LemonadeServerCatalog {
             status,
             all_models_loaded: loaded,
             max_models,
+            capture_policy,
         } = health_result.unwrap_or_default();
         let health_status = health_error.is_none().then_some(status);
 
@@ -395,6 +397,7 @@ impl LemonadeServerCatalog {
             diagnostics: CatalogDiagnostics {
                 blocked_acquisitions,
                 health: health_error,
+                capture_policy,
                 system_info: system_info_error,
             },
         })
@@ -738,11 +741,27 @@ mod tests {
                 "health",
             ),
         ] {
-            check_partial_discovery(status, body, expected).await;
+            let catalog = check_discovery(status, body).await;
+            assert!(
+                catalog
+                    .diagnostics
+                    .health
+                    .as_deref()
+                    .is_some_and(|error| error.contains(expected))
+            );
+            assert_eq!(catalog.diagnostics.capture_policy, Default::default());
         }
     }
 
-    async fn check_partial_discovery(status: &'static str, body: &'static str, expected: &str) {
+    #[tokio::test]
+    async fn discovery_reports_usage_even_with_telemetry_off() {
+        let catalog = check_discovery("200 OK", r#"{"status":"ok","all_models_loaded":[],"telemetry":{"enabled":false,"usage_log":{"enabled":true}}}"#).await;
+        assert!(catalog.diagnostics.health.is_none());
+        assert_eq!(catalog.diagnostics.capture_policy.telemetry, Some(false));
+        assert_eq!(catalog.diagnostics.capture_policy.usage_log, Some(true));
+    }
+
+    async fn check_discovery(status: &'static str, body: &'static str) -> LemonadeServerCatalog {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -833,13 +852,6 @@ mod tests {
             !catalog.has_npu() && !catalog.has_gpu(),
             "no engines are installed"
         );
-        assert!(
-            catalog
-                .diagnostics
-                .health
-                .as_deref()
-                .is_some_and(|error| error.contains(expected))
-        );
         assert!(catalog.loaded.is_empty());
         assert!(catalog.max_models.is_empty());
         assert!(catalog.diagnostics.system_info.is_none());
@@ -859,6 +871,7 @@ mod tests {
                 fabric.memory == super::super::topology::MemoryFabric::HostRam
             })
         }));
+        catalog
     }
 
     // ── Integration test (requires running Lemonade Server) ───────────────────

@@ -802,7 +802,8 @@ fn offline_saved_override_survives_conflict_discard_and_reopen(cx: &mut TestAppC
         let (app, settings, cx) = open_existing(cx, &server, &path);
         app.update(cx, |app, _| app.state.lemonade_catalog = None);
         settings.update(cx, |view, cx| view.set_chat_catalog(None, cx));
-        assert!(cx.debug_bounds("chat-missing").is_some());
+        assert!(cx.debug_bounds("chat-unknown").is_some());
+        assert!(cx.debug_bounds("chat-missing").is_none());
         press(cx, "settings-standard-npu");
         press(cx, "policy-saver");
         press(cx, "settings-rerank");
@@ -820,7 +821,7 @@ fn offline_saved_override_survives_conflict_discard_and_reopen(cx: &mut TestAppC
             settings.read_with(cx, |s, _| s.draft.backend_profiles()),
             original.backend_profiles()
         );
-        assert!(cx.debug_bounds("chat-missing").is_some());
+        assert!(cx.debug_bounds("chat-unknown").is_some());
         assert_eq!(
             AppConfig::load(&path).unwrap().backend_profiles(),
             outside.backend_profiles()

@@ -133,12 +133,36 @@ impl SettingsView {
         }
     }
 
+    // Rows are a projection of the last observation, not a lease on its
+    // devices. Recheck on interaction, never in render or on a retry timer.
+    pub(crate) fn recheck_expired_catalog(&mut self, cx: &mut Context<Self>) {
+        if self
+            .chooser
+            .catalog
+            .as_ref()
+            .is_some_and(|catalog| catalog.topology().inventory_status() == InventoryStatus::Stale)
+        {
+            self.request_catalog_refresh(cx);
+        }
+    }
+
+    fn request_catalog_refresh(&mut self, cx: &mut Context<Self>) {
+        if !self.chooser.refreshing {
+            self.status = None;
+            self.chooser.refreshing = true;
+            self.chooser.catalog = None;
+            self.rebuild_chat_choices();
+            cx.emit(RefreshChatProfiles);
+            cx.notify();
+        }
+    }
+
     pub(crate) fn sync_chat_catalog(
         &mut self,
         catalog: Option<&LemonadeServerCatalog>,
         cx: &mut Context<Self>,
     ) {
-        // A pending explicit refresh owns its own completion and error state.
+        // A pending refresh owns its own completion and error state.
         if !self.chooser.refreshing {
             self.set_chat_catalog(catalog.cloned(), cx);
         }
@@ -149,9 +173,6 @@ impl SettingsView {
         catalog: Option<LemonadeServerCatalog>,
         cx: &mut Context<Self>,
     ) {
-        if self.chooser.refreshing {
-            self.status = None;
-        }
         if let (Some(service), Some(catalog)) = (&self.service, &catalog) {
             service.update(cx, |state, _| state.refresh_catalog(catalog));
         }
@@ -196,11 +217,13 @@ impl SettingsView {
         let pair = self.draft.backend_profiles();
         // Auto and previously saved overrides can be edited offline. If an
         // online preview went stale during a switch, request a fresh preview.
-        let preview =
-            !provisioning && pair.active != current.chat.mode() && self.chooser.catalog.is_some();
+        let preview = !provisioning
+            && pair.active != current.chat.mode()
+            && (self.chooser.catalog.is_some() || self.chooser.refreshing);
         if preview || !self.chooser.applied.is_empty() {
             let catalog = catalog.ok_or(stale)?;
             if self.chooser.refreshing
+                || catalog.topology().inventory_status() == InventoryStatus::Stale
                 || !self
                     .chooser
                     .catalog
@@ -254,8 +277,10 @@ impl SettingsView {
 
     fn chat_choices(&self) -> Option<&ChatProfiles> {
         let catalog = self.chooser.catalog.as_ref()?;
-        (catalog.topology().inventory_status() == InventoryStatus::Reported)
-            .then_some(&self.chooser.profiles)
+        (catalog.topology().inventory_status() == InventoryStatus::Reported
+            && catalog.diagnostics.system_info.is_none()
+            && !catalog.backends.is_empty())
+        .then_some(&self.chooser.profiles)
     }
 
     pub(super) fn chat_profile_section(
@@ -263,8 +288,6 @@ impl SettingsView {
         theme: &UiTheme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let empty = ChatProfiles::default();
-        let profiles = self.chat_choices().unwrap_or(&empty);
         let chat = &self.draft.chat;
         let refresh = Button::new(
             "refresh-chat-profiles",
@@ -275,13 +298,7 @@ impl SettingsView {
             },
         )
         .disabled(self.chooser.refreshing)
-        .on_click(cx.listener(|view, _, _, cx| {
-            view.chooser.refreshing = true;
-            view.chooser.catalog = None;
-            view.rebuild_chat_choices();
-            cx.emit(RefreshChatProfiles);
-            cx.notify();
-        }));
+        .on_click(cx.listener(|view, _, _, cx| view.request_catalog_refresh(cx)));
         let policy_buttons = [
             ("policy-performance", Performance),
             ("policy-saver", PowerSaver),
@@ -345,6 +362,16 @@ impl SettingsView {
             );
         if chat.preferred_device == ChatDevice::Auto || chat.active_device_config().model.is_none()
         {
+            let Some(profiles) = self.chat_choices() else {
+                let status = if self.chooser.refreshing {
+                    "Checking…"
+                } else {
+                    "Not verified"
+                };
+                return section
+                    .child(format!("Auto preview: {status}"))
+                    .child(self.inventory(SetupRole::Chat, theme, cx));
+            };
             let selection = profiles.preview(chat);
             let route = selection.profile.map_or_else(
                 || "Unavailable".to_owned(),

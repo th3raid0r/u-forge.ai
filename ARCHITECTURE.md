@@ -824,6 +824,19 @@ per-model-type `max_loaded_models` value with `[lemonade].max_loaded_models`
 (default `1`) through Lemonade's atomic runtime configuration API. External
 servers remain operator-owned and are not mutated by this setting.
 
+New managed roots disable both telemetry and the independent [local usage
+log](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/docs/guide/telemetry.md#local-usage-log)
+with usage content set to `none`. Existing privacy choices are not reset.
+
+Ordinary inference checks current downloaded-local model evidence before
+sending content. This is not network isolation: Lemonade 2026.50.10 has no
+per-request cache-only switch for those calls. Its [server-wide `offline`
+setting](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/docs/guide/configuration/README.md#L243)
+would also block pulls. The shared runtime must still support configured
+managed acquisition and explicit Setup, with external changes subject to
+operator confirmation. The isolated native CPU snapshot instead
+uses a dedicated offline runtime with executable fetching disabled.
+
 Ordinary owned shutdown requests [`POST /internal/shutdown`](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/docs/api/internal.md#post-internalshutdown)
 once with the admin credential. Lemonade unloads the models before replying;
 `lemond` itself exits later. Cancelling a waiter does not cancel or retry the

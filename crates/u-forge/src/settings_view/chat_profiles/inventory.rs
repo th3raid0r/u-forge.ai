@@ -423,17 +423,34 @@ impl SettingsView {
             .collect();
         if let Some(choice) = &choice {
             if !rows.iter().any(|r| r.choice == *choice) {
+                let target = format!("{:?} · {}", choice.target, choice.model);
+                let (state, message, color) = if self.chooser.refreshing {
+                    (
+                        "checking",
+                        format!("Checking · {target}…"),
+                        theme.colors.text_muted,
+                    )
+                } else if self.chat_choices().is_none() {
+                    (
+                        "unknown",
+                        format!("Not verified · {target} — recheck"),
+                        theme.colors.text_muted,
+                    )
+                } else {
+                    (
+                        "missing",
+                        format!("Unavailable · {target} — recheck or replace"),
+                        theme.colors.warning,
+                    )
+                };
                 section = section.child(
                     div()
                         .debug_selector({
                             let id = id.clone();
-                            move || format!("{id}-missing")
+                            move || format!("{id}-{state}")
                         })
-                        .text_color(theme.colors.warning)
-                        .child(format!(
-                            "Unavailable · {:?} · {} — recheck or replace",
-                            choice.target, choice.model
-                        )),
+                        .text_color(color)
+                        .child(message),
                 );
             }
             if choice.target == ExecutionTarget::Gpu && self.draft.chat.mode() == PowerSaver {

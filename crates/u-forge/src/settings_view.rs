@@ -331,7 +331,8 @@ impl SettingsView {
         self.project_profile(cx);
     }
 
-    fn project_profile(&self, cx: &mut Context<Self>) {
+    fn project_profile(&mut self, cx: &mut Context<Self>) {
+        self.recheck_expired_catalog(cx);
         if let Some(service) = &self.service {
             service.update(cx, |state, _| state.set_profile(self.draft.clone()));
         }
