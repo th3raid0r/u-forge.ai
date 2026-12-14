@@ -1,4 +1,5 @@
 mod legacy;
+mod replay;
 
 use super::*;
 use tempfile::tempdir;
@@ -51,10 +52,6 @@ fn committed_wal_edit_restores_with_identity_and_offline_fts() -> Result<()> {
     let main_before = fs::read(&db)?;
     edited.content = "Summergate".into();
     storage.upsert_chunk(edited.clone())?;
-    observer.execute(
-        "INSERT INTO mutation_receipts VALUES ('test', zeroblob(32), '{}')",
-        [],
-    )?;
     let committed = fs::read(&wal)?;
     assert!(!committed.is_empty());
     assert_eq!(fs::read(&db)?, main_before);
@@ -83,11 +80,6 @@ fn committed_wal_edit_restores_with_identity_and_offline_fts() -> Result<()> {
         |row| row.get(0),
     )?;
     assert_eq!(ticket, original_ticket);
-    assert!(
-        Connection::open(restored.join(GRAPH))?
-            .prepare("SELECT 1 FROM mutation_receipts WHERE request_id='test' AND outcome='{}'")?
-            .exists([])?
-    );
     assert_eq!(graph.find_by_name_only("Echo")?.len(), 2);
     for node in [&a, &b] {
         assert_eq!(json!(graph.get_object(node.id)?), json!(node));
