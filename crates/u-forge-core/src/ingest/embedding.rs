@@ -984,8 +984,12 @@ mod tests {
 
     #[tokio::test]
     async fn indexing_plan_bounds_both_lanes_and_keeps_singleton_tails_bulk() {
-        use crate::config::BackgroundIndexing::{Responsive, Throughput};
-        for (policy, expected) in [(Throughput, vec![32, 1]), (Responsive, vec![8, 8, 8, 8, 1])] {
+        use crate::config::BackgroundIndexing::{Balanced, Responsive, Throughput};
+        for (policy, expected) in [
+            (Throughput, vec![32, 1]),
+            (Balanced, vec![16, 16, 1]),
+            (Responsive, vec![8, 8, 8, 8, 1]),
+        ] {
             let (graph, _tmp) = make_graph();
             add_fixture_chunks(&graph, 0..33);
             let mut config = crate::AppConfig::default();

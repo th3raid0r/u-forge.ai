@@ -66,6 +66,7 @@ pub struct ChatSelection<'a> {
 
 #[derive(Default)]
 pub struct ChatProfiles {
+    auto_chat: AutoChat,
     choices: Vec<ChatProfile>,
     // Prediction for the active profile at discovery time. Never insert a
     // provisionable registration into the serving choices.
@@ -213,6 +214,7 @@ impl ChatProfiles {
             .then(|| FlmFailure::from_catalog(catalog, &flm_downloads));
         let mut result = Self {
             choices: profiles,
+            auto_chat: config.workload.auto_chat,
             configured: None,
             managed: topology.ownership() == Some(crate::lemonade::LemonadeOwnership::Embedded),
             inventory_failure,
@@ -259,12 +261,12 @@ impl ChatProfiles {
         let intent = BackendChat::from(chat);
         // Only unpinned Auto may trade a higher-ranked download or backend
         // install for a route the ordinary activation picker already accepts.
-        if config.workload.auto_chat == AutoChat::PreferReady
-            && chat.preferred_device == ChatDevice::Auto
-            && intent.legacy_auto_pin().is_none()
-            && let Some(ready) = self.resolve(chat.mode(), chat).profile
-        {
-            return Some(ready.clone());
+        let policy = self.auto_chat.effective(chat);
+        if policy != AutoChat::Recommended {
+            let ready = self.resolve(chat.mode(), chat).profile;
+            if ready.is_some() || policy == AutoChat::ReadyOnly {
+                return ready.cloned();
+            }
         }
 
         let mut candidates = Self::provisionable(catalog, config);
@@ -367,7 +369,7 @@ impl ChatProfiles {
         }
         let intent = BackendChat::from(chat);
         let exact = intent.selection();
-        self.rank(
+        let mut selection = self.rank(
             mode,
             chat,
             RoutePreferences {
@@ -377,7 +379,11 @@ impl ChatProfiles {
                     .map(|choice| choice.model.as_str())
                     .or_else(|| intent.legacy_auto_pin()),
             },
-        )
+        );
+        if selection.profile.is_none() && self.auto_chat.effective(chat) == AutoChat::ReadyOnly {
+            selection.reason = "Ready only: no runnable local chat model. Download a compatible model or change Auto chat in Backend Settings.";
+        }
+        selection
     }
 
     fn rank(

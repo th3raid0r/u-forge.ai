@@ -453,6 +453,36 @@ fn prefer_ready_uses_activation_evidence_only_for_unpinned_auto() {
 }
 
 #[test]
+fn ready_only_never_promotes_provisionable_choices_but_preserves_overrides() {
+    let mut catalog = fixture(true, true, true);
+    for m in &mut catalog.models {
+        m.checkpoint = m.id.clone();
+        m.downloaded = false;
+    }
+    let mut config = AppConfig::default();
+    config.workload.auto_chat = AutoChat::ReadyOnly;
+    config.models.llm_model_preferences = vec!["A".into()];
+    let target = |config: &AppConfig| ChatProfiles::acquisition_target(&catalog, config);
+    assert!(target(&config).is_none());
+    config.chat.gpu.model = Some("A".into());
+    assert_eq!(target(&config).unwrap().model, "A");
+    config.chat.preferred_device = ChatDevice::Gpu;
+    assert_eq!(target(&config).unwrap().class, RouteClass::Gpu);
+    config.chat.gpu.model = None;
+    assert_eq!(target(&config).unwrap().class, RouteClass::Gpu);
+
+    config.chat.preferred_device = ChatDevice::Auto;
+    config.chat.routing_preference = Some(PowerSaver);
+    catalog.models[0].downloaded = true;
+    catalog.backends[0].state = "installable".into();
+    let profiles = ChatProfiles::from_catalog(&catalog, &config);
+    assert!(profiles.configured_target().is_none());
+    let preview = profiles.preview(&config.chat);
+    assert!(preview.profile.is_none());
+    assert!(preview.reason.contains("Download") && preview.reason.contains("Auto chat"));
+}
+
+#[test]
 fn no_guesses_from_weights_slots_or_expired_inventory() {
     let config = AppConfig::default();
     let empty = |catalog| {

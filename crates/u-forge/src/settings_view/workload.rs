@@ -2,6 +2,42 @@
 use super::*;
 use u_forge_core::config::{AutoChat, BackgroundIndexing, WorkloadPlan};
 
+// Presets are shortcuts for editing a plan, not another setting. Use the
+// same values for button selection and Custom detection after manual edits.
+const ACTIVITIES: [(&str, &str, WorkloadPlan); 3] = [
+    (
+        "activity-default",
+        "Default",
+        WorkloadPlan {
+            auto_chat: AutoChat::Recommended,
+            indexing: BackgroundIndexing::Throughput,
+        },
+    ),
+    (
+        "activity-balanced",
+        "Balanced",
+        WorkloadPlan {
+            auto_chat: AutoChat::PreferReady,
+            indexing: BackgroundIndexing::Balanced,
+        },
+    ),
+    (
+        "activity-live",
+        "Live session",
+        WorkloadPlan {
+            auto_chat: AutoChat::ReadyOnly,
+            indexing: BackgroundIndexing::Responsive,
+        },
+    ),
+];
+
+pub(super) fn activity(plan: WorkloadPlan) -> &'static str {
+    ACTIVITIES
+        .iter()
+        .find(|(_, _, preset)| *preset == plan)
+        .map_or("Custom", |(_, label, _)| label)
+}
+
 impl SettingsView {
     pub(super) fn workload_controls(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let plan = self.draft.workload;
@@ -11,34 +47,44 @@ impl SettingsView {
             .flex_col()
             .gap_2()
             .child(choice(
-                "Auto chat",
+                format!("Activity: {}", activity(plan)),
+                plan,
+                ACTIVITIES,
+                |plan, preset| *plan = preset,
+                cx,
+            ))
+            .child("Activity changes only Auto chat and indexing for this power profile. Model and device choices still apply.")
+            .child(choice(
+                "Auto chat".into(),
                 plan.auto_chat,
                 [
                     ("chat-recommended", "Recommended", AutoChat::Recommended),
                     ("chat-prefer-ready", "Prefer ready", AutoChat::PreferReady),
+                    ("chat-ready-only", "Ready only", AutoChat::ReadyOnly),
                 ],
                 |plan, value| plan.auto_chat = value,
                 cx,
             ))
-            .child("Prefer ready tries a downloaded, compatible model first. Exact choices still apply.")
+            .child("Prefer ready tries downloaded models first. Ready only skips automatic chat downloads and engine installs.")
             .child(choice(
-                "Background indexing",
+                "Background indexing".into(),
                 plan.indexing,
                 [
-                    ("index-throughput", "Throughput", BackgroundIndexing::Throughput),
-                    ("index-responsive", "Responsive", BackgroundIndexing::Responsive),
+                    ("index-throughput", "Throughput · 32", BackgroundIndexing::Throughput),
+                    ("index-balanced", "Balanced · 16", BackgroundIndexing::Balanced),
+                    ("index-responsive", "Responsive · 8", BackgroundIndexing::Responsive),
                 ],
                 |plan, value| plan.indexing = value,
                 cx,
             ))
-            .child("Responsive offers more frequent pauses between batches of 8 texts instead of 32.")
+            .child("Maximum texts per standard or HQ batch. Smaller batches give chat more chances to run.")
     }
 }
 
 fn choice<T: Copy + Eq + 'static>(
-    label: &'static str,
+    label: String,
     current: T,
-    options: [(&'static str, &'static str, T); 2],
+    options: [(&'static str, &'static str, T); 3],
     apply: fn(&mut WorkloadPlan, T),
     cx: &mut Context<SettingsView>,
 ) -> impl IntoElement + use<T> {

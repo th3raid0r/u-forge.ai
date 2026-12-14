@@ -364,12 +364,19 @@ file before cutover if older builds must still read it.
 - Each profile's `workload` table defaults to `auto_chat = "recommended"`
   and `indexing = "throughput"`, including when loading older pairs.
   `"prefer_ready"` uses the ordinary eligible, downloaded chat selection for
-  unpinned Auto before considering provisionable routes. `ChatProfiles`
-  keeps this prediction separate from execution choices. Managed acquisition
+  unpinned Auto before considering provisionable routes. `"ready_only"`
+  stops at that selection, even when empty. Managed demand skips chat
+  installation and pulls in that case, not independent retrieval work.
+  Neither policy overrides legacy pins, device choices or remote intent.
+  `ChatProfiles` separates prediction from execution. Managed acquisition
   rechecks it after inventory changes; external servers do not auto-provision.
-  The queue snapshots the indexing policy at build time: `"responsive"`
-  bounds bulk requests to 8 texts instead of 32. Even a one-text tail stays
-  bulk. Plan-only changes use the same live handoff; they do not change
+  Settings derives Activity from the pair: Default (recommended/throughput),
+  Balanced (prefer_ready/balanced), Live session (ready_only/responsive),
+  otherwise Custom. There is no persisted preset or third routing input.
+  The queue snapshots the indexing policy at build time: `"balanced"` and
+  `"responsive"` bound standard and HQ bulk requests to 16 and 8 texts
+  respectively instead of 32. Even a one-text tail stays bulk.
+  Plan-only changes use the same live handoff; they do not change
   workers, priority, admission, residency or embedding-space identity.
 - UI, paths, both storage widths, prompt, agent/tool limits, search limits,
   alpha, HQ boost, hardware initialization and the separate native routing
