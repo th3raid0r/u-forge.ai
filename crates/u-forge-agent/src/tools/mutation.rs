@@ -3,7 +3,7 @@ use std::sync::Arc;
 use rig::tool::{Tool, ToolContext};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use u_forge_core::ingest::rechunk_and_embed_with_cancellation;
+use u_forge_core::EmbeddingPlan;
 use u_forge_core::types::ObjectMetadata;
 use u_forge_core::{
     KnowledgeGraph,
@@ -32,9 +32,8 @@ pub struct UpsertNodeArgs {
 /// Rig tool: create or update a node in the knowledge graph.
 ///
 /// When `node_id` is provided the existing node is updated in place;
-/// otherwise a brand-new node is created. After the DB write the tool
-/// re-chunks the node and computes embeddings (standard + HQ when
-/// available) before returning, so the node is immediately searchable.
+/// otherwise a brand-new node is created. Keyword publication is independent
+/// of the optional semantic worker and includes affected neighbors.
 #[derive(Clone)]
 pub struct UpsertNodeTool {
     graph: Arc<KnowledgeGraph>,
@@ -185,32 +184,18 @@ impl Tool for UpsertNodeTool {
         }
 
         let action = if is_update { "Updated" } else { "Created" };
-        if let Some(tools) = &self.deferred {
-            tools.defer(object_id);
-            return Ok(format!(
-                "{action} node \"{}\" ({}). node_id: {object_id}. Indexing deferred until generation ends.",
-                meta.name, meta.object_type,
-            ));
-        }
-
-        // Re-chunk and embed (standard + HQ). This blocks until all embeddings are stored.
-        let hq_ref = self.hq_queue.as_deref();
-        let chunks = rechunk_and_embed_with_cancellation(
+        let indexing = after_commit(
             &self.graph,
             &self.queue,
-            hq_ref,
-            object_id,
-            self.cancellation.clone(),
+            self.hq_queue.as_deref(),
+            &self.cancellation,
+            self.deferred.as_ref(),
         )
-        .await
-        .map_err(|e| ToolError(format!("Embedding failed: {e:#}")))?;
-
-        let output = format!(
-            "{action} node \"{name}\" ({object_type}). node_id: {object_id}. chunks_embedded: {chunks}.",
-            name = meta.name,
-            object_type = meta.object_type,
-        );
-        Ok(output)
+        .await;
+        Ok(format!(
+            "{action} node \"{}\" ({}). node_id: {object_id}. {indexing}",
+            meta.name, meta.object_type
+        ))
     }
 }
 
@@ -232,9 +217,8 @@ pub struct UpsertEdgeArgs {
 
 /// Rig tool: create or update an edge (relationship) between two nodes.
 ///
-/// Nodes can be referenced by UUID or by exact name. After the edge is
-/// persisted, both endpoint nodes are re-chunked and re-embedded so that
-/// the new relationship is reflected in semantic search results.
+/// Nodes can be referenced by UUID or by exact name. Both endpoints
+/// are journaled by the graph, including when no provider is available.
 #[derive(Clone)]
 pub struct UpsertEdgeTool {
     graph: Arc<KnowledgeGraph>,
@@ -395,48 +379,63 @@ impl Tool for UpsertEdgeTool {
             .connect_objects_weighted_str(source_id, target_id, &args.edge_type, weight)
             .map_err(|e| ToolError(format!("Failed to upsert edge: {e:#}")))?;
 
-        if let Some(tools) = &self.deferred {
-            tools.defer(source_id);
-            tools.defer(target_id);
-            return Ok(format!(
-                "Edge created: {} -[{}]-> {} (weight: {weight:.2}). Indexing deferred until generation ends.",
-                source.name, args.edge_type, target.name,
-            ));
-        }
-
-        // Re-embed both endpoints so the new relationship appears in semantic search.
-        // Deduplicate when source == target (self-loop) to avoid embedding the same node twice.
-        // Collect failures so the LLM sees partial success in the tool Output rather than
-        // believing the edge is fully indexed.
-        let hq_ref = self.hq_queue.as_deref();
-        let mut to_reembed = vec![source_id];
-        if target_id != source_id {
-            to_reembed.push(target_id);
-        }
-        let mut reembed_warnings: Vec<String> = Vec::new();
-        for &oid in &to_reembed {
-            if let Err(e) = rechunk_and_embed_with_cancellation(
-                &self.graph,
-                &self.queue,
-                hq_ref,
-                oid,
-                self.cancellation.clone(),
-            )
-            .await
-            {
-                tracing::warn!(object_id = %oid, %e, "Re-embed after edge upsert failed");
-                reembed_warnings.push(format!("[warning] endpoint {oid} re-embed failed: {e:#}"));
-            }
-        }
-
-        let mut output = format!(
-            "Edge created: {} -[{}]-> {} (weight: {weight:.2})",
+        let indexing = after_commit(
+            &self.graph,
+            &self.queue,
+            self.hq_queue.as_deref(),
+            &self.cancellation,
+            self.deferred.as_ref(),
+        )
+        .await;
+        Ok(format!(
+            "Edge created: {} -[{}]-> {} (weight: {weight:.2}). {indexing}",
             source.name, args.edge_type, target.name,
-        );
-        for w in &reembed_warnings {
-            output.push('\n');
-            output.push_str(w);
+        ))
+    }
+}
+
+// A tool success describes the graph commit. A model failure is not a
+// reason to repeat that mutation. Only optional enrichment waits for Rig.
+async fn after_commit(
+    graph: &KnowledgeGraph,
+    queue: &InferenceQueue,
+    hq: Option<&InferenceQueue>,
+    token: &CancellationToken,
+    deferred: Option<&crate::stream::AgentTools>,
+) -> String {
+    let refreshed = match graph.refresh_search_after_save_with_cancellation(token) {
+        Ok(ids) => ids,
+        Err(error) => {
+            tracing::warn!(%error, "Committed tool edit awaiting keyword indexing");
+            return "Keyword indexing pending.".into();
         }
-        Ok(output)
+    };
+    if let Some(tools) = deferred {
+        let pending = refreshed.is_none();
+        tools.defer(refreshed);
+        return if pending {
+            "Keyword indexing pending. Indexing deferred until generation ends."
+        } else {
+            "Keyword search current. Indexing deferred until generation ends."
+        }
+        .into();
+    }
+    let plan = if let Some(ids) = refreshed {
+        EmbeddingPlan::rechunk(ids)
+    } else if graph.refresh_search(token).is_ok() {
+        EmbeddingPlan::embed_all()
+    } else {
+        return "Keyword indexing pending.".into();
+    };
+    let outcome = plan
+        .execute_with_cancellation(graph, queue, hq, token.clone(), |_| {})
+        .await;
+    if outcome.skipped > 0 || !queue.has_embedding() {
+        "Keyword search current. Semantic indexing pending.".into()
+    } else {
+        format!(
+            "Keyword search current. chunks_embedded: {}.",
+            outcome.stored
+        )
     }
 }

@@ -24,19 +24,36 @@ use crate::budget::{BudgetController, BudgetTermination};
 #[derive(Clone, Default)]
 pub(crate) struct AgentTools {
     pub(crate) cancellation: u_forge_core::queue::CancellationToken,
-    pending: Arc<std::sync::Mutex<HashSet<u_forge_core::ObjectId>>>,
+    pending: Arc<std::sync::Mutex<DeferredEmbeddings>>,
+}
+
+#[derive(Default)]
+struct DeferredEmbeddings {
+    hints: HashSet<u_forge_core::ObjectId>,
+    sweep: bool,
 }
 
 impl AgentTools {
-    pub(crate) fn defer(&self, id: u_forge_core::ObjectId) {
-        self.pending
-            .lock()
-            .expect("pending indexing poisoned")
-            .insert(id);
+    pub(crate) fn defer(&self, refreshed: Option<Vec<u_forge_core::ObjectId>>) {
+        let mut pending = self.pending.lock().expect("pending indexing poisoned");
+        if let Some(ids) = refreshed {
+            pending.hints.extend(ids);
+        } else {
+            pending.sweep = true;
+        }
     }
 
-    pub(crate) fn take_pending(&self) -> HashSet<u_forge_core::ObjectId> {
-        std::mem::take(&mut *self.pending.lock().expect("pending indexing poisoned"))
+    pub(crate) fn take_pending(&self) -> Option<u_forge_core::EmbeddingPlan> {
+        let work = std::mem::take(&mut *self.pending.lock().expect("pending indexing poisoned"));
+        if work.sweep {
+            Some(u_forge_core::EmbeddingPlan::embed_all())
+        } else if !work.hints.is_empty() {
+            Some(u_forge_core::EmbeddingPlan::rechunk(
+                work.hints.into_iter().collect(),
+            ))
+        } else {
+            None
+        }
     }
 }
 

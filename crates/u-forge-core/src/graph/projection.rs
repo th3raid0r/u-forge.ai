@@ -162,11 +162,20 @@ impl crate::KnowledgeGraph {
     /// pending: run refresh_search off the foreground thread. An error here
     /// is also retryable and never means that the edit itself failed.
     pub fn refresh_search_after_save(&self) -> Result<Option<Vec<ObjectId>>> {
+        self.refresh_search_after_save_with_cancellation(&CancellationToken::new())
+    }
+
+    /// As above, sharing the caller's publication gate (e.g. an agent turn).
+    pub fn refresh_search_after_save_with_cancellation(
+        &self,
+        token: &CancellationToken,
+    ) -> Result<Option<Vec<ObjectId>>> {
+        token.check_cancelled()?;
         let ids = self.storage.pending_page("", INLINE + 1)?;
         if ids.len() > INLINE {
             return Ok(None);
         }
-        self.storage.project_page(&ids, &CancellationToken::new())?;
+        self.storage.project_page(&ids, token)?;
         Ok(self.storage.pending_page("", 1)?.is_empty().then_some(ids))
     }
 }
