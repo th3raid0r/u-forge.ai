@@ -32,7 +32,6 @@ pub struct QueueCounters {
     pub superseded: u64,
     pub worker_dropped: u64,
     pub retries: u64,
-    pub steals: u64,
     pub queue_wait: LatencySummary,
     pub service_time: LatencySummary,
 }
@@ -50,7 +49,6 @@ pub(crate) struct QueueMetrics {
     superseded: AtomicU64,
     worker_dropped: AtomicU64,
     retries: AtomicU64,
-    steals: AtomicU64,
     queue_wait_samples: AtomicU64,
     queue_wait_total_us: AtomicU64,
     queue_wait_max_us: AtomicU64,
@@ -76,15 +74,12 @@ impl QueueMetrics {
         increment(&self.submitted);
     }
 
-    pub(super) fn started(&self, queue_wait_us: u64, stolen: bool) {
+    pub(super) fn started(&self, queue_wait_us: u64) {
         increment(&self.started);
         increment(&self.queue_wait_samples);
         add(&self.queue_wait_total_us, queue_wait_us);
         self.queue_wait_max_us
             .fetch_max(queue_wait_us, Ordering::Relaxed);
-        if stolen {
-            increment(&self.steals);
-        }
     }
 
     pub(super) fn retry(&self) {
@@ -151,7 +146,6 @@ impl QueueMetrics {
             superseded: self.superseded.load(Ordering::Relaxed),
             worker_dropped: self.worker_dropped.load(Ordering::Relaxed),
             retries: self.retries.load(Ordering::Relaxed),
-            steals: self.steals.load(Ordering::Relaxed),
             queue_wait: LatencySummary {
                 samples: self.queue_wait_samples.load(Ordering::Relaxed),
                 total_us: self.queue_wait_total_us.load(Ordering::Relaxed),
@@ -295,7 +289,7 @@ mod tests {
         for case in cases {
             let metrics = QueueMetrics::default();
             metrics.submitted();
-            metrics.started(17, false);
+            metrics.started(17);
             metrics.finished(&case.result.as_ref().map(|_| ()), 23);
 
             let counters = metrics.snapshot();

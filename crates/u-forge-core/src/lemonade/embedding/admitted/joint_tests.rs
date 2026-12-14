@@ -43,10 +43,9 @@ async fn switch_waits_for_joint_drain_and_does_not_start_a_queued_tail() {
     let fixture = Fixture::new().await;
     let policy = chat_policy();
     let provider = companion(&fixture, &policy);
-    let queue =
-        InferenceQueueBuilder::admitted_embedding_lane("standard".into(), 1, provider.clone());
+    let queue = InferenceQueueBuilder::admitted_embedding_lane("standard".into(), provider.clone());
     let replacement =
-        InferenceQueueBuilder::admitted_embedding_lane("replacement".into(), 1, provider);
+        InferenceQueueBuilder::admitted_embedding_lane("replacement".into(), provider);
     let dir = tempfile::tempdir().unwrap();
     let graph = Arc::new(
         KnowledgeGraph::with_storage_config(&StorageConfig {

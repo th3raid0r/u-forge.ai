@@ -229,11 +229,9 @@ with the saved chat preference, or Performance if omitted.
    probe, load, read SQLite, or reenter the gate inside `settle`.
 3. Call `try_prepare` on consumption, not enqueue, for every entry point and
    every new batch, stream, or retry. In Legacy, supply the fixed choice from
-   the existing selector or mark the scope `PerDispatch`. For weighted
-   embeddings, the chosen worker passes its exact ID after the existing
-   weighted placement/work stealing; the gate accepts that ID only if still
-   eligible. Do not elect a single replacement for the weighted worker pool
-   or move its weight/EWMA accounting into the gate. In manual modes use only
+   the existing selector or mark the scope `PerDispatch`. For generic
+   embeddings, the consuming worker supplies its exact ID; the gate accepts
+   that ID only if still eligible. In manual modes use only
    the exact returned route. On no route, deferral, or missing Legacy choice,
    block or use the existing typed degradation path (e.g. skip semantic search
    and keep FTS), never bypass the gate.

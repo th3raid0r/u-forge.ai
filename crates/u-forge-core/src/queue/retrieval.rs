@@ -83,8 +83,7 @@ fn unavailable<T>(
     capability: &'static str,
     error: InferenceError,
 ) {
-    if let Some(reporter) = OneShotReporter::begin(context, response, capability, "Lemonade", false)
-    {
+    if let Some(reporter) = OneShotReporter::begin(context, response, capability, "Lemonade") {
         reporter.finish(Err(error));
     }
 }
@@ -186,7 +185,7 @@ impl Route<LemonadeRerankProvider> {
         self.executor.spawn(async move {
             let (context, response) = pending.into_parts();
             let Some(mut reporter) =
-                OneShotReporter::begin(context, response, "reranking", "Lemonade", false)
+                OneShotReporter::begin(context, response, "reranking", "Lemonade")
             else {
                 return;
             };

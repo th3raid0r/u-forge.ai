@@ -20,8 +20,7 @@ A producer takes demand before constructing the next request from its text
 snapshot. A healthy producer sends 32 ordered inputs per batch (32 provider
 requests for 1,024 inputs), plus an unpadded tail if needed. Even a one-input
 `embed_many` is a bulk batch. Queue counters and service times count one job
-per batch, not per text or fallback request. Batch timings do not train the
-legacy single-request EWMA.
+per batch, not per text or fallback request. Timings are diagnostic only.
 
 Persistent lanes stage the snapshot and completed vectors for atomic
 publication rather than writing each batch. Standard completes before HQ in
@@ -31,7 +30,7 @@ single requests in the same bulk job. Per-job retry limits are unchanged.
 Dropping or cancelling a producer doesn't free its outstanding demand slot.
 A worker retires the job locally, or the last worker to exit closes the
 embedding dispatcher and retires any pending jobs, even if old queue handles
-are retained. While a worker survives, it can still steal pending work.
+are retained. Surviving workers keep draining the same FIFO.
 
 **This is an enqueue bound, not a fabric lease.** Local job or worker
 retirement does not establish backend quiescence. It does not admit

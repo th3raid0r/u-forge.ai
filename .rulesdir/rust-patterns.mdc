@@ -180,12 +180,11 @@ operation.
 - Preserve `InferenceError::{Cancelled, Superseded, TimedOut,
   ProviderFailed, WorkerDropped, CapabilityUnavailable}` instead of flattening
   them into an `anyhow` string too early.
-- Cancellation does not train embedding EWMA and does not count as successful
-  service. Queue counters are content-free and saturating.
+- Cancellation does not count as successful service. Queue counters are content-free and saturating.
 
 Workers check the token while pending, during embedding retry backoff, model
 activation, provider futures, first-token/stream reads, and bounded batch
-fan-out. Retry delays and EWMA fallback are evidence-retained constants; change
+fan-out. Retry delays are evidence-retained constants; change
 them only with the deterministic scenarios in
 `crates/u-forge-core/benches/inference_lifecycle.rs` and queue tests.
 

@@ -79,12 +79,6 @@ struct Model {
     batch_size: Option<usize>,
     ubatch_size: Option<usize>,
     device: Option<String>,
-    #[serde(default = "default_weight")]
-    weight: u32,
-}
-
-fn default_weight() -> u32 {
-    10
 }
 
 impl Model {
@@ -318,8 +312,17 @@ impl Config {
 enum Mode {
     Single,
     GenericSingle,
-    Weighted,
+    SharedFifo,
     Overlap,
+}
+
+impl Mode {
+    fn dispatch(self) -> Dispatch {
+        match self {
+            Self::Single => Dispatch::LemonadeService,
+            Self::GenericSingle | Self::SharedFifo | Self::Overlap => Dispatch::GenericWorker,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -613,7 +616,7 @@ async fn embedding_preflight(
     Ok(PreparedEmbedding {
         provider: BuiltProvider {
             name: model.id.clone(),
-            weight: model.weight,
+            weight: 1,
             capability: Capability::Embedding,
             provider: dispatch.register(inner.with_trace(trace.clone())),
         },
@@ -663,10 +666,7 @@ async fn backfill(
 ) -> Result<Value> {
     unload_all_models_with_connection(connection.clone()).await?;
     let cold_temp = config.condition().await?;
-    let dispatch = match mode {
-        Mode::Single => Dispatch::LemonadeService,
-        Mode::GenericSingle | Mode::Weighted | Mode::Overlap => Dispatch::GenericWorker,
-    };
+    let dispatch = mode.dispatch();
     let mut traces = vec![];
     let mut load_ms = vec![];
     let mut probe_ms = vec![];
@@ -882,7 +882,7 @@ async fn run(config: &Config, connection: &Connection) -> Result<()> {
         .set_max_loaded_models(config.max_loaded_models, false)
         .await?;
     emit(
-        json!({"kind": "manifest", "schema": 3, "corpus": CORPUS_VERSION, "u_forge_core_version": env!("CARGO_PKG_VERSION"), "runtime": config.runtime_version, "hardware": config.hardware, "fabric": config.fabric, "power_profile": config.power_profile, "power_profile_probe_configured": config.power_profile_path.is_some(), "ac_online": config.ac_online, "temperature_band_c": config.temperature_band_c, "cooldown_secs": config.cooldown_secs, "repetitions": config.repetitions, "chunks": config.chunks, "backfill_batch_items": BATCH, "interactive_period_ms": config.interactive_period_ms, "meter_max_age_ms": config.meter_max_age_ms, "max_loaded_models": config.max_loaded_models, "models": config.embeddings, "concurrent": config.concurrent, "search": config.search }),
+        json!({"kind": "manifest", "schema": 4, "corpus": CORPUS_VERSION, "u_forge_core_version": env!("CARGO_PKG_VERSION"), "runtime": config.runtime_version, "hardware": config.hardware, "fabric": config.fabric, "power_profile": config.power_profile, "power_profile_probe_configured": config.power_profile_path.is_some(), "ac_online": config.ac_online, "temperature_band_c": config.temperature_band_c, "cooldown_secs": config.cooldown_secs, "repetitions": config.repetitions, "chunks": config.chunks, "backfill_batch_items": BATCH, "interactive_period_ms": config.interactive_period_ms, "meter_max_age_ms": config.meter_max_age_ms, "max_loaded_models": config.max_loaded_models, "models": config.embeddings, "concurrent": config.concurrent, "search": config.search }),
     );
     for class in ["cpu", "gpu", "npu"] {
         if !config
@@ -907,7 +907,7 @@ async fn run(config: &Config, connection: &Connection) -> Result<()> {
         .iter()
         .map(String::as_str)
         .collect::<Vec<_>>();
-    cases.push((Mode::Weighted, concurrent.clone()));
+    cases.push((Mode::SharedFifo, concurrent.clone()));
     cases.push((Mode::Overlap, concurrent));
     let mut measured_single = false;
     for repeat in 0..config.repetitions {
@@ -1107,14 +1107,19 @@ mod tests {
         };
         let client = async {
             let provider = LemonadeProvider::new(&url, "fixture").await?;
-            for path in [Dispatch::LemonadeService, Dispatch::GenericWorker] {
+            for (mode, path) in [
+                (Mode::Single, Dispatch::LemonadeService),
+                (Mode::GenericSingle, Dispatch::GenericWorker),
+            ] {
                 let trace = EmbeddingTrace::default();
                 let queue = InferenceQueueBuilder::new()
                     .with_provider(BuiltProvider {
                         name: "fixture".into(),
                         weight: 1,
                         capability: Capability::Embedding,
-                        provider: path.register(provider.clone().with_trace(trace.clone())),
+                        provider: mode
+                            .dispatch()
+                            .register(provider.clone().with_trace(trace.clone())),
                     })
                     .build();
                 assert!(Dispatch::observed(&queue) == path);
@@ -1136,6 +1141,13 @@ mod tests {
         assert_eq!(batch_shape(32), [32]);
         assert_eq!(batch_shape(1024), [32; 32]);
         Ok(())
+    }
+
+    #[test]
+    fn shared_fifo_is_an_explicit_generic_control() {
+        assert_eq!(json!(Mode::SharedFifo), "shared_fifo");
+        assert!(Mode::SharedFifo.dispatch() == Dispatch::GenericWorker);
+        assert!(Mode::Overlap.dispatch() == Dispatch::GenericWorker);
     }
 
     #[test]

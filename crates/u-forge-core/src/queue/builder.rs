@@ -11,12 +11,12 @@ use crate::lemonade::provider_factory::{BuiltProvider, Capability, ProviderSlot}
 use crate::lemonade::{CoordinatedChatProvider, LemonadeTtsProvider, RerankProvider};
 
 use super::dispatch::InferenceQueue;
+use super::embedding::EmbedDispatcher;
 use super::jobs::{
     GenerateJob, GenerateStreamJob, RerankJob, SynthesizeJob, TranscribeJob, WorkQueue,
 };
 use super::retrieval::{RetrievalRoutes, Route};
 use super::telemetry::QueueMetrics;
-use super::weighted::WeightedEmbedDispatcher;
 use super::workers::{
     EmbeddingWorker, run_llm_stream_worker, run_llm_worker, run_rerank_worker,
     run_transcribe_worker, run_tts_worker, spawn_embed_worker,
@@ -25,7 +25,6 @@ use super::workers::{
 /// Collected information for a single embedding worker, deferred until the
 /// dispatcher is fully built and wrapped in an `Arc`.
 struct EmbedWorkerSpec {
-    weight: u32,
     space: Option<EmbeddingSpace>,
     provider: EmbeddingWorker,
     service: Option<crate::LemonadeProvider>,
@@ -69,7 +68,7 @@ struct RegistrationState {
 
 struct RegistrationOutput {
     retrieval: RetrievalRoutes,
-    embed_dispatcher: Arc<WeightedEmbedDispatcher>,
+    embed_dispatcher: Arc<EmbedDispatcher>,
     embedding_space: Option<Arc<EmbeddingSpace>>,
     counts: ProviderCounts,
 }
@@ -88,11 +87,11 @@ impl RegistrationState {
             name,
             capability,
             provider,
-            weight,
+            ..
         } = built;
         match (capability, provider) {
             (Capability::Embedding, ProviderSlot::Embedding(provider)) => {
-                self.register_embedding(name, weight, EmbeddingWorker::Legacy(provider))
+                self.register_embedding(name, EmbeddingWorker::Generic(provider))
             }
             (Capability::Transcription, ProviderSlot::Transcription(provider)) => {
                 self.register_transcription(name, provider, queues)
@@ -112,8 +111,12 @@ impl RegistrationState {
         }
     }
 
-    fn register_embedding(&mut self, name: String, weight: u32, provider: EmbeddingWorker) {
-        let service = provider.provider().as_lemonade().cloned();
+    fn register_embedding(&mut self, name: String, provider: EmbeddingWorker) {
+        let service = match &provider {
+            EmbeddingWorker::Generic(adapter) => adapter.as_lemonade().cloned(),
+            #[cfg(target_os = "linux")]
+            EmbeddingWorker::Admitted(_) => None,
+        };
         // If a decorator exposes the direct route, only that concrete
         // adapter's own evidence can qualify it for a persisted lane.
         let actual: &dyn crate::EmbeddingProvider = match &service {
@@ -124,7 +127,6 @@ impl RegistrationState {
             .embedding_space()
             .filter(|space| space.is_valid() && actual.dimensions().ok() == Some(space.dimensions));
         self.embed_specs.push(EmbedWorkerSpec {
-            weight,
             space,
             provider,
             service,
@@ -199,7 +201,7 @@ impl RegistrationState {
     fn finish(mut self) -> RegistrationOutput {
         // Without proof, workers remain usable for ad-hoc inference only. If
         // we have one evidenced space, exclude every unidentified worker from
-        // its worker/steal set rather than jeopardize semantic retrieval.
+        // its cohort rather than jeopardize semantic retrieval.
         // Distinct proven spaces do not elect a winner here: the lane is
         // unavailable until a compatible cohort is selected.
         let embedding_space = self
@@ -225,7 +227,7 @@ impl RegistrationState {
         // Resolve identity over the *whole* cohort before selecting a route.
         // No ordinary registrations prove independent capacity: take the
         // first eligible service in selector order, never enqueue to a
-        // weighted worker or let a different profile steal the submission.
+        // background worker.
         if let Some(service) = self
             .embed_specs
             .iter_mut()
@@ -236,30 +238,19 @@ impl RegistrationState {
         }
         self.counts.embedding =
             self.embed_specs.len() + usize::from(self.retrieval.embedding.is_some());
-        let mut embed_dispatcher = WeightedEmbedDispatcher::new();
-        #[cfg(target_os = "linux")]
-        if let [
-            EmbedWorkerSpec {
-                provider: EmbeddingWorker::Admitted(provider),
-                ..
-            },
-        ] = self.embed_specs.as_slice()
-        {
-            embed_dispatcher.admitted_search = Some(provider.clone());
-        }
-        let workers = self
-            .embed_specs
-            .into_iter()
-            .map(|spec| {
-                let (queue, ewma_us) = embed_dispatcher.add_worker(spec.weight, &spec.name);
-                (spec, queue, ewma_us)
-            })
-            .collect::<Vec<_>>();
-        let embed_dispatcher = Arc::new(embed_dispatcher);
-        for (spec, queue, ewma_us) in workers {
-            let dispatcher = Arc::clone(&embed_dispatcher);
+        let embed_dispatcher = Arc::new(match self.embed_specs.as_slice() {
+            #[cfg(target_os = "linux")]
+            [
+                EmbedWorkerSpec {
+                    provider: EmbeddingWorker::Admitted(provider),
+                    ..
+                },
+            ] => EmbedDispatcher::admitted(provider.clone()),
+            specs => EmbedDispatcher::new(specs.len()),
+        });
+        for spec in self.embed_specs {
             debug!(name = %spec.name, "Spawning embed worker");
-            spawn_embed_worker(queue, spec.provider, spec.name, ewma_us, dispatcher);
+            spawn_embed_worker(spec.provider, spec.name, Arc::clone(&embed_dispatcher));
         }
 
         RegistrationOutput {
@@ -316,8 +307,7 @@ impl InferenceQueueBuilder {
     /// Register a single provider.
     ///
     /// The provider's [`Capability`] tag determines which internal channel it
-    /// is routed to. Weight affects only custom worker cohorts, never
-    /// ordinary Lemonade service admission.
+    /// is routed to. Provider weights are ignored.
     pub fn with_provider(mut self, provider: BuiltProvider) -> Self {
         self.providers.push(provider);
         self
@@ -333,11 +323,7 @@ impl InferenceQueueBuilder {
         self
     }
 
-    /// Override the application configuration used to control which backends
-    /// are enabled, their dispatch weights, and model context limits.
-    ///
-    /// Defaults to [`AppConfig::default()`] (all backends enabled, standard
-    /// weights) if this method is not called.
+    /// Override the application configuration used for chat reasoning control.
     pub fn with_config(mut self, config: AppConfig) -> Self {
         self.config = config;
         self
@@ -355,20 +341,15 @@ impl InferenceQueueBuilder {
     }
 
     /// A staged lane contains only its explicitly activated, claim-aware
-    /// adapter. Never mix legacy workers into its work-steal cohort.
+    /// adapter. Never mix generic workers into its FIFO.
     #[cfg(target_os = "linux")]
     #[allow(dead_code, reason = "staged for combined embedding/chat cutover")]
     pub(crate) fn admitted_embedding_lane(
         name: String,
-        weight: u32,
         provider: crate::lemonade::embedding::admitted::AdmittedEmbedding,
     ) -> InferenceQueue {
         let mut registration = RegistrationState::new();
-        registration.register_embedding(
-            name,
-            weight,
-            EmbeddingWorker::Admitted(Arc::new(provider)),
-        );
+        registration.register_embedding(name, EmbeddingWorker::Admitted(Arc::new(provider)));
         Self::new().build_with_registration(registration)
     }
 
