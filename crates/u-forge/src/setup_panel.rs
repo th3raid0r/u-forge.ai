@@ -102,9 +102,33 @@ pub(crate) struct SetupEdited;
 impl EventEmitter<SetupEdited> for SetupPanel {}
 pub(crate) struct SetupRecheck;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CacheTarget {
+    Chat(SetupChatTarget),
+    Component(SetupComponent, Option<SetupChatTarget>),
+}
+
+impl CacheTarget {
+    pub(crate) fn name(&self) -> &str {
+        match self {
+            Self::Chat(model) => &model.id,
+            Self::Component(component, _) => component.pull_spec().model_name,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct CacheRequested {
+    pub(crate) target: CacheTarget,
+    pub(crate) retry: bool,
+    pub(crate) confirmed_external: bool,
+}
+impl EventEmitter<CacheRequested> for SetupPanel {}
+
 #[derive(Debug, PartialEq, Eq)]
 enum ExternalAction {
     Provision,
+    Cache(CacheTarget, bool),
     Install(String, String),
     Download(String, SetupDownloadOperation),
 }
@@ -472,6 +496,8 @@ pub(crate) struct SetupPanel {
     download_revision: u64,
     status: String,
     busy: bool,
+    manual_target: Option<String>,
+    progress: BTreeMap<String, String>,
     has_schema: bool,
     pending_confirmation: Option<ExternalAction>,
     startup: Option<StartupTimeline>,
@@ -519,6 +545,8 @@ impl SetupPanel {
             status: "Install the backends you want Lemonade to use, then continue to model configuration."
                 .to_string(),
             busy: false,
+            manual_target: None,
+            progress: BTreeMap::new(),
             has_schema: false,
             pending_confirmation: None,
             startup: None,
@@ -699,12 +727,19 @@ impl SetupPanel {
             .as_deref()
             .map(|message| format!(": {message}"))
             .unwrap_or_default();
+        if event.is_terminal() {
+            self.progress.remove(&event.target);
+        } else {
+            self.progress.insert(event.target.clone(), progress.clone());
+        }
         self.busy = !event.is_terminal();
         self.status = match event.kind {
             ManagementEventKind::Progress => {
                 format!("Preparing {}{progress}{detail}", event.target)
             }
-            ManagementEventKind::Complete => format!("{} is ready{detail}", event.target),
+            ManagementEventKind::Complete => {
+                format!("{} finished{detail}. Checking inventory…", event.target)
+            }
             ManagementEventKind::Failed => format!("{} failed{detail}", event.target),
         };
     }
@@ -785,6 +820,33 @@ impl SetupPanel {
             reasoning_control: self.config.chat.reasoning_control,
             confirmed_external: true,
         })
+    }
+
+    pub(crate) fn finish_cache(&mut self, status: String) {
+        self.manual_target = None;
+        self.set_busy(false, status);
+    }
+
+    fn request_cache(&mut self, target: CacheTarget, retry: bool, cx: &mut Context<Self>) {
+        if self.manual_target.is_some() || self.busy {
+            return;
+        }
+        if !self.confirm_action(ExternalAction::Cache(target.clone(), retry)) {
+            self.status = format!(
+                "Download {} on the external server? Click again to confirm.",
+                target.name()
+            );
+            cx.notify();
+            return;
+        }
+        self.manual_target = Some(target.name().to_owned());
+        self.set_busy(true, format!("Checking {}…", target.name()));
+        cx.emit(CacheRequested {
+            target,
+            retry,
+            confirmed_external: self.ownership == LemonadeOwnership::External,
+        });
+        cx.notify();
     }
 
     fn request_setup(&mut self, cx: &mut Context<Self>) {

@@ -161,7 +161,7 @@ impl SetupSession {
         Ok(true)
     }
 
-    async fn pull(
+    pub(super) async fn pull(
         &mut self,
         model: &str,
         checkpoint: Option<&str>,

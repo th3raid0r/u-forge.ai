@@ -6,6 +6,7 @@ use super::*;
 use crate::setup_panel::{ComponentBackend, SetupRoles, component_backend};
 
 mod live;
+mod manual;
 pub(super) use live::profile_changed;
 mod provisioning;
 use provisioning::SetupSession;

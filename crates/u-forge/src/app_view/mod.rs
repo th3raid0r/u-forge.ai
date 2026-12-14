@@ -1355,6 +1355,12 @@ impl AppView {
                 this.do_install_lemonade_backend(request.clone(), cx);
             },
         );
+        let cache_requested = cx.subscribe(
+            &setup_panel,
+            |this: &mut Self, _, request: &crate::setup_panel::CacheRequested, cx| {
+                this.cache_model(request.clone(), cx);
+            },
+        );
         let setup_download = cx.subscribe(
             &setup_panel,
             |this: &mut Self, _panel, request: &SetupDownloadRequested, cx| {
@@ -1488,6 +1494,7 @@ impl AppView {
                 setup_recheck,
                 setup_backend_install,
                 setup_download,
+                cache_requested,
                 setup_closed,
                 setup_edited,
             ],
@@ -1598,7 +1605,7 @@ impl AppView {
                             ManagementEventKind::Progress => {
                                 format!("Preparing {}{progress}", event.target)
                             }
-                            ManagementEventKind::Complete => format!("{} is ready", event.target),
+                            ManagementEventKind::Complete => format!("{} finished", event.target),
                             ManagementEventKind::Failed => {
                                 format!("{} failed", event.target)
                             }
