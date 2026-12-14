@@ -556,6 +556,10 @@ async fn offline_create_and_link_are_searchable_in_the_same_run() {
         "offline create: return {returned:?}, FTS {:?}",
         start.elapsed()
     );
+    assert!(
+        saved.starts_with("Committed ") && saved.contains("Semantic indexing unavailable"),
+        "{saved}"
+    );
     let id = resolve_node(&graph, "Moonhaven").unwrap().to_string();
     assert!(
         saved.contains(&id) && hits.contains(&id),
@@ -579,7 +583,15 @@ async fn offline_create_and_link_are_searchable_in_the_same_run() {
         "offline link: return {returned:?}, FTS {:?}",
         start.elapsed()
     );
-    assert!(linked.contains("Keyword search current"), "{linked}");
+    assert!(
+        linked.contains("Keyword search current")
+            && linked.contains("Semantic indexing unavailable"),
+        "{linked}"
+    );
+    assert!(
+        linked.contains(&id) && linked.contains(&guardian.to_string()),
+        "{linked}"
+    );
     assert!(
         hits.contains(&id) && hits.contains(&guardian.to_string()),
         "{hits}"
@@ -606,7 +618,11 @@ async fn offline_tool_rename_refreshes_destination_and_relationship_before_retur
         .await
         .unwrap();
     assert!(output.contains("Keyword search current"), "{output}");
-    assert!(output.contains("Semantic indexing pending"), "{output}");
+    assert!(output.contains("Semantic indexing unavailable"), "{output}");
+    assert!(
+        output.contains(&guardian.to_string()) && output.contains(&sanctum.to_string()),
+        "{output}"
+    );
     assert!(graph.search_chunks_fts("Sanctum", 5).unwrap().is_empty());
     let hits = graph.search_chunks_fts("Westhaven", 5).unwrap();
     assert_eq!(hits.len(), 2);
@@ -688,7 +704,10 @@ async fn upsert_edge_cancellation_before_persistence_prevents_write() {
         .unwrap_err()
         .to_string();
 
-    assert!(error.to_lowercase().contains("cancel"), "{error}");
+    assert!(
+        error.contains("No write") && error.to_lowercase().contains("cancel"),
+        "{error}"
+    );
     assert!(graph.get_relationships(guardian).unwrap().is_empty());
 }
 
