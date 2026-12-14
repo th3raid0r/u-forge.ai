@@ -971,47 +971,174 @@ async fn settled_retry_releases_execution_during_backoff_and_reenters_as_bulk() 
 }
 
 #[tokio::test]
-async fn hq_probe_needs_an_additional_residency_slot_and_waits_for_standard() {
+async fn gpu_hq_qwen_backfill_query_and_live_revalidation() {
     use crate::{
-        config::AppConfig,
-        lemonade::catalog::{CatalogModel, LemonadeServerCatalog},
+        AppConfig, ChunkType, EmbeddingSpace, EmbeddingTarget, GpuRuntimePreference,
+        KnowledgeGraph, LlamaCppDevice, ObjectBuilder, build_hq_embed_queue_with_connection,
+        ingest::embed_all_chunks,
+        lemonade::{
+            CatalogModel, InstalledBackend, LemonadeServerCatalog,
+            selector::retrieval::RetrievalPlan,
+        },
     };
+    const ID: &str = EmbeddingSpace::HQ_MODEL;
+    const CHECKPOINT: &str = EmbeddingSpace::HQ_CHECKPOINT;
     let _guard = SHARED_OWNER_TEST.lock().await;
     let service = Service::new().await;
-    let mut config = AppConfig::default();
+    service.bare_registration(ID, "user", "llamacpp", CHECKPOINT);
+    let mut config: AppConfig =
+        toml::from_str(include_str!("../../../../defaults/config/u-forge.toml")).unwrap();
     config.embedding.high_quality_embedding = true;
-    config.embedding.high_quality.npu_enabled = true;
-    config.models.high_quality_embedding_models = vec!["hq".into()];
+    config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Gpu;
+    config.models.default_gpu_runtime = GpuRuntimePreference::Vulkan;
+    config
+        .models
+        .high_quality_embedding_models
+        .insert(0, "decoy".into());
+    config
+        .models
+        .embedding_model_preferences
+        .insert(0, "decoy".into());
     let mut catalog = LemonadeServerCatalog {
-        models: vec![CatalogModel {
-            id: "hq".into(),
-            recipe: "flm".into(),
-            downloaded: true,
-            labels: ["embeddings".to_owned()].into_iter().collect(),
+        models: ["decoy", ID]
+            .into_iter()
+            .map(|id| CatalogModel {
+                id: id.into(),
+                recipe: "llamacpp".into(),
+                downloaded: true,
+                labels: ["embeddings".to_owned()].into(),
+                checkpoint: CHECKPOINT.into(),
+                ..Default::default()
+            })
+            .collect(),
+        backends: vec![InstalledBackend {
+            recipe: "llamacpp".into(),
+            backend: "vulkan".into(),
+            devices: vec!["amd_gpu".into()],
+            state: "installed".into(),
             ..Default::default()
         }],
         ..Default::default()
     };
+    catalog.set_devices_for_test(json!({"amd_gpu":[{"available":true,"family":"gfx1151"}]}));
+    let tmp = tempfile::tempdir().unwrap();
+    let graph = KnowledgeGraph::new(tmp.path()).unwrap();
+    let target = EmbeddingTarget::HighQuality;
+    let plan = RetrievalPlan::for_startup(&catalog, &config, &graph).unwrap();
+    assert_eq!(plan.hq.as_ref().unwrap().model_id, ID);
     catalog.max_models.insert("embedding".into(), 1);
-    let build = |catalog: &LemonadeServerCatalog| {
-        let config = config.clone();
-        let connection = service.connection();
-        let catalog = catalog.clone();
-        async move { crate::build_hq_embed_queue_with_connection(&catalog, &config, connection).await }
-    };
     assert!(matches!(
-        futures::poll!(Box::pin(build(&catalog))),
+        futures::poll!(Box::pin(build_hq_embed_queue_with_connection(
+            &catalog,
+            &config,
+            service.connection()
+        ))),
         std::task::Poll::Ready(None)
     ));
-
     catalog.max_models.insert("embedding".into(), 2);
+    let build = || build_hq_embed_queue_with_connection(&catalog, &config, service.connection());
+    let health = json!({"status":"ok", "max_models":{"embedding":2}, "all_models_loaded":[
+        {"model_name":"standard","type":"embedding","recipe":"llamacpp"}
+    ]});
+    let respond = async |reported: &str, width: usize| {
+        service
+            .next("GET /v1/health")
+            .await
+            .reply(health.clone())
+            .await;
+        let load = service.next("POST /v1/load").await;
+        assert_eq!(load.body["model_name"], ID);
+        assert_eq!(load.body["llamacpp_backend"], "vulkan");
+        assert_eq!(load.body["ctx_size"], 32768);
+        load.reply(
+            json!({"status":"success","model_name":ID,"recipe":"llamacpp","checkpoint":CHECKPOINT}),
+        )
+        .await;
+        let post = service.next("POST /v1/embeddings").await;
+        assert_eq!(post.body["model"], ID);
+        post.vector_values(reported, vec![1.; width]).await;
+    };
+    for (reported, width) in [("decoy", 4096), (ID, 768)] {
+        let (invalid, ()) = tokio::join!(build(), respond(reported, width));
+        assert!(invalid.is_none());
+    }
+    let (queue, ()) = tokio::join!(build(), respond(ID, 4096));
+    let queue = queue.unwrap();
+    plan.confirm_embedding(&graph, target, queue.embedding_space())
+        .unwrap();
+    let node = ObjectBuilder::character("Hardin".into())
+        .add_to_graph(&graph)
+        .unwrap();
+    let chunk = graph
+        .add_text_chunk(node, "Seldon Vault".into(), ChunkType::UserNote)
+        .unwrap()[0];
+    assert!(embed_all_chunks(&graph, &queue, target).await.is_err());
+    graph
+        .upsert_chunk_embedding(&EmbeddingSpace::standard_gemma(), chunk, &[1.; 768])
+        .unwrap();
+    let (sweep, ()) = tokio::join!(embed_all_chunks(&graph, &queue, target), respond(ID, 4096));
+    assert_eq!(sweep.unwrap().stored, 1);
+    assert_eq!(
+        embed_all_chunks(&graph, &queue, target)
+            .await
+            .unwrap()
+            .total,
+        0
+    );
+    let (query, ()) = tokio::join!(queue.embed("where?"), respond(ID, 4096));
+    let hits = graph
+        .search_chunks_semantic_hq(queue.embedding_space().unwrap(), &query.unwrap(), 1)
+        .unwrap();
+    assert_eq!(hits[0].2, "Seldon Vault");
+    let (wrong, ()) = tokio::join!(queue.embed("where?"), respond("decoy", 4096));
+    assert!(wrong.is_err());
+    service.bare_registration(ID, "user", "llamacpp", "replaced");
+    let job = queue.submit_embed("never sent");
+    service.next("GET /v1/health").await.reply(health).await;
+    tokio::select! {
+        result = job => assert!(matches!(result, Err(InferenceError::CapabilityUnavailable { .. }))),
+        _ = model_fixture::accept(&service.0, |path| service.metadata(path)) => panic!("changed HQ checkpoint reached inference"),
+    }
+    assert_eq!(graph.get_stats().unwrap().embedded_hq_count, 1);
+}
+
+#[tokio::test]
+async fn hq_probe_needs_an_additional_residency_slot_and_waits_for_standard() {
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    let service = Service::new().await;
+    // Exercise low-level FLM slot accounting independently of ordinary HQ
+    // selection, which does not publish an FLM vector space.
+    let build = || async {
+        let model = SelectedModel {
+            model_id: "hq".into(),
+            recipe: "flm".into(),
+            backend: None,
+            checkpoint: "weights".into(),
+            quality_tier: QualityTier::High,
+            load_opts: Default::default(),
+            tool_capable: false,
+            reasoning_capable: false,
+            max_context_window: None,
+            diagnostics: Vec::new(),
+        };
+        let provider = ProviderFactory::build_with_connection(
+            &model,
+            Capability::Embedding,
+            service.connection(),
+            1,
+            &[],
+        )
+        .await
+        .ok()?;
+        Some(InferenceQueueBuilder::new().with_provider(provider).build())
+    };
     let mut standard = Box::pin(crate::LemonadeProvider::from_connection(
         service.connection(),
         "standard",
     ));
     assert!(futures::poll!(&mut standard).is_pending());
     let probe = service.next("POST /v1/embeddings").await;
-    let mut hq = Box::pin(build(&catalog));
+    let mut hq = Box::pin(build());
     assert!(futures::poll!(&mut hq).is_pending());
     service.waiting().await;
     probe.vector("standard", 1.0).await;
@@ -1035,7 +1162,7 @@ async fn hq_probe_needs_an_additional_residency_slot_and_waits_for_standard() {
     }
 
     // Removing the pinned occupant leaves a genuine free slot.
-    let mut hq = Box::pin(build(&catalog));
+    let mut hq = Box::pin(build());
     assert!(futures::poll!(&mut hq).is_pending());
     service
         .next("GET /v1/health")

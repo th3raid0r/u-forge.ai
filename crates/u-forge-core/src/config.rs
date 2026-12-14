@@ -288,7 +288,8 @@ pub struct LemonadeConfig {
 
 impl LemonadeConfig {
     pub const fn default_max_loaded_models() -> usize {
-        1
+        // Match the packaged profile: standard and HQ can coexist.
+        2
     }
 }
 
@@ -334,9 +335,10 @@ impl Default for EmbeddingLaneConfig {
 }
 
 fn default_hq_lane() -> EmbeddingLaneConfig {
+    // The feature is opt-in. An omitted lane must not disable it a second time.
     EmbeddingLaneConfig {
         npu_enabled: false,
-        llamacpp_device: LlamaCppDevice::Disabled,
+        llamacpp_device: LlamaCppDevice::Gpu,
     }
 }
 
@@ -1796,11 +1798,30 @@ mod tests {
     }
 
     #[test]
+    fn omitted_hq_policy_allows_gpu_but_explicit_limits_win() {
+        let cfg: AppConfig = toml::from_str("[embedding]\nhigh_quality_embedding = true").unwrap();
+        assert_eq!(cfg.lemonade.max_loaded_models, 2);
+        assert_eq!(
+            cfg.embedding.high_quality.llamacpp_device,
+            LlamaCppDevice::Gpu
+        );
+        let limited: AppConfig = toml::from_str(
+            "[lemonade]\nmax_loaded_models = 1\n[embedding.high_quality]\nllamacpp_device = 'disabled'",
+        )
+        .unwrap();
+        assert_eq!(limited.lemonade.max_loaded_models, 1);
+        assert_eq!(
+            limited.embedding.high_quality.llamacpp_device,
+            LlamaCppDevice::Disabled
+        );
+    }
+
+    #[test]
     fn test_default_values() {
         let cfg = AppConfig::default();
         assert_eq!(cfg.ui.font_size, 16.0);
         assert_eq!(cfg.ui.interface_size, DEFAULT_UI_INTERFACE_SIZE);
-        assert_eq!(cfg.lemonade.max_loaded_models, 1);
+        assert_eq!(cfg.lemonade.max_loaded_models, 2);
         assert!(!cfg.ui.window_controls_left);
         assert!(cfg.embedding.npu_enabled);
         assert!(cfg.embedding.gpu_enabled);
