@@ -49,6 +49,18 @@ use crate::lemonade::load::ModelLoadOptions;
 #[path = "config/routing_tests.rs"]
 mod routing_tests;
 
+#[path = "config/backend.rs"]
+mod backend;
+#[path = "config/backend_file.rs"]
+mod backend_file;
+#[cfg(test)]
+#[path = "config/backend_tests.rs"]
+mod backend_tests;
+pub use backend::{
+    BackendChat, BackendProfile, BackendProfiles, BackendSelections, ExactSelection,
+    ExecutionTarget,
+};
+
 const DEFAULTS_REVISION: u32 = 1;
 
 /// Canonical per-user paths used by the desktop application.
@@ -265,6 +277,35 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Only synchronize omissions inside a strictly decoded, fully owned profile.
+fn merge_item(target: &mut toml_edit::Item, source: &toml_edit::Item, sync: bool) {
+    if let (Some(table), Some(desired)) = (target.as_table_like_mut(), source.as_table_like()) {
+        if sync {
+            let removed: Vec<_> = table
+                .iter()
+                .filter(|(key, _)| !desired.contains_key(key))
+                .map(|(key, _)| key.to_owned())
+                .collect();
+            for key in removed {
+                table.remove(&key);
+            }
+        }
+        for (key, value) in desired.iter() {
+            if let Some(item) = table.get_mut(key) {
+                merge_item(item, value, sync);
+            } else {
+                table.insert(key, value.clone());
+            }
+        }
+        return;
+    }
+    let decor = target.as_value().map(|value| value.decor().clone());
+    *target = source.clone();
+    if let (Some(decor), Some(value)) = (decor, target.as_value_mut()) {
+        *value.decor_mut() = decor;
+    }
+}
+
 /// Lemonade Server runtime settings managed by u-forge for its owned server.
 ///
 /// Corresponds to the `[lemonade]` section of `u-forge.toml`. External
@@ -345,7 +386,7 @@ fn default_hq_lane() -> EmbeddingLaneConfig {
 /// Per-device settings for the embedding subsystem.
 ///
 /// Corresponds to the `[embedding]` section of `u-forge.toml`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct EmbeddingDeviceConfig {
     /// Whether to use the NPU embedding worker (FLM model, highest quality).
@@ -356,8 +397,8 @@ pub struct EmbeddingDeviceConfig {
     #[serde(default = "default_true", skip_serializing)]
     pub gpu_enabled: bool,
 
-    /// Legacy whole-subsystem CPU flag, retained only for config migration.
-    #[serde(default = "default_true", skip_serializing)]
+    /// The native CPU pilot still checks this veto independently of the lane.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub cpu_enabled: bool,
 
     /// Exact model requested for the native CPU routing pilot only. Absent
@@ -522,7 +563,7 @@ fn reported_vendor_gpu_backend(
 ///
 /// Built-in defaults cover the preferred Lemonade catalog models. Additional
 /// entries under `[models.load_params]` configure models without recompiling.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ModelConfig {
     /// Per-model load parameters (ctx window, batch sizes).
@@ -1198,6 +1239,14 @@ impl Default for UiConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct AppConfig {
+    /// Present only after projection from an explicit backend pair.
+    #[serde(skip)]
+    pub inactive_backend: Option<Box<BackendProfile>>,
+
+    /// Exact non-chat selections in the effective profile.
+    #[serde(skip)]
+    pub selections: BackendSelections,
+
     /// File this configuration was loaded from, or the per-user path selected
     /// for first persistence. Never serialized into TOML.
     #[serde(skip)]
@@ -1272,7 +1321,15 @@ impl AppConfig {
         if let Some(chat) = current.get_mut("chat").and_then(toml::Value::as_table_mut) {
             chat.remove("route_retrieval");
         }
+        let pair = current
+            .as_table_mut()
+            .and_then(|root| root.remove("backend"));
         let mut config: Self = current.try_into()?;
+        if let Some(pair) = pair {
+            backend_file::reject_mixed_profile(&document)?;
+            let profiles: BackendProfiles = pair.try_into()?;
+            return Ok(profiles.project(&config));
+        }
         if !config.lemonade.hardware_profile_initialized {
             let factory: toml::Value =
                 toml::from_str(include_str!("../../../defaults/config/u-forge.toml"))?;
@@ -1334,7 +1391,10 @@ impl AppConfig {
         &mut self,
         catalog: &crate::lemonade::LemonadeServerCatalog,
     ) -> bool {
-        if self.lemonade.hardware_profile_initialized || catalog.diagnostics.system_info.is_some() {
+        if self.inactive_backend.is_some()
+            || self.lemonade.hardware_profile_initialized
+            || catalog.diagnostics.system_info.is_some()
+        {
             return false;
         }
         // Never reseed an existing custom profile, even if first discovery
@@ -1412,6 +1472,7 @@ impl AppConfig {
             matches!(
                 key,
                 "manual_routing_preference"
+                    | "backend"
                     | "chat"
                     | "embedding"
                     | "reranking"
@@ -1428,28 +1489,8 @@ impl AppConfig {
         };
         if disk.manual_routing_preference != self.manual_routing_preference
             || disk.chat.routing_preference != self.chat.routing_preference
-            || disk.models.load_params != self.models.load_params
-            || disk.lemonade.max_loaded_models != self.lemonade.max_loaded_models
-            || disk.embedding.native_cpu_standard_model != self.embedding.native_cpu_standard_model
-            || disk.models.embedding_model_preferences != self.models.embedding_model_preferences
-            || disk.models.high_quality_embedding_models
-                != self.models.high_quality_embedding_models
-            || disk.models.reranker_model_preferences != self.models.reranker_model_preferences
-            || disk.embedding.npu_weight != self.embedding.npu_weight
-            || disk.embedding.gpu_weight != self.embedding.gpu_weight
-            || disk.embedding.cpu_weight != self.embedding.cpu_weight
-            || disk.chat.preferred_device != self.chat.preferred_device
-            || disk.chat.gpu.model != self.chat.gpu.model
-            || disk.chat.cpu.model != self.chat.cpu.model
-            || disk.chat.npu.model != self.chat.npu.model
-            || disk.chat.reasoning_control != self.chat.reasoning_control
-            || disk.embedding.high_quality_embedding != self.embedding.high_quality_embedding
-            || disk.embedding.standard != self.embedding.standard
-            || disk.embedding.high_quality != self.embedding.high_quality
-            || disk.chat.rerank != self.chat.rerank
-            || disk.reranking != self.reranking
-            || disk.models.default_gpu_runtime != self.models.default_gpu_runtime
-            || disk.models.llm_model_preferences != self.models.llm_model_preferences
+            || disk.inactive_backend != self.inactive_backend
+            || BackendProfile::capture(&disk) != BackendProfile::capture(self)
             || disk.lemonade.hardware_profile_initialized
                 != self.lemonade.hardware_profile_initialized
         {
@@ -1481,6 +1522,18 @@ impl AppConfig {
             text.parse::<DocumentMut>()?
         };
         self.check_inference_baseline(&path, &document)?;
+        if self.inactive_backend.is_some() {
+            let mut next = self.clone();
+            next.embedding.high_quality_embedding = high_quality_embedding;
+            next.chat.preferred_device = preferred_device;
+            next.chat.reasoning_control = reasoning_control;
+            if let Some(pin) = chat_pin {
+                next.chat.active_device_config_mut().model = Some(pin.to_owned());
+            }
+            self.patch_profiles(&mut document, &next.backend_profiles())?;
+            atomic_write(&path, document.to_string().as_bytes())?;
+            return Ok(path);
+        }
         for section in ["embedding", "chat"] {
             if document.get(section).is_none() {
                 document[section] = Item::Table(Table::new());
@@ -1534,13 +1587,16 @@ impl AppConfig {
         } else {
             text.parse::<DocumentMut>()?
         };
-        if document.get("ui").is_none_or(|item| !item.is_table()) {
+        if !document.contains_key("ui") {
             document["ui"] = Item::Table(Table::new());
         }
-        document["ui"]["font_size"] = value(font_size as f64);
-        document["ui"]["interface_size"] = value(interface_size as f64);
-        document["ui"]["show_advanced_controls"] = value(show_advanced_controls);
-        document["ui"]["window_controls_left"] = value(window_controls_left);
+        let ui = document["ui"]
+            .as_table_like_mut()
+            .context("invalid ui section")?;
+        ui.insert("font_size", value(font_size as f64));
+        ui.insert("interface_size", value(interface_size as f64));
+        ui.insert("show_advanced_controls", value(show_advanced_controls));
+        ui.insert("window_controls_left", value(window_controls_left));
 
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -1572,12 +1628,24 @@ impl AppConfig {
         } else {
             text.parse::<DocumentMut>()?
         };
-        if document.get("chat").is_none_or(|item| !item.is_table()) {
+        let paired = self.inactive_backend.is_some() || document.contains_key("backend");
+        if paired {
+            self.check_inference_baseline(&path, &document)?;
+            let mut profiles = self.backend_profiles();
+            profiles.get_mut(profiles.active).chat.rerank = rerank;
+            self.patch_profiles(&mut document, &profiles)?;
+        }
+        if !document.contains_key("chat") {
             document["chat"] = Item::Table(Table::new());
         }
-        document["chat"]["fts_limit"] = value(fts_limit as i64);
-        document["chat"]["semantic_limit"] = value(semantic_limit as i64);
-        document["chat"]["rerank"] = value(rerank);
+        let chat = document["chat"]
+            .as_table_like_mut()
+            .context("invalid chat section")?;
+        chat.insert("fts_limit", value(fts_limit as i64));
+        chat.insert("semantic_limit", value(semantic_limit as i64));
+        if !paired {
+            chat.insert("rerank", value(rerank));
+        }
 
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -1596,27 +1664,6 @@ impl AppConfig {
     /// flattening the file into a generated configuration dump.
     pub fn persist_settings(&self, settings: &AppConfig) -> Result<PathBuf> {
         use toml_edit::{DocumentMut, Item};
-
-        fn merge_item(target: &mut Item, source: &Item) {
-            if let (Some(target_table), Some(source_table)) =
-                (target.as_table_mut(), source.as_table())
-            {
-                for (key, source_value) in source_table.iter() {
-                    if let Some(target_value) = target_table.get_mut(key) {
-                        merge_item(target_value, source_value);
-                    } else {
-                        target_table.insert(key, source_value.clone());
-                    }
-                }
-                return;
-            }
-
-            let decor = target.as_value().map(|value| value.decor().clone());
-            *target = source.clone();
-            if let (Some(decor), Some(value)) = (decor, target.as_value_mut()) {
-                *value.decor_mut() = decor;
-            }
-        }
 
         let path = self
             .source_path
@@ -1654,7 +1701,20 @@ impl AppConfig {
             }
         }
         let serialized = toml::to_string(settings)?;
-        let desired = serialized.parse::<DocumentMut>()?;
+        let mut desired = serialized.parse::<DocumentMut>()?;
+        if self.inactive_backend.is_some()
+            || settings.inactive_backend.is_some()
+            || settings.selections != BackendSelections::default()
+        {
+            if self.inactive_backend.is_some()
+                && (self.chat.routing_preference != settings.chat.routing_preference
+                    || self.inactive_backend != settings.inactive_backend)
+            {
+                bail!("Use persist_backend_profiles to change the mode or inactive profile.");
+            }
+            backend_file::take_backend(&mut desired);
+            self.patch_profiles(&mut document, &settings.backend_profiles())?;
+        }
         for section in [
             "lemonade",
             "embedding",
@@ -1667,7 +1727,7 @@ impl AppConfig {
         ] {
             if let Some(source) = desired.get(section) {
                 if let Some(target) = document.get_mut(section) {
-                    merge_item(target, source);
+                    merge_item(target, source, false);
                 } else {
                     document[section] = source.clone();
                 }
@@ -1676,7 +1736,9 @@ impl AppConfig {
         if let Some(embedding) = document.get_mut("embedding").and_then(Item::as_table_mut) {
             embedding.remove("npu_enabled");
             embedding.remove("gpu_enabled");
-            embedding.remove("cpu_enabled");
+            if settings.embedding.cpu_enabled {
+                embedding.remove("cpu_enabled");
+            }
         }
         if let Some(models) = document.get_mut("models").and_then(Item::as_table_mut) {
             models.remove("llamacpp_backend_preference");
@@ -1702,6 +1764,10 @@ impl AppConfig {
 }
 
 // ── Default value helpers ─────────────────────────────────────────────────────
+
+fn is_true(flag: &bool) -> bool {
+    *flag
+}
 
 fn default_true() -> bool {
     true
@@ -2150,6 +2216,31 @@ mod tests {
         assert_eq!(reloaded.chat.fts_limit, 35);
         assert_eq!(reloaded.chat.semantic_limit, 45);
         assert!(!reloaded.chat.rerank);
+    }
+
+    #[test]
+    fn legacy_saver_import_keeps_auto_slot_pin_and_device_restrictions_without_writing() {
+        use crate::routing_policy::ManualRoutingPreference::{Performance, PowerSaver};
+        let source = include_str!("config/fixtures/legacy-saver.toml");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("u-forge.toml");
+        std::fs::write(&path, source).unwrap();
+        let saved = AppConfig::load(&path).unwrap();
+        assert_eq!(saved.manual_routing_preference, Some(Performance));
+        assert_eq!(saved.chat.mode(), PowerSaver);
+        assert_eq!(saved.chat.preferred_device, ChatDevice::Auto);
+        assert_eq!(
+            saved.chat.active_device_config().model,
+            saved.chat.gpu.model
+        );
+        assert_eq!(saved.chat.gpu.model.as_deref(), Some("my-local-chat"));
+        assert_eq!(
+            saved.models.default_gpu_runtime,
+            GpuRuntimePreference::Vulkan
+        );
+        assert_eq!(saved.embedding.standard, EmbeddingLaneConfig::default());
+        assert_eq!(saved.reranking.llamacpp_device, LlamaCppDevice::Disabled);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), source);
     }
 
     #[test]
