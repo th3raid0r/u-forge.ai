@@ -90,6 +90,53 @@ impl CatalogModel {
     }
 }
 
+/// Presentation hints from system-info, never authority to select or load a model.
+/// Parse optional fields independently: a new shape must not erase device evidence.
+#[derive(Debug, Clone, Default)]
+pub struct RecipeMetadata {
+    pub display_name: String,
+    pub modality: String,
+    pub supported_modes: Vec<String>,
+    pub order: Option<u64>,
+    pub default_backend: Option<String>,
+    pub selectable_backend: Option<bool>,
+    pub uses_ctx_size: Option<bool>,
+    pub slot_policy: Option<String>,
+    pub options: Vec<String>,
+}
+
+impl RecipeMetadata {
+    fn from_report(value: &serde_json::Value) -> Self {
+        let string = |key: &str| {
+            value[key]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        Self {
+            display_name: string("display_name").unwrap_or_default(),
+            modality: string("modality").unwrap_or_default(),
+            supported_modes: value["supported_modes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|mode| mode.as_str().map(str::to_owned))
+                .collect(),
+            order: value["order"].as_u64(),
+            default_backend: string("default_backend"),
+            selectable_backend: value["selectable_backend"].as_bool(),
+            uses_ctx_size: value["uses_ctx_size"].as_bool(),
+            slot_policy: string("slot_policy"),
+            options: value["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|option| option["name"].as_str().map(str::to_owned))
+                .collect(),
+        }
+    }
+}
+
 /// A recipe/backend combination reported by `GET /api/v1/system-info`.
 #[derive(Debug, Clone, Default)]
 pub struct InstalledBackend {
@@ -101,6 +148,7 @@ pub struct InstalledBackend {
     pub devices: Vec<String>,
     /// Installation state: `"installed"`, `"installable"`, `"unsupported"`, etc.
     pub state: String,
+    pub description: String,
     pub message: String,
     pub action: String,
     pub format: String,
@@ -181,6 +229,7 @@ pub struct LemonadeServerCatalog {
     pub models: Vec<CatalogModel>,
     /// All recipe/backend combinations reported by `/system-info`.
     pub backends: Vec<InstalledBackend>,
+    pub recipes: HashMap<String, RecipeMetadata>,
     /// Physical device evidence; not derived from installed backend targets.
     pub amd_devices: AmdDevices,
     /// Serving runtime's physical inventory observation, separate from legacy slots.
@@ -294,7 +343,7 @@ impl LemonadeServerCatalog {
         let health_status = health_error.is_none().then_some(status);
 
         let system_info_error = sysinfo_result.as_ref().err().map(ToString::to_string);
-        let (backends, processor, memory_gb, amd_devices, devices) =
+        let (backends, recipes, processor, memory_gb, amd_devices, devices) =
             sysinfo_result.unwrap_or_default();
         let topology_observation = devices.with_context(ownership, total_start);
         info!(
@@ -314,6 +363,7 @@ impl LemonadeServerCatalog {
             topology_observation,
             models,
             backends,
+            recipes,
             loaded,
             processor,
             memory_gb,
@@ -404,6 +454,7 @@ impl LemonadeServerCatalog {
         client: &LemonadeHttpClient,
     ) -> Result<(
         Vec<InstalledBackend>,
+        HashMap<String, RecipeMetadata>,
         String,
         f64,
         AmdDevices,
@@ -427,8 +478,10 @@ impl LemonadeServerCatalog {
             .unwrap_or(0.0);
 
         let mut backends = Vec::new();
+        let mut metadata = HashMap::new();
         if let Some(recipes) = raw.get("recipes").and_then(|v| v.as_object()) {
             for (recipe, recipe_val) in recipes {
+                metadata.insert(recipe.clone(), RecipeMetadata::from_report(recipe_val));
                 if let Some(bmap) = recipe_val.get("backends").and_then(|v| v.as_object()) {
                     for (backend, bval) in bmap {
                         let state = bval
@@ -465,6 +518,10 @@ impl LemonadeServerCatalog {
                             backend: backend.clone(),
                             devices,
                             state,
+                            description: bval["description"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_owned(),
                             message,
                             action,
                             format: bval
@@ -481,7 +538,14 @@ impl LemonadeServerCatalog {
 
         let amd_devices = AmdDevices::from_system_info(&raw);
         let observation = TopologyObservation::from_system_info(&raw, &amd_devices);
-        Ok((backends, processor, memory_gb, amd_devices, observation))
+        Ok((
+            backends,
+            metadata,
+            processor,
+            memory_gb,
+            amd_devices,
+            observation,
+        ))
     }
 }
 
@@ -694,7 +758,7 @@ mod tests {
                     ),
                     "/v1/system-info" => (
                         "200 OK",
-                        r#"{"cpu":{"name":"Test CPU"},"devices":{"cpu":{"available":true},"amd_gpu":[{"available":true,"family":"gfx1151","integrated":true,"pci_bus_id":"0000:c3:00.0"}],"amd_npu":{"available":true,"family":"XDNA2"}},"recipes":{},"future_field":true}"#,
+                        r#"{"cpu":{"name":"Test CPU"},"devices":{"cpu":{"available":true},"amd_gpu":[{"available":true,"family":"gfx1151","integrated":true,"pci_bus_id":"0000:c3:00.0"}],"amd_npu":{"available":true,"family":"XDNA2"}},"recipes":{"next":{"display_name":"Future","modality":"Text","supported_modes":["chat",null],"order":8,"selectable_backend":true,"uses_ctx_size":false,"slot_policy":"exclusive_host","options":[{"name":"next_backend"}],"default_backend":"fast","backends":{"fast":{"state":"installable","description":"New engine","message":"Install first","action":"do not run"}}}},"future_field":true}"#,
                     ),
                     "/v1/health" => (status, body),
                     _ => panic!("unexpected path {path}"),
@@ -726,6 +790,19 @@ mod tests {
         assert!(catalog.models[0].supports_tool_calling());
         assert_eq!(catalog.models[0].max_context_window, Some(8192));
         assert_eq!(catalog.processor, "Test CPU");
+        let recipe = &catalog.recipes["next"];
+        assert_eq!(recipe.display_name, "Future");
+        assert_eq!(recipe.modality, "Text");
+        assert_eq!(recipe.supported_modes, ["chat"]);
+        assert_eq!(recipe.order, Some(8));
+        assert_eq!(recipe.default_backend.as_deref(), Some("fast"));
+        assert_eq!(recipe.selectable_backend, Some(true));
+        assert_eq!(recipe.uses_ctx_size, Some(false));
+        assert_eq!(recipe.slot_policy.as_deref(), Some("exclusive_host"));
+        assert_eq!(recipe.options, ["next_backend"]);
+        assert_eq!(catalog.backends[0].description, "New engine");
+        assert_eq!(catalog.backends[0].message, "Install first");
+        assert!(!catalog.has_ready_backend("next", "fast"));
         assert!(catalog.amd_devices.has_xdna());
         assert!(catalog.amd_devices.gpus[0].available);
         assert_eq!(catalog.amd_devices.gpus[0].family, "gfx1151");
