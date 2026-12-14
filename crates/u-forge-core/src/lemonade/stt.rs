@@ -35,6 +35,7 @@ pub struct LemonadeSttProvider {
     client: Client<OpenAIConfig>,
     connection: Arc<LemonadeConnection>,
     /// The model id sent to the API (e.g. `"Whisper-Large-v3-Turbo"`).
+    pub(super) selection: Option<super::SelectedModel>,
     pub model: String,
 }
 
@@ -53,6 +54,7 @@ impl LemonadeSttProvider {
         Self {
             client: make_lemonade_openai_client_for(&connection),
             connection,
+            selection: None,
             model: model.to_string(),
         }
     }
@@ -76,18 +78,25 @@ impl LemonadeSttProvider {
         // `usage` field that async-openai's typed `CreateTranscriptionResponseJson`
         // requires.  We parse only the `text` field we actually need.
         let client = self.client.clone();
-        let text = speech_request(&self.connection, true, async move {
-            let raw = client
-                .audio()
-                .transcription()
-                .create_raw(req)
-                .await
-                .context("STT HTTP request failed")?;
-            serde_json::from_slice::<serde_json::Value>(&raw)
-                .ok()
-                .and_then(|v| v["text"].as_str().map(str::to_string))
-                .ok_or_else(|| anyhow::anyhow!("STT response missing 'text' field"))
-        })
+        let text = speech_request(
+            &self.connection,
+            &self.model,
+            self.selection.as_ref(),
+            super::Capability::Transcription,
+            true,
+            async move {
+                let raw = client
+                    .audio()
+                    .transcription()
+                    .create_raw(req)
+                    .await
+                    .context("STT HTTP request failed")?;
+                serde_json::from_slice::<serde_json::Value>(&raw)
+                    .ok()
+                    .and_then(|v| v["text"].as_str().map(str::to_string))
+                    .ok_or_else(|| anyhow::anyhow!("STT response missing 'text' field"))
+            },
+        )
         .await?;
 
         tracing::debug!(
@@ -103,7 +112,10 @@ impl LemonadeSttProvider {
 
 /// One complete speech response, never headers or a still-live body.
 pub(super) async fn speech_request<T: Send + 'static>(
-    connection: &LemonadeConnection,
+    connection: &Arc<LemonadeConnection>,
+    model: &str,
+    selected: Option<&super::SelectedModel>,
+    operation: super::Capability,
     fail_fast: bool,
     request: impl Future<Output = Result<T>> + Send + 'static,
 ) -> Result<T> {
@@ -117,6 +129,18 @@ pub(super) async fn speech_request<T: Send + 'static>(
     } else {
         admission.await?
     };
+    let client = super::client::LemonadeHttpClient::from_connection(connection.clone());
+    if selected.is_some_and(|s| s.model_id != model) {
+        return Err(InferenceError::CapabilityUnavailable {
+            capability: "selected speech model",
+        }
+        .into());
+    }
+    let recipe = selected.map_or("", |s| s.recipe.as_str());
+    let checkpoint = selected
+        .map(|s| s.checkpoint.as_str())
+        .filter(|id| !id.is_empty());
+    super::load::local_model(&client, model, operation, recipe, checkpoint).await?;
     Ok(ServiceSession::new(attempt)
         .request(&token, |_| request)
         .await?)

@@ -34,7 +34,11 @@ fn profile() -> LemonadeRuntimeProfile {
 }
 
 async fn receive(listener: &TcpListener, path: &str) -> (TcpStream, Value) {
-    let (mut socket, _) = listener.accept().await.unwrap();
+    use u_forge_core::lemonade::model_fixture;
+    let mut socket = model_fixture::accept(listener, |path| {
+        model_fixture::direct(path, "llamacpp", "chat")
+    })
+    .await;
     let mut bytes = Vec::new();
     loop {
         assert_ne!(socket.read_buf(&mut bytes).await.unwrap(), 0);

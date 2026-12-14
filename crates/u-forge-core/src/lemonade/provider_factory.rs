@@ -170,20 +170,22 @@ impl ProviderFactory {
             Capability::Transcription => {
                 // Fail fast at provider entry, not ahead of a queue backlog.
                 let provider: Arc<dyn TranscriptionProvider> = if selected.recipe == "whispercpp" {
-                    Arc::new(LemonadeSttProvider::from_connection(
-                        connection.clone(),
-                        model_id,
-                    ))
+                    let mut provider =
+                        LemonadeSttProvider::from_connection(connection.clone(), model_id);
+                    provider.selection = Some(selected.clone());
+                    Arc::new(provider)
                 } else {
-                    Arc::new(LemonadeTranscriptionProvider::from_connection(
+                    let mut provider = LemonadeTranscriptionProvider::from_connection(
                         connection.clone(),
                         model_id,
-                    ))
+                    );
+                    provider.selection = Some(selected.clone());
+                    Arc::new(provider)
                 };
                 ProviderSlot::Transcription(provider)
             }
             Capability::TextGeneration => Self::build_llm(&connection, selected, &name).await?,
-            Capability::TextToSpeech => Self::build_tts(&connection, model_id, &name),
+            Capability::TextToSpeech => Self::build_tts(&connection, selected, &name),
         };
 
         Ok(BuiltProvider {
@@ -234,8 +236,14 @@ impl ProviderFactory {
         Ok(ProviderSlot::Chat(Box::new(chat)))
     }
 
-    fn build_tts(connection: &Arc<LemonadeConnection>, model_id: &str, name: &str) -> ProviderSlot {
-        let provider = LemonadeTtsProvider::from_connection(connection.clone(), model_id);
+    fn build_tts(
+        connection: &Arc<LemonadeConnection>,
+        selected: &SelectedModel,
+        name: &str,
+    ) -> ProviderSlot {
+        let model_id = selected.model_id.as_str();
+        let mut provider = LemonadeTtsProvider::from_connection(connection.clone(), model_id);
+        provider.selection = Some(selected.clone());
         info!(model = model_id, name, "TTS provider built");
         ProviderSlot::Tts(Box::new(provider))
     }

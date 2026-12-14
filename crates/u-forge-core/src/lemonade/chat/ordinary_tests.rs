@@ -36,7 +36,20 @@ fn provider(listener: &TcpListener) -> CoordinatedChatProvider {
 }
 
 async fn request(listener: &TcpListener, path: &str) -> TcpStream {
-    let (mut socket, _) = listener.accept().await.unwrap();
+    use crate::lemonade::model_fixture;
+    let mut socket = model_fixture::accept(listener, |path| {
+        let id = path
+            .strip_prefix("/v1/models/")?
+            .trim_start_matches("user.");
+        let (recipe, label) = match id {
+            "whispercpp" | "flm" => (id, "transcription"),
+            "kokoro" => (id, "tts"),
+            "model" | "replacement" => ("gufo", "chat"),
+            _ => panic!("unexpected model {id}"),
+        };
+        model_fixture::direct(path, recipe, label)
+    })
+    .await;
     let mut bytes = Vec::new();
     loop {
         assert_ne!(socket.read_buf(&mut bytes).await.unwrap(), 0);
@@ -185,7 +198,7 @@ async fn cancelled_queued_first_token_wait_does_not_release_to_a_new_queue() {
 
 async fn transcription(listener: &TcpListener, recipe: &str) -> BuiltProvider {
     let selected = SelectedModel {
-        model_id: "whisper".into(),
+        model_id: recipe.into(),
         recipe: recipe.into(),
         backend: None,
         load_opts: Default::default(),

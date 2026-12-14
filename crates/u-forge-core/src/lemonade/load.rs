@@ -220,6 +220,11 @@ async fn ordinary_alias(client: &LemonadeHttpClient, name: &str) -> Option<Alias
 
 #[derive(serde::Deserialize)]
 struct Registration {
+    labels: Vec<String>,
+    #[serde(default)]
+    components: Vec<String>,
+    #[serde(flatten)]
+    extra: std::collections::HashMap<String, serde_json::Value>,
     id: String,
     source: Option<String>,
     recipe: String,
@@ -258,13 +263,77 @@ pub(super) struct ModelNames {
 
 pub(super) struct ResolvedModel {
     shadowed_builtin: bool,
-    downloaded: bool,
     pub names: ModelNames,
     pub recipe: String,
     pub checkpoint: String,
 }
 
-async fn registration(client: &LemonadeHttpClient, target: &str) -> Result<Option<ResolvedModel>> {
+fn unavailable(capability: &'static str) -> InferenceError {
+    InferenceError::CapabilityUnavailable { capability }
+}
+
+impl Registration {
+    fn check(&self, operation: super::Capability) -> InferenceResult<()> {
+        use super::Capability::*;
+        let has = |name: &str| self.labels.iter().any(|label| label == name);
+        let recipe = self.recipe.as_str();
+        if !self.downloaded || self.checkpoint.trim().is_empty() {
+            return Err(unavailable("downloaded Lemonade model"));
+        }
+        if !self.components.is_empty()
+            || [
+                "cloud_provider",
+                "provider",
+                "routing",
+                "collection",
+                "classifier",
+                "fallback",
+                "models",
+            ]
+            .iter()
+            .any(|field| self.extra.contains_key(*field))
+            || has("cloud")
+            || has("router")
+            || has("collection")
+            || self.source.as_deref().is_some_and(|source| {
+                !matches!(
+                    source,
+                    "huggingface"
+                        | "modelscope"
+                        | "extra_models_dir"
+                        | "local_upload"
+                        | "local_path"
+                )
+            })
+        {
+            return Err(unavailable(
+                "direct local Lemonade model (no cloud or routing)",
+            ));
+        }
+        let compatible = match operation {
+            TextGeneration => matches!(recipe, "llamacpp" | "flm" | "loom" | "gufo") && has("chat"),
+            Embedding => matches!(recipe, "llamacpp" | "flm") && has("embeddings"),
+            Reranking => recipe == "llamacpp" && has("reranking"),
+            Transcription => {
+                matches!(recipe, "whispercpp" | "flm")
+                    && has("transcription")
+                    && !has("chat")
+                    && !has("tts")
+            }
+            TextToSpeech => recipe == "kokoro" && has("tts"),
+        };
+        if !compatible {
+            return Err(unavailable("operation-compatible local Lemonade model"));
+        }
+        Ok(())
+    }
+}
+
+async fn registration(
+    client: &LemonadeHttpClient,
+    target: &str,
+    operation: super::Capability,
+) -> Result<Option<ResolvedModel>> {
     let explicit = Source::PRECEDENCE
         .into_iter()
         .find(|s| target.starts_with(s.prefix()));
@@ -280,6 +349,7 @@ async fn registration(client: &LemonadeHttpClient, target: &str) -> Result<Optio
         let Some(row) = client.get_model_json::<Registration>(&qualified).await? else {
             continue;
         };
+        row.check(operation)?;
         let shadowed = explicit.is_some() && source != Source::Registered && row.id == qualified;
         // ScanCatalog entries are local GGUFs, not arbitrary models
         // with an extra.*-looking id (see models/scan_catalog.h).
@@ -294,7 +364,6 @@ async fn registration(client: &LemonadeHttpClient, target: &str) -> Result<Optio
         );
         return Ok(Some(ResolvedModel {
             shadowed_builtin: source == Source::Builtin && shadowed,
-            downloaded: row.downloaded,
             names: ModelNames {
                 // ModelManager::canonical_for_request uses the cache key only
                 // for aliases. Router::unload_model resolves its argument anew.
@@ -313,106 +382,82 @@ async fn registration(client: &LemonadeHttpClient, target: &str) -> Result<Optio
     Ok(None)
 }
 
-enum Lookup {
-    Registered(ResolvedModel),
-    // Existing picker support for aliases without a source-qualified row.
-    AliasOnly(Alias),
-    // Missing evidence keeps the exact-name contract, unlike a known conflict.
-    Unverified,
-}
-
-async fn lookup(
+/// The pinned /models/{id} echoes an alias, but inference can rewrite it to
+/// a different name. Prove the snapshot winner first; only consult aliases
+/// on qualified absence. The public spelling must agree with that evidence.
+/// This is a fresh observation of a trusted service, not an atomic lease.
+pub(super) async fn local_model(
     client: &LemonadeHttpClient,
     requested: &str,
-    alias: Option<Alias>,
-) -> InferenceResult<Lookup> {
-    // ModelStore::resolve consults the snapshot before AliasManager, even
-    // when /internal/aliases still lists this spelling. A bare GET would
-    // echo an alias too. Only qualified 404s establish snapshot absence.
-    match registration(client, requested).await {
-        Ok(Some(mut model)) if model.downloaded => {
-            model.names.wire = requested.to_owned();
-            return Ok(Lookup::Registered(model));
-        }
-        Ok(None) => {}
-        Ok(Some(_)) | Err(_) => return Ok(Lookup::Unverified),
-    }
-    let Some(alias) = alias.filter(|row| row.downloaded && !row.recipe.is_empty()) else {
-        return Ok(Lookup::Unverified);
-    };
-    match registration(client, &alias.target).await {
-        // The pin rewrites an alias to the cache key, then resolves it again.
-        // A public id of builtin.X proves bare X belongs to another model.
-        // Check this before download eligibility: the alias listing can
-        // report the bare winner as downloaded even when builtin.X isn't.
-        // Direct builtin.X above is never rewritten and remains addressable.
-        Ok(Some(model)) if model.shadowed_builtin => Err(InferenceError::CapabilityUnavailable {
-            capability: "alias to a shadowed Lemonade built-in",
-        }),
-        Ok(Some(model)) if model.downloaded && model.recipe == alias.recipe => {
-            Ok(Lookup::Registered(model))
-        }
-        Ok(None) => Ok(Lookup::AliasOnly(alias)),
-        _ => Ok(Lookup::Unverified),
-    }
-}
-
-pub(super) async fn ordinary_registration(
-    client: &LemonadeHttpClient,
-    requested: &str,
+    operation: super::Capability,
     recipe: &str,
-    checkpoint: &str,
-) -> InferenceResult<Option<ModelNames>> {
-    let alias = ordinary_alias(client, requested)
-        .await
-        .filter(|row| row.recipe == recipe);
-    Ok(match lookup(client, requested, alias).await? {
-        Lookup::Registered(model) => {
-            (model.recipe == recipe && model.checkpoint == checkpoint).then_some(model.names)
-        }
-        Lookup::AliasOnly(alias) => Some(ModelNames {
-            public: alias.target.clone(),
-            wire: alias.target.clone(),
-            release: alias.target,
-        }),
-        Lookup::Unverified => None,
-    })
-}
-
-/// Retrieval only needs discovery when the requested name is listed.
-/// Do not infer its identity from a suffix or from the POST response.
-pub(super) async fn resolve_listed_name(
-    client: &LemonadeHttpClient,
-    name: &str,
-) -> InferenceResult<Option<ResolvedModel>> {
-    let Some(alias) = ordinary_alias(client, name).await else {
-        return Ok(None);
-    };
-    Ok(match lookup(client, name, Some(alias)).await? {
-        Lookup::Registered(model) => Some(model),
-        Lookup::AliasOnly(_) | Lookup::Unverified => None,
-    })
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum ReplyName<'a> {
-    Exact(&'a str),
-    Direct(&'a LemonadeHttpClient, &'a str),
-}
-
-impl ReplyName<'_> {
-    async fn matches(self, reported: &str) -> bool {
-        match self {
-            Self::Exact(expected) => reported == expected,
-            Self::Direct(client, requested) => {
-                reported == requested
-                    || matches!(
-                        resolve_listed_name(client, requested).await,
-                        Ok(Some(model)) if model.names.wire == reported
-                    )
-            }
-        }
+    checkpoint: Option<&str>,
+) -> InferenceResult<ResolvedModel> {
+    let unknown = || unavailable("unambiguous local Lemonade registration");
+    if requested.trim().is_empty() || matches!(requested, "." | "..") {
+        return Err(unknown());
     }
+    let direct = registration(client, requested, operation)
+        .await
+        .map_err(|_| unknown())?;
+    let explicit = Source::PRECEDENCE
+        .iter()
+        .any(|s| requested.starts_with(s.prefix()));
+    let mut model = if explicit {
+        direct.ok_or_else(unknown)?
+    } else {
+        let row = client
+            .get_model_json::<Registration>(requested)
+            .await
+            .map_err(|_| unknown())?
+            .ok_or_else(unknown)?;
+        row.check(operation)?;
+        if row.id != requested {
+            return Err(unknown());
+        }
+        let resolved = if let Some(model) = direct {
+            model
+        } else if let Some(alias) = ordinary_alias(client, requested).await {
+            if !alias.downloaded || alias.recipe != row.recipe {
+                return Err(unknown());
+            }
+            let target = registration(client, &alias.target, operation)
+                .await
+                .map_err(|_| unknown())?
+                .ok_or_else(unknown)?;
+            if target.shadowed_builtin {
+                return Err(unavailable("alias to a shadowed Lemonade built-in"));
+            }
+            target
+        } else if row.recipe == "flm" {
+            // Dynamic FLM entries can exist only under their public id.
+            ResolvedModel {
+                names: ModelNames {
+                    wire: requested.into(),
+                    public: requested.into(),
+                    release: requested.into(),
+                },
+                recipe: row.recipe.clone(),
+                checkpoint: row.checkpoint.clone(),
+                shadowed_builtin: false,
+            }
+        } else {
+            return Err(unknown());
+        };
+        if row.recipe != resolved.recipe || row.checkpoint != resolved.checkpoint {
+            return Err(unknown());
+        }
+        resolved
+    };
+    if explicit || model.names.public == requested {
+        model.names.wire = requested.to_owned();
+    }
+    if (!recipe.is_empty() && recipe != model.recipe)
+        || checkpoint.is_some_and(|id| id != model.checkpoint)
+    {
+        return Err(unavailable("unchanged selected Lemonade model"));
+    }
+    Ok(model)
 }
 
 pub(super) enum OrdinaryLoad {
@@ -457,14 +502,9 @@ impl LoadRequest<'_> {
             return Ok(OrdinaryLoad::Acknowledged);
         }
 
-        validate_load_refusal(
-            response,
-            &url,
-            ReplyName::Exact(reply_name),
-            self.has_backend_args(),
-        )
-        .await
-        .map(OrdinaryLoad::Refused)
+        validate_load_refusal(response, &url, reply_name, self.has_backend_args())
+            .await
+            .map(OrdinaryLoad::Refused)
     }
 }
 
@@ -474,7 +514,7 @@ impl LoadRequest<'_> {
 pub(super) async fn validate_load_refusal(
     mut response: reqwest::Response,
     url: &str,
-    model: ReplyName<'_>,
+    model: &str,
     backend_args: bool,
 ) -> Result<String> {
     #[derive(serde::Deserialize)]
@@ -538,7 +578,7 @@ pub(super) async fn validate_load_refusal(
                     | (409, "router_residency_conflict" | "slots_pinned_error")
                     | (400, "model_load_refused")
             )
-            && model.matches(&error.requested_model).await,
+            && model == error.requested_model,
         "Unverified Lemonade load refusal"
     );
     Ok(format!("Lemonade load refused ({status} {})", error.code))

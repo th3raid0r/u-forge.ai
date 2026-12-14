@@ -86,6 +86,9 @@ impl AgentChat {
                 .ensure_profile(profile, &self.session, &self.cancellation)
                 .await?;
         }
+        self.session
+            .check_chat(&self.client, &self.model, &self.cancellation)
+            .await?;
         *subsequent = true;
         let client = self.client.clone();
         self.session

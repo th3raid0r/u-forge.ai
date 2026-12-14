@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use super::client::{LemonadeConnection, LemonadeHttpClient};
 use super::load::ModelLoadOptions;
-use super::retrieval::{RetrievalProfile, exchange, post_inference};
+use super::retrieval::{RetrievalProfile, exchange, post_inference, prepare_inference};
 use crate::queue::{CancellationToken, InferenceResult, TimeoutClass, admission::EmbeddingOrigin};
 
 /// A single ranked document returned by [`LemonadeRerankProvider::rerank`].
@@ -99,7 +99,12 @@ impl LemonadeRerankProvider {
             .run_owned_exclusive(&CancellationToken::new(), move |session| {
                 Box::pin(async move {
                     profile
-                        .activate(session, &provider.client, &provider.model)
+                        .activate(
+                            session,
+                            &provider.client,
+                            &provider.model,
+                            super::Capability::Reranking,
+                        )
                         .await
                 })
             })
@@ -171,17 +176,31 @@ impl LemonadeRerankProvider {
                     let expected = if let Some(profile) = &mut provider.profile {
                         Some(
                             profile
-                                .activate(session, &provider.client, &provider.model)
+                                .activate(
+                                    session,
+                                    &provider.client,
+                                    &provider.model,
+                                    super::Capability::Reranking,
+                                )
                                 .await?,
                         )
                     } else {
                         None
                     };
+                    let wire = session
+                        .prepare(prepare_inference(
+                            &provider.client,
+                            &provider.model,
+                            super::Capability::Reranking,
+                            provider.profile.as_ref(),
+                            expected.as_deref(),
+                        ))
+                        .await?;
                     exchange(
                         session,
                         "rerank",
                         TimeoutClass::Provider,
-                        post_inference(&provider.client, "/rerank", &body, expected.as_deref()),
+                        post_inference(&provider.client, "/rerank", &body, Some(&wire)),
                     )
                     .await
                 })
@@ -254,7 +273,11 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
+            use crate::lemonade::model_fixture;
+            let mut socket = model_fixture::accept(&listener, |path| {
+                model_fixture::direct(path, "llamacpp", "reranking")
+            })
+            .await;
             let mut request = Vec::new();
             let mut buffer = [0_u8; 1024];
             while !request.windows(4).any(|window| window == b"\r\n\r\n") {

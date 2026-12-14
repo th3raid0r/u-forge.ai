@@ -22,7 +22,7 @@ use super::embedding_identity::EmbeddingIdentity;
 use super::{
     ModelLoadOptions,
     client::{LemonadeConnection, LemonadeHttpClient},
-    retrieval::{RetrievalProfile, exchange, post_inference},
+    retrieval::{RetrievalProfile, exchange, post_inference, prepare_inference},
     serving_admission::transport::OwnedTransport,
 };
 use crate::queue::{
@@ -181,16 +181,29 @@ impl LemonadeProvider {
             LemonadeHttpClient::from_connection(connection.clone())
         };
         let expected = if let Some(profile) = &mut profile {
-            Some(profile.activate(session, &client, &model).await?)
+            Some(
+                profile
+                    .activate(session, &client, &model, super::Capability::Embedding)
+                    .await?,
+            )
         } else {
             None
         };
+        let wire = session
+            .prepare(prepare_inference(
+                &client,
+                &model,
+                super::Capability::Embedding,
+                profile.as_ref(),
+                expected.as_deref(),
+            ))
+            .await?;
         let body = serde_json::json!({"model":model, "input":["dimension probe"]});
         let response: CreateEmbeddingResponse = exchange(
             session,
             "probe",
             TimeoutClass::ModelActivation,
-            post_inference(&client, "/embeddings", &body, expected.as_deref()),
+            post_inference(&client, "/embeddings", &body, Some(&wire)),
         )
         .await?;
         let probe = single_vector(response.data).map_err(InferenceError::provider)?;
@@ -266,7 +279,14 @@ impl LemonadeProvider {
                     &self.model,
                     identity.reload_options(),
                 );
-                profile.activate(session, &self.client, &self.model).await?;
+                profile
+                    .activate(
+                        session,
+                        &self.client,
+                        &self.model,
+                        super::Capability::Embedding,
+                    )
+                    .await?;
                 process = session.prepare(read()).await?;
             }
             Some((
@@ -278,6 +298,15 @@ impl LemonadeProvider {
         } else {
             None
         };
+        let wire = session
+            .prepare(prepare_inference(
+                &self.client,
+                &self.model,
+                super::Capability::Embedding,
+                self.profile.as_ref(),
+                expected,
+            ))
+            .await?;
         let body = serde_json::json!({"model":self.model,"input":texts});
         if let Some(trace) = &self.trace {
             trace.0.lock().request_items.push(texts.len());
@@ -286,7 +315,7 @@ impl LemonadeProvider {
             session,
             if first { "embeddings" } else { "bulk_fallback" },
             TimeoutClass::Provider,
-            post_inference(&self.client, "/embeddings", &body, expected),
+            post_inference(&self.client, "/embeddings", &body, Some(&wire)),
         )
         .await?;
         #[cfg(target_os = "linux")]
@@ -363,7 +392,12 @@ impl LemonadeProvider {
                     let expected = if !verified && let Some(profile) = &mut provider.profile {
                         Some(
                             profile
-                                .activate(session, &provider.client, &provider.model)
+                                .activate(
+                                    session,
+                                    &provider.client,
+                                    &provider.model,
+                                    super::Capability::Embedding,
+                                )
                                 .await?,
                         )
                     } else {
@@ -549,7 +583,11 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let server = async {
             for (call, input) in expected.into_iter().enumerate() {
-                let (socket, _) = listener.accept().await.unwrap();
+                use crate::lemonade::model_fixture;
+                let socket = model_fixture::accept(&listener, |path| {
+                    model_fixture::direct(path, "llamacpp", "embeddings")
+                })
+                .await;
                 let mut socket = BufReader::new(socket);
                 let mut line = String::new();
                 socket.read_line(&mut line).await.unwrap();

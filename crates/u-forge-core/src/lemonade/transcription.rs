@@ -32,6 +32,7 @@ use crate::ai::transcription::{TranscriptionProvider, mime_for_filename};
 pub struct LemonadeTranscriptionProvider {
     pub(crate) client: LemonadeHttpClient,
     /// Whisper model identifier, e.g. `"whisper-v3-turbo-FLM"`.
+    pub(super) selection: Option<super::SelectedModel>,
     model: String,
 }
 
@@ -44,6 +45,7 @@ impl LemonadeTranscriptionProvider {
     pub fn new(base_url: &str, model: &str) -> Self {
         Self {
             client: LemonadeHttpClient::new(base_url),
+            selection: None,
             model: model.to_string(),
         }
     }
@@ -51,6 +53,7 @@ impl LemonadeTranscriptionProvider {
     pub fn from_connection(connection: Arc<LemonadeConnection>, model: &str) -> Self {
         Self {
             client: LemonadeHttpClient::from_connection(connection),
+            selection: None,
             model: model.to_string(),
         }
     }
@@ -75,24 +78,33 @@ impl TranscriptionProvider for LemonadeTranscriptionProvider {
             .part("file", part);
 
         let client = self.client.clone();
-        let text = super::stt::speech_request(self.client.connection(), false, async move {
-            let resp: serde_json::Value = client
-                .post_multipart("/audio/transcriptions", form)
-                .await
-                .map_err(|e| anyhow!("Lemonade transcription request failed: {}", e))?;
+        let text = super::stt::speech_request(
+            self.client.connection(),
+            &self.model,
+            self.selection.as_ref(),
+            super::Capability::Transcription,
+            false,
+            async move {
+                let resp: serde_json::Value = client
+                    .post_multipart("/audio/transcriptions", form)
+                    .await
+                    .map_err(|e| anyhow!("Lemonade transcription request failed: {}", e))?;
 
-            // Surface server-side errors as Rust errors.
-            if let Some(err) = resp.get("error") {
-                return Err(anyhow!("Lemonade transcription error: {}", err));
-            }
+                // Surface server-side errors as Rust errors.
+                if let Some(err) = resp.get("error") {
+                    return Err(anyhow!("Lemonade transcription error: {}", err));
+                }
 
-            let text = resp["text"]
-                .as_str()
-                .ok_or_else(|| anyhow!("Missing 'text' field in transcription response: {}", resp))?
-                .trim()
-                .to_string();
-            Ok(text)
-        })
+                let text = resp["text"]
+                    .as_str()
+                    .ok_or_else(|| {
+                        anyhow!("Missing 'text' field in transcription response: {}", resp)
+                    })?
+                    .trim()
+                    .to_string();
+                Ok(text)
+            },
+        )
         .await?;
 
         debug!(
@@ -121,7 +133,11 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
+            use crate::lemonade::model_fixture;
+            let mut socket = model_fixture::accept(&listener, |path| {
+                model_fixture::direct(path, "flm", "transcription")
+            })
+            .await;
             let mut request = Vec::new();
             let mut buffer = [0_u8; 2048];
             let header_end = loop {

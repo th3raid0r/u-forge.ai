@@ -378,6 +378,13 @@ impl LemonadeChatProvider {
     ) -> Result<ChatCompletionResponse> {
         let cancellation = CancellationToken::new();
         let session = self.generation(session, &cancellation).await?;
+        session
+            .check_chat(
+                &self.client,
+                req.model.as_deref().unwrap_or(&self.model),
+                &cancellation,
+            )
+            .await?;
         let provider = self.clone();
         Ok(session
             .request(&cancellation, move |_| async move {
@@ -561,6 +568,13 @@ impl LemonadeChatProvider {
         publisher: StreamPublisher,
     ) -> Result<()> {
         let session = self.generation(session, cancellation).await?;
+        session
+            .check_chat(
+                &self.client,
+                req.model.as_deref().unwrap_or(&self.model),
+                cancellation,
+            )
+            .await?;
         let provider = self.clone();
         session
             .request(cancellation, move |wire| async move {
@@ -918,7 +932,11 @@ mod tests {
             .map(|(delay, bytes)| (delay, bytes.to_vec()))
             .collect();
         let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
+            use crate::lemonade::model_fixture;
+            let mut socket = model_fixture::accept(&listener, |path| {
+                model_fixture::direct(path, "llamacpp", "chat")
+            })
+            .await;
             let mut request = Vec::new();
             let mut buffer = [0_u8; 1024];
             while !request.windows(4).any(|window| window == b"\r\n\r\n") {
