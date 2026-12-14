@@ -125,6 +125,10 @@ pub(crate) const GPU_CPU_TEST_LLM_MODEL: &str = "Gemma-4-E4B-it-GGUF";
 pub(crate) async fn integration_test_url() -> Option<String> {
     match std::env::var("UFORGE_INTEGRATION_TESTS").as_deref() {
         Ok("skip") => {
+            assert!(
+                std::env::var_os("UFORGE_TEST_OFFLINE_LANE").is_none(),
+                "live test in offline lane; update scripts/test-lanes.sh and CI skips"
+            );
             eprintln!("SKIP: UFORGE_INTEGRATION_TESTS=skip");
             None
         }
