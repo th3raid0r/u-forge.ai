@@ -155,6 +155,37 @@ fn details_retains_draft_and_selection_across_tabs(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn relationship_picker_receives_filter_and_keyboard_choice(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let graph = Arc::new(
+        futures::executor::block_on(foundation::world(
+            temp.path(),
+            Some("Terminus"),
+            Some("Terminus"),
+        ))
+        .unwrap(),
+    );
+    let id = graph.find_by_name("npc", foundation::HARDIN).unwrap()[0].id;
+    let (panel, cx) = open_panel(graph, id, cx);
+    click(cx, "choose-located_in");
+    cx.simulate_keystrokes("down");
+    panel.read_with(cx, |p, _| {
+        assert_eq!(p.edge_node_dropdown.as_ref().unwrap().highlighted_idx, 1)
+    });
+    cx.simulate_input("vault");
+    panel.read_with(cx, |p, _| {
+        let dd = p.edge_node_dropdown.as_ref().unwrap();
+        assert_eq!(dd.filter_text, "vault");
+        assert_eq!(dd.highlighted_idx, 0);
+    });
+    cx.simulate_keystrokes("enter");
+    panel.read_with(cx, |p, _| {
+        assert!(p.edge_node_dropdown.is_none());
+        assert_eq!(p.tabs[0].edited_edges[0].to_name, foundation::VAULT);
+    });
+}
+
+#[gpui::test]
 fn defer_resolution_after_removing_confirmed_target(cx: &mut TestAppContext) {
     let temp = TempDir::new().unwrap();
     let graph = Arc::new(
@@ -288,6 +319,65 @@ fn save_and_reopen(
         assert!(!tab.dirty);
     });
     cx.run_until_parked();
+}
+
+#[gpui::test]
+fn invalid_name_keeps_editable_draft_until_corrected(cx: &mut TestAppContext) {
+    let (_temp, panel, cx) = open_bound_service(cx);
+    let field = panel.read_with(cx, |p, _| p.tabs[0].field_entities["name"].clone());
+    cx.update(|window, cx| field.focus_handle(cx).focus(window, cx));
+    cx.simulate_keystrokes("ctrl-a backspace");
+    panel.update(cx, |p, cx| {
+        let result = p.save_active_tab(cx);
+        assert!(result.saved_ids.is_empty());
+        assert!(result.failures[0].message.contains("Enter a name"));
+        assert!(p.tabs[0].dirty);
+        assert_eq!(field.read(cx).value(cx), "");
+    });
+    cx.simulate_input("Directory");
+    panel.update(cx, |p, cx| {
+        assert!(p.tabs[0].save_error.is_none());
+        let id = p.tabs[0].node_id;
+        assert_eq!(p.save_active_tab(cx).saved_ids, [id]);
+        assert_eq!(p.graph.get_object(id).unwrap().unwrap().name, "Directory");
+    });
+}
+
+#[gpui::test]
+fn details_list_commits_once_on_enter_and_ignores_whitespace(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(temp.path()).unwrap());
+    let mut schema = SchemaDefinition::new("imported_schemas".into(), "1".into(), String::new());
+    schema.add_object_type(
+        "Service".into(),
+        ObjectTypeSchema::new("Service".into(), String::new())
+            .with_property("tags".into(), PropertySchema::array(PropertyType::String)),
+    );
+    graph.get_schema_manager().save_schema(&schema).unwrap();
+    let id = graph
+        .add_object(
+            ObjectMetadata::new("Service".into(), "Directory".into())
+                .with_json_property("tags".into(), json!(["old"])),
+        )
+        .unwrap();
+    let (panel, cx) = open_panel(graph, id, cx);
+    for value in ["   ", " new "] {
+        click(cx, "arr-add-tags");
+        let input = panel.read_with(cx, |p, _| p.array_add_field.as_ref().unwrap().1.clone());
+        assert!(
+            cx.update(|window, cx| input.focus_handle(cx).is_focused(window)),
+            "inline list editor was not focused for {value:?}"
+        );
+        cx.simulate_input(value);
+        assert_eq!(input.read_with(cx, |f, cx| f.value(cx)), value);
+        assert!(panel.read_with(cx, |p, _| !p.tabs[0].dirty));
+        cx.simulate_keystrokes("enter");
+        assert!(panel.read_with(cx, |p, _| p.array_add_field.is_none()));
+    }
+    panel.read_with(cx, |p, _| {
+        assert!(p.tabs[0].dirty);
+        assert_eq!(p.tabs[0].edited_values["tags"], json!(["old", "new"]));
+    });
 }
 
 #[gpui::test]

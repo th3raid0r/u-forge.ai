@@ -771,6 +771,7 @@ impl Render for NodeEditorPanel {
                             array_div = array_div.child(
                                 div()
                                     .id(SharedString::from(format!("arr-add-{}", spec.key)))
+                                    .debug_selector(|| format!("arr-add-{}", spec.key))
                                     .flex()
                                     .items_center()
                                     .px(px(6.0))
@@ -788,6 +789,7 @@ impl Render for NodeEditorPanel {
                                             let entity = cx.new(|cx| {
                                                 TextFieldView::new(false, "new item", cx)
                                             });
+                                            window.prevent_default();
                                             entity.read(cx).focus_handle(cx).focus(window, cx);
                                             // Subscribe: on Enter, commit the value.
                                             let sub = cx.subscribe(&entity, {

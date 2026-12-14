@@ -254,6 +254,9 @@ impl Render for TextFieldView {
                 let focus = focus.clone();
                 move |_, window, cx| focus.focus(window, cx)
             })
+            // Base opens its menu on mouse-up. Do not also open a parent
+            // menu (notably ChatPanel's surrounding input area) on press.
+            .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .when(self.picker, |el| {
                 el.capture_action(cx.listener(|_, _: &input::MoveUp, _, cx| {
                     cx.stop_propagation();

@@ -436,10 +436,11 @@ impl Render for MessageBody {
                 }
 
                 // Ctrl+C — copy selection.
-                if key == "c" && ctrl {
-                    if let Some(text) = this.selected_text() {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    }
+                if key == "c"
+                    && ctrl
+                    && let Some(text) = this.selected_text()
+                {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }
             }))
             .child(text_canvas)

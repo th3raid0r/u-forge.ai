@@ -630,6 +630,8 @@ impl NodeEditorPanel {
             field.picker = true;
             field
         });
+        // Do not let the panel take the new filter’s focus on mouse-down.
+        window.prevent_default();
         filter_entity.read(cx).focus_handle(cx).focus(window, cx);
 
         let sub = cx.subscribe(&filter_entity, {
