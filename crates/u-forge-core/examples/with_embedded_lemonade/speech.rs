@@ -49,10 +49,11 @@ fn inventory(catalog: &LemonadeServerCatalog) -> Result<Option<bool>> {
         eprintln!("SKIP FLM speech: no ready FLM backend");
         return Ok(None);
     }
-    let Some(model) = catalog.models.iter().find(|m| m.id == WHISPER) else {
-        eprintln!("SKIP FLM speech: ready backend does not advertise {WHISPER}");
-        return Ok(None);
-    };
+    let model = catalog
+        .models
+        .iter()
+        .find(|m| m.id == WHISPER)
+        .context("ready FLM backend missing required whisper-v3-turbo-FLM registration")?;
     ensure!(
         model.recipe == "flm" && model.supports_transcription(),
         "{WHISPER} is not standalone FLM transcription"
@@ -223,11 +224,10 @@ mod tests {
     async fn unavailable_is_optional_but_failed_discovery_is_not() {
         let mut c = catalog(false);
         c.models.clear();
-        assert_eq!(
+        assert!(
             ensure_weights(async || Ok(c.clone()), async || panic!())
                 .await
-                .unwrap(),
-            "unsupported"
+                .is_err()
         );
         c = catalog(true);
         c.backends.clear();
