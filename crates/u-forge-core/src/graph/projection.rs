@@ -199,7 +199,12 @@ impl KnowledgeGraphStorage {
         }
     }
 
-    fn project_page(&self, pending: &[ObjectId], token: &CancellationToken) -> Result<usize> {
+    pub(crate) fn project_page(
+        &self,
+        pending: &[ObjectId],
+        token: &CancellationToken,
+    ) -> Result<usize> {
+        ensure!(pending.len() <= PAGE, "Oversized projection page");
         let mut plans = Vec::with_capacity(pending.len());
         for id in pending {
             token.check_cancelled()?;

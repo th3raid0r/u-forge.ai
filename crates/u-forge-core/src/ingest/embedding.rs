@@ -531,19 +531,17 @@ pub async fn embed_all_chunks_with_cancellation(
             })
         }
         Ok(vecs) => {
-            let embeddings = chunks_to_embed
-                .into_iter()
-                .zip(vecs)
-                .map(|(chunk, vec)| (chunk.id, vec))
-                .collect::<Vec<_>>();
             cancellation.check_cancelled()?;
+            anyhow::ensure!(vecs.len() == total, "Incomplete embedding batch");
             let result = graph.storage.publish_backfill_embeddings(
                 &access,
-                embeddings
+                chunks_to_embed
                     .iter()
-                    .map(|(id, vector)| (*id, vector.as_slice())),
+                    .zip(&vecs)
+                    .map(|(chunk, vector)| (chunk.id, vector.as_slice())),
                 Some(&cancellation),
                 complete_standard.as_ref(),
+                &chunks_to_embed,
             );
             let (stored, skipped) = match result {
                 Ok(()) => (total, 0),
@@ -880,7 +878,7 @@ mod tests {
         assert_eq!(
             graph
                 .storage
-                .project_pending_chunks(&CancellationToken::new())
+                .project_page(&[node], &CancellationToken::new())
                 .unwrap(),
             1
         );

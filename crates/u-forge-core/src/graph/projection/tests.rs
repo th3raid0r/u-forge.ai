@@ -215,3 +215,33 @@ fn changing_authored_text_retires_both_vectors_but_not_the_row() -> Result<()> {
     assert_eq!(storage.search_chunks_fts("Newtown", 1)?[0].0, chunk.id);
     Ok(())
 }
+
+#[test]
+fn interrupted_bulk_projection_keeps_only_unpublished_pages_pending() -> Result<()> {
+    let root = tempdir()?;
+    let storage = KnowledgeGraphStorage::new(root.path())?;
+    let rows: Vec<_> = (0..PAGE * 3 + 1)
+        .map(|i| ObjectBuilder::location(format!("Harbor{i}")).build())
+        .collect();
+    storage.upsert_nodes(&rows)?;
+    storage.conn.lock().execute_batch(&format!(
+        "CREATE TEMP TRIGGER interrupt_page BEFORE INSERT ON chunks
+         WHEN (SELECT count(*) FROM chunks) = {}
+         BEGIN SELECT RAISE(ABORT,'interrupted'); END;",
+        PAGE + 1
+    ))?;
+    let token = CancellationToken::new();
+    assert!(
+        storage
+            .project_pending_chunks(&token)
+            .unwrap_err()
+            .to_string()
+            .contains("interrupted")
+    );
+    assert_eq!(storage.get_stats()?.chunk_count, PAGE);
+    drop(storage);
+    let storage = KnowledgeGraphStorage::new(root.path())?;
+    assert_eq!(storage.project_pending_chunks(&token)?, rows.len() - PAGE);
+    assert_eq!(storage.get_stats()?.chunk_count, rows.len());
+    Ok(())
+}
