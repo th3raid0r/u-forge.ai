@@ -876,7 +876,7 @@ mod tests {
         let current = graph.get_object(node).unwrap().unwrap();
         let mut previous = current.clone();
         previous.name = old_name.into();
-        graph.storage.write_import_nodes(&[previous], true).unwrap();
+        graph.storage.upsert_nodes(&[previous]).unwrap();
         assert_eq!(
             graph
                 .storage

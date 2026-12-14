@@ -84,9 +84,7 @@ async fn legacy_rechunk_reuses_offline_slots_and_never_claims_even_exact_matches
     assert_mapped("chunks_vec_hq")?;
 
     node.name = "Summergate".into();
-    graph
-        .storage
-        .write_import_nodes(std::slice::from_ref(&node), true)?;
+    graph.storage.upsert_nodes(std::slice::from_ref(&node))?;
     let access = graph.storage.prepare_rechunk(
         node.id,
         standard.embedding_space().unwrap(),

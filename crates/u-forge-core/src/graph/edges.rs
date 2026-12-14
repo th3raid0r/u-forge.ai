@@ -10,7 +10,7 @@ use crate::{Edge, KnowledgeGraph, ObjectId};
 impl KnowledgeGraph {
     /// Standalone edges and the import edge phase must not race a retype or
     /// validate against an old cache after a second connection changed rules.
-    pub(crate) fn write_validated_edges(&self, edges: &[Edge], index: bool) -> Result<()> {
+    pub(crate) fn write_validated_edges(&self, edges: &[Edge]) -> Result<()> {
         let ontology = self.ontology();
         let mut conn = self.storage.conn.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -21,10 +21,6 @@ impl KnowledgeGraph {
             self.schema_manager
                 .validate_edge_strict(&ontology, edge, &source, &target)?;
             KnowledgeGraphStorage::upsert_edge_on(&tx, edge)?;
-            if index {
-                mark_import_index(&tx, edge.from)?;
-                mark_import_index(&tx, edge.to)?;
-            }
         }
         tx.commit().context("Failed to commit validated edges")
     }

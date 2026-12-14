@@ -1,4 +1,4 @@
-//! Shared lexical projection for durable import work and optional enrichment.
+//! Shared lexical projection for durable graph work and optional enrichment.
 //! Only this writer assigns slots. Kind and text are never proof of ownership.
 
 use std::collections::HashSet;
@@ -140,23 +140,68 @@ impl Projection {
     }
 }
 
+// Bound both retained plans and each write transaction. Never attempt a
+// partial fan-out on the Details thread (the hub itself may be expensive).
+const PAGE: usize = 32;
+const INLINE: usize = 8;
+
+impl crate::KnowledgeGraph {
+    /// Replay committed edits offline, including interrupted imports. The
+    /// return value counts new chunks, not tickets (unchanged slots are free).
+    pub fn refresh_search(&self, token: &CancellationToken) -> Result<usize> {
+        self.storage.project_pending_chunks(token)
+    }
+
+    /// After Save, publish small edits inline. Some contains the refreshed
+    /// objects as optional semantic priority hints. None means committed but
+    /// pending: run refresh_search off the foreground thread. An error here
+    /// is also retryable and never means that the edit itself failed.
+    pub fn refresh_search_after_save(&self) -> Result<Option<Vec<ObjectId>>> {
+        let ids = self.storage.pending_page("", INLINE + 1)?;
+        if ids.len() > INLINE {
+            return Ok(None);
+        }
+        self.storage.project_page(&ids, &CancellationToken::new())?;
+        Ok(self.storage.pending_page("", 1)?.is_empty().then_some(ids))
+    }
+}
+
 impl KnowledgeGraphStorage {
-    /// Finish only work journaled by committed imports, including interrupted ones.
+    fn pending_page(&self, after: &str, limit: usize) -> Result<Vec<ObjectId>> {
+        let conn = self.conn.lock();
+        conn.prepare_cached(
+            "SELECT object_id FROM pending_import_index
+            WHERE object_id > ?1 ORDER BY object_id LIMIT ?2",
+        )?
+        .query_map(params![after, limit as i64], |r| r.get::<_, String>(0))?
+        .map(|id| Ok(ObjectId::parse_str(&id?)?))
+        .collect()
+    }
+
     pub(crate) fn project_pending_chunks(&self, token: &CancellationToken) -> Result<usize> {
-        token.check_cancelled()?;
-        let pending = {
-            let conn = self.conn.lock();
-            conn.prepare("SELECT object_id FROM pending_import_index")?
-                .query_map([], |r| r.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?
-        };
+        // Keyset traversal: a concurrent edit cannot cause us to spin retrying
+        // a hot object. Superseding tickets remain for the next pass.
+        let mut after = String::new();
+        let mut written = 0;
+        loop {
+            token.check_cancelled()?;
+            let ids = self.pending_page(&after, PAGE)?;
+            let Some(last) = ids.last() else {
+                return Ok(written);
+            };
+            after = last.to_string();
+            written += self.project_page(&ids, token)?;
+        }
+    }
+
+    fn project_page(&self, pending: &[ObjectId], token: &CancellationToken) -> Result<usize> {
         let mut plans = Vec::with_capacity(pending.len());
         for id in pending {
             token.check_cancelled()?;
             let source = {
                 let mut conn = self.conn.lock();
                 let tx = conn.transaction()?;
-                ProjectionSource::read(&tx, ObjectId::parse_str(&id)?)?
+                ProjectionSource::read(&tx, *id)?
             };
             if let Some(source) = source.filter(|s| s.ticket.is_some()) {
                 plans.push(source.plan(ChunkType::Imported)?);

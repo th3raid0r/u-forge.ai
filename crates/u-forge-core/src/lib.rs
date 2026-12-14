@@ -211,10 +211,10 @@ impl KnowledgeGraph {
 
     #[cfg(test)]
     pub(crate) fn add_objects(&self, metadata: Vec<ObjectMetadata>) -> Result<()> {
-        self.import_objects(metadata, false)
+        self.import_objects(metadata)
     }
 
-    fn import_objects(&self, metadata: Vec<ObjectMetadata>, index: bool) -> Result<()> {
+    fn import_objects(&self, metadata: Vec<ObjectMetadata>) -> Result<()> {
         for node in &metadata {
             self.schema_manager.validate_object_cached_strict(node)?;
         }
@@ -227,7 +227,7 @@ impl KnowledgeGraph {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        self.storage.write_import_nodes(&metadata, index)?;
+        self.storage.upsert_nodes(&metadata)?;
         for change in changes {
             self.emit_change(change);
         }
@@ -298,8 +298,8 @@ impl KnowledgeGraph {
         self.upsert_edge_validated(Edge::new(from, to, EdgeType::new(edge_type)))
     }
 
-    fn import_edges(&self, edges: Vec<Edge>, index: bool) -> Result<()> {
-        self.write_validated_edges(&edges, index)?;
+    fn import_edges(&self, edges: Vec<Edge>) -> Result<()> {
+        self.write_validated_edges(&edges)?;
         for edge in edges {
             self.emit_change(GraphChange::EdgeUpserted(edge));
         }
@@ -331,7 +331,7 @@ impl KnowledgeGraph {
     }
 
     fn upsert_edge_validated(&self, edge: Edge) -> Result<()> {
-        self.write_validated_edges(std::slice::from_ref(&edge), false)?;
+        self.write_validated_edges(std::slice::from_ref(&edge))?;
         self.emit_change(GraphChange::EdgeUpserted(edge));
         Ok(())
     }

@@ -472,7 +472,7 @@ fn stale_standalone_writes_cannot_undo_the_ontology_guard() -> anyhow::Result<()
     );
     assert!(
         graph
-            .import_edges(vec![edge(old.from, "depends_on", old.from)], true)
+            .import_edges(vec![edge(old.from, "depends_on", old.from)])
             .is_err()
     );
     assert_eq!(other.get_all_edges()?, [old]);
