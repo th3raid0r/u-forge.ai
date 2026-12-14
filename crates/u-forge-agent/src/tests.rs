@@ -1,6 +1,52 @@
+#[path = "../../u-forge-core/tests/support/foundation.rs"]
+mod foundation;
 mod ordinary;
 #[path = "../../u-forge-core/tests/support/pairs.rs"]
 mod pairs;
+
+#[tokio::test]
+async fn assistant_cites_renamed_foundation_target_not_the_title() -> anyhow::Result<()> {
+    use u_forge_core::{Edge, EdgeEdit, EdgeType};
+    let temp = TempDir::new()?;
+    let graph = foundation::world(temp.path(), Some("Terminus"), Some("Terminus")).await?;
+    let id = graph.find_by_name("npc", foundation::HARDIN)?[0].id;
+    let mut vault = graph.find_by_name("location", foundation::VAULT)?.remove(0);
+    let before = graph.get_relationships(id)?.remove(0);
+    let mut edit = graph.begin_patch(id)?;
+    edit.edges.push(EdgeEdit::Remove((&before).into()));
+    edit.edges.push(EdgeEdit::Put(Edge::new(
+        id,
+        vault.id,
+        EdgeType::new("located_in"),
+    )));
+    edit.confirm_field("located_in", Some(vault.id));
+    graph.commit_edit(&edit, &CancellationToken::new())?;
+    vault.name = "Chroniclevault".into();
+    graph.update_object(vault.clone())?;
+    drop(graph);
+    let graph = Arc::new(KnowledgeGraph::new(temp.path())?);
+    graph.refresh_search(&CancellationToken::new())?;
+    let tool = super::tools::FtsSearchTool::new(graph);
+    let hits = tool
+        .call(&mut ToolContext::new(), json!({"query":"Chroniclevault"}))
+        .await?;
+    assert!(
+        hits.contains("Chunk:")
+            && hits.contains(&format!("/relationships/located_in/{id}/{}", vault.id))
+            && hits.contains("Mayor Salvor Hardin located_in Chroniclevault"),
+        "{hits}"
+    );
+    assert!(!hits.contains(&format!("/relationships/located_in/{id}/{}", before.to)));
+    let title = tool
+        .call(&mut ToolContext::new(), json!({"query":"Terminus"}))
+        .await?;
+    assert!(
+        title.contains("Mayor of Terminus")
+            && !title.contains("Mayor Salvor Hardin located_in Terminus"),
+        "{title}"
+    );
+    Ok(())
+}
 
 #[tokio::test]
 async fn directed_id_fields_use_real_tools_and_cited_edges() -> anyhow::Result<()> {

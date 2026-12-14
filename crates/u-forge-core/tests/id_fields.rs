@@ -108,6 +108,26 @@ async fn directed_pairs_import_writes_and_revision_recovery() -> Result<()> {
     let file = dir.join("edges.jsonl");
     fs::write(
         &file,
+        [bell, second]
+            .into_iter()
+            .map(|to| {
+                json!({"entitytype":"edge","from":oath,"to":to,"edgeType":"binds"}).to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )?;
+    let mut contested = u_forge_core::DataIngestion::new(&graph);
+    contested.import_json_data(&file).await?;
+    assert_eq!(contested.get_stats().edge_records_skipped, 2);
+    assert!(graph.get_relationships(oath)?.is_empty());
+    let report = fs::read_to_string(contested.get_stats().diagnostics_path.as_ref().unwrap())?;
+    assert!(
+        report.contains("single_target_conflict")
+            && report.contains(&bell.to_string())
+            && report.contains(&second.to_string())
+    );
+    fs::write(
+        &file,
         [(oath, door), (seal, bell), (oath, bell), (seal, door)]
             .into_iter()
             .map(|(from, to)| {

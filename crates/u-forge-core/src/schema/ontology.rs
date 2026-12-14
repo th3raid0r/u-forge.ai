@@ -20,10 +20,10 @@ pub struct IdField {
 impl IdField {
     /// Literal matches are suggestions only. Import identity resolution stays
     /// separate; even a single matching name never authorizes a write.
-    pub fn review<'a>(
+    pub fn review(
         &self,
         text: Option<&str>,
-        targets: &[(crate::ObjectId, &'a str)],
+        targets: &[(crate::ObjectId, &str)],
         candidates: impl Iterator<Item = crate::ObjectId>,
     ) -> String {
         let mut candidates: Vec<_> = candidates.map(|id| id.to_string()).collect();
@@ -62,6 +62,10 @@ impl IdField {
 }
 
 impl Selected<'_, EdgeTypeSchema> {
+    pub(crate) fn single_target(&self, source: &str) -> bool {
+        self.pairs.iter().any(|p| p.source == source && p.single)
+    }
+
     pub(crate) fn endpoint_errors(
         &self,
         source: &str,
@@ -357,10 +361,7 @@ impl EffectiveOntology {
         peers: impl Iterator<Item = &'a crate::Edge>,
     ) -> Result<()> {
         let label = edge.edge_type.as_str();
-        if self
-            .edge(label)
-            .is_some_and(|s| s.pairs.iter().any(|p| p.source == source && p.single))
-        {
+        if self.edge(label).is_some_and(|s| s.single_target(source)) {
             for other in peers {
                 anyhow::ensure!(
                     other.from != edge.from
