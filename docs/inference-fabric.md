@@ -207,8 +207,12 @@ loads/first results are reported separately, not counted as cheap warm work.
   Inspect per-operation and end-to-end violations of **25 ms / 50 ms** and the
   worst observed stall. Do not widen the product targets to admit a workload.
 - Verify all models resident before/after warm runs with unchanged backend
-  listener socket identities and no chat profile reload. The Linux socket inode
-  detects a worker replacement even on the same port. The fixture directly
+  listener socket identities and no chat profile reload. For paired searches,
+  schema 6 adds `matched_residency`: both trials must start with identical
+  reported devices and listeners, and retain their listeners through each
+  run. A worker restart during cooldown on the same port
+  changes its Linux socket inode and invalidates the pair. Older records
+  without this flag do not establish cross-trial continuity. The fixture directly
   records app-initiated profile reloads, but boundary snapshots do not count
   every lifecycle event. Corroborate
   uninterrupted residency with backend lifecycle logs/traces when using the
@@ -219,7 +223,7 @@ loads/first results are reported separately, not counted as cheap warm work.
 The stdout schema is versioned in its `manifest` record. `backfill`,
 `chat_search_cold`, and `chat_search_pair` records are independent observations
 keyed by repetition and scenario. Skipped/failed records carry a reason. Schema
-5 retains schema 2's route-specific embedding preflight failures by stable reason and
+6 retains schema 2's route-specific embedding preflight failures by stable reason and
 route key (the requested profile is in `manifest.models`); a failed shared
 queue layout refers to the full set of scenario routes. Raw runtime errors stay
 on stderr. Preflight checks the loaded embedding provider and its verified
