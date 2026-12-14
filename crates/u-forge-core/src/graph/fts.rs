@@ -206,16 +206,8 @@ impl KnowledgeGraphStorage {
         // Batch results may arrive after a public in-place edit (same UUID)
         // or a graph commit whose old generated slot still awaits projection.
         if !inputs.is_empty() {
-            anyhow::ensure!(
-                !super::projection::needs_upgrade(&tx)?,
-                "Refresh offline search before embedding legacy projections"
-            );
-            let mut current = tx.prepare_cached(
-                "SELECT 1 FROM chunks c WHERE c.id = ?1 AND c.content = ?2
-                 AND (c.projection_slot IS NULL OR NOT EXISTS (
-                    SELECT 1 FROM pending_import_index WHERE object_id = c.object_id
-                 ))",
-            )?;
+            let mut current =
+                tx.prepare_cached("SELECT 1 FROM chunks WHERE id = ?1 AND content = ?2")?;
             for input in inputs {
                 if let Some(token) = cancellation {
                     token.check_cancelled()?;
@@ -317,6 +309,14 @@ impl KnowledgeGraphStorage {
                 );
             }
         }
+        // Every vector producer (including standard rebuild and direct puts)
+        // shares the same final fence. Authored rows are revision-independent.
+        let mut revision_checked = false;
+        let mut target = tx.prepare_cached(
+            "SELECT c.rowid, c.projection_slot IS NOT NULL, p.object_id IS NOT NULL
+             FROM chunks c LEFT JOIN pending_import_index p ON p.object_id = c.object_id
+             WHERE c.id = ?1",
+        )?;
         for (chunk_id, embedding) in rows {
             if let Some(token) = cancellation {
                 token.check_cancelled()?;
@@ -329,18 +329,26 @@ impl KnowledgeGraphStorage {
                     embedding.len()
                 ));
             }
-            let rowid: i64 = tx
-                .query_row(
-                    "SELECT rowid FROM chunks WHERE id = ?1",
-                    [chunk_id.hyphenated().to_string()],
-                    |row| row.get(0),
-                )
+            let (rowid, generated, pending): (i64, bool, bool) = target
+                .query_row([chunk_id.hyphenated().to_string()], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })
                 .with_context(|| {
                     format!(
                         "{}: chunk '{chunk_id}' not found in chunks table",
                         lane.upsert_operation()
                     )
                 })?;
+            if generated {
+                anyhow::ensure!(!pending, "Embedding input superseded");
+                if !revision_checked {
+                    anyhow::ensure!(
+                        !super::projection::needs_upgrade(tx)?,
+                        "Refresh offline search before embedding legacy projections"
+                    );
+                    revision_checked = true;
+                }
+            }
             if lane == VectorLane::HighQuality
                 && tx
                     .query_row(

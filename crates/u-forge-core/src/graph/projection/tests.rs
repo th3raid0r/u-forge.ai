@@ -97,6 +97,50 @@ fn nested_and_relationship_evidence_replays_only_owned_documents() -> Result<()>
 }
 
 #[test]
+fn vector_sink_rejects_superseded_generated_rows_without_blocking_authored_text() -> Result<()> {
+    let root = tempdir()?;
+    let storage = KnowledgeGraphStorage::new_with_embedding_dimensions(root.path(), 4, 8)?;
+    let node = ObjectBuilder::location("Harbor".into()).build();
+    storage.upsert_node(node.clone())?;
+    let token = CancellationToken::new();
+    storage.project_pending_chunks(&token)?;
+    let generated = storage.get_chunks_for_node(node.id)?[0].id;
+    let authored = TextChunk::new(node.id, "Note".into(), ChunkType::UserNote);
+    storage.upsert_chunk(authored.clone())?;
+    let standard = EmbeddingSpace::fixture("standard", 4);
+    let hq = EmbeddingSpace::fixture("hq", 8);
+    storage.upsert_chunk_embedding(&standard, generated, &[1.; 4])?;
+    storage.upsert_node(node)?;
+    assert!(
+        storage
+            .upsert_chunk_embedding_hq(&hq, generated, &[1.; 8])
+            .is_err()
+    );
+    storage.project_pending_chunks(&token)?;
+    storage.conn.lock().execute(
+        "UPDATE schema_metadata SET value='future' WHERE key='search_projection'",
+        [],
+    )?;
+    assert!(
+        storage
+            .upsert_chunk_embedding(&standard, generated, &[2.; 4])
+            .is_err()
+    );
+    assert!(
+        storage
+            .upsert_chunk_embedding_hq(&hq, generated, &[1.; 8])
+            .is_err()
+    );
+    storage.upsert_chunk_embedding(&standard, authored.id, &[1.; 4])?;
+    storage.upsert_chunk_embedding_hq(&hq, authored.id, &[1.; 8])?;
+    assert_eq!(
+        storage.search_chunks_semantic_hq(&hq, &[1.; 8], 5)?[0].0,
+        authored.id
+    );
+    Ok(())
+}
+
+#[test]
 fn legacy_projection_upgrade_is_offline_and_unknown_revisions_block_publication() -> Result<()> {
     let root = tempdir()?;
     let graph = crate::KnowledgeGraph::new(root.path())?;

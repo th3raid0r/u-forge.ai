@@ -865,12 +865,13 @@ mod tests {
     }
 
     // Deletion tests must exercise a genuinely owned previous projection,
-    // not misclassify a public Description as disposable.
+    // not misclassify a public Description as disposable. Seed both lanes
+    // before restoring current metadata: a pending edit fences vector writes.
     fn previous_projection(
         graph: &KnowledgeGraph,
         node: crate::ObjectId,
         old_name: &str,
-    ) -> crate::ChunkId {
+    ) -> (crate::ChunkId, crate::ObjectMetadata) {
         let current = graph.get_object(node).unwrap().unwrap();
         let mut previous = current.clone();
         previous.name = old_name.into();
@@ -882,8 +883,7 @@ mod tests {
                 .unwrap(),
             1
         );
-        graph.storage.upsert_node(current).unwrap();
-        graph.get_text_chunks(node).unwrap()[0].id
+        (graph.get_text_chunks(node).unwrap()[0].id, current)
     }
 
     fn counting_queue(provider: &Arc<CountingEmbeddingProvider>) -> InferenceQueue {
@@ -1468,7 +1468,7 @@ mod tests {
             let protected_chunk = graph
                 .add_text_chunk(protected, "Originalreef".into(), ChunkType::Description)
                 .unwrap()[0];
-            let unrelated_chunk = previous_projection(&graph, unrelated, "Oldcairn");
+            let (unrelated_chunk, current) = previous_projection(&graph, unrelated, "Oldcairn");
             let queue = make_embed_queue();
             let hq = make_embed_queue_with_dimensions(HIGH_QUALITY_EMBEDDING_DIMENSIONS);
             let standard_space = queue.embedding_space().unwrap();
@@ -1485,6 +1485,7 @@ mod tests {
                 .storage
                 .upsert_chunk_embedding_hq(&old_hq, protected_chunk, &hq_vector)
                 .unwrap();
+            graph.storage.upsert_node(current).unwrap();
             if legacy {
                 rusqlite::Connection::open(tmp.path().join("knowledge.db"))
                     .unwrap()
@@ -1553,7 +1554,7 @@ mod tests {
             graph
                 .connect_objects_str(neighbor, node, "overlooks")
                 .unwrap();
-            let old = previous_projection(&graph, node, "Original reef");
+            let (old, current) = previous_projection(&graph, node, "Original reef");
             let started = Arc::new(Semaphore::new(0));
             let release = Arc::new(Semaphore::new(0));
             let make_queue = |started, release| {
@@ -1575,6 +1576,7 @@ mod tests {
             let space = queue.embedding_space().unwrap();
             let vector = vec![1.0; EMBEDDING_DIMENSIONS];
             graph.upsert_chunk_embedding(space, old, &vector).unwrap();
+            graph.storage.upsert_node(current).unwrap();
 
             let change_source = async {
                 tokio::time::timeout(std::time::Duration::from_secs(2), started.acquire())
@@ -1790,7 +1792,7 @@ mod tests {
         let node = ObjectBuilder::location("Current harbor".into())
             .add_to_graph(&graph)
             .unwrap();
-        let old = previous_projection(&graph, node, "Original reef");
+        let (old, current) = previous_projection(&graph, node, "Original reef");
         let queue = make_embed_queue();
         let hq = make_embed_queue_with_dimensions(HIGH_QUALITY_EMBEDDING_DIMENSIONS);
         graph
@@ -1808,6 +1810,7 @@ mod tests {
                 &vec![1.0; HIGH_QUALITY_EMBEDDING_DIMENSIONS],
             )
             .unwrap();
+        graph.storage.upsert_node(current).unwrap();
         assert_eq!(
             rechunk_and_embed(&graph, &queue, Some(&hq), node)
                 .await
