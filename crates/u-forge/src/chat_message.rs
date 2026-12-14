@@ -459,3 +459,38 @@ impl Render for ChatMessageView {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::theme::UiTheme;
+    use gpui::Focusable;
+
+    #[gpui::test]
+    fn streaming_keeps_read_only_selection_and_copy(cx: &mut gpui::TestAppContext) {
+        cx.update(UiTheme::init);
+        let (message, cx) = cx.add_window_view(|_, cx| {
+            ChatMessageView::new_text(ChatMessageRole::Assistant, "Café 🧙".into(), cx)
+        });
+        cx.update(|window, cx| {
+            message
+                .read(cx)
+                .body
+                .as_ref()
+                .unwrap()
+                .focus_handle(cx)
+                .focus(window, cx);
+        });
+        cx.simulate_keystrokes("ctrl-a");
+        message.update(cx, |message, cx| message.append_text(" continued", cx));
+        cx.simulate_keystrokes("ctrl-c");
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some("Café 🧙")
+        );
+        message.read_with(cx, |message, cx| {
+            assert_eq!(message.copy_text_for_context(cx), "Café 🧙");
+            assert_eq!(message.text(), "Café 🧙 continued");
+        });
+    }
+}

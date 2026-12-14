@@ -1,0 +1,55 @@
+use super::*;
+use crate::selection_model::SelectionModel;
+use gpui::EntityInputHandler;
+use parking_lot::RwLock;
+use std::sync::Arc;
+use u_forge_core::KnowledgeGraph;
+
+#[gpui::test]
+fn search_edits_compose_and_submit_only_on_enter(cx: &mut gpui::TestAppContext) {
+    cx.update(UiTheme::init);
+    let dir = tempfile::tempdir().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+    let snapshot = Arc::new(RwLock::new(
+        u_forge_graph_view::build_snapshot(&graph).unwrap(),
+    ));
+    let selection = cx.new(|_| SelectionModel::new(snapshot));
+    let runtime = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let (panel, cx) = cx.add_window_view(|_, cx| {
+        let mut panel = SearchPanel::new(selection, graph, Default::default(), runtime, cx);
+        panel.managed_demand = true;
+        panel
+    });
+    let state = panel.read_with(cx, |p, _| p.query_field.as_ref().unwrap().state.clone());
+    state.update_in(cx, |state, window, cx| state.focus(window, cx));
+    cx.run_until_parked();
+    let mut events = cx.events::<InputEvent, _>(&state);
+    panel.update_in(cx, |panel, window, cx| {
+        panel
+            .query_field(window, cx)
+            .set_value("e\u{301}🧙", window, cx);
+    });
+    cx.run_until_parked();
+    assert!(
+        events.try_recv().is_err(),
+        "silent assignment emitted an event"
+    );
+    cx.simulate_keystrokes("left backspace");
+    assert_eq!(state.read_with(cx, |s, _| s.value().to_string()), "🧙");
+    cx.simulate_input("A");
+    cx.simulate_keystrokes("ctrl-a ctrl-c backspace ctrl-v");
+    assert_eq!(state.read_with(cx, |s, _| s.value().to_string()), "A🧙");
+    state.update_in(cx, |s, window, cx| {
+        s.replace_and_mark_text_in_range(None, "に", Some(1..1), window, cx);
+        assert_eq!(s.marked_text_range(window, cx), Some(3..4));
+        s.replace_text_in_range(None, "日", window, cx);
+        assert_eq!(s.marked_text_range(window, cx), None);
+    });
+    assert!(panel.read_with(cx, |p, _| p.pending_query.is_none()));
+    cx.simulate_keystrokes("enter");
+    panel.read_with(cx, |p, _| {
+        assert_eq!(p.pending_query.as_ref().unwrap().0, "A🧙日")
+    });
+    cx.simulate_keystrokes("ctrl-a backspace enter");
+    assert!(panel.read_with(cx, |p, _| p.pending_query.is_none() && !p.searching));
+}

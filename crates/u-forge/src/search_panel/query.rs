@@ -13,6 +13,9 @@ use crate::ui::{
     theme::UiTheme,
 };
 
+#[cfg(test)]
+mod tests;
+
 pub(super) struct QueryField {
     state: Entity<InputState>,
     _events: Subscription,
