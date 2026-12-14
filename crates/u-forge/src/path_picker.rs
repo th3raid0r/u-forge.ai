@@ -5,7 +5,7 @@ use gpui::{
     MouseDownEvent, Task, Window, deferred, div, prelude::*, px, rgb, rgba,
 };
 
-use crate::text_field::TextFieldView;
+use crate::editable::TextFieldView;
 use crate::ui::components::Tooltip;
 use crate::ui::icons::{Icon, IconName, IconSize};
 use crate::ui::theme::UiTheme;
@@ -119,7 +119,7 @@ impl PathPickerModal {
 
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.invalidate_browse();
-        let path = PathBuf::from(self.path_field.read(cx).content.clone());
+        let path = PathBuf::from(self.path_field.read(cx).value(cx).to_string());
         self.return_focus.focus(window, cx);
         cx.emit(PathConfirmed(path));
     }
