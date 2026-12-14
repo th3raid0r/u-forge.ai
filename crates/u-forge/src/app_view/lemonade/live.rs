@@ -3,18 +3,13 @@
 use super::*;
 
 pub(in crate::app_view) fn profile_changed(old: &AppConfig, new: &AppConfig) -> bool {
-    old.chat.routing_preference != new.chat.routing_preference
-        || old.chat.preferred_device != new.chat.preferred_device
-        || old.chat.reasoning_control != new.chat.reasoning_control
-        || old.chat.cpu != new.chat.cpu
-        || old.chat.npu != new.chat.npu
-        || old.chat.gpu != new.chat.gpu
-        || old.chat.rerank != new.chat.rerank
-        || old.models.default_gpu_runtime != new.models.default_gpu_runtime
-        || old.embedding.standard != new.embedding.standard
-        || old.embedding.high_quality != new.embedding.high_quality
-        || old.embedding.high_quality_embedding != new.embedding.high_quality_embedding
-        || old.reranking != new.reranking
+    use u_forge_core::config::BackendProfile;
+
+    // The inactive draft and managed server capacity never enter a live handoff.
+    let mut previous = BackendProfile::capture(old);
+    let requested = BackendProfile::capture(new);
+    previous.max_loaded_models = requested.max_loaded_models;
+    old.chat.mode() != new.chat.mode() || previous != requested
 }
 
 impl AppView {
