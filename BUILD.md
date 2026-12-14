@@ -73,6 +73,22 @@ either network access or a cached copy of the pinned runtime. Keep the default
 serial execution for the shared runtime; a focused Cargo test does not replace
 this full gate after substantial code changes.
 
+On a ready FLM backend advertising standalone `whisper-v3-turbo-FLM`,
+`make test` requires the real single- and two-worker speech fixtures. If missing,
+the owned runner downloads just those weights through Lemonade into the app's
+normal XDG cache before the suite. It never installs a backend, retries an
+existing job, or uses an external server. The 15-minute preparation fails on
+download errors or unconfirmed weights: check Lemonade Downloads before
+retrying. Fresh discovery must report `downloaded=true`; residency is separate
+and preloading is unnecessary. Use `RUST_TEST_NOCAPTURE=1 make test V=1` to
+see the synthetic WAV result counts (not transcript content).
+
+Without a ready backend or advertised Whisper the runner reports why FLM
+coverage is unavailable. Other recipes such as whispercpp still need cached
+standalone weights for optional coverage. `make test-flm-preparation` checks
+the preparation policy and speech selection offline without launching a server.
+Neither desktop startup nor graph-only CI invokes this test preparation.
+
 CI uses the graph-only path:
 
 ```bash
