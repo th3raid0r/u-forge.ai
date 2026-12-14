@@ -383,9 +383,9 @@ impl KnowledgeGraphStorage {
         self.check_lane_space(conn, access.lane, &access.space)
     }
 
-    /// The existing explicit same-width reset flow. Reserve the replacement
-    /// identity and fence off in-flight work, including work for the same space.
-    /// This does not rebuild the index or change its width.
+    /// Construct historical partial-reset fixtures without exposing a
+    /// production clear-before-inference path.
+    #[cfg(test)]
     pub fn reset_embedding_space(
         &self,
         target: EmbeddingTarget,

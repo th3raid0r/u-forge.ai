@@ -491,8 +491,8 @@ impl KnowledgeGraph {
                 .is_some_and(|old| old.legacy_cpu_gemma()))
     }
 
-    /// Explicitly clear one regenerable lane and reserve its replacement identity.
-    /// Nodes, chunks, and FTS content are kept. Dimensions cannot be changed here.
+    /// Fixture for historical partial resets. Production repair never clears first.
+    #[cfg(test)]
     pub fn reset_embedding_space(
         &self,
         target: EmbeddingTarget,
