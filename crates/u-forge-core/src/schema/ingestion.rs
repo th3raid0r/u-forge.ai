@@ -97,6 +97,10 @@ impl SchemaIngestion {
         let content = fs::read_to_string(&file_path)
             .with_context(|| format!("Failed to read file: {:?}", file_path.as_ref()))?;
 
+        // Serde also accepts positional arrays for structs. Require named fields.
+        if !content.trim_start().starts_with('{') {
+            bail!("Schema file root must be a JSON object");
+        }
         let schema: JsonSchemaFile = serde_json::from_str(&content)
             .with_context(|| format!("Failed to parse JSON in file: {:?}", file_path.as_ref()))?;
         if schema.name.is_empty() {

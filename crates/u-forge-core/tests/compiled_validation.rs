@@ -85,6 +85,46 @@ async fn currency_import_keeps_string_quantity_and_accounts_for_dropped_tags() {
     assert!(graph.validate_object(&nodes[0]).await.unwrap().valid);
 }
 
+#[tokio::test]
+async fn positional_schema_array_cannot_replace_required_currency_quantity() {
+    let temp = TempDir::new().unwrap();
+    let graph = KnowledgeGraph::new(temp.path()).unwrap();
+    let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("a.schema.json"),
+        r#"{"name":"add_currency","properties":{"quantity":{"type":"string","required":true}}}"#,
+    )
+    .unwrap();
+    let schema =
+        SchemaIngestion::load_schemas_from_directory(dir.path(), "imported_schemas", "1.0.0")
+            .unwrap();
+    let manager = graph.get_schema_manager();
+    manager.save_schema(&schema).unwrap();
+    let prior = graph.ontology();
+
+    std::fs::write(
+        dir.path().join("z.schema.json"),
+        r#"["add_currency","Currency",{},false]"#,
+    )
+    .unwrap();
+    let data = dir.path().join("currency.jsonl");
+    std::fs::write(
+        &data,
+        r#"{"entitytype":"node","id":"source-1","nodetype":"currency","properties":{"name":"Crowns","quantity":"42"}}"#,
+    )
+    .unwrap();
+    let error = u_forge_core::import_schemas_and_data(&graph, dir.path(), &data)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("z.schema.json"), "{error:#}");
+    assert!(Arc::ptr_eq(&prior, &graph.ontology()));
+    assert_eq!(graph.get_stats().unwrap().node_count, 0);
+    let missing = ObjectMetadata::new("currency".into(), "Crowns".into());
+    assert!(manager.validate_object_cached_strict(&missing).is_err());
+    let valid = missing.with_json_property("quantity".into(), json!("42"));
+    manager.validate_object_cached_strict(&valid).unwrap();
+}
+
 #[test]
 fn failed_compilation_does_not_replace_rules_in_memory_or_storage() {
     let temp = TempDir::new().unwrap();
