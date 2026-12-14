@@ -1,0 +1,466 @@
+//! Stateless Settings row builders. No second view, draft or scroll owner.
+use super::*;
+use crate::startup::StartupMilestone;
+use crate::ui::{
+    components::{Button, IconButton, Tooltip},
+    icons::IconName,
+    theme::UiTheme,
+};
+use gpui::{AnyElement, Entity, canvas, div, prelude::*, px};
+
+impl SetupPanel {
+    pub(crate) fn feedback(&self) -> Option<String> {
+        (!self.status.is_empty()).then(|| self.status.clone())
+    }
+
+    pub(crate) fn header(&self, service: &Entity<Self>, theme: &UiTheme) -> AnyElement {
+        let recheck = service.clone();
+        let offline = service.clone();
+        let label = if self.catalog.base_url.is_empty() {
+            "Lemonade · Offline"
+        } else if self.ownership == LemonadeOwnership::Embedded {
+            "Lemonade · Managed"
+        } else {
+            "Lemonade · External"
+        };
+        div()
+            .debug_selector(|| "backend-service".into())
+            .flex_none()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(theme.metrics.space_2))
+            .child(div().flex_1().child(label))
+            .when(!self.has_schema, |row| {
+                row.child(div().debug_selector(|| "setup-offline".into()).child(
+                    Button::new("setup-offline", "Continue offline").on_click(move |_, _, cx| {
+                        offline.update(cx, |_, cx| cx.emit(SetupClosed::ContinueOffline))
+                    }),
+                ))
+            })
+            .child(
+                div().debug_selector(|| "service-recheck".into()).child(
+                    Button::new("service-recheck", "Recheck").on_click(move |_, _, cx| {
+                        recheck.update(cx, |_, cx| cx.emit(SetupRecheck))
+                    }),
+                ),
+            )
+            .when_some(self.startup.clone(), |row, startup| {
+                row.child(
+                    canvas(
+                        |_, _, _| {},
+                        move |_, (), _, cx| {
+                            if startup.milestone(StartupMilestone::SetupFirstPaint)
+                                && startup.should_exit_after(StartupMilestone::SetupFirstPaint)
+                            {
+                                cx.quit();
+                            }
+                        },
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size(px(1.)),
+                )
+            })
+            .into_any_element()
+    }
+
+    pub(crate) fn component_control(
+        &self,
+        service: &Entity<Self>,
+        role: SetupRole,
+        theme: &UiTheme,
+    ) -> AnyElement {
+        let component = initial_setup_components()
+            .into_iter()
+            .find(|c| c.role == role)
+            .unwrap();
+        let model = self
+            .catalog
+            .models
+            .iter()
+            .find(|m| component.matches_model_id(&m.id));
+        let observed = model.map(|m| SetupChatTarget {
+            id: m.id.clone(),
+            recipe: m.recipe.clone(),
+            checkpoint: m.checkpoint.clone(),
+        });
+        let state = component_state(&self.catalog, &component);
+        let enabled = self.roles.includes(role, self.high_quality_embedding);
+        let label = component.model_id;
+        let hint = if let SetupComponentState::Conflict(reason) = &state {
+            Some(reason.clone())
+        } else if role == SetupRole::HighQualityEmbedding
+            && self.high_quality_embedding
+            && self.roles.validate_hq_request(true).is_err()
+        {
+            Some("Enable a standard lane and choose an HQ device.".into())
+        } else if !enabled {
+            let config = &self.config;
+            let mode = config.chat.mode();
+            let reason = match role {
+                SetupRole::HighQualityEmbedding if self.high_quality_embedding => {
+                    embedding_eligibility(
+                        mode,
+                        &config.embedding.high_quality,
+                        EmbeddingTarget::HighQuality,
+                        Some(self.ownership),
+                    )
+                    .llamacpp
+                    .err()
+                    .map(|reason| reason.label())
+                    .unwrap_or("Standard embeddings deferred")
+                }
+                SetupRole::StandardEmbedding
+                    if config.embedding.standard.llamacpp_device == LlamaCppDevice::Gpu
+                        && mode.defers_gpu() =>
+                {
+                    "GPU deferred in Power saver"
+                }
+                SetupRole::Reranking
+                    if config.chat.rerank
+                        && config.reranking.llamacpp_device == LlamaCppDevice::Gpu
+                        && mode.defers_gpu() =>
+                {
+                    "GPU deferred in Power saver"
+                }
+                _ => "Disabled",
+            };
+            Some(reason.to_owned())
+        } else {
+            self.component_rows
+                .iter()
+                .find(|row| row.label.ends_with(label) && !row.backend_ready)
+                .map(|row| row.status.clone())
+        };
+        let cached = state == SetupComponentState::Ready;
+        let target = CacheTarget::Component(component, observed);
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(theme.metrics.space_1))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(theme.metrics.space_2))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(if cached {
+                                theme.colors.text
+                            } else {
+                                theme.colors.text_muted
+                            })
+                            .child(label),
+                    )
+                    .when(!matches!(state, SetupComponentState::Conflict(_)), |row| {
+                        row.child(self.cache_control(
+                            service,
+                            format!("cache-{role:?}"),
+                            target,
+                            cached,
+                            theme,
+                        ))
+                    }),
+            )
+            .when_some(hint, |row, hint| {
+                row.child(
+                    div()
+                        .text_size(theme.typography.caption)
+                        .text_color(theme.colors.text_muted)
+                        .child(hint),
+                )
+            })
+            .into_any_element()
+    }
+
+    pub(crate) fn cache_control(
+        &self,
+        service: &Entity<Self>,
+        id: String,
+        target: CacheTarget,
+        cached: bool,
+        theme: &UiTheme,
+    ) -> AnyElement {
+        let name = target.name().to_owned();
+        let job_id = format!("model:{name}");
+        let job = self.downloads.iter().find(|j| j.id == job_id);
+        let retry = job.is_some_and(DownloadJob::retryable);
+        let show_retry = retry || self.failed_target.as_ref() == Some(&name);
+        let active = self.progress.get(&name);
+        let pending = self.manual_target.as_ref() == Some(&name);
+        let wrapper = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(theme.metrics.space_1));
+        let hit = div().flex_none().debug_selector({
+            let id = id.clone();
+            move || id.clone()
+        });
+        if cached {
+            return wrapper
+                .child(
+                    hit.child(
+                        IconButton::new(id, IconName::Check, format!("Downloaded · {name}"))
+                            .color(theme.colors.success),
+                    ),
+                )
+                .into_any_element();
+        }
+        let service = service.clone();
+        if active.is_some() || job.is_some_and(|j| j.allows(DownloadAction::Cancel)) {
+            let progress = active
+                .cloned()
+                .filter(|p| !p.trim().is_empty())
+                .or_else(|| job?.progress.map(|p| format!("{p:.0}%")))
+                .unwrap_or_else(|| "Downloading…".into());
+            return wrapper
+                .child(progress)
+                .child(
+                    hit.child(
+                        IconButton::new(id, IconName::Close, format!("Cancel download · {name}"))
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                service.update(cx, |p, cx| {
+                                    p.request_download_operation(
+                                        job_id.clone(),
+                                        SetupDownloadOperation::Control(DownloadAction::Cancel),
+                                        cx,
+                                    )
+                                });
+                            }),
+                    ),
+                )
+                .into_any_element();
+        }
+        if pending {
+            return wrapper.child("Checking…").into_any_element();
+        }
+        let confirm = self.pending_confirmation.as_ref()
+            == Some(&ExternalAction::Cache(target.clone(), retry));
+        let action = if confirm {
+            "Confirm"
+        } else if show_retry {
+            "Retry"
+        } else {
+            "Download"
+        };
+        wrapper
+            .when(confirm || show_retry, |row| row.child(action))
+            .child(
+                hit.child(
+                    IconButton::new(
+                        id,
+                        if show_retry {
+                            IconName::Refresh
+                        } else {
+                            IconName::Download
+                        },
+                        format!("{action} · {name}"),
+                    )
+                    .color(theme.colors.accent)
+                    .disabled(
+                        self.busy
+                            || self.manual_target.is_some()
+                            || self.catalog.base_url.is_empty(),
+                    )
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        service.update(cx, |panel, cx| {
+                            panel.request_cache(target.clone(), retry, cx)
+                        });
+                    }),
+                ),
+            )
+            .into_any_element()
+    }
+
+    pub(crate) fn engines(&self, service: &Entity<Self>, theme: &UiTheme) -> AnyElement {
+        let toggle = service.clone();
+        let provision = service.clone();
+        let mut section = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(theme.metrics.space_3))
+            .child(
+                div()
+                    .debug_selector(|| "engine-heading".into())
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().text_size(theme.typography.body).child("Engines"))
+                    .child(
+                        Button::new(
+                            "all-engines",
+                            if self.show_all_backends {
+                                "Relevant only"
+                            } else {
+                                "Show all"
+                            },
+                        )
+                        .on_click(move |_, _, cx| {
+                            toggle.update(cx, |p, cx| {
+                                p.show_all_backends = !p.show_all_backends;
+                                cx.notify();
+                            })
+                        }),
+                    ),
+            );
+        for group in &self.backend_groups {
+            for row in group.rows.iter().filter(|row| {
+                self.show_all_backends
+                    || group.relevant && row.relevant
+                    || row.operator_steps(self.ownership).is_some()
+            }) {
+                let id = format!("engine-{}-{}", row.recipe, row.backend);
+                let install = service.clone();
+                let target = row.clone();
+                let details = row
+                    .tags
+                    .iter()
+                    .map(|tag| tag.label.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                let color = match row.tags[0].tone {
+                    BackendTagTone::Warning => theme.colors.warning,
+                    BackendTagTone::Success => theme.colors.success,
+                    _ => theme.colors.text_muted,
+                };
+                section = section.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(theme.metrics.space_2))
+                        .child(
+                            div()
+                                .id(format!("{id}-label"))
+                                .min_w_0()
+                                .flex_1()
+                                .tooltip(Tooltip::text(format!(
+                                    "{} · {} · {details}",
+                                    group.summary, row.description
+                                )))
+                                .child(format!(
+                                    "{} · {}",
+                                    group.title,
+                                    backend_display_name(&row.backend)
+                                )),
+                        )
+                        .when(row.can_install(), |r| {
+                            r.child(
+                                div()
+                                    .debug_selector({
+                                        let id = id.clone();
+                                        move || id.clone()
+                                    })
+                                    .child(
+                                        Button::new(id, row.control_label())
+                                            .disabled(self.busy)
+                                            .on_click(move |_, _, cx| {
+                                                install.update(cx, |panel, cx| {
+                                                    panel
+                                                        .request_backend_install(target.clone(), cx)
+                                                })
+                                            }),
+                                    ),
+                            )
+                        })
+                        .when(!row.can_install(), |r| {
+                            r.child(div().text_color(color).child(row.tags[0].label.clone()))
+                        }),
+                );
+                if let Some(steps) = row.operator_steps(self.ownership) {
+                    let hint = if self.ownership == LemonadeOwnership::External {
+                        "Ask the server operator, then Recheck."
+                    } else if row.container {
+                        "Check rootless Podman, crun and render access, then Recheck."
+                    } else {
+                        "Resolve the prerequisite, then Recheck."
+                    };
+                    section = section.child(
+                        div()
+                            .text_color(theme.colors.text_muted)
+                            .text_size(theme.typography.caption)
+                            .id(format!("help-{}-{}", row.recipe, row.backend))
+                            .tooltip(Tooltip::text(steps))
+                            .child(format!("{} {hint}", row.message)),
+                    );
+                }
+            }
+        }
+        if let Some(error) = &self.download_error {
+            section = section.child(error.clone());
+        }
+        for job in &self.downloads {
+            let mut row = div()
+                .flex()
+                .items_center()
+                .gap(px(theme.metrics.space_2))
+                .child(
+                    div()
+                        .id(format!("job-{}", job.id))
+                        .min_w_0()
+                        .flex_1()
+                        .truncate()
+                        .tooltip(Tooltip::text(format!(
+                            "{} · {} / {} bytes",
+                            job.file.as_deref().unwrap_or(&job.label),
+                            job.bytes_downloaded.unwrap_or_default(),
+                            job.bytes_total.unwrap_or_default()
+                        )))
+                        .child(format!("{} · {}", job.label, job.status)),
+                );
+            for operation in [
+                job.operation(),
+                job.allows(DownloadAction::Cancel)
+                    .then_some(SetupDownloadOperation::Control(DownloadAction::Cancel)),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let label = match operation {
+                    SetupDownloadOperation::Retry => "Retry",
+                    SetupDownloadOperation::Control(DownloadAction::Cancel) => "Cancel",
+                    SetupDownloadOperation::Control(DownloadAction::Pause) => "Pause",
+                    SetupDownloadOperation::Control(DownloadAction::Remove) => "Clear",
+                };
+                let target = service.clone();
+                let job_id = job.id.clone();
+                row = row.child(
+                    Button::new(format!("job-{label}-{job_id}"), label).on_click(
+                        move |_, _, cx| {
+                            target.update(cx, |panel, cx| {
+                                panel.request_download_operation(job_id.clone(), operation, cx)
+                            })
+                        },
+                    ),
+                );
+            }
+            section = section.child(row);
+            if let Some(error) = &job.error {
+                section =
+                    section.child(div().text_color(theme.colors.warning).child(error.clone()));
+            }
+        }
+        let button = Button::new("provision-profile", "Save & install profile")
+            .disabled(self.busy)
+            .tooltip(
+                "Install the selected engines and models. Restart to activate the saved profile.",
+            )
+            .on_click(move |_, _, cx| provision.update(cx, |p, cx| p.request_setup(cx)));
+        section
+            .child(
+                div()
+                    .debug_selector(|| "provision-profile".into())
+                    .child(button),
+            )
+            .into_any_element()
+    }
+}

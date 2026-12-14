@@ -203,8 +203,11 @@ and stored identity before choosing at most one standard probe. Only a
 compatible attested standard queue can be followed by HQ. The ordinary
 desktop uses these queues for indexing, search and Assistant tools. Setup
 does not require downloads for deferred routes. The Backend Settings tab
-owns profile and service controls; its Setup page projects the backend draft
-and emits edits and explicit management intents. Application Settings shares
+owns profile and service controls. Its model rows separate draft selection
+from cache management: only the selection target edits a profile. The sibling
+download control requests an exact registration via the root management
+session, without saving or activating a profile. A check represents refreshed
+disk inventory, not serving readiness. Application Settings shares
 the editor with separate dirty state. Each Save rebases just that tab on the
 latest saved configuration. Ordinary profile changes close new send and
 bulk admission, retire cloned searches, then await the accepted turn, plan

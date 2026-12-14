@@ -6,6 +6,7 @@ use super::*;
 use crate::setup_panel::{ComponentBackend, SetupRoles, component_backend};
 
 mod live;
+mod manual;
 mod on_use;
 pub(super) use live::profile_changed;
 pub(super) use on_use::Routes;
@@ -1266,7 +1267,6 @@ impl AppView {
         });
         if setup_incomplete && !self.backend_tab {
             self.select_preferences(true, cx);
-            self.setup_open = true;
         }
         if !setup_incomplete && !self.state.schema_loaded {
             self.open_world_setup(cx);

@@ -1,0 +1,382 @@
+use super::*;
+use gpui::{Bounds, Pixels, ScrollDelta, ScrollEvent, point, size};
+use serde_json::json;
+
+fn wheel(cx: &mut VisualTestContext, position: gpui::Point<Pixels>, dy: f32) {
+    cx.simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+}
+
+fn expose(cx: &mut VisualTestContext, id: &'static str) -> Bounds<Pixels> {
+    let viewport = cx.debug_bounds("settings-viewport").unwrap();
+    for _ in 0..32 {
+        let bounds = cx
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("missing {id}"));
+        assert!(
+            bounds.size.width > px(0.)
+                && bounds.size.height > px(0.)
+                && bounds.left() >= viewport.left()
+                && bounds.right() <= viewport.right(),
+            "{id} {bounds:?} clipped by {viewport:?}"
+        );
+        if bounds.top() >= viewport.top() && bounds.bottom() <= viewport.bottom() {
+            return bounds;
+        }
+        let dy = if bounds.top() < viewport.top() {
+            96.
+        } else {
+            -96.
+        };
+        wheel(
+            cx,
+            point(viewport.right() - px(1.), viewport.bottom() - px(3.)),
+            dy,
+        );
+    }
+    panic!(
+        "{id} unreachable: {:?} in {viewport:?}",
+        cx.debug_bounds(id)
+    );
+}
+
+fn press(cx: &mut VisualTestContext, id: &'static str) {
+    expose(cx, id);
+    click(cx, id);
+}
+
+#[gpui::test]
+fn inline_inventory_scrolls_and_never_selects_on_download(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    std::fs::write(&path,"[lemonade]\nhardware_profile_initialized=true\n[chat]\npreferred_device='cpu'\n[chat.cpu]\nmodel='A'\n").unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let server = FakeLemonade::configured();
+    let rows = ('A'..='Z').map(|letter|json!({"id":letter.to_string(),"checkpoint":format!("model-{letter}"),"recipe":"llamacpp","labels":["chat"],"downloaded":letter=='A'})).collect::<Vec<_>>();
+    server.respond("/v1/models", Some(json!({"data":rows})));
+    let (app, settings, cx) = open_with_connection(cx, server.management_connection(), &path);
+    let service = app.read_with(cx, |app, _| app.setup_panel.clone());
+    for (w, h) in [(1440., 900.), (1024., 640.)] {
+        cx.simulate_resize(size(px(w), px(h)));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let header = expose(cx, "backend-service");
+        let viewport = cx.debug_bounds("settings-viewport").unwrap();
+        let list = expose(cx, "chat-inventory");
+        let select = expose(cx, "select-B");
+        let download = expose(cx, "cache-B");
+        assert!(select.right() <= download.left());
+        assert!(
+            select.top() >= list.top() && select.bottom() <= list.bottom(),
+            "select {select:?}, list {list:?}"
+        );
+        wheel(cx, select.center(), -96.);
+        assert!(cx.debug_bounds("select-B").unwrap().top() < select.top());
+        wheel(cx, select.center(), 96.);
+        let mut previous = list;
+        for id in [
+            "standard-heading",
+            "hq-heading",
+            "rerank-heading",
+            "engine-heading",
+            "provision-profile",
+        ] {
+            let section = cx.debug_bounds(id).unwrap();
+            assert!(
+                section.top() >= previous.bottom(),
+                "overlap {id}: {section:?}, {previous:?}"
+            );
+            previous = section;
+        }
+        let end = expose(cx, "provision-profile");
+        assert_eq!(cx.debug_bounds("settings-viewport").unwrap(), viewport);
+        assert!(cx.debug_bounds("backend-service").unwrap().top() < header.top());
+        eprintln!(
+            "{w}×{h} viewport={viewport:?} list={list:?} select={select:?} download={download:?} final={end:?}"
+        );
+    }
+    press(cx, "backend-service");
+    press(cx, "cache-chat-model-0"); // inert check
+    assert!(!settings.read_with(cx, |s, _| s.is_dirty()));
+    press(cx, "policy-saver");
+    let route = app.read_with(cx, |app, cx| app.chat_panel.read(cx).selected_chat_route());
+    for (id, name) in [
+        ("cache-B", "B"),
+        (
+            "cache-StandardEmbedding",
+            "user.ggml-org/embeddinggemma-300M-GGUF",
+        ),
+        ("cache-HighQualityEmbedding", "Qwen3-Embedding-8B-GGUF"),
+        ("cache-Reranking", "bge-reranker-v2-m3-GGUF"),
+        ("cache-NpuEmbedding", "embed-gemma-300m-FLM"),
+    ] {
+        let mut expected = server.pulls();
+        press(cx, id);
+        assert_eq!(server.pulls(), expected, "external confirmation required");
+        press(cx, id);
+        expected.push(name.to_owned());
+        assert_eq!(
+            server.pulls(),
+            expected,
+            "{id}: {:?}",
+            service.read_with(cx, |p, _| p.feedback())
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(
+            route,
+            app.read_with(cx, |app, cx| app.chat_panel.read(cx).selected_chat_route())
+        );
+        settings.read_with(cx, |s, _| {
+            assert_eq!(s.draft.chat.cpu.model.as_deref(), Some("A"));
+            assert_eq!(s.draft.chat.mode(), PowerSaver);
+            assert!(s.is_dirty());
+        });
+    }
+    server.respond("/v1/downloads",Some(json!({"downloads":[{"id":"model:B","status":"downloading","running":true,"percent":37}]})));
+    press(cx, "service-recheck");
+    press(cx, "cache-B");
+    assert_eq!(server.request_count("/v1/downloads/control"), 0);
+    press(cx, "cache-B");
+    assert_eq!(server.request_count("/v1/downloads/control"), 1);
+    assert_eq!(
+        settings.read_with(cx, |s, _| s.draft.chat.cpu.model.clone()),
+        Some("A".into())
+    );
+    press(cx, "select-B");
+    assert_eq!(
+        settings.read_with(cx, |s, _| s.draft.chat.cpu.model.clone()),
+        Some("B".into())
+    );
+    assert_eq!(server.pulls().len(), 5);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[gpui::test]
+fn managed_cache_and_save_share_one_missing_registration(cx: &mut TestAppContext) {
+    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+    use u_forge_core::lemonade::LemonadeOwnership;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    let before = r#"[lemonade]
+hardware_profile_initialized = true
+[embedding]
+high_quality_embedding = false
+[embedding.standard]
+npu_enabled = false
+llamacpp_device = 'disabled'
+[reranking]
+llamacpp_device = 'disabled'
+[chat]
+preferred_device = 'cpu'
+[chat.cpu]
+model = 'A'
+"#;
+    std::fs::write(&path, before).unwrap();
+    let server = FakeLemonade::configured();
+    let inventory = |cached: bool| {
+        json!({"data":[
+            {"id":"A","checkpoint":"model-A","recipe":"llamacpp","labels":["chat"],"downloaded":true},
+            {"id":"B","checkpoint":"model-B","recipe":"llamacpp","labels":["chat"],"downloaded":cached}
+        ]})
+    };
+    server.respond("/v1/models", Some(inventory(false)));
+    let connection = server.connection_with_ownership(LemonadeOwnership::Embedded);
+    let (app, settings, cx) = open_with_connection(cx, connection, &path);
+    let active = |cx: &mut VisualTestContext| {
+        app.read_with(cx, |app, cx| app.chat_panel.read(cx).selected_chat_route())
+    };
+    assert!(active(cx).unwrap().ends_with(" · A"));
+    assert!(server.pulls().is_empty());
+    server.complete_next_pull(inventory(true));
+    press(cx, "cache-B");
+    assert_eq!(server.pulls(), ["B"]);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    assert!(active(cx).unwrap().ends_with(" · A"));
+    settings.read_with(cx, |s, _| {
+        assert_eq!(s.draft.chat.cpu.model.as_deref(), Some("A"));
+        assert!(!s.is_dirty());
+    });
+
+    // Eviction leaves a completed durable job. Both callers see the same
+    // missing row, but only the first may replace that job.
+    server.respond(
+        "/v1/downloads",
+        Some(json!({"downloads":[{
+            "id":"model:B", "status":"completed", "running":false
+        }]})),
+    );
+    server.respond("/v1/downloads/control", Some(json!({"status":"ok"})));
+    server.respond("/v1/models", Some(inventory(false)));
+    press(cx, "service-recheck");
+    press(cx, "select-B");
+    let cache = expose(cx, "cache-B").center();
+    let save = cx.debug_bounds("settings-save").unwrap().center();
+    server.complete_next_pull(inventory(true));
+    let service = app.read_with(cx, |app, _| app.setup_panel.clone());
+    let requested = std::rc::Rc::new(std::cell::Cell::new(false));
+    let observed = requested.clone();
+    let _sub = cx.update(|_, cx| {
+        cx.subscribe(
+            &service,
+            move |_, event: &crate::setup_panel::CacheRequested, _| {
+                observed.set(event.target.name() == "B");
+            },
+        )
+    });
+    // Dispatch both clicks before GPUI can drain either background task.
+    cx.update(|window, cx| {
+        for position in [cache, save] {
+            window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    position,
+                    button: MouseButton::Left,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    position,
+                    button: MouseButton::Left,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+                cx,
+            );
+        }
+    });
+    cx.run_until_parked();
+    assert!(requested.get());
+    assert_eq!(server.pulls(), ["B", "B"], "one pull per cache miss");
+    assert_eq!(server.request_count("/v1/downloads/control"), 1);
+    assert_eq!(
+        AppConfig::load(&path).unwrap().chat.cpu.model.as_deref(),
+        Some("B")
+    );
+    assert!(active(cx).unwrap().ends_with(" · B"));
+    assert!(cx.debug_bounds("cache-B").is_none());
+    assert!(!settings.read_with(cx, |s, _| s.is_dirty()));
+}
+
+#[gpui::test]
+fn inline_inventory_saves_a_missing_pin_but_rejects_a_replaced_registration(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    std::fs::write(
+        &path,
+        "[lemonade]\nhardware_profile_initialized=true\n[chat]\npreferred_device='cpu'\n",
+    )
+    .unwrap();
+    let server = FakeLemonade::configured();
+    let inventory = |checkpoint: &str| {
+        json!({"data":[
+            {"id":"B", "recipe":"llamacpp", "labels":["chat"], "checkpoint":checkpoint, "downloaded":false}
+        ]})
+    };
+    server.respond("/v1/models", Some(inventory("original")));
+    let (_app, settings, cx) = open_with_connection(cx, server.management_connection(), &path);
+    press(cx, "select-B");
+    server.respond("/v1/models", Some(inventory("replacement")));
+    press(cx, "service-recheck");
+    click(cx, "settings-save");
+    assert!(settings.read_with(cx, |s, _| s.is_dirty()));
+    assert!(AppConfig::load(&path).unwrap().chat.cpu.model.is_none());
+    press(cx, "select-B");
+    click(cx, "settings-save");
+    assert_eq!(
+        AppConfig::load(&path).unwrap().chat.cpu.model.as_deref(),
+        Some("B")
+    );
+    assert!(
+        server.pulls().is_empty(),
+        "external Save is not management consent"
+    );
+    assert!(settings.read_with(cx, |s, _| s.chooser.profiles.choices().is_empty()));
+}
+
+#[gpui::test]
+fn inline_inventory_offers_install_hq_and_first_run_offline(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    std::fs::write(&path, "[embedding]\nhigh_quality_embedding=false\n").unwrap();
+    let server = FakeLemonade::configured();
+    server.respond(
+        "/v1/system-info",
+        Some(json!({
+            "devices":{"cpu":{"available":true}},
+            "recipes":{"llamacpp":{"backends":{"cpu":{"state":"installable","devices":["cpu"]}}}}
+        })),
+    );
+    let (app, settings, cx) = open_with_connection(cx, server.management_connection(), &path);
+    press(cx, "settings-hq");
+    assert!(
+        settings.read_with(cx, |s, _| s.draft.embedding.high_quality_embedding
+            && s.is_dirty())
+    );
+    press(cx, "engine-llamacpp-cpu");
+    assert_eq!(server.request_count("/v1/install"), 0);
+    press(cx, "engine-llamacpp-cpu");
+    assert_eq!(server.request_count("/v1/install"), 1);
+    assert!(server.pulls().is_empty());
+    press(cx, "setup-offline");
+    assert!(app.read_with(cx, |app, _| app.world_setup.is_some()));
+    assert!(
+        settings.read_with(cx, |s, _| s.draft.embedding.high_quality_embedding
+            && s.is_dirty())
+    );
+    assert!(
+        !AppConfig::load(&path)
+            .unwrap()
+            .embedding
+            .high_quality_embedding
+    );
+}
+
+#[gpui::test]
+fn inline_inventory_rechecks_the_exact_registration_before_showing_a_check(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    std::fs::write(&path, "[lemonade]\nhardware_profile_initialized=true\n").unwrap();
+    let server = FakeLemonade::configured();
+    let inventory = |checkpoint: &str, downloaded: bool| {
+        json!({"data":[
+            {"id":"B", "recipe":"llamacpp", "labels":["chat"], "checkpoint":checkpoint, "downloaded":downloaded}
+        ]})
+    };
+    server.respond("/v1/models", Some(inventory("original", false)));
+    let (_app, settings, cx) = open_with_connection(cx, server.management_connection(), &path);
+    // A swap between painting the row and acquiring the lock is not consent.
+    press(cx, "cache-B");
+    server.respond("/v1/models", Some(inventory("changed", false)));
+    press(cx, "cache-B");
+    assert!(server.pulls().is_empty());
+    // A completed SSE stream without changed inventory must not show a check.
+    server.complete_next_pull(inventory("changed", false));
+    press(cx, "cache-B");
+    press(cx, "cache-B");
+    assert_eq!(server.pulls(), ["B"]);
+    assert!(cx.debug_bounds("cache-chat-model-0").is_none());
+    server.complete_next_pull(inventory("changed", true));
+    press(cx, "cache-B");
+    press(cx, "cache-B");
+    assert_eq!(server.pulls(), ["B", "B"]);
+    assert!(cx.debug_bounds("cache-B").is_none());
+    press(cx, "cache-chat-model-0");
+    assert!(!settings.read_with(cx, |s, _| s.is_dirty()));
+    assert_eq!(server.pulls(), ["B", "B"]);
+    press(cx, "chat-model-0");
+    assert_eq!(
+        settings.read_with(cx, |s, _| s.draft.chat.cpu.model.clone()),
+        Some("B".into())
+    );
+}

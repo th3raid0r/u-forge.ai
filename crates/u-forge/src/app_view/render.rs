@@ -1,4 +1,3 @@
-use gpui::Focusable;
 use std::{rc::Rc, time::Instant};
 
 use gpui::{
@@ -854,21 +853,7 @@ impl Render for AppView {
                                     .top_0()
                                     .left_0()
                                     .size_full()
-                                    .when(
-                                        self.setup_open
-                                            && active_canvas_view
-                                                == WorldCanvasViewId::BackendSettings,
-                                        |v| {
-                                            v.track_focus(&settings.read(cx).focus_handle(cx))
-                                                .child(self.setup_panel.clone())
-                                        },
-                                    )
-                                    .when(
-                                        !self.setup_open
-                                            || active_canvas_view
-                                                != WorldCanvasViewId::BackendSettings,
-                                        |v| v.child(settings.clone()),
-                                    ),
+                                    .child(settings.clone()),
                             );
                         }
                         views.style().flex_grow = Some(1.0);
