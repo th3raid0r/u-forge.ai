@@ -246,8 +246,12 @@ startup prefer `Qwen4-35B-A3B-Gufo`, which needs both a supported AMD GPU
 and an XDNA NPU (not FLM), then `gemma-4-E4B-it-Loom` on eligible AMD GPUs. Both consult device
 availability/family, the exact backend state and the chat catalog. Setup may
 offer an installable choice; startup only activates an installed engine with
-downloaded weights. Setup provisions the displayed choice only on request;
-accepting an automatic choice does not pin it. Only choosing a model in the
+downloaded weights. On the app-owned runtime, startup, live profile changes
+and demand reconcile missing configured weights through the same serialized
+management session as explicit downloads. Discovery after a pull, not a
+successful progress event, determines whether activation can proceed. External
+servers still require explicit confirmation. Automatic acquisition never pins
+a model or downloads the entire candidate list. Only choosing a model in the
 picker sets a pin. If a saved pin disappears, Setup waits for rediscovery or
 explicit replacement rather than provisioning a substitute. CPU and NPU
 Setup profiles cannot select chat recipes that require a GPU. If an existing pin conflicts
