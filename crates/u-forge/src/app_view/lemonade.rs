@@ -439,6 +439,36 @@ fn picker_provider(
 }
 
 impl AppView {
+    // Recover a disconnected observer without replacing drafts or blocking navigation.
+    pub(crate) fn refresh_downloads_on_open(&self, cx: &mut Context<Self>) {
+        let Some(connection) = self.state.lemonade_connection.clone() else {
+            return;
+        };
+        let generation = self.lemonade_init_generation;
+        let revision = self
+            .setup_panel
+            .update(cx, |panel, _| panel.begin_download_refresh());
+        let rt = self.state.tokio_rt.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    rt.block_on(async { LemonadeManagement::new(connection).downloads().await })
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                if generation == view.lemonade_init_generation {
+                    view.setup_panel.update(cx, |panel, cx| {
+                        panel.finish_download_refresh(revision, result);
+                        cx.notify();
+                    });
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Read-only: a recheck cannot switch the running generation.
     pub(crate) fn do_refresh_lemonade_setup(&mut self, cx: &mut Context<Self>) {
         let Some(connection) = self.state.lemonade_connection.clone() else {
@@ -598,6 +628,22 @@ impl AppView {
                         let manager = LemonadeManagement::new(connection.clone());
                         match request.operation {
                             SetupDownloadOperation::Control(action) => {
+                                // Pause/cancel must be able to interrupt an SSE stream.
+                                // Serialize removal with new local jobs.
+                                let _guard =
+                                    if action == u_forge_core::lemonade::DownloadAction::Remove {
+                                        Some(management_lock.lock_owned().await)
+                                    } else {
+                                        None
+                                    };
+                                let jobs = crate::setup_panel::parse_download_jobs(
+                                    &manager.downloads().await?,
+                                )?;
+                                anyhow::ensure!(
+                                    jobs.iter()
+                                        .any(|job| job.id == request.job_id && job.allows(action)),
+                                    "Job changed; recheck Downloads"
+                                );
                                 manager
                                     .control_download(
                                         &request.job_id,

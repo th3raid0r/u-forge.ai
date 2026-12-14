@@ -629,6 +629,7 @@ impl AppView {
                         cx.notify();
                     });
                     this.setup_open = true;
+                    this.refresh_downloads_on_open(cx);
                     cx.notify();
                 },
             );

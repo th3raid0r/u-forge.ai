@@ -476,6 +476,8 @@ pub(crate) struct SetupPanel {
     high_quality_embedding: bool,
     roles: SetupRoles,
     downloads: Vec<DownloadJob>,
+    download_error: Option<String>,
+    download_revision: u64,
     status: String,
     busy: bool,
     has_schema: bool,
@@ -520,6 +522,8 @@ impl SetupPanel {
             high_quality_embedding,
             roles,
             downloads: Vec::new(),
+            download_error: None,
+            download_revision: 0,
             status: "Install the backends you want Lemonade to use, then continue to model configuration."
                 .to_string(),
             busy: false,
@@ -654,13 +658,38 @@ impl SetupPanel {
     }
 
     pub(crate) fn set_downloads(&mut self, value: &serde_json::Value) {
+        self.download_revision += 1;
+        self.download_error = None;
         self.downloads = parse_download_jobs(value).unwrap_or_else(|error| {
-            self.status = error.to_string();
+            self.download_error = Some(error.to_string());
             Vec::new()
         });
     }
 
+    pub(crate) fn begin_download_refresh(&mut self) -> u64 {
+        self.download_revision += 1;
+        self.download_revision
+    }
+
+    pub(crate) fn finish_download_refresh(
+        &mut self,
+        revision: u64,
+        result: anyhow::Result<serde_json::Value>,
+    ) {
+        if revision != self.download_revision {
+            return;
+        }
+        match result {
+            Ok(value) => self.set_downloads(&value),
+            Err(_) => {
+                self.downloads.clear();
+                self.download_error = Some("Downloads unavailable; recheck Lemonade.".into());
+            }
+        }
+    }
+
     pub(crate) fn set_busy(&mut self, busy: bool, status: impl Into<String>) {
+        self.download_revision += 1;
         self.busy = busy;
         self.status = status.into();
     }
@@ -1057,6 +1086,28 @@ fn component_rows(
 }
 
 impl DownloadJob {
+    fn operation(&self) -> Option<SetupDownloadOperation> {
+        match (self.running, self.status.as_str()) {
+            (Some(true), "downloading" | "active") => {
+                Some(SetupDownloadOperation::Control(DownloadAction::Pause))
+            }
+            (Some(false), "completed") => {
+                Some(SetupDownloadOperation::Control(DownloadAction::Remove))
+            }
+            _ if self.retryable() => Some(SetupDownloadOperation::Retry),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn allows(&self, action: DownloadAction) -> bool {
+        let primary = if action == DownloadAction::Cancel {
+            DownloadAction::Pause
+        } else {
+            action
+        };
+        self.operation() == Some(SetupDownloadOperation::Control(primary))
+    }
+
     pub(crate) fn retryable(&self) -> bool {
         self.running == Some(false)
             && matches!(
@@ -1091,7 +1142,7 @@ pub(crate) fn parse_download_jobs(value: &serde_json::Value) -> anyhow::Result<V
             let status = ["status", "state", "action"]
                 .iter()
                 .find_map(|key| entry.get(*key).and_then(serde_json::Value::as_str))
-                .unwrap_or("active")
+                .unwrap_or("unknown")
                 .to_string();
             let progress = entry
                 .get("percent")
@@ -1392,17 +1443,7 @@ impl Render for SetupPanel {
         let mut downloads = div().flex().flex_col().gap(px(3.0));
         for (index, job) in self.downloads.iter().enumerate() {
             let job_id = job.id.clone();
-            let operation = if matches!(
-                job.status.as_str(),
-                "error" | "failed" | "cancelled" | "paused"
-            ) {
-                SetupDownloadOperation::Retry
-            } else if job.status == "completed" {
-                SetupDownloadOperation::Control(DownloadAction::Remove)
-            } else {
-                SetupDownloadOperation::Control(DownloadAction::Pause)
-            };
-            let active = matches!(job.status.as_str(), "downloading" | "active");
+            let active = job.allows(DownloadAction::Cancel);
             let label = match job.progress {
                 Some(progress) => format!("{} — {} ({progress:.1}%)", job.label, job.status),
                 None => format!("{} — {}", job.label, job.status),
@@ -1425,6 +1466,15 @@ impl Render for SetupPanel {
                     .map(|error| format!(" · {error}"))
                     .unwrap_or_default()
             );
+            let Some(operation) = job.operation() else {
+                let note = if job.running == Some(true) {
+                    "worker still running"
+                } else {
+                    "recheck status"
+                };
+                downloads = downloads.child(format!("{label} · {note}"));
+                continue;
+            };
             let primary_job_id = job_id.clone();
             let operation_content = match operation {
                 SetupDownloadOperation::Retry => {
@@ -1770,7 +1820,9 @@ impl Render for SetupPanel {
                 panel.child(diagnostic)
             })
             .child("Server-owned downloads")
-            .child(if self.downloads.is_empty() {
+            .child(if let Some(error) = &self.download_error {
+                div().child(error.clone())
+            } else if self.downloads.is_empty() {
                 div().text_color(rgba(0x6c7086ff)).child("No active jobs")
             } else {
                 downloads
@@ -2505,6 +2557,45 @@ mod tests {
         }
         assert!(parse_download_jobs(&json!([{"id":"a"},{"download_id":"a"}])).is_err());
         assert!(parse_download_jobs(&json!([{"model_name":"a"}])).is_err());
+    }
+
+    #[test]
+    fn reopen_recovers_server_status_without_overwriting_newer_jobs() {
+        use serde_json::json;
+        let mut panel = SetupPanel::new(
+            LemonadeOwnership::External,
+            &Default::default(),
+            &AppConfig::default(),
+        );
+        let old = panel.begin_download_refresh();
+        let latest = panel.begin_download_refresh();
+        panel.finish_download_refresh(
+            latest,
+            Ok(json!([
+                {"id":"model:a","status":"completed","running":true},
+                {"id":"model:b","status":"error","running":true},
+                {"id":"model:c","status":"downloading","running":true}
+            ])),
+        );
+        panel.finish_download_refresh(old, Ok(json!([])));
+        assert_eq!(panel.downloads[0].operation(), None);
+        assert_eq!(panel.downloads[1].operation(), None);
+        assert!(panel.downloads[2].allows(DownloadAction::Cancel));
+        assert!(!panel.downloads[2].allows(DownloadAction::Remove));
+        panel.set_downloads(&json!([
+            {"id":"model:a","status":"completed","running":false},
+            {"id":"model:b","status":"error","running":false}
+        ]));
+        assert!(panel.downloads[0].allows(DownloadAction::Remove));
+        assert!(!panel.downloads[0].retryable());
+        assert_eq!(
+            panel.downloads[1].operation(),
+            Some(SetupDownloadOperation::Retry)
+        );
+        let revision = panel.begin_download_refresh();
+        panel.finish_download_refresh(revision, Err(anyhow::anyhow!("disconnected")));
+        assert!(panel.downloads.is_empty());
+        assert!(panel.download_error.is_some());
     }
 
     #[test]
