@@ -124,6 +124,36 @@ fn mutation_receipt_and_facts_share_the_cancellation_boundary() -> anyhow::Resul
 }
 
 #[test]
+fn only_the_matching_selected_receipt_advances_a_turn() -> anyhow::Result<()> {
+    let (dir, graph) = world()?;
+    let service = graph.add_object(node("Service", "Store"))?;
+    let team = graph.add_object(node("Team", "Accounts"))?;
+    let mut run = graph.begin_mutation_run(Some(team), true)?;
+    let mut other = graph.begin_mutation_run(Some(team), true)?;
+    let request = run.request(0, "rename", team)?;
+    let mut rename = graph.begin_patch(team)?;
+    rename.node.name = "Ledger".into();
+    let token = CancellationToken::new();
+    graph.commit_mutation(&request, &rename, &token)?;
+    drop(graph);
+
+    let graph = KnowledgeGraph::new(dir.path())?;
+    let saved = graph.lookup_mutation(&request)?.unwrap();
+    let mut link = graph.begin_patch(service)?;
+    link.edges
+        .push(EdgeEdit::Put(edge(service, "owned_by", team)));
+    request.advance_selection(&mut other, &saved);
+    assert!(matches!(
+        graph.commit_mutation(&other.request(1, "link", team)?, &link, &token),
+        Err(EditError::NodeChanged(id)) if id == team
+    ));
+    request.advance_selection(&mut run, &saved);
+    graph.commit_mutation(&run.request(1, "link", team)?, &link, &token)?;
+    assert_eq!(graph.get_relationships(service)?.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn mutation_checks_selection_and_unique_names_under_the_writer_lock() -> anyhow::Result<()> {
     let (_dir, graph) = world()?;
     let old = ownership(&graph)?;

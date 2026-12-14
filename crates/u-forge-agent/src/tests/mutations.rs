@@ -54,6 +54,60 @@ async fn explicit_targets_survive_selection_changes_but_not_deletion_or_revocati
 }
 
 #[tokio::test]
+async fn selected_rename_then_edge_uses_only_the_committed_post_image() {
+    for (restart, external) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (mut graph, dir, guardian, sanctum, _) = graph_with_edge_contract();
+        let binding =
+            serde_json::to_string(&graph.begin_mutation_run(Some(guardian), true).unwrap())
+                .unwrap();
+        let queue = Arc::new(InferenceQueueBuilder::new().build());
+        let mut ctx = ToolContext::new();
+        for attempt in 0..=usize::from(restart) {
+            if attempt == 1 {
+                drop(graph);
+                graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+            }
+            let tools = crate::stream::AgentTools::new(
+                serde_json::from_str(&binding).unwrap(),
+                graph.ontology(),
+                CancellationToken::new(),
+            );
+            let result = UpsertNodeTool::new(graph.clone(), queue.clone(), None)
+                .during_generation(tools.clone())
+                .call(
+                    &mut ctx,
+                    json!({"node_id":guardian,"name":"Warden","object_type":"character"}),
+                )
+                .await
+                .unwrap();
+            assert_eq!(result.contains("replay"), attempt == 1);
+            if external && attempt == 0 {
+                let mut edit = graph.begin_patch(guardian).unwrap();
+                edit.node.name = "Outside edit".into();
+                graph.commit_edit(&edit, &CancellationToken::new()).unwrap();
+            }
+            if restart && attempt == 0 {
+                continue;
+            }
+            let edge = UpsertEdgeTool::new(graph.clone(), queue.clone(), None)
+                .during_generation(tools)
+                .call(
+                    &mut ctx,
+                    json!({"source":guardian,"target":sanctum,"edge_type":"protects"}),
+                )
+                .await;
+            if external {
+                assert!(edge.unwrap_err().to_string().contains("changed since"));
+                assert!(graph.get_all_edges().unwrap().is_empty());
+            } else {
+                edge.unwrap();
+                assert_eq!(graph.get_all_edges().unwrap().len(), 1);
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn identical_slots_replay_and_distinct_slots_create_even_with_identical_arguments() {
     let (graph, _dir, _, _, _) = graph_with_edge_contract();
     let binding = graph.begin_mutation_run(None, true).unwrap();

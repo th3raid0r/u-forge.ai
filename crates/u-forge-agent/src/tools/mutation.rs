@@ -119,6 +119,19 @@ impl UpsertNodeTool {
         }
     }
 
+    fn advance_selection(
+        &self,
+        context: &mut ToolContext,
+        request: &MutationRequest,
+        receipt: &MutationReceipt,
+    ) {
+        if let Some(tools) = &self.deferred {
+            tools.advance_selection(request, receipt);
+        } else if let Some(delivery) = context.get_mut::<MutationDelivery>() {
+            request.advance_selection(&mut delivery.run, receipt);
+        }
+    }
+
     pub(crate) fn during_generation(mut self, tools: crate::stream::AgentTools) -> Self {
         self.cancellation = tools.cancellation.clone();
         self.deferred = Some(tools);
@@ -203,6 +216,7 @@ impl Tool for UpsertNodeTool {
             }
         }
         if let Some(saved) = self.graph.lookup_mutation(&request).map_err(no_write)? {
+            self.advance_selection(context, &request, &saved);
             return Ok(replay(&self.graph, &self.queue, &saved, &fields));
         }
         let mut edit = if let Some(id) = &args.node_id {
@@ -247,6 +261,7 @@ impl Tool for UpsertNodeTool {
             .graph
             .commit_mutation(&request, &edit, &self.cancellation)
             .map_err(no_write)?;
+        self.advance_selection(context, &request, &receipt);
         let Some(receipt) = receipt.publication else {
             return Ok(replay(&self.graph, &self.queue, &receipt, &fields));
         };

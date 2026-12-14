@@ -9,7 +9,6 @@ use futures::StreamExt;
 use rig::agent::{MultiTurnStreamItem, StreamingError, StreamingResult};
 use rig::completion::{PromptError, message::ToolResultContent};
 use rig::streaming::{StreamedAssistantContent, StreamedUserContent, StreamingPrompt};
-use std::sync::atomic::{AtomicU64, Ordering};
 use u_forge_core::lemonade::{
     ChatEvent, ChatEventSink, ChatRunContext, ChatRunError, ChatRunHandle, ChatRunOutcome,
     ChatUsage,
@@ -24,8 +23,7 @@ use crate::budget::{BudgetController, BudgetTermination};
 /// run it after Rig releases the grant, under the same parent cancellation.
 #[derive(Clone)]
 pub(crate) struct AgentTools {
-    run: MutationRun,
-    next_mutation: Arc<AtomicU64>,
+    next_mutation: Arc<std::sync::Mutex<MutationDelivery>>,
     ontology: Arc<u_forge_core::EffectiveOntology>,
     pub(crate) cancellation: u_forge_core::queue::CancellationToken,
     pending: Arc<std::sync::Mutex<DeferredEmbeddings>>,
@@ -41,10 +39,19 @@ impl AgentTools {
     // Rig's sequential dispatch orders both mutation tools in one namespace.
     // Provider IDs still correlate messages, never persisted operations.
     pub(crate) fn issue(&self) -> MutationDelivery {
-        MutationDelivery {
-            run: self.run.clone(),
-            slot: self.next_mutation.fetch_add(1, Ordering::Relaxed),
-        }
+        let mut next = self.next_mutation.lock().expect("mutation cursor poisoned");
+        let delivery = next.clone();
+        next.slot += 1;
+        delivery
+    }
+
+    pub(crate) fn advance_selection(
+        &self,
+        request: &u_forge_core::MutationRequest,
+        receipt: &u_forge_core::MutationReceipt,
+    ) {
+        let mut next = self.next_mutation.lock().expect("mutation cursor poisoned");
+        request.advance_selection(&mut next.run, receipt);
     }
 
     pub(crate) fn new(
@@ -53,8 +60,7 @@ impl AgentTools {
         cancellation: u_forge_core::queue::CancellationToken,
     ) -> Self {
         Self {
-            run,
-            next_mutation: Default::default(),
+            next_mutation: Arc::new(std::sync::Mutex::new(MutationDelivery { run, slot: 0 })),
             ontology,
             cancellation,
             pending: Default::default(),

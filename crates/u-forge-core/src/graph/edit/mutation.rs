@@ -69,6 +69,18 @@ pub struct MutationRequest {
 }
 
 impl MutationRequest {
+    /// Advance only the requesting turn, from its own committed post-image.
+    /// A replay must never adopt a newer live edit, even after restart.
+    pub fn advance_selection(&self, run: &mut MutationRun, receipt: &MutationReceipt) {
+        if *run == self.run
+            && receipt.operation_id == self.id
+            && run.selection() == Some(receipt.node)
+            && let Some(post_image) = receipt.selected_post_image
+        {
+            run.selection = Some((receipt.node, post_image));
+        }
+    }
+
     /// Exact-name resolution must still be unique at the writer boundary.
     pub fn expect_name(&mut self, name: &str, id: ObjectId) {
         self.names.push((name.to_owned(), id));
@@ -147,6 +159,8 @@ pub struct MutationReceipt {
     pub operation_id: Uuid,
     pub node: ObjectId,
     pub edges: Vec<EdgeKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selected_post_image: Option<[u8; 32]>,
     /// Present only on the first delivery, for post-commit publication.
     #[serde(skip)]
     pub publication: Option<EditReceipt>,
@@ -210,6 +224,11 @@ impl KnowledgeGraph {
                             EdgeEdit::Remove(key) => key.clone(),
                         })
                         .collect(),
+                    selected_post_image: if request.run.selection() == Some(edit.subject) {
+                        Some(digest(publication.committed.node())?)
+                    } else {
+                        None
+                    },
                     publication: Some(publication),
                 };
                 let written = tx.execute(

@@ -583,7 +583,8 @@ to budgeted guidance. Explicit UUIDs never fall back to name resolution.
 The chat sidecar saves this binding before dispatch in the otherwise unused
 user-row correlation column; tool rows retain Rig's IDs. Retry reuses the
 binding even after restart. A fresh send gets a new turn. A legacy user row
-without a binding cannot authorize a new graph write via Retry.
+without a binding cannot authorize a new graph write via Retry. If the route
+can use tools (including pending activation), refusal leaves history intact.
 
 Rig dispatch stays sequential. Both write tools share a zero-based sequence
 of validated mutation calls, independent of search calls and provider IDs.
@@ -593,7 +594,10 @@ Standalone hosts can supply the same `MutationDelivery` in Rig's
 `ToolContext`. The graph checks receipts before resolving live names and
 again under the SQLite writer reservation. On first execution the same
 transaction as `GraphEdit` records an intent digest and committed identities,
-never arguments, transcripts or readiness. A replay reports current index
+never arguments, transcripts or readiness. For the selected subject it also
+records the committed node digest. The node tool advances the turn's working
+baseline from that receipt on commit or replay, never from live state. The
+saved user binding remains unchanged. A replay reports current index
 state without repeating writes, notification or projection. Deleting the
 subject does not delete its receipt. The run's cancellation token orders
 revocation against commit, independently of UI generation filtering.
