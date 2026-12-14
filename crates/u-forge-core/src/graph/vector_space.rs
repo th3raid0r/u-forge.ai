@@ -172,7 +172,6 @@ impl VectorLaneDescriptor {
 }
 
 impl KnowledgeGraphStorage {
-    #[cfg(target_os = "linux")]
     pub(crate) fn stored_embedding_space(
         &self,
         target: EmbeddingTarget,
@@ -201,7 +200,7 @@ impl KnowledgeGraphStorage {
         self.embedding_access(&tx, target.into(), space)
     }
 
-    fn embedding_access(
+    pub(super) fn embedding_access(
         &self,
         conn: &Connection,
         lane: VectorLane,
@@ -359,22 +358,32 @@ impl KnowledgeGraphStorage {
         target: EmbeddingTarget,
         replacement: &EmbeddingSpace,
     ) -> Result<()> {
-        let descriptor = self.vector_lane(target.into());
-        descriptor.check_width(replacement)?;
         let mut conn = self.conn.lock();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        self.reset_lane_on(&tx, target, replacement)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(super) fn reset_lane_on(
+        &self,
+        tx: &Connection,
+        target: EmbeddingTarget,
+        replacement: &EmbeddingSpace,
+    ) -> Result<()> {
+        let descriptor = self.vector_lane(target.into());
+        descriptor.check_width(replacement)?;
         tx.execute(&format!("DELETE FROM {}", descriptor.table), [])?;
         tx.execute(
             "DELETE FROM schema_metadata WHERE key = ?1",
             [descriptor.space_key],
         )?;
-        descriptor.bind(&tx, replacement)?;
+        descriptor.bind(tx, replacement)?;
         tx.execute(
             "INSERT INTO schema_metadata (key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![descriptor.generation_key, uuid::Uuid::new_v4().to_string()],
         )?;
-        tx.commit()?;
         Ok(())
     }
 }
@@ -403,6 +412,82 @@ mod tests {
         storage.upsert_node(node).unwrap();
         storage.upsert_chunk(chunk).unwrap();
         id
+    }
+
+    #[test]
+    fn standard_gemma_rebuild_is_atomic_and_fenced() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage =
+            KnowledgeGraphStorage::new_with_embedding_dimensions(dir.path(), 768, 2).unwrap();
+        let chunk = insert_chunk(&storage);
+        let old = EmbeddingSpace::old_cpu_fixture();
+        let hq = EmbeddingSpace::fixture("HQ", 2);
+        let new = EmbeddingSpace::standard_gemma();
+        let vector = vec![0.25; 768];
+        storage
+            .upsert_chunk_embedding(&old, chunk, &vector)
+            .unwrap();
+        storage
+            .upsert_chunk_embedding_hq(&hq, chunk, VECTOR)
+            .unwrap();
+        let prepare = || storage.prepare_standard_rebuild().unwrap();
+        let token = CancellationToken::new();
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        assert!(
+            storage
+                .publish_standard_rebuild(prepare(), vec![vector.clone()], &cancelled)
+                .is_err()
+        );
+        // Fail during insertion, after the tentative delete and generation bump.
+        assert!(
+            storage
+                .publish_standard_rebuild(prepare(), vec![vec![1.0]], &token)
+                .is_err()
+        );
+        assert_eq!(
+            storage.search_chunks_semantic(&old, &vector, 1).unwrap()[0].0,
+            chunk
+        );
+        let obsolete = prepare();
+        insert_chunk(&storage);
+        assert!(
+            storage
+                .publish_standard_rebuild(obsolete, vec![vector.clone()], &token)
+                .is_err()
+        );
+        let stale = prepare();
+        storage.reset_embedding_space(TARGET, &old).unwrap();
+        storage
+            .upsert_chunk_embedding(&old, chunk, &vector)
+            .unwrap();
+        assert!(
+            storage
+                .publish_standard_rebuild(stale, vec![vector.clone(); 2], &token)
+                .is_err()
+        );
+        let old_access = storage.prepare_embedding_lane(TARGET, &old).unwrap();
+        storage
+            .publish_standard_rebuild(prepare(), vec![vector.clone(); 2], &token)
+            .unwrap();
+        assert!(
+            storage
+                .write_embeddings(&old_access, [(chunk, &vector[..])], None)
+                .is_err()
+        );
+        assert_eq!(
+            storage
+                .search_chunks_semantic(&new, &vector, 2)
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            storage.search_chunks_semantic_hq(&hq, VECTOR, 1).unwrap()[0].0,
+            chunk
+        );
+        assert_eq!(storage.search_chunks_fts("reef", 2).unwrap().len(), 2);
+        assert!(storage.prepare_standard_rebuild().is_err());
     }
 
     #[test]

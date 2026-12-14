@@ -94,6 +94,16 @@ async fn startup_profiles(
         .map(|chat| chat.models[chat.preferred_idx].clone())
 }
 
+fn embedding_probe(server: &crate::startup_tests::FakeLemonade, model: &str) {
+    server.respond(
+        "/v1/embeddings",
+        Some(serde_json::json!({
+            "object":"list", "data":[{"object":"embedding","embedding":vec![0.5;768],"index":0}],
+            "model":model, "usage":{"prompt_tokens":1,"total_tokens":1},
+        })),
+    );
+}
+
 #[gpui::test]
 fn retrieval_delay_keeps_queued_chat_unless_newer_discovery_revokes_it(
     cx: &mut gpui::TestAppContext,
@@ -101,6 +111,7 @@ fn retrieval_delay_keeps_queued_chat_unless_newer_discovery_revokes_it(
     use gpui::AppContext;
 
     enum Refresh {
+        Fresh,
         None,
         Unchanged,
         Replaced,
@@ -108,7 +119,11 @@ fn retrieval_delay_keeps_queued_chat_unless_newer_discovery_revokes_it(
     }
     cx.update(crate::UiTheme::init);
     let server = crate::startup_tests::FakeLemonade::configured();
+    // Portable Gemma requires a reply correlated with the loaded registration.
+    embedding_probe(&server, "ggml-org/embeddinggemma-300M-GGUF");
     for (mode, refresh) in [
+        ("performance", Refresh::Fresh),
+        ("power_saver", Refresh::Fresh),
         ("performance", Refresh::None),
         ("power_saver", Refresh::None),
         ("performance", Refresh::Unchanged),
@@ -171,32 +186,38 @@ fn retrieval_delay_keeps_queued_chat_unless_newer_discovery_revokes_it(
             let latest = view.state.lemonade_catalog.as_ref().unwrap();
             assert_eq!(
                 latest.topology().snapshot_started_at() > early.observed_at,
-                !matches!(refresh, Refresh::None)
+                !matches!(refresh, Refresh::Fresh | Refresh::None)
             );
             view.chat_panel
                 .update(cx, |panel, cx| panel.queue_startup_turn(cx));
         });
 
-        // Backdate both observations without sleeping, preserving their order.
-        // Aging just the refresh would make it older than the launch.
-        catalog.topology_observation.expire_for_test();
-        early.observed_at = catalog.topology().snapshot_started_at();
-        view.update(cx, |view, _| {
-            let latest = view.state.lemonade_catalog.as_mut().unwrap();
-            if matches!(refresh, Refresh::None) {
-                *latest = catalog.clone();
-            } else {
-                if !matches!(refresh, Refresh::Replaced) {
-                    latest.topology_observation.expire_for_test();
+        // The ordinary policy can only probe fresh inventory. Unlike the old
+        // legacy selector, a correlated reply cannot rescue stale evidence.
+        let fresh = matches!(refresh, Refresh::Fresh);
+        if !fresh {
+            // Backdate both observations without sleeping, preserving their order.
+            // Aging just the refresh would make it older than the launch.
+            catalog.topology_observation.expire_for_test();
+            early.observed_at = catalog.topology().snapshot_started_at();
+            view.update(cx, |view, _| {
+                let latest = view.state.lemonade_catalog.as_mut().unwrap();
+                if matches!(refresh, Refresh::None) {
+                    *latest = catalog.clone();
+                } else {
+                    if !matches!(refresh, Refresh::Replaced) {
+                        latest.topology_observation.expire_for_test();
+                    }
+                    assert!(latest.topology().snapshot_started_at() > early.observed_at);
                 }
-                assert!(latest.topology().snapshot_started_at() > early.observed_at);
-            }
-        });
-        assert!(
-            prepare_lemonade_chat(connection.clone(), &catalog, &config)
-                .provider
-                .is_none()
-        );
+            });
+            assert!(
+                prepare_lemonade_chat(connection.clone(), &catalog, &config)
+                    .provider
+                    .is_none()
+            );
+        }
+        let before = server.request_count("/v1/embeddings");
         let activation = rt
             .block_on(activate_lemonade_capabilities(
                 early,
@@ -206,13 +227,18 @@ fn retrieval_delay_keeps_queued_chat_unless_newer_discovery_revokes_it(
                 StartupTimeline::default(),
             ))
             .unwrap();
-        assert!(!activation.queue.has_embedding());
-        assert!(
+        assert_eq!(activation.queue.has_embedding(), fresh);
+        assert_eq!(
+            server.request_count("/v1/embeddings"),
+            before + usize::from(fresh)
+        );
+        assert_eq!(
             activation
                 .retrieval_status
                 .as_ref()
                 .unwrap()
-                .contains("Keyword search")
+                .contains("Keyword search"),
+            !fresh
         );
         let provider = activation
             .chat
@@ -283,8 +309,8 @@ llamacpp_device = "gpu"
         assert_eq!(server.request_count(path), 0, "{path}");
     }
 
-    // Same confirmed hardware, different launch policy. Performance can
-    // register the GPU reranker but cannot infer a GPU vector-space proof.
+    // Performance can register the GPU reranker, but the fixture's default
+    // probe names a different model and cannot establish the Gemma space.
     let restart = tmp.path().join("performance.toml");
     let profile = std::fs::read_to_string(&path)
         .unwrap()
@@ -308,10 +334,20 @@ async fn retrieval_probes_only_the_attestable_standard_and_rejects_missing_live_
         lemonade::LemonadeOwnership,
         routing_policy::ManualRoutingPreference::{Performance, PowerSaver},
     };
-    const MODEL: &str = "ggml-org/embeddinggemma-300M-GGUF";
+    const MODEL: &str = "generic-embedding-GGUF";
     let tmp = tempfile::tempdir().unwrap();
     let graph = KnowledgeGraph::new(tmp.path()).unwrap();
     let server = crate::startup_tests::FakeLemonade::configured();
+    // Unlike portable Gemma, a generic owned CPU registration still needs
+    // live attestation even after a matching load and 768-wide probe.
+    server.respond(
+        "/v1/models",
+        Some(serde_json::json!({"data": [{
+            "id": MODEL, "recipe": "llamacpp", "checkpoint": "generic/embedding:Q8_0",
+            "downloaded": true, "labels": ["embeddings"]
+        }]})),
+    );
+    embedding_probe(&server, MODEL);
     let connection = Arc::new(
         LemonadeConnection::with_credentials(
             server.connection().api_base(),
@@ -325,17 +361,6 @@ async fn retrieval_probes_only_the_attestable_standard_and_rejects_missing_live_
     let mut catalog = LemonadeServerCatalog::discover_with_connection(connection.clone())
         .await
         .unwrap();
-    let standard = catalog.models.iter().find(|m| m.id == MODEL).unwrap();
-    server.respond("/v1/load", Some(serde_json::json!({
-        "status": "success", "model_name": MODEL, "recipe": "llamacpp", "checkpoint": standard.checkpoint,
-    })));
-    server.respond(
-        "/v1/embeddings",
-        Some(serde_json::json!({
-            "object":"list", "data":[{"object":"embedding","embedding":vec![0.5;768],"index":0}],
-            "model":MODEL, "usage":{"prompt_tokens":1,"total_tokens":1},
-        })),
-    );
     catalog.models.insert(
         0,
         CatalogModel {
@@ -379,7 +404,10 @@ async fn retrieval_probes_only_the_attestable_standard_and_rejects_missing_live_
         assert!(!activation.queue.has_reranking());
         assert!(activation.hq_queue.is_none());
         let status = activation.retrieval_status.unwrap();
-        assert!(status.contains("requires a verifiable"));
+        assert!(
+            status.contains("Standard: requires a verified embedding profile"),
+            "{status}"
+        );
         assert_eq!(status.contains("GPU deferred"), mode == PowerSaver);
         assert_eq!(graph.get_stats().unwrap().embedded_count, 0);
     }

@@ -122,10 +122,33 @@ impl StartedEmbeddingPlan {
                 true
             })
             .collect::<Vec<_>>();
-        let mut outcome = EmbeddingOutcome::default();
-        if !ids.is_empty() {
+        // A legacy lane rejects every rechunk until its replacement commits.
+        // For compatible lanes, project edits first so backfill sees fresh text.
+        let replace_first = sweep
+            && !ids.is_empty()
+            && queue
+                .embedding_space()
+                .is_some_and(|space| graph.needs_standard_rebuild(space).unwrap_or(false));
+        let backfill = async {
+            if !sweep || self.cancellation.is_cancelled() {
+                return EmbeddingOutcome::default();
+            }
+            EmbeddingPlan::embed_all()
+                .execute_with_cancellation(
+                    graph,
+                    queue,
+                    hq_queue,
+                    self.cancellation.clone(),
+                    |_| {},
+                )
+                .await
+        };
+        let rechunk = async {
+            if ids.is_empty() || self.cancellation.is_cancelled() {
+                return EmbeddingOutcome::default();
+            }
             let rechunks = self.rechunks;
-            outcome = EmbeddingPlan::rechunk(ids)
+            EmbeddingPlan::rechunk(ids)
                 .execute_with_cancellation(
                     graph,
                     queue,
@@ -142,17 +165,18 @@ impl StartedEmbeddingPlan {
                         on_progress(progress);
                     },
                 )
-                .await;
+                .await
+        };
+        let (first, second) = if replace_first {
+            (backfill.await, rechunk.await)
+        } else {
+            (rechunk.await, backfill.await)
+        };
+        EmbeddingOutcome {
+            stored: first.stored + second.stored,
+            skipped: first.skipped + second.skipped,
+            hq_stored: first.hq_stored + second.hq_stored,
         }
-        if sweep && !self.cancellation.is_cancelled() {
-            let backfill = EmbeddingPlan::embed_all()
-                .execute_with_cancellation(graph, queue, hq_queue, self.cancellation, |_| {})
-                .await;
-            outcome.stored += backfill.stored;
-            outcome.skipped += backfill.skipped;
-            outcome.hq_stored += backfill.hq_stored;
-        }
-        outcome
     }
 }
 
@@ -315,6 +339,7 @@ mod tests {
     };
 
     struct PausedEmbedding {
+        space: EmbeddingSpace,
         pause_once: Mutex<Option<(Arc<Semaphore>, Arc<Semaphore>)>>,
     }
 
@@ -322,13 +347,28 @@ mod tests {
     impl EmbeddingProvider for PausedEmbedding {
         async fn embed(&self, text: &str) -> anyhow::Result<Vec<f32>> {
             if text.contains("Newbeacon") {
-                let pause = self.pause_once.lock().take();
+                let pause = {
+                    let mut gate = self.pause_once.lock();
+                    // A closed gate must also reject queue retries.
+                    anyhow::ensure!(
+                        !gate
+                            .as_ref()
+                            .is_some_and(|(_, release)| release.is_closed()),
+                        "fixture provider unavailable"
+                    );
+                    gate.take()
+                };
                 if let Some((started, release)) = pause {
                     started.add_permits(1);
                     release.acquire().await?.forget();
                 }
             }
-            Ok(vec![1.0; EMBEDDING_DIMENSIONS])
+            let value = if text.contains("Newharborlight") {
+                -1.0
+            } else {
+                1.0
+            };
+            Ok(vec![value; EMBEDDING_DIMENSIONS])
         }
 
         async fn embed_batch(&self, texts: Vec<String>) -> anyhow::Result<Vec<Vec<f32>>> {
@@ -356,23 +396,34 @@ mod tests {
         }
 
         fn embedding_space(&self) -> Option<EmbeddingSpace> {
-            Some(EmbeddingSpace {
+            Some(self.space.clone())
+        }
+    }
+
+    fn fixture_queue(pause: Option<(Arc<Semaphore>, Arc<Semaphore>)>) -> InferenceQueue {
+        queue_for_space(
+            EmbeddingSpace {
                 model: "desktop plan fixture".into(),
                 checkpoint_revision: "fixture:v1".into(),
                 preprocessing: "literal:v1".into(),
                 output_transform: "f32:v1".into(),
                 implementation: "constant:v1".into(),
                 dimensions: EMBEDDING_DIMENSIONS,
-            })
-        }
+            },
+            pause,
+        )
     }
 
-    fn fixture_queue(pause: Option<(Arc<Semaphore>, Arc<Semaphore>)>) -> InferenceQueue {
+    fn queue_for_space(
+        space: EmbeddingSpace,
+        pause: Option<(Arc<Semaphore>, Arc<Semaphore>)>,
+    ) -> InferenceQueue {
         InferenceQueueBuilder::new()
             .with_provider(BuiltProvider {
                 name: "desktop plan fixture".into(),
                 capability: Capability::Embedding,
                 provider: ProviderSlot::Embedding(Arc::new(PausedEmbedding {
+                    space,
                     pause_once: Mutex::new(pause),
                 })),
                 weight: 100,
@@ -384,6 +435,119 @@ mod tests {
         let mut node = graph.get_object(id).unwrap().unwrap();
         node.name = name.into();
         graph.update_object(node).unwrap();
+    }
+
+    fn gemma_spaces() -> (EmbeddingSpace, EmbeddingSpace) {
+        let legacy = EmbeddingSpace {
+            model: "ggml-org/embeddinggemma-300M-GGUF".into(),
+            checkpoint_revision: format!("gguf:sha256:{}", "a".repeat(64)),
+            preprocessing:
+                "lemond:openai-embedding-forward:v1;llamacpp:gguf-tokenizer-and-profile:v1".into(),
+            output_transform:
+                "llamacpp:gguf-pooling-and-profile;lemond:openai-embedding-forward:v1:float".into(),
+            implementation: format!("owned-linux-llamacpp-cpu:v2:sha256:{}", "b".repeat(64)),
+            dimensions: 768,
+        };
+        let standard = EmbeddingSpace {
+            model: "google/embeddinggemma-300m".into(),
+            checkpoint_revision: "lemonade:embed-gemma:300m+ggml-org:Q8_0:v1".into(),
+            preprocessing: "embeddinggemma:literal:2048:v1".into(),
+            output_transform: "embeddinggemma:default-pooling:cosine:v1".into(),
+            implementation: "lemonade:openai-embeddings:standard:v1".into(),
+            dimensions: 768,
+        };
+        (legacy, standard)
+    }
+
+    #[tokio::test]
+    async fn failed_legacy_sweep_retains_saved_ids_but_drops_deleted_nodes() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let graph = KnowledgeGraph::new(tmp.path())?;
+        let id = ObjectBuilder::location("Newbeacon".into()).add_to_graph(&graph)?;
+        let deleted = ObjectBuilder::location("Gone".into()).add_to_graph(&graph)?;
+        let (legacy, standard) = gemma_spaces();
+        let initial = EmbeddingPlan::rechunk(vec![id])
+            .execute(&graph, &queue_for_space(legacy, None), None, |_| {})
+            .await;
+        assert_eq!(initial.stored, 1);
+        save_name(&graph, id, "Newharborlight");
+        graph.delete_object(deleted)?;
+
+        // Fail the replacement batch at the provider, before publication.
+        let closed = Arc::new(Semaphore::new(0));
+        closed.close();
+        let queue = queue_for_space(
+            standard.clone(),
+            Some((Arc::new(Semaphore::new(0)), closed)),
+        );
+        let mut authority = EmbeddingPlanAuthority::default();
+        authority.enqueue_rechunks(vec![id, deleted]);
+        let plan = authority.start();
+        let generation = plan.generation;
+        let outcome = plan.execute(&graph, &queue, None, true, |_| {}).await;
+        assert_eq!(outcome.stored, 0);
+        assert!(authority.finish(generation));
+        assert_eq!(authority.waiting_rechunks, HashSet::from([id]));
+        assert!(graph.needs_standard_rebuild(&standard)?);
+        assert_eq!(graph.search_chunks_fts("newbeacon", 1)?.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn saving_during_legacy_rebuild_projects_the_edit_in_the_successor() -> anyhow::Result<()>
+    {
+        let tmp = tempfile::tempdir()?;
+        let graph = KnowledgeGraph::new(tmp.path())?;
+        let id = ObjectBuilder::location("Port".into())
+            .with_description("Newbeacon".into())
+            .add_to_graph(&graph)?;
+        let neighbor = ObjectBuilder::location("Island".into()).add_to_graph(&graph)?;
+        let (legacy, standard) = gemma_spaces();
+        let initial = EmbeddingPlan::rechunk(vec![id, neighbor])
+            .execute(&graph, &queue_for_space(legacy, None), None, |_| {})
+            .await;
+        assert_eq!(initial.stored, 2);
+        let stale = graph.search_chunks_fts("newbeacon", 1)?[0].0;
+        assert!(graph.needs_standard_rebuild(&standard)?);
+
+        let started = Arc::new(Semaphore::new(0));
+        let release = Arc::new(Semaphore::new(0));
+        let queue = queue_for_space(standard.clone(), Some((started.clone(), release.clone())));
+        let mut authority = EmbeddingPlanAuthority::default();
+        let startup = authority.start();
+        let old_generation = startup.generation;
+        let save = async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), started.acquire())
+                .await??
+                .forget();
+            let mut edit = graph.begin_patch(id)?;
+            edit.node = edit.node.with_description("Newharborlight".into());
+            let receipt = graph.commit_edit(&edit, &CancellationToken::new())?;
+            authority.enqueue_rechunks(receipt.affected_ids.into_iter().collect());
+            let successor = authority.start();
+            let generation = successor.generation;
+            assert!(successor.superseded);
+            assert_eq!(successor.rechunks.ids(), [id]);
+            assert_eq!(graph.search_chunks_fts("newbeacon", 1)?[0].0, stale);
+            release.add_permits(1);
+            let result = successor.execute(&graph, &queue, None, true, |_| {}).await;
+            assert_eq!((result.stored, result.skipped), (3, 0));
+            assert!(authority.finish(generation));
+            anyhow::Ok(())
+        };
+        let (old, saved) = tokio::join!(startup.execute(&graph, &queue, None, true, |_| {}), save);
+        saved?;
+        assert_eq!(old.stored, 0);
+        assert!(!authority.finish(old_generation));
+        assert!(!authority.has_waiting_rechunks());
+        assert!(graph.search_chunks_fts("newbeacon", 1)?.is_empty());
+        let current = graph.search_chunks_fts("newharborlight", 1)?[0].0;
+        assert_ne!(current, stale);
+        let hits = graph.search_chunks_semantic(&standard, &vec![-1.0; EMBEDDING_DIMENSIONS], 5)?;
+        assert_eq!((hits[0].0, hits[0].1), (current, id));
+        assert!(hits.iter().any(|hit| hit.1 == neighbor));
+        assert!(hits.iter().all(|hit| hit.0 != stale));
+        Ok(())
     }
 
     #[tokio::test]

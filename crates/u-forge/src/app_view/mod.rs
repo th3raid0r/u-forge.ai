@@ -2535,20 +2535,24 @@ impl AppView {
         let tokio_rt = self.state.tokio_rt.clone();
         let Some(space) = queue.embedding_space() else {
             self.state.embedding_status = Some(
-                "Semantic indexing requires a verified standard model. Select a compatible owned CPU GGUF profile or use keyword search.".into()
+                "Semantic indexing requires a verified standard model. Select a compatible embedding profile or use keyword search.".into()
             );
             cx.notify();
             return;
         };
-        if let Err(error) =
-            graph.check_embedding_space(u_forge_core::EmbeddingTarget::Standard, space)
+        let rebuild = graph.needs_standard_rebuild(space).unwrap_or(false);
+        if !rebuild
+            && let Err(error) =
+                graph.check_embedding_space(u_forge_core::EmbeddingTarget::Standard, space)
         {
             self.state.embedding_status = Some(format!("Semantic indexing unavailable: {error}"));
             cx.notify();
             return;
         }
 
-        let sweep = if sweep_requested {
+        let sweep = if rebuild {
+            true
+        } else if sweep_requested {
             match EmbeddingPlan::embed_all().has_pending_work(
                 &graph,
                 queue.has_embedding(),

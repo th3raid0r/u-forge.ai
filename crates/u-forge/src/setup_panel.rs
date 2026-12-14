@@ -7,12 +7,12 @@ use gpui::{
     px, rgb, rgba,
 };
 use u_forge_core::{
-    AppConfig, ChatDevice, LlamaCppDevice, ReasoningControl,
+    AppConfig, ChatDevice, EmbeddingTarget, LlamaCppDevice, ReasoningControl,
     lemonade::{
         BackendState, DownloadAction, LemonadeOwnership, LemonadeServerCatalog,
         ManagementEventKind, ManagementProgressEvent, SetupBackendChoice, SetupComponent,
         SetupComponentState, SetupRole, component_state, initial_setup_components,
-        select_setup_backend, selector::retrieval::embedding_preflight, setup_chat_models,
+        select_setup_backend, selector::retrieval::embedding_eligibility, setup_chat_models,
     },
 };
 
@@ -301,16 +301,19 @@ impl SetupRoles {
         let standard = &config.embedding.standard;
         let hq = &config.embedding.high_quality;
         let mode = config.chat.mode();
-        let standard_llamacpp = embedding_preflight(mode, standard, Some(ownership)).is_ok();
+        let standard_targets =
+            embedding_eligibility(mode, standard, EmbeddingTarget::Standard, Some(ownership));
+        let hq_targets =
+            embedding_eligibility(mode, hq, EmbeddingTarget::HighQuality, Some(ownership));
+        let standard_llamacpp = standard_targets.llamacpp.is_ok();
         // Configured lanes survive deferral; only admitted roles require downloads.
         Self {
             configured_standard: standard.npu_enabled
                 || standard.llamacpp_device != LlamaCppDevice::Disabled,
             configured_hq: hq.llamacpp_device != LlamaCppDevice::Disabled,
             standard_llamacpp,
-            standard_npu: false,
-            hq_llamacpp: standard_llamacpp
-                && embedding_preflight(mode, hq, Some(ownership)).is_ok(),
+            standard_npu: standard_targets.npu,
+            hq_llamacpp: (standard_llamacpp || standard_targets.npu) && hq_targets.llamacpp.is_ok(),
             reranking: config.chat.rerank
                 && config.reranking.llamacpp_device != LlamaCppDevice::Disabled
                 && !(mode.defers_gpu() && config.reranking.llamacpp_device == LlamaCppDevice::Gpu),
@@ -1108,7 +1111,7 @@ fn parse_download_jobs(value: &serde_json::Value) -> Vec<DownloadJob> {
 
 fn state_text(state: &SetupComponentState) -> String {
     match state {
-        SetupComponentState::Ready => "ready".to_string(),
+        SetupComponentState::Ready => "downloaded".to_string(),
         SetupComponentState::Missing => "model registration required".to_string(),
         SetupComponentState::NeedsDownload => "download required".to_string(),
         SetupComponentState::Conflict(message) => format!("blocked: {message}"),
@@ -2479,7 +2482,7 @@ mod tests {
     }
 
     #[test]
-    fn opted_in_setup_does_not_require_deferred_downloads_or_clear_hq() {
+    fn setup_does_not_require_deferred_downloads_or_clear_hq() {
         use u_forge_core::routing_policy::ManualRoutingPreference::{Performance, PowerSaver};
         let mut config = AppConfig::default();
         config.chat.routing_preference = Some(PowerSaver);
@@ -2490,20 +2493,22 @@ mod tests {
         let roles = |cfg: &AppConfig| SetupRoles::from_config(cfg, LemonadeOwnership::Embedded);
 
         let saver = roles(&config);
-        assert_eq!(
-            saver.includes(SetupRole::StandardEmbedding, true),
-            cfg!(target_os = "linux")
-        );
-        for role in [
-            SetupRole::NpuEmbedding,
-            SetupRole::HighQualityEmbedding,
-            SetupRole::Reranking,
-        ] {
+        assert!(saver.includes(SetupRole::StandardEmbedding, true));
+        assert!(saver.includes(SetupRole::NpuEmbedding, true));
+        for role in [SetupRole::HighQualityEmbedding, SetupRole::Reranking] {
             assert!(!saver.includes(role, true));
         }
         assert!(saver.validate_hq_request(true).is_ok());
         let panel = SetupPanel::new(LemonadeOwnership::External, &Default::default(), &config);
-        assert!(panel.high_quality_embedding && panel.component_rows.is_empty());
+        assert!(panel.high_quality_embedding);
+        assert_eq!(panel.component_rows.len(), 2);
+        assert!(
+            panel
+                .component_rows
+                .iter()
+                .all(|row| row.label.starts_with("StandardEmbedding:")
+                    || row.label.starts_with("NpuEmbedding:"))
+        );
         config.chat.routing_preference = Some(Performance);
         assert!(roles(&config).includes(SetupRole::Reranking, true));
         config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Cpu;
@@ -2511,6 +2516,26 @@ mod tests {
             roles(&config).includes(SetupRole::HighQualityEmbedding, true),
             cfg!(target_os = "linux")
         );
+    }
+
+    #[test]
+    fn npu_permission_does_not_enable_disabled_or_deferred_llama_or_external_hq() {
+        let mut config = AppConfig::default();
+        config.chat.routing_preference =
+            Some(u_forge_core::routing_policy::ManualRoutingPreference::PowerSaver);
+        config.embedding.standard.npu_enabled = true;
+        config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Cpu;
+        config.embedding.high_quality_embedding = true;
+        config.chat.rerank = false;
+        for device in [LlamaCppDevice::Disabled, LlamaCppDevice::Gpu] {
+            config.embedding.standard.llamacpp_device = device;
+            let panel = SetupPanel::new(LemonadeOwnership::External, &Default::default(), &config);
+            assert_eq!(panel.component_rows.len(), 1);
+            let row = &panel.component_rows[0];
+            assert!(row.label.starts_with("NpuEmbedding:"));
+            assert_eq!(row.state, SetupComponentState::Missing);
+            assert!(!row.ready());
+        }
     }
 
     #[test]
@@ -2532,7 +2557,7 @@ mod tests {
         let panel = SetupPanel::new(LemonadeOwnership::Embedded, &catalog, &config);
         assert_eq!(
             panel.component_rows.len(),
-            if cfg!(target_os = "linux") { 3 } else { 1 }
+            if cfg!(target_os = "linux") { 4 } else { 3 }
         );
         assert!(
             panel
@@ -2546,7 +2571,20 @@ mod tests {
         config.chat.rerank = false;
         config.embedding.standard.llamacpp_device = LlamaCppDevice::Disabled;
         let mut panel = SetupPanel::new(LemonadeOwnership::Embedded, &catalog, &config);
-        assert!(panel.component_rows.is_empty());
+        assert!(
+            panel
+                .component_rows
+                .iter()
+                .any(|row| row.label.starts_with("NpuEmbedding:"))
+        );
+        assert!(
+            !panel
+                .component_rows
+                .iter()
+                .any(|row| row.label.starts_with("StandardEmbedding:"))
+        );
+        config.embedding.standard.npu_enabled = false;
+        panel.set_profile(config);
         panel.high_quality_embedding = false;
         panel.refresh_catalog(&catalog);
         assert!(panel.component_rows.is_empty());
@@ -2566,9 +2604,7 @@ mod tests {
         };
         let mut config = AppConfig::default();
         config.embedding.standard.npu_enabled = true;
-        let mut roles = SetupRoles::from_config(&config, LemonadeOwnership::Embedded);
-        // Classifier fixture: exercise an admitted NPU independent of preflight.
-        roles.standard_npu = true;
+        let roles = SetupRoles::from_config(&config, LemonadeOwnership::Embedded);
         let rows = component_rows(&catalog, &config, roles, false);
         let flm = rows
             .iter()

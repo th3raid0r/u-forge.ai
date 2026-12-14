@@ -395,6 +395,26 @@ impl LemonadeHttpClient {
         Self::from_connection(Arc::new(connection))
     }
 
+    /// Keep ordinary local embedding traffic on the explicitly selected
+    /// service, including metadata and load requests.
+    pub(super) fn local_embedding(connection: Arc<LemonadeConnection>) -> Result<Self> {
+        let url = reqwest::Url::parse(connection.origin())?;
+        anyhow::ensure!(
+            url.host_str().is_some_and(|host| host == "localhost"
+                || host
+                    .trim_matches(['[', ']'])
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())),
+            "standard embeddings require local Lemonade"
+        );
+        let clients = LemonadeClients::build(connection.timeouts(), connection.ownership(), true)?;
+        Ok(Self {
+            base_url: connection.api_base().into(),
+            connection,
+            clients,
+        })
+    }
+
     pub fn from_connection(connection: Arc<LemonadeConnection>) -> Self {
         Self {
             base_url: connection.api_base().to_string(),
@@ -720,6 +740,23 @@ pub fn make_lemonade_openai_client(base_url: &str) -> Client<OpenAIConfig> {
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn standard_gemma_transport_accepts_only_loopback() {
+        for (base, allowed) in [
+            ("http://localhost:8000", true),
+            ("http://[::1]:8000", true),
+            ("http://127.0.0.1:8000", true),
+            ("https://localhost.example.org", false),
+            ("http://192.0.2.1", false),
+        ] {
+            let connection = Arc::new(LemonadeConnection::external(base).unwrap());
+            assert_eq!(
+                LemonadeHttpClient::local_embedding(connection).is_ok(),
+                allowed
+            );
+        }
+    }
 
     #[test]
     fn normalizes_origin_to_current_api() {

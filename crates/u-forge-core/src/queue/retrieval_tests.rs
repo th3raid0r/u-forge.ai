@@ -17,6 +17,122 @@ use crate::lemonade::{
 
 struct Service(TcpListener);
 
+#[tokio::test]
+async fn standard_gemma_mixed_device_backfill_and_bidirectional_ann() {
+    use crate::{
+        ChunkType, EmbeddingTarget, KnowledgeGraph, ObjectBuilder, ingest::embed_all_chunks,
+    };
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    let service = Service::new().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let graph = KnowledgeGraph::new(tmp.path()).unwrap();
+    let node = ObjectBuilder::character("Hardin".into())
+        .add_to_graph(&graph)
+        .unwrap();
+    let standard = EmbeddingTarget::Standard;
+    let mut queues = Vec::new();
+    for (model, recipe, checkpoint, backend) in [
+        ("embed-gemma-300m-FLM", "flm", "embed-gemma:300m", None),
+        (
+            "ggml-org/embeddinggemma-300M-GGUF",
+            "llamacpp",
+            "ggml-org/embeddinggemma-300M-GGUF:Q8_0",
+            Some("vulkan"),
+        ),
+        (
+            "ggml-org/embeddinggemma-300M-GGUF",
+            "llamacpp",
+            "ggml-org/embeddinggemma-300M-GGUF:Q8_0",
+            Some("cpu"),
+        ),
+    ] {
+        let selected = SelectedModel {
+            model_id: model.into(),
+            recipe: recipe.into(),
+            backend: backend.map(str::to_owned),
+            checkpoint: checkpoint.into(),
+            quality_tier: QualityTier::Standard,
+            load_opts: ModelLoadOptions {
+                ctx_size: Some(2048),
+                ..Default::default()
+            },
+            tool_capable: false,
+            reasoning_capable: false,
+            max_context_window: None,
+            diagnostics: Vec::new(),
+        };
+        let service = &service;
+        let respond = async move |axis: usize| {
+            service
+                .next("GET /v1/health")
+                .await
+                .reply(json!({"all_models_loaded":[{"model_name":model}]}))
+                .await;
+            service.next("POST /v1/load").await.reply(json!({"status":"success","model_name":model,"recipe":recipe,"checkpoint":checkpoint})).await;
+            let mut values = vec![0.; 768];
+            values[axis] = 1.;
+            service
+                .next("POST /v1/embeddings")
+                .await
+                .vector_values(if recipe == "flm" { checkpoint } else { model }, values)
+                .await;
+        };
+        let (provider, ()) = tokio::join!(
+            ProviderFactory::build_with_connection(
+                &selected,
+                Capability::Embedding,
+                service.connection(),
+                1,
+                &[]
+            ),
+            respond(0)
+        );
+        let queue = InferenceQueueBuilder::new()
+            .with_provider(provider.unwrap())
+            .build();
+        let space = queue.embedding_space().unwrap();
+        let i = queues.len();
+        if i < 2 {
+            let chunk = graph
+                .add_text_chunk(
+                    node,
+                    ["Seldon Vault", "Terminus"][i].into(),
+                    ChunkType::UserNote,
+                )
+                .unwrap()[0];
+            if i == 0 {
+                // Complete before startup: ordinary missing-count logic alone
+                // would never schedule the required legacy replacement.
+                let old = crate::EmbeddingSpace::old_cpu_fixture();
+                graph
+                    .upsert_chunk_embedding(&old, chunk, &[0.25; 768])
+                    .unwrap();
+                assert!(graph.needs_standard_rebuild(space).unwrap());
+                assert!(graph.check_embedding_space(standard, space).is_err());
+            }
+            let (sweep, ()) = tokio::join!(embed_all_chunks(&graph, &queue, standard), respond(i));
+            assert_eq!(sweep.unwrap().stored, 1);
+        }
+        assert_eq!(
+            embed_all_chunks(&graph, &queue, standard)
+                .await
+                .unwrap()
+                .total,
+            0
+        );
+        graph.check_embedding_space(standard, space).unwrap();
+        queues.push((queue, respond));
+    }
+    for (i, (queue, respond)) in queues.iter().enumerate() {
+        let axis = usize::from(i == 0);
+        let (query, ()) = tokio::join!(queue.embed("where?"), respond(axis));
+        let hits = graph
+            .search_chunks_semantic(queue.embedding_space().unwrap(), &query.unwrap(), 1)
+            .unwrap();
+        assert_eq!(hits[0].2, ["Seldon Vault", "Terminus"][axis]);
+    }
+}
+
 impl Service {
     async fn new() -> Self {
         Self(TcpListener::bind("127.0.0.1:0").await.unwrap())

@@ -365,16 +365,19 @@ known, or use **Rebuild Index** with a verified same-width model to explicitly
 replace derivable vectors. Do not run older binaries against a world using
 typed space metadata; downgrading does not establish compatibility.
 
-The current Lemonade evidence implementation covers supported single-file
-CPU llama.cpp GGUF profiles in the owned Linux runtime. It checks live
-resident process identity, the mapped artifact and executable bytes, and the
-effective arguments. The [router forwarding contract](docs/embedding-attestation.md)
-must be attested separately against the running owned router's executable,
-including when a binary override is supplied. PID/port changes and approved
-router updates alone do not cause a new space; a changed backend profile does.
-Unsupported profiles, FLM, GPU
-variants and external endpoints do not assert a persisted space. There are no
-approved cross-backend or cross-quantization pairs. The live EmbeddingGemma
+Ordinary standard EmbedGemma uses the [Lemonade service contract](docs/embedding-attestation.md).
+The approved FLM/NPU and Q8_0 llama.cpp/GPU or CPU registrations share one
+identity, including on an explicitly selected loopback service. The serving
+name and device stay in the live profile. Compatible switches fill only missing
+chunks. Pre-policy typed CPU EmbedGemma profiles hash context and arguments
+into an opaque digest: a standard sweep recomputes those vectors, then checks
+the generation and input snapshot and swaps the entire lane in one transaction.
+Cancellation or failure leaves the previous index intact for retry. This does
+not authorize an automatic reset of unrelated, unidentified or HQ vectors.
+
+Outside this exception, the supported single-file CPU llama.cpp profiles in
+the owned Linux runtime still require process, mapped artifact, arguments and
+router verification. This includes the staged native protocol. The live EmbeddingGemma
 fixture checks same-profile batch versus query retrieval after a process
 restart (cosine distance within `1e-5`; distractor separated by `>0.01`).
 Approving another variant requires reproducible checkpoint/profile evidence
