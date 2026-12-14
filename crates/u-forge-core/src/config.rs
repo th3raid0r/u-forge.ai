@@ -49,6 +49,13 @@ use crate::lemonade::load::ModelLoadOptions;
 #[path = "config/routing_tests.rs"]
 mod routing_tests;
 
+#[path = "config/backend.rs"]
+mod backend;
+pub use backend::{
+    BackendChat, BackendProfile, BackendProfiles, BackendSelections, ExactSelection,
+    ExecutionTarget,
+};
+
 const DEFAULTS_REVISION: u32 = 1;
 
 /// Canonical per-user paths used by the desktop application.
@@ -345,7 +352,7 @@ fn default_hq_lane() -> EmbeddingLaneConfig {
 /// Per-device settings for the embedding subsystem.
 ///
 /// Corresponds to the `[embedding]` section of `u-forge.toml`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct EmbeddingDeviceConfig {
     /// Whether to use the NPU embedding worker (FLM model, highest quality).
@@ -522,7 +529,7 @@ fn reported_vendor_gpu_backend(
 ///
 /// Built-in defaults cover the preferred Lemonade catalog models. Additional
 /// entries under `[models.load_params]` configure models without recompiling.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ModelConfig {
     /// Per-model load parameters (ctx window, batch sizes).
@@ -1198,6 +1205,14 @@ impl Default for UiConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct AppConfig {
+    /// Present only after projection from an explicit backend pair.
+    #[serde(skip)]
+    pub inactive_backend: Option<Box<BackendProfile>>,
+
+    /// Exact non-chat selections in the effective profile.
+    #[serde(skip)]
+    pub selections: BackendSelections,
+
     /// File this configuration was loaded from, or the per-user path selected
     /// for first persistence. Never serialized into TOML.
     #[serde(skip)]
@@ -2163,9 +2178,15 @@ mod tests {
         assert_eq!(saved.manual_routing_preference, Some(Performance));
         assert_eq!(saved.chat.mode(), PowerSaver);
         assert_eq!(saved.chat.preferred_device, ChatDevice::Auto);
-        assert_eq!(saved.chat.active_device_config().model, saved.chat.gpu.model);
+        assert_eq!(
+            saved.chat.active_device_config().model,
+            saved.chat.gpu.model
+        );
         assert_eq!(saved.chat.gpu.model.as_deref(), Some("my-local-chat"));
-        assert_eq!(saved.models.default_gpu_runtime, GpuRuntimePreference::Vulkan);
+        assert_eq!(
+            saved.models.default_gpu_runtime,
+            GpuRuntimePreference::Vulkan
+        );
         assert_eq!(saved.embedding.standard, EmbeddingLaneConfig::default());
         assert_eq!(saved.reranking.llamacpp_device, LlamaCppDevice::Disabled);
         assert_eq!(std::fs::read_to_string(path).unwrap(), source);
