@@ -615,6 +615,12 @@ renderer uses `/properties/...` JSON Pointers (sorted keys, array indices in
 order), omits `_` keys at every depth and skips nulls and empty strings.
 Relationships use `/relationships/type/source-id/target-id` plus readable
 endpoint labels and sorted public metadata. The reranker uses the same renderer.
+For oversized generated documents, the splitter leaves 128 tokens for a
+continuation citation. UTF-8 byte ranges recorded while rendering locate the
+field without interpreting lore as a path. If the path itself exceeds the
+reserve, the citation gives the rendered byte offset. Citation text counts
+toward the 1,024-token cap. The desktop tooltip includes a matching line and
+node/chunk IDs; Assistant tools retain the complete best matching chunk.
 
 `schema_metadata.search_projection` binds the renderer, splitter, ordinary
 tokenizer and budget. Pins and golden fixtures require review together. The

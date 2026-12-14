@@ -27,25 +27,29 @@ impl KnowledgeGraph {
 }
 
 impl KnowledgeGraphStorage {
-    pub(super) fn edge_lines_on(conn: &rusqlite::Connection, id: ObjectId) -> Result<Vec<String>> {
+    pub(super) fn edge_lines_on(
+        conn: &rusqlite::Connection,
+        id: ObjectId,
+    ) -> Result<Vec<crate::types::EvidenceField>> {
         let mut stmt = conn.prepare_cached(
             "SELECT e.source_id, e.target_id, e.edge_type, e.weight, e.metadata, e.created_at,
                     src.name, dst.name FROM edges e
              JOIN nodes src ON src.id = e.source_id JOIN nodes dst ON dst.id = e.target_id
              WHERE e.source_id = ?1 OR e.target_id = ?1",
         )?;
-        stmt.query_map([id.to_string()], |row| {
+        let rows = stmt.query_map([id.to_string()], |row| {
             Ok((
                 RawEdgeRow::from_row(row)?,
                 row.get::<_, String>(6)?,
                 row.get::<_, String>(7)?,
             ))
-        })?
-        .map(|row| {
+        })?;
+        let mut fields = Vec::new();
+        for row in rows {
             let (edge, from, to) = row?;
-            Ok(edge.into_edge()?.evidence(&from, &to))
-        })
-        .collect()
+            fields.extend(edge.into_edge()?.evidence(&from, &to));
+        }
+        Ok(fields)
     }
 
     /// Atomically insert or update a batch of edges.

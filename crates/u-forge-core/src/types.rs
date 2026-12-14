@@ -235,18 +235,55 @@ impl ObjectMetadata {
 
     /// Render each public leaf with a JSON Pointer. Object order is stable
     /// even when another workspace crate enables serde_json/preserve_order.
-    pub fn flatten_for_embedding(&self, edge_lines: &[String]) -> String {
-        let mut lines = vec![
-            format!("Name: {}", self.name),
-            format!("Type: {}", self.object_type),
-        ];
-        append_properties(&mut lines, "/properties", &self.properties);
-        if !edge_lines.is_empty() {
-            let mut edges = edge_lines.to_vec();
-            edges.sort_unstable();
-            lines.extend(edges);
+    pub(crate) fn search_document(&self, mut edges: Vec<EvidenceField>) -> SearchDocument {
+        let mut doc = SearchDocument::default();
+        doc.push("Name", &self.name);
+        doc.push("Type", &self.object_type);
+        append_properties(&mut doc, "/properties", &self.properties);
+        edges.sort_unstable();
+        for (path, value) in edges {
+            doc.push(&path, &value);
         }
-        lines.join("\n")
+        doc
+    }
+}
+
+pub(crate) type EvidenceField = (String, String);
+
+/// Keep paths separate from free-form lore: never parse prose for a path.
+/// The byte offsets are transient and refer to the exact UTF-8 render.
+#[derive(Default, PartialEq, Eq)]
+pub(crate) struct SearchDocument {
+    pub(crate) text: String,
+    paths: Vec<std::ops::Range<usize>>,
+}
+
+impl SearchDocument {
+    fn push(&mut self, path: &str, value: &str) {
+        if !self.text.is_empty() {
+            self.text.push('\n');
+        }
+        let start = self.text.len();
+        self.text.push_str(path);
+        self.paths.push(start..self.text.len());
+        self.text.push_str(": ");
+        self.text.push_str(value);
+    }
+
+    pub(crate) fn continuation(&self, offset: usize) -> &str {
+        let index = self.paths.partition_point(|p| p.start <= offset);
+        let path = &self.paths[index - 1];
+        if offset == path.start
+            || self.text[offset..].starts_with('\n')
+                && self
+                    .paths
+                    .get(index)
+                    .is_some_and(|next| next.start == offset + 1)
+        {
+            ""
+        } else {
+            &self.text[path.clone()]
+        }
     }
 }
 
@@ -254,7 +291,7 @@ fn pointer_key(key: &str) -> String {
     key.replace('~', "~0").replace('/', "~1")
 }
 
-fn append_properties(lines: &mut Vec<String>, path: &str, value: &serde_json::Value) {
+fn append_properties(lines: &mut SearchDocument, path: &str, value: &serde_json::Value) {
     use serde_json::Value;
     match value {
         Value::Object(map) => {
@@ -271,31 +308,33 @@ fn append_properties(lines: &mut Vec<String>, path: &str, value: &serde_json::Va
         }
         Value::Null => {}
         Value::String(s) if s.is_empty() => {}
-        Value::String(s) => lines.push(format!("{path}: {s}")),
-        Value::Number(_) | Value::Bool(_) => lines.push(format!("{path}: {value}")),
+        Value::String(s) => lines.push(path, s),
+        Value::Number(_) | Value::Bool(_) => lines.push(path, &value.to_string()),
     }
 }
 
 impl Edge {
     /// Directed primary key distinguishes endpoints with identical labels.
-    pub(crate) fn evidence(&self, from: &str, to: &str) -> String {
+    pub(crate) fn evidence(&self, from: &str, to: &str) -> Vec<EvidenceField> {
         let path = format!(
             "/relationships/{}/{}/{}",
             pointer_key(self.edge_type.as_str()),
             self.from,
             self.to
         );
-        let mut lines = vec![format!("{path}: {from} {} {to}", self.edge_type.as_str())];
-        let mut metadata: Vec<_> = self
-            .metadata
-            .iter()
-            .filter(|(key, _)| !key.starts_with('_'))
-            .collect();
-        metadata.sort_unstable_by_key(|(key, _)| *key);
-        for (key, value) in metadata {
-            lines.push(format!("{path}/metadata/{}: {value}", pointer_key(key)));
+        let mut lines = vec![(
+            path.clone(),
+            format!("{from} {} {to}", self.edge_type.as_str()),
+        )];
+        for (key, value) in &self.metadata {
+            if !key.starts_with('_') {
+                lines.push((
+                    format!("{path}/metadata/{}", pointer_key(key)),
+                    value.clone(),
+                ));
+            }
         }
-        lines.join("\n")
+        lines
     }
 }
 

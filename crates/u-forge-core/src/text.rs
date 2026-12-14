@@ -29,7 +29,7 @@ static O200K_BPE: LazyLock<CoreBPE> = LazyLock::new(|| {
 /// avoids rebuilding allowed-special handling and scanning for special tokens on
 /// every import-time count.
 pub(crate) fn count_tokens(text: &str) -> usize {
-    O200K_BPE.encode_ordinary(text).len()
+    O200K_BPE.count_ordinary(text)
 }
 
 /// Convenience adapter for splitting fixtures.
@@ -57,25 +57,17 @@ pub(crate) fn split_text_with_counts(text: &str) -> Vec<(String, usize)> {
         return vec![(text.to_string(), token_count.max(1))];
     }
 
-    splitter()
+    splitter(MAX_CHUNK_TOKENS)
         .chunk_indices(text)
         .map(|(_, piece)| (piece.to_owned(), count_tokens(piece)))
         .collect()
 }
 
-// The optional upstream tiktoken adapter is not our ordinary-token contract.
-struct OrdinaryTokens;
-
-impl text_splitter::ChunkSizer for OrdinaryTokens {
-    fn size(&self, chunk: &str) -> usize {
-        count_tokens(chunk)
-    }
-}
-
-fn splitter() -> text_splitter::TextSplitter<OrdinaryTokens> {
+// text-splitter 0.33.6 implements ChunkSizer for CoreBPE using count_ordinary.
+pub(crate) fn splitter(capacity: usize) -> text_splitter::TextSplitter<&'static CoreBPE> {
     text_splitter::TextSplitter::new(
-        text_splitter::ChunkConfig::new(MAX_CHUNK_TOKENS)
-            .with_sizer(OrdinaryTokens)
+        text_splitter::ChunkConfig::new(capacity)
+            .with_sizer(&*O200K_BPE)
             .with_trim(false),
     )
 }
@@ -105,11 +97,12 @@ mod tests {
             let start = Instant::now();
             let mut end = 0;
             let mut counts = Vec::new();
-            for (offset, piece) in splitter().chunk_indices(&source) {
+            for (offset, piece) in splitter(MAX_CHUNK_TOKENS).chunk_indices(&source) {
                 assert_eq!(offset, end);
                 end += piece.len();
                 assert_eq!(piece, &source[offset..end]);
                 let count = count_tokens(piece);
+                assert_eq!(count, O200K_BPE.encode_ordinary(piece).len());
                 assert!((1..=MAX_CHUNK_TOKENS).contains(&count));
                 counts.push(count);
             }

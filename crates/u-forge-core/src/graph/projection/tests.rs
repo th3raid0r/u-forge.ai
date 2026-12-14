@@ -19,6 +19,31 @@ fn revision_matches_locked_splitter_and_tokenizer() {
 }
 
 #[test]
+fn long_multiline_value_repeats_its_real_path_on_continuations() -> Result<()> {
+    let root = tempdir()?;
+    let storage = KnowledgeGraphStorage::new(root.path())?;
+    let token = CancellationToken::new();
+    let mut node = ObjectBuilder::location("Harbor".into()).build();
+    let prose = format!(
+        "{}\nTailmoon",
+        "字\n/properties/fake: moonrise  ".repeat(450)
+    );
+    node.properties = serde_json::json!({"conditions":[{"when":prose}]});
+    storage.upsert_node(node.clone())?;
+    assert!(storage.project_pending_chunks(&token)? > 2);
+    let tail = storage.search_chunks_fts("Tailmoon", 2)?;
+    assert!(tail[0].2.contains("/properties/conditions/0/when"));
+    for chunk in storage.get_chunks_for_node(node.id)? {
+        assert_eq!(chunk.token_count, crate::text::count_tokens(&chunk.content));
+        assert!(chunk.token_count <= super::super::MAX_CHUNK_TOKENS);
+    }
+    storage.upsert_node(node)?;
+    assert_eq!(storage.project_pending_chunks(&token)?, 0);
+    assert_eq!(storage.search_chunks_fts("Tailmoon", 2)?, tail);
+    Ok(())
+}
+
+#[test]
 fn already_published_boundaries_survive_new_splitter_preferences() -> Result<()> {
     let root = tempdir()?;
     let storage = KnowledgeGraphStorage::new(root.path())?;
@@ -27,7 +52,7 @@ fn already_published_boundaries_survive_new_splitter_preferences() -> Result<()>
     let token = CancellationToken::new();
     storage.project_pending_chunks(&token)?;
     // Simulate a different legal boundary decision without changing source.
-    let doc = node.flatten_for_embedding(&[]);
+    let doc = node.search_document(vec![]).text;
     let (a, b) = doc.split_at(doc.find("Type:").unwrap());
     let id = ChunkId::new_v4();
     {

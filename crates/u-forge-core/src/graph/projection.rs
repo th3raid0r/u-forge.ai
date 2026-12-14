@@ -16,8 +16,8 @@ mod tests;
 // A projection contract, not a database schema version. Missing means the
 // original #127 writer. Unknown versions are readable, never overwritten.
 const REVISION: &str =
-    "paths-v2/text-splitter-0.33.6/tiktoken-rs-0.12.0/o200k-harmony-ordinary/1024";
-const _: () = assert!(super::MAX_CHUNK_TOKENS == 1024);
+    "paths-v2/text-splitter-0.33.6/tiktoken-rs-0.12.0/o200k-harmony-ordinary/1024/reserve-128";
+const _: () = assert!(super::MAX_CHUNK_TOKENS == 1024 && CITATION_RESERVE == 128);
 
 fn bound(conn: &Connection) -> Result<bool> {
     let revision: Option<String> = conn
@@ -50,7 +50,7 @@ fn bind(tx: &Transaction<'_>) -> Result<()> {
 #[derive(PartialEq, Eq)]
 pub(super) struct ProjectionSource {
     node: ObjectId,
-    text: String,
+    document: crate::types::SearchDocument,
     created_at: chrono::DateTime<chrono::Utc>,
     updated_at: chrono::DateTime<chrono::Utc>,
     chunks: Vec<RawChunkRow>,
@@ -61,6 +61,68 @@ pub(super) struct Projection {
     source: ProjectionSource,
     pub(super) chunks: Vec<TextChunk>,
     reused: HashSet<i64>,
+}
+
+// Leave room for the field citation on continuation chunks. Very long
+// paths fall back to their byte offset rather than breaking the token cap.
+const CITATION_RESERVE: usize = 128;
+
+impl crate::types::SearchDocument {
+    fn citation(&self, offset: usize) -> String {
+        let path = self.continuation(offset);
+        if path.is_empty() {
+            return String::new();
+        }
+        let label = format!("{path} (continued): ");
+        if crate::text::count_tokens(&label) < CITATION_RESERVE {
+            label
+        } else {
+            format!("Continued at byte {offset}: ")
+        }
+    }
+
+    fn matches_slots(&self, slots: &[&RawChunkRow]) -> bool {
+        let mut source = self.text.trim_end();
+        let len = source.len();
+        for (index, slot) in slots.iter().enumerate() {
+            let offset = len - source.len();
+            if slot.projection_slot != Some(index as i64) {
+                return false;
+            }
+            let Some(raw) = slot.content.strip_prefix(&self.citation(offset)) else {
+                return false;
+            };
+            let Some(rest) = source.strip_prefix(raw) else {
+                return false;
+            };
+            if raw.is_empty() {
+                return false;
+            }
+            source = rest;
+        }
+        source.is_empty()
+    }
+
+    fn pieces(&self) -> Result<Vec<(String, usize)>> {
+        let source = self.text.trim_end();
+        let count = crate::text::count_tokens(source);
+        if count <= super::MAX_CHUNK_TOKENS {
+            return Ok(vec![(source.to_owned(), count)]);
+        }
+        crate::text::splitter(super::MAX_CHUNK_TOKENS - CITATION_RESERVE)
+            .chunk_indices(source)
+            .map(|(offset, body)| {
+                let mut piece = self.citation(offset);
+                piece.push_str(body);
+                let count = crate::text::count_tokens(&piece);
+                ensure!(
+                    count <= super::MAX_CHUNK_TOKENS,
+                    "Oversized generated evidence"
+                );
+                Ok((piece, count))
+            })
+            .collect()
+    }
 }
 
 impl ProjectionSource {
@@ -79,7 +141,7 @@ impl ProjectionSource {
             .optional()?;
         Ok(Some(Self {
             node,
-            text: meta.flatten_for_embedding(&edges),
+            document: meta.search_document(edges),
             created_at: meta.created_at,
             updated_at: meta.updated_at,
             chunks: KnowledgeGraphStorage::chunk_rows_for_node_on(conn, node)?,
@@ -97,15 +159,7 @@ impl ProjectionSource {
             .filter(|c| c.projection_slot.is_some())
             .collect();
         owned.sort_unstable_by_key(|c| c.projection_slot);
-        let unchanged = owned
-            .iter()
-            .enumerate()
-            .all(|(slot, c)| c.projection_slot == Some(slot as i64) && !c.content.is_empty())
-            && owned
-                .iter()
-                .flat_map(|c| c.content.bytes())
-                .eq(self.text.trim().bytes());
-        let pieces = if unchanged {
+        let pieces = if self.document.matches_slots(&owned) {
             owned
                 .into_iter()
                 .map(|c| {
@@ -118,7 +172,7 @@ impl ProjectionSource {
                 })
                 .collect::<Result<Vec<_>>>()?
         } else {
-            crate::text::split_text_with_counts(&self.text)
+            self.document.pieces()?
         };
         let mut chunks: Vec<_> = pieces
             .into_iter()

@@ -9502,6 +9502,7 @@ dependencies = [
  "memchr",
  "strum 0.28.0",
  "thiserror 2.0.20",
+ "tiktoken-rs",
 ]
 
 [[package]]

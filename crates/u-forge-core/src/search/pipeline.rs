@@ -793,7 +793,7 @@ fn build_rerank_documents(results: &[NodeSearchResult]) -> Vec<String> {
     results
         .iter()
         .map(|result| {
-            let edge_lines: Vec<String> = result
+            let edge_lines = result
                 .edges
                 .iter()
                 .filter_map(|edge| {
@@ -809,8 +809,9 @@ fn build_rerank_documents(results: &[NodeSearchResult]) -> Vec<String> {
                     };
                     Some(edge.evidence(&from_name, &to_name))
                 })
+                .flatten()
                 .collect();
-            let mut document = result.node.flatten_for_embedding(&edge_lines);
+            let mut document = result.node.search_document(edge_lines).text;
             if !result.matched_chunks.is_empty() {
                 document.push_str("\nMatched content:");
                 for chunk in &result.matched_chunks {
