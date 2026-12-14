@@ -126,6 +126,13 @@ fn open_with_connection<'a>(
     (app, settings, cx)
 }
 
+fn continue_offline(app: &Entity<AppView>, cx: &mut VisualTestContext) {
+    let setup = app.read_with(cx, |app, _| app.setup_panel.clone());
+    setup.update(cx, |_, cx| {
+        cx.emit(crate::setup_panel::SetupClosed::ContinueOffline)
+    });
+}
+
 fn world_schema(temp: &tempfile::TempDir) -> std::path::PathBuf {
     let dir = temp.path().join("schemas");
     std::fs::create_dir(&dir).unwrap();
@@ -137,24 +144,26 @@ fn world_schema(temp: &tempfile::TempDir) -> std::path::PathBuf {
     dir
 }
 
-#[gpui::test]
-fn first_run_settings_font_save_keeps_world_paths(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("u-forge.toml");
-    let server = FakeLemonade::configured();
-    let (app, settings, cx) = open(cx, &server, &path);
-    let setup = app.read_with(cx, |app, _| app.setup_panel.clone());
-    setup.update(cx, |_, cx| {
-        cx.emit(crate::setup_panel::SetupClosed::ContinueOffline)
-    });
-    let modal = app.read_with(cx, |app, _| app.world_setup.clone().unwrap());
-    let schema = world_schema(&temp);
+fn world_data(temp: &tempfile::TempDir) -> std::path::PathBuf {
     let import = temp.path().join("world.jsonl");
     std::fs::write(
         &import,
         r#"{"entitytype":"node","id":"source-1","nodetype":"character","properties":{"name":"Hardin"}}"#,
     )
     .unwrap();
+    import
+}
+
+#[gpui::test]
+fn first_run_settings_font_save_keeps_world_paths(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = FakeLemonade::configured();
+    let (app, settings, cx) = open(cx, &server, &path);
+    continue_offline(&app, cx);
+    let modal = app.read_with(cx, |app, _| app.world_setup.clone().unwrap());
+    let schema = world_schema(&temp);
+    let import = world_data(&temp);
     modal.update(cx, |_, cx| {
         cx.emit(crate::world_setup::WorldCreateRequested {
             schema_dir: schema.clone(),
@@ -185,6 +194,84 @@ fn first_run_settings_font_save_keeps_world_paths(cx: &mut TestAppContext) {
         assert_eq!(app.state.schema_dir, schema);
         assert_eq!(app.state.data_file, import);
     });
+}
+
+#[gpui::test]
+fn first_run_rejected_bootstrap_keeps_saved_and_draft_paths(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = FakeLemonade::configured();
+    let (app, settings, cx) = open(cx, &server, &path);
+    continue_offline(&app, cx);
+    let modal = app.read_with(cx, |app, _| app.world_setup.clone().unwrap());
+    let before = std::fs::read(&path).unwrap();
+    let saved = AppConfig::load(&path).unwrap().data;
+    let graph = app.read_with(cx, |app, _| app.state.graph.clone());
+    let active = graph.ontology();
+    let import = world_data(&temp);
+    let mut assert_rejected = |dir| {
+        modal.update(cx, |_, cx| {
+            cx.emit(crate::world_setup::WorldCreateRequested {
+                schema_dir: dir,
+                data_file: Some(import.clone()),
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(Arc::ptr_eq(&active, &graph.ontology()));
+        settings.read_with(cx, |view, _| {
+            assert_eq!(view.draft.data.schema_dir, saved.schema_dir);
+            assert_eq!(view.draft.data.import_file, saved.import_file);
+        });
+    };
+    assert_rejected(temp.path().join("missing"));
+    // Even a valid directory cannot bootstrap over existing facts.
+    u_forge_core::ObjectBuilder::character("Salvor".into())
+        .add_to_graph(&graph)
+        .unwrap();
+    assert_rejected(world_schema(&temp));
+}
+
+#[gpui::test]
+fn first_run_reopen_after_activation_allows_data_only_retry(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let schema = world_schema(&temp);
+    let import = world_data(&temp);
+    std::fs::write(&path, "[lemonade]\nhardware_profile_initialized = true\n").unwrap();
+    let mut config = AppConfig::load(&path).unwrap();
+    config.data.schema_dir = schema.clone();
+    config.data.import_file = import.clone();
+    config.persist_settings(&config).unwrap();
+    // Stop at the actual commit boundary, before the separate data phase.
+    {
+        let graph = KnowledgeGraph::new(path.with_extension("db")).unwrap();
+        let definition = u_forge_core::SchemaIngestion::load_schemas_from_directory(
+            schema,
+            "imported_schemas",
+            "1.0.0",
+        )
+        .unwrap();
+        let preview = graph.preview_imported_schemas(definition).unwrap();
+        assert!(preview.is_bootstrap());
+        graph
+            .activate_schemas(&preview, &u_forge_core::queue::CancellationToken::new())
+            .unwrap();
+    }
+    let server = FakeLemonade::configured();
+    let (app, _, cx) = open_existing(cx, &server, &path);
+    continue_offline(&app, cx);
+    let graph = app.read_with(cx, |app, _| {
+        assert!(app.state.schema_loaded && app.world_setup.is_none());
+        assert_eq!(app.state.data_file, import);
+        app.state.graph.clone()
+    });
+    assert_eq!(graph.get_stats().unwrap().node_count, 0);
+    let active = graph.ontology();
+    app.update(cx, |app, cx| app.do_import_data(cx));
+    cx.run_until_parked();
+    assert_eq!(graph.get_stats().unwrap().node_count, 1);
+    assert!(Arc::ptr_eq(&active, &graph.ontology()));
 }
 
 #[gpui::test]
@@ -306,10 +393,7 @@ fn first_run_settings_conflict_requires_resolving_the_draft(cx: &mut TestAppCont
         view.draft.ui.font_size = 19.0;
         view.mark_dirty(cx);
     });
-    let setup = app.read_with(cx, |app, _| app.setup_panel.clone());
-    setup.update(cx, |_, cx| {
-        cx.emit(crate::setup_panel::SetupClosed::ContinueOffline)
-    });
+    continue_offline(&app, cx);
     let modal = app.read_with(cx, |app, _| app.world_setup.clone().unwrap());
     let before = std::fs::read(&path).unwrap();
     let schema = world_schema(&temp);
