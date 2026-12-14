@@ -54,20 +54,8 @@ impl SetupSession {
     // a matching, stopped job; Remove against a running job would cancel it.
     async fn prepare_job(&self, id: &str, retry: bool) -> Result<()> {
         let jobs = self.manager.downloads().await?;
-        let entries = jobs
-            .as_array()
-            .or_else(|| jobs["downloads"].as_array())
-            .or_else(|| jobs["jobs"].as_array())
-            .ok_or_else(|| {
-                anyhow!("Unrecognized Lemonade downloads response; recheck before starting {id}")
-            })?;
-        let job = entries.iter().find(|job| {
-            job["id"]
-                .as_str()
-                .or(job["job_id"].as_str())
-                .or(job["download_id"].as_str())
-                == Some(id)
-        });
+        let jobs = crate::setup_panel::parse_download_jobs(&jobs)?;
+        let job = jobs.iter().find(|job| job.id == id);
         let Some(job) = job else {
             ensure!(
                 !retry,
@@ -80,11 +68,7 @@ impl SetupSession {
             "Job {id} already exists; recheck its status or retry it from Downloads"
         );
         ensure!(
-            job["running"].as_bool() == Some(false)
-                && matches!(
-                    job["status"].as_str(),
-                    Some("error" | "failed" | "paused" | "cancelled")
-                ),
+            job.retryable(),
             "Job {id} is not stopped and retryable; recheck Downloads"
         );
         let removed = self
@@ -222,21 +206,13 @@ impl SetupSession {
         let preference = if let Some(backend) = manual_backend {
             vec![backend]
         } else {
-            match recipe.as_str() {
-                "gufo" => vec!["rocm".into()],
-                "loom" => vec!["hrx".into()],
-                "llamacpp" => match device {
-                    u_forge_core::ChatDevice::Cpu => vec!["cpu".into()],
-                    u_forge_core::ChatDevice::Gpu | u_forge_core::ChatDevice::Auto => {
-                        let mut p = config.models.gpu_backend_preference(&self.catalog);
-                        p.push("cpu".into());
-                        p
-                    }
-                    _ => Vec::new(),
-                },
-                _ => Vec::new(),
-            }
+            crate::setup_panel::chat_backend_preference(&self.catalog, config, recipe, device)
         };
+        // Empty means "any" to the generic installer, not to chat eligibility.
+        ensure!(
+            !preference.is_empty(),
+            "No eligible chat backend for {recipe}; recheck Setup"
+        );
         self.choose_backend(recipe, &preference)
     }
 

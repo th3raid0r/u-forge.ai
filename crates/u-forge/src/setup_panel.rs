@@ -121,9 +121,10 @@ struct BackendRow {
     backend: String,
     state: String,
     message: String,
+    description: String,
+    tags: Vec<BackendTag>,
+    relevant: bool,
     container: bool,
-    version: Option<String>,
-    devices: Vec<String>,
 }
 
 impl BackendRow {
@@ -165,7 +166,9 @@ impl BackendRow {
 
 #[derive(Debug, Clone)]
 struct BackendGroup {
-    recipe: String,
+    title: String,
+    summary: String,
+    relevant: bool,
     rows: Vec<BackendRow>,
 }
 
@@ -177,43 +180,6 @@ enum BackendTagTone {
     Neutral,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BackendCapability {
-    Chat,
-    Embeddings,
-    Reranking,
-    SpeechToText,
-    TextToSpeech,
-    ImageGeneration,
-    MusicGeneration,
-    SoundEffects,
-    Routing,
-    ThreeDGeneration,
-    ConcurrentServing,
-}
-
-impl BackendCapability {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Chat => "Chat",
-            Self::Embeddings => "Embeddings",
-            Self::Reranking => "Reranking",
-            Self::SpeechToText => "Speech to text",
-            Self::TextToSpeech => "Text to speech",
-            Self::ImageGeneration => "Image generation",
-            Self::MusicGeneration => "Music generation",
-            Self::SoundEffects => "Sound effects",
-            Self::Routing => "Routing / classification",
-            Self::ThreeDGeneration => "3D generation",
-            Self::ConcurrentServing => "Multi-session throughput",
-        }
-    }
-
-    fn is_currently_relevant(self) -> bool {
-        matches!(self, Self::Chat | Self::Embeddings | Self::Reranking)
-    }
-}
-
 #[derive(Debug, Clone)]
 struct BackendTag {
     label: String,
@@ -222,6 +188,7 @@ struct BackendTag {
 
 #[derive(Debug, Clone)]
 struct ComponentRow {
+    target: Option<SetupBackendChoice>,
     label: String,
     state: SetupComponentState,
     status: String,
@@ -272,8 +239,9 @@ impl ChatChoice {
 }
 
 #[derive(Debug, Clone)]
-struct DownloadJob {
-    id: String,
+pub(crate) struct DownloadJob {
+    pub(crate) id: String,
+    running: Option<bool>,
     label: String,
     status: String,
     progress: Option<f64>,
@@ -401,6 +369,31 @@ pub(crate) fn component_backend(
     }
 }
 
+/// Candidate backends for an explicit choice, not authorization to activate it.
+/// A resolved or pinned backend still takes precedence at provisioning time.
+pub(crate) fn chat_backend_preference(
+    catalog: &LemonadeServerCatalog,
+    config: &AppConfig,
+    recipe: &str,
+    device: &ChatDevice,
+) -> Vec<String> {
+    match recipe {
+        "flm" => vec!["npu".into()],
+        "llamacpp" if device == &ChatDevice::Cpu || config.chat.mode().defers_gpu() => {
+            vec!["cpu".into()]
+        }
+        _ if config.chat.mode().defers_gpu() => Vec::new(),
+        "gufo" => vec!["rocm".into()],
+        "loom" => vec!["hrx".into()],
+        "llamacpp" => {
+            let mut preference = config.models.gpu_backend_preference(catalog);
+            preference.push("cpu".into());
+            preference
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// Use the same evidence for provisioning as for startup. A model that
 /// isn't runnable yet can only be provisioned by explicit pin, never as a
 /// speculative automatic fallback. This returns a backend, not a load.
@@ -462,7 +455,7 @@ pub(crate) struct SetupPanel {
     ownership: LemonadeOwnership,
     catalog: LemonadeServerCatalog,
     page: SetupPage,
-    backend_rows: Vec<BackendRow>,
+    backend_groups: Vec<BackendGroup>,
     show_all_backends: bool,
     component_rows: Vec<ComponentRow>,
     chat_models: Vec<ChatChoice>,
@@ -475,6 +468,8 @@ pub(crate) struct SetupPanel {
     high_quality_embedding: bool,
     roles: SetupRoles,
     downloads: Vec<DownloadJob>,
+    download_error: Option<String>,
+    download_revision: u64,
     status: String,
     busy: bool,
     has_schema: bool,
@@ -506,7 +501,7 @@ impl SetupPanel {
             ownership,
             catalog: catalog.clone(),
             page: SetupPage::Backends,
-            backend_rows: backend_rows(catalog),
+            backend_groups: Vec::new(),
             show_all_backends: false,
             component_rows,
             chat_models: Vec::new(),
@@ -519,6 +514,8 @@ impl SetupPanel {
             high_quality_embedding,
             roles,
             downloads: Vec::new(),
+            download_error: None,
+            download_revision: 0,
             status: "Install the backends you want Lemonade to use, then continue to model configuration."
                 .to_string(),
             busy: false,
@@ -577,13 +574,7 @@ impl SetupPanel {
         self.high_quality_embedding = config.embedding.high_quality_embedding;
         self.config = config;
         self.pending_confirmation = None;
-        self.refresh_chat_choice();
-        self.component_rows = component_rows(
-            &self.catalog,
-            &self.config,
-            self.roles,
-            self.high_quality_embedding,
-        );
+        self.refresh_projection();
     }
 
     pub(crate) fn profile(&self) -> (AppConfig, bool) {
@@ -592,15 +583,18 @@ impl SetupPanel {
 
     pub(crate) fn refresh_catalog(&mut self, catalog: &LemonadeServerCatalog) {
         self.catalog = catalog.clone();
-        self.backend_rows = backend_rows(catalog);
-        self.refresh_chat_choice();
         self.pending_confirmation = None;
+        self.refresh_projection();
+    }
+
+    fn refresh_projection(&mut self) {
         self.component_rows = component_rows(
-            catalog,
+            &self.catalog,
             &self.config,
             self.roles,
             self.high_quality_embedding,
         );
+        self.refresh_chat_choice();
     }
 
     fn refresh_chat_choice(&mut self) {
@@ -646,6 +640,12 @@ impl SetupPanel {
             }
         }
         self.chat_diagnostic = Some(diagnostic);
+        self.backend_groups = backend_groups(
+            &self.catalog,
+            &self.config,
+            &self.chat_models,
+            &self.component_rows,
+        );
 
         if self.selected_model().is_some_and(|m| !m.is_recommended()) {
             self.show_advanced_models = true;
@@ -653,10 +653,38 @@ impl SetupPanel {
     }
 
     pub(crate) fn set_downloads(&mut self, value: &serde_json::Value) {
-        self.downloads = parse_download_jobs(value);
+        self.download_revision += 1;
+        self.download_error = None;
+        self.downloads = parse_download_jobs(value).unwrap_or_else(|error| {
+            self.download_error = Some(error.to_string());
+            Vec::new()
+        });
+    }
+
+    pub(crate) fn begin_download_refresh(&mut self) -> u64 {
+        self.download_revision += 1;
+        self.download_revision
+    }
+
+    pub(crate) fn finish_download_refresh(
+        &mut self,
+        revision: u64,
+        result: anyhow::Result<serde_json::Value>,
+    ) {
+        if revision != self.download_revision {
+            return;
+        }
+        match result {
+            Ok(value) => self.set_downloads(&value),
+            Err(_) => {
+                self.downloads.clear();
+                self.download_error = Some("Downloads unavailable; recheck Lemonade.".into());
+            }
+        }
     }
 
     pub(crate) fn set_busy(&mut self, busy: bool, status: impl Into<String>) {
+        self.download_revision += 1;
         self.busy = busy;
         self.status = status.into();
     }
@@ -827,9 +855,17 @@ fn backend_rows(catalog: &LemonadeServerCatalog) -> Vec<BackendRow> {
             backend: backend.backend.clone(),
             state: backend.state.clone(),
             message: backend.message.clone(),
+            description: backend.description.clone(),
+            relevant: false,
+            tags: backend_tags(
+                backend,
+                catalog
+                    .recipes
+                    .get(&backend.recipe)
+                    .and_then(|r| r.default_backend.as_ref())
+                    == Some(&backend.backend),
+            ),
             container: backend.format == "container",
-            version: backend.version.clone(),
-            devices: backend.devices.clone(),
         })
         .collect();
     rows.sort_by(|left, right| {
@@ -840,103 +876,72 @@ fn backend_rows(catalog: &LemonadeServerCatalog) -> Vec<BackendRow> {
     rows
 }
 
-fn backend_groups(rows: &[BackendRow], show_all: bool) -> Vec<BackendGroup> {
+/// Reported modes describe the server. Only typed chat choices and admitted
+/// component targets determine which recipes are relevant to this profile.
+fn backend_groups(
+    catalog: &LemonadeServerCatalog,
+    config: &AppConfig,
+    chat: &[ChatChoice],
+    components: &[ComponentRow],
+) -> Vec<BackendGroup> {
     let mut by_recipe = BTreeMap::<String, Vec<BackendRow>>::new();
-    for row in rows.iter().filter(|row| {
-        show_all
-            || recipe_capabilities(&row.recipe)
-                .iter()
-                .any(|capability| capability.is_currently_relevant())
-    }) {
-        by_recipe
-            .entry(row.recipe.clone())
-            .or_default()
-            .push(row.clone());
+    for row in backend_rows(catalog) {
+        by_recipe.entry(row.recipe.clone()).or_default().push(row);
     }
-    let mut groups: Vec<_> = by_recipe
-        .into_iter()
-        .map(|(recipe, rows)| BackendGroup { recipe, rows })
-        .collect();
-    groups.sort_by_key(|group| match group.recipe.as_str() {
-        "llamacpp" => 0,
-        "flm" => 1,
-        "vllm" => 2,
-        "whispercpp" | "moonshine" => 3,
-        "kokoro" | "openmoss" => 4,
-        "acestep" | "ace-step" | "ace_step" => 5,
-        "thinksound" => 6,
-        "sd-cpp" => 7,
-        "trellis" => 8,
-        "onnxruntime" => 9,
-        _ => 10,
-    });
-    groups
-}
-
-fn recipe_capabilities(recipe: &str) -> &'static [BackendCapability] {
-    match recipe {
-        "llamacpp" => &[
-            BackendCapability::Chat,
-            BackendCapability::Embeddings,
-            BackendCapability::Reranking,
-        ],
-        "flm" => &[
-            BackendCapability::Chat,
-            BackendCapability::Embeddings,
-            BackendCapability::SpeechToText,
-        ],
-        "gufo" | "loom" => &[BackendCapability::Chat],
-        "vllm" => &[
-            BackendCapability::Chat,
-            BackendCapability::ConcurrentServing,
-        ],
-        "whispercpp" | "moonshine" => &[BackendCapability::SpeechToText],
-        "kokoro" | "openmoss" => &[BackendCapability::TextToSpeech],
-        "sd-cpp" => &[BackendCapability::ImageGeneration],
-        "acestep" | "ace-step" | "ace_step" => &[BackendCapability::MusicGeneration],
-        "thinksound" => &[BackendCapability::SoundEffects],
-        "onnxruntime" => &[BackendCapability::Routing],
-        "trellis" => &[BackendCapability::ThreeDGeneration],
-        _ => &[],
-    }
-}
-
-fn recipe_display_name(recipe: &str) -> String {
-    match recipe {
-        "llamacpp" => "llama.cpp".to_string(),
-        "flm" => "FLM".to_string(),
-        "vllm" => "vLLM".to_string(),
-        "whispercpp" => "Whisper.cpp".to_string(),
-        "moonshine" => "Moonshine".to_string(),
-        "kokoro" => "Kokoro".to_string(),
-        "openmoss" => "OpenMOSS".to_string(),
-        "sd-cpp" => "Stable Diffusion.cpp".to_string(),
-        "acestep" | "ace-step" | "ace_step" => "ACE-Step".to_string(),
-        "thinksound" => "ThinkSound".to_string(),
-        "onnxruntime" => "ONNX Runtime".to_string(),
-        "trellis" => "TRELLIS".to_string(),
-        recipe => recipe.to_string(),
-    }
-}
-
-fn recipe_description(recipe: &str) -> &'static str {
-    match recipe {
-        "llamacpp" => "Runs GGUF chat, embedding, and reranking models on CPU or GPU hardware.",
-        "flm" => "Runs optimized language, embedding, and audio models on AMD NPUs.",
-        "vllm" => "Runs chat models with high throughput for multiple concurrent sessions.",
-        "whispercpp" => "Runs Whisper speech recognition models on CPU or GPU hardware.",
-        "moonshine" => "Runs Moonshine as an alternative local speech-to-text engine.",
-        "kokoro" => "Runs local Kokoro text-to-speech models.",
-        "openmoss" => "Runs OpenMOSS as an alternative local text-to-speech engine.",
-        "sd-cpp" => "Runs local image-generation models through Stable Diffusion.cpp.",
-        "acestep" | "ace-step" | "ace_step" => "Generates music locally with ACE-Step.",
-        "thinksound" => "Generates sound effects and other non-speech audio.",
-        "onnxruntime" => {
-            "Runs routing and classification models; this is not currently used by u-forge."
+    let mut groups = Vec::new();
+    for (recipe, mut rows) in by_recipe {
+        let metadata = catalog.recipes.get(&recipe);
+        let title = metadata
+            .map(|m| m.display_name.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&recipe)
+            .to_owned();
+        let mut details = Vec::new();
+        if let Some(report) = metadata {
+            if !report.modality.is_empty() {
+                details.push(report.modality.clone());
+            }
+            if !report.supported_modes.is_empty() {
+                details.push(format!(
+                    "Server modes: {}",
+                    report.supported_modes.join(", ")
+                ));
+            }
         }
-        "trellis" => "Generates 3D models from prompts or reference images.",
-        _ => "A model runtime reported by Lemonade Server.",
+        let choices = chat.iter().filter(|m| m.recipe == recipe);
+        let total = choices.clone().count();
+        if total > 0 {
+            let downloaded = choices.filter(|m| m.downloaded).count();
+            details.push(format!("{downloaded}/{total} chat models downloaded"));
+        }
+        let preference =
+            chat_backend_preference(catalog, config, &recipe, &config.chat.preferred_device);
+        let mut retrieval = false;
+        for row in &mut rows {
+            let component = components
+                .iter()
+                .filter_map(|c| c.target.as_ref())
+                .any(|t| t.recipe == recipe && t.backend == row.backend);
+            retrieval |= component;
+            row.relevant = component || (total > 0 && preference.contains(&row.backend));
+        }
+        if retrieval {
+            details.push("Retrieval".to_owned());
+        }
+        let order = metadata.and_then(|m| m.order).unwrap_or(u64::MAX);
+        groups.push((
+            order,
+            BackendGroup {
+                title,
+                summary: details.join(" · "),
+                relevant: rows.iter().any(|row| row.relevant),
+                rows,
+            },
+        ));
     }
+    // Stable sort keeps recipe ID order on ties and for legacy servers.
+    groups.sort_by_key(|(order, _)| *order);
+    groups.into_iter().map(|(_, group)| group).collect()
 }
 
 fn friendly_device(device: &str) -> String {
@@ -963,7 +968,10 @@ fn backend_display_name(backend: &str) -> String {
     }
 }
 
-fn backend_tags(backend: &BackendRow) -> Vec<BackendTag> {
+fn backend_tags(
+    backend: &u_forge_core::lemonade::InstalledBackend,
+    preferred: bool,
+) -> Vec<BackendTag> {
     let mut tags = vec![BackendTag {
         label: match backend.lifecycle_state() {
             BackendState::Installed => "Installed".to_string(),
@@ -980,18 +988,12 @@ fn backend_tags(backend: &BackendRow) -> Vec<BackendTag> {
             _ => BackendTagTone::Neutral,
         },
     }];
-    tags.push(BackendTag {
-        label: match backend.backend.as_str() {
-            "rocm" => "AMD GPU optimized".to_string(),
-            "vulkan" => "Portable GPU".to_string(),
-            "cuda" => "NVIDIA GPU optimized".to_string(),
-            "metal" => "Apple GPU optimized".to_string(),
-            "npu" => "Low-power accelerator".to_string(),
-            "cpu" => "Universal CPU fallback".to_string(),
-            backend => backend.to_uppercase(),
-        },
-        tone: BackendTagTone::Neutral,
-    });
+    if preferred {
+        tags.push(BackendTag {
+            label: "Server default".into(),
+            tone: BackendTagTone::Neutral,
+        });
+    }
     for device in &backend.devices {
         let label = friendly_device(device);
         if !tags.iter().any(|tag| tag.label == label) {
@@ -1047,33 +1049,73 @@ fn component_rows(
                 status,
                 backend_ready,
                 skipped: matches!(backend, ComponentBackend::SkipGpuReranker),
+                target: match backend {
+                    ComponentBackend::Selected(choice) => Some(choice),
+                    _ => None,
+                },
             }
         })
         .collect()
 }
 
-fn parse_download_jobs(value: &serde_json::Value) -> Vec<DownloadJob> {
+impl DownloadJob {
+    fn operation(&self) -> Option<SetupDownloadOperation> {
+        match (self.running, self.status.as_str()) {
+            (Some(true), "downloading" | "active") => {
+                Some(SetupDownloadOperation::Control(DownloadAction::Pause))
+            }
+            (Some(false), "completed") => {
+                Some(SetupDownloadOperation::Control(DownloadAction::Remove))
+            }
+            _ if self.retryable() => Some(SetupDownloadOperation::Retry),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn allows(&self, action: DownloadAction) -> bool {
+        let primary = if action == DownloadAction::Cancel {
+            DownloadAction::Pause
+        } else {
+            action
+        };
+        self.operation() == Some(SetupDownloadOperation::Control(primary))
+    }
+
+    pub(crate) fn retryable(&self) -> bool {
+        self.running == Some(false)
+            && matches!(
+                self.status.as_str(),
+                "error" | "failed" | "paused" | "cancelled"
+            )
+    }
+}
+
+pub(crate) fn parse_download_jobs(value: &serde_json::Value) -> anyhow::Result<Vec<DownloadJob>> {
+    let mut seen = std::collections::HashSet::new();
     let entries = value
         .as_array()
         .or_else(|| value.get("downloads").and_then(serde_json::Value::as_array))
         .or_else(|| value.get("jobs").and_then(serde_json::Value::as_array));
     entries
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| {
-            let id = ["job_id", "id", "download_id"]
+        .ok_or_else(|| anyhow::anyhow!("Unrecognized Lemonade downloads response"))?
+        .iter()
+        .map(|entry| {
+            let id = ["id", "job_id", "download_id"]
                 .iter()
-                .find_map(|key| entry.get(*key).and_then(serde_json::Value::as_str))?
-                .to_string();
+                .find_map(|key| entry.get(*key).and_then(serde_json::Value::as_str))
+                .filter(|id| !id.trim().is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Missing download ID; recheck Downloads"))?;
+            anyhow::ensure!(seen.insert(id), "Duplicate download ID; recheck Downloads");
+            let id = id.to_string();
             let label = ["model_name", "model", "name", "file"]
                 .iter()
                 .find_map(|key| entry.get(*key).and_then(serde_json::Value::as_str))
                 .unwrap_or(&id)
                 .to_string();
-            let status = ["status", "state", "action"]
+            let status = ["status", "state"]
                 .iter()
                 .find_map(|key| entry.get(*key).and_then(serde_json::Value::as_str))
-                .unwrap_or("active")
+                .unwrap_or("unknown")
                 .to_string();
             let progress = entry
                 .get("percent")
@@ -1092,8 +1134,9 @@ fn parse_download_jobs(value: &serde_json::Value) -> Vec<DownloadJob> {
                 .get("error")
                 .and_then(serde_json::Value::as_str)
                 .map(ToString::to_string);
-            Some(DownloadJob {
+            Ok(DownloadJob {
                 id,
+                running: entry["running"].as_bool(),
                 label,
                 status,
                 progress,
@@ -1167,33 +1210,26 @@ impl Render for SetupPanel {
             );
         }
 
-        let visible_backend_groups = backend_groups(&self.backend_rows, self.show_all_backends);
-        let has_visible_backends = !visible_backend_groups.is_empty();
+        let mut groups = self
+            .backend_groups
+            .iter()
+            .filter(|group| self.show_all_backends || group.relevant)
+            .peekable();
+        let has_visible_backends = groups.peek().is_some();
         let mut backends = div().flex().flex_col().gap(px(16.0));
-        for (group_index, group) in visible_backend_groups.into_iter().enumerate() {
-            let recipe = group.recipe;
-            let mut capability_tags = div().flex().flex_row().flex_wrap().gap(px(4.0));
-            for capability in recipe_capabilities(&recipe) {
-                capability_tags = capability_tags.child(
-                    div()
-                        .h(px(20.0))
-                        .px_2()
-                        .flex()
-                        .items_center()
-                        .rounded(px(10.0))
-                        .bg(rgba(0x89b4fa20))
-                        .text_xs()
-                        .text_color(rgba(0x89b4faff))
-                        .child(capability.label()),
-                );
-            }
+        for (group_index, group) in groups.enumerate() {
             let mut group_rows = div().flex().flex_col().gap(px(6.0));
-            for (row_index, row) in group.rows.into_iter().enumerate() {
+            for (row_index, row) in group
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| self.show_all_backends || row.relevant)
+            {
                 let can_install = row.can_install();
                 let control_label = row.control_label();
                 let steps = row.operator_steps(self.ownership);
                 let mut tags = div().flex().flex_row().flex_wrap().gap(px(4.0));
-                for tag in backend_tags(&row) {
+                for tag in &row.tags {
                     let (background, foreground) = match tag.tone {
                         BackendTagTone::Success => (rgba(0xa6e3a126), rgba(0xa6e3a1ff)),
                         BackendTagTone::Info => (rgba(0x89b4fa26), rgba(0x89b4faff)),
@@ -1210,13 +1246,16 @@ impl Render for SetupPanel {
                             .bg(background)
                             .text_xs()
                             .text_color(foreground)
-                            .child(tag.label),
+                            .child(tag.label.clone()),
                     );
                 }
                 let install_row = row.clone();
                 group_rows = group_rows.child(
                     div()
                         .id(format!("setup-backend-{group_index}-{row_index}"))
+                        .when(!row.description.is_empty(), |row_view| {
+                            row_view.tooltip(Tooltip::text(row.description.clone()))
+                        })
                         .p_3()
                         .flex()
                         .flex_row()
@@ -1299,16 +1338,15 @@ impl Render for SetupPanel {
                             .flex()
                             .flex_col()
                             .gap(px(4.0))
-                            .child(recipe_display_name(&recipe))
-                            .when(!recipe_capabilities(&recipe).is_empty(), |header| {
-                                header.child(capability_tags)
-                            })
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgba(0xa6adc8ff))
-                                    .child(recipe_description(&recipe)),
-                            ),
+                            .child(group.title.clone())
+                            .when(!group.summary.is_empty(), |header| {
+                                header.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgba(0xa6adc8ff))
+                                        .child(group.summary.clone()),
+                                )
+                            }),
                     )
                     .child(group_rows),
             );
@@ -1371,19 +1409,9 @@ impl Render for SetupPanel {
         }
 
         let mut downloads = div().flex().flex_col().gap(px(3.0));
-        for (index, job) in self.downloads.iter().enumerate() {
+        for job in &self.downloads {
             let job_id = job.id.clone();
-            let operation = if matches!(
-                job.status.as_str(),
-                "error" | "failed" | "cancelled" | "paused"
-            ) {
-                SetupDownloadOperation::Retry
-            } else if job.status == "completed" {
-                SetupDownloadOperation::Control(DownloadAction::Remove)
-            } else {
-                SetupDownloadOperation::Control(DownloadAction::Pause)
-            };
-            let active = matches!(job.status.as_str(), "downloading" | "active");
+            let active = job.allows(DownloadAction::Cancel);
             let label = match job.progress {
                 Some(progress) => format!("{} — {} ({progress:.1}%)", job.label, job.status),
                 None => format!("{} — {}", job.label, job.status),
@@ -1406,6 +1434,15 @@ impl Render for SetupPanel {
                     .map(|error| format!(" · {error}"))
                     .unwrap_or_default()
             );
+            let Some(operation) = job.operation() else {
+                let note = if job.running == Some(true) {
+                    "worker still running"
+                } else {
+                    "recheck status"
+                };
+                downloads = downloads.child(format!("{label} · {note}"));
+                continue;
+            };
             let primary_job_id = job_id.clone();
             let operation_content = match operation {
                 SetupDownloadOperation::Retry => {
@@ -1416,7 +1453,7 @@ impl Render for SetupPanel {
                     Icon::new(IconName::MinusCircle, IconSize::Medium, rgba(0xf38ba8ff))
                         .into_any_element()
                 }
-                _ => div().child(format!("{operation:?}")).into_any_element(),
+                _ => div().child("Pause").into_any_element(),
             };
             let operation_tooltip = match operation {
                 SetupDownloadOperation::Retry => "Retry download",
@@ -1428,7 +1465,7 @@ impl Render for SetupPanel {
             };
             let mut controls = div().flex().flex_row().gap(px(4.0)).child(
                 div()
-                    .id(format!("setup-download-action-{index}"))
+                    .id(format!("setup-download-action-{}", job.id))
                     .px_2()
                     .h(px(24.0))
                     .flex()
@@ -1448,7 +1485,7 @@ impl Render for SetupPanel {
                 let cancel_job_id = job_id;
                 controls = controls.child(
                     div()
-                        .id(format!("setup-download-cancel-{index}"))
+                        .id(format!("setup-download-cancel-{}", job.id))
                         .px_2()
                         .h(px(24.0))
                         .flex()
@@ -1470,7 +1507,7 @@ impl Render for SetupPanel {
             }
             downloads = downloads.child(
                 div()
-                    .id(format!("setup-download-{index}"))
+                    .id(format!("setup-download-{}", job.id))
                     .flex()
                     .flex_row()
                     .items_center()
@@ -1500,6 +1537,7 @@ impl Render for SetupPanel {
             .min_h_0()
             .gap(px(12.0))
             .child("1 of 2 · Lemonade backends")
+            .when_some(self.chat_diagnostic.clone(), |page, diagnostic| page.child(diagnostic))
             .child(div().id("recheck-lemonade-backends").child("Recheck")
                 .when(!self.busy, |button| button.cursor_pointer().on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                     this.pending_confirmation = None;
@@ -1562,7 +1600,7 @@ impl Render for SetupPanel {
                                     .text_xs()
                                     .text_color(rgba(0xa6adc8ff))
                                     .child(
-                                        "Includes speech, music, image, sound-effect, routing, and 3D runtimes.",
+                                        "Includes other server runtimes, even without a compatible model in this profile.",
                                     ),
                             ),
                     ),
@@ -1570,10 +1608,10 @@ impl Render for SetupPanel {
             .child(if !has_visible_backends {
                 div()
                     .text_color(rgba(0xf9e2afff))
-                    .child(if self.backend_rows.is_empty() {
+                    .child(if self.backend_groups.is_empty() {
                         "No backend information was reported by Lemonade."
                     } else {
-                        "No chat, embedding, or reranking backends were reported. Enable Show all backends to inspect the remaining runtimes."
+                        "No matching backends for this profile. Show all backends to inspect other runtimes."
                     })
             } else {
                 backends
@@ -1678,12 +1716,7 @@ impl Render for SetupPanel {
                                 cx.listener(|this, _, _, cx| {
                                     this.high_quality_embedding = !this.high_quality_embedding;
                                     cx.emit(SetupEdited);
-                                    this.component_rows = component_rows(
-                                        &this.catalog,
-                                        &this.config,
-                                        this.roles,
-                                        this.high_quality_embedding,
-                                    );
+                                    this.refresh_projection();
                                     this.pending_confirmation = None;
                                     cx.notify();
                                 }),
@@ -1751,7 +1784,9 @@ impl Render for SetupPanel {
                 panel.child(diagnostic)
             })
             .child("Server-owned downloads")
-            .child(if self.downloads.is_empty() {
+            .child(if let Some(error) = &self.download_error {
+                div().child(error.clone())
+            } else if self.downloads.is_empty() {
                 div().text_color(rgba(0x6c7086ff)).child("No active jobs")
             } else {
                 downloads
@@ -2237,6 +2272,31 @@ mod tests {
             ChatDevice::Npu
         );
         assert!(panel.is_complete());
+
+        catalog.backends.pop();
+        panel.refresh_catalog(&catalog);
+        assert!(
+            panel
+                .chat_diagnostic
+                .as_deref()
+                .unwrap()
+                .contains("FLM backend not reported")
+        );
+        catalog.models.pop();
+        panel.refresh_catalog(&catalog);
+        assert!(
+            panel
+                .chat_diagnostic
+                .as_deref()
+                .unwrap()
+                .contains("No eligible FLM chat model")
+        );
+        catalog.diagnostics.system_info = Some("private endpoint".into());
+        panel.refresh_catalog(&catalog);
+        let reason = panel.chat_diagnostic.as_deref().unwrap();
+        assert!(reason.contains("system-info failed"), "{reason}");
+        assert!(!reason.contains("private endpoint"));
+        assert!(!panel.is_complete());
     }
 
     #[test]
@@ -2424,11 +2484,12 @@ mod tests {
         );
         assert!(panel.is_complete());
         let row = panel
-            .backend_rows
+            .backend_groups
             .iter()
+            .flat_map(|group| &group.rows)
             .find(|row| row.recipe == "loom")
             .unwrap();
-        assert_eq!(backend_tags(row)[0].label, "Update available");
+        assert_eq!(row.tags[0].label, "Update available");
         assert_eq!(row.control_label(), "Installed");
         assert!(!row.can_install());
 
@@ -2442,11 +2503,12 @@ mod tests {
         );
         assert!(!panel.is_complete());
         let row = panel
-            .backend_rows
+            .backend_groups
             .iter()
+            .flat_map(|group| &group.rows)
             .find(|row| row.recipe == "loom")
             .unwrap();
-        assert_eq!(backend_tags(row)[0].label, "Update required");
+        assert_eq!(row.tags[0].label, "Update required");
         assert_eq!(row.control_label(), "Update");
         assert!(row.can_install());
 
@@ -2474,6 +2536,60 @@ mod tests {
     }
 
     #[test]
+    fn downloads_require_unique_ids_and_worker_release() {
+        use serde_json::json;
+        for running in [Some(true), None, Some(false)] {
+            let jobs = parse_download_jobs(&json!([{
+                "id":"model:a", "job_id":"legacy", "status":"error", "running":running
+            }]))
+            .unwrap();
+            assert_eq!(jobs[0].id, "model:a");
+            assert_eq!(jobs[0].retryable(), running == Some(false));
+        }
+        assert!(parse_download_jobs(&json!([{"id":"a"},{"download_id":"a"}])).is_err());
+        assert!(parse_download_jobs(&json!([{"model_name":"a"}])).is_err());
+    }
+
+    #[test]
+    fn reopen_recovers_server_status_without_overwriting_newer_jobs() {
+        use serde_json::json;
+        let mut panel = SetupPanel::new(
+            LemonadeOwnership::External,
+            &Default::default(),
+            &AppConfig::default(),
+        );
+        let old = panel.begin_download_refresh();
+        let latest = panel.begin_download_refresh();
+        panel.finish_download_refresh(
+            latest,
+            Ok(json!([
+                {"id":"model:a","status":"completed","running":true},
+                {"id":"model:b","status":"error","running":true},
+                {"id":"model:c","status":"downloading","running":true}
+            ])),
+        );
+        panel.finish_download_refresh(old, Ok(json!([])));
+        assert_eq!(panel.downloads[0].operation(), None);
+        assert_eq!(panel.downloads[1].operation(), None);
+        assert!(panel.downloads[2].allows(DownloadAction::Cancel));
+        assert!(!panel.downloads[2].allows(DownloadAction::Remove));
+        panel.set_downloads(&json!([
+            {"id":"model:a","status":"completed","running":false},
+            {"id":"model:b","status":"error","running":false}
+        ]));
+        assert!(panel.downloads[0].allows(DownloadAction::Remove));
+        assert!(!panel.downloads[0].retryable());
+        assert_eq!(
+            panel.downloads[1].operation(),
+            Some(SetupDownloadOperation::Retry)
+        );
+        let revision = panel.begin_download_refresh();
+        panel.finish_download_refresh(revision, Err(anyhow::anyhow!("disconnected")));
+        assert!(panel.downloads.is_empty());
+        assert!(panel.download_error.is_some());
+    }
+
+    #[test]
     fn parses_current_and_legacy_download_collections() {
         let jobs = parse_download_jobs(&serde_json::json!({
             "downloads": [{
@@ -2482,7 +2598,8 @@ mod tests {
                 "status": "downloading",
                 "percent": 25.0
             }]
-        }));
+        }))
+        .unwrap();
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].id, "job-1");
         assert_eq!(jobs[0].progress, Some(25.0));
@@ -2534,9 +2651,29 @@ mod tests {
         config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Cpu;
         config.embedding.high_quality_embedding = true;
         config.chat.rerank = false;
+        config.chat.preferred_device = ChatDevice::Npu;
+        let mut catalog = LemonadeServerCatalog::default();
+        for (recipe, backend) in [("llamacpp", "cpu"), ("llamacpp", "vulkan"), ("flm", "npu")] {
+            catalog
+                .backends
+                .push(u_forge_core::lemonade::InstalledBackend {
+                    recipe: recipe.into(),
+                    backend: backend.into(),
+                    state: "installable".into(),
+                    ..Default::default()
+                });
+        }
         for device in [LlamaCppDevice::Disabled, LlamaCppDevice::Gpu] {
             config.embedding.standard.llamacpp_device = device;
-            let panel = SetupPanel::new(LemonadeOwnership::External, &Default::default(), &config);
+            let panel = SetupPanel::new(LemonadeOwnership::External, &catalog, &config);
+            let relevant = panel
+                .backend_groups
+                .iter()
+                .flat_map(|g| &g.rows)
+                .filter(|r| r.relevant)
+                .map(|r| r.backend.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(relevant, ["npu"]);
             assert_eq!(panel.component_rows.len(), 1);
             let row = &panel.component_rows[0];
             assert!(row.label.starts_with("NpuEmbedding:"));
@@ -2739,93 +2876,102 @@ mod tests {
 
     #[test]
     fn backend_groups_keep_recipe_variants_together_and_describe_targets() {
-        let rows = vec![
-            BackendRow {
-                recipe: "flm".to_string(),
-                backend: "npu".to_string(),
-                state: "installed".to_string(),
-                message: String::new(),
-                container: false,
-                version: Some("v1".to_string()),
-                devices: vec!["amd_npu".to_string()],
+        use u_forge_core::lemonade::{InstalledBackend, catalog::RecipeMetadata};
+        let mut catalog = LemonadeServerCatalog::default();
+        for (recipe, backend, state, device) in [
+            ("flm", "npu", "installed", "amd_npu"),
+            ("llamacpp", "vulkan", "installable", "amd_igpu"),
+            ("llamacpp", "cpu", "installed", "cpu"),
+        ] {
+            catalog.backends.push(InstalledBackend {
+                recipe: recipe.into(),
+                backend: backend.into(),
+                state: state.into(),
+                devices: vec![device.into()],
+                ..Default::default()
+            });
+        }
+        catalog.recipes.insert(
+            "llamacpp".into(),
+            RecipeMetadata {
+                display_name: "llama.cpp".into(),
+                order: Some(0),
+                default_backend: Some("vulkan".into()),
+                ..Default::default()
             },
-            BackendRow {
-                recipe: "llamacpp".to_string(),
-                backend: "vulkan".to_string(),
-                state: "installable".to_string(),
-                message: String::new(),
-                container: false,
-                version: None,
-                devices: vec!["amd_igpu".to_string()],
-            },
-            BackendRow {
-                recipe: "llamacpp".to_string(),
-                backend: "cpu".to_string(),
-                state: "installed".to_string(),
-                message: String::new(),
-                container: false,
-                version: None,
-                devices: vec!["cpu".to_string()],
-            },
-        ];
-        let groups = backend_groups(&rows, false);
+        );
+        let groups = backend_groups(&catalog, &AppConfig::default(), &[], &[]);
         assert_eq!(groups.len(), 2);
-        assert_eq!(groups[0].recipe, "llamacpp");
+        assert_eq!(groups[0].title, "llama.cpp");
         assert_eq!(groups[0].rows.len(), 2);
-        assert_eq!(recipe_display_name(&groups[0].recipe), "llama.cpp");
+        assert_eq!(groups[1].title, "flm");
 
         let vulkan = groups[0]
             .rows
             .iter()
             .find(|row| row.backend == "vulkan")
             .unwrap();
-        let labels: Vec<_> = backend_tags(vulkan)
-            .into_iter()
-            .map(|tag| tag.label)
-            .collect();
-        assert!(labels.contains(&"Available".to_string()));
-        assert!(labels.contains(&"Portable GPU".to_string()));
-        assert!(labels.contains(&"AMD iGPU".to_string()));
+        let labels: Vec<_> = vulkan.tags.iter().map(|tag| tag.label.as_str()).collect();
+        assert!(labels.contains(&"Available"));
+        assert!(labels.contains(&"Server default"));
+        assert!(labels.contains(&"AMD iGPU"));
     }
 
     #[test]
     fn backend_filter_defaults_to_current_features_and_show_all_exposes_future_engines() {
-        let row = |recipe: &str| BackendRow {
-            recipe: recipe.to_string(),
-            backend: "cpu".to_string(),
-            state: "installable".to_string(),
-            message: String::new(),
-            container: false,
-            version: None,
-            devices: vec!["cpu".to_string()],
-        };
-        let rows = [
-            "llamacpp",
-            "flm",
-            "vllm",
-            "acestep",
-            "moonshine",
-            "onnxruntime",
-            "openmoss",
-            "thinksound",
-            "trellis",
-        ]
-        .into_iter()
-        .map(row)
-        .collect::<Vec<_>>();
-
-        let relevant = backend_groups(&rows, false);
-        assert_eq!(
-            relevant
-                .iter()
-                .map(|group| group.recipe.as_str())
-                .collect::<Vec<_>>(),
-            vec!["llamacpp", "flm", "vllm"]
+        use u_forge_core::lemonade::{InstalledBackend, catalog::RecipeMetadata};
+        let mut catalog = LemonadeServerCatalog::default();
+        for recipe in ["llamacpp", "future", "gufo", "loom", "flm"] {
+            let mut model = chat_model(recipe, &[], true);
+            model.recipe = recipe.into();
+            catalog.models.push(model);
+            catalog.backends.push(InstalledBackend {
+                recipe: recipe.into(),
+                backend: "cpu".into(),
+                state: "installed".into(),
+                ..Default::default()
+            });
+        }
+        catalog.recipes.insert(
+            "future".into(),
+            RecipeMetadata {
+                display_name: "New Engine".into(),
+                modality: "Text".into(),
+                supported_modes: vec!["chat".into()],
+                order: Some(0),
+                ..Default::default()
+            },
         );
-        assert_eq!(backend_groups(&rows, true).len(), rows.len());
-        assert_eq!(recipe_display_name("acestep"), "ACE-Step");
-        assert_eq!(recipe_display_name("onnxruntime"), "ONNX Runtime");
-        assert_eq!(recipe_display_name("trellis"), "TRELLIS");
-        assert!(recipe_description("thinksound").contains("sound effects"));
+        let mut config = AppConfig::default();
+        config.chat.preferred_device = ChatDevice::Cpu;
+        config.embedding.standard.npu_enabled = false;
+        let mut panel = SetupPanel::new(LemonadeOwnership::Embedded, &catalog, &config);
+        assert_eq!(panel.backend_groups.len(), 5);
+        let first = &panel.backend_groups[0];
+        assert_eq!(first.title, "New Engine");
+        assert_eq!(first.summary, "Text · Server modes: chat");
+        assert!(!first.relevant);
+        assert_eq!(panel.chat_models.len(), 1);
+        assert_eq!(panel.chat_models[0].recipe, "llamacpp");
+        assert_eq!(
+            panel.backend_groups.iter().filter(|g| g.relevant).count(),
+            1
+        );
+        assert!(
+            panel
+                .backend_groups
+                .iter()
+                .any(|g| g.relevant && g.summary.contains("1/1 chat"))
+        );
+        catalog.models.clear();
+        catalog.recipes.clear();
+        panel.refresh_catalog(&catalog);
+        assert!(panel.chat_models.is_empty());
+        assert!(
+            !panel
+                .backend_groups
+                .iter()
+                .any(|g| g.title == "New Engine" || g.summary.contains("1/1"))
+        );
     }
 }

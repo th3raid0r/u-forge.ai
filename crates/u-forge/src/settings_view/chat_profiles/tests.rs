@@ -527,7 +527,10 @@ fn workspace_tabs_share_one_draft_without_cross_saving_or_provisioning(cx: &mut 
     assert!(settings.read_with(cx, |s, _| s.is_dirty() && s.draft.ui.font_size == 22.));
     click(cx, "settings-save");
     click(cx, "backend-tab");
+    let reads = server.request_count("/v1/downloads");
     click(cx, "backend-setup");
+    assert_eq!(server.request_count("/v1/downloads"), reads + 1);
+    assert_eq!(server.request_count("/v1/downloads/control"), 0);
     assert!(cx.debug_bounds("backend-service").is_some());
     click(cx, "setup-provision"); // Engines → Models; does not start a job.
     click(cx, "setup-device-cycle");

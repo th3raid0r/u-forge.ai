@@ -439,6 +439,36 @@ fn picker_provider(
 }
 
 impl AppView {
+    // Recover a disconnected observer without replacing drafts or blocking navigation.
+    pub(crate) fn refresh_downloads_on_open(&self, cx: &mut Context<Self>) {
+        let Some(connection) = self.state.lemonade_connection.clone() else {
+            return;
+        };
+        let generation = self.lemonade_init_generation;
+        let revision = self
+            .setup_panel
+            .update(cx, |panel, _| panel.begin_download_refresh());
+        let rt = self.state.tokio_rt.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    rt.block_on(async { LemonadeManagement::new(connection).downloads().await })
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                if generation == view.lemonade_init_generation {
+                    view.setup_panel.update(cx, |panel, cx| {
+                        panel.finish_download_refresh(revision, result);
+                        cx.notify();
+                    });
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Read-only: a recheck cannot switch the running generation.
     pub(crate) fn do_refresh_lemonade_setup(&mut self, cx: &mut Context<Self>) {
         let Some(connection) = self.state.lemonade_connection.clone() else {
@@ -583,6 +613,7 @@ impl AppView {
         let tokio_rt = self.state.tokio_rt.clone();
         let events = self.state.management_events.clone();
         let management_lock = self.state.management_lock.clone();
+        let generation = self.lemonade_init_generation;
         self.setup_panel.update(cx, |panel, cx| {
             panel.set_busy(
                 true,
@@ -596,8 +627,24 @@ impl AppView {
                 .spawn(async move {
                     tokio_rt.block_on(async move {
                         let manager = LemonadeManagement::new(connection.clone());
-                        match request.operation {
+                        let catalog = match request.operation {
                             SetupDownloadOperation::Control(action) => {
+                                // Pause/cancel must be able to interrupt an SSE stream.
+                                // Serialize removal with new local jobs.
+                                let _guard =
+                                    if action == u_forge_core::lemonade::DownloadAction::Remove {
+                                        Some(management_lock.lock_owned().await)
+                                    } else {
+                                        None
+                                    };
+                                let jobs = crate::setup_panel::parse_download_jobs(
+                                    &manager.downloads().await?,
+                                )?;
+                                anyhow::ensure!(
+                                    jobs.iter()
+                                        .any(|job| job.id == request.job_id && job.allows(action)),
+                                    "Job changed; recheck Downloads"
+                                );
                                 manager
                                     .control_download(
                                         &request.job_id,
@@ -605,6 +652,7 @@ impl AppView {
                                         request.confirmed_external,
                                     )
                                     .await?;
+                                None
                             }
                             SetupDownloadOperation::Retry => {
                                 let mut session = SetupSession::start(
@@ -615,16 +663,29 @@ impl AppView {
                                 )
                                 .await?;
                                 session.retry(&request.job_id).await?;
+                                Some(session.catalog)
                             }
-                        }
-                        manager.downloads().await
+                        };
+                        Ok::<_, anyhow::Error>((catalog, manager.downloads().await?))
                     })
                 })
                 .await;
             this.update(cx, |view, cx| {
+                if generation != view.lemonade_init_generation {
+                    return;
+                }
+                let result = result.map(|(catalog, downloads)| {
+                    (
+                        catalog.map(|catalog| view.publish_catalog(catalog, cx)),
+                        downloads,
+                    )
+                });
                 view.setup_panel.update(cx, |panel, cx| {
                     match result {
-                        Ok(downloads) => {
+                        Ok((catalog, downloads)) => {
+                            if let Some(catalog) = catalog {
+                                panel.refresh_catalog(&catalog);
+                            }
                             panel.set_downloads(&downloads);
                             panel.set_busy(false, "Download action accepted by Lemonade.");
                         }
