@@ -3,6 +3,7 @@ pub(crate) use cpu_routing::LIMITATIONS as CPU_ROUTING_LIMITATIONS;
 mod lemonade;
 pub(crate) use lemonade::enable_hq_device;
 mod render;
+mod schemas;
 mod state;
 
 #[cfg(test)]
@@ -246,6 +247,8 @@ pub struct AppView {
     failed_editor_save: Option<EditorSaveResult>,
     import_generation: u64,
     // ── Path picker modal ─────────────────────────────────────────────────────
+    /// One-step, session-only return path. Never an undo of authored data.
+    previous_schemas: Option<u_forge_core::PreviousSchemas>,
     /// Active path-picker dialog and which field it's editing, or None.
     pub(crate) path_picker: Option<(PathPickerKind, Entity<PathPickerModal>)>,
     /// Subscriptions for the active path picker's confirm/cancel events.
@@ -284,7 +287,6 @@ pub struct AppView {
 enum DestructiveAction {
     DeleteNode(ObjectId),
     ClearData,
-    ClearSchema,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1420,6 +1422,7 @@ impl AppView {
             keyword_status: None,
             failed_editor_save: None,
             import_generation: 0,
+            previous_schemas: None,
             path_picker: None,
             _path_picker_subs: vec![],
             confirmation: None,
@@ -1661,20 +1664,6 @@ impl AppView {
         }
     }
 
-    pub(crate) fn do_clear_schema(&mut self, cx: &mut Context<Self>) {
-        match self.state.graph.clear_schemas() {
-            Ok(()) => {
-                self.state.schema_loaded = false;
-                self.state.data_status = Some("Schemas cleared.".to_string());
-                cx.notify();
-            }
-            Err(e) => {
-                self.state.data_status = Some(format!("Clear schema failed: {e}"));
-                cx.notify();
-            }
-        }
-    }
-
     pub(crate) fn request_clear_data(&mut self, window: &Window, cx: &mut Context<Self>) {
         let return_focus = window
             .focused(cx)
@@ -1690,15 +1679,14 @@ impl AppView {
     }
 
     pub(crate) fn request_clear_schema(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let return_focus = window
+        let focus = window
             .focused(cx)
             .unwrap_or_else(|| self.graph_canvas.read(cx).focus_handle(cx));
-        self.open_confirmation(
-            DestructiveAction::ClearSchema,
-            "Clear schemas",
-            "Remove all imported schemas? Existing graph data is not changed, but schema validation will be unavailable.",
-            "Clear Schema",
-            return_focus,
+        self.review_schemas(
+            self.state.graph.preview_clear_schemas(),
+            "Clear all schemas",
+            None,
+            focus,
             cx,
         );
     }
@@ -1836,7 +1824,6 @@ impl AppView {
         match action {
             DestructiveAction::DeleteNode(node_id) => self.delete_node_by_id(node_id, cx),
             DestructiveAction::ClearData => self.do_clear_data(cx),
-            DestructiveAction::ClearSchema => self.do_clear_schema(cx),
         }
     }
 
@@ -1993,6 +1980,29 @@ impl AppView {
             return;
         };
 
+        let preview = u_forge_core::SchemaIngestion::load_schemas_from_directory(
+            &request.schema_dir,
+            "imported_schemas",
+            "1.0.0",
+        )
+        .and_then(|definition| self.state.graph.preview_imported_schemas(definition))
+        .and_then(|preview| {
+            anyhow::ensure!(
+                preview.is_bootstrap(),
+                "Existing world: close setup and use File → Import Schema to review the replacement."
+            );
+            Ok(preview)
+        });
+        let preview = match preview {
+            Ok(preview) => preview,
+            Err(error) => {
+                modal.update(cx, |modal, cx| {
+                    modal.set_busy(false, format!("World creation failed: {error:#}"), cx)
+                });
+                return;
+            }
+        };
+
         let mut next_config = self.saved_settings().clone();
         next_config.data.schema_dir = request.schema_dir.clone();
         if let Some(data_file) = &request.data_file {
@@ -2041,36 +2051,24 @@ impl AppView {
         let cancellation = CancellationToken::new();
         self.import_cancellation = Some(cancellation.clone());
         let graph = self.state.graph.clone();
-        let schema_dir = request.schema_dir;
         let data_file = request.data_file;
         modal.update(cx, |modal, cx| modal.set_busy(true, "Creating world…", cx));
 
         let task = cx.spawn(async move |this, cx| {
-            let result: anyhow::Result<Option<u_forge_core::SetupResult>> = if let Some(data_file) =
-                data_file.as_ref()
-            {
-                u_forge_core::import_schemas_and_data_with_cancellation(
-                    &graph,
-                    &schema_dir,
-                    data_file,
-                    cancellation.clone(),
-                )
-                .await
-                .map(Some)
-            } else {
-                (|| -> anyhow::Result<Option<u_forge_core::SetupResult>> {
-                    cancellation.check_cancelled()?;
-                    let definition = u_forge_core::SchemaIngestion::load_schemas_from_directory(
-                        &schema_dir,
-                        "imported_schemas",
-                        "1.0.0",
-                    )?;
-                    let manager = graph.get_schema_manager();
-                    let _ = manager.delete_schema("default");
-                    cancellation.check_cancelled()?;
-                    manager.save_schema(&definition)?;
-                    Ok(None)
-                })()
+            let previous = graph.activate_schemas(&preview, &cancellation);
+            let result = match (previous, data_file) {
+                (Err(error), _) => Err(error),
+                (Ok(previous), file) => {
+                    // Data import is a later phase. A data error cannot roll back
+                    // committed definitions or leave the desktop claiming otherwise.
+                    let stats = match file {
+                        Some(file) => u_forge_core::import_data_only_with_cancellation(
+                            &graph, file, cancellation,
+                        ).await.map(Some),
+                        None => Ok(None),
+                    };
+                    Ok((previous, stats))
+                }
             };
             this.update(cx, |view: &mut AppView, cx| {
                 if generation != view.import_generation {
@@ -2078,8 +2076,9 @@ impl AppView {
                 }
                 view.import_cancellation = None;
                 match result {
-                    Ok(stats) => {
-                        let imported_data = stats.is_some();
+                    Ok((previous, stats)) => {
+                        view.previous_schemas = Some(previous);
+                        let imported_data = matches!(stats, Ok(Some(_)));
                         view.state.schema_loaded = true;
                         view.setup_panel
                             .update(cx, |panel, _cx| panel.set_schema_loaded(true));
@@ -2087,11 +2086,12 @@ impl AppView {
                         view._world_setup_subs.clear();
                         view.refresh_snapshot(cx);
                         view.state.data_status = Some(match stats {
-                            Some(stats) => format!(
+                            Ok(Some(stats)) => format!(
                                 "World created: {} items, {} relationships",
                                 stats.objects_created, stats.relationships_created
                             ),
-                            None => "World created with an empty schema-backed graph".to_string(),
+                            Ok(None) => "World created with an empty schema-backed graph".to_string(),
+                            Err(error) => format!("Definitions applied; data import failed: {error:#}. Retry via File → Import Data."),
                         });
                         if imported_data {
                             view.run_embedding_plan(true, cx);
@@ -2156,10 +2156,35 @@ impl AppView {
         let return_focus = window
             .focused(cx)
             .unwrap_or_else(|| self.graph_canvas.read(cx).focus_handle(cx));
-        let modal =
-            cx.new(|cx| PathPickerModal::new(mode, title, title, initial_path, return_focus, cx));
+        let schema = matches!(kind, PathPickerKind::SchemaDir);
+        let modal = cx.new(|cx| {
+            let label = if schema { "Preview" } else { title };
+            let mut picker =
+                PathPickerModal::new(mode, title, label, initial_path, return_focus.clone(), cx);
+            picker.offer_previous = schema && self.previous_schemas.is_some();
+            picker
+        });
 
-        let confirm_sub = cx.subscribe(&modal, |this, _modal, event: &PathConfirmed, cx| {
+        let focus = return_focus.clone();
+        let previous_sub = cx.subscribe(
+            &modal,
+            move |this, _, _: &crate::path_picker::PreviousRequested, cx| {
+                this.path_picker = None;
+                this._path_picker_subs.clear();
+                if let Some(previous) = &this.previous_schemas {
+                    let preview = this.state.graph.preview_previous_schemas(previous);
+                    this.review_schemas(
+                        preview,
+                        "Return to previous schemas",
+                        None,
+                        focus.clone(),
+                        cx,
+                    );
+                }
+            },
+        );
+
+        let confirm_sub = cx.subscribe(&modal, move |this, _modal, event: &PathConfirmed, cx| {
             let path = event.0.clone();
             match this.path_picker.as_ref().map(|(k, _)| k) {
                 Some(PathPickerKind::DataFile) => {
@@ -2169,10 +2194,21 @@ impl AppView {
                     this.do_import_data(cx);
                 }
                 Some(PathPickerKind::SchemaDir) => {
-                    this.state.schema_dir = path.clone();
                     this.path_picker = None;
                     this._path_picker_subs.clear();
-                    this.do_reload_schemas_from(path, cx);
+                    let preview = u_forge_core::SchemaIngestion::load_schemas_from_directory(
+                        &path,
+                        "imported_schemas",
+                        "1.0.0",
+                    )
+                    .and_then(|definition| this.state.graph.preview_imported_schemas(definition));
+                    this.review_schemas(
+                        preview,
+                        "Review schema import",
+                        Some(path),
+                        return_focus.clone(),
+                        cx,
+                    );
                 }
                 Some(PathPickerKind::ExportDir) => {
                     this.path_picker = None;
@@ -2199,100 +2235,8 @@ impl AppView {
             .focus(window, cx);
 
         self.path_picker = Some((kind, modal));
-        self._path_picker_subs = vec![confirm_sub, cancel_sub];
+        self._path_picker_subs = vec![confirm_sub, cancel_sub, previous_sub];
         cx.notify();
-    }
-
-    pub(crate) fn do_reload_schemas_from(
-        &mut self,
-        dir: std::path::PathBuf,
-        cx: &mut Context<Self>,
-    ) {
-        let graph = self.state.graph.clone();
-        tracing::info!(
-            ui_action = "import_schema",
-            phase = "clicked",
-            schema_dir = %dir.display(),
-            "UI action started"
-        );
-        self.state.data_status = Some("Loading schemas…".to_string());
-        cx.notify();
-
-        cx.spawn(async move |this, cx| {
-            let total_start = std::time::Instant::now();
-            let load_start = std::time::Instant::now();
-            match u_forge_core::SchemaIngestion::load_schemas_from_directory(
-                &dir,
-                "imported_schemas",
-                "1.0.0",
-            ) {
-                Ok(schema_def) => {
-                    tracing::info!(
-                        ui_action = "import_schema",
-                        phase = "schema_files_loaded",
-                        duration_ms = load_start.elapsed().as_millis() as u64,
-                        object_types = schema_def.object_types.len(),
-                        edge_types = schema_def.edge_types.len(),
-                        "UI action phase finished"
-                    );
-                    let mgr = graph.get_schema_manager();
-                    let save_start = std::time::Instant::now();
-                    // Remove the built-in placeholder before saving the imported schema set.
-                    let _ = mgr.delete_schema("default");
-                    let result = mgr.save_schema(&schema_def);
-                    tracing::info!(
-                        ui_action = "import_schema",
-                        phase = "schema_saved",
-                        duration_ms = save_start.elapsed().as_millis() as u64,
-                        success = result.is_ok(),
-                        "UI action phase finished"
-                    );
-                    this.update(cx, |view, cx| {
-                        match result {
-                            Ok(_) => {
-                                view.state.schema_loaded = true;
-                                view.state.data_status =
-                                    Some("Schema directory loaded".to_string());
-                            }
-                            Err(e) => {
-                                view.state.data_status = Some(format!("Schema load failed: {e}"));
-                            }
-                        }
-                        tracing::info!(
-                            ui_action = "import_schema",
-                            phase = "finished",
-                            duration_ms = total_start.elapsed().as_millis() as u64,
-                            success = view.state.schema_loaded,
-                            "UI action finished"
-                        );
-                        cx.notify();
-                    })
-                    .ok();
-                }
-                Err(e) => {
-                    tracing::info!(
-                        ui_action = "import_schema",
-                        phase = "schema_files_loaded",
-                        duration_ms = load_start.elapsed().as_millis() as u64,
-                        success = false,
-                        "UI action phase finished"
-                    );
-                    this.update(cx, |view, cx| {
-                        view.state.data_status = Some(format!("Schema load failed: {e}"));
-                        tracing::info!(
-                            ui_action = "import_schema",
-                            phase = "finished",
-                            duration_ms = total_start.elapsed().as_millis() as u64,
-                            success = false,
-                            "UI action finished"
-                        );
-                        cx.notify();
-                    })
-                    .ok();
-                }
-            }
-        })
-        .detach();
     }
 
     pub(crate) fn do_save_active(&mut self, cx: &mut Context<Self>) {

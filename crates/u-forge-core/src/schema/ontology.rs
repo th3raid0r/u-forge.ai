@@ -92,7 +92,13 @@ impl EffectiveOntology {
         }
     }
 
-    pub(super) fn replacing(
+    pub(crate) fn definitions(&self) -> impl Iterator<Item = &SchemaDefinition> {
+        self.schemas
+            .values()
+            .map(|revision| revision.schema.as_ref())
+    }
+
+    pub(crate) fn replacing(
         &self,
         name: &str,
         replacement: Option<Arc<SchemaDefinition>>,
@@ -106,7 +112,7 @@ impl EffectiveOntology {
         Ok(Self::index(schemas))
     }
 
-    pub(super) fn schema(&self, name: &str) -> Option<Arc<SchemaDefinition>> {
+    pub(crate) fn schema(&self, name: &str) -> Option<Arc<SchemaDefinition>> {
         self.schemas
             .get(name)
             .map(|revision| revision.schema.clone())

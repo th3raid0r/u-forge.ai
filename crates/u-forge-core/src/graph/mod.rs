@@ -1,4 +1,6 @@
 //! SQLite-backed knowledge graph storage.
+mod activation;
+pub use activation::{PreviousSchemas, SchemaPreview};
 mod chunks;
 mod edges;
 pub(crate) mod edit;

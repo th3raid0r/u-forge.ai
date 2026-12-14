@@ -21,8 +21,9 @@ use crate::budget::{BudgetController, BudgetTermination};
 /// Mutations commit through the normal tools. Their optional embedding work
 /// cannot recursively queue behind its own chat, so coalesce changed IDs and
 /// run it after Rig releases the grant, under the same parent cancellation.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct AgentTools {
+    ontology: Arc<u_forge_core::EffectiveOntology>,
     pub(crate) cancellation: u_forge_core::queue::CancellationToken,
     pending: Arc<std::sync::Mutex<DeferredEmbeddings>>,
 }
@@ -34,6 +35,27 @@ struct DeferredEmbeddings {
 }
 
 impl AgentTools {
+    pub(crate) fn new(
+        ontology: Arc<u_forge_core::EffectiveOntology>,
+        cancellation: u_forge_core::queue::CancellationToken,
+    ) -> Self {
+        Self {
+            ontology,
+            cancellation,
+            pending: Default::default(),
+        }
+    }
+
+    pub(crate) fn check_revision(
+        &self,
+        edit: &u_forge_core::GraphEdit,
+    ) -> Result<(), u_forge_core::EditError> {
+        if !std::ptr::eq(self.ontology.as_ref(), edit.ontology()) {
+            return Err(u_forge_core::EditError::OntologyChanged);
+        }
+        Ok(())
+    }
+
     pub(crate) fn defer(&self, refreshed: Option<Vec<u_forge_core::ObjectId>>) {
         let mut pending = self.pending.lock().expect("pending indexing poisoned");
         if let Some(ids) = refreshed {
@@ -78,11 +100,11 @@ impl GraphAgent {
         provider: Option<u_forge_core::lemonade::LemonadeChatProvider>,
     ) -> ChatRunHandle {
         let parent = request.context.cancellation.clone();
+        // Capture before waiting for admission. Prompt and tools share one immutable view.
+        let (budget, history) =
+            self.prepare_budget(&request.prompt, &request.history, &request.params);
+        let tools = AgentTools::new(budget.ontology.clone(), parent);
         request.context.start(move |mut sink| async move {
-            let tools = AgentTools {
-                cancellation: parent,
-                ..Default::default()
-            };
             let chat = sink
                 .agent_chat(self.connection.clone(), &request.model_id)
                 .await
@@ -91,8 +113,6 @@ impl GraphAgent {
                 Some(provider) => chat.with_provider(&provider),
                 None => chat,
             };
-            let (budget, history) =
-                self.prepare_budget(&request.prompt, &request.history, &request.params);
             let agent = self
                 .build_agent_with_params(
                     &request.model_id,

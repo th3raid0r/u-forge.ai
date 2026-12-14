@@ -522,7 +522,31 @@ open.
 without I/O. `SchemaManager` publishes a new snapshot on schema changes.
 A selected object or edge borrows both its definition and the source schema
 from that snapshot. The snapshot identifies the active set even when a save
-reuses a schema ID and version; this is not a persisted revision protocol.
+reuses a schema ID and version. As for GraphEdit, the persisted revision is
+the complete unordered set of definition values, not a generation counter.
+Restoring identical definitions restores that value. No extra table, migration
+or durable history is involved.
+
+File → Import Schema stages one compiled view, replacing `imported_schemas`
+and removing the built-in `default` placeholder together. Review collisions,
+affected facts and strict validation failures before applying. **Decline** leaves
+the world unchanged. Any incompatible fact (including a legacy violation)
+blocks replacement: correct the schema files or explicitly edit the facts
+under current rules and preview again. No coercion, repair or change to
+endpoint semantics is implied. Clear Schema removes rules, not lore.
+
+Approval binds to the previewed definitions and node/edge values. An immediate
+SQLite transaction checks both, applies the namespace delta and verifies its
+readback. The graph publishes the compiled snapshot after commit, then notifies
+observers. The Assistant captures the prompt snapshot before admission;
+mutation tools check it against their edit baseline before the normal
+transactional guard. Separate graph handles must reopen after a definition
+change; they do not share notifications or automatically refresh caches.
+
+For the latest desktop change, File → Import Schema → Preview previous checks
+the prior definitions against **current** lore before a new approval. This is
+session-only and never undoes intervening edits. Keep prior source files to
+re-import after restart and use the offline checkpoint drill for a full backup.
 
 A bound object requires its exact namespace and type. For an unbound label
 the first defining namespace wins: `imported_schemas`, then `default`, then

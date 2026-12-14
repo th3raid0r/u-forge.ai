@@ -158,11 +158,12 @@ impl KnowledgeGraph {
 
     /// Capture the baseline before presenting a draft to its author.
     pub fn begin_patch(&self, id: ObjectId) -> Result<GraphEdit, EditError> {
+        // Always acquire the ontology before SQLite, as schema publication does.
+        let ontology = self.ontology();
         let mut conn = self.storage.conn.lock();
         let tx = conn.transaction()?;
         let node = Storage::get_node_on(&tx, id)?.ok_or(EditError::Deleted(id))?;
         let edges = incident(&tx, id)?;
-        let ontology = self.ontology();
         tx.commit()?;
         Ok(EditSnapshot {
             node,

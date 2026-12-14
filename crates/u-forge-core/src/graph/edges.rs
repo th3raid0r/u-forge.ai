@@ -143,7 +143,10 @@ impl KnowledgeGraphStorage {
     /// snapshot — one `SELECT * FROM edges` is far cheaper than N per-node
     /// round-trips.
     pub fn get_all_edges(&self) -> Result<Vec<Edge>> {
-        let conn = self.conn.lock();
+        Self::get_all_edges_on(&self.conn.lock())
+    }
+
+    pub(super) fn get_all_edges_on(conn: &rusqlite::Connection) -> Result<Vec<Edge>> {
         let mut stmt = conn.prepare(
             "SELECT source_id, target_id, edge_type, weight, metadata, created_at
              FROM edges",

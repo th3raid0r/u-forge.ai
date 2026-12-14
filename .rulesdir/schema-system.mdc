@@ -149,9 +149,11 @@ non-default persisted schema before enabling data import.
 
 The desktop app does not auto-import `defaults/schemas` on startup. **File →
 Import Schema…** loads the selected directory into the `imported_schemas`
-namespace. Core callers use `SchemaIngestion::load_schemas_from_directory`
-followed by synchronous `SchemaManager::save_schema`. Import the schema set
-before importing its JSONL data.
+namespace. For replacement use `SchemaIngestion::load_schemas_from_directory`,
+`KnowledgeGraph::preview_imported_schemas` and, only on explicit approval,
+`activate_schemas`. Incompatible facts block activation. Never delete the
+placeholder as a separate step. See the [revision and return contract](../ARCHITECTURE.md#schema-system-srcschema).
+Import the schema set before importing its JSONL data.
 
 ## Naming constraint
 
