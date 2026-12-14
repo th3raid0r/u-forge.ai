@@ -18,7 +18,7 @@ use tokio::sync::mpsc;
 
 use super::chat_run::{ChatRunContext, ChatRunError, ChatRunHandle, WeakChatEventSink};
 use super::client::{LemonadeConnection, LemonadeHttpClient};
-use super::runtime::LemonadeRuntimeLease;
+use super::runtime::{LemonadeRuntimeLease, LemonadeRuntimeProfile};
 use super::serving_admission::{
     ServingAdmission,
     transport::{OnWire, ServiceSession},
@@ -334,6 +334,28 @@ pub struct LemonadeChatProvider {
     pub default_temperature: f32,
 }
 
+/// A leased request cannot override the model whose profile was acquired.
+/// For direct requests check the actual override rather than the default.
+pub(super) async fn check_chat(
+    client: &LemonadeHttpClient,
+    model: &str,
+    profile: Option<&LemonadeRuntimeProfile>,
+    token: &CancellationToken,
+) -> crate::queue::InferenceResult<super::load::ResolvedModel> {
+    if profile.is_some_and(|p| p.model_id != model) {
+        return Err(crate::queue::InferenceError::CapabilityUnavailable {
+            capability: "acquired chat model",
+        });
+    }
+    let recipe = profile.map_or("", |p| p.recipe.as_str());
+    let checkpoint = profile.and_then(|p| p.checkpoint.as_deref());
+    tokio::select! {
+        biased;
+        _ = token.cancelled() => Err(token.error()),
+        result = super::load::local_model(client, model, super::Capability::TextGeneration, recipe, checkpoint) => result,
+    }
+}
+
 impl LemonadeChatProvider {
     /// Construct with an explicit base URL and model ID.
     pub fn new(base_url: &str, model: &str) -> Self {
@@ -374,10 +396,19 @@ impl LemonadeChatProvider {
     async fn complete_admitted(
         &self,
         req: ChatRequest,
-        session: Option<&ServiceSession>,
+        lease: Option<&LemonadeRuntimeLease>,
     ) -> Result<ChatCompletionResponse> {
         let cancellation = CancellationToken::new();
-        let session = self.generation(session, &cancellation).await?;
+        let session = self
+            .generation(lease.map(|l| &l.session), &cancellation)
+            .await?;
+        check_chat(
+            &self.client,
+            req.model.as_deref().unwrap_or(&self.model),
+            lease.map(|l| &l.profile),
+            &cancellation,
+        )
+        .await?;
         let provider = self.clone();
         Ok(session
             .request(&cancellation, move |_| async move {
@@ -453,7 +484,7 @@ impl LemonadeChatProvider {
         req: ChatRequest,
         lease: LemonadeRuntimeLease,
     ) -> Result<ChatCompletionResponse> {
-        self.complete_admitted(req, Some(&lease.session)).await
+        self.complete_admitted(req, Some(&lease)).await
     }
 
     /// Send a streaming `ChatRequest`; returns an mpsc receiver that yields
@@ -521,7 +552,7 @@ impl LemonadeChatProvider {
                 _ = tx.closed() => (),
                 _ = async {
                     let session = lease.as_ref().map(|lease| &lease.session);
-                    if let Err(error) = provider.drive_stream(req, session, &cancellation, publisher).await
+                    if let Err(error) = provider.drive_stream(req, session, lease.as_ref().map(|l| &l.profile), &cancellation, publisher).await
                         && let Ok(slot) = tx.reserve().await
                         && let Ok(_publish) = cancellation.dispatch_permit()
                     {
@@ -540,10 +571,12 @@ impl LemonadeChatProvider {
         let cancellation = context.cancellation.clone();
         context.start(move |sink| async move {
             let session = sink.session.clone();
+            let profile = sink.profile.clone();
             provider
                 .drive_stream(
                     req,
                     session.as_ref(),
+                    profile.as_ref().map(|(_, profile)| profile),
                     &cancellation,
                     StreamPublisher::Direct(sink.downgrade()),
                 )
@@ -557,10 +590,18 @@ impl LemonadeChatProvider {
         &self,
         req: ChatRequest,
         session: Option<&ServiceSession>,
+        profile: Option<&LemonadeRuntimeProfile>,
         cancellation: &CancellationToken,
         publisher: StreamPublisher,
     ) -> Result<()> {
         let session = self.generation(session, cancellation).await?;
+        check_chat(
+            &self.client,
+            req.model.as_deref().unwrap_or(&self.model),
+            profile,
+            cancellation,
+        )
+        .await?;
         let provider = self.clone();
         session
             .request(cancellation, move |wire| async move {
@@ -918,7 +959,11 @@ mod tests {
             .map(|(delay, bytes)| (delay, bytes.to_vec()))
             .collect();
         let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
+            use crate::lemonade::model_fixture;
+            let mut socket = model_fixture::accept(&listener, |path| {
+                model_fixture::direct(path, "llamacpp", "chat")
+            })
+            .await;
             let mut request = Vec::new();
             let mut buffer = [0_u8; 1024];
             while !request.windows(4).any(|window| window == b"\r\n\r\n") {

@@ -45,7 +45,11 @@ async fn unchanged_tool_call_ends_with_repeat_not_rig_failure() {
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
         for _ in 0..2 {
-            let (mut socket, _) = listener.accept().await.unwrap();
+            use u_forge_core::lemonade::model_fixture;
+            let mut socket = model_fixture::accept(&listener, |path| {
+                model_fixture::direct(path, "llamacpp", "chat")
+            })
+            .await;
             let mut bytes = [0; 8192];
             assert!(socket.read(&mut bytes).await.unwrap() > 0);
             let body = concat!(

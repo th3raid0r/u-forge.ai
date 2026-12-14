@@ -215,6 +215,9 @@ fn router(port: u16) {
                 "status": "success", "model_name": MODEL, "recipe": "llamacpp", "checkpoint": MODEL
             })
             .to_string()
+        } else if with_chat && let Some(name) = path.strip_prefix("/v1/models/") {
+            assert_eq!(name.strip_prefix("user.").unwrap_or(name), MODEL);
+            model(MODEL, "llamacpp", &["chat"], MODEL).to_string()
         } else if with_chat && path.starts_with("/v1/models") {
             // Ordinary direct chat, without Rig tool calling.
             serde_json::json!({"data": [model(MODEL, "llamacpp", &["chat"], MODEL)]}).to_string()

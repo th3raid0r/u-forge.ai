@@ -4,12 +4,9 @@
 use std::time::Instant;
 
 use super::{
-    LoadedModelEntry, ModelLoadOptions, QualityTier, SelectedModel,
+    Capability, LoadedModelEntry, ModelLoadOptions, QualityTier, SelectedModel,
     client::LemonadeHttpClient,
-    load::{
-        LoadRequest, ReplyName, build_llamacpp_args, inferred_recipe, resolve_listed_name,
-        validate_load_refusal,
-    },
+    load::{LoadRequest, build_llamacpp_args, local_model, validate_load_refusal},
     runtime::{LoadedProfileKey, health_matches},
     selector::chat_device_slot,
     serving_admission::transport::{OwnedTransport, WireOutcome},
@@ -132,7 +129,7 @@ impl RetrievalProfile {
     pub(super) fn inferred(model: &str, options: &ModelLoadOptions) -> Self {
         Self {
             origin: Origin::Inferred(options.clone()),
-            ..Self::new(model, inferred_recipe(model), "", Default::default(), false)
+            ..Self::new(model, "", "", Default::default(), false)
         }
     }
 
@@ -200,32 +197,39 @@ impl RetrievalProfile {
         session: &mut OwnedTransport<'_, T>,
         client: &LemonadeHttpClient,
         model: &str,
+        operation: Capability,
     ) -> InferenceResult<String> {
         if model != self.key.model_id {
             return Err(InferenceError::provider(
                 "retrieval model changed after selection",
             ));
         }
-        if let Origin::Inferred(options) = &self.origin {
-            let resolved = session.prepare(resolve_listed_name(client, model)).await?;
-            let (wire, recipe, checkpoint) = match resolved {
-                Some(target) => (target.names.wire, target.recipe, target.checkpoint),
-                None => (model.to_owned(), self.key.recipe.clone(), String::new()),
-            };
+        let inferred = if let Origin::Inferred(options) = &self.origin {
+            let target = session
+                .prepare(local_model(client, model, operation, "", None))
+                .await?;
             *self = Self {
-                origin: Origin::Direct { wire },
-                ..Self::new(model, &recipe, &checkpoint, options.clone(), false)
+                origin: Origin::Direct {
+                    wire: target.names.wire.clone(),
+                },
+                ..Self::new(
+                    model,
+                    &target.recipe,
+                    &target.checkpoint,
+                    options.clone(),
+                    false,
+                )
             };
-        }
-        let mut key = self.key.clone();
-        let mut reply = match &self.origin {
-            Origin::Direct { wire } => wire.as_str(),
-            _ => model,
+            Some(target)
+        } else {
+            None
         };
+        let mut key = self.key.clone();
         // A catalog ID never authorizes reuse. When options are omitted the
         // declarative load reconciles defaults (a no-op for a matching model).
-        let can_reuse =
-            reply == model && key.load_options.ctx_size.is_some() && key.device.is_some();
+        let can_reuse = !matches!(&self.origin, Origin::Direct { wire } if wire != model)
+            && key.load_options.ctx_size.is_some()
+            && key.device.is_some();
         let live = if can_reuse || self.high_quality {
             session
                 .prepare(async { Ok(client.get_json::<LiveResidency>("/health").await.ok()) })
@@ -233,30 +237,35 @@ impl RetrievalProfile {
         } else {
             None
         };
-        let wire;
-        if matches!(self.origin, Origin::Selected)
-            && let Some(checkpoint) = key.checkpoint.as_deref()
-            && !live.as_ref().is_some_and(|health| {
-                health
-                    .all_models_loaded
-                    .iter()
-                    .any(|m| m.model_name == model)
-            })
-            && let Some(target) = session.prepare(resolve_listed_name(client, model)).await?
+        let target = match inferred {
+            Some(target) => target,
+            None => {
+                session
+                    .prepare(local_model(
+                        client,
+                        model,
+                        operation,
+                        &key.recipe,
+                        key.checkpoint.as_deref(),
+                    ))
+                    .await?
+            }
+        };
+        let reply = target.names.wire;
+        if let Origin::Direct { wire } = &self.origin
+            && *wire != reply
         {
-            // An explicitly selected profile cannot switch recipes. In
-            // particular, never forward its llama.cpp options to a new FLM
-            // target if the alias was changed after catalog selection.
-            if target.recipe != key.recipe {
-                return Err(InferenceError::CapabilityUnavailable {
-                    capability: "selected retrieval recipe",
-                });
-            }
-            if target.checkpoint == checkpoint {
-                key.model_id = target.names.public;
-                wire = target.names.wire;
-                reply = &wire;
-            }
+            return Err(InferenceError::CapabilityUnavailable {
+                capability: "unchanged retrieval registration",
+            });
+        }
+        if !live.as_ref().is_some_and(|health| {
+            health
+                .all_models_loaded
+                .iter()
+                .any(|entry| entry.model_name == model)
+        }) {
+            key.model_id = target.names.public;
         }
         if can_reuse
             && live.as_ref().is_some_and(|health| {
@@ -270,7 +279,7 @@ impl RetrievalProfile {
             })
         {
             tracing::debug!(model, "Reusing live retrieval profile");
-            return Ok(reply.to_owned());
+            return Ok(reply);
         }
         if self.high_quality && !live.is_some_and(|health| health.has_room_for_hq(&key)) {
             return Err(InferenceError::CapabilityUnavailable {
@@ -281,7 +290,7 @@ impl RetrievalProfile {
         exchange(session, "load", TimeoutClass::ModelActivation, async {
             let response: serde_json::Value = model_response(
                 client.post_model_load_response(&body).await?,
-                ReplyName::Exact(reply),
+                &reply,
                 body.has_backend_args(),
             )
             .await?;
@@ -309,20 +318,46 @@ impl RetrievalProfile {
 #[error("Lemonade refused model activation before execution")]
 struct LoadRefused;
 
+/// Read-only preparation returns an unpolled POST for the wire arm. Derive
+/// both the endpoint and the checked name from this same request.
+pub(super) async fn prepare_inference<'a, U: serde::de::DeserializeOwned>(
+    client: &'a LemonadeHttpClient,
+    body: &'a serde_json::Value,
+    operation: Capability,
+    profile: Option<&RetrievalProfile>,
+    expected: Option<&str>,
+) -> InferenceResult<impl Future<Output = anyhow::Result<U>> + Send + 'a> {
+    let path = match operation {
+        Capability::Embedding => "/embeddings",
+        Capability::Reranking => "/rerank",
+        _ => return Err(InferenceError::provider("not a retrieval operation")),
+    };
+    let model = body["model"]
+        .as_str()
+        .ok_or_else(|| InferenceError::provider("missing retrieval model"))?;
+    let (recipe, checkpoint) = profile.map_or(("", None), |p| {
+        (p.key.recipe.as_str(), p.key.checkpoint.as_deref())
+    });
+    let target = local_model(client, model, operation, recipe, checkpoint).await?;
+    if expected.is_some_and(|name| name != target.names.wire) {
+        return Err(InferenceError::CapabilityUnavailable {
+            capability: "unchanged retrieval registration",
+        });
+    }
+    Ok(async move { post_inference(client, path, body, &target.names.wire).await })
+}
+
 /// ModelRoute::handle can return the same correlated load refusal before
 /// invoking embeddings or rerank, including for providers without a profile.
-pub(super) async fn post_inference<U: serde::de::DeserializeOwned>(
+async fn post_inference<U: serde::de::DeserializeOwned>(
     client: &LemonadeHttpClient,
     path: &str,
     body: &serde_json::Value,
-    expected: Option<&str>,
+    expected: &str,
 ) -> anyhow::Result<U> {
-    let model = body["model"]
-        .as_str()
-        .ok_or_else(|| anyhow::anyhow!("missing model"))?;
     model_response(
         client.post_json_response(path, body).await?,
-        expected.map_or(ReplyName::Direct(client, model), ReplyName::Exact),
+        expected,
         false,
     )
     .await
@@ -330,7 +365,7 @@ pub(super) async fn post_inference<U: serde::de::DeserializeOwned>(
 
 async fn model_response<U: serde::de::DeserializeOwned>(
     (response, url): (reqwest::Response, String),
-    model: ReplyName<'_>,
+    model: &str,
     backend_args: bool,
 ) -> anyhow::Result<U> {
     if response.status().is_success() {
@@ -492,7 +527,7 @@ mod tests {
                                 &client,
                                 &format!("/{route}"),
                                 &serde_json::json!({"model":"user.rank"}),
-                                None,
+                                "user.rank",
                             ),
                         )
                         .await
@@ -503,7 +538,7 @@ mod tests {
                         ..Default::default()
                     };
                     RetrievalProfile::inferred("user.rank", &opts)
-                        .activate(session, &client, "user.rank")
+                        .activate(session, &client, "user.rank", Capability::Reranking)
                         .await
                         .map(|_| ())
                 })
@@ -513,9 +548,9 @@ mod tests {
             if path == "load" {
                 reply(
                     &listener,
-                    "GET /internal/aliases ",
-                    "403 Forbidden",
-                    serde_json::json!({}),
+                    "GET /v1/models/user.rank ",
+                    "200 OK",
+                    crate::lemonade::model_fixture::row("rank", "llamacpp", "reranking", "weights"),
                 )
                 .await;
             }
@@ -613,19 +648,19 @@ mod tests {
             let request = serving.run_owned_exclusive(&token, move |session| {
                 Box::pin(async move {
                     if automatic {
-                        return exchange(
-                            session,
-                            "rerank",
-                            TimeoutClass::Provider,
-                            post_inference::<Value>(
+                        let body = json!({"model":"rank"});
+                        let post = session
+                            .prepare(prepare_inference::<Value>(
                                 &client,
-                                "/rerank",
-                                &json!({"model":"rank"}),
+                                &body,
+                                Capability::Reranking,
                                 None,
-                            ),
-                        )
-                        .await
-                        .map(|_| ());
+                                None,
+                            ))
+                            .await?;
+                        return exchange(session, "rerank", TimeoutClass::Provider, post)
+                            .await
+                            .map(|_| ());
                     }
                     let mut profile = if selected {
                         RetrievalProfile::new(
@@ -638,23 +673,23 @@ mod tests {
                     } else {
                         RetrievalProfile::inferred("rank", &Default::default())
                     };
-                    profile.activate(session, &client, "rank").await.map(|_| ())
+                    profile
+                        .activate(session, &client, "rank", Capability::Reranking)
+                        .await
+                        .map(|_| ())
                 })
             });
+            let valid = field == "id" && value == if shadowed { "rank" } else { "Ranker" };
             let metadata = async || {
-                reply(
-                    &listener,
-                    "GET /internal/aliases ",
-                    "200 OK",
-                    json!({"aliases":[{
-                        "alias":"rank", "target":target, "recipe":"llamacpp", "downloaded":true
-                    }]}),
-                )
-                .await;
+                let exact =
+                    crate::lemonade::model_fixture::row("rank", "llamacpp", "reranking", "weights");
                 if shadowed {
-                    let mut row = json!({"id":"rank", "checkpoint":"weights", "recipe":"llamacpp", "downloaded":true});
+                    let mut row = exact.clone();
                     row[field] = value.clone();
                     reply(&listener, "GET /v1/models/user.rank ", "200 OK", row).await;
+                    if field != "id" || value == "rank" {
+                        reply(&listener, "GET /v1/models/rank ", "200 OK", exact).await;
+                    }
                     return;
                 }
                 for namespace in ["user", "extra", "builtin"] {
@@ -666,7 +701,22 @@ mod tests {
                     )
                     .await;
                 }
-                let mut row = json!({"id":"Ranker", "checkpoint":"weights", "recipe":"llamacpp", "downloaded":true});
+                reply(&listener, "GET /v1/models/rank ", "200 OK", exact).await;
+                reply(
+                    &listener,
+                    "GET /internal/aliases ",
+                    "200 OK",
+                    json!({"aliases":[{
+                        "alias":"rank", "target":target, "recipe":"llamacpp", "downloaded":true
+                    }]}),
+                )
+                .await;
+                let mut row = crate::lemonade::model_fixture::row(
+                    "Ranker",
+                    "llamacpp",
+                    "reranking",
+                    "weights",
+                );
                 let lookup = if target == "Ranker" {
                     reply(
                         &listener,
@@ -694,8 +744,9 @@ mod tests {
                 .await;
             };
             let server = async {
-                if !automatic {
-                    metadata().await;
+                metadata().await;
+                if !valid {
+                    return;
                 }
                 if automatic {
                     reply(&listener, "POST /v1/rerank ", "409 Conflict", json!({"error":{
@@ -707,15 +758,27 @@ mod tests {
                         "status":"success", "model_name":reported, "checkpoint":"weights", "recipe":"llamacpp"
                     })).await;
                 }
-                if automatic {
-                    metadata().await;
-                }
             };
             let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
                 tokio::join!(request, server)
             })
             .await
             .unwrap();
+            if !valid {
+                assert!(matches!(
+                    result,
+                    Err(InferenceError::CapabilityUnavailable { .. })
+                ));
+                let replacement = ServingAdmission::fixture(&connection, owner);
+                assert!(
+                    replacement
+                        .owner()
+                        .admit_exclusive(replacement.claim(), &token)
+                        .await
+                        .is_ok()
+                );
+                continue;
+            }
             assert!(matches!(result, Err(InferenceError::FabricUncertain)));
             let replacement = ServingAdmission::fixture(&connection, owner);
             assert!(matches!(
@@ -757,7 +820,7 @@ mod tests {
                         &client,
                         "/rerank",
                         &serde_json::json!({"model":"rank"}),
-                        None,
+                        "rank",
                     ),
                 )
                 .await

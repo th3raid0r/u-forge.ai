@@ -273,8 +273,8 @@ fn serve_request(
             "200 OK",
             serde_json::json!({"status":"success","model_name":request["model_name"]}).to_string(),
         )
-    } else if method == "POST" && endpoint == "/v1/load" {
-        if turns.is_some() {
+    } else if (method == "POST" && endpoint == "/v1/load") || endpoint.starts_with("/v1/models/") {
+        if turns.is_some() && endpoint == "/v1/load" {
             // Reflect the actual requested options for live runtime revalidation.
             let options: serde_json::Value = serde_json::from_slice(&payload).unwrap();
             let name = &options["model_name"];
@@ -297,7 +297,24 @@ fn serve_request(
             .get("/v1/models")
             .cloned()
             .unwrap_or_else(|| Some(response_body(configured, "GET", "/v1/models")));
-        load_response(&payload, catalog.as_deref())
+        if let Some(name) = endpoint.strip_prefix("/v1/models/") {
+            let name = name
+                .strip_prefix("user.")
+                .unwrap_or(name)
+                .replace("%2F", "/");
+            let catalog: serde_json::Value = catalog
+                .and_then(|body| serde_json::from_str(&body).ok())
+                .unwrap_or_default();
+            match catalog["data"]
+                .as_array()
+                .and_then(|rows| rows.iter().find(|row| row["id"] == name))
+            {
+                Some(row) => ("200 OK", row.to_string()),
+                None => ("404 Not Found", "{}".into()),
+            }
+        } else {
+            load_response(&payload, catalog.as_deref())
+        }
     } else if method == "POST" && path == "/v1/pull" {
         (
             "503 Service Unavailable",

@@ -36,7 +36,23 @@ fn provider(listener: &TcpListener) -> CoordinatedChatProvider {
 }
 
 async fn request(listener: &TcpListener, path: &str) -> TcpStream {
-    let (mut socket, _) = listener.accept().await.unwrap();
+    use crate::lemonade::model_fixture;
+    let mut socket = model_fixture::accept(listener, |request| {
+        if request.eq_ignore_ascii_case(path) {
+            return None;
+        }
+        let id = request
+            .strip_prefix("/v1/models/")?
+            .trim_start_matches("user.");
+        let (recipe, label) = match id {
+            "whispercpp" | "flm" => (id, "transcription"),
+            "kokoro" => (id, "tts"),
+            "model" | "replacement" => ("gufo", "chat"),
+            _ => panic!("unexpected model {id}"),
+        };
+        model_fixture::direct(request, recipe, label)
+    })
+    .await;
     let mut bytes = Vec::new();
     loop {
         assert_ne!(socket.read_buf(&mut bytes).await.unwrap(), 0);
@@ -76,6 +92,97 @@ async fn streaming(listener: &TcpListener, first: &str, tail: &str) -> TcpStream
 
 fn prompt() -> ChatRequest {
     ChatRequest::new(vec![ChatMessage::user("hello")])
+}
+
+async fn reject<T>(
+    listener: &TcpListener,
+    operation: impl Future<Output = Result<T>>,
+    row: serde_json::Value,
+) {
+    let body = row.to_string();
+    let (result, ()) = tokio::join!(operation, json(listener, "/v1/models/user.denied", &body));
+    let error = result.err().expect("model policy should reject request");
+    assert!(
+        matches!(
+            error.downcast_ref::<InferenceError>(),
+            Some(InferenceError::CapabilityUnavailable { .. })
+        ),
+        "{error}"
+    );
+    assert!(!format!("{error:#}").contains("private"));
+    assert!(poll!(Box::pin(listener.accept())).is_pending());
+}
+
+#[tokio::test]
+async fn local_policy_rejects_chat_overrides_and_wired_speech_without_dispatch_or_fence() {
+    use crate::ai::transcription::TranscriptionProvider;
+    use crate::lemonade::{
+        LemonadeSttProvider, LemonadeTranscriptionProvider, LemonadeTtsProvider, model_fixture::row,
+    };
+    use serde_json::json;
+    let _serial = SHARED_OWNER_TEST.lock().await;
+    timeout(WAIT, async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let chat = LemonadeChatProvider::new(&url, "model");
+        for (field, value) in [
+            ("id",json!("different")), ("recipe",json!("cloud")), ("recipe",json!("unknown")),
+            ("cloud_provider",json!("private")), ("provider",json!("private")),
+            ("downloaded",json!(false)), ("labels",json!(["embeddings"])),
+            ("components",json!(["local","cloud"])), ("routing",json!({"default":"unknown"})),
+            ("classifier",json!("cloud")), ("fallback",json!("cloud")),
+        ] {
+            let mut registration = row("denied", "llamacpp", "chat", "private");
+            registration[field] = value;
+            reject(&listener, chat.complete(prompt().with_model("user.denied")), registration).await;
+        }
+        let mut stream = chat.complete_stream(prompt().with_model("user.denied"));
+        reject(&listener, async { stream.recv().await.unwrap().map(|_| ()) }, row("denied", "router", "chat", "private")).await;
+
+        let mut omni = row("denied", "flm", "transcription", "private");
+        omni["labels"] = json!(["audio","chat","transcription"]);
+        let stt = LemonadeSttProvider::new(&url, "user.denied");
+        reject(&listener, stt.transcribe(vec![1], "fixture.wav"), omni.clone()).await;
+        let speech = LemonadeTranscriptionProvider::new(&url, "user.denied");
+        reject(&listener, speech.transcribe(vec![1], "fixture.wav"), omni).await;
+        let tts = LemonadeTtsProvider::new(&url, "user.denied");
+        reject(&listener, tts.synthesize_default("fixture"), row("denied", "cloud", "tts", "private")).await;
+
+        let (result, ()) = tokio::join!(chat.complete(prompt()), json(&listener, "/v1/chat/completions", r#"{"id":"ok","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}"#));
+        assert_eq!(result.unwrap().id, "ok");
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn exact_dynamic_flm_needs_current_public_evidence_and_cannot_follow_redirects() {
+    use crate::lemonade::model_fixture::row;
+    let _serial = SHARED_OWNER_TEST.lock().await;
+    timeout(WAIT, async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let chat = LemonadeChatProvider::new(&url, "dynamic-FLM");
+        for status in ["404 Not Found", "503 Service Unavailable", "307 Temporary Redirect", "200 OK"] {
+            let (result, ()) = tokio::join!(chat.complete(prompt()), async {
+                for prefix in ["user", "extra", "builtin"] {
+                    let mut peer = request(&listener, &format!("/v1/models/{prefix}.dynamic-flm")).await;
+                    peer.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n").await.unwrap();
+                }
+                let mut peer = request(&listener, "/v1/models/dynamic-flm").await;
+                let body = row("dynamic-FLM", "flm", "chat", "tag").to_string();
+                peer.write_all(format!("HTTP/1.1 {status}\r\nLocation: {url}/redirect\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                if status == "200 OK" {
+                    let mut peer = request(&listener, "/internal/aliases").await;
+                    peer.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n").await.unwrap();
+                    json(&listener,"/v1/chat/completions", r#"{"id":"ok","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}"#).await;
+                }
+            });
+            if status == "200 OK" {
+                assert_eq!(result.unwrap().id, "ok");
+            } else {
+                assert!(matches!(result.unwrap_err().downcast_ref::<InferenceError>(), Some(InferenceError::CapabilityUnavailable { .. })));
+            }
+        }
+    }).await.unwrap();
 }
 
 #[tokio::test]
@@ -185,7 +292,7 @@ async fn cancelled_queued_first_token_wait_does_not_release_to_a_new_queue() {
 
 async fn transcription(listener: &TcpListener, recipe: &str) -> BuiltProvider {
     let selected = SelectedModel {
-        model_id: "whisper".into(),
+        model_id: recipe.into(),
         recipe: recipe.into(),
         backend: None,
         load_opts: Default::default(),

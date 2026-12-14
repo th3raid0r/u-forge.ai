@@ -13,7 +13,7 @@ use crate::{
 use super::{
     LemonadeConnection, LemonadeHealth, LemonadeHttpClient, LoadedModelEntry, ModelLoadOptions,
     health::DeviceClasses,
-    load::{LoadRequest, OrdinaryLoad, build_llamacpp_args, ordinary_registration},
+    load::{LoadRequest, OrdinaryLoad, build_llamacpp_args},
     serving_admission::{
         ServingAdmission,
         transport::{ServiceSession, WireOutcome},
@@ -179,6 +179,7 @@ pub struct LoadedProfileKey {
 /// RAII proof that one loaded-profile conflict domain is reserved.
 pub struct LemonadeRuntimeLease {
     pub(super) profile_guard: OwnedMutexGuard<()>,
+    pub(super) profile: LemonadeRuntimeProfile,
     pub(super) session: ServiceSession,
     pub reload_performed: bool,
     pub degraded_authority: Option<String>,
@@ -271,6 +272,7 @@ impl LemonadeRuntime {
             self.ensure_profile(profile, &session, cancellation).await?;
         Ok(LemonadeRuntimeLease {
             profile_guard: guard,
+            profile: profile.clone(),
             session,
             reload_performed,
             degraded_authority,
@@ -285,17 +287,18 @@ impl LemonadeRuntime {
     ) -> Result<(bool, Option<String>)> {
         let (mut key, load_options) = profile.loaded_key_and_options()?;
         let client = LemonadeHttpClient::from_connection(self.connection.clone());
+        let target =
+            super::chat::check_chat(&client, &key.model_id, Some(profile), cancellation).await?;
         let live = LemonadeHealth::fetch_with_client(&client).await;
         let mut reply_name = None;
         let mut release = None;
-        if let Some(checkpoint) = key.checkpoint.as_deref()
+        if key.checkpoint.is_some()
             && !key.recipe.is_empty()
             && !live
                 .as_ref()
                 .is_ok_and(|health| health.is_model_loaded(&key.model_id))
-            && let Some(model) =
-                ordinary_registration(&client, &key.model_id, &key.recipe, checkpoint).await?
         {
+            let model = target.names;
             reply_name = Some(model.wire);
             release = Some(model.release);
             key.model_id = model.public;
@@ -627,9 +630,11 @@ mod tests {
         let server_lifecycle = lifecycle.clone();
         let server = tokio::spawn(async move {
             loop {
-                let Ok((mut socket, _)) = listener.accept().await else {
-                    break;
-                };
+                use crate::lemonade::model_fixture;
+                let mut socket = model_fixture::accept(&listener, |path| {
+                    model_fixture::direct(path, "llamacpp", "chat")
+                })
+                .await;
                 let loaded = server_loaded.clone();
                 let reloads = server_reloads.clone();
                 let lifecycle = server_lifecycle.clone();
@@ -818,9 +823,11 @@ mod tests {
         let server_started = load_started.clone();
         let server = tokio::spawn(async move {
             loop {
-                let Ok((mut socket, _)) = listener.accept().await else {
-                    return;
-                };
+                use crate::lemonade::model_fixture;
+                let mut socket = model_fixture::accept(&listener, |path| {
+                    model_fixture::direct(path, "llamacpp", "chat")
+                })
+                .await;
                 let load_started = server_started.clone();
                 tokio::spawn(async move {
                     let mut request = Vec::new();

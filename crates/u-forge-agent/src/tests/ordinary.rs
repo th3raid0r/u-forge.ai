@@ -34,7 +34,14 @@ fn profile() -> LemonadeRuntimeProfile {
 }
 
 async fn receive(listener: &TcpListener, path: &str) -> (TcpStream, Value) {
-    let (mut socket, _) = listener.accept().await.unwrap();
+    use u_forge_core::lemonade::model_fixture;
+    let mut socket = model_fixture::accept(listener, |request| {
+        if request == path {
+            return None;
+        }
+        model_fixture::direct(request, "llamacpp", "chat")
+    })
+    .await;
     let mut bytes = Vec::new();
     loop {
         assert_ne!(socket.read_buf(&mut bytes).await.unwrap(), 0);
@@ -175,6 +182,33 @@ async fn rig_retains_the_slot_across_tools_and_revalidates_before_resuming() {
         assert_eq!(run.events.recv().await, Some(ChatEvent::TextDelta("ready".into())));
         assert_eq!(run.completion.await.unwrap().as_deref(), Some("ready"));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn rig_rejects_replacement_after_tool_reconciliation_before_resending_history() {
+    timeout(WAIT, async {
+        let (graph, _temp, ..) = graph_with_edge_contract();
+        let (queue, _) = counting_embedding_queue();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let mut run = start(&url, graph, queue);
+        health(&listener, WARM).await;
+        let (mut socket, _) = receive(&listener, "/v1/chat/completions").await;
+        let tools = delta(json!({"role":"assistant","tool_calls":[
+            call(0,"search_fts",json!({"query":"fixture"})),
+        ]}), Value::Null) + &delta(json!({}),json!("tool_calls")) + "data: [DONE]\n\n";
+        reply(&mut socket,"text/event-stream",&tools,0).await;
+        while !matches!(run.events.recv().await.unwrap(), ChatEvent::ToolResult { .. }) {}
+        // The profile still looked local at reconciliation. Only a new
+        // preflight at the Rig send sees this subsequent replacement.
+        health(&listener, WARM).await;
+        let (mut metadata, _) = receive(&listener, "/v1/models/user.model").await;
+        reply(&mut metadata, "application/json", r#"{"id":"model","downloaded":true,"recipe":"cloud","labels":["chat"],"checkpoint":"weights"}"#, 0).await;
+        tokio::select! {
+            outcome = run.completion => assert!(outcome.is_err()),
+            _ = listener.accept() => panic!("dispatched after model replacement"),
+        }
     }).await.unwrap();
 }
 

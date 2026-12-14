@@ -62,6 +62,7 @@ impl std::fmt::Display for KokoroVoice {
 pub struct LemonadeTtsProvider {
     client: Client<OpenAIConfig>,
     connection: Arc<LemonadeConnection>,
+    pub(super) selection: Option<super::stt::SpeechSelection>,
     /// The model id sent to the API (e.g. `"kokoro-v1"`).
     pub model: String,
     /// Voice used when none is specified at call time.
@@ -83,6 +84,7 @@ impl LemonadeTtsProvider {
         Self {
             client: make_lemonade_openai_client_for(&connection),
             connection,
+            selection: None,
             model: model.to_string(),
             default_voice: KokoroVoice::default(),
         }
@@ -110,16 +112,23 @@ impl LemonadeTtsProvider {
             .context("Failed to build TTS request")?;
 
         let client = self.client.clone();
-        let bytes = super::stt::speech_request(&self.connection, false, async move {
-            let response = client
-                .audio()
-                .speech()
-                .create(req)
-                .await
-                .context("TTS HTTP request failed")?;
-            anyhow::ensure!(!response.bytes.is_empty(), "TTS returned no audio");
-            Ok(response.bytes.to_vec())
-        })
+        let bytes = super::stt::speech_request(
+            &self.connection,
+            &self.model,
+            self.selection.as_ref(),
+            super::Capability::TextToSpeech,
+            false,
+            async move {
+                let response = client
+                    .audio()
+                    .speech()
+                    .create(req)
+                    .await
+                    .context("TTS HTTP request failed")?;
+                anyhow::ensure!(!response.bytes.is_empty(), "TTS returned no audio");
+                Ok(response.bytes.to_vec())
+            },
+        )
         .await?;
 
         tracing::debug!(
