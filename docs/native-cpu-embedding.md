@@ -49,8 +49,8 @@ or fence the private tree rather than opening an alternate session.
 
 Only the typed standard embedding queue reaches the desktop. Startup, import,
 manual sweeps and eligible rechunks use ordered batches of up to 32 texts
-(8 with Responsive at launch), including a partial tail. They retain one
-bounded outstanding bulk submission and the existing atomic
+(16 with Balanced or 8 with Responsive at launch), including a partial tail.
+They retain one bounded outstanding bulk submission and the existing atomic
 lane publication contract. Existing HQ rows are not deleted by a standard-only
 rechunk. Search takes the independent user origin and requires a resident
 profile. Under same-session contention, it skips semantic work rather than

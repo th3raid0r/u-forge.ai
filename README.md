@@ -144,17 +144,32 @@ Choose a model and device in its row, or **Auto** to clear the override.
 Enablement is separate. Missing saved choices stay visible until replaced or
 rediscovered. **Refresh** checks choices without installing anything.
 
-Each profile also has two independent settings:
+In **Backend Settings**, choose **Activity** separately for Performance and
+Power saver. The buttons change just two settings in the current draft:
+
+| Activity | Auto chat | Background indexing (texts per request) |
+| --- | --- | --- |
+| Default | Recommended | Throughput (32) |
+| Balanced | Prefer ready | Balanced (16) |
+| Live session | Ready only | Responsive (8) |
+
+You can still change either setting independently. Any other combination
+shows **Custom**. Choose **Default** to reset just these settings, or discard
+unsaved edits. Activity does not switch power profiles or change model pins,
+hardware settings or permission to use remote chat.
 
 - **Auto chat** defaults to **Recommended**. **Prefer ready** tries a
   downloaded model with a compatible, installed engine in this mode before
   acquiring another one. If none qualifies, normal acquisition still applies.
-  It does not override a model or device choice. Auto preview predicts a
-  route; it does not mean the model is loaded or serving.
+  **Ready only** uses only downloaded, runnable local models for unpinned
+  Auto chat. If none qualify, download a compatible model and install its
+  engine explicitly, or change Auto chat. This is not a global offline mode:
+  explicit choices and other jobs such as indexing may still need downloads.
+  Auto preview predicts a route, not whether a model is loaded or serving.
 - **Background indexing** defaults to **Throughput** (up to 32 texts per
-  request). **Responsive** uses up to 8, giving chat more opportunities to
-  take over between batches. This applies to standard and HQ indexing, not
-  searches. It does not guarantee a shorter wait.
+  request). **Balanced** uses up to 16 and **Responsive** up to 8. Smaller
+  batches give chat more chances to take over between requests. This applies
+  to standard and HQ indexing, not searches. It does not guarantee a shorter wait.
 
 Use a row’s download arrow to cache the model without selecting,
 saving or activating it. A check means downloaded, not necessarily runnable.
