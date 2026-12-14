@@ -415,6 +415,42 @@ mod tests {
     }
 
     #[test]
+    fn same_width_drift_preserves_offline_edits_and_original_vectors() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = open(dir.path());
+        let chunk = insert_chunk(&storage);
+        let original = EmbeddingSpace::fixture("original", 2);
+        storage
+            .upsert_chunk_embedding(&original, chunk, VECTOR)
+            .unwrap();
+        drop(storage);
+
+        let drift = open(dir.path());
+        let changed = EmbeddingSpace::fixture("changed", 2);
+        for error in [
+            drift
+                .search_chunks_semantic(&changed, VECTOR, 1)
+                .unwrap_err(),
+            drift
+                .upsert_chunk_embedding(&changed, chunk, OTHER_VECTOR)
+                .unwrap_err(),
+        ] {
+            assert!(error.is::<EmbeddingSpaceMismatch>());
+        }
+        insert_chunk(&drift);
+        drop(drift);
+
+        let reopened = open(dir.path());
+        assert_eq!(reopened.search_chunks_fts("reef", 5).unwrap().len(), 2);
+        let hits = reopened
+            .search_chunks_semantic(&original, VECTOR, 5)
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0, chunk);
+        assert!(hits[0].3 < 1e-6);
+    }
+
+    #[test]
     fn standard_gemma_rebuild_is_atomic_and_fenced() {
         let dir = tempfile::tempdir().unwrap();
         let storage =
