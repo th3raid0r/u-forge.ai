@@ -463,6 +463,23 @@ fn graph_refresh_coalesces_renames_without_replacing_the_index(cx: &mut TestAppC
     let original_entry = snapshot.spatial_index.iter().next().unwrap() as *const _;
     let view = fixture.start(snapshot, cx);
 
+    let counts = Rc::new(Cell::new([0_u32; 3]));
+    let _subscriptions = view.update(cx, |view, cx| {
+        let count = |index: usize| {
+            let counts = counts.clone();
+            move || {
+                let mut next = counts.get();
+                next[index] += 1;
+                counts.set(next);
+            }
+        };
+        let (canvas, world, details) = (count(0), count(1), count(2));
+        [
+            cx.observe(&view.graph_canvas, move |_, _, _| canvas()),
+            cx.observe(&view.node_panel, move |_, _, _| world()),
+            cx.observe(&view.node_editor, move |_, _, _| details()),
+        ]
+    });
     let work = measure_work(|| {
         node.name = "Intermediate".into();
         fixture.graph.update_object(node.clone()).unwrap();
@@ -479,6 +496,7 @@ fn graph_refresh_coalesces_renames_without_replacing_the_index(cx: &mut TestAppC
             ..Default::default()
         }
     );
+    assert_eq!(counts.get(), [1, 1, 1]);
     cx.read(|cx| {
         let snapshot = view.read(cx).state.snapshot.read();
         assert_eq!(snapshot.nodes[snapshot.id_to_idx[&id]].name, "Final");
