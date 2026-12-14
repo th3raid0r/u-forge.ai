@@ -641,6 +641,9 @@ impl AppView {
                 if settings.backend != backend {
                     settings.status_for_navigation(backend, cx);
                 }
+                if backend {
+                    settings.recheck_expired_catalog(cx);
+                }
             });
         cx.notify();
     }
@@ -808,7 +811,10 @@ impl AppView {
                 .validate_chat_profiles(self.saved_settings(), self.chat_catalog())
         };
         if let Err(error) = validation {
-            settings.update(cx, |view, cx| view.set_error(error.into(), cx));
+            settings.update(cx, |view, cx| {
+                view.recheck_expired_catalog(cx);
+                view.set_error(error.into(), cx);
+            });
             return;
         }
         let mut next_config = settings.read(cx).candidate(self.saved_settings(), backend);

@@ -209,6 +209,7 @@ impl SettingsView {
     fn mark_dirty(&mut self, cx: &mut Context<Self>) {
         if self.backend {
             self.dirty = true;
+            self.recheck_expired_catalog(cx);
             self.project_profile(cx);
         } else {
             self.application_dirty = true;
@@ -294,6 +295,7 @@ impl SettingsView {
         if self.backend {
             self.draft = self.candidate(saved, false);
             self.chooser.mark_saved(saved);
+            self.recheck_expired_catalog(cx);
             self.rebuild_chat_choices();
             self.project_profile(cx);
             self.dirty = false;
@@ -350,6 +352,7 @@ impl SettingsView {
                 config
             };
             self.dirty = false;
+            self.recheck_expired_catalog(cx);
             self.rebuild_chat_choices();
             self.project_profile(cx);
         } else {
