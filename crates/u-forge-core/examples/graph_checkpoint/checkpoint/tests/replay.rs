@@ -1,0 +1,117 @@
+use super::*;
+use foundation::{HARDIN, VAULT};
+use u_forge_core::{EdgeEdit, EditError, MutationRun, queue::CancellationToken};
+
+#[path = "../../../../tests/support/foundation.rs"]
+mod foundation;
+
+#[tokio::test]
+async fn restored_resolution_replays_without_rewriting_or_claiming_search_is_ready() -> Result<()> {
+    let root = tempdir()?;
+    let world = root.path().join("world");
+    let checkpoint = root.path().join("checkpoint");
+    let restored = root.path().join("restored");
+    let graph = foundation::world(&world, Some("Terminus"), Some("Terminus")).await?;
+    let hardin = graph.find_by_name("npc", HARDIN)?[0].id;
+    let vault = graph.find_by_name("location", VAULT)?[0].id;
+    let old = graph.get_relationships(hardin)?.remove(0);
+    let token = CancellationToken::new();
+    graph.refresh_search(&token)?;
+    assert!(!graph.search_pending()?);
+    let authored = graph.add_text_chunks(vec![
+        (
+            hardin,
+            "Private note:\nkeep the key.".into(),
+            ChunkType::UserNote,
+        ),
+        (
+            hardin,
+            "Mayor of Terminus — still.".into(),
+            ChunkType::Description,
+        ),
+    ])?;
+    let notes = graph
+        .get_text_chunks(hardin)?
+        .into_iter()
+        .filter(|chunk| authored.contains(&chunk.id))
+        .collect::<Vec<_>>();
+    assert_eq!(notes.len(), 2);
+
+    // Explicit user confirmation at the graph boundary, not an inferred tool permission.
+    let binding = graph.begin_mutation_run(Some(hardin), true)?;
+    let saved_turn = serde_json::to_vec(&binding)?;
+    let request =
+        |turn: &MutationRun, target| turn.request(0, "resolve_location", (hardin, target));
+    let edge = Edge::new(hardin, vault, EdgeType::new("located_in"));
+    let mut edit = graph.begin_patch(hardin)?;
+    edit.confirm_field("located_in", Some(vault));
+    edit.edges.push(EdgeEdit::Remove((&old).into()));
+    edit.edges.push(EdgeEdit::Put(edge.clone()));
+    let receipt = graph.commit_mutation(&request(&binding, vault)?, &edit, &token)?;
+    assert!(receipt.publication.is_some());
+    let operation = receipt.operation_id;
+    drop(receipt); // Lost reply; only the host's original turn survives outside the checkpoint.
+    let interrupted = CancellationToken::new();
+    interrupted.cancel();
+    assert!(graph.refresh_search(&interrupted).is_err());
+    assert!(graph.search_pending()?);
+    let query = "\"Hardin located_in Seldon Vault\"";
+    assert!(graph.search_chunks_fts(query, 10)?.is_empty());
+    run(Action::Backup, &world, &checkpoint, || Ok(()))?;
+    drop(graph);
+
+    let graph = run(Action::Restore, &checkpoint, &restored, || Ok(()))?.open(&restored)?;
+    assert!(graph.search_pending()?);
+    let binding = serde_json::from_slice(&saved_turn)?;
+    let retry = request(&binding, vault)?;
+    let mut changes = graph.subscribe_changes();
+    let replay = graph.commit_mutation(&retry, &edit, &token)?;
+    assert_eq!(replay.operation_id, operation);
+    assert_eq!(replay.node, hardin);
+    assert_eq!(replay.edges, vec![(&old).into(), (&edge).into()]);
+    assert!(replay.publication.is_none());
+    assert!(matches!(
+        graph.lookup_mutation(&request(&binding, old.to)?),
+        Err(EditError::RequestConflict(id)) if id == operation
+    ));
+    assert!(matches!(
+        changes.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
+    assert!(graph.search_pending()?);
+    assert!(graph.search_chunks_fts(query, 10)?.is_empty());
+    assert_eq!(graph.get_all_edges()?, vec![edge]);
+    let node = graph.get_object(hardin)?.unwrap();
+    assert_eq!(node.properties["role"], "Mayor of Terminus");
+    assert!(node.properties.get("currentLocation").is_none());
+    let archive: Value = serde_json::from_str(
+        node.properties["originalLocationEvidence"]
+            .as_str()
+            .unwrap(),
+    )?;
+    assert_eq!(archive, json!({"text":"Terminus", "originalEdges":[old]}));
+
+    graph.refresh_search(&token)?;
+    assert!(!graph.search_pending()?);
+    assert_eq!(graph.refresh_search(&token)?, 0);
+    let hits = graph.search_chunks_fts(query, 10)?;
+    assert_eq!(hits.len(), 2);
+    let citation =
+        format!("/relationships/located_in/{hardin}/{vault}: {HARDIN} located_in {VAULT}");
+    for owner in [hardin, vault] {
+        let (id, _, text) = hits.iter().find(|hit| hit.1 == owner).unwrap();
+        assert_eq!(text.matches(&citation).count(), 1);
+        assert!(
+            graph
+                .get_text_chunks(owner)?
+                .iter()
+                .any(|chunk| chunk.id == *id && chunk.content == *text)
+        );
+    }
+    let chunks = graph.get_text_chunks(hardin)?;
+    for note in notes {
+        let saved = chunks.iter().find(|chunk| chunk.id == note.id).unwrap();
+        assert_eq!(json!(saved), json!(note));
+    }
+    Ok(())
+}
