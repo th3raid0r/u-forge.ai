@@ -6,7 +6,9 @@ use super::*;
 use crate::setup_panel::{ComponentBackend, SetupRoles, component_backend};
 
 mod live;
+mod on_use;
 pub(super) use live::profile_changed;
+pub(super) use on_use::Routes;
 mod provisioning;
 use provisioning::{Demand, Inventory, SetupSession};
 use u_forge_core::{
@@ -30,6 +32,7 @@ struct LemonadeMetadata {
 }
 
 struct LemonadeActivation {
+    routes: Routes,
     queue: u_forge_core::queue::InferenceQueue,
     hq_queue: Option<u_forge_core::queue::InferenceQueue>,
     chat: LemonadeChatActivation,
@@ -399,7 +402,14 @@ async fn activate_lemonade_capabilities(
         preferred_idx = chat.preferred_idx,
         "Lemonade capability activation complete"
     );
+    let mut routes = Routes::new(&chat, &plan);
+    routes.retain_active(
+        queue.has_embedding(),
+        hq_queue.is_some(),
+        queue.has_reranking(),
+    );
     Ok(LemonadeActivation {
+        routes,
         queue,
         hq_queue,
         chat,
@@ -672,6 +682,7 @@ impl AppView {
                 if generation != view.lemonade_init_generation {
                     return;
                 }
+                let recheck = matches!(result, Ok((Some(_), _)));
                 let result = result.map(|(catalog, downloads)| {
                     (
                         catalog.map(|catalog| view.publish_catalog(catalog, cx)),
@@ -693,6 +704,9 @@ impl AppView {
                     }
                     cx.notify();
                 });
+                if recheck {
+                    view.check_demand(Some(true), cx);
+                }
             })
             .ok();
         })
@@ -1063,9 +1077,14 @@ impl AppView {
                     &metadata.catalog,
                     &effective_config,
                 );
-                if chat.profile == refreshed.profile || chat.profile.is_none() {
-                    chat = refreshed;
+                if chat.profile.is_some() && refreshed.profile != chat.profile {
+                    this.update(cx, |view, cx| {
+                        view.chat_panel
+                            .update(cx, |panel, cx| panel.cancel_pending_demand(cx));
+                    })
+                    .ok();
                 }
+                chat = refreshed;
             }
 
             let activation_runtime = tokio_rt;
@@ -1166,6 +1185,12 @@ impl AppView {
             &metadata.catalog,
             &self.state.app_config,
         );
+        let owned = metadata.connection.ownership() == LemonadeOwnership::Embedded;
+        self.chat_panel
+            .update(cx, |panel, _| panel.managed_demand = owned);
+        self.search_panel.update(cx, |panel, _| {
+            panel.managed_demand = owned && !self.profile_pending
+        });
         if let Some(provider) = chat.provider.clone() {
             self.chat_panel.update(cx, |panel, cx| {
                 panel.set_provider(
@@ -1181,6 +1206,9 @@ impl AppView {
         } else {
             self.chat_panel.update(cx, |panel, cx| {
                 panel.set_connect_failed(&chat.unavailable);
+                if owned {
+                    panel.begin_capability_initialization();
+                }
                 cx.notify();
             });
         }
@@ -1246,11 +1274,22 @@ impl AppView {
     ) {
         let _phase = self.startup.phase("lemonade_activation_ui_apply");
         let LemonadeActivation {
+            routes,
             queue,
             hq_queue,
             mut chat,
             retrieval_status,
         } = activation;
+        let owned = chat.runtime.connection().ownership() == LemonadeOwnership::Embedded;
+        if owned
+            && self
+                .active_routes
+                .as_ref()
+                .is_some_and(|routes| routes.chat_changed(&chat))
+        {
+            self.chat_panel
+                .update(cx, |panel, cx| panel.cancel_pending_demand(cx));
+        }
         if chat.superseded(&self.state) {
             chat.provider = None;
             chat.unavailable = "Chat selection changed. Reconnect to refresh the catalog.".into();
@@ -1260,6 +1299,7 @@ impl AppView {
         // An accepted startup turn still needs its original agent and tools.
         // Never reopen search/index admission for that retiring generation.
         if !self.profile_pending {
+            self.active_routes = Some(routes);
             self.state
                 .replace_embedding_queues(queue.clone(), hq_queue.clone());
             self.state.retrieval_status = retrieval_status.map(|mut status| {
@@ -1275,6 +1315,7 @@ impl AppView {
                 });
             }
             self.search_panel.update(cx, |panel, cx| {
+                panel.managed_demand = owned;
                 panel.set_queues(Some(queue.clone()), hq_queue.clone());
                 cx.notify();
             });
@@ -1310,12 +1351,10 @@ impl AppView {
                 panel.set_connect_failed(&chat.unavailable);
             });
         }
-        self.chat_panel.update(cx, |panel, cx| {
-            panel.finish_capability_initialization(cx);
-        });
         if has_embedding {
-            self.run_embedding_plan(true, cx);
+            self.pending_sweep = Some(true);
         }
+        self.resume_demand(cx);
 
         self.startup.milestone(StartupMilestone::StartupReady);
         cx.notify();

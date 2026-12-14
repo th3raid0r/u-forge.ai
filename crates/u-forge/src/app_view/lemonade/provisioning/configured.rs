@@ -30,6 +30,15 @@ impl Demand {
                 changed: false,
             });
         }
+        let token = self.cancellation.clone();
+        tokio::select! {
+            biased;
+            _ = token.cancelled() => bail!("Profile superseded"),
+            result = self.acquire(config) => result,
+        }
+    }
+
+    async fn acquire(self, config: &AppConfig) -> Result<Inventory> {
         let mut session =
             SetupSession::start(self.connection, self.events, self.lock, false).await?;
         session.cancellation = Some(self.cancellation);

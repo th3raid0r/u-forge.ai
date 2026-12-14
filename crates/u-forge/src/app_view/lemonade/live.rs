@@ -38,12 +38,17 @@ impl AppView {
             return;
         }
         self.profile_pending = true;
+        self.pending_sweep = None;
+        self.active_routes = None;
         self.state.embedding_plan.drain();
         self.search_panel.update(cx, |panel, cx| {
+            panel.managed_demand = false;
+            panel.cancel_pending_demand();
             panel.set_queues(None, None);
             cx.notify();
         });
         self.chat_panel.update(cx, |panel, cx| {
+            panel.cancel_pending_demand(cx);
             panel.set_profile_pending(true);
             cx.notify();
         });
@@ -177,6 +182,11 @@ impl AppView {
         let config = self.live_config();
         self.state.apply_inference_config(config);
         self.search_panel.update(cx, |panel, cx| {
+            panel.managed_demand = self
+                .state
+                .lemonade_connection
+                .as_ref()
+                .is_some_and(|c| c.ownership() == LemonadeOwnership::Embedded);
             panel.set_app_config(self.state.app_config.clone());
             cx.notify();
         });

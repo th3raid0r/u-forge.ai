@@ -20,6 +20,7 @@ const RERANK: &str = "bge-reranker-v2-m3-GGUF";
 struct Retrieval {
     cached: Vec<String>,
     fail: bool,
+    gpu: bool,
 }
 
 impl Retrieval {
@@ -42,6 +43,11 @@ impl Retrieval {
     fn response(&mut self, path: &str, body: Option<Value>) -> String {
         let body = body.unwrap_or_default();
         match path {
+            "/internal/config" => json!({"max_loaded_models":2}),
+            "/v1/system-info" if self.gpu => json!({
+                "devices":{"cpu":{"available":true},"amd_gpu":[{"available":true,"family":"gfx1151"}]},
+                "recipes":{"llamacpp":{"backends":{"cpu":{"devices":["cpu"],"state":"installed"},"vulkan":{"devices":["amd_gpu"],"state":"installed"}}}}
+            }),
             "/v1/system-info" => json!({"devices":{"cpu":{"available":true}},"recipes":{"llamacpp":{"backends":{"cpu":{"devices":["cpu"],"state":"installed"}}}}}),
             "/v1/health" => json!({"status":"ok","max_models":{"embedding":2},"all_models_loaded":[]}),
             "/v1/downloads" => json!([]),
@@ -308,6 +314,115 @@ impl Fixture {
             .map(|(p, _)| p.clone())
             .collect()
     }
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn desktop_reactivates_evicted_weights_and_resumes_pending_search(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext;
+    use u_forge_core::{ChunkType, LlamaCppDevice, ObjectBuilder};
+    cx.update(crate::UiTheme::init);
+    let tmp = tempfile::tempdir().unwrap();
+    let mut config = AppConfig::default();
+    config.storage.db_path = tmp.path().join("world.db");
+    config.lemonade.hardware_profile_initialized = true;
+    config.lemonade.max_loaded_models = 2;
+    config.embedding.standard.llamacpp_device = LlamaCppDevice::Cpu;
+    config.embedding.standard.npu_enabled = false;
+    config.embedding.high_quality_embedding = false;
+    config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Cpu;
+    config.chat.rerank = false;
+    let graph = Arc::new(KnowledgeGraph::with_storage_config(&config.storage).unwrap());
+    let id = ObjectBuilder::character("Mayor".into())
+        .add_to_graph(&graph)
+        .unwrap();
+    graph
+        .add_text_chunk(id, "Seldon Vault".into(), ChunkType::Description)
+        .unwrap();
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let f = rt.block_on(Fixture::new(LemonadeOwnership::Embedded));
+    f.state.lock().retrieval = Some(Retrieval::default());
+    let view = cx.new(|cx| {
+        AppView::new_profiled(
+            u_forge_graph_view::build_snapshot(&graph).unwrap(),
+            graph.clone(),
+            graph.get_schema_manager(),
+            config.data.import_file.clone(),
+            config.data.schema_dir.clone(),
+            Arc::new(config.clone()),
+            rt,
+            StartupTimeline::default(),
+            Some(f.connection.clone()),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        graph.get_stats().unwrap().embedded_count,
+        1,
+        "{:?}",
+        f.paths()
+    );
+    f.state.lock().retrieval.as_mut().unwrap().cached.clear();
+    let search = view.read_with(cx, |view, _| view.search_panel.clone());
+    search.update(cx, |panel, cx| panel.submit_test_query("Vault", cx));
+    cx.run_until_parked();
+    assert!(search.read_with(cx, |panel, _| panel.has_test_result(id)));
+    assert!(
+        search.read_with(cx, |panel, _| panel.test_standard_semantics_applied()),
+        "{:?}",
+        f.paths()
+    );
+    assert_eq!(
+        f.paths()
+            .iter()
+            .filter(|p| p.as_str() == "/v1/pull")
+            .count(),
+        2
+    );
+    // A successful Save hands its new profile to this same live boundary.
+    f.state.lock().retrieval.as_mut().unwrap().gpu = true;
+    config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Gpu;
+    config.embedding.high_quality_embedding = true;
+    let supported = u_forge_core::lemonade::selector::retrieval::embedding_eligibility(
+        config.chat.mode(),
+        &config.embedding.high_quality,
+        EmbeddingTarget::HighQuality,
+        Some(LemonadeOwnership::Embedded),
+    )
+    .llamacpp
+    .is_ok();
+    view.update(cx, |view, cx| {
+        view.saved_config = Some(config);
+        view.request_live_profile(cx);
+    });
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |view, _| !view.profile_pending
+        && view.state.app_config.embedding.high_quality_embedding));
+    assert_eq!(
+        f.paths()
+            .iter()
+            .filter(|p| p.as_str() == "/v1/pull")
+            .count(),
+        3
+    );
+    assert_eq!(graph.get_stats().unwrap().embedded_count, 1);
+    // #227 supplies the GPU serving contract. On the independent base
+    // acquisition still runs but a downloaded row is not an attested queue.
+    assert_eq!(
+        view.read_with(cx, |view, _| view.state.hq_queue.is_some()),
+        supported
+    );
+    assert_eq!(
+        graph.get_stats().unwrap().embedded_hq_count,
+        usize::from(supported)
+    );
 }
 
 #[tokio::test]

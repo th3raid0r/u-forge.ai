@@ -198,6 +198,8 @@ pub struct AppView {
     profile_revision: u64,
     demand_token: CancellationToken,
     acquisition_issues: Vec<String>,
+    active_routes: Option<lemonade::Routes>,
+    pending_sweep: Option<bool>,
     profile_pending: bool,
     cpu_launch: Option<cpu_routing::CpuLaunch>,
     cpu_chat: Option<Arc<u_forge_core::lemonade::cpu_chat::CpuChat>>,
@@ -1127,6 +1129,7 @@ impl AppView {
     /// process group. `EmbeddedLemonade::shutdown` is idempotent, and taking
     /// the handle makes repeated quit/release paths a cheap no-op.
     fn shutdown_for_exit(&mut self) {
+        self.demand_token.cancel();
         self.state.embedding_plan.cancel();
         if let Some(cancellation) = self.import_cancellation.take() {
             cancellation.cancel();
@@ -1327,6 +1330,18 @@ impl AppView {
         let drain_sub = cx.observe(&chat_panel, |this: &mut Self, _, cx| {
             this.advance_live_profile(cx);
         });
+        let chat_demand = cx.subscribe(
+            &chat_panel,
+            |this: &mut Self, _, _: &crate::chat_panel::ChatDemand, cx| {
+                this.check_demand(None, cx);
+            },
+        );
+        let search_demand = cx.subscribe(
+            &search_panel,
+            |this: &mut Self, _, _: &crate::search_panel::SearchDemand, cx| {
+                this.check_demand(None, cx);
+            },
+        );
         let connect_sub = cx.subscribe(
             &chat_panel,
             |this: &mut Self, _panel, _ev: &ConnectRequested, cx| {
@@ -1449,6 +1464,8 @@ impl AppView {
             profile_revision: 0,
             demand_token: CancellationToken::new(),
             acquisition_issues: vec![],
+            active_routes: None,
+            pending_sweep: None,
             profile_pending: false,
             lemonade_init_started: std::time::Instant::now(),
             cpu_launch: None,
@@ -1504,6 +1521,8 @@ impl AppView {
                 close_dirty_tab_sub,
                 drain_sub,
                 connect_sub,
+                chat_demand,
+                search_demand,
                 assistant_zoom_sub,
                 setup_requested,
                 setup_recheck,
@@ -2542,6 +2561,12 @@ impl AppView {
     /// Run pending rechunks and, if requested, a bulk backfill. Supersession
     /// fences old writes but keeps uncommitted rechunk IDs for the successor.
     fn run_embedding_plan(&mut self, sweep_requested: bool, cx: &mut Context<Self>) {
+        if !self.check_demand(Some(sweep_requested), cx) {
+            self.dispatch_embedding_plan(sweep_requested, cx);
+        }
+    }
+
+    fn dispatch_embedding_plan(&mut self, sweep_requested: bool, cx: &mut Context<Self>) {
         if self.profile_pending {
             return; // Edits stay in the authority for the successor.
         }
