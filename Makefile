@@ -117,6 +117,10 @@ test:
 	$(call run_silent,workspace test build,env -u UFORGE_SKIP_EMBEDDED_LEMONADE -u UFORGE_LEMOND_PATH UFORGE_REQUIRE_EMBEDDED_LEMONADE=1 $(CARGO) test --workspace --no-run)
 	@env -u UFORGE_LEMOND_PATH $(CARGO) run --quiet -p u-forge-core --example with_embedded_lemonade -- --prepare-speech $(MAKE) --no-print-directory _test-with-embedded-lemonade
 
+.PHONY: test-managed-demand
+test-managed-demand:
+	$(call run_tests,desktop managed model demand,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge --lib app_view::lemonade:: -- --test-threads=1)
+
 test-ci:
 	$(call run_tests,workspace,$(CI_OFFLINE_ENV) $(CARGO) test --workspace -- --test-threads=$(TEST_THREADS) $(CI_LEMONADE_TEST_FILTERS))
 

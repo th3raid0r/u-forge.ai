@@ -155,6 +155,37 @@ fn embedding_class(model: &SelectedModel) -> Option<RouteClass> {
 }
 
 impl ModelSelector<'_> {
+    /// Preflight only. Use the same per-registration identity contract as
+    /// activation, without adding missing weights to the downloaded picker.
+    /// Generic CPU models still need live process attestation after download.
+    pub fn supports_embedding_registration(
+        &self,
+        row: &crate::lemonade::CatalogModel,
+        backend: &str,
+        target: EmbeddingTarget,
+    ) -> bool {
+        let hq = self.config.high_quality_embedding_models.contains(&row.id);
+        if hq != (target == EmbeddingTarget::HighQuality) {
+            return false;
+        }
+        let tier = if hq {
+            QualityTier::High
+        } else {
+            QualityTier::Standard
+        };
+        let model = self.materialize(
+            row,
+            (row.recipe == "llamacpp").then(|| backend.to_owned()),
+            tier,
+            vec![],
+        );
+        model.registered_space().is_some()
+            || (cfg!(target_os = "linux")
+                && row.recipe == "llamacpp"
+                && backend == "cpu"
+                && self.catalog.topology().ownership() == Some(LemonadeOwnership::Embedded))
+    }
+
     fn embedding_probe(
         &self,
         mode: ManualRoutingPreference,
