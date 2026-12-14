@@ -116,11 +116,35 @@ fn selected(profile: &BackendProfile, role: SetupRole) -> Option<ExactSelection>
     }
 }
 
-fn select(profile: &mut BackendProfile, role: SetupRole, choice: Option<ExactSelection>) {
+fn select(
+    profile: &mut BackendProfile,
+    baseline: &BackendProfile,
+    role: SetupRole,
+    choice: Option<ExactSelection>,
+) {
     // The lane stores Auto's preference (or a disable veto). Exact intent
     // overrides it at resolution time only, even across Save and reopen.
     match role {
-        SetupRole::Chat => profile.chat.select(choice),
+        SetupRole::Chat => {
+            // The single picker replaces the active pin, not the other devices'
+            // imported preferences. Rebuild only model slots from this mode's
+            // saved baseline so transient choices never become Auto hints.
+            let saved = &baseline.chat;
+            let chat = &mut profile.chat;
+            for (device, slot, original) in [
+                (ChatDevice::Cpu, &mut chat.cpu, &saved.cpu),
+                (ChatDevice::Gpu, &mut chat.gpu, &saved.gpu),
+                (ChatDevice::Npu, &mut chat.npu, &saved.npu),
+            ] {
+                slot.model = if saved.preferred_device == device {
+                    None
+                } else {
+                    original.model.clone()
+                };
+            }
+            chat.preferred_device = ChatDevice::Auto;
+            chat.select(choice);
+        }
         SetupRole::StandardEmbedding => profile.selections.standard = choice,
         SetupRole::HighQualityEmbedding => profile.selections.high_quality = choice,
         SetupRole::Reranking => profile.selections.reranking = choice,
@@ -145,12 +169,13 @@ impl SettingsView {
         }
         let mut pair = self.draft.backend_profiles();
         let choice = row.map(|r| r.choice.clone());
-        select(pair.get_mut(mode), role, choice.clone());
+        let baseline = self.chooser.baseline.get(mode);
+        select(pair.get_mut(mode), baseline, role, choice.clone());
         self.chooser
             .applied
             .retain(|(m, r)| *m != mode || r.role != role);
         if let Some(row) = row
-            && selected(self.chooser.baseline.get(mode), role) != choice
+            && selected(baseline, role) != choice
         {
             self.chooser.applied.push((mode, row.clone()));
         }
