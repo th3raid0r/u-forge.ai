@@ -153,6 +153,102 @@ fn first_run_settings_font_save_keeps_world_paths(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn live_save_rebases_world_paths_and_rejects_a_revoked_activation(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = Arc::new(cpu_gpu_server());
+    std::fs::write(&path, "[lemonade]\nhardware_profile_initialized = true\n").unwrap();
+    let (app, settings, cx) = open_existing(cx, &server, &path);
+    let (panel, search, graph, setup) = app.read_with(cx, |app, _| {
+        (
+            app.chat_panel.clone(),
+            app.search_panel.clone(),
+            app.state.graph.clone(),
+            app.setup_panel.clone(),
+        )
+    });
+    let id = u_forge_core::ObjectBuilder::character("Hardin".into())
+        .add_to_graph(&graph)
+        .unwrap();
+    graph
+        .add_text_chunk(id, "Seldon Vault".into(), u_forge_core::ChunkType::UserNote)
+        .unwrap();
+    let schema = temp.path().join("schemas");
+    let initial = settings.read_with(cx, |s, _| {
+        s.chooser
+            .catalog
+            .as_ref()
+            .unwrap()
+            .topology()
+            .snapshot_started_at()
+    });
+    let revoke = server.clone();
+    let _watch = app.update(cx, |_, cx| {
+        let mut once = true;
+        cx.observe(&settings, move |app, settings, cx| {
+            let view = settings.read(cx);
+            if once
+                && view.chooser.live_pending
+                && view
+                    .chooser
+                    .catalog
+                    .as_ref()
+                    .is_some_and(|c| c.topology().snapshot_started_at() > initial)
+            {
+                once = false;
+                // The first activation has its private snapshot. Revoke its
+                // registration before GPUI can publish the completed build.
+                revoke.respond("/v1/models", Some(serde_json::json!({"data":[]})));
+                let catalog = app
+                    .state
+                    .tokio_rt
+                    .block_on(LemonadeServerCatalog::discover_with_connection(
+                        app.state.lemonade_connection.clone().unwrap(),
+                    ))
+                    .unwrap();
+                app.publish_catalog(catalog, cx);
+            }
+        })
+    });
+    click(cx, "policy-saver");
+    search.update(cx, |p, cx| p.submit_test_query("Vault", cx));
+    settings.update(cx, |_, cx| cx.emit(SettingsSaveRequested));
+    assert!(settings.read_with(cx, |s, _| s.chooser.live_pending));
+    setup.update(cx, |_, cx| {
+        cx.emit(crate::setup_panel::SetupClosed::ContinueOffline)
+    });
+    let modal = app.read_with(cx, |app, _| app.world_setup.clone().unwrap());
+    modal.update(cx, |_, cx| {
+        cx.emit(crate::world_setup::WorldCreateRequested {
+            schema_dir: schema.clone(),
+            data_file: None,
+        })
+    });
+    cx.run_until_parked();
+    assert!(!search.read_with(cx, |p, _| p.has_test_result(id)));
+    assert!(panel.read_with(cx, |p, _| p.selected_chat_route().is_none()));
+    assert!(settings.read_with(cx, |s, _| !s.chooser.live_pending
+        && s.chooser.session_mode == Some(PowerSaver)));
+    let saved = AppConfig::load(&path).unwrap();
+    assert_eq!(saved.data.schema_dir, schema);
+    assert_eq!(saved.chat.mode(), PowerSaver);
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.state.app_config.data.schema_dir, schema);
+        assert!(
+            app.state
+                .lemonade_catalog
+                .as_ref()
+                .unwrap()
+                .models
+                .is_empty()
+        );
+    });
+    search.update(cx, |p, cx| p.submit_test_query("Vault", cx));
+    cx.run_until_parked();
+    assert!(search.read_with(cx, |p, _| p.has_test_result(id)));
+}
+
+#[gpui::test]
 fn first_run_settings_conflict_requires_resolving_the_draft(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("u-forge.toml");
