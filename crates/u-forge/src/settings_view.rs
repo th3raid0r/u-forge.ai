@@ -486,16 +486,20 @@ impl Render for SettingsView {
                       selected: bool,
                       mutate: Box<dyn Fn(&mut SettingsView)>| {
             let target = handle.clone();
-            Button::new(id, label)
-                .selected(selected)
-                .on_click(move |_, _, cx| {
-                    target
-                        .update(cx, |view, cx| {
-                            mutate(view);
-                            view.mark_dirty(cx);
-                        })
-                        .ok();
-                })
+            div()
+                .debug_selector(move || id.into())
+                .child(
+                    Button::new(id, label)
+                        .selected(selected)
+                        .on_click(move |_, _, cx| {
+                            target
+                                .update(cx, |view, cx| {
+                                    mutate(view);
+                                    view.mark_dirty(cx);
+                                })
+                                .ok();
+                        }),
+                )
                 .into_any_element()
         };
         let device_picker = |cpu_id: &'static str,
@@ -1270,12 +1274,16 @@ impl Render for SettingsView {
                     .justify_end()
                     .gap_2()
                     .when_some(
-                        self.status.clone().or_else(|| {
+                        [
+                            self.status.clone(),
                             self.service
                                 .as_ref()
                                 .filter(|_| self.backend)
-                                .and_then(|s| s.read(cx).feedback())
-                        }),
+                                .and_then(|s| s.read(cx).feedback()),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .reduce(|a, b| format!("{a} · {b}")),
                         |footer, status| {
                             footer.child(
                                 div()

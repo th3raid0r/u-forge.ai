@@ -156,6 +156,82 @@ fn inline_inventory_scrolls_and_never_selects_on_download(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn inline_inventory_saves_a_missing_pin_but_rejects_a_replaced_registration(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    std::fs::write(
+        &path,
+        "[lemonade]\nhardware_profile_initialized=true\n[chat]\npreferred_device='cpu'\n",
+    )
+    .unwrap();
+    let server = FakeLemonade::configured();
+    let inventory = |checkpoint: &str| {
+        json!({"data":[
+            {"id":"B", "recipe":"llamacpp", "labels":["chat"], "checkpoint":checkpoint, "downloaded":false}
+        ]})
+    };
+    server.respond("/v1/models", Some(inventory("original")));
+    let (_app, settings, cx) = open_with_connection(cx, server.management_connection(), &path);
+    press(cx, "select-B");
+    server.respond("/v1/models", Some(inventory("replacement")));
+    press(cx, "service-recheck");
+    click(cx, "settings-save");
+    assert!(settings.read_with(cx, |s, _| s.is_dirty()));
+    assert!(AppConfig::load(&path).unwrap().chat.cpu.model.is_none());
+    press(cx, "select-B");
+    click(cx, "settings-save");
+    assert_eq!(
+        AppConfig::load(&path).unwrap().chat.cpu.model.as_deref(),
+        Some("B")
+    );
+    assert!(
+        server.pulls().is_empty(),
+        "external Save is not management consent"
+    );
+    assert!(settings.read_with(cx, |s, _| s.chooser.profiles.choices().is_empty()));
+}
+
+#[gpui::test]
+fn inline_inventory_offers_install_hq_and_first_run_offline(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    std::fs::write(&path, "[embedding]\nhigh_quality_embedding=false\n").unwrap();
+    let server = FakeLemonade::configured();
+    server.respond(
+        "/v1/system-info",
+        Some(json!({
+            "devices":{"cpu":{"available":true}},
+            "recipes":{"llamacpp":{"backends":{"cpu":{"state":"installable","devices":["cpu"]}}}}
+        })),
+    );
+    let (app, settings, cx) = open_with_connection(cx, server.management_connection(), &path);
+    press(cx, "settings-hq");
+    assert!(
+        settings.read_with(cx, |s, _| s.draft.embedding.high_quality_embedding
+            && s.is_dirty())
+    );
+    press(cx, "engine-llamacpp-cpu");
+    assert_eq!(server.request_count("/v1/install"), 0);
+    press(cx, "engine-llamacpp-cpu");
+    assert_eq!(server.request_count("/v1/install"), 1);
+    assert!(server.pulls().is_empty());
+    press(cx, "setup-offline");
+    assert!(app.read_with(cx, |app, _| app.world_setup.is_some()));
+    assert!(
+        settings.read_with(cx, |s, _| s.draft.embedding.high_quality_embedding
+            && s.is_dirty())
+    );
+    assert!(
+        !AppConfig::load(&path)
+            .unwrap()
+            .embedding
+            .high_quality_embedding
+    );
+}
+
+#[gpui::test]
 fn inline_inventory_rechecks_the_exact_registration_before_showing_a_check(
     cx: &mut TestAppContext,
 ) {

@@ -472,7 +472,6 @@ pub(crate) struct SetupPanel {
     resolved_chat: Option<u_forge_core::lemonade::chat_selection::ChatProfile>,
     config: AppConfig,
     chat_diagnostic: Option<String>,
-    show_advanced_models: bool,
     high_quality_embedding: bool,
     roles: SetupRoles,
     downloads: Vec<DownloadJob>,
@@ -501,12 +500,7 @@ impl SetupPanel {
         config: &AppConfig,
     ) -> Self {
         let roles = SetupRoles::from_config(config, ownership);
-        let has_saved_profile = config
-            .source_path
-            .as_ref()
-            .is_some_and(|path| path.exists());
-        let high_quality_embedding = config.embedding.high_quality_embedding
-            || (!has_saved_profile && roles.validate_hq_request(true).is_ok());
+        let high_quality_embedding = config.embedding.high_quality_embedding;
         let component_rows = component_rows(catalog, config, roles, high_quality_embedding);
         let mut panel = Self {
             ownership,
@@ -519,7 +513,6 @@ impl SetupPanel {
             resolved_chat: None,
             config: config.clone(),
             chat_diagnostic: None,
-            show_advanced_models: false,
             high_quality_embedding,
             roles,
             downloads: Vec::new(),
@@ -641,10 +634,7 @@ impl SetupPanel {
                 device_text(&chat.preferred_device)
             ));
         } else if self.selected_chat.is_none() {
-            diagnostic.push_str(" Choose a model to provision, or change modes in Settings.");
-            if !self.chat_models.iter().any(ChatChoice::is_recommended) {
-                self.show_advanced_models = true;
-            }
+            diagnostic.push_str(" Select a model or change modes.");
         }
         self.chat_diagnostic = Some(diagnostic);
         self.backend_groups = backend_groups(
@@ -653,10 +643,12 @@ impl SetupPanel {
             &self.chat_models,
             &self.component_rows,
         );
+    }
 
-        if self.selected_model().is_some_and(|m| !m.is_recommended()) {
-            self.show_advanced_models = true;
-        }
+    pub(crate) fn recommended(&self, id: &str) -> bool {
+        self.chat_models
+            .iter()
+            .any(|model| model.id == id && model.is_recommended())
     }
 
     pub(crate) fn set_downloads(&mut self, value: &serde_json::Value) {
@@ -1433,7 +1425,7 @@ mod tests {
     }
 
     #[test]
-    fn basic_model_picker_defaults_to_tools_and_thinking_models() {
+    fn recommendation_requires_tools_and_thinking_without_hiding_other_models() {
         let catalog = LemonadeServerCatalog {
             models: vec![
                 chat_model("plain", &[], true),
@@ -1456,7 +1448,9 @@ mod tests {
                 .id,
             "recommended"
         );
-        assert!(!panel.show_advanced_models);
+        assert!(panel.recommended("recommended"));
+        assert!(!panel.recommended("tools-only"));
+        assert_eq!(panel.chat_models.len(), 3);
     }
 
     #[test]
@@ -1651,7 +1645,7 @@ mod tests {
         auto.refresh_catalog(&catalog);
         assert_eq!(id(&auto), "Qwen4-35B-A3B-Gufo");
         assert_eq!(id(&pinned), "existing");
-        assert!(pinned.show_advanced_models);
+        assert!(!pinned.recommended(&id(&pinned)));
         auto.cycle_device(); // GPU
         assert_eq!(id(&auto), "Qwen4-35B-A3B-Gufo");
         auto.cycle_device(); // NPU, no FLM in this catalog
@@ -1809,14 +1803,14 @@ mod tests {
     }
 
     #[test]
-    fn model_picker_falls_back_to_advanced_when_catalog_has_no_recommended_model() {
+    fn model_picker_retains_plain_choices_without_recommendations() {
         let catalog = LemonadeServerCatalog {
             models: vec![chat_model("plain", &[], true)],
             ..Default::default()
         };
         let panel = SetupPanel::new(LemonadeOwnership::Embedded, &catalog, &AppConfig::default());
 
-        assert!(panel.show_advanced_models);
+        assert!(!panel.recommended("plain"));
         assert!(panel.selected_model().is_none());
         assert_eq!(panel.chat_models[0].id, "plain");
     }

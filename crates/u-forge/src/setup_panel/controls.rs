@@ -97,7 +97,37 @@ impl SetupPanel {
         {
             Some("Enable a standard lane and choose an HQ device.".into())
         } else if !enabled {
-            Some("Off or deferred".into())
+            let config = &self.config;
+            let mode = config.chat.mode();
+            let reason = match role {
+                SetupRole::HighQualityEmbedding if self.high_quality_embedding => {
+                    embedding_eligibility(
+                        mode,
+                        &config.embedding.high_quality,
+                        EmbeddingTarget::HighQuality,
+                        Some(self.ownership),
+                    )
+                    .llamacpp
+                    .err()
+                    .map(|reason| reason.label())
+                    .unwrap_or("Standard embeddings deferred")
+                }
+                SetupRole::StandardEmbedding
+                    if config.embedding.standard.llamacpp_device == LlamaCppDevice::Gpu
+                        && mode.defers_gpu() =>
+                {
+                    "GPU deferred in Power saver"
+                }
+                SetupRole::Reranking
+                    if config.chat.rerank
+                        && config.reranking.llamacpp_device == LlamaCppDevice::Gpu
+                        && mode.defers_gpu() =>
+                {
+                    "GPU deferred in Power saver"
+                }
+                _ => "Disabled",
+            };
+            Some(reason.to_owned())
         } else {
             self.component_rows
                 .iter()
@@ -325,13 +355,21 @@ impl SetupPanel {
                         )
                         .when(row.can_install(), |r| {
                             r.child(
-                                Button::new(id, row.control_label())
-                                    .disabled(self.busy)
-                                    .on_click(move |_, _, cx| {
-                                        install.update(cx, |panel, cx| {
-                                            panel.request_backend_install(target.clone(), cx)
-                                        })
-                                    }),
+                                div()
+                                    .debug_selector({
+                                        let id = id.clone();
+                                        move || id.clone()
+                                    })
+                                    .child(
+                                        Button::new(id, row.control_label())
+                                            .disabled(self.busy)
+                                            .on_click(move |_, _, cx| {
+                                                install.update(cx, |panel, cx| {
+                                                    panel
+                                                        .request_backend_install(target.clone(), cx)
+                                                })
+                                            }),
+                                    ),
                             )
                         })
                         .when(!row.can_install(), |r| {
@@ -339,11 +377,20 @@ impl SetupPanel {
                         }),
                 );
                 if let Some(steps) = row.operator_steps(self.ownership) {
+                    let hint = if self.ownership == LemonadeOwnership::External {
+                        "Ask the server operator, then Recheck."
+                    } else if row.container {
+                        "Check rootless Podman, crun and render access, then Recheck."
+                    } else {
+                        "Resolve the prerequisite, then Recheck."
+                    };
                     section = section.child(
                         div()
                             .text_color(theme.colors.text_muted)
                             .text_size(theme.typography.caption)
-                            .child(format!("{} {steps}", row.message)),
+                            .id(format!("help-{}-{}", row.recipe, row.backend))
+                            .tooltip(Tooltip::text(steps))
+                            .child(format!("{} {hint}", row.message)),
                     );
                 }
             }
@@ -402,6 +449,18 @@ impl SetupPanel {
                     section.child(div().text_color(theme.colors.warning).child(error.clone()));
             }
         }
-        section.child(div().debug_selector(|| "provision-profile".into()).child(Button::new("provision-profile","Save & install profile").disabled(self.busy).tooltip("Install the selected engines and models. Restart to activate the saved profile.").on_click(move |_,_,cx| provision.update(cx, |p,cx| p.request_setup(cx))))).into_any_element()
+        let button = Button::new("provision-profile", "Save & install profile")
+            .disabled(self.busy)
+            .tooltip(
+                "Install the selected engines and models. Restart to activate the saved profile.",
+            )
+            .on_click(move |_, _, cx| provision.update(cx, |p, cx| p.request_setup(cx)));
+        section
+            .child(
+                div()
+                    .debug_selector(|| "provision-profile".into())
+                    .child(button),
+            )
+            .into_any_element()
     }
 }
