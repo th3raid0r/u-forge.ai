@@ -86,6 +86,32 @@ pub(crate) async fn integration_test_url() -> Option<String> {
     }
 }
 
+/// Both direct and queued fixtures must honor the owned runner's preflight.
+/// A disappearing model or changed capability is a failure, not a new skip.
+pub(crate) fn flm_speech_available(catalog: &crate::lemonade::LemonadeServerCatalog) -> bool {
+    match std::env::var("UFORGE_TEST_FLM_SPEECH").as_deref() {
+        Ok("unsupported") => {
+            eprintln!("SKIP: owned preflight found no ready FLM backend with Whisper");
+            false
+        }
+        Ok("require") => {
+            assert!(
+                catalog.models.iter().any(|model| {
+                    model.id == FLM_WHISPER
+                        && model.recipe == "flm"
+                        && model.downloaded
+                        && model.supports_transcription()
+                }),
+                "Required {FLM_WHISPER} unavailable after preparation"
+            );
+            true
+        }
+        _ => true,
+    }
+}
+
+pub(crate) const FLM_WHISPER: &str = "whisper-v3-turbo-FLM";
+
 /// Convenience macro that replaces the skip-guard boilerplate.
 ///
 /// Expands to an early `return` when no server is available (in default/skip

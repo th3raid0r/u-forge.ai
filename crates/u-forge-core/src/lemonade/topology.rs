@@ -595,11 +595,7 @@ fn supports(model: &CatalogModel, capability: Capability) -> bool {
     let has = |label: &str| model.labels.contains(label);
     match capability {
         Capability::Embedding => has("embeddings"),
-        Capability::Transcription => {
-            !has("tts")
-                && model.recipe != "kokoro"
-                && (has("audio") || has("transcription") || has("realtime-transcription"))
-        }
+        Capability::Transcription => model.supports_transcription(),
         Capability::TextGeneration => has("chat"),
         Capability::TextToSpeech => has("tts") || model.recipe == "kokoro",
         Capability::Reranking => has("reranking"),

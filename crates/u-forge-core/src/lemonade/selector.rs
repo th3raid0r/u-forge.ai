@@ -266,24 +266,17 @@ impl<'a> ModelSelector<'a> {
         })
     }
 
-    /// Returns STT models (label `"audio"` or `"transcription"`).
-    ///
-    /// TTS models that incidentally carry `"audio"` (e.g. kokoro) are excluded.
+    /// Returns downloaded standalone transcription models.
     ///
     /// **At most one worker per device slot** (FLM → NPU, whispercpp → its own
     /// slot).  The first (highest-preference) model wins each slot.
     pub fn select_stt_models(&self) -> Vec<SelectedModel> {
-        let mut seen: HashSet<&str> = HashSet::new();
-        let mut candidates: Vec<&CatalogModel> = Vec::new();
-        for label in &["audio", "transcription"] {
-            for m in self.catalog.downloaded_models_with_label(label) {
-                if seen.insert(m.id.as_str()) {
-                    candidates.push(m);
-                }
-            }
-        }
-        // Exclude TTS models that carry "audio" (kokoro recipe or "tts" label).
-        candidates.retain(|m| m.recipe != "kokoro" && !m.labels.contains("tts"));
+        let candidates: Vec<_> = self
+            .catalog
+            .models
+            .iter()
+            .filter(|model| model.downloaded && model.supports_transcription())
+            .collect();
 
         let ordered = self.apply_preference_order(&candidates, &self.config.stt_model_preferences);
 
@@ -981,6 +974,40 @@ mod tests {
     }
 
     // ── STT selection ─────────────────────────────────────────────────────────
+
+    #[test]
+    fn test_select_stt_requires_standalone_asr_before_slot_selection() {
+        let mut whisper = model("whisper-v3-turbo-FLM", "flm", &["audio", "transcription"]);
+        whisper.downloaded = false;
+        let mut catalog = catalog_with(
+            vec![
+                model(
+                    "gemma4-it-e4b-FLM",
+                    "flm",
+                    &["audio", "chat", "chat-transcription"],
+                ),
+                model("omni", "flm", &["chat", "transcription"]),
+                model("audio-only", "flm", &["audio"]),
+                whisper,
+            ],
+            vec![installed_backend("flm", "npu", &["amd_npu"])],
+        );
+        let cfg = ModelConfig {
+            stt_model_preferences: vec!["gemma4-it-e4b-FLM".into(), "omni".into()],
+            ..Default::default()
+        };
+        let emb = default_embedding_cfg();
+        let selector = ModelSelector::new(&catalog, &cfg, &emb);
+        assert!(selector.select_stt_models().is_empty());
+
+        catalog
+            .models
+            .push(model("r2t2-1.7b-FLM", "flm", &["transcription"]));
+        let selector = ModelSelector::new(&catalog, &cfg, &emb);
+        let results = selector.select_stt_models();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].model_id, "r2t2-1.7b-FLM");
+    }
 
     #[test]
     fn test_select_stt_excludes_tts_models() {
