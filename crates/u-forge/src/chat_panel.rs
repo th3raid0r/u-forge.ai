@@ -115,6 +115,10 @@ pub(crate) struct ChatPanel {
     stream_task: Option<gpui::Task<()>>,
     /// Explicit owner for runtime loading, provider streams, and agent tools.
     stream_cancellation: Option<CancellationToken>,
+    // Managed rediscovery may replace the picker while this run is still active.
+    stream_is_remote: bool,
+    #[cfg(test)]
+    pub(crate) observer_gate: Option<tokio::sync::oneshot::Receiver<()>>,
     /// Normalizes both transports and admits exactly one terminal transition.
     run_reducer: ChatRunReducer,
     /// During streaming: handle to the Thinking message entity being appended to
@@ -389,6 +393,9 @@ impl ChatPanel {
             stream_completion: None,
             retired_runs: Vec::new(),
             stream_cancellation: None,
+            stream_is_remote: false,
+            #[cfg(test)]
+            observer_gate: None,
             run_reducer: ChatRunReducer::default(),
             streaming_thinking: None,
             streaming_assistant: None,
@@ -676,14 +683,7 @@ impl ChatPanel {
 
     pub(crate) fn cancel_pending_demand(&mut self, cx: &mut Context<Self>) {
         // A profile Save must revoke even an in-flight remote tool loop.
-        if (self.managed_demand && self.queued_send.is_some())
-            || (self.streaming
-                && self
-                    .chat_provider
-                    .as_ref()
-                    .and_then(|p| p.remote_route())
-                    .is_some())
-        {
+        if (self.managed_demand && self.queued_send.is_some()) || self.stream_is_remote {
             self.stop_stream(cx);
         }
     }
@@ -936,6 +936,12 @@ impl ChatPanel {
         self.run_reducer.begin();
         let cancellation = CancellationToken::new();
         self.stream_cancellation = Some(cancellation.clone());
+        let remote = self
+            .chat_provider
+            .as_ref()
+            .and_then(|p| p.remote_route())
+            .cloned();
+        self.stream_is_remote = remote.is_some();
 
         // Capture prior history before inserting the current turn, then update
         // the UI synchronously. Model/profile acquisition happens afterwards.
@@ -969,11 +975,7 @@ impl ChatPanel {
             }
             self.queued_send = Some(QueuedSend {
                 expected: self.demand_target.clone(),
-                remote: self
-                    .chat_provider
-                    .as_ref()
-                    .and_then(|p| p.remote_route())
-                    .cloned(),
+                remote,
                 text,
                 history,
                 cancellation,
@@ -1102,7 +1104,13 @@ impl ChatPanel {
         } = handle;
         self.stream_completion = Some(completion.clone());
         let generation = self.run_reducer.generation;
+        #[cfg(test)]
+        let gate = self.observer_gate.take();
         self.stream_task = Some(cx.spawn(async move |this, cx| {
+            #[cfg(test)]
+            if let Some(gate) = gate {
+                let _ = gate.await;
+            }
             while let Some(event) = events.recv().await {
                 if !cancellation.is_cancelled()
                     && let Some(event) = ChatRunEvent::from_producer(event)

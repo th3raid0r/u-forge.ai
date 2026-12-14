@@ -299,6 +299,28 @@ impl SettingsView {
             .unwrap_or_default();
     }
 
+    fn remote_pin_status(&self) -> &'static str {
+        let chat = &self.draft.chat;
+        if chat.local_models_only {
+            return "Disabled by Local models only";
+        }
+        if self.chooser.refreshing {
+            return "Checking…";
+        }
+        let Some(catalog) = &self.chooser.catalog else {
+            return "Not verified";
+        };
+        if catalog.diagnostics.system_info.is_some()
+            || catalog.topology().inventory_status() == InventoryStatus::Stale
+        {
+            "Not verified"
+        } else if catalog.remote_route(chat).is_none() {
+            "Unavailable — refresh or replace"
+        } else {
+            "Remote"
+        }
+    }
+
     fn chat_choices(&self) -> Option<&ChatProfiles> {
         let catalog = self.chooser.catalog.as_ref()?;
         (catalog.topology().inventory_status() == InventoryStatus::Reported
@@ -409,19 +431,7 @@ impl SettingsView {
             ));
         }
         if let Some(pin) = &chat.remote_chat {
-            let state = if chat.local_models_only {
-                "Disabled by Local models only"
-            } else if self
-                .chooser
-                .catalog
-                .as_ref()
-                .and_then(|c| c.remote_route(chat))
-                .is_none()
-            {
-                "Unavailable — refresh or replace"
-            } else {
-                "Remote"
-            };
+            let state = self.remote_pin_status();
             section = section.child(format!("{state} · {} · {}", pin.provider, pin.model));
         } else if chat.preferred_device == ChatDevice::Auto
             || chat.active_device_config().model.is_none()
