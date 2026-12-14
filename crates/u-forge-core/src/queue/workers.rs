@@ -367,7 +367,7 @@ pub(super) async fn execute_service_embedding<T, F>(
         "Lemonade",
         EmbedWorkerReporting {
             input_bytes,
-            max_attempts: if origin == EmbeddingOrigin::UserSearch {
+            max_attempts: if matches!(origin, EmbeddingOrigin::Search(_)) {
                 1
             } else {
                 EMBED_MAX_ATTEMPTS
@@ -508,7 +508,13 @@ pub(super) fn spawn_admitted_search(
                 max_attempts: 1,
                 search_demand: Some(demand),
             },
-            |cancellation| worker.single(&query, EmbeddingOrigin::UserSearch, cancellation),
+            |cancellation| {
+                worker.single(
+                    &query,
+                    EmbeddingOrigin::Search(crate::config::SearchAdmission::Bounded),
+                    cancellation,
+                )
+            },
         )
         .await;
     });

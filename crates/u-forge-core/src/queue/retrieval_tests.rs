@@ -422,7 +422,10 @@ async fn retained_claim_degrades_both_search_callers_once_without_losing_fts() {
     };
     let _guard = SHARED_OWNER_TEST.lock().await;
     let service = Service::new().await;
+    let mut app = crate::AppConfig::default();
+    app.workload.search_admission = crate::config::SearchAdmission::Immediate;
     let mut queue = InferenceQueueBuilder::new()
+        .with_config(app)
         .with_provider(service.embedding("standard").await)
         .with_provider(BuiltProvider {
             capability: Capability::Reranking,
@@ -434,8 +437,7 @@ async fn retained_claim_degrades_both_search_callers_once_without_losing_fts() {
             ))),
         })
         .build();
-    // Only the storage side needs a fixture space to reach submission. No
-    // provider attestation is implied; neither inference nor ANN may run.
+    // Give the loopback fixture a matching one-dimensional storage lane.
     assert!(queue.embedding_space().is_none());
     queue.embedding_space = Some(Arc::new(EmbeddingSpace::fixture("standard", 1)));
     let dir = tempfile::tempdir().unwrap();
@@ -448,8 +450,11 @@ async fn retained_claim_degrades_both_search_callers_once_without_losing_fts() {
     let id = ObjectBuilder::location("Vault".into())
         .add_to_graph(&graph)
         .unwrap();
-    graph
+    let chunk = graph
         .add_text_chunk(id, "Vault".into(), ChunkType::Description)
+        .unwrap()[0];
+    graph
+        .upsert_chunk_embedding(queue.embedding_space().unwrap(), chunk, &[1.0])
         .unwrap();
     let serving = service.connection().serving_admission();
     let mut chat = serving
@@ -461,12 +466,21 @@ async fn retained_claim_degrades_both_search_callers_once_without_losing_fts() {
         .await
         .unwrap();
     tokio::time::pause();
-    for (index, alpha) in [0.5, 0.5, 0.0].into_iter().enumerate() {
+    use crate::search::SearchCaller::{Unbound, User};
+    for (caller, alpha) in [
+        (User, 0.5),
+        (User, 0.0),
+        (User, 1.0),
+        (Unbound, 0.5),
+        (Unbound, 0.0),
+    ] {
+        let before = queue.stats().counters;
+        let start = tokio::time::Instant::now();
         let config = HybridSearchConfig {
             alpha,
             ..Default::default()
         };
-        let response = if index == 0 {
+        let response = if matches!(caller, User) {
             search_user_hybrid_response_with_cancellation(
                 &graph,
                 &queue,
@@ -488,8 +502,16 @@ async fn retained_claim_degrades_both_search_callers_once_without_losing_fts() {
             .await
         }
         .unwrap();
-        assert_eq!(response.results[0].node.name, "Vault");
-        assert_eq!(response.outcomes.fts.status, SearchStageStatus::Applied);
+        if alpha == 1.0 {
+            assert!(response.results.is_empty());
+            assert_eq!(
+                response.outcomes.fts.status,
+                SearchStageStatus::IntentionallySkipped
+            );
+        } else {
+            assert_eq!(response.results[0].node.name, "Vault");
+            assert_eq!(response.outcomes.fts.status, SearchStageStatus::Applied);
+        }
         if alpha > 0.0 {
             assert_eq!(
                 response.outcomes.standard_semantic.status,
@@ -500,14 +522,80 @@ async fn retained_claim_degrades_both_search_callers_once_without_losing_fts() {
                 SearchStageStatus::Unavailable
             );
         }
-        assert_eq!(
-            response.outcomes.reranking.status,
-            SearchStageStatus::Unavailable
-        );
-        assert_eq!(queue.stats().counters.timed_out, (index + 1) as u64);
-        assert_eq!(queue.stats().counters.submitted, (index + 1) as u64);
+        if alpha != 1.0 {
+            assert_eq!(
+                response.outcomes.reranking.status,
+                SearchStageStatus::Unavailable
+            );
+        }
+        let after = queue.stats().counters;
+        match caller {
+            User => {
+                assert_eq!(start.elapsed(), Duration::ZERO);
+                assert_eq!(after.unavailable, before.unavailable + 1);
+            }
+            Unbound => {
+                assert!(start.elapsed() >= Duration::from_millis(250));
+                assert_eq!(after.timed_out, before.timed_out + 1);
+            }
+        }
+        assert_eq!(after.submitted, before.submitted + 1);
         assert!(futures::poll!(Box::pin(service.0.accept())).is_pending());
     }
+    tokio::time::resume();
+    drop(chat);
+
+    // Let the query enter, but place a conflicting waiter before its
+    // response. Rerank must not jump the line or erase the ANN evidence.
+    let config = HybridSearchConfig::default();
+    let user = || {
+        search_user_hybrid_response_with_cancellation(
+            &graph,
+            &queue,
+            None,
+            "Vault",
+            &config,
+            CancellationToken::new(),
+        )
+    };
+    let token = CancellationToken::new();
+    let mut waiting = Box::pin(serving.owner().admit_exclusive(serving.claim(), &token));
+    let (response, ()) = tokio::join!(user(), async {
+        let post = service.next("POST /v1/embeddings").await;
+        assert!(futures::poll!(&mut waiting).is_pending());
+        post.vector("standard", 1.0).await;
+    });
+    let response = response.unwrap();
+    assert_eq!(
+        response.outcomes.standard_semantic.status,
+        SearchStageStatus::Applied
+    );
+    assert_eq!(
+        response.outcomes.reranking.status,
+        SearchStageStatus::Unavailable
+    );
+    let sources = &response.results[0].sources;
+    assert!(sources.fts_rank.is_some() && sources.semantic_distance.is_some());
+    assert!(sources.rerank_score.is_none());
+    assert_eq!(queue.stats().counters.timed_out, 2);
+    drop(waiting);
+
+    let (response, ()) = tokio::join!(user(), async {
+        service
+            .next("POST /v1/embeddings")
+            .await
+            .vector("standard", 1.0)
+            .await;
+        service
+            .next("POST /v1/rerank")
+            .await
+            .reply(json!({"results":[{"index":0,"relevance_score":0.75}]}))
+            .await;
+    });
+    assert_eq!(
+        response.unwrap().results[0].sources.rerank_score,
+        Some(0.75)
+    );
 }
 
 #[test]
@@ -629,6 +717,12 @@ async fn query_waits_at_owner_not_behind_bulk_and_burst_demand_is_shared() {
         .with_providers(vec![service.embedding("preferred").await, alternate])
         .build();
     let other = service.queue(Capability::Reranking, "rank", "flm").await;
+    let mut config = crate::AppConfig::default();
+    config.workload.search_admission = crate::config::SearchAdmission::Immediate;
+    let replacement = InferenceQueueBuilder::new()
+        .with_config(config)
+        .with_provider(service.embedding("replacement").await)
+        .build();
     assert_eq!(queue.embedding_worker_count(), 1);
     assert_eq!(queue.embed_dispatcher.worker_count(), 0);
     let mut bulk = Box::pin(queue.embed_many(vec!["tail".into()]));
@@ -637,6 +731,43 @@ async fn query_waits_at_owner_not_behind_bulk_and_burst_demand_is_shared() {
     assert_eq!(held.body["model"], "preferred");
     assert_eq!(held.body["input"], json!(["tail"]));
 
+    // A new queue can't change a surviving generation's policy or borrow
+    // its service claim.
+    tokio::time::pause();
+    let start = tokio::time::Instant::now();
+    assert!(matches!(
+        replacement
+            .submit_search_embedding("busy", CancellationToken::new(), SearchCaller::User)
+            .await,
+        Err(InferenceError::FabricBusy)
+    ));
+    assert_eq!(start.elapsed(), Duration::ZERO);
+    assert_eq!(replacement.stats().counters.unavailable, 1);
+    assert_eq!(
+        service
+            .connection()
+            .serving_admission()
+            .owner()
+            .pending_count(),
+        0
+    );
+    tokio::time::resume();
+    let token = CancellationToken::new();
+    token.cancel();
+    assert!(matches!(
+        replacement
+            .submit_search_embedding("cancel", token, SearchCaller::User)
+            .await,
+        Err(InferenceError::Cancelled)
+    ));
+    // The caller can observe cancellation before the spawned job retires.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while replacement.stats().counters.cancelled_pending == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
     let query =
         queue.submit_search_embedding("query", CancellationToken::new(), SearchCaller::User);
     service.waiting().await;
@@ -1094,6 +1225,7 @@ async fn gpu_hq_qwen_backfill_query_and_live_revalidation() {
     let mut config: AppConfig =
         toml::from_str(include_str!("../../../../defaults/config/u-forge.toml")).unwrap();
     config.embedding.high_quality_embedding = true;
+    config.workload.search_admission = crate::config::SearchAdmission::Immediate;
     config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Gpu;
     config.models.default_gpu_runtime = GpuRuntimePreference::Vulkan;
     config
@@ -1190,7 +1322,23 @@ async fn gpu_hq_qwen_backfill_query_and_live_revalidation() {
             .total,
         0
     );
-    let (query, ()) = tokio::join!(queue.embed("where?"), respond(ID, 4096));
+    let search = || {
+        queue.submit_search_embedding(
+            "where?",
+            CancellationToken::new(),
+            crate::search::SearchCaller::User,
+        )
+    };
+    let serving = service.connection().serving_admission();
+    let held = serving
+        .owner()
+        .admit_exclusive(serving.claim(), &CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(matches!(search().await, Err(InferenceError::FabricBusy)));
+    assert!(futures::poll!(Box::pin(service.0.accept())).is_pending());
+    drop(held);
+    let (query, ()) = tokio::join!(search(), respond(ID, 4096));
     let hits = graph
         .search_chunks_semantic_hq(queue.embedding_space().unwrap(), &query.unwrap(), 1)
         .unwrap();
@@ -1531,7 +1679,13 @@ async fn refused_automatic_load_on_model_routes_never_runs_bulk_fallback_or_fenc
     }
     assert_eq!(queue.stats().counters.retries, 0);
     let token = CancellationToken::new();
-    let mut rerank = Box::pin(rank.rerank_cancellable("term", vec!["doc".into()], None, &token));
+    let mut rerank = Box::pin(rank.rerank_cancellable(
+        "term",
+        vec!["doc".into()],
+        None,
+        &token,
+        crate::config::SearchAdmission::Bounded,
+    ));
     assert!(futures::poll!(&mut rerank).is_pending());
     missing("POST /v1/rerank", "user.rank").await;
     assert!(matches!(

@@ -344,7 +344,11 @@ impl AdmittedEmbedding {
                 Box::pin(async move {
                     let _retirement = adapter.target.retirement_guard()?;
                     adapter
-                        .singleton(sequence, text, origin != EmbeddingOrigin::UserSearch)
+                        .singleton(
+                            sequence,
+                            text,
+                            !matches!(origin, EmbeddingOrigin::Search(_)),
+                        )
                         .await
                 })
             })

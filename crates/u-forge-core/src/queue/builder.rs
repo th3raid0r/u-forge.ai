@@ -380,7 +380,10 @@ impl InferenceQueueBuilder {
 
         InferenceQueue {
             indexing: self.config.workload.indexing,
-            retrieval: registration.retrieval,
+            retrieval: RetrievalRoutes {
+                search_admission: self.config.workload.search_admission,
+                ..registration.retrieval
+            },
             embed_dispatcher: registration.embed_dispatcher,
             transcribe_queue: queues.transcribe,
             synthesize_queue: queues.synthesize,

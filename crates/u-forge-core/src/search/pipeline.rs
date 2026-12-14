@@ -729,11 +729,12 @@ async fn rerank_nodes(
     let documents = build_rerank_documents(&results);
     debug!(documents = documents.len(), "Submitting rerank candidates");
     let ranked = match queue
-        .submit_rerank_with_cancellation(
+        .submit_search_rerank(
             request.query,
             documents,
             Some(results.len()),
             request.cancellation.clone(),
+            request.caller,
         )
         .await
     {

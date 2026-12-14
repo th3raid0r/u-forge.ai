@@ -57,6 +57,7 @@ fn migration_keeps_only_one_pair_across_two_saves_and_restart() {
         profiles.get_mut(legacy).workload.indexing = BackgroundIndexing::Responsive;
         let other = profiles.get_mut(profiles.active);
         other.workload.auto_chat = AutoChat::PreferReady;
+        other.workload.search_admission = SearchAdmission::Immediate;
         assert!(other.chat.selection().is_none());
         assert!(!other.models.load_params.contains_key("custom.model"));
         other.max_loaded_models = 4;
@@ -87,6 +88,7 @@ fn migration_keeps_only_one_pair_across_two_saves_and_restart() {
         let saved = reopened.persist_backend_profiles(&profiles).unwrap();
         assert_eq!(saved.workload.auto_chat, AutoChat::Recommended);
         assert_eq!(saved.workload.indexing, BackgroundIndexing::Responsive);
+        assert_eq!(saved.workload.search_admission, SearchAdmission::Bounded);
         assert_eq!(saved.chat.gpu.model, app.chat.gpu.model);
         assert_eq!(saved.chat.max_context_tokens, 8192);
         assert_eq!(saved.reranking.llamacpp_device, LlamaCppDevice::Disabled);

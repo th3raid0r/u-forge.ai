@@ -84,10 +84,22 @@ There is one outstanding bulk submission, one ad-hoc submission and one
 foreground stage across ordinary queues. Excess foreground/ad-hoc work gets
 `FabricBusy`, not an unbounded queue. Ordinary query inputs stop at 64 KiB;
 reranking accepts at most 128 documents totalling 2 MiB. These are safety
-ceilings, not throughput targets. The shared owner allows a foreground stage
-to wait up to 250 ms for admission, not including service. A denied semantic
-stage does not renew the wait for HQ or reranking. Unbound search cannot borrow
-a retained turn. No limit here grants any overlap with conflicting generation.
+ceilings, not throughput targets.
+
+Backend Settings → Search inference applies to independent desktop searches.
+Each queue snapshots the active power profile's `workload.search_admission`.
+The default (`bounded`) waits up to 250 ms for each serving grant. With
+`immediate`, standard, HQ and rerank each try the same ordered grant once.
+Busy means unavailable, not a provider failure or timeout. A denied semantic
+stage skips subsequent inference. Completed evidence and reciprocal-rank
+scores survive. The core pipeline honors alpha (no keywords at 1). The
+desktop's separate Best Match retry for empty semantic-only results is
+unchanged; Semantic mode does not retry. Unbound tools keep bounded
+admission and cannot borrow a retained turn.
+
+Neither option interrupts an admitted request, permits overlapping generation
+or bounds total latency. An available grant can still involve model activation
+and delay a later stream. Stream impact requires separate hardware calibration.
 
 One decoded result with invalid shape may fail the job or trigger the existing
 bounded retry/fallback. A complete, correlated [Lemonade load refusal](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/server/services/model_loader.cpp#L111-L266)
