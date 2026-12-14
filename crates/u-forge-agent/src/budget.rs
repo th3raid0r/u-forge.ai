@@ -468,7 +468,7 @@ pub(crate) enum BudgetTermination {
 #[derive(Clone)]
 pub(crate) struct BudgetController {
     inner: Arc<Mutex<BudgetState>>,
-    ontology: Arc<EffectiveOntology>,
+    pub(crate) ontology: Arc<EffectiveOntology>,
     base_prompt: String,
     tool_guidance: String,
     current_request: String,
