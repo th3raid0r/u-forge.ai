@@ -1231,6 +1231,53 @@ async fn hq_probe_needs_an_additional_residency_slot_and_waits_for_standard() {
 }
 
 #[tokio::test]
+async fn selected_embedding_keeps_explicit_engine_args_separate_from_request_batch() {
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    let service = Service::new().await;
+    let args = "--threads 4 -ub 8 -b 64";
+    let options = ModelLoadOptions {
+        ctx_size: Some(2048),
+        batch_size: Some(128),
+        ubatch_size: Some(16),
+        llamacpp_args: Some(args.into()),
+        ..Default::default()
+    };
+    let infer = async {
+        let queue = service
+            .queue_with_options(Capability::Embedding, "standard", "llamacpp", options)
+            .await;
+        let batch = queue.embed_many(vec!["one".into(), "two".into()]).await;
+        assert_eq!(batch.unwrap(), vec![vec![1.0], vec![2.0]]);
+    };
+    let serve = async {
+        for input in [vec!["dimension probe"], vec!["one", "two"]] {
+            service
+                .next("GET /v1/health")
+                .await
+                .reply(json!({"all_models_loaded":[]}))
+                .await;
+            let load = service.next("POST /v1/load").await;
+            assert_eq!(
+                load.body,
+                json!({"model_name":"standard", "ctx_size":2048,
+                    "llamacpp_backend":"vulkan", "llamacpp_args":args})
+            );
+            load.loaded("standard", "llamacpp").await;
+            let request = service.next("POST /v1/embeddings").await;
+            assert_eq!(request.body, json!({"model":"standard", "input":input}));
+            let data: Vec<_> = (0..input.len())
+                .map(|i| json!({"index":i, "object":"embedding", "embedding":[i + 1]}))
+                .collect();
+            request
+                .reply(json!({"model":"standard", "object":"list", "data":data,
+                    "usage":{"prompt_tokens":2, "total_tokens":2}}))
+                .await;
+        }
+    };
+    tokio::join!(infer, serve);
+}
+
+#[tokio::test]
 async fn downloaded_queue_embedding_delivers_the_request_after_the_probe() {
     use crate::lemonade::{CatalogModel, LemonadeServerCatalog};
     use crate::test_helpers::{exercise_embedding_queue, queue_embedding_model};
