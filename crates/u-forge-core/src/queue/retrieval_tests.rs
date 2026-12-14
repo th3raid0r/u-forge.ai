@@ -137,6 +137,19 @@ async fn standard_gemma_mixed_device_backfill_and_bidirectional_ann() {
     }
 }
 
+// A first poll can stop at process-wide bulk admission, before any job is
+// submitted. Keep driving the producer until the fixture sees it.
+async fn drive_bulk_until<T>(
+    bulk: &mut (impl Future + Unpin),
+    fixture: impl Future<Output = T>,
+) -> T {
+    tokio::select! {
+        biased;
+        _ = bulk => panic!("bulk completed before reaching the fixture"),
+        value = fixture => value,
+    }
+}
+
 impl Service {
     async fn new() -> Self {
         Self(
@@ -726,8 +739,7 @@ async fn query_waits_at_owner_not_behind_bulk_and_burst_demand_is_shared() {
     assert_eq!(queue.embedding_worker_count(), 1);
     assert_eq!(queue.embed_dispatcher.worker_count(), 0);
     let mut bulk = Box::pin(queue.embed_many(vec!["tail".into()]));
-    assert!(futures::poll!(&mut bulk).is_pending());
-    let held = service.next("POST /v1/embeddings").await;
+    let held = drive_bulk_until(&mut bulk, service.next("POST /v1/embeddings")).await;
     assert_eq!(held.body["model"], "preferred");
     assert_eq!(held.body["input"], json!(["tail"]));
 
@@ -964,8 +976,7 @@ async fn a_waiting_generation_can_overtake_an_ordinary_singleton_tail_only_once(
         .await
         .unwrap();
     let mut bulk = Box::pin(queue.embed_many(vec!["tail".into()]));
-    assert!(futures::poll!(&mut bulk).is_pending());
-    service.waiting().await;
+    drive_bulk_until(&mut bulk, service.waiting()).await;
     let generation = || Box::pin(serving.owner().reserve_generation(serving.claim(), &token));
     let mut first = generation();
     assert!(futures::poll!(&mut first).is_pending());
@@ -1015,8 +1026,7 @@ async fn malformed_bulk_yields_to_generation_before_each_fallback_post() {
     let serving = service.connection().serving_admission();
     let token = CancellationToken::new();
     let mut bulk = Box::pin(queue.embed_many(vec!["a".into(), "b".into()]));
-    assert!(futures::poll!(&mut bulk).is_pending());
-    warm().await;
+    drive_bulk_until(&mut bulk, warm()).await;
     let mut held = service.next("POST /v1/embeddings").await;
     assert_eq!(held.body["input"], json!(["a", "b"]));
     for (value, next) in [(0.0, "a"), (1.0, "b")] {
@@ -1068,8 +1078,7 @@ async fn cancellation_while_fallback_waits_for_generation_stops_all_sends() {
     let token = CancellationToken::new();
     let mut bulk =
         Box::pin(queue.embed_many_with_cancellation(vec!["a".into(), "b".into()], token.clone()));
-    assert!(futures::poll!(&mut bulk).is_pending());
-    let held = service.next("POST /v1/embeddings").await;
+    let held = drive_bulk_until(&mut bulk, service.next("POST /v1/embeddings")).await;
     let serving = service.connection().serving_admission();
     let chat = CancellationToken::new();
     let mut generation = Box::pin(serving.owner().admit_generation(serving.claim(), &chat));
@@ -1151,8 +1160,7 @@ async fn cancelled_fallback_drains_before_replacement_and_sends_no_later_singlet
     let mut bulk = Box::pin(
         queue.embed_many_with_cancellation(vec!["first".into(), "never".into()], token.clone()),
     );
-    assert!(futures::poll!(&mut bulk).is_pending());
-    let malformed = service.next("POST /v1/embeddings").await;
+    let malformed = drive_bulk_until(&mut bulk, service.next("POST /v1/embeddings")).await;
     assert_eq!(malformed.body["input"], json!(["first", "never"]));
     malformed.vector("old", 0.0).await;
     let held = service.next("POST /v1/embeddings").await;
@@ -1181,8 +1189,7 @@ async fn settled_retry_releases_execution_during_backoff_and_reenters_as_bulk() 
         .with_provider(service.embedding("new").await)
         .build();
     let mut bulk = Box::pin(queue.embed_many(vec!["tail".into()]));
-    assert!(futures::poll!(&mut bulk).is_pending());
-    let bad = service.next("POST /v1/embeddings").await;
+    let bad = drive_bulk_until(&mut bulk, service.next("POST /v1/embeddings")).await;
     let contender = replacement.submit_embed("between");
     service.waiting().await;
     bad.reply(json!({"model":"old","object":"list",
@@ -1671,8 +1678,7 @@ async fn refused_automatic_load_on_model_routes_never_runs_bulk_fallback_or_fenc
             .await;
     };
     let mut batch = Box::pin(queue.embed_many(vec!["a".into(), "b".into()]));
-    assert!(futures::poll!(&mut batch).is_pending());
-    missing("POST /v1/embeddings", "user.old").await;
+    drive_bulk_until(&mut batch, missing("POST /v1/embeddings", "user.old")).await;
     tokio::select! {
         result = batch => assert!(matches!(result, Err(InferenceError::CapabilityUnavailable { .. }))),
         _ = service.0.accept() => panic!("retried a refused automatic load"),
@@ -1740,8 +1746,7 @@ async fn admin_denial_of_cold_rerank_does_not_disable_plain_embedding_batches() 
 
     let queue = InferenceQueueBuilder::new().with_provider(standard).build();
     let mut bulk = Box::pin(queue.embed_many(vec!["a".into(), "b".into()]));
-    assert!(futures::poll!(&mut bulk).is_pending());
-    let batch = service.next("POST /v1/embeddings").await;
+    let batch = drive_bulk_until(&mut bulk, service.next("POST /v1/embeddings")).await;
     assert!(batch.inference_key);
     assert_eq!(batch.body, json!({"model":"standard", "input":["a","b"]}));
     batch
@@ -1838,9 +1843,7 @@ async fn missing_registration_retires_the_load_without_fencing_other_work_or_ret
         .await;
     let queue = build.await;
     let mut batch = Box::pin(queue.embed_many(vec!["tail".into()]));
-    assert!(futures::poll!(&mut batch).is_pending());
-    service
-        .next("GET /v1/health")
+    drive_bulk_until(&mut batch, service.next("GET /v1/health"))
         .await
         .reply(json!({"all_models_loaded":[{
             "model_name":"user.standard", "checkpoint":"weights", "device":"npu",
@@ -1857,12 +1860,14 @@ async fn missing_registration_retires_the_load_without_fencing_other_work_or_ret
     // Unlike rerank, bulk normally retries provider failures. Removing
     // this registration must not schedule a retry or singleton fallback.
     let mut removed = Box::pin(queue.embed_many(vec!["first".into(), "second".into()]));
-    assert!(futures::poll!(&mut removed).is_pending());
-    refuse(
-        "user.standard",
-        "404 Not Found",
-        "model_not_found",
-        "Model 'user.standard' was not found.",
+    drive_bulk_until(
+        &mut removed,
+        refuse(
+            "user.standard",
+            "404 Not Found",
+            "model_not_found",
+            "Model 'user.standard' was not found.",
+        ),
     )
     .await;
     assert!(matches!(
