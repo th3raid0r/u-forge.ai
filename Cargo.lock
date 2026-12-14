@@ -10117,7 +10117,6 @@ dependencies = [
  "rstar",
  "serde_json",
  "tempfile",
- "tokio",
  "tracing",
  "u-forge-core",
 ]
