@@ -173,6 +173,15 @@ pub(crate) fn enable_hq_device(config: &mut AppConfig, catalog: Option<&Lemonade
     if config.embedding.high_quality.llamacpp_device != LlamaCppDevice::Disabled {
         return;
     }
+    if let Some(choice) = &config.selections.high_quality {
+        use u_forge_core::config::ExecutionTarget;
+        config.embedding.high_quality.llamacpp_device = match choice.target {
+            ExecutionTarget::Cpu => LlamaCppDevice::Cpu,
+            ExecutionTarget::Gpu => LlamaCppDevice::Gpu,
+            ExecutionTarget::Npu => return,
+        };
+        return;
+    }
     let gpu = catalog.is_some_and(|catalog| {
         select_setup_backend(
             catalog,
@@ -1424,7 +1433,9 @@ async fn provision_lemonade(
     let mut jobs_started = 0usize;
     let mut components = initial_setup_components()
         .into_iter()
-        .filter(|component| roles.includes(component.role, request.high_quality_embedding))
+        .filter(|component| {
+            roles.includes_default(&config, component.role, request.high_quality_embedding)
+        })
         .collect::<Vec<_>>();
     components.sort_by_key(|component| match component.role {
         SetupRole::StandardEmbedding => 0,

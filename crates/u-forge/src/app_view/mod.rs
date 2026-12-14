@@ -822,9 +822,7 @@ impl AppView {
             });
             return;
         }
-        let switch = backend
-            && (self.setup_staged
-                || lemonade::profile_changed(self.saved_settings(), &next_config));
+        let switch = backend && lemonade::profile_changed(self.saved_settings(), &next_config);
         let result = if backend {
             self.saved_settings()
                 .persist_backend_profiles(&next_config.backend_profiles())
@@ -887,6 +885,14 @@ impl AppView {
         }
         let active = Arc::make_mut(&mut self.state.app_config);
         crate::settings_view::copy_live_application(active, &next_config);
+        if backend && !switch && !self.profile_pending && !self.setup_staged {
+            // A first pair save can have no live delta. Preserve its cutover
+            // marker so late discovery cannot reseed flat hardware defaults.
+            active
+                .inactive_backend
+                .clone_from(&next_config.inactive_backend);
+            active.chat.routing_preference = next_config.chat.routing_preference;
+        }
         self.search_panel.update(cx, |panel, _| {
             panel.set_app_config(self.state.app_config.clone())
         });

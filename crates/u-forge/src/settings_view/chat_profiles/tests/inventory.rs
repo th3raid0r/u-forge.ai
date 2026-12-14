@@ -587,3 +587,46 @@ fn offline_saved_override_survives_conflict_discard_and_reopen(cx: &mut TestAppC
     assert_eq!(pair.performance.chat.selection().unwrap().model, "Missing");
     assert_eq!(pair.power_saver, external.power_saver);
 }
+
+#[gpui::test]
+fn pending_component_cache_cannot_select_or_replace_an_inactive_draft(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    let before = "[lemonade]\nhardware_profile_initialized=true\n";
+    std::fs::write(&path, before).unwrap();
+    let server = cpu_gpu_server();
+    let inventory = |checkpoint: &str, cached| {
+        json!({"data":[
+            {"id":"Rank","recipe":"llamacpp","labels":["reranking"],"checkpoint":checkpoint,"downloaded":cached}
+        ]})
+    };
+    server.respond("/v1/models", Some(inventory("original", false)));
+    let (_, settings, cx) = open_with_connection(cx, server.management_connection(), &path);
+    server.complete_next_pull(inventory("original", true));
+    press(cx, "cache-Reranking-Cpu-Rank");
+    press(cx, "cache-Reranking-Cpu-Rank");
+    assert_eq!(server.pulls(), ["Rank"]);
+    assert!(settings.read_with(cx, |s, _| !s.is_dirty()
+        && s.draft.selections.reranking.is_none()));
+    press(cx, "select-Reranking-Cpu-Rank");
+    press(cx, "policy-saver");
+    server.respond("/v1/models", Some(inventory("substitute", true)));
+    press(cx, "service-recheck");
+    click(cx, "settings-save");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    assert!(settings.read_with(cx, |s, _| s.is_dirty()
+        && s.status.as_deref().unwrap().contains("expired")));
+    press(cx, "policy-performance");
+    press(cx, "select-Reranking-Cpu-Rank");
+    click(cx, "settings-save");
+    assert_eq!(
+        AppConfig::load(&path)
+            .unwrap()
+            .selections
+            .reranking
+            .unwrap()
+            .model,
+        "Rank"
+    );
+    assert_eq!(server.pulls(), ["Rank"]);
+}

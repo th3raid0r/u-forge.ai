@@ -276,17 +276,17 @@ impl SettingsView {
             cx.notify();
         }));
         let policy_buttons = [
-            ("policy-performance", Some(Performance)),
-            ("policy-saver", Some(PowerSaver)),
+            ("policy-performance", Performance),
+            ("policy-saver", PowerSaver),
         ]
         .into_iter()
         .map(|(id, mode)| {
             div().debug_selector(move || id.into()).child(
-                Button::new(id, mode_name(mode))
-                    .selected(Some(chat.mode()) == mode)
+                Button::new(id, mode.label())
+                    .selected(chat.mode() == mode)
                     .on_click(cx.listener(move |view, _, _, cx| {
-                        if view.draft.chat.routing_preference != mode {
-                            view.switch_profile(mode.unwrap(), cx);
+                        if view.draft.chat.routing_preference != Some(mode) {
+                            view.switch_profile(mode, cx);
                         }
                     })),
             )
@@ -336,14 +336,14 @@ impl SettingsView {
                     .gap_2()
                     .children(policy_buttons),
             );
-        let mode = chat.mode();
+        if chat.preferred_device == ChatDevice::Auto || chat.active_device_config().model.is_none()
         {
-            let selection = profiles.resolve(mode, chat);
+            let selection = profiles.resolve(chat.mode(), chat);
             let route = selection.profile.map_or_else(
                 || "Unavailable".to_owned(),
                 |p| format!("{} · {}", routing::route_label(p.class), p.model),
             );
-            section = section.child(format!("Preview: {route}. {}", selection.reason));
+            section = section.child(format!("Auto preview: {route}. {}", selection.reason));
         }
         section.child(self.inventory(SetupRole::Chat, theme, cx))
     }

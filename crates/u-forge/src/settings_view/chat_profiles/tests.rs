@@ -876,7 +876,7 @@ fn policy_save_coalesces_across_cancel_second_save_and_reopen(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn mode_only_save_applies_setup_pin_after_the_active_turn(cx: &mut TestAppContext) {
+fn saver_applies_its_own_choice_after_the_active_turn(cx: &mut TestAppContext) {
     use serde_json::json;
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("u-forge.toml");
@@ -903,6 +903,7 @@ llamacpp_device = 'disabled'
     )
     .unwrap();
     let (app, settings, cx) = open_with_connection(cx, server.management_connection(), &path);
+    app.update(cx, |a, _| a.state.schema_loaded = true); // Keep Setup from opening the world wizard.
     let (setup, panel, rt) = app.read_with(cx, |a, _| {
         (
             a.setup_panel.clone(),
@@ -937,8 +938,15 @@ llamacpp_device = 'disabled'
         .recv_timeout(std::time::Duration::from_secs(3))
         .unwrap();
     assert_eq!(held.request["model"], "A-GGUF");
+    // Do not pump GPUI's test scheduler while the Tokio turn is held.
     settings.update(cx, |s, cx| {
-        s.draft.chat.routing_preference = Some(PowerSaver);
+        s.switch_profile(PowerSaver, cx);
+        assert!(s.draft.chat.cpu.model.is_none());
+        let mut pair = s.draft.backend_profiles();
+        pair.power_saver
+            .chat
+            .select(staged.backend_profiles().performance.chat.selection());
+        s.draft = pair.project(&s.draft);
         s.rebuild_chat_choices();
         s.mark_dirty(cx);
         cx.emit(SettingsSaveRequested);

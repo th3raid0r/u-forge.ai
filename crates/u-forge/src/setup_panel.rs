@@ -309,6 +309,21 @@ impl SetupRoles {
         }
     }
 
+    // Manual Setup installs the bootstrap components only for Auto lanes.
+    // Exact retrieval choices have independent row actions and managed
+    // acquisition; installing an unrelated default is never a substitute.
+    pub(crate) fn includes_default(self, config: &AppConfig, role: SetupRole, hq: bool) -> bool {
+        self.includes(role, hq)
+            && match role {
+                SetupRole::StandardEmbedding | SetupRole::NpuEmbedding => {
+                    config.selections.standard.is_none()
+                }
+                SetupRole::HighQualityEmbedding => config.selections.high_quality.is_none(),
+                SetupRole::Reranking => config.selections.reranking.is_none(),
+                SetupRole::Chat => false,
+            }
+    }
+
     pub(crate) fn validate_hq_request(self, requested: bool) -> Result<(), &'static str> {
         if requested && !self.configured_hq {
             return Err(
@@ -643,6 +658,23 @@ impl SetupPanel {
         self.refresh_chat_choice();
     }
 
+    // A legacy Auto model-only constraint may have a fallback. Never
+    // describe a different model or device as an exact selection's route.
+    fn matches_chat_target(
+        &self,
+        profile: &u_forge_core::lemonade::chat_selection::ChatProfile,
+    ) -> bool {
+        let chat = &self.config.chat;
+        chat.preferred_device == ChatDevice::Auto
+            || chat
+                .active_device_config()
+                .model
+                .as_ref()
+                .is_none_or(|model| {
+                    *model == profile.model && profile.device() == chat.preferred_device
+                })
+    }
+
     fn refresh_chat_choice(&mut self) {
         use u_forge_core::lemonade::chat_selection::ChatProfiles;
         let chat = &self.config.chat;
@@ -651,7 +683,7 @@ impl SetupPanel {
         let mode = chat.mode();
         let profiles = ChatProfiles::from_catalog(&self.catalog, &self.config);
         let selection = profiles.resolve(mode, chat);
-        let eligible = selection.profile;
+        let eligible = selection.profile.filter(|p| self.matches_chat_target(p));
         self.resolved_chat = eligible.cloned();
         // A different available fallback can run without changing the
         // profile. Never turn it into consent to provision over a pin.
@@ -814,7 +846,11 @@ impl SetupPanel {
             );
             if self.catalog.topology().inventory_status()
                 != u_forge_core::lemonade::topology::InventoryStatus::Reported
-                || current.resolve(mode, &self.config.chat).profile != self.resolved_chat.as_ref()
+                || current
+                    .resolve(mode, &self.config.chat)
+                    .profile
+                    .filter(|p| self.matches_chat_target(p))
+                    != self.resolved_chat.as_ref()
             {
                 return Err("Chat choices changed or expired. Recheck before saving Setup.".into());
             }
@@ -1099,7 +1135,7 @@ fn component_rows(
 ) -> Vec<ComponentRow> {
     initial_setup_components()
         .into_iter()
-        .filter(|component| roles.includes(component.role, high_quality_embedding))
+        .filter(|component| roles.includes_default(config, component.role, high_quality_embedding))
         .map(|component| {
             let state = component_state(catalog, &component);
             let backend = component_backend(&component, config, catalog);
@@ -1549,7 +1585,7 @@ mod tests {
     }
 
     #[test]
-    fn setup_explains_cpu_fallback_until_flm_chat_weights_are_ready() {
+    fn setup_waits_for_exact_flm_weights_even_when_cpu_chat_is_ready() {
         use u_forge_core::lemonade::InstalledBackend;
         let mut flm = chat_model("gemma4-it-e4b-FLM", &[], false);
         flm.recipe = "flm".into();
@@ -1578,10 +1614,8 @@ mod tests {
         config.embedding.standard.npu_enabled = false;
         let mut panel = SetupPanel::new(LemonadeOwnership::Embedded, &catalog, &config);
         assert!(!panel.is_complete());
-        assert_eq!(
-            panel.resolved_chat.as_ref().unwrap().device(),
-            ChatDevice::Cpu
-        );
+        assert!(panel.resolved_chat.is_none());
+        assert_eq!(panel.selected_model().unwrap().id, "gemma4-it-e4b-FLM");
         assert!(
             panel
                 .chat_diagnostic

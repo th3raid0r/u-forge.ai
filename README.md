@@ -125,19 +125,21 @@ change when it is ready.
 ### Choose a chat model
 
 Open **File → Backend Settings…** or click the Assistant’s model name for
-model choices, service status and downloads. One profile governs Assistant
-chat and tools, indexing, search and reranking:
+model choices, service status and downloads. Edit two independent profiles
+for Assistant chat and tools, indexing, search and reranking:
 
 - **Performance** (default) prefers compatible GPU, then NPU, then CPU.
-- **Power saver** prefers NPU, then CPU. It defers GPU-only work, including
-  HQ queries and reranking. These are preferences, not power measurements.
+- **Power saver** prefers NPU, then CPU in Auto. Selecting a specific GPU
+  target shows a power warning. Gufo needs both a compatible GPU and XDNA.
 
-Choose a model directly to pin it to its displayed device. **Auto** clears
-the GPU pin but keeps CPU and NPU pins. Changing mode does not clear pins.
-Compare the current session with the saved choice and selection preview.
-**Refresh** checks chat choices without installing or switching models.
+Switch between profiles to edit both before saving. **Save** writes both
+and applies only the one in view. **Discard** restores both and their saved
+mode. Switching drafts alone never changes the session or starts downloads.
+Choose a model and device in its row, or **Auto** to clear the override.
+Enablement is separate. Missing saved choices stay visible until replaced or
+rediscovered. **Refresh** checks choices without installing anything.
 
-Use the download arrow beside a muted model to cache it without selecting,
+Use a row’s download arrow to cache the model without selecting,
 saving or activating it. A check means downloaded, not necessarily runnable.
 **Recheck** refreshes service inventory and jobs. Install missing engines
 inline under **Engines**. External changes require confirmation.

@@ -449,10 +449,10 @@ impl SetupPanel {
                     section.child(div().text_color(theme.colors.warning).child(error.clone()));
             }
         }
-        let button = Button::new("provision-profile", "Save & install profile")
+        let button = Button::new("provision-profile", "Save & install chat + Auto components")
             .disabled(self.busy)
             .tooltip(
-                "Install the selected engines and models. Restart to activate the saved profile.",
+                "Restart to activate. For explicit retrieval models use their download buttons or managed Save.",
             )
             .on_click(move |_, _, cx| provision.update(cx, |p, cx| p.request_setup(cx)));
         section

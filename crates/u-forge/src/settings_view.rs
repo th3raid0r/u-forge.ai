@@ -773,6 +773,7 @@ impl Render for SettingsView {
             .flex_col()
             .gap(px(theme.metrics.space_3))
             .child(div().text_size(theme.typography.body).child("Assistant"))
+            .child("Restart to apply prompt and agent limits.")
             .child(
                 div()
                     .text_color(theme.colors.text_muted)
