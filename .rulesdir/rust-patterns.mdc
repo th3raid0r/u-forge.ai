@@ -102,10 +102,11 @@ Always use `params![]` for parameterised inserts.
   `INSERT OR REPLACE` here would change the rowid and silently break FTS and
   vector index lookups.
 - **`schema_metadata` dimension guard** — opening storage records the
-  configured embedding dimensions on first use and returns
-  `EmbeddingDimensionMismatch` if either lane differs from its stored width.
-  A change in dimensions requires rebuilding the database. Equal widths do not
-  establish model compatibility; semantic search checks the typed lane identity.
+  configured dimensions on first use. Vector access checks the persisted width
+  in its SQLite snapshot and returns `EmbeddingDimensionMismatch` on drift;
+  graph and lexical access remain available. Only explicit repair can replace
+  a wrong-width lane. Equal widths do not establish model compatibility;
+  semantic search checks the typed lane identity.
 - **`ON DELETE CASCADE` on `edges` and `chunks`** — node deletion becomes a
   single statement; the DB removes dependents. O(log N), not O(N).
 - **Edge uniqueness: `UNIQUE(source_id, target_id, edge_type)`** — replaces the

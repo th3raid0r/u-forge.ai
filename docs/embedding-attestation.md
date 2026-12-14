@@ -22,11 +22,29 @@ recheck generation, IDs and input text and publish with the cancellation
 permit. All inputs and results must fit in memory, and SQLite needs room
 for the transaction. A failed or interrupted sweep retries on a later
 activation; it never clears lore, FTS or HQ. Other unknown or incompatible
-models, width changes and broad repair remain outside this policy (#129/#130).
+models and width changes require explicit repair.
 
 The [#208 live check](https://github.com/th3raid0r/u-forge.ai/issues/208)
 compares FLM, Vulkan and CPU on a disposable 24-pair corpus. This is evidence
 for the approved pair, not bitwise equivalence or a general transfer rule.
+
+## Explicit index repair
+
+1. Before replacing an index, make an [offline checkpoint](graph-checkpoint.md).
+   To reuse an existing verified space, restore the matching settings and
+   model instead. A changed storage width takes effect after restart.
+2. In ordinary Settings, save the intended model and wait for activation.
+   Choose **Rebuild standard semantic index** or **Rebuild HQ semantic index**.
+   A blocked lane can probe the selected model without enabling search or
+   sending campaign text. HQ requires a compatible, complete standard index.
+3. Check the displayed target and width. Cancel to leave the lane unchanged.
+   Confirm to embed all current chunks, including authored notes. Inputs and
+   results must fit in memory; SQLite needs space for the transaction.
+4. Until publication, keyword search and graph edits remain available. A
+   conflicting edit, changed profile, interruption or inference failure can
+   stop repair. Finish pending indexing and confirm again to retry. There is
+   no automatic retry of a manual replacement. After commit, ordinary model
+   activation checks the new index before using it.
 
 ## Owned Lemonade embedding attestation
 

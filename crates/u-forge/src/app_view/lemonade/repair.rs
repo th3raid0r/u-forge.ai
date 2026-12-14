@@ -90,6 +90,73 @@ impl Probe {
     }
 }
 
+#[cfg(test)]
+#[tokio::test]
+async fn blocked_startup_reaches_verified_repair_only_through_explicit_probe() -> Result<()> {
+    use u_forge_core::{ChunkType, EmbeddingSpace, LlamaCppDevice, ObjectBuilder};
+    let dir = tempfile::tempdir()?;
+    let mut config = AppConfig::default();
+    config.storage.db_path = dir.path().into();
+    config.storage.embedding_dimensions = 2;
+    config.embedding.standard.llamacpp_device = LlamaCppDevice::Cpu;
+    let original = KnowledgeGraph::with_storage_config(&config.storage)?;
+    let node = ObjectBuilder::location("Terminus".into()).add_to_graph(&original)?;
+    let note = original.add_text_chunk(node, "Independent prose".into(), ChunkType::UserNote)?[0];
+    let old = EmbeddingSpace {
+        model: "retired".into(),
+        checkpoint_revision: "original".into(),
+        preprocessing: "literal".into(),
+        output_transform: "cosine".into(),
+        implementation: "fixture".into(),
+        dimensions: 2,
+    };
+    original.upsert_chunk_embedding(&old, note, &[1., 0.])?;
+    config.storage.embedding_dimensions = 768;
+    let graph = Arc::new(KnowledgeGraph::with_storage_config(&config.storage)?);
+    let config = Arc::new(config);
+    let server = crate::startup_tests::FakeLemonade::configured();
+    super::startup_selection_tests::embedding_probe(&server, "ggml-org/embeddinggemma-300M-GGUF");
+    let connection = server.connection();
+    let catalog = LemonadeServerCatalog::discover_with_connection(connection.clone()).await?;
+    let activate = || {
+        activate_lemonade_capabilities(
+            prepare_lemonade_chat(connection.clone(), &catalog, &config),
+            catalog.clone(),
+            config.clone(),
+            &graph,
+            StartupTimeline::default(),
+        )
+    };
+    let startup = activate().await?;
+    assert!(!startup.queue.has_embedding());
+    assert_eq!(server.request_count("/v1/embeddings"), 0);
+    let probe = Probe {
+        graph: graph.clone(),
+        config: config.clone(),
+        connection: connection.clone(),
+        catalog: catalog.clone(),
+        standard: Some(startup.queue),
+        hq: None,
+    };
+    let (repair, label) = probe.prepare(EmbeddingTarget::Standard).await?;
+    assert!(label.contains("768 dimensions"));
+    assert_eq!(server.request_count("/v1/embeddings"), 1);
+    original.check_embedding_space(EmbeddingTarget::Standard, &old)?;
+    assert_eq!(repair.execute(CancellationToken::new()).await?.stored, 1);
+    let resumed = activate().await?;
+    let space = resumed
+        .queue
+        .embedding_space()
+        .context("missing repaired queue")?;
+    let reopened = KnowledgeGraph::with_storage_config(&config.storage)?;
+    assert_eq!(
+        reopened.search_chunks_semantic(space, &[0.5; 768], 1)?[0].0,
+        note
+    );
+    assert_eq!(reopened.search_chunks_fts("Independent", 1)?[0].0, note);
+    Ok(())
+}
+
 impl AppView {
     pub(in crate::app_view) fn request_rebuild_embedding_index(
         &mut self,

@@ -20,6 +20,8 @@ pub(crate) struct EmbeddingLaneAccess {
     pub(super) lane: VectorLane,
     pub(super) space: EmbeddingSpace,
     generation: Option<String>,
+    // HQ work relies on the baseline even when repair preserves its own rows.
+    standard_generation: Option<String>,
 }
 
 /// Missing rows are lane-specific. A repeat must not submit or overwrite a
@@ -230,7 +232,20 @@ impl KnowledgeGraphStorage {
             lane,
             space: space.clone(),
             generation,
+            standard_generation: self.standard_generation_for(conn, lane)?,
         })
+    }
+
+    fn standard_generation_for(
+        &self,
+        conn: &Connection,
+        lane: VectorLane,
+    ) -> Result<Option<String>> {
+        if lane == VectorLane::Standard {
+            return Ok(None);
+        }
+        let standard = self.vector_lane(VectorLane::Standard);
+        standard.metadata(conn, standard.generation_key)
     }
 
     /// An HQ identity cannot make an incompatible standard lane eligible.
@@ -351,6 +366,7 @@ impl KnowledgeGraphStorage {
             lane,
             space,
             generation,
+            standard_generation: None,
         })
     }
 
@@ -374,7 +390,9 @@ impl KnowledgeGraphStorage {
         access: &EmbeddingLaneAccess,
     ) -> Result<bool> {
         let descriptor = self.vector_lane(access.lane);
-        if descriptor.metadata(conn, descriptor.generation_key)? != access.generation {
+        if descriptor.metadata(conn, descriptor.generation_key)? != access.generation
+            || self.standard_generation_for(conn, access.lane)? != access.standard_generation
+        {
             return Err(EmbeddingLaneChanged {
                 lane: descriptor.diagnostic_label,
             }
@@ -686,6 +704,40 @@ mod tests {
                 );
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn hq_repair_and_inflight_reads_depend_on_current_complete_standard() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let storage = open(dir.path());
+        let peer = open(dir.path());
+        let chunk = insert_chunk(&storage);
+        let target = EmbeddingTarget::HighQuality;
+        let old = EmbeddingSpace::fixture("old", 2);
+        let new = EmbeddingSpace::fixture("new", 2);
+        let prepare = || storage.prepare_rebuild(storage.repair_guard(target, &new, &old)?);
+        assert!(prepare().is_err());
+        storage.upsert_chunk_embedding(&old, chunk, VECTOR)?;
+        storage.upsert_chunk_embedding_hq(&old, chunk, VECTOR)?;
+        let read = storage.prepare_embedding_lane(target, &old)?;
+        let stale = prepare()?;
+        // Same identity and complete coverage after the swap, but a newer generation.
+        let baseline = peer.prepare_rebuild(peer.repair_guard(TARGET, &old, &old)?)?;
+        let token = CancellationToken::new();
+        peer.publish_rebuild(baseline, vec![OTHER_VECTOR.to_vec()], &token)?;
+        assert!(storage.search_embedding_lane(&read, VECTOR, 1).is_err());
+        assert!(
+            storage
+                .publish_rebuild(stale, vec![OTHER_VECTOR.to_vec()], &token)
+                .is_err()
+        );
+        assert!(storage.search_chunks_semantic_hq(&old, VECTOR, 1)?[0].3 < 1e-6);
+        let missing = insert_chunk(&peer);
+        assert!(prepare().is_err());
+        peer.upsert_chunk_embedding(&old, missing, VECTOR)?;
+        storage.publish_rebuild(prepare()?, vec![OTHER_VECTOR.to_vec(); 2], &token)?;
+        assert_eq!(peer.search_chunks_semantic_hq(&new, VECTOR, 2)?.len(), 2);
         Ok(())
     }
 
@@ -1036,6 +1088,23 @@ mod tests {
                 descriptor.metadata(&conn, descriptor.space_key).unwrap(),
                 expected
             );
+            drop(conn);
+            assert!(storage.prepare_standard_rebuild().is_err());
+            let guard = storage.repair_guard(TARGET, &space, &space).unwrap();
+            let snapshot = storage.prepare_rebuild(guard).unwrap();
+            storage
+                .publish_rebuild(
+                    snapshot,
+                    vec![OTHER_VECTOR.to_vec()],
+                    &CancellationToken::new(),
+                )
+                .unwrap();
+            let repaired = open(dir.path());
+            let hits = repaired
+                .search_chunks_semantic(&space, OTHER_VECTOR, 1)
+                .unwrap();
+            assert_eq!(hits[0].0, chunk);
+            assert!(hits[0].3 < 1e-6);
         }
     }
 }
