@@ -51,6 +51,11 @@ mod routing_tests;
 
 #[path = "config/backend.rs"]
 mod backend;
+#[path = "config/backend_file.rs"]
+mod backend_file;
+#[cfg(test)]
+#[path = "config/backend_tests.rs"]
+mod backend_tests;
 pub use backend::{
     BackendChat, BackendProfile, BackendProfiles, BackendSelections, ExactSelection,
     ExecutionTarget,
@@ -270,6 +275,35 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     std::fs::write(&temp, bytes)?;
     std::fs::rename(&temp, path)?;
     Ok(())
+}
+
+/// Only synchronize omissions inside a strictly decoded, fully owned profile.
+fn merge_item(target: &mut toml_edit::Item, source: &toml_edit::Item, sync: bool) {
+    if let (Some(table), Some(desired)) = (target.as_table_like_mut(), source.as_table_like()) {
+        if sync {
+            let removed: Vec<_> = table
+                .iter()
+                .filter(|(key, _)| !desired.contains_key(key))
+                .map(|(key, _)| key.to_owned())
+                .collect();
+            for key in removed {
+                table.remove(&key);
+            }
+        }
+        for (key, value) in desired.iter() {
+            if let Some(item) = table.get_mut(key) {
+                merge_item(item, value, sync);
+            } else {
+                table.insert(key, value.clone());
+            }
+        }
+        return;
+    }
+    let decor = target.as_value().map(|value| value.decor().clone());
+    *target = source.clone();
+    if let (Some(decor), Some(value)) = (decor, target.as_value_mut()) {
+        *value.decor_mut() = decor;
+    }
 }
 
 /// Lemonade Server runtime settings managed by u-forge for its owned server.
@@ -1287,7 +1321,15 @@ impl AppConfig {
         if let Some(chat) = current.get_mut("chat").and_then(toml::Value::as_table_mut) {
             chat.remove("route_retrieval");
         }
+        let pair = current
+            .as_table_mut()
+            .and_then(|root| root.remove("backend"));
         let mut config: Self = current.try_into()?;
+        if let Some(pair) = pair {
+            backend_file::reject_mixed_profile(&document)?;
+            let profiles: BackendProfiles = pair.try_into()?;
+            return Ok(profiles.project(&config));
+        }
         if !config.lemonade.hardware_profile_initialized {
             let factory: toml::Value =
                 toml::from_str(include_str!("../../../defaults/config/u-forge.toml"))?;
@@ -1427,6 +1469,7 @@ impl AppConfig {
             matches!(
                 key,
                 "manual_routing_preference"
+                    | "backend"
                     | "chat"
                     | "embedding"
                     | "reranking"
@@ -1443,28 +1486,8 @@ impl AppConfig {
         };
         if disk.manual_routing_preference != self.manual_routing_preference
             || disk.chat.routing_preference != self.chat.routing_preference
-            || disk.models.load_params != self.models.load_params
-            || disk.lemonade.max_loaded_models != self.lemonade.max_loaded_models
-            || disk.embedding.native_cpu_standard_model != self.embedding.native_cpu_standard_model
-            || disk.models.embedding_model_preferences != self.models.embedding_model_preferences
-            || disk.models.high_quality_embedding_models
-                != self.models.high_quality_embedding_models
-            || disk.models.reranker_model_preferences != self.models.reranker_model_preferences
-            || disk.embedding.npu_weight != self.embedding.npu_weight
-            || disk.embedding.gpu_weight != self.embedding.gpu_weight
-            || disk.embedding.cpu_weight != self.embedding.cpu_weight
-            || disk.chat.preferred_device != self.chat.preferred_device
-            || disk.chat.gpu.model != self.chat.gpu.model
-            || disk.chat.cpu.model != self.chat.cpu.model
-            || disk.chat.npu.model != self.chat.npu.model
-            || disk.chat.reasoning_control != self.chat.reasoning_control
-            || disk.embedding.high_quality_embedding != self.embedding.high_quality_embedding
-            || disk.embedding.standard != self.embedding.standard
-            || disk.embedding.high_quality != self.embedding.high_quality
-            || disk.chat.rerank != self.chat.rerank
-            || disk.reranking != self.reranking
-            || disk.models.default_gpu_runtime != self.models.default_gpu_runtime
-            || disk.models.llm_model_preferences != self.models.llm_model_preferences
+            || disk.inactive_backend != self.inactive_backend
+            || BackendProfile::capture(&disk) != BackendProfile::capture(self)
             || disk.lemonade.hardware_profile_initialized
                 != self.lemonade.hardware_profile_initialized
         {
@@ -1496,6 +1519,18 @@ impl AppConfig {
             text.parse::<DocumentMut>()?
         };
         self.check_inference_baseline(&path, &document)?;
+        if self.inactive_backend.is_some() {
+            let mut next = self.clone();
+            next.embedding.high_quality_embedding = high_quality_embedding;
+            next.chat.preferred_device = preferred_device;
+            next.chat.reasoning_control = reasoning_control;
+            if let Some(pin) = chat_pin {
+                next.chat.active_device_config_mut().model = Some(pin.to_owned());
+            }
+            self.patch_profiles(&mut document, &next.backend_profiles())?;
+            atomic_write(&path, document.to_string().as_bytes())?;
+            return Ok(path);
+        }
         for section in ["embedding", "chat"] {
             if document.get(section).is_none() {
                 document[section] = Item::Table(Table::new());
@@ -1587,12 +1622,24 @@ impl AppConfig {
         } else {
             text.parse::<DocumentMut>()?
         };
-        if document.get("chat").is_none_or(|item| !item.is_table()) {
+        let paired = self.inactive_backend.is_some() || document.contains_key("backend");
+        if paired {
+            self.check_inference_baseline(&path, &document)?;
+            let mut profiles = self.backend_profiles();
+            profiles.get_mut(profiles.active).chat.rerank = rerank;
+            self.patch_profiles(&mut document, &profiles)?;
+        }
+        if !document.contains_key("chat") {
             document["chat"] = Item::Table(Table::new());
         }
-        document["chat"]["fts_limit"] = value(fts_limit as i64);
-        document["chat"]["semantic_limit"] = value(semantic_limit as i64);
-        document["chat"]["rerank"] = value(rerank);
+        let chat = document["chat"]
+            .as_table_like_mut()
+            .context("invalid chat section")?;
+        chat.insert("fts_limit", value(fts_limit as i64));
+        chat.insert("semantic_limit", value(semantic_limit as i64));
+        if !paired {
+            chat.insert("rerank", value(rerank));
+        }
 
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -1611,27 +1658,6 @@ impl AppConfig {
     /// flattening the file into a generated configuration dump.
     pub fn persist_settings(&self, settings: &AppConfig) -> Result<PathBuf> {
         use toml_edit::{DocumentMut, Item};
-
-        fn merge_item(target: &mut Item, source: &Item) {
-            if let (Some(target_table), Some(source_table)) =
-                (target.as_table_mut(), source.as_table())
-            {
-                for (key, source_value) in source_table.iter() {
-                    if let Some(target_value) = target_table.get_mut(key) {
-                        merge_item(target_value, source_value);
-                    } else {
-                        target_table.insert(key, source_value.clone());
-                    }
-                }
-                return;
-            }
-
-            let decor = target.as_value().map(|value| value.decor().clone());
-            *target = source.clone();
-            if let (Some(decor), Some(value)) = (decor, target.as_value_mut()) {
-                *value.decor_mut() = decor;
-            }
-        }
 
         let path = self
             .source_path
@@ -1669,7 +1695,14 @@ impl AppConfig {
             }
         }
         let serialized = toml::to_string(settings)?;
-        let desired = serialized.parse::<DocumentMut>()?;
+        let mut desired = serialized.parse::<DocumentMut>()?;
+        if self.inactive_backend.is_some() || settings.inactive_backend.is_some() {
+            if self.inactive_backend.is_some() && self.chat.mode() != settings.chat.mode() {
+                bail!("Switch paired modes with persist_backend_profiles to keep both drafts.");
+            }
+            backend_file::take_backend(&mut desired);
+            self.patch_profiles(&mut document, &settings.backend_profiles())?;
+        }
         for section in [
             "lemonade",
             "embedding",
@@ -1682,7 +1715,7 @@ impl AppConfig {
         ] {
             if let Some(source) = desired.get(section) {
                 if let Some(target) = document.get_mut(section) {
-                    merge_item(target, source);
+                    merge_item(target, source, false);
                 } else {
                     document[section] = source.clone();
                 }
