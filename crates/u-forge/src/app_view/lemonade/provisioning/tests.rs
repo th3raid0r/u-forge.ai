@@ -237,6 +237,33 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn recover_running_job_then_replace_only_evicted_weights() {
+    let f = Fixture::new(LemonadeOwnership::Embedded).await;
+    let id = format!("model:{MODEL}");
+    {
+        let mut s = f.state.lock();
+        s.backend = "installed";
+        s.job = Some(json!({"id":id,"status":"downloading","running":true}));
+    }
+    let mut session = f.session().await.unwrap();
+    let recover = session.prepare_job(&id, false);
+    let finish = async {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let mut s = f.state.lock();
+        s.downloaded = true;
+        s.job = Some(json!({"id":id,"status":"completed","running":false}));
+    };
+    assert!(!tokio::join!(recover, finish).0.unwrap());
+    assert!(session.catalog.models[0].downloaded);
+    drop(session);
+    assert!(f.paths().is_empty());
+    f.state.lock().downloaded = false;
+    let (one, two) = tokio::join!(f.provision(), f.provision());
+    assert_ne!(one.unwrap(), two.unwrap());
+    assert_eq!(f.paths(), ["/v1/downloads/control", "/v1/pull"]);
+}
+
+#[tokio::test]
 async fn recheck_install_and_pull_only_when_still_missing() {
     for cached in [false, true] {
         let f = Fixture::new(LemonadeOwnership::Embedded).await;

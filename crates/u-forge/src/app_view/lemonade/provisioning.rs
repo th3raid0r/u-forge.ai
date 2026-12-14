@@ -1,4 +1,4 @@
-//! One user-requested management operation. The lock covers discovery through
+//! One explicit or managed operation. The lock covers discovery through
 //! terminal progress and rediscovery, including retries from the downloads UI.
 
 use super::*;
@@ -49,37 +49,50 @@ impl SetupSession {
         Ok(catalog)
     }
 
-    // Jobs outlive their SSE subscriptions. Never start a second job just
-    // because the local observer stopped. Only an explicit Retry may remove
-    // a matching, stopped job; Remove against a running job would cancel it.
-    async fn prepare_job(&self, id: &str, retry: bool) -> Result<()> {
-        let jobs = self.manager.downloads().await?;
-        let jobs = crate::setup_panel::parse_download_jobs(&jobs)?;
-        let job = jobs.iter().find(|job| job.id == id);
-        let Some(job) = job else {
+    // An observer can be lost while the server still owns the download.
+    // Join a running job by observing its durable record, never POST twice.
+    // Return false when the caller must verify a recovered result instead.
+    async fn prepare_job(&mut self, id: &str, retry: bool) -> Result<bool> {
+        let mut joined = false;
+        for _ in 0..3600 {
+            let jobs = crate::setup_panel::parse_download_jobs(&self.manager.downloads().await?)?;
+            let job = jobs.iter().find(|job| job.id == id);
+            let Some(job) = job else {
+                ensure!(!retry, "Job {id} no longer exists; recheck Downloads");
+                if joined {
+                    self.catalog = Self::discover(&self.connection).await?;
+                }
+                return Ok(!joined);
+            };
+            let owned = self.connection.ownership() == LemonadeOwnership::Embedded;
+            if owned && !retry && job.allows(DownloadAction::Pause) {
+                joined = true;
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                continue;
+            }
+            let completed = owned && !retry && job.allows(DownloadAction::Remove);
+            if completed && joined {
+                self.catalog = Self::discover(&self.connection).await?;
+                return Ok(false);
+            }
+            // A completed record can outlive evicted weights. The caller
+            // observed a missing target under the lock. Preserve stopped
+            // failures and user pauses until an explicit Retry.
             ensure!(
-                !retry,
-                "Job {id} no longer exists; recheck before starting a new job"
+                completed || (retry && job.retryable()),
+                "Job {id} already exists; recheck its status or retry it from Downloads"
             );
-            return Ok(());
-        };
-        ensure!(
-            retry,
-            "Job {id} already exists; recheck its status or retry it from Downloads"
-        );
-        ensure!(
-            job.retryable(),
-            "Job {id} is not stopped and retryable; recheck Downloads"
-        );
-        let removed = self
-            .manager
-            .control_download(id, DownloadAction::Remove, self.confirmed)
-            .await?;
-        ensure!(
-            removed["status"] == "ok" && removed["missing"] != true,
-            "Job {id} changed during retry; recheck Downloads"
-        );
-        Ok(())
+            let removed = self
+                .manager
+                .control_download(id, DownloadAction::Remove, self.confirmed)
+                .await?;
+            ensure!(
+                removed["status"] == "ok" && removed["missing"] != true,
+                "Job {id} changed during retry; recheck Downloads"
+            );
+            return Ok(true);
+        }
+        bail!("Job {id} still running; recheck Downloads")
     }
 
     pub(super) async fn ensure_backend(
@@ -118,8 +131,16 @@ impl SetupSession {
         if !choice.needs_install() {
             return Ok(false);
         }
-        self.prepare_job(&format!("backend:{recipe}:{}", choice.backend), retry)
-            .await?;
+        if !self
+            .prepare_job(&format!("backend:{recipe}:{}", choice.backend), retry)
+            .await?
+        {
+            ensure!(
+                self.catalog.has_ready_backend(recipe, &choice.backend),
+                "Recovered backend is unavailable; recheck Downloads"
+            );
+            return Ok(false);
+        }
         let stream = self
             .manager
             .install_backend_stream(recipe, &choice.backend, self.confirmed)
@@ -169,7 +190,9 @@ impl SetupSession {
         embedding: Option<bool>,
         retry: bool,
     ) -> Result<()> {
-        self.prepare_job(&format!("model:{model}"), retry).await?;
+        if !self.prepare_job(&format!("model:{model}"), retry).await? {
+            return Ok(());
+        }
         self.start_pull(model, checkpoint, recipe, embedding).await
     }
 
@@ -231,13 +254,14 @@ impl SetupSession {
             SetupComponentState::NeedsDownload => {
                 // Built-ins are pulled by name, not re-registered. Recheck
                 // after waiting for jobs and before sending that name.
-                self.prepare_job(&format!("model:{id}"), false).await?;
+                let start = self.prepare_job(&format!("model:{id}"), false).await?;
                 self.catalog = Self::discover(&self.connection).await?;
                 let backend = self.chat_backend(target, device, config)?;
                 ensure!(!backend.needs_install(), "Backend changed. Recheck Setup.");
                 if chat_component_state(&self.catalog, id) == SetupComponentState::Ready {
                     return Ok(false);
                 }
+                ensure!(start, "Recovered model is unavailable; recheck Downloads");
                 self.start_pull(id, None, None, None).await?;
                 target.validate(&self.catalog)?;
                 ensure!(
