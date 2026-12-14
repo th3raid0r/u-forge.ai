@@ -97,23 +97,37 @@ fn desktop(mode: &str) {
         let panel = view.read_with(&cx, |view, _| view.chat_panel.clone());
         // The helper drives the ordinary input field and do_send. Complete a
         // direct turn so the second submission cannot be rejected as busy.
-        let run = panel.update(&mut cx, |panel, cx| {
-            panel.send_cpu_test_message("before", cx)
+        // Evict the active registration. The turn is now asynchronous even
+        // before dispatch. Join the actual producer on its first notification
+        // before GPUI polls its observer on the deterministic dispatcher.
+        fs::write("evicted", "").unwrap();
+        let (done, completed) = std::sync::mpsc::channel();
+        let observer = view.update(&mut cx, |_, cx| {
+            cx.observe(&panel, move |_, panel, cx| {
+                if let Some(run) = panel.read(cx).test_completion() {
+                    runtime.block_on(async {
+                        tokio::time::timeout(Duration::from_secs(5), run)
+                            .await
+                            .unwrap()
+                            .unwrap();
+                    });
+                    done.send(()).unwrap();
+                }
+            })
         });
-        runtime.block_on(async {
-            tokio::time::timeout(Duration::from_secs(5), run)
-                .await
-                .unwrap()
-                .unwrap();
-        });
+        panel.update(&mut cx, |panel, cx| panel.queue_startup_turn(cx));
         cx.run_until_parked();
+        completed.try_recv().expect("managed turn did not complete");
+        drop(observer);
+        assert!(Path::new("pulled").exists());
+        assert!(Path::new("sent").exists());
         assert!(!panel.read_with(&cx, |panel, _| panel.has_active_run()));
 
         let (submit, input) = tokio::sync::oneshot::channel();
         cx.spawn(move |mut cx| async move {
             input.await.unwrap();
             panel.update(&mut cx, |panel, cx| {
-                drop(panel.send_cpu_test_message("during", cx));
+                panel.queue_startup_turn(cx);
                 fs::write("accepted", "").unwrap();
             });
         })
@@ -188,6 +202,8 @@ fn router(port: u16) {
         let chat = path == "/v1/chat/completions";
         let body = if chat {
             assert_eq!(method, "POST");
+            assert!(Path::new("pulled").exists());
+            fs::File::create_new("sent").unwrap();
             let chunk = |content: &str, finish: Option<&str>| {
                 serde_json::json!({
                     "id": "chatcmpl-before", "object": "chat.completion.chunk", "model": MODEL,
@@ -220,11 +236,22 @@ fn router(port: u16) {
             model(MODEL, "llamacpp", &["chat"], MODEL).to_string()
         } else if with_chat && path.starts_with("/v1/models") {
             // Ordinary direct chat, without Rig tool calling.
-            serde_json::json!({"data": [model(MODEL, "llamacpp", &["chat"], MODEL)]}).to_string()
+            let mut row = model(MODEL, "llamacpp", &["chat"], MODEL);
+            row["downloaded"] = (!Path::new("evicted").exists()).into();
+            serde_json::json!({"data": [row]}).to_string()
+        } else if with_chat && path == "/v1/pull" {
+            let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            if request["model_name"] == MODEL {
+                fs::remove_file("evicted").unwrap();
+                fs::File::create_new("pulled").unwrap();
+                "event: complete\ndata: {}\n\n".into()
+            } else {
+                "event: error\ndata: {}\n\n".into()
+            }
         } else {
             response_body(with_chat, method, path)
         };
-        let content_type = if chat {
+        let content_type = if chat || path == "/v1/pull" {
             "text/event-stream"
         } else {
             "application/json"

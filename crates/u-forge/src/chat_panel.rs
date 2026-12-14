@@ -1123,6 +1123,10 @@ mod tests {
     use super::*;
 
     impl ChatPanel {
+        pub(crate) fn test_completion(&self) -> Option<ChatRunCompletion> {
+            self.stream_completion.clone()
+        }
+
         pub(crate) fn queue_startup_turn(&mut self, cx: &mut Context<Self>) {
             self.input_field
                 .update(cx, |field, cx| field.set_content("Hello", cx));
