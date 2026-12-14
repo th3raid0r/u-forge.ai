@@ -54,8 +54,15 @@ This contract does not replace the stricter staged native CPU protocols.
   A possibly sent exchange lost to a disconnect, timeout or ambiguous response
   is not complete. Drain under the claim on logical cancellation and leave
   unresolved uncertainty fenced; another queue or a health read cannot clear it.
-- A 32-text batch, a tail and its singleton fallback are all bulk. Backoff
-  holds no execution grant. Never give a retry or a candidate its own allowance
+- A full batch, a tail and each fallback singleton are all bulk. If a decoded
+  array has the wrong count or indices, release execution before fallback.
+  Each singleton waits for a fresh bulk grant, so waiting generation can enter
+  before the first singleton and between later ones. Recheck the live profile,
+  embedding space and local registration under each grant. The original alias
+  target constrains the result but cannot prove current residency. Keep one
+  demand permit, job and provider-attempt measurement; assemble in input order
+  and publish nothing on cancellation or failure. Backoff holds no execution
+  grant. Never give a retry or a candidate its own allowance
   to interrupt a stream. Independent queries and unbound tool searches get no
   speculative overlap and no right to borrow a paused chat reservation. Limit
   admission wait and preserve lexical/RRF results on unavailable stages.

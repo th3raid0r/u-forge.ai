@@ -574,12 +574,112 @@ mod tests {
         assert!(order_batch_response(vec![item(0, 10.0), item(2, 20.0)], 2).is_none());
     }
 
+    async fn next_embedding(
+        listener: &tokio::net::TcpListener,
+    ) -> (tokio::net::TcpStream, serde_json::Value) {
+        use crate::lemonade::model_fixture;
+        use serde_json::Value;
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+        let socket = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            model_fixture::accept(listener, |path| {
+                model_fixture::direct(path, "llamacpp", "embeddings")
+            }),
+        )
+        .await
+        .expect("missing embedding request");
+        let mut socket = BufReader::new(socket);
+        let mut line = String::new();
+        socket.read_line(&mut line).await.unwrap();
+        assert_eq!(line, "POST /v1/embeddings HTTP/1.1\r\n");
+        let mut content_length = None;
+        loop {
+            line.clear();
+            assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
+            if line == "\r\n" {
+                break;
+            }
+            if let Some((key, length)) = line.split_once(':')
+                && key.eq_ignore_ascii_case("content-length")
+            {
+                content_length = Some(length.trim().parse().unwrap());
+            }
+        }
+        let mut request = vec![0; content_length.unwrap()];
+        socket.read_exact(&mut request).await.unwrap();
+        let request: Value = serde_json::from_slice(&request).unwrap();
+        assert_eq!(request["model"], "mock");
+        (socket.into_inner(), request["input"].clone())
+    }
+
+    #[tokio::test]
+    async fn truncated_fallback_fences_waiting_generation() {
+        use crate::queue::admission::FabricAdmission;
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let connection = Arc::new(LemonadeConnection::external(&url).unwrap());
+        // Never install this intentionally unrecoverable fence on the shared owner.
+        let serving = ServingAdmission::fixture(&connection, FabricAdmission::default());
+        let provider = LemonadeProvider {
+            trace: None,
+            client: LemonadeHttpClient::from_connection(connection),
+            profile: None,
+            model: "mock".into(),
+            base_url: url,
+            dimensions: 1,
+            #[cfg(target_os = "linux")]
+            identity: None,
+        };
+        let token = CancellationToken::new();
+        let mut batch = Box::pin(provider.collect_vectors(
+            &serving,
+            vec!["a".into(), "b".into()],
+            EmbeddingOrigin::Bulk,
+            &token,
+        ));
+        assert!(futures::poll!(&mut batch).is_pending());
+        let (mut socket, input) = next_embedding(&listener).await;
+        assert_eq!(input, serde_json::json!(["a", "b"]));
+        let body = r#"{"object":"list","model":"mock","data":[],"usage":{"prompt_tokens":0,"total_tokens":0}}"#;
+        socket
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+
+        let (mut singleton, input) = tokio::select! {
+            request = next_embedding(&listener) => request,
+            result = &mut batch => panic!("batch ended before fallback: {result:?}"),
+        };
+        assert_eq!(input, serde_json::json!(["a"]));
+        let mut waiting = Box::pin(serving.owner().admit_generation(serving.claim(), &token));
+        assert!(futures::poll!(&mut waiting).is_pending());
+        singleton
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{")
+            .await
+            .unwrap();
+        drop(singleton);
+        assert!(matches!(batch.await, Err(InferenceError::FabricUncertain)));
+        assert!(matches!(
+            waiting.await,
+            Err(InferenceError::FabricUncertain)
+        ));
+        assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+    }
+
     #[tokio::test]
     async fn queued_bulk_preserves_http_batches_order_and_sequential_fallback() {
         use crate::lemonade::{BuiltProvider, Capability, ProviderSlot};
         use crate::queue::{CancellationToken, InferenceQueueBuilder};
-        use serde_json::{Value, json};
-        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        use serde_json::json;
+        use tokio::io::AsyncWriteExt;
 
         let _guard = crate::lemonade::serving_admission::SHARED_OWNER_TEST
             .lock()
@@ -603,33 +703,8 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let server = async {
             for (call, input) in expected.into_iter().enumerate() {
-                use crate::lemonade::model_fixture;
-                let socket = model_fixture::accept(&listener, |path| {
-                    model_fixture::direct(path, "llamacpp", "embeddings")
-                })
-                .await;
-                let mut socket = BufReader::new(socket);
-                let mut line = String::new();
-                socket.read_line(&mut line).await.unwrap();
-                assert_eq!(line, "POST /v1/embeddings HTTP/1.1\r\n");
-                let mut content_length = None;
-                loop {
-                    line.clear();
-                    assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
-                    if line == "\r\n" {
-                        break;
-                    }
-                    if let Some((key, length)) = line.split_once(':')
-                        && key.eq_ignore_ascii_case("content-length")
-                    {
-                        content_length = Some(length.trim().parse().unwrap());
-                    }
-                }
-                let mut request = vec![0; content_length.unwrap()];
-                socket.read_exact(&mut request).await.unwrap();
-                let request: Value = serde_json::from_slice(&request).unwrap();
-                assert_eq!(request["model"], "mock");
-                assert_eq!(request["input"], json!(input), "request {call}");
+                let (mut socket, actual) = next_embedding(&listener).await;
+                assert_eq!(actual, json!(input), "request {call}");
                 let data = input
                     .iter()
                     .enumerate()
@@ -649,7 +724,7 @@ mod tests {
                 let body = json!({"object": "list", "model": "mock", "data": data,
                     "usage": {"prompt_tokens": 0, "total_tokens": 0}});
                 let body = body.to_string();
-                socket.get_mut().write_all(format!(
+                socket.write_all(format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len(),
                 ).as_bytes()).await.unwrap();
