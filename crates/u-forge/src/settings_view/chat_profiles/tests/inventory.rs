@@ -75,6 +75,7 @@ fn inline_inventory_scrolls_and_never_selects_on_download(cx: &mut TestAppContex
             "select {select:?}, list {list:?}"
         );
         wheel(cx, select.center(), -96.);
+        assert_eq!(cx.debug_bounds("chat-inventory").unwrap(), list);
         assert!(cx.debug_bounds("select-B").unwrap().top() < select.top());
         wheel(cx, select.center(), 96.);
         let mut previous = list;

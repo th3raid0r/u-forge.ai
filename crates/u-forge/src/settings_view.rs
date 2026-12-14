@@ -145,7 +145,7 @@ impl SettingsView {
         Self {
             service: None,
             focus: cx.focus_handle(),
-            chooser: chat_profiles::Chooser::new(&config),
+            chooser: chat_profiles::Chooser::new(&config, cx),
             draft: config,
             dirty: false,
             backend: true,
