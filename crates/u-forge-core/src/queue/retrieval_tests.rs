@@ -857,6 +857,51 @@ async fn a_waiting_generation_can_overtake_an_ordinary_singleton_tail_only_once(
 }
 
 #[tokio::test]
+async fn replacement_between_bulk_items_and_cloud_rerank_stop_before_content() {
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    let service = Service::new().await;
+    let queue = InferenceQueueBuilder::new()
+        .with_provider(service.embedding("old").await)
+        .build();
+    let (result, ()) = tokio::join!(
+        queue.embed_many(vec!["first".into(), "second".into()]),
+        async {
+            service
+                .next("POST /v1/embeddings")
+                .await
+                .vector("old", 0.0)
+                .await;
+            let first = service.next("POST /v1/embeddings").await;
+            assert_eq!(first.body["input"], json!(["first"]));
+            first.vector("old", 1.0).await;
+            let mut row = model_fixture::row("old", "flm", "embeddings", "weights");
+            row["routing"] = json!({"default":"unknown"});
+            service.next("GET /v1/models/old").await.reply(row).await;
+        }
+    );
+    assert!(matches!(
+        result,
+        Err(InferenceError::CapabilityUnavailable { .. })
+    ));
+    let rank =
+        crate::lemonade::LemonadeRerankProvider::from_connection(service.connection(), "rank");
+    let (result, ()) = tokio::join!(rank.rerank("query", vec!["document".into()], None), async {
+        let mut row = model_fixture::row("rank", "llamacpp", "reranking", "weights");
+        row["cloud_provider"] = "external".into();
+        service
+            .next("GET /v1/models/user.rank")
+            .await
+            .reply(row)
+            .await;
+    });
+    assert!(matches!(
+        result.unwrap_err().downcast_ref::<InferenceError>(),
+        Some(InferenceError::CapabilityUnavailable { .. })
+    ));
+    service.unrelated_batch().await;
+}
+
+#[tokio::test]
 async fn cancelled_fallback_drains_before_replacement_and_sends_no_later_singleton() {
     let _guard = SHARED_OWNER_TEST.lock().await;
     let service = Service::new().await;
