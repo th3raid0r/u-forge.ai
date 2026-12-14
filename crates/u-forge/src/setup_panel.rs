@@ -123,6 +123,7 @@ struct BackendRow {
     message: String,
     description: String,
     tags: Vec<BackendTag>,
+    relevant: bool,
     container: bool,
 }
 
@@ -365,6 +366,31 @@ pub(crate) fn component_backend(
             "{recipe} backend unavailable: {}",
             preference.join(" or ")
         ))
+    }
+}
+
+/// Candidate backends for an explicit choice, not authorization to activate it.
+/// A resolved or pinned backend still takes precedence at provisioning time.
+pub(crate) fn chat_backend_preference(
+    catalog: &LemonadeServerCatalog,
+    config: &AppConfig,
+    recipe: &str,
+    device: &ChatDevice,
+) -> Vec<String> {
+    match recipe {
+        "flm" => vec!["npu".into()],
+        "llamacpp" if device == &ChatDevice::Cpu || config.chat.mode().defers_gpu() => {
+            vec!["cpu".into()]
+        }
+        _ if config.chat.mode().defers_gpu() => Vec::new(),
+        "gufo" => vec!["rocm".into()],
+        "loom" => vec!["hrx".into()],
+        "llamacpp" => {
+            let mut preference = config.models.gpu_backend_preference(catalog);
+            preference.push("cpu".into());
+            preference
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -614,8 +640,12 @@ impl SetupPanel {
             }
         }
         self.chat_diagnostic = Some(diagnostic);
-        self.backend_groups =
-            backend_groups(&self.catalog, &self.chat_models, &self.component_rows);
+        self.backend_groups = backend_groups(
+            &self.catalog,
+            &self.config,
+            &self.chat_models,
+            &self.component_rows,
+        );
 
         if self.selected_model().is_some_and(|m| !m.is_recommended()) {
             self.show_advanced_models = true;
@@ -826,6 +856,7 @@ fn backend_rows(catalog: &LemonadeServerCatalog) -> Vec<BackendRow> {
             state: backend.state.clone(),
             message: backend.message.clone(),
             description: backend.description.clone(),
+            relevant: false,
             tags: backend_tags(
                 backend,
                 catalog
@@ -849,6 +880,7 @@ fn backend_rows(catalog: &LemonadeServerCatalog) -> Vec<BackendRow> {
 /// component targets determine which recipes are relevant to this profile.
 fn backend_groups(
     catalog: &LemonadeServerCatalog,
+    config: &AppConfig,
     chat: &[ChatChoice],
     components: &[ComponentRow],
 ) -> Vec<BackendGroup> {
@@ -857,7 +889,7 @@ fn backend_groups(
         by_recipe.entry(row.recipe.clone()).or_default().push(row);
     }
     let mut groups = Vec::new();
-    for (recipe, rows) in by_recipe {
+    for (recipe, mut rows) in by_recipe {
         let metadata = catalog.recipes.get(&recipe);
         let title = metadata
             .map(|m| m.display_name.as_str())
@@ -882,10 +914,17 @@ fn backend_groups(
             let downloaded = choices.filter(|m| m.downloaded).count();
             details.push(format!("{downloaded}/{total} chat models downloaded"));
         }
-        let retrieval = components
-            .iter()
-            .filter_map(|c| c.target.as_ref())
-            .any(|t| t.recipe == recipe);
+        let preference =
+            chat_backend_preference(catalog, config, &recipe, &config.chat.preferred_device);
+        let mut retrieval = false;
+        for row in &mut rows {
+            let component = components
+                .iter()
+                .filter_map(|c| c.target.as_ref())
+                .any(|t| t.recipe == recipe && t.backend == row.backend);
+            retrieval |= component;
+            row.relevant = component || (total > 0 && preference.contains(&row.backend));
+        }
         if retrieval {
             details.push("Retrieval".to_owned());
         }
@@ -895,7 +934,7 @@ fn backend_groups(
             BackendGroup {
                 title,
                 summary: details.join(" · "),
-                relevant: total > 0 || retrieval,
+                relevant: rows.iter().any(|row| row.relevant),
                 rows,
             },
         ));
@@ -1073,7 +1112,7 @@ pub(crate) fn parse_download_jobs(value: &serde_json::Value) -> anyhow::Result<V
                 .find_map(|key| entry.get(*key).and_then(serde_json::Value::as_str))
                 .unwrap_or(&id)
                 .to_string();
-            let status = ["status", "state", "action"]
+            let status = ["status", "state"]
                 .iter()
                 .find_map(|key| entry.get(*key).and_then(serde_json::Value::as_str))
                 .unwrap_or("unknown")
@@ -1180,7 +1219,12 @@ impl Render for SetupPanel {
         let mut backends = div().flex().flex_col().gap(px(16.0));
         for (group_index, group) in groups.enumerate() {
             let mut group_rows = div().flex().flex_col().gap(px(6.0));
-            for (row_index, row) in group.rows.iter().enumerate() {
+            for (row_index, row) in group
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| self.show_all_backends || row.relevant)
+            {
                 let can_install = row.can_install();
                 let control_label = row.control_label();
                 let steps = row.operator_steps(self.ownership);
@@ -2607,9 +2651,29 @@ mod tests {
         config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Cpu;
         config.embedding.high_quality_embedding = true;
         config.chat.rerank = false;
+        config.chat.preferred_device = ChatDevice::Npu;
+        let mut catalog = LemonadeServerCatalog::default();
+        for (recipe, backend) in [("llamacpp", "cpu"), ("llamacpp", "vulkan"), ("flm", "npu")] {
+            catalog
+                .backends
+                .push(u_forge_core::lemonade::InstalledBackend {
+                    recipe: recipe.into(),
+                    backend: backend.into(),
+                    state: "installable".into(),
+                    ..Default::default()
+                });
+        }
         for device in [LlamaCppDevice::Disabled, LlamaCppDevice::Gpu] {
             config.embedding.standard.llamacpp_device = device;
-            let panel = SetupPanel::new(LemonadeOwnership::External, &Default::default(), &config);
+            let panel = SetupPanel::new(LemonadeOwnership::External, &catalog, &config);
+            let relevant = panel
+                .backend_groups
+                .iter()
+                .flat_map(|g| &g.rows)
+                .filter(|r| r.relevant)
+                .map(|r| r.backend.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(relevant, ["npu"]);
             assert_eq!(panel.component_rows.len(), 1);
             let row = &panel.component_rows[0];
             assert!(row.label.starts_with("NpuEmbedding:"));
@@ -2836,7 +2900,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let groups = backend_groups(&catalog, &[], &[]);
+        let groups = backend_groups(&catalog, &AppConfig::default(), &[], &[]);
         assert_eq!(groups.len(), 2);
         assert_eq!(groups[0].title, "llama.cpp");
         assert_eq!(groups[0].rows.len(), 2);

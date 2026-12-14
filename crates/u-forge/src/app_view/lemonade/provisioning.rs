@@ -206,21 +206,13 @@ impl SetupSession {
         let preference = if let Some(backend) = manual_backend {
             vec![backend]
         } else {
-            match recipe.as_str() {
-                "gufo" => vec!["rocm".into()],
-                "loom" => vec!["hrx".into()],
-                "llamacpp" => match device {
-                    u_forge_core::ChatDevice::Cpu => vec!["cpu".into()],
-                    u_forge_core::ChatDevice::Gpu | u_forge_core::ChatDevice::Auto => {
-                        let mut p = config.models.gpu_backend_preference(&self.catalog);
-                        p.push("cpu".into());
-                        p
-                    }
-                    _ => Vec::new(),
-                },
-                _ => Vec::new(),
-            }
+            crate::setup_panel::chat_backend_preference(&self.catalog, config, recipe, device)
         };
+        // Empty means "any" to the generic installer, not to chat eligibility.
+        ensure!(
+            !preference.is_empty(),
+            "No eligible chat backend for {recipe}; recheck Setup"
+        );
         self.choose_backend(recipe, &preference)
     }
 
