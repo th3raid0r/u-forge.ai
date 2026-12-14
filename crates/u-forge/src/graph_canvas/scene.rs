@@ -149,3 +149,70 @@ fn brighten(color: u32, factor: f32) -> u32 {
     let scale = |channel: u8| (channel as f32 * factor).min(255.0) as u8;
     u32::from_be_bytes([0, scale(r), scale(g), scale(b)])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+    use u_forge_core::{EdgeType, KnowledgeGraph, ObjectBuilder};
+    use u_forge_graph_view::build_snapshot;
+
+    #[test]
+    fn scene_keeps_partial_nodes_and_edges_with_one_visible_endpoint() {
+        let temp = TempDir::new().unwrap();
+        let graph = KnowledgeGraph::new(temp.path()).unwrap();
+        let [near, far, other] = ["Éowyn", "East", "West"].map(|name| {
+            ObjectBuilder::character(name.into())
+                .add_to_graph(&graph)
+                .unwrap()
+        });
+        graph
+            .save_layout(&[(near, 55.0, 0.0), (far, 80.0, 0.0), (other, -80.0, 0.0)])
+            .unwrap();
+        for source in [near, other] {
+            graph
+                .connect_objects(source, far, EdgeType::new("knows"))
+                .unwrap();
+        }
+        let snapshot = build_snapshot(&graph).unwrap();
+        let viewport = Viewport::new(Vec2::ZERO, Vec2::splat(200.0), 2.0).unwrap();
+        let scene = prepare_scene(&snapshot, &viewport, None, 1.0);
+        // The circle crosses the right clip boundary. Both endpoints of
+        // the second edge are outside, even though it crosses the viewport.
+        assert_eq!(scene.nodes.len(), 1);
+        let node = &scene.nodes[0];
+        assert_eq!(node.center, Vec2::new(210.0, 100.0));
+        assert_eq!(node.radius, 20.0);
+        assert_eq!(node.color, 0x94f0ac);
+        assert_eq!(node.color, node_type_color("character"));
+        assert_eq!(scene.edges.len(), 1);
+        assert_eq!(scene.edges[0].from, node.center);
+        assert_eq!(scene.edges[0].to, Vec2::new(260.0, 100.0));
+        assert_eq!(scene.labels.len(), 1);
+        assert_eq!(scene.labels[0].position, node.center);
+        assert_eq!(scene.labels[0].content, "Éo…");
+        assert_eq!(scene.labels[0].size, 15.0);
+
+        let hit = snapshot.node_at_point_aabb(
+            viewport.screen_to_world(Vec2::new(195.0, 100.0)),
+            NODE_RADIUS * 1.5,
+        );
+        assert_eq!(hit, Some(snapshot.id_to_idx[&near]));
+        let selected = prepare_scene(&snapshot, &viewport, hit, 1.0);
+        assert!(selected.nodes[0].selected);
+        assert_ne!(selected.nodes[0].color, node.color);
+
+        let zoomed_out = |zoom| {
+            let vp = Viewport::new(Vec2::ZERO, Vec2::splat(200.0), zoom).unwrap();
+            prepare_scene(&snapshot, &vp, None, 1.0)
+        };
+        let normal = zoomed_out(1.0);
+        assert_eq!(normal.edges.len(), 2);
+        assert!(normal.labels.is_empty());
+        let dots = zoomed_out(0.2);
+        assert!(dots.use_dots);
+        assert_eq!(dots.nodes.len(), 3);
+        assert!(dots.nodes.iter().all(|node| node.radius == 3.0));
+        assert!(dots.edges.is_empty() && dots.labels.is_empty());
+    }
+}

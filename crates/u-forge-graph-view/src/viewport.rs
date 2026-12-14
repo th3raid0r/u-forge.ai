@@ -152,10 +152,29 @@ mod tests {
     }
 
     #[test]
+    fn pan_and_pointer_anchored_zoom_use_canvas_local_pixels() {
+        let size = Vec2::new(800.0, 600.0);
+        let mut vp = Viewport::new(Vec2::new(25.0, -40.0), size, 2.0).unwrap();
+        let mouse = Vec2::new(130.0, 215.0);
+        let delta = Vec2::new(30.0, -10.0);
+        let world = vp.screen_to_world(mouse);
+        vp.set_center(vp.center() - delta / vp.zoom()).unwrap();
+        assert_eq!(vp.world_to_screen(world), mouse + delta);
+
+        let anchor = vp.screen_to_world(mouse);
+        vp.set_zoom(4.0).unwrap();
+        let drift = vp.world_to_screen(anchor) - mouse;
+        vp.set_center(vp.center() + drift / vp.zoom()).unwrap();
+        assert_eq!(vp.screen_to_world(mouse), anchor);
+    }
+
+    #[test]
     fn lod_levels_match_zoom() {
         let make = |zoom| Viewport::new(Vec2::ZERO, Vec2::new(800.0, 600.0), zoom).unwrap();
         assert_eq!(make(0.1).lod_level(), LodLevel::Dot);
+        assert_eq!(make(0.25).lod_level(), LodLevel::Label);
         assert_eq!(make(0.4).lod_level(), LodLevel::Label);
+        assert_eq!(make(0.6).lod_level(), LodLevel::Full);
         assert_eq!(make(1.0).lod_level(), LodLevel::Full);
     }
 
