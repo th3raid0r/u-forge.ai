@@ -490,12 +490,8 @@ impl SetupPanel {
         config: &AppConfig,
     ) -> Self {
         let roles = SetupRoles::from_config(config, ownership);
-        let has_saved_profile = config
-            .source_path
-            .as_ref()
-            .is_some_and(|path| path.exists());
-        let high_quality_embedding = config.embedding.high_quality_embedding
-            || (!has_saved_profile && roles.validate_hq_request(true).is_ok());
+        // A permitted HQ device is not an opt-in, even before the profile is saved.
+        let high_quality_embedding = config.embedding.high_quality_embedding;
         let component_rows = component_rows(catalog, config, roles, high_quality_embedding);
         let mut panel = Self {
             ownership,
@@ -2476,13 +2472,19 @@ mod tests {
                     ..Default::default()
                 }),
         );
-        let mut panel =
-            SetupPanel::new(LemonadeOwnership::Embedded, &catalog, &AppConfig::default());
-        assert_eq!(
-            panel.setup_request().unwrap().chat_model.id,
-            "gemma-4-E4B-it-Loom"
-        );
+        let mut config = AppConfig::default();
+        let mut panel = SetupPanel::new(LemonadeOwnership::Embedded, &catalog, &config);
+        let request = panel.setup_request().unwrap();
+        assert_eq!(request.chat_model.id, "gemma-4-E4B-it-Loom");
+        assert!(!request.high_quality_embedding);
         assert!(panel.is_complete());
+
+        // Same downloaded baseline, but the optional HQ model is absent.
+        config.embedding.high_quality_embedding = true;
+        let mut with_hq = SetupPanel::new(LemonadeOwnership::Embedded, &catalog, &config);
+        assert!(with_hq.setup_request().unwrap().high_quality_embedding);
+        assert!(!with_hq.is_complete());
+
         let row = panel
             .backend_groups
             .iter()
