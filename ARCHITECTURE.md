@@ -562,6 +562,12 @@ and cross-record checks.
 
 ## Data Ingestion (`src/ingest/`)
 
+**JSONL exchange**: desktop export delegates to `ingest::export_json_data`,
+which serializes the importer's `JsonEntry` records. Directed edges reference
+the exported nodes' UUIDs, not display names. These are import-local aliases,
+not a change to node matching or a recovery format. See the
+[exchange contract](.rulesdir/json-data-formats.mdc#desktop-exchange).
+
 **Schema-aware two-pass JSONL import** (`data.rs`): validate and collect nodes
 → create accepted objects with candidate indexes → validate and resolve edges
 → create accepted edges. Existing objects are preloaded for cross-session

@@ -41,6 +41,27 @@ built-in whitelist.
 
 ---
 
+## Desktop exchange
+
+**Export Data…** writes nodes first, then directed edges. Join `from` and `to`
+to node `id` in this file, not to `properties.name`:
+
+```jsonl
+{"entitytype":"node","id":"00000000-0000-0000-0000-000000000001","nodetype":"npc","properties":{"name":"Echo"}}
+{"entitytype":"node","id":"00000000-0000-0000-0000-000000000002","nodetype":"location","properties":{"name":"Echo"}}
+{"entitytype":"edge","from":"00000000-0000-0000-0000-000000000001","to":"00000000-0000-0000-0000-000000000002","edgeType":"located_in"}
+```
+
+The desktop and core import pipelines use the same UUID-aware reader.
+Legacy name and qualified-name inputs remain valid; `convert_memorymesh`
+produces canonical data from legacy input, not the reverse. External readers
+that assumed endpoint strings were names must resolve these IDs instead.
+
+This is exchange, not recovery. The importer can assign new IDs or collapse
+same-type, same-name nodes even when their source UUIDs differ. Export omits
+schemas, schema bindings, timestamps, edge weights and edge metadata. New
+edges get the default weight (1.0) and empty metadata.
+
 ## Legacy Format (pre-conversion)
 
 The older export format used by MemoryMesh and similar tools:

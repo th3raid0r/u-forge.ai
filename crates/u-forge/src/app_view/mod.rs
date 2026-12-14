@@ -2822,55 +2822,10 @@ impl AppView {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let objects = graph.get_all_objects()?;
-                    let edges = graph.get_all_edges()?;
-
-                    let id_to_name: HashMap<u_forge_core::types::ObjectId, String> =
-                        objects.iter().map(|o| (o.id, o.name.clone())).collect();
-
-                    let mut lines = Vec::with_capacity(objects.len() + edges.len());
-
-                    for obj in &objects {
-                        let mut props = match &obj.properties {
-                            serde_json::Value::Object(m) => m.clone(),
-                            _ => serde_json::Map::new(),
-                        };
-                        props
-                            .entry("name".to_string())
-                            .or_insert_with(|| serde_json::Value::String(obj.name.clone()));
-
-                        let entry = serde_json::json!({
-                            "entitytype": "node",
-                            "id": obj.id.to_string(),
-                            "nodetype": obj.object_type,
-                            "properties": props,
-                        });
-                        lines.push(serde_json::to_string(&entry)?);
-                    }
-
-                    for edge in &edges {
-                        let from = id_to_name
-                            .get(&edge.from)
-                            .cloned()
-                            .unwrap_or_else(|| edge.from.to_string());
-                        let to = id_to_name
-                            .get(&edge.to)
-                            .cloned()
-                            .unwrap_or_else(|| edge.to.to_string());
-                        let entry = serde_json::json!({
-                            "entitytype": "edge",
-                            "from": from,
-                            "to": to,
-                            "edgeType": edge.edge_type.0,
-                        });
-                        lines.push(serde_json::to_string(&entry)?);
-                    }
-
                     let timestamp = chrono::Utc::now().format("%Y%m%d_%H%M%S");
                     let out_path = out_dir.join(format!("export_{timestamp}.jsonl"));
-                    std::fs::write(&out_path, lines.join("\n"))?;
-
-                    Ok::<_, anyhow::Error>((out_path, objects.len(), edges.len()))
+                    let (nodes, edges) = u_forge_core::ingest::export_json_data(&graph, &out_path)?;
+                    Ok::<_, anyhow::Error>((out_path, nodes, edges))
                 })
                 .await;
 
