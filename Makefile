@@ -71,6 +71,8 @@ help:
 	@printf '%s\n' '  make clean      Remove workspace build outputs'
 	@printf '%s\n' '  make check      Check required targets and run workspace clippy'
 	@printf '%s\n' '  make test       Test serially with one pinned embedded Lemonade server'
+	@printf '%s\n' '  make test TEST_FILTER=substring  Focus owned tests and speech preparation'
+	@printf '%s\n' '  make test-flm-preparation        Check speech fixtures offline (requires ffmpeg)'
 	@printf '%s\n' '  make test-ci    Test serially without provisioning or Lemonade tests'
 	@printf '%s\n' '  make check-lemonade-routes       Check the owned runtime pin (see BUILD.md)'
 	@printf '%s\n' '  make test-route-contract         Test pin comparison offline'

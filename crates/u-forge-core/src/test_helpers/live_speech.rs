@@ -79,6 +79,8 @@ pub fn has_speech_samples(bytes: &[u8]) -> bool {
             "pipe:0",
             "-map",
             "0:a:0",
+            "-t",
+            "10",
             "-ac",
             "1",
             "-ar",
@@ -90,7 +92,13 @@ pub fn has_speech_samples(bytes: &[u8]) -> bool {
         .stdin(input)
         .output()
         .expect("ffmpeg required for buffered Kokoro audio validation");
-    decoded.status.success() && decoded.stdout.chunks_exact(2).any(|s| s != [0, 0])
+    decoded.status.success()
+        && decoded
+            .stdout
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .any(|s| *s != [0, 0])
 }
 
 #[test]
