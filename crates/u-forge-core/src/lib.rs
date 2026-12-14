@@ -84,12 +84,21 @@ pub use types::*;
 
 use anyhow::Result;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 use tracing::info;
 
 use text::split_text_with_counts;
+
+/// Data for one canvas build, read from a single SQLite transaction.
+pub struct CanvasRows {
+    pub objects: Vec<ObjectMetadata>,
+    pub edges: Vec<Edge>,
+    pub positions: HashMap<ObjectId, (f32, f32)>,
+}
 
 /// Central knowledge graph interface.
 ///
@@ -114,6 +123,7 @@ pub struct KnowledgeGraph {
     storage: Arc<KnowledgeGraphStorage>,
     schema_manager: Arc<SchemaManager>,
     changes: tokio::sync::broadcast::Sender<GraphChange>,
+    canvas_revision: AtomicU64,
 }
 
 impl KnowledgeGraph {
@@ -145,6 +155,7 @@ impl KnowledgeGraph {
             storage,
             schema_manager,
             changes,
+            canvas_revision: AtomicU64::new(0),
         })
     }
 
@@ -155,6 +166,7 @@ impl KnowledgeGraph {
     }
 
     fn emit_change(&self, change: GraphChange) {
+        self.canvas_revision.fetch_add(1, Ordering::Release);
         let _ = self.changes.send(change);
     }
 
@@ -610,7 +622,20 @@ impl KnowledgeGraph {
     /// `positions` is a slice of `(node_id, x, y)` triples.  Each call is an
     /// upsert — existing rows are updated in place.
     pub fn save_layout(&self, positions: &[(ObjectId, f32, f32)]) -> Result<()> {
-        self.storage.save_layout(positions)
+        let result = self.storage.save_layout(positions);
+        // Even a failed multi-row save may have written a prefix.
+        self.canvas_revision.fetch_add(1, Ordering::Release);
+        result
+    }
+
+    /// In-process invalidation fence, including saves that emit no graph event.
+    pub fn canvas_revision(&self) -> u64 {
+        self.canvas_revision.load(Ordering::Acquire)
+    }
+
+    /// Release the read transaction before running layout or building indexes.
+    pub fn canvas_rows(&self) -> Result<CanvasRows> {
+        self.storage.canvas_rows()
     }
 
     /// Load all previously saved canvas positions as an `ObjectId → (x, y)` map.

@@ -203,38 +203,15 @@ impl SchemaManager {
         };
 
         let edge_schema = selected.definition;
-        // Validate source type constraints
-        if !edge_schema.allowed_source_types.is_empty()
-            && !edge_schema
-                .allowed_source_types
-                .contains(&source_object.object_type)
+        for (property, message) in
+            selected.endpoint_errors(&source_object.object_type, &target_object.object_type)
         {
             result.add_error(ValidationError {
-                property: "source_type".to_string(),
-                message: format!(
-                    "Edge type '{}' does not allow source type '{}'. Allowed: {:?}",
-                    edge_type_str, source_object.object_type, edge_schema.allowed_source_types
-                ),
+                property: property.into(),
+                message,
                 error_type: ValidationErrorType::InvalidValue,
             });
         }
-
-        // Validate target type constraints
-        if !edge_schema.allowed_target_types.is_empty()
-            && !edge_schema
-                .allowed_target_types
-                .contains(&target_object.object_type)
-        {
-            result.add_error(ValidationError {
-                property: "target_type".to_string(),
-                message: format!(
-                    "Edge type '{}' does not allow target type '{}'. Allowed: {:?}",
-                    edge_type_str, target_object.object_type, edge_schema.allowed_target_types
-                ),
-                error_type: ValidationErrorType::InvalidValue,
-            });
-        }
-
         // Edge metadata is string-valued. Strict unknown-key policy remains
         // below; preview historically reports only the first failure per field.
         let metadata = serde_json::to_value(&edge.metadata)?;

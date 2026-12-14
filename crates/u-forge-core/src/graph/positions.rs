@@ -14,9 +14,8 @@ use super::storage::KnowledgeGraphStorage;
 impl KnowledgeGraphStorage {
     /// Persist the canvas position for every `(node_id, x, y)` triple.
     ///
-    /// Uses an upsert so that calling this repeatedly only touches rows that
-    /// changed.  Positions for nodes that no longer exist are silently ignored
-    /// by the foreign-key constraint (they would already be gone via cascade).
+    /// A retained canvas can still include deleted nodes. Check parent existence
+    /// in the upsert itself so a stale ID cannot prevent later live writes.
     pub fn save_layout(&self, positions: &[(ObjectId, f32, f32)]) -> Result<()> {
         ensure!(
             positions
@@ -28,7 +27,7 @@ impl KnowledgeGraphStorage {
         for (id, x, y) in positions {
             conn.execute(
                 "INSERT INTO node_positions (node_id, x, y, layout_version)
-                 VALUES (?1, ?2, ?3, 1)
+                 SELECT ?1, ?2, ?3, 1 WHERE EXISTS (SELECT 1 FROM nodes WHERE id = ?1)
                  ON CONFLICT(node_id) DO UPDATE SET
                      x = excluded.x,
                      y = excluded.y",
@@ -43,7 +42,12 @@ impl KnowledgeGraphStorage {
     ///
     /// Returns an empty map (not an error) when no positions have been saved yet.
     pub fn load_layout(&self) -> Result<HashMap<ObjectId, (f32, f32)>> {
-        let conn = self.conn.lock();
+        Self::load_layout_on(&self.conn.lock())
+    }
+
+    pub(super) fn load_layout_on(
+        conn: &rusqlite::Connection,
+    ) -> Result<HashMap<ObjectId, (f32, f32)>> {
         let mut stmt = conn
             .prepare("SELECT node_id, x, y FROM node_positions")
             .context("Failed to prepare load_layout query")?;
@@ -80,6 +84,58 @@ mod tests {
     use super::*;
     use crate::ObjectBuilder;
     use tempfile::TempDir;
+
+    #[test]
+    fn save_layout_skips_deleted_nodes_without_disabling_foreign_keys() {
+        let dir = TempDir::new().unwrap();
+        let graph = KnowledgeGraphStorage::new(dir.path()).unwrap();
+        let first = ObjectBuilder::character("Alice".to_string()).build();
+        let second = ObjectBuilder::character("Bob".to_string()).build();
+        let (removed, survivor) = (first.id, second.id);
+        graph.upsert_nodes(&[first, second]).unwrap();
+        graph
+            .save_layout(&[(removed, 0., 0.), (survivor, 1., 1.)])
+            .unwrap();
+        graph.delete_node(removed).unwrap();
+        graph
+            .save_layout(&[(removed, 2., 2.), (survivor, 3., 4.)])
+            .unwrap();
+        assert_eq!(
+            graph.load_layout().unwrap(),
+            HashMap::from([(survivor, (3., 4.))])
+        );
+        let foreign_keys: bool = graph
+            .conn
+            .lock()
+            .query_row("PRAGMA foreign_keys", [], |row| row.get(0))
+            .unwrap();
+        assert!(foreign_keys);
+    }
+
+    #[test]
+    fn save_layout_propagates_live_node_constraint_failures() {
+        let dir = TempDir::new().unwrap();
+        let graph = KnowledgeGraphStorage::new(dir.path()).unwrap();
+        let object = ObjectBuilder::character("Alice".to_string()).build();
+        let id = object.id;
+        graph.upsert_node(object).unwrap();
+        graph
+            .conn
+            .lock()
+            .execute_batch(
+                "CREATE TRIGGER reject_position BEFORE INSERT ON node_positions
+                 BEGIN SELECT RAISE(ABORT, 'position rejected'); END;",
+            )
+            .unwrap();
+
+        let error = graph.save_layout(&[(id, 1.0, 2.0)]).unwrap_err();
+        let sql_error = error.downcast_ref::<rusqlite::Error>().unwrap();
+        assert_eq!(
+            sql_error.sqlite_error().unwrap().extended_code,
+            rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER
+        );
+        assert!(graph.load_layout().unwrap().is_empty());
+    }
 
     #[test]
     fn save_layout_rejects_non_finite_positions_before_writing() {

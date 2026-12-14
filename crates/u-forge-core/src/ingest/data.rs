@@ -597,6 +597,7 @@ impl<'a> DataIngestion<'a> {
         let start = Instant::now();
         info!("Creating {} relationships...", edges.len());
         let mut pending = Vec::new();
+        let mut single_targets = HashMap::new();
 
         let prepare_start = Instant::now();
         for entry in edges {
@@ -624,33 +625,41 @@ impl<'a> DataIngestion<'a> {
 
                 match (from_id, to_id) {
                     (Some(fid), Some(tid)) => {
-                        if let Err(e) = self.validate_import_edge(&edge_type, fid, tid, id_to_type)
-                        {
-                            let source_type = self
-                                .node_type_for_id(fid, id_to_type)?
-                                .unwrap_or_else(|| "<missing>".to_string());
-                            let target_type = self
-                                .node_type_for_id(tid, id_to_type)?
-                                .unwrap_or_else(|| "<missing>".to_string());
-                            let error = e.to_string();
-                            self.record_edge_validation_drop(
+                        match self.validate_import_edge(&edge_type, fid, tid, id_to_type) {
+                            Ok(true) => {
+                                single_targets
+                                    .entry((fid, edge_type.clone()))
+                                    .or_insert_with(std::collections::HashSet::new)
+                                    .insert(tid);
+                            }
+                            Ok(false) => (),
+                            Err(e) => {
+                                let source_type = self
+                                    .node_type_for_id(fid, id_to_type)?
+                                    .unwrap_or_else(|| "<missing>".to_string());
+                                let target_type = self
+                                    .node_type_for_id(tid, id_to_type)?
+                                    .unwrap_or_else(|| "<missing>".to_string());
+                                let error = e.to_string();
+                                self.record_edge_validation_drop(
                                 format!("edge:{edge_type}"),
                                 format!(
                                     "{from}({source_type}) -[{edge_type}]-> {to}({target_type}): {error}"
                                 ),
                             );
-                            warn!(
-                                from,
-                                to,
-                                edge_type,
-                                source_id = %fid,
-                                target_id = %tid,
-                                source_type,
-                                target_type,
-                                error,
-                                "Skipping edge that failed schema validation"
-                            );
-                            continue;
+                                warn!(
+                                    from,
+                                    to,
+                                    edge_type,
+                                    source_id = %fid,
+                                    target_id = %tid,
+                                    source_type,
+                                    target_type,
+                                    error,
+                                    "Skipping edge that failed schema validation"
+                                );
+                                continue;
+                            }
                         }
                         cancellation.check_cancelled()?;
                         pending.push(PendingImportEdge {
@@ -696,6 +705,21 @@ impl<'a> DataIngestion<'a> {
         }
         let prepare_duration_ms = prepare_start.elapsed().as_millis() as u64;
 
+        // The storage fallback retries individual rows. Do not let input
+        // order choose a winner when a single-valued field has multiple IDs.
+        if !single_targets.is_empty() {
+            pending.retain(|item| {
+                let key=(item.edge.from,item.edge_type.clone());
+                if single_targets.get(&key).is_some_and(|ids|ids.len()>1) {
+                    self.record_edge_validation_drop_with_details(
+                        "single_target_conflict".into(),
+                        format!("{} -[{}]-> {}: only one target allowed",item.from_name,item.edge_type,item.to_name),
+                        serde_json::json!({"source":item.edge.from,"target":item.edge.to,"edge_type":item.edge_type}),
+                    );
+                    false
+                } else { true }
+            });
+        }
         let pending_edges = pending.len();
         let persist_start = Instant::now();
         self.persist_import_edges(pending, cancellation)?;
@@ -1028,14 +1052,13 @@ impl<'a> DataIngestion<'a> {
         from_id: ObjectId,
         to_id: ObjectId,
         id_to_type: &HashMap<ObjectId, String>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         if self.ontology.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         let Some(selected) = self.ontology.edge(edge_type) else {
             bail!("Unknown edge type '{edge_type}'. Load its schema before importing data.");
         };
-        let edge_schema = selected.definition;
 
         let source_type = self
             .node_type_for_id(from_id, id_to_type)?
@@ -1044,29 +1067,15 @@ impl<'a> DataIngestion<'a> {
             .node_type_for_id(to_id, id_to_type)?
             .ok_or_else(|| anyhow::anyhow!("Edge target node '{to_id}' does not exist"))?;
 
-        if !edge_schema.allowed_source_types.is_empty()
-            && !edge_schema.allowed_source_types.contains(&source_type)
+        if let Some((_, message)) = selected
+            .endpoint_errors(&source_type, &target_type)
+            .into_iter()
+            .next()
         {
-            bail!(
-                "Edge type '{}' does not allow source type '{}'. Allowed: {:?}",
-                edge_type,
-                source_type,
-                edge_schema.allowed_source_types
-            );
+            bail!(message);
         }
 
-        if !edge_schema.allowed_target_types.is_empty()
-            && !edge_schema.allowed_target_types.contains(&target_type)
-        {
-            bail!(
-                "Edge type '{}' does not allow target type '{}'. Allowed: {:?}",
-                edge_type,
-                target_type,
-                edge_schema.allowed_target_types
-            );
-        }
-
-        Ok(())
+        Ok(selected.single_target(&source_type))
     }
 
     fn create_object_by_type(

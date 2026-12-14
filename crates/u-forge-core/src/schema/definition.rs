@@ -453,6 +453,11 @@ pub struct RelationshipDefinition {
     pub target_type: Option<String>,
     pub description: String,
     pub cardinality: Cardinality,
+    /// Present only for explicit ID-backed fields. Never infer from target_type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inverse_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence_field: Option<String>,
 }
 
 impl RelationshipDefinition {
@@ -462,6 +467,8 @@ impl RelationshipDefinition {
             target_type: None,
             description,
             cardinality: Cardinality::ManyToMany,
+            inverse_label: None,
+            evidence_field: None,
         }
     }
 
@@ -508,6 +515,30 @@ impl EdgeTypeSchema {
             bidirectional: false,
             metadata: HashMap::new(),
         }
+    }
+
+    /// Import reports the first violation; graph validation collects them all.
+    pub(crate) fn endpoint_errors(
+        &self,
+        source: &str,
+        target: &str,
+    ) -> Vec<(&'static str, String)> {
+        let mut errors = Vec::new();
+        for (property, role, kind, allowed) in [
+            ("source_type", "source", source, &self.allowed_source_types),
+            ("target_type", "target", target, &self.allowed_target_types),
+        ] {
+            if !allowed.is_empty() && !allowed.iter().any(|value| value == kind) {
+                errors.push((
+                    property,
+                    format!(
+                        "Edge type '{}' does not allow {role} type '{kind}'. Allowed: {allowed:?}",
+                        self.name
+                    ),
+                ));
+            }
+        }
+        errors
     }
 
     pub fn with_source_types(mut self, types: Vec<String>) -> Self {

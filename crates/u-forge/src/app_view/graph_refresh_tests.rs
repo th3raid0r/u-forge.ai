@@ -35,22 +35,24 @@ impl Fixture {
 
     fn start(&self, snapshot: GraphSnapshot, cx: &mut TestAppContext) -> Entity<AppView> {
         cx.update(UiTheme::init);
-        let view = cx.new(|cx| {
-            AppView::new_profiled(
-                snapshot,
-                self.graph.clone(),
-                self.graph.get_schema_manager(),
-                self.config.data.import_file.clone(),
-                self.config.data.schema_dir.clone(),
-                self.config.clone(),
-                Arc::new(tokio::runtime::Runtime::new().unwrap()),
-                StartupTimeline::default(),
-                Some(self.server.connection()),
-                cx,
-            )
-        });
+        let view = cx.new(|cx| self.create(snapshot, cx));
         cx.run_until_parked();
         view
+    }
+
+    fn create(&self, snapshot: GraphSnapshot, cx: &mut Context<AppView>) -> AppView {
+        AppView::new_profiled(
+            snapshot,
+            self.graph.clone(),
+            self.graph.get_schema_manager(),
+            self.config.data.import_file.clone(),
+            self.config.data.schema_dir.clone(),
+            self.config.clone(),
+            Arc::new(tokio::runtime::Runtime::new().unwrap()),
+            StartupTimeline::default(),
+            Some(self.server.connection()),
+            cx,
+        )
     }
 
     fn add_node(&self, index: usize) -> ObjectMetadata {
@@ -66,6 +68,214 @@ impl Fixture {
             .unwrap();
         node
     }
+}
+
+/// Inject a commit synchronously at a named read/build boundary, without
+/// sleeps or depending on which GPUI task the test executor polls next.
+struct AtEvent<F> {
+    name: &'static str,
+    skip: usize,
+    callback: Mutex<Option<F>>,
+    seen: std::sync::atomic::AtomicUsize,
+}
+
+impl<S: Subscriber, F: FnOnce() + Send + 'static> Layer<S> for AtEvent<F> {
+    fn on_event(&self, event: &Event<'_>, _: LayerContext<'_, S>) {
+        if event.metadata().name() == self.name
+            && self.seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == self.skip
+            && let Some(callback) = self.callback.lock().take()
+        {
+            callback();
+        }
+    }
+}
+
+#[test]
+fn canvas_rows_hold_one_sqlite_snapshot_across_external_commit() {
+    let fixture = Fixture::new();
+    let node = fixture.add_node(1);
+    let writer = KnowledgeGraph::with_storage_config(&fixture.config.storage).unwrap();
+    let event = AtEvent {
+        name: "graph_snapshot_full_read",
+        skip: 1, // after nodes, before edges and positions
+        callback: Mutex::new(Some(move || {
+            writer.save_layout(&[(node.id, 7., 8.)]).unwrap()
+        })),
+        seen: Default::default(),
+    };
+    let snapshot =
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(event), || {
+            build_snapshot(&fixture.graph).unwrap()
+        });
+    assert_eq!(snapshot.nodes[0].position, Vec2::new(1., -1.));
+    assert_eq!(fixture.graph.load_layout().unwrap()[&node.id], (7., 8.));
+}
+
+#[gpui::test]
+fn commit_after_read_invalidates_build_before_debounce(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let mut node = fixture.add_node(1);
+    let id = node.id;
+    let view = fixture.start(build_snapshot(&fixture.graph).unwrap(), cx);
+    for save_position in [false, true] {
+        let graph = fixture.graph.clone();
+        node.name = "Committed during build".into();
+        let rename = node.clone();
+        let event = AtEvent {
+            name: "graph_snapshot_spatial_build",
+            skip: 0,
+            callback: Mutex::new(Some(move || {
+                if save_position {
+                    graph.save_layout(&[(id, 99., 101.)]).unwrap();
+                } else {
+                    graph.update_object(rename).unwrap();
+                }
+            })),
+            seen: Default::default(),
+        };
+        let counter = WorkCounter::default();
+        let subscriber = tracing_subscriber::registry()
+            .with(event)
+            .with(counter.clone());
+        tracing::subscriber::with_default(subscriber, || {
+            view.update(cx, |view, cx| view.request_snapshot(cx));
+            cx.run_until_parked(); // no debounce clock advancement
+        });
+        assert_eq!(counter.0.lock().spatial_builds, 2);
+        cx.read(|cx| assert_matches_fresh(&view.read(cx).state.snapshot.read(), &fixture.graph));
+        flush_debounce(cx);
+    }
+    assert_eq!(fixture.graph.load_layout().unwrap()[&id], (99., 101.));
+}
+
+#[gpui::test]
+fn one_in_flight_build_coalesces_requests_and_rejects_other_world(cx: &mut TestAppContext) {
+    let first = Fixture::new();
+    let other = Fixture::new();
+    first.add_node(0);
+    other.add_node(1);
+    assert_eq!(first.graph.canvas_revision(), other.graph.canvas_revision());
+    let view = first.start(build_snapshot(&first.graph).unwrap(), cx);
+    let work = measure_work(|| {
+        view.update(cx, |view, cx| {
+            for _ in 0..100 {
+                view.request_snapshot(cx);
+            }
+            assert!(view.state.snapshot_needs_rebuild);
+        });
+        cx.run_until_parked();
+    });
+    assert_eq!(work.spatial_builds, 2); // one active, one latest generation
+    let work = measure_work(|| {
+        view.update(cx, |view, cx| {
+            view.request_snapshot(cx);
+            // Simulate replacing the graph between dispatch and completion.
+            view.state.graph = other.graph.clone();
+        });
+        cx.run_until_parked();
+    });
+    assert_eq!(work.spatial_builds, 2);
+    cx.read(|cx| assert_matches_fresh(&view.read(cx).state.snapshot.read(), &other.graph));
+}
+
+#[gpui::test]
+fn failed_lag_rebuild_keeps_scene_and_retries_on_rename(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let mut node = fixture.add_node(1);
+    let view = fixture.start(build_snapshot(&fixture.graph).unwrap(), cx);
+    let db =
+        rusqlite::Connection::open(fixture.config.storage.db_path.join("knowledge.db")).unwrap();
+    db.execute_batch("ALTER TABLE node_positions RENAME TO missing_positions")
+        .unwrap();
+    view.update(cx, |view, cx| {
+        let mut batch = GraphChangeBatch::new();
+        batch.lagged(42);
+        view.refresh_graph_changes(batch, cx);
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let state = &view.read(cx).state;
+        assert!(state.snapshot_needs_rebuild);
+        assert_eq!(state.graph_lag_recoveries, 0);
+        assert_eq!(state.snapshot.read().nodes[0].position, Vec2::new(1., -1.));
+    });
+    db.execute_batch("ALTER TABLE missing_positions RENAME TO node_positions")
+        .unwrap();
+    node.name = "After retry".into();
+    fixture.graph.update_object(node).unwrap();
+    let work = measure_work(|| flush_debounce(cx));
+    assert_eq!(work.spatial_builds, 1);
+    assert_eq!(work.metadata_reads, 0);
+    cx.read(|cx| {
+        let state = &view.read(cx).state;
+        assert!(!state.snapshot_needs_rebuild);
+        assert_eq!(state.graph_lag_recoveries, 1);
+        assert_matches_fresh(&state.snapshot.read(), &fixture.graph);
+    });
+}
+
+#[gpui::test]
+fn hidden_world_keeps_drag_selection_and_focused_draft_until_deletion(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let mut node = fixture.add_node(0);
+    let snapshot = build_snapshot(&fixture.graph).unwrap();
+    cx.update(UiTheme::init);
+    let (view, cx) = cx.add_window_view(|_, cx| fixture.create(snapshot, cx));
+    cx.run_until_parked();
+    view.update(cx, |view, cx| {
+        view.active_world_canvas_view = WorldCanvasViewId::Connections;
+        view.selection
+            .update(cx, |sel, cx| sel.select_by_id(Some(node.id), cx));
+    });
+    cx.run_until_parked();
+    let transient = Vec2::new(12., 35.);
+    let focus = view.update(cx, |view, cx| {
+        view.dock_state.activate_panel(PanelId::Details);
+        view.dock_state.activate_panel(PanelId::World);
+        view.dock_state.toggle_panel(PanelId::World);
+        view.graph_canvas
+            .update(cx, |canvas, _| canvas.start_test_drag(node.id, transient));
+        cx.notify();
+        view.node_editor.update(cx, |editor, cx| {
+            let tab = &mut editor.tabs[0];
+            tab.edited_values.insert("name".into(), json!("Draft"));
+            tab.dirty = true;
+            tab.field_entities["name"].read(cx).focus_handle(cx)
+        })
+    });
+    cx.update(|window, cx| focus.focus(window, cx));
+    node.name = "Remote rename".into();
+    fixture.graph.update_object(node.clone()).unwrap();
+    let work = measure_work(|| flush_debounce(cx));
+    assert_eq!(work.metadata_reads, 1);
+    assert_eq!(work.spatial_builds, 0);
+    fixture.add_node(1);
+    flush_debounce(cx);
+    view.update(cx, |view, cx| {
+        assert!(!view.dock_state.is_panel_active(PanelId::World));
+        view.dock_state.toggle_panel(PanelId::World);
+        assert!(view.dock_state.is_panel_active(PanelId::World));
+        view.graph_canvas.read(cx).assert_test_drag(Some(node.id));
+        assert_eq!(view.selection.read(cx).selected_node_id, Some(node.id));
+        let snap = view.state.snapshot.read();
+        assert_eq!(snap.nodes.len(), 2);
+        let i = snap.id_to_idx[&node.id];
+        assert_eq!(snap.nodes[i].name, "Remote rename");
+        assert_eq!(snap.node_at_position(transient, 1.), Some(i));
+        cx.notify();
+    });
+    assert_eq!(fixture.graph.load_layout().unwrap()[&node.id], (0., 0.));
+    fixture.graph.delete_object(node.id).unwrap();
+    flush_debounce(cx);
+    cx.update(|window, app| {
+        let view = view.read(app);
+        assert!(focus.is_focused(window));
+        view.graph_canvas.read(app).assert_test_drag(None);
+        assert!(view.selection.read(app).selected_node_id.is_none());
+        let tab = &view.node_editor.read(app).tabs[0];
+        assert!(tab.dirty);
+        assert_eq!(tab.edited_values["name"], json!("Draft"));
+    });
 }
 
 #[gpui::test]
@@ -104,7 +314,9 @@ fn schema_review_requires_consent_and_blocks_used_type_removal(cx: &mut TestAppC
     assert!(graph.ontology().is_empty());
     let accepted = preview(true, cx);
     accepted.update(cx, |_, cx| cx.emit(ConfirmationAccepted));
-    cx.run_until_parked();
+    let work = measure_work(|| flush_debounce(cx));
+    assert_eq!(work.spatial_builds, 1);
+    assert_eq!(work.metadata_reads, 0);
     let active = graph.ontology();
     assert!(active.object("character", None).is_some());
     let blocked = preview(false, cx);
@@ -118,6 +330,49 @@ fn schema_review_requires_consent_and_blocks_used_type_removal(cx: &mut TestAppC
         assert!(view.previous_schemas.is_some());
     });
     assert_eq!(graph.get_object(node.id).unwrap(), Some(node));
+}
+
+#[gpui::test]
+fn save_all_persists_surviving_anchor_before_delete_refresh(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let graph = &fixture.graph;
+    for name in ["A", "B"] {
+        graph
+            .add_object(ObjectMetadata::new("character".into(), name.into()))
+            .unwrap();
+    }
+    let mut snapshot = build_snapshot(graph).unwrap();
+    // Delete the first ID in canvas save order, independent of SQLite ordering.
+    let removed = snapshot.nodes[0].id;
+    let survivor = snapshot.nodes[1].id;
+    let displayed = Vec2::new(42.5, -19.25);
+    snapshot.move_node(1, displayed);
+    let view = fixture.start(snapshot, cx);
+    view.update(cx, |view, cx| {
+        view.node_editor.update(cx, |editor, cx| {
+            editor.open_or_focus_tab(survivor, cx);
+            let tab = &mut editor.tabs[0];
+            tab.edited_values.insert("name".into(), json!("Saved"));
+            tab.dirty = true;
+        });
+        view.delete_node_by_id(removed, cx);
+        assert!(graph.get_object(removed).unwrap().is_none());
+        assert_eq!(view.state.snapshot.read().nodes[0].id, removed);
+        assert!(graph.load_layout().unwrap().is_empty());
+        view.do_save_all(cx);
+        assert_eq!(graph.get_object(survivor).unwrap().unwrap().name, "Saved");
+        let layout = graph.load_layout().unwrap();
+        assert_eq!(layout.get(&survivor), Some(&(displayed.x, displayed.y)));
+        assert!(!layout.contains_key(&removed));
+    });
+    flush_debounce(cx);
+    cx.read(|cx| {
+        let snapshot = view.read(cx).state.snapshot.read();
+        assert_eq!(snapshot.nodes.len(), 1);
+        assert_eq!(snapshot.nodes[0].id, survivor);
+        assert_eq!(snapshot.nodes[0].position, displayed);
+        assert!(!snapshot.id_to_idx.contains_key(&removed));
+    });
 }
 
 #[gpui::test]
@@ -305,6 +560,23 @@ fn graph_refresh_coalesces_renames_without_replacing_the_index(cx: &mut TestAppC
     let original_entry = snapshot.spatial_index.iter().next().unwrap() as *const _;
     let view = fixture.start(snapshot, cx);
 
+    let counts = Rc::new(Cell::new([0_u32; 3]));
+    let _subscriptions = view.update(cx, |view, cx| {
+        let count = |index: usize| {
+            let counts = counts.clone();
+            move || {
+                let mut next = counts.get();
+                next[index] += 1;
+                counts.set(next);
+            }
+        };
+        let (canvas, world, details) = (count(0), count(1), count(2));
+        [
+            cx.observe(&view.graph_canvas, move |_, _, _| canvas()),
+            cx.observe(&view.node_panel, move |_, _, _| world()),
+            cx.observe(&view.node_editor, move |_, _, _| details()),
+        ]
+    });
     let work = measure_work(|| {
         node.name = "Intermediate".into();
         fixture.graph.update_object(node.clone()).unwrap();
@@ -321,6 +593,7 @@ fn graph_refresh_coalesces_renames_without_replacing_the_index(cx: &mut TestAppC
             ..Default::default()
         }
     );
+    assert_eq!(counts.get(), [1, 1, 1]);
     cx.read(|cx| {
         let snapshot = view.read(cx).state.snapshot.read();
         assert_eq!(snapshot.nodes[snapshot.id_to_idx[&id]].name, "Final");
@@ -369,6 +642,51 @@ fn editor_save_refreshes_metadata_once_through_the_subscriber(cx: &mut TestAppCo
             "Renamed in Details"
         );
         assert_matches_fresh(&snapshot, &fixture.graph);
+    });
+}
+
+#[gpui::test]
+fn structural_publication_refreshes_clean_edges_without_rebasing_dirty_details(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new();
+    let source = fixture.add_node(0).id;
+    let old = fixture.add_node(1).id;
+    let new = fixture.add_node(2).id;
+    let graph = &fixture.graph;
+    graph.connect_objects_str(source, old, "knows").unwrap();
+    let view = fixture.start(build_snapshot(graph).unwrap(), cx);
+    view.update(cx, |view, cx| {
+        view.node_editor.update(cx, |editor, cx| {
+            for id in [old, new, source] {
+                editor.open_or_focus_tab(id, cx);
+                editor.tabs.last_mut().unwrap().pinned = true;
+            }
+            editor.remove_edge_row(0, cx);
+        });
+    });
+    let work = measure_work(|| {
+        graph.delete_edge(source, old, "knows").unwrap();
+        graph.connect_objects_str(source, new, "knows").unwrap();
+        flush_debounce(cx);
+    });
+    assert_eq!(work.spatial_builds, 1);
+    assert_eq!(work.full_reads, 3);
+    view.update(cx, |view, cx| {
+        view.node_editor.update(cx, |editor, cx| {
+            assert!(editor.tabs[0].edited_edges.is_empty());
+            assert_eq!(editor.tabs[1].edited_edges[0].from, Some(source));
+            assert!(editor.tabs[2].dirty);
+            assert!(editor.tabs[2].edited_edges.is_empty());
+            let result = editor.save_active_tab(cx);
+            assert!(
+                result
+                    .user_diagnostic()
+                    .unwrap()
+                    .contains("changed since the edit began")
+            );
+            assert!(editor.tabs[2].dirty);
+        });
     });
 }
 
