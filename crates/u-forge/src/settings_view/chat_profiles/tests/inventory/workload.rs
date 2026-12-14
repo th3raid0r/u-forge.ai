@@ -9,18 +9,39 @@ fn workload_drafts_save_reopen_discard_and_handoff_without_changing_models(
     let path = dir.path().join("u-forge.toml");
     std::fs::write(
         &path,
-        "[lemonade]\nhardware_profile_initialized=true\n[chat]\nrouting_preference='performance'\n",
+        "[lemonade]\nhardware_profile_initialized=true\n[chat]\nrouting_preference='performance'\npreferred_device='cpu'\n[chat.cpu]\nmodel='Chat-GGUF'\n",
     )
     .unwrap();
     let server = cpu_gpu_server();
     let (app, settings, cx) = open_existing(cx, &server, &path);
     let mut expected = settings.read_with(cx, |s, _| s.draft.backend_profiles());
-    expected.performance.workload.auto_chat = AutoChat::PreferReady;
-    expected.power_saver.workload.indexing = BackgroundIndexing::Responsive;
+    let activity = |cx: &mut VisualTestContext| {
+        settings.read_with(cx, |s, _| {
+            crate::settings_view::workload::activity(s.draft.workload)
+        })
+    };
+    expected.performance.workload = WorkloadPlan {
+        auto_chat: AutoChat::PreferReady,
+        indexing: BackgroundIndexing::Balanced,
+    };
+    expected.power_saver.workload = WorkloadPlan {
+        auto_chat: AutoChat::ReadyOnly,
+        indexing: BackgroundIndexing::Responsive,
+    };
+    assert_eq!(activity(cx), "Default");
     press(cx, "chat-prefer-ready");
+    assert_eq!(activity(cx), "Custom");
+    press(cx, "index-balanced");
+    assert_eq!(activity(cx), "Balanced");
+    press(cx, "activity-default");
+    assert_eq!(activity(cx), "Default");
+    press(cx, "activity-balanced");
     press(cx, "policy-saver");
-    press(cx, "index-responsive");
+    assert_eq!(activity(cx), "Default");
+    press(cx, "activity-live");
+    assert_eq!(activity(cx), "Live session");
     press(cx, "policy-performance");
+    assert_eq!(activity(cx), "Balanced");
     assert_eq!(
         settings.read_with(cx, |s, _| s.draft.backend_profiles()),
         expected
@@ -48,6 +69,13 @@ fn workload_drafts_save_reopen_discard_and_handoff_without_changing_models(
     assert_eq!(
         reopened.read_with(cx, |s, _| s.draft.backend_profiles()),
         expected
+    );
+    press(cx, "chat-ready-only");
+    assert_eq!(
+        reopened.read_with(cx, |s, _| crate::settings_view::workload::activity(
+            s.draft.workload
+        )),
+        "Custom"
     );
     press(cx, "chat-recommended");
     press(cx, "policy-saver");

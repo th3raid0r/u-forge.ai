@@ -1113,6 +1113,23 @@ async fn automatic_and_explicit_cpu_chat_share_a_single_pull_without_saving_a_pi
         ["/v1/pull"],
         "an unavailable pin must not pull a substitute"
     );
+
+    // Ready only must not suppress a subsequent explicit or legacy choice.
+    config.workload.auto_chat = u_forge_core::config::AutoChat::ReadyOnly;
+    for device in [ChatDevice::Cpu, ChatDevice::Auto] {
+        f.state.lock().downloaded = false;
+        config.chat.preferred_device = device;
+        config.chat.active_device_config_mut().model = Some(CPU_CHAT.into());
+        let inventory = f.demand().reconcile(&config).await.unwrap();
+        assert!(
+            inventory.changed && inventory.issues.is_empty(),
+            "{:?}",
+            inventory.issues
+        );
+        let activated = prepare_lemonade_chat(f.connection.clone(), &inventory.catalog, &config);
+        assert_eq!(activated.provider.unwrap().model, CPU_CHAT);
+    }
+    assert_eq!(f.paths(), ["/v1/pull"; 3]);
 }
 
 #[tokio::test]
