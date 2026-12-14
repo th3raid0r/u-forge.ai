@@ -1,8 +1,6 @@
-use super::validation::{
-    NormalizationPolicy, PropertyIssue, normalize_object_properties, normalize_property_value,
-};
+use super::validation::{NormalizationPolicy, PropertyIssue, diagnostics};
 use super::{
-    EdgeTypeSchema, EffectiveOntology, ObjectTypeSchema, PropertySchema, SchemaDefinition,
+    EdgeTypeSchema, EffectiveOntology, ObjectTypeSchema, SchemaDefinition, Selected,
     ValidationError, ValidationErrorType, ValidationResult, ValidationWarning,
 };
 use crate::graph::KnowledgeGraphStorage;
@@ -25,14 +23,10 @@ impl SchemaManager {
     /// Load every persisted definition before making validation available.
     /// Unlike `load_schema`, opening an empty world never creates a schema.
     pub fn new(storage: Arc<KnowledgeGraphStorage>) -> Result<Self> {
-        let schemas = storage
-            .load_schemas()?
-            .into_iter()
-            .map(|schema| (schema.name.clone(), Arc::new(schema)))
-            .collect();
+        let schemas = storage.load_schemas()?;
         Ok(Self {
             storage,
-            ontology: RwLock::new(Arc::new(EffectiveOntology::new(schemas))),
+            ontology: RwLock::new(Arc::new(EffectiveOntology::new(schemas)?)),
         })
     }
 
@@ -41,43 +35,50 @@ impl SchemaManager {
         self.ontology.read().clone()
     }
 
-    fn publish(&self, name: &str, schema: Option<Arc<SchemaDefinition>>) {
-        let mut current = self.ontology.write();
-        *current = Arc::new(current.replacing(name, schema));
-    }
-
-    /// Load a schema from storage or create default if it doesn't exist.
+    /// Load a schema from storage or create a default if it doesn't exist.
     pub async fn load_schema(&self, name: &str) -> Result<Arc<SchemaDefinition>> {
-        if let Some(schema) = self.ontology().schema(name) {
+        let mut current = self.ontology.write();
+        if let Some(schema) = current.schema(name) {
             return Ok(schema);
         }
-        let schema = match self.storage.get_schema(name)? {
-            Some(schema) => schema,
-            None => {
-                // Create default schema if it doesn't exist
-                let default_schema = if name == "default" {
-                    SchemaDefinition::create_default()
-                } else {
-                    SchemaDefinition::new(
-                        name.to_string(),
-                        "1.0.0".to_string(),
-                        format!("Auto-generated schema for {}", name),
-                    )
-                };
-                self.storage.save_schema(&default_schema)?;
-                default_schema
+        let persisted = self.storage.get_schema(name)?;
+        let create = persisted.is_none();
+        let schema = Arc::new(persisted.unwrap_or_else(|| {
+            if name == "default" {
+                SchemaDefinition::create_default()
+            } else {
+                SchemaDefinition::new(
+                    name.into(),
+                    "1.0.0".into(),
+                    format!("Auto-generated schema for {name}"),
+                )
             }
-        };
-        let schema = Arc::new(schema);
-        self.publish(name, Some(schema.clone()));
+        }));
+        let candidate = current.replacing(name, Some(schema.clone()))?;
+        if create {
+            self.storage.save_schema(&schema)?;
+        }
+        *current = Arc::new(candidate);
         Ok(schema)
     }
 
-    /// Save a schema to storage and update cache
+    /// Compile before persistence. Publish only after the storage commit.
     pub fn save_schema(&self, schema: &SchemaDefinition) -> Result<()> {
+        let mut current = self.ontology.write();
+        let candidate = current.replacing(&schema.name, Some(Arc::new(schema.clone())))?;
         self.storage.save_schema(schema)?;
-        self.publish(&schema.name, Some(Arc::new(schema.clone())));
+        *current = Arc::new(candidate);
         Ok(())
+    }
+
+    // A detached preview may reuse the same namespace, version and ID.
+    fn preview(&self, schema: &SchemaDefinition) -> Result<Arc<EffectiveOntology>> {
+        let current = self.ontology();
+        if current.schema(&schema.name).as_deref() == Some(schema) {
+            Ok(current)
+        } else {
+            Ok(Arc::new(EffectiveOntology::try_from(schema.clone())?))
+        }
     }
 
     /// Validate an object against its schema
@@ -85,7 +86,7 @@ impl SchemaManager {
         // Preserve this convenience API's default bootstrap in an empty world.
         let ontology = self.validation_ontology().await?;
         let selected = ontology.object(&object.object_type, object.schema_name.as_deref());
-        self.validate_object_type(object, selected.map(|s| s.definition))
+        self.validate_object_type(object, selected)
     }
 
     async fn validation_ontology(&self) -> Result<Arc<EffectiveOntology>> {
@@ -103,13 +104,17 @@ impl SchemaManager {
         object: &ObjectMetadata,
         schema: &SchemaDefinition,
     ) -> Result<ValidationResult> {
-        self.validate_object_type(object, schema.object_types.get(&object.object_type))
+        self.validate_object_type(
+            object,
+            self.preview(schema)?
+                .object(&object.object_type, Some(&schema.name)),
+        )
     }
 
     fn validate_object_type(
         &self,
         object: &ObjectMetadata,
-        definition: Option<&ObjectTypeSchema>,
+        definition: Option<Selected<'_, ObjectTypeSchema>>,
     ) -> Result<ValidationResult> {
         let mut result = ValidationResult::valid();
         let object_schema = match definition {
@@ -132,11 +137,8 @@ impl SchemaManager {
             });
             return Ok(result);
         };
-        let normalization = normalize_object_properties(
-            object_schema,
-            properties,
-            NormalizationPolicy::WARNING_ONLY_UNKNOWN,
-        );
+        let normalization =
+            object_schema.normalize(properties, NormalizationPolicy::WARNING_ONLY_UNKNOWN);
         for issue in normalization.errors {
             result.add_error(validation_error_from_issue(&issue));
         }
@@ -159,12 +161,7 @@ impl SchemaManager {
     ) -> Result<ValidationResult> {
         let ontology = self.validation_ontology().await?;
         let selected = ontology.edge(edge.edge_type.as_str());
-        self.validate_edge_type(
-            edge,
-            source_object,
-            target_object,
-            selected.map(|s| s.definition),
-        )
+        self.validate_edge_type(edge, source_object, target_object, selected.as_ref())
     }
 
     /// Validate an edge against a specific schema
@@ -179,7 +176,9 @@ impl SchemaManager {
             edge,
             source_object,
             target_object,
-            schema.edge_types.get(edge.edge_type.as_str()),
+            self.preview(schema)?
+                .edge_bound(edge.edge_type.as_str(), &schema.name)
+                .as_ref(),
         )
     }
 
@@ -188,11 +187,11 @@ impl SchemaManager {
         edge: &Edge,
         source_object: &ObjectMetadata,
         target_object: &ObjectMetadata,
-        definition: Option<&EdgeTypeSchema>,
+        definition: Option<&Selected<'_, EdgeTypeSchema>>,
     ) -> Result<ValidationResult> {
         let mut result = ValidationResult::valid();
         let edge_type_str = edge.edge_type.as_str();
-        let edge_schema = match definition {
+        let selected = match definition {
             Some(schema) => schema,
             None => {
                 result.add_warning(ValidationWarning {
@@ -203,6 +202,7 @@ impl SchemaManager {
             }
         };
 
+        let edge_schema = selected.definition;
         // Validate source type constraints
         if !edge_schema.allowed_source_types.is_empty()
             && !edge_schema
@@ -235,17 +235,18 @@ impl SchemaManager {
             });
         }
 
-        // Validate edge properties if any
-        for (key, value) in &edge.metadata {
-            if let Some(prop_schema) = edge_schema.properties.get(key) {
-                // Convert string value to JSON for validation
-                let json_value = Value::String(value.clone());
-                if let Err(validation_error) =
-                    self.validate_property_value(key, &json_value, prop_schema)
-                {
-                    result.add_error(validation_error);
-                }
+        // Edge metadata is string-valued. Strict unknown-key policy remains
+        // below; preview historically reports only the first failure per field.
+        let metadata = serde_json::to_value(&edge.metadata)?;
+        let mut previous = None;
+        for issue in diagnostics(selected.validator, &edge_schema.properties, &[], &metadata) {
+            if matches!(issue, PropertyIssue::UnknownProperty { .. })
+                || previous.as_deref() == Some(issue.key())
+            {
+                continue;
             }
+            previous = Some(issue.key().to_owned());
+            result.add_error(validation_error_from_issue(&issue));
         }
 
         Ok(result)
@@ -320,11 +321,7 @@ impl SchemaManager {
             .properties
             .as_object()
             .ok_or_else(|| anyhow::anyhow!("Object properties must be a JSON object"))?;
-        let normalization = normalize_object_properties(
-            selected.definition,
-            properties,
-            NormalizationPolicy::STRICT,
-        );
+        let normalization = selected.normalize(properties, NormalizationPolicy::STRICT);
         if !normalization.errors.is_empty() {
             let messages = normalization
                 .errors
@@ -362,8 +359,7 @@ impl SchemaManager {
                 edge.edge_type.as_str()
             )
         })?;
-        let validation =
-            self.validate_edge_type(edge, source, target, Some(selected.definition))?;
+        let validation = self.validate_edge_type(edge, source, target, Some(&selected))?;
         if !validation.valid {
             let messages = validation
                 .errors
@@ -420,8 +416,10 @@ impl SchemaManager {
 
     /// Delete a schema
     pub fn delete_schema(&self, name: &str) -> Result<()> {
+        let mut current = self.ontology.write();
+        let candidate = current.replacing(name, None)?;
         self.storage.delete_schema(name)?;
-        self.publish(name, None);
+        *current = Arc::new(candidate);
         Ok(())
     }
 
@@ -440,21 +438,6 @@ impl SchemaManager {
                 .map(|ot| ot.properties.len())
                 .sum(),
         })
-    }
-
-    /// Validate a property value against its schema
-    fn validate_property_value(
-        &self,
-        property_name: &str,
-        value: &Value,
-        schema: &PropertySchema,
-    ) -> Result<(), ValidationError> {
-        let normalization =
-            normalize_property_value(property_name, value, schema, NormalizationPolicy::STRICT);
-        normalization
-            .errors
-            .first()
-            .map_or(Ok(()), |issue| Err(validation_error_from_issue(issue)))
     }
 
     /// Validate and coerce `properties` for `object_type` against the cached schema.
@@ -487,14 +470,26 @@ impl SchemaManager {
         binding: Option<&str>,
         properties: &mut serde_json::Map<String, Value>,
     ) -> Vec<PropertyIssue> {
-        let ontology = self.ontology();
-        if ontology.is_empty() {
+        self.ontology()
+            .preflight_properties(object_type, binding, properties)
+    }
+}
+
+impl EffectiveOntology {
+    /// Editor/tool preflight keeps the same binding as the final write.
+    pub fn preflight_properties(
+        &self,
+        object_type: &str,
+        binding: Option<&str>,
+        properties: &mut serde_json::Map<String, Value>,
+    ) -> Vec<PropertyIssue> {
+        if self.is_empty() {
             return vec![];
         }
-        let Some(selected) = ontology.object(object_type, binding) else {
-            let valid = ontology
+        let Some(selected) = self.object(object_type, binding) else {
+            let valid = self
                 .object_names()
-                .filter(|name| ontology.object(name, binding).is_some())
+                .filter(|name| self.object(name, binding).is_some())
                 .map(str::to_owned)
                 .collect();
             return vec![PropertyIssue::UnknownObjectType {
@@ -502,11 +497,7 @@ impl SchemaManager {
                 valid,
             }];
         };
-        let normalization = normalize_object_properties(
-            selected.definition,
-            properties,
-            NormalizationPolicy::PREFLIGHT,
-        );
+        let normalization = selected.normalize(properties, NormalizationPolicy::PREFLIGHT);
         *properties = normalization.normalized;
         normalization.errors
     }
@@ -571,7 +562,7 @@ pub struct SchemaStats {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schema::{PropertyType, ValidationRule};
+    use crate::schema::{PropertySchema, PropertyType, ValidationRule};
     use crate::types::{Edge, EdgeType, ObjectMetadata};
     use tempfile::TempDir;
 
@@ -754,6 +745,24 @@ mod tests {
         assert!(stats.total_properties > 0);
     }
 
+    fn validate_property_value(
+        manager: &SchemaManager,
+        key: &str,
+        value: &Value,
+        property: &PropertySchema,
+    ) -> Result<()> {
+        let mut schema = SchemaDefinition::new("test".into(), "1".into(), String::new());
+        schema.add_object_type(
+            "test".into(),
+            ObjectTypeSchema::new("test".into(), String::new())
+                .with_property(key.into(), property.clone()),
+        );
+        let object = ObjectMetadata::new("test".into(), "test".into())
+            .with_json_property(key.into(), value.clone());
+        anyhow::ensure!(manager.validate_object_with_schema(&object, &schema)?.valid);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn test_property_validation() {
         let (manager, _temp) = create_test_schema_manager();
@@ -763,11 +772,11 @@ mod tests {
             .with_validation(ValidationRule::new().with_length_range(Some(5), Some(10)));
 
         let valid_value = serde_json::Value::String("hello".to_string());
-        let result = manager.validate_property_value("test", &valid_value, &prop_schema);
+        let result = validate_property_value(&manager, "test", &valid_value, &prop_schema);
         assert!(result.is_ok());
 
         let invalid_value = serde_json::Value::String("hi".to_string());
-        let result = manager.validate_property_value("test", &invalid_value, &prop_schema);
+        let result = validate_property_value(&manager, "test", &invalid_value, &prop_schema);
         assert!(result.is_err());
     }
 
@@ -785,11 +794,11 @@ mod tests {
         );
 
         let valid_value = serde_json::Value::String("red".to_string());
-        let result = manager.validate_property_value("color", &valid_value, &enum_schema);
+        let result = validate_property_value(&manager, "color", &valid_value, &enum_schema);
         assert!(result.is_ok());
 
         let invalid_value = serde_json::Value::String("purple".to_string());
-        let result = manager.validate_property_value("color", &invalid_value, &enum_schema);
+        let result = validate_property_value(&manager, "color", &invalid_value, &enum_schema);
         assert!(result.is_err());
     }
 

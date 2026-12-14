@@ -544,6 +544,22 @@ without prompt content.
 
 ---
 
+## World property validation (`src/schema/`)
+
+Each immutable ontology namespace owns one compiled validator per object
+and edge definition. A selection pairs the definition with its validator;
+reused labels, IDs and versions are not cache keys. Open and replacement
+compile the candidate before publication, and save compiles before writing.
+An explicit preview of a detached definition never replaces the active view.
+
+`compiled.rs` translates only the typed world dialect to Draft 2020-12.
+Reference targets are world labels, never URIs for retrieval. Custom keywords
+preserve UTF-8 byte lengths and Rust regex escapes until a dialect migration.
+`validation.rs` handles source coercion and import drops before validation,
+then maps validator failures to ordered world field diagnostics. Tool DTOs
+remain separate from these runtime constraints; graph policy owns endpoints
+and cross-record checks.
+
 ## Data Ingestion (`src/ingest/`)
 
 **Schema-aware two-pass JSONL import** (`data.rs`): validate and collect nodes

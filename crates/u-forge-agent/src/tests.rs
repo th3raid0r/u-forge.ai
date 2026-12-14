@@ -374,6 +374,12 @@ fn upsert_node_rejects_unknown_field() {
 }
 
 #[test]
+fn upsert_node_rejects_a_non_object_property_payload_instead_of_ignoring_it() {
+    let raw = json!({"name":"Crowns", "object_type":"currency", "properties":["42"]});
+    assert!(validate_tool_args("upsert_node", &raw).is_err());
+}
+
+#[test]
 fn upsert_node_accepts_valid_args() {
     validate_tool_args(
         "upsert_node",
@@ -391,6 +397,34 @@ fn upsert_node_accepts_valid_args() {
         }),
     )
     .expect("full valid args should pass");
+}
+
+#[test]
+fn currency_tool_preflight_agrees_with_shipped_details_and_write_rules() {
+    let temp = TempDir::new().unwrap();
+    let graph = KnowledgeGraph::new(temp.path()).unwrap();
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults/schemas/Sine Nomine");
+    let schema =
+        u_forge_core::SchemaIngestion::load_schemas_from_directory(path, "imported_schemas", "1")
+            .unwrap();
+    graph.get_schema_manager().save_schema(&schema).unwrap();
+    let mut node = ObjectMetadata::new("currency".into(), "Crowns".into());
+    node.properties = json!({"quantity":"42"});
+    preflight_node_properties(&graph, &mut node).unwrap();
+    graph.add_object(node.clone()).unwrap();
+    node.properties = json!({"quantity":42});
+    let error = preflight_node_properties(&graph, &mut node).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("property 'quantity': expected string, got number")
+    );
+    assert!(graph.update_object(node.clone()).is_err());
+    assert_eq!(
+        graph.get_object(node.id).unwrap().unwrap().properties,
+        json!({"quantity":"42"})
+    );
 }
 
 #[test]

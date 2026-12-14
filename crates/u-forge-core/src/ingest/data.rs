@@ -19,8 +19,8 @@
 
 use crate::KnowledgeGraph;
 use crate::queue::CancellationToken;
-use crate::schema::validation::{NormalizationPolicy, normalize_object_properties};
-use crate::schema::{EffectiveOntology, ObjectTypeSchema, PropertyIssue};
+use crate::schema::validation::NormalizationPolicy;
+use crate::schema::{EffectiveOntology, ObjectTypeSchema, PropertyIssue, Selected};
 use crate::types::*;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -1068,7 +1068,7 @@ impl<'a> DataIngestion<'a> {
 
         let schema_name = schema_match.as_ref().map(|s| s.schema.name.clone());
         let properties = if let Some(selected) = schema_match {
-            self.filter_schema_properties(node_type, &name, selected.definition, properties)?
+            self.filter_schema_properties(node_type, &name, selected, properties)?
         } else {
             let mut properties = properties.clone();
             // Store source id for future dedup without depending on name stability
@@ -1105,15 +1105,14 @@ impl<'a> DataIngestion<'a> {
         &mut self,
         node_type: &str,
         name: &str,
-        schema: &ObjectTypeSchema,
+        schema: Selected<'_, ObjectTypeSchema>,
         properties: &Map<String, Value>,
     ) -> Result<Map<String, Value>> {
         let mut schema_properties = properties.clone();
         // `name` is top-level ObjectMetadata and remains accepted even for
         // programmatic schemas that list it only in required_properties.
         let name_value = schema_properties.remove("name");
-        let normalization =
-            normalize_object_properties(schema, &schema_properties, NormalizationPolicy::IMPORT);
+        let normalization = schema.normalize(&schema_properties, NormalizationPolicy::IMPORT);
 
         for warning in &normalization.warnings {
             if let PropertyIssue::UnknownProperty { key } = warning {

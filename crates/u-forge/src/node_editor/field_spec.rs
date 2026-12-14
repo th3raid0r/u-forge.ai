@@ -153,7 +153,7 @@ pub(crate) struct EditorTab {
     pub(crate) pinned: bool,
     pub(crate) original: ObjectMetadata,
     pub(crate) edited_values: HashMap<String, serde_json::Value>,
-    ontology: Arc<EffectiveOntology>,
+    pub(super) ontology: Arc<EffectiveOntology>,
     pub(crate) dirty: bool,
     pub(crate) current_page: usize,
     /// Text field entities for the form — keyed by field name.
