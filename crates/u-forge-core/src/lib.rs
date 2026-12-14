@@ -481,6 +481,16 @@ impl KnowledgeGraph {
         self.storage.check_embedding_space(target, space)
     }
 
+    /// A true result schedules a full atomic standard replacement. This is
+    /// never permission to read or append to the incompatible old index.
+    pub fn needs_standard_rebuild(&self, space: &EmbeddingSpace) -> Result<bool> {
+        Ok(*space == EmbeddingSpace::standard_gemma()
+            && self
+                .storage
+                .stored_embedding_space(EmbeddingTarget::Standard)?
+                .is_some_and(|old| old.legacy_cpu_gemma()))
+    }
+
     /// Explicitly clear one regenerable lane and reserve its replacement identity.
     /// Nodes, chunks, and FTS content are kept. Dimensions cannot be changed here.
     pub fn reset_embedding_space(

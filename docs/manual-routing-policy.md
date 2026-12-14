@@ -81,16 +81,15 @@ The separate native CPU pilot below still takes precedence.
   not initialized an opted-in profile, it keeps the configured restrictions
   instead of reseeding them. Setup does not require unsupported or deferred
   embedding downloads. World import and FTS do not wait for these queues.
-- **A model name is not a vector space.** Only the [owned Linux CPU
-  llama.cpp profile](embedding-attestation.md) currently has a live identity
-  proof. Check that `[embedding.standard].llamacpp_device` is `"cpu"` if you
-  intend to use that device. FLM, GPU and external embeddings cannot replace
-  an eligible CPU lane. For a bound lane the existing registration must
-  still be in the right tier; for a fresh lane model preferences order the
-  candidates. At most one standard profile is probed. Before exposing it to
-  indexing or search, check the complete attested space (including revision,
-  profile and dimensions) against the graph. Unidentified or incompatible
-  vectors are left alone. A mode change never resets or reindexes a lane.
+- **A model name is not a vector space.** [Standard EmbedGemma](embedding-attestation.md)
+  shares a typed service space across eligible FLM/NPU and Q8_0 llama.cpp
+  GPU/CPU profiles on managed or user-selected loopback Lemonade. Performance
+  prefers GPU, then NPU; Power saver prefers NPU and defers GPU. The configured
+  CPU path remains eligible. One standard candidate is probed. A compatible
+  switch fills gaps rather than rebuilding. A typed pre-policy CPU profile
+  with opaque input limits gets a transactional replacement; unidentified
+  vectors and unrelated spaces stay untouched. The staged native protocol
+  still requires the owned Linux CPU profile.
 - **HQ and reranking.** Power saver defers GPU-only work for both HQ writes
   and foreground HQ queries, and skips GPU reranking. Performance may select
   a confirmed GPU reranker; this does not prove GPU embedding compatibility.

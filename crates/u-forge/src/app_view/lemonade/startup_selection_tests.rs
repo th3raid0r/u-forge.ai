@@ -91,6 +91,16 @@ async fn startup_profiles(
         .map(|chat| chat.models[chat.preferred_idx].clone())
 }
 
+fn embedding_probe(server: &crate::startup_tests::FakeLemonade, model: &str) {
+    server.respond(
+        "/v1/embeddings",
+        Some(serde_json::json!({
+            "object":"list", "data":[{"object":"embedding","embedding":vec![0.5;768],"index":0}],
+            "model":model, "usage":{"prompt_tokens":1,"total_tokens":1},
+        })),
+    );
+}
+
 #[gpui::test]
 fn retrieval_delay_keeps_queued_chat_unless_newer_discovery_revokes_it(
     cx: &mut gpui::TestAppContext,
@@ -105,6 +115,8 @@ fn retrieval_delay_keeps_queued_chat_unless_newer_discovery_revokes_it(
     }
     cx.update(crate::UiTheme::init);
     let server = crate::startup_tests::FakeLemonade::configured();
+    // Portable Gemma requires a reply correlated with the loaded registration.
+    embedding_probe(&server, "ggml-org/embeddinggemma-300M-GGUF");
     for (mode, refresh) in [
         ("performance", Refresh::None),
         ("power_saver", Refresh::None),
@@ -271,8 +283,8 @@ llamacpp_device = "gpu"
         assert_eq!(server.request_count(path), 0, "{path}");
     }
 
-    // Same confirmed hardware, different launch policy. Performance can
-    // register the GPU reranker but cannot infer a GPU vector-space proof.
+    // Performance can register the GPU reranker, but the fixture's default
+    // probe names a different model and cannot establish the Gemma space.
     let restart = tmp.path().join("performance.toml");
     let profile = std::fs::read_to_string(&path)
         .unwrap()
@@ -296,10 +308,20 @@ async fn retrieval_probes_only_the_attestable_standard_and_rejects_missing_live_
         lemonade::LemonadeOwnership,
         routing_policy::ManualRoutingPreference::{Performance, PowerSaver},
     };
-    const MODEL: &str = "ggml-org/embeddinggemma-300M-GGUF";
+    const MODEL: &str = "generic-embedding-GGUF";
     let tmp = tempfile::tempdir().unwrap();
     let graph = KnowledgeGraph::new(tmp.path()).unwrap();
     let server = crate::startup_tests::FakeLemonade::configured();
+    // Unlike portable Gemma, a generic owned CPU registration still needs
+    // live attestation even after a matching load and 768-wide probe.
+    server.respond(
+        "/v1/models",
+        Some(serde_json::json!({"data": [{
+            "id": MODEL, "recipe": "llamacpp", "checkpoint": "generic/embedding:Q8_0",
+            "downloaded": true, "labels": ["embeddings"]
+        }]})),
+    );
+    embedding_probe(&server, MODEL);
     let connection = Arc::new(
         LemonadeConnection::with_credentials(
             server.connection().api_base(),
@@ -313,17 +335,6 @@ async fn retrieval_probes_only_the_attestable_standard_and_rejects_missing_live_
     let mut catalog = LemonadeServerCatalog::discover_with_connection(connection.clone())
         .await
         .unwrap();
-    let standard = catalog.models.iter().find(|m| m.id == MODEL).unwrap();
-    server.respond("/v1/load", Some(serde_json::json!({
-        "status": "success", "model_name": MODEL, "recipe": "llamacpp", "checkpoint": standard.checkpoint,
-    })));
-    server.respond(
-        "/v1/embeddings",
-        Some(serde_json::json!({
-            "object":"list", "data":[{"object":"embedding","embedding":vec![0.5;768],"index":0}],
-            "model":MODEL, "usage":{"prompt_tokens":1,"total_tokens":1},
-        })),
-    );
     catalog.models.insert(
         0,
         CatalogModel {
@@ -367,7 +378,10 @@ async fn retrieval_probes_only_the_attestable_standard_and_rejects_missing_live_
         assert!(!activation.queue.has_reranking());
         assert!(activation.hq_queue.is_none());
         let status = activation.retrieval_status.unwrap();
-        assert!(status.contains("requires a verifiable"));
+        assert!(
+            status.contains("Standard: requires a verified embedding profile"),
+            "{status}"
+        );
         assert_eq!(status.contains("GPU deferred"), mode == PowerSaver);
         assert_eq!(graph.get_stats().unwrap().embedded_count, 0);
     }

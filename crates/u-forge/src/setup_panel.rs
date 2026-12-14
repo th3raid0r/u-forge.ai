@@ -309,10 +309,12 @@ impl SetupRoles {
                 && config.reranking.llamacpp_device != LlamaCppDevice::Disabled,
         };
         if let Some(mode) = config.chat.retrieval_preference() {
-            roles.standard_llamacpp = embedding_preflight(mode, standard, Some(ownership)).is_ok();
-            roles.standard_npu = false;
-            roles.hq_llamacpp =
-                roles.standard_llamacpp && embedding_preflight(mode, hq, Some(ownership)).is_ok();
+            roles.standard_llamacpp = standard_llamacpp
+                && !(mode.defers_gpu() && standard.llamacpp_device == LlamaCppDevice::Gpu);
+            roles.hq_llamacpp = embedding_preflight(mode, standard, Some(ownership)).is_ok()
+                && cfg!(target_os = "linux")
+                && ownership == LemonadeOwnership::Embedded
+                && hq.llamacpp_device == LlamaCppDevice::Cpu;
             if mode.defers_gpu() && config.reranking.llamacpp_device == LlamaCppDevice::Gpu {
                 roles.reranking = false;
             }
@@ -2442,20 +2444,22 @@ mod tests {
         assert!(roles(&config).includes(SetupRole::HighQualityEmbedding, true));
         config.chat.route_retrieval = true;
         let saver = roles(&config);
-        assert_eq!(
-            saver.includes(SetupRole::StandardEmbedding, true),
-            cfg!(target_os = "linux")
-        );
-        for role in [
-            SetupRole::NpuEmbedding,
-            SetupRole::HighQualityEmbedding,
-            SetupRole::Reranking,
-        ] {
+        assert!(saver.includes(SetupRole::StandardEmbedding, true));
+        assert!(saver.includes(SetupRole::NpuEmbedding, true));
+        for role in [SetupRole::HighQualityEmbedding, SetupRole::Reranking] {
             assert!(!saver.includes(role, true));
         }
         assert!(saver.validate_hq_request(true).is_ok());
         let panel = SetupPanel::new(LemonadeOwnership::External, &Default::default(), &config);
-        assert!(panel.high_quality_embedding && panel.component_rows.is_empty());
+        assert!(panel.high_quality_embedding);
+        assert_eq!(panel.component_rows.len(), 2);
+        assert!(
+            panel
+                .component_rows
+                .iter()
+                .all(|row| row.label.starts_with("StandardEmbedding:")
+                    || row.label.starts_with("NpuEmbedding:"))
+        );
         config.chat.routing_preference = Some(Performance);
         assert!(roles(&config).includes(SetupRole::Reranking, true));
         config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Cpu;
