@@ -16,7 +16,11 @@ pub(super) struct Inventory {
 
 impl Inventory {
     pub(super) fn new(role: SetupRole, cx: &mut Context<SettingsView>) -> Self {
-        let filter = cx.new(|cx| TextFieldView::new(false, "Model, device or recipe", cx));
+        let filter = cx.new(|cx| {
+            let mut field = TextFieldView::new(false, "Model, device or backend", cx);
+            field.focus = field.focus.tab_stop(true);
+            field
+        });
         let scroll = gpui::ScrollHandle::new();
         let handle = scroll.clone();
         let changed = cx.subscribe(&filter, move |_, _, _: &TextChanged, cx| {
@@ -31,13 +35,66 @@ impl Inventory {
         }
     }
 
+    fn scroll_by(handle: &gpui::ScrollHandle, delta: gpui::Pixels, cx: &mut Context<SettingsView>) {
+        let offset = handle.offset();
+        let next = (offset.y + delta).clamp(-handle.max_offset().y, px(0.));
+        if next != offset.y {
+            handle.set_offset(gpui::point(offset.x, next));
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    fn list(
+        &self,
+        id: &str,
+        theme: &UiTheme,
+        cx: &mut Context<SettingsView>,
+    ) -> impl ParentElement + IntoElement + use<> {
+        let handle = self.scroll.clone();
+        div()
+            .id(format!("{id}-inventory"))
+            .debug_selector({
+                let id = id.to_owned();
+                move || format!("{id}-inventory")
+            })
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap(px(theme.metrics.space_1))
+            .pr(px(theme.metrics.space_2))
+            .max_h(theme.metrics.control_height * 6.)
+            // GPUI's built-in wheel listener also scrolls every ancestor.
+            // Keep its layout and clipping but consume only deltas we can use.
+            .overflow_hidden()
+            .track_scroll(&handle)
+            .on_scroll(
+                cx.listener(move |_, event: &gpui::ScrollEvent, window, cx| {
+                    let delta = event.delta.pixel_delta(window.line_height()).y;
+                    Self::scroll_by(&handle, delta, cx);
+                }),
+            )
+    }
+
     fn controls(&self, id: &str, cx: &mut Context<SettingsView>) -> impl IntoElement + use<> {
+        let page = self.scroll.clone();
         let filter = self.filter.clone();
         let handle = self.scroll.clone();
         div()
             .flex()
             .items_center()
             .gap_2()
+            .on_key_down(cx.listener(move |_, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.modifiers != gpui::Modifiers::none() {
+                    return;
+                }
+                let height = page.bounds().size.height;
+                match event.keystroke.key.as_str() {
+                    "pageup" => Self::scroll_by(&page, height, cx),
+                    "pagedown" => Self::scroll_by(&page, -height, cx),
+                    _ => (),
+                }
+            }))
             .child("Filter")
             .child(
                 div()
@@ -388,65 +445,32 @@ impl SettingsView {
             .iter()
             .find(|i| i.role == role)
             .expect("one inventory per capability");
-        let handle = inventory.scroll.clone();
-        let mut list = div()
-            .id(format!("{id}-inventory"))
-            .debug_selector({
-                let id = id.clone();
-                move || format!("{id}-inventory")
-            })
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .gap(px(theme.metrics.space_1))
-            .pr(px(theme.metrics.space_2))
-            .max_h(theme.metrics.control_height * 6.)
-            // GPUI's built-in wheel listener also scrolls every ancestor.
-            // Keep its layout and clipping but consume only deltas we can use.
-            .overflow_hidden()
-            .track_scroll(&handle)
-            .on_scroll(
-                cx.listener(move |_, event: &gpui::ScrollEvent, window, cx| {
-                    let offset = handle.offset();
-                    let delta = event.delta.pixel_delta(window.line_height()).y;
-                    let next = (offset.y + delta).clamp(-handle.max_offset().y, px(0.));
-                    if next != offset.y {
-                        handle.set_offset(gpui::point(offset.x, next));
-                        cx.stop_propagation();
-                        cx.notify();
-                    }
-                }),
-            );
+        let mut list = inventory.list(&id, theme, cx);
         section = section.child(inventory.controls(&id, cx));
         let query = inventory.filter.read(cx).content.to_lowercase();
-        let matches = |label: &str, recipe: &str| {
+        let matches = |label: &str, recipe: &str, backend: &str| {
             if query.is_empty() {
                 return true;
             }
-            let text = format!("{label} {recipe}").to_lowercase();
+            let text = format!("{label} {recipe} {backend}").to_lowercase();
             query.split_whitespace().all(|term| text.contains(term))
         };
         let mut any_matches = false;
+        let components = initial_setup_components();
         let mut represented = Vec::new();
         for row in rows {
             let active = choice.as_ref() == Some(&row.choice);
             let label = row.label();
-            let matched = matches(&label, &row.registration.recipe);
+            let backend = row.ready_chat.as_ref().map_or("", ChatProfile::backend);
+            let matched = matches(&label, &row.registration.recipe, backend);
             // A filtered-out built-in must not reappear as a cache-only fallback.
-            let component = (!chat)
-                .then(|| {
-                    initial_setup_components()
-                        .into_iter()
-                        .find(|c| c.matches_model_id(&row.choice.model))
-                })
-                .flatten();
-            let first = component.as_ref().is_some_and(|c| {
-                if represented.contains(&c.role) {
-                    return false;
-                }
-                represented.push(c.role);
-                true
-            });
+            let component = components
+                .iter()
+                .find(|c| !chat && c.matches_model_id(&row.choice.model));
+            let first = component.is_some_and(|c| !represented.contains(&c.role));
+            if first && let Some(component) = component {
+                represented.push(component.role);
+            }
             if !matched && !active {
                 continue;
             }
@@ -481,7 +505,7 @@ impl SettingsView {
                     if first {
                         cache_id = format!("cache-{:?}", component.role);
                     }
-                    CacheTarget::Component(component, Some(row.registration.clone()))
+                    CacheTarget::Component(component.clone(), Some(row.registration.clone()))
                 } else {
                     CacheTarget::Registration(row.registration.clone(), row.labels.clone())
                 };
@@ -518,8 +542,8 @@ impl SettingsView {
                     continue;
                 }
                 if !represented.contains(&candidate)
-                    && initial_setup_components().into_iter().any(|c| {
-                        c.role == candidate && matches(c.model_id, c.recipe.unwrap_or_default())
+                    && components.iter().any(|c| {
+                        c.role == candidate && matches(c.model_id, c.recipe.unwrap_or_default(), "")
                     })
                 {
                     any_matches = true;

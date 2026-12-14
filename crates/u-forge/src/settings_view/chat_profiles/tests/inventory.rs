@@ -225,6 +225,15 @@ fn filters_keep_drafts_and_cache_actions_independent(cx: &mut TestAppContext) {
         let list = expose(cx, "chat-inventory");
         wheel(cx, list.center(), -400.);
         press(cx, "chat-filter");
+        let prior = cx.debug_bounds("chat-model-0").unwrap().top();
+        cx.simulate_keystrokes("pagedown");
+        assert!(cx.debug_bounds("chat-model-0").unwrap().top() < prior);
+        cx.simulate_keystrokes("pageup");
+        assert_eq!(cx.debug_bounds("chat-model-0").unwrap().top(), prior);
+        cx.simulate_input("CUDA");
+        expose(cx, "chat-model-0");
+        assert!(cx.debug_bounds("chat-empty").is_none());
+        cx.simulate_keystrokes("ctrl-a");
         cx.simulate_input("zzzz");
         expose(cx, "chat-empty");
         expose(cx, "chat-auto");
