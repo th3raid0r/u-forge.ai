@@ -50,15 +50,27 @@ async fn assistant_cites_renamed_foundation_target_not_the_title() -> anyhow::Re
 }
 
 #[tokio::test]
-async fn directed_id_fields_use_real_tools_and_cited_edges() -> anyhow::Result<()> {
+async fn offline_assistant_cites_oath_and_rejects_stale_bell_link() -> anyhow::Result<()> {
+    use u_forge_core::PropertyType;
+
     let temp = TempDir::new()?;
     let graph = Arc::new(KnowledgeGraph::new(temp.path())?);
-    graph
-        .get_schema_manager()
-        .save_schema(&pairs::rules(temp.path(), "Bell", "one")?)?;
+    let rules = |cardinality| -> anyhow::Result<_> {
+        let mut schema = pairs::rules(temp.path(), "Bell", cardinality)?;
+        let condition =
+            PropertyType::Object([("when".into(), PropertySchema::string("Trigger"))].into());
+        let oath = schema.object_types.get_mut("Oath").unwrap();
+        oath.properties
+            .insert("conditions".into(), PropertySchema::array(condition));
+        Ok(schema)
+    };
+    graph.get_schema_manager().save_schema(&rules("one")?)?;
     let add =
         |kind: &str, name: &str| graph.add_object(ObjectMetadata::new(kind.into(), name.into()));
-    let oath = add("Oath", "Vow")?;
+    let oath = graph.add_object(
+        ObjectMetadata::new("Oath".into(), "Vow".into())
+            .with_json_property("conditions".into(), json!([{"when":"Moondawn"}])),
+    )?;
     let bell = add("Bell", "Dawn")?;
     let second = add("Bell", "Noon")?;
     let seal = add("Seal", "Wax")?;
@@ -95,16 +107,51 @@ async fn directed_id_fields_use_real_tools_and_cited_edges() -> anyhow::Result<(
             json!({"node_id":bell.to_string(),"name":"Nightfall","object_type":"Bell"}),
         )
         .await?;
-    let hits = super::tools::FtsSearchTool::new(graph.clone())
-        .call(&mut ctx, json!({"query":"Nightfall"}))
-        .await?;
-    assert!(
-        hits.contains("Chunk:")
-            && hits.contains(&format!("/relationships/binds/{oath}/{bell}"))
-            && hits.contains("Vow binds Nightfall"),
-        "{hits}"
-    );
+    let search = super::tools::FtsSearchTool::new(graph.clone());
+    let edge = format!("/relationships/binds/{oath}/{bell}: Vow binds Nightfall");
+    let hits = search.call(&mut ctx, json!({"query":"Nightfall"})).await?;
+    let nested = search.call(&mut ctx, json!({"query":"Moondawn"})).await?;
+    for (output, id) in [(&hits, oath), (&hits, bell), (&nested, oath)] {
+        let chunk = graph.get_text_chunks(id)?[0].id;
+        let block = output
+            .split("\n\n")
+            .find(|block| block.contains(&format!("[id: {id}]")))
+            .unwrap_or_else(|| panic!("no result for {id}: {output}"));
+        assert!(block.contains(&format!("Chunk: {chunk}")), "{block}");
+        assert_eq!(block.matches(&edge).count(), 1, "{block}");
+        if id == oath {
+            assert!(
+                block.contains("/properties/conditions/0/when: Moondawn"),
+                "{block}"
+            );
+        }
+    }
+    assert_eq!(hits.matches(&edge).count(), 2, "{hits}");
     assert_eq!(graph.get_all_edges()?.len(), 2);
+
+    let run = super::stream::AgentTools::new(
+        graph.begin_mutation_run(None, true)?,
+        graph.ontology(),
+        CancellationToken::new(),
+    );
+    let stale = tool.clone().during_generation(run);
+    let many = graph.preview_imported_schemas(rules("many")?)?;
+    assert!(
+        many.changes()
+            .iter()
+            .any(|line| line.contains(&oath.to_string()) && line.contains(&bell.to_string()))
+    );
+    assert!(many.conflicts().is_empty(), "{:?}", many.conflicts());
+    graph.activate_schemas(&many, &CancellationToken::new())?;
+
+    // The second Bell is legal now, but only a fresh call can bind it.
+    let link = json!({"source":oath,"target":second,"edge_type":"binds"});
+    let error = stale.call(&mut ctx, link.clone()).await.unwrap_err();
+    assert!(error.to_string().contains("ontology changed"), "{error}");
+    assert!(graph.get_relationships(second)?.is_empty());
+    assert_eq!(graph.get_relationships(oath)?[0].to, bell);
+    tool.call(&mut ctx, link).await?;
+    assert_eq!(graph.get_relationships(second)?[0].from, oath);
     Ok(())
 }
 

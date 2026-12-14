@@ -483,14 +483,15 @@ fn cold_queued_turn_requires_the_original_registration(cx: &mut gpui::TestAppCon
 }
 
 #[cfg(target_os = "linux")]
-#[gpui::test]
-fn desktop_reactivates_evicted_weights_and_resumes_pending_search(cx: &mut gpui::TestAppContext) {
+fn retrieval_desktop(
+    cx: &mut gpui::TestAppContext,
+    dir: &std::path::Path,
+) -> (Fixture, gpui::Entity<AppView>, u_forge_core::ObjectId) {
     use gpui::AppContext;
     use u_forge_core::{ChunkType, LlamaCppDevice, ObjectBuilder};
     cx.update(crate::UiTheme::init);
-    let tmp = tempfile::tempdir().unwrap();
     let mut config = AppConfig::default();
-    config.storage.db_path = tmp.path().join("world.db");
+    config.storage.db_path = dir.join("world.db");
     config.lemonade.hardware_profile_initialized = true;
     config.lemonade.max_loaded_models = 2;
     config.embedding.standard.llamacpp_device = LlamaCppDevice::Cpu;
@@ -498,6 +499,11 @@ fn desktop_reactivates_evicted_weights_and_resumes_pending_search(cx: &mut gpui:
     config.embedding.high_quality_embedding = false;
     config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Disabled;
     config.chat.rerank = false;
+    let path = dir.join("u-forge.toml");
+    let mut baseline = AppConfig::default();
+    baseline.source_path = Some(path.clone());
+    baseline.persist_settings(&config).unwrap();
+    let config = AppConfig::load(&path).unwrap();
     let graph = Arc::new(KnowledgeGraph::with_storage_config(&config.storage).unwrap());
     let id = ObjectBuilder::character("Mayor".into())
         .add_to_graph(&graph)
@@ -538,6 +544,105 @@ fn desktop_reactivates_evicted_weights_and_resumes_pending_search(cx: &mut gpui:
         "{:?}",
         f.paths()
     );
+    (f, view, id)
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn live_save_waits_for_backfill_and_retires_the_old_search(cx: &mut gpui::TestAppContext) {
+    use crate::search_panel::SearchPanelStatus;
+    use u_forge_core::{ChunkType, ObjectBuilder};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (f, view, mayor) = retrieval_desktop(cx, tmp.path());
+    let (graph, search, mut latest) = view.read_with(cx, |view, _| {
+        (
+            view.state.graph.clone(),
+            view.search_panel.clone(),
+            (*view.state.app_config).clone(),
+        )
+    });
+    let planet = ObjectBuilder::location("Terminus".into())
+        .add_to_graph(&graph)
+        .unwrap();
+    graph
+        .add_text_chunk(planet, "Foundation".into(), ChunkType::Description)
+        .unwrap();
+
+    let mut obsolete = latest.clone();
+    obsolete.embedding.high_quality_embedding = true;
+    view.read_with(cx, |view, _| {
+        enable_hq_device(&mut obsolete, view.chat_catalog())
+    });
+    latest.chat.response_reserve += 1;
+    let reserve = latest.chat.response_reserve;
+
+    let settings = view.update(cx, |view, cx| {
+        view.select_preferences(true, cx);
+        view.settings_view.clone().unwrap()
+    });
+    // Step through the shared inventory check, stopping at dispatch before
+    // GPUI can deliver either completion.
+    view.update(cx, |view, cx| view.run_embedding_plan(true, cx));
+    search.update(cx, |panel, cx| panel.submit_test_query("Vault", cx));
+    let start = std::time::Instant::now();
+    while !view.read_with(cx, |view, _| view.state.embedding_plan.is_active()) {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5) && cx.background_executor.tick(),
+            "backfill never started"
+        );
+    }
+    assert_eq!(
+        search.read_with(cx, |p, _| p.status()),
+        Some(SearchPanelStatus::Searching)
+    );
+    for config in [obsolete, latest] {
+        settings.update(cx, |settings, cx| settings.save_test_profile(&config, cx));
+        let saved = AppConfig::load(&tmp.path().join("u-forge.toml")).unwrap();
+        assert_eq!(
+            saved.embedding.high_quality_embedding,
+            config.embedding.high_quality_embedding
+        );
+        assert_eq!(saved.chat.response_reserve, config.chat.response_reserve);
+        view.update(cx, |view, cx| {
+            // Even another drain notification cannot skip plan acknowledgment.
+            view.advance_live_profile(cx);
+            assert!(view.profile_pending);
+            assert_eq!(view.lemonade_init_state, LemonadeInitState::Ready);
+            assert!(view.state.embedding_plan.is_active());
+            assert_ne!(view.state.app_config.chat.response_reserve, reserve);
+        });
+    }
+    assert_eq!(search.read_with(cx, |p, _| p.status()), None);
+    search.update(cx, |panel, cx| panel.submit_test_query("Foundation", cx));
+    cx.run_until_parked();
+
+    view.read_with(cx, |view, _| {
+        assert!(!view.profile_pending);
+        assert_eq!(view.lemonade_init_state, LemonadeInitState::Ready);
+        assert_eq!(view.state.app_config.chat.response_reserve, reserve);
+        assert!(!view.state.app_config.embedding.high_quality_embedding);
+        assert!(view.state.hq_queue.is_none());
+        assert!(!view.state.embedding_plan.is_active());
+    });
+    assert_eq!(f.paths().iter().filter(|p| *p == "/v1/pull").count(), 1);
+    assert_eq!(graph.get_stats().unwrap().embedded_count, 2);
+    search.read_with(cx, |panel, _| {
+        assert!(panel.test_used_words_without_standard_semantics());
+        assert!(panel.has_test_result(planet));
+        assert!(!panel.has_test_result(mayor));
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn desktop_reactivates_evicted_weights_and_resumes_pending_search(cx: &mut gpui::TestAppContext) {
+    use u_forge_core::LlamaCppDevice;
+    let tmp = tempfile::tempdir().unwrap();
+    let (f, view, id) = retrieval_desktop(cx, tmp.path());
+    let (graph, mut config) = view.read_with(cx, |view, _| {
+        (view.state.graph.clone(), (*view.state.app_config).clone())
+    });
     f.state.lock().retrieval.as_mut().unwrap().cached.clear();
     let search = view.read_with(cx, |view, _| view.search_panel.clone());
     search.update(cx, |panel, cx| panel.submit_test_query("Vault", cx));

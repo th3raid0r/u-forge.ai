@@ -181,8 +181,8 @@ ModelSelector::new(catalog, config)
   ├─ select_reranker()          → best downloaded reranker
   └─ model_by_id(id, tier)     → exact lookup (bypasses preference lists)
 
-ProviderFactory::build_with_connection(sel, capability, connection, weight, gpu_mgr, already_loaded)
-  → BuiltProvider { slot, capability, weight }
+ProviderFactory::build_with_connection(sel, capability, connection, weight, already_loaded)
+  → BuiltProvider { name, capability, provider, weight }
 
 InferenceQueueBuilder::new()
   .with_providers(built_providers)
@@ -192,9 +192,11 @@ InferenceQueueBuilder::new()
 The catalog also exposes a read-only [physical topology and eligibility view](docs/lemonade-topology.md).
 Its possible placements are evidence, not verified binding: the current adapter
 supplies only server-exclusive claims. Bulk embedding producers share one
-submission slot across lanes and queue generations; the [fabric admission
-boundary](docs/fabric-admission.md) separately stages the shared owner for
-physical execution and recovery. Existing workers do not use that owner yet.
+submission slot across lanes and queue generations. Separately, the
+[fabric admission boundary](docs/fabric-admission.md) coordinates ordinary
+Lemonade generation, speech and retrieval across connections. The transport
+retains its claim through drain even if the caller has already cancelled.
+The stricter staged native proofs do not authorize independent dispatch.
 The [manual routing policy](docs/manual-routing-policy.md) ranks eligible
 targets. Ordinary Assistant startup, indexing and retrieval share one
 effective mode (legacy `[chat].routing_preference`, Performance if absent;

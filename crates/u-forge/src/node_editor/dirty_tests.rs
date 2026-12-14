@@ -34,6 +34,9 @@ fn hardin_id_field_moves_in_one_save_and_reopens_offline(cx: &mut TestAppContext
     let id = before.id;
     let mut vault = graph.find_by_name("location", VAULT).unwrap().remove(0);
     let old = graph.get_relationships(id).unwrap();
+    graph
+        .save_layout(&[(id, -125.5, 42.0), (vault.id, 80.0, -90.5)])
+        .unwrap();
     let (panel, cx) = open_panel(graph.clone(), id, cx);
     panel.read_with(cx, |panel, _| {
         let tab = &panel.tabs[0];
@@ -105,6 +108,14 @@ fn hardin_id_field_moves_in_one_save_and_reopens_offline(cx: &mut TestAppContext
     assert_eq!(snapshot.nodes[edge.source_idx].id, id);
     assert_eq!(snapshot.nodes[edge.target_idx].id, vault.id);
     assert_eq!(snapshot.nodes[edge.target_idx].name, "Chroniclevault");
+    assert_eq!(
+        snapshot.nodes[edge.source_idx].position.to_array(),
+        [-125.5, 42.0]
+    );
+    assert_eq!(
+        snapshot.nodes[edge.target_idx].position.to_array(),
+        [80.0, -90.5]
+    );
     panel.update(cx, |panel, cx| {
         *panel.snapshot.write() = snapshot;
         while !panel.tabs.is_empty() {

@@ -25,8 +25,8 @@ use u_forge_core::{
 
 use super::metrics::{Call, Kind, Span, Spread, added_stall, ms};
 use super::{
-    Connection, Model, QUERY, corpus, embedding_preflight, emit, residency, snapshot,
-    stable_residency,
+    Connection, Model, QUERY, ResidentModel, corpus, embedding_preflight, emit, residency,
+    snapshot, stable_residency,
 };
 
 const PROMPT: &str = "Print the sentence 'Lantern maps mark the river crossing.' on 128 consecutive lines. Repeat the exact same sentence on every line. Do not number the lines or add any other text.";
@@ -363,6 +363,21 @@ fn complete_overlap(stream: &Stream, observations: &[Observation], count: usize)
         })
 }
 
+struct TrialResidency {
+    before: Vec<ResidentModel>,
+    report: Value,
+}
+
+impl TrialResidency {
+    fn matches(&self, other: &Self) -> bool {
+        // Each snapshot follows the same [chat, embedding, rerank] order.
+        // Stable endpoints within a trial don't rule out a restart during cooldown.
+        stable_residency(&self.report)
+            && stable_residency(&other.report)
+            && self.before == other.before
+    }
+}
+
 fn scoring_eligible(
     base: &Stream,
     treated: &Stream,
@@ -381,8 +396,10 @@ fn pair_report(
     treated: &Stream,
     observations: &[Observation],
     count: usize,
-    residents_unchanged: bool,
+    control: &TrialResidency,
+    treatment: &TrialResidency,
 ) -> Value {
+    let residents_unchanged = control.matches(treatment);
     let base_gaps = base.gaps();
     let gaps = treated.gaps();
     let complete = complete_overlap(treated, observations, count);
@@ -401,6 +418,7 @@ fn pair_report(
         "kind": "chat_search_pair",
         "requested_searches": count,
         "matched_delivery": matches_delivery(base, treated),
+        "matched_residency": residents_unchanged,
         "complete_overlap": complete,
         "admissible_sample": admissible,
         "control": base.summary(), "treatment": treated.summary(),
@@ -524,7 +542,8 @@ pub async fn run(
                 let (stream, operations) =
                     tokio::try_join!(chat.sample(tx), search.during(rx, config, searches))?;
                 parent.check_power()?;
-                let resident = residency(&before, snapshot(connection, &profiles).await);
+                let report = residency(&before, snapshot(connection, &profiles).await);
+                let resident = TrialResidency { before, report };
                 Ok::<_, anyhow::Error>((stream, operations, resident, temperature))
             };
             // Interleave paired no-search controls and alternate their order.
@@ -542,7 +561,8 @@ pub async fn run(
                 &treated,
                 &observations,
                 count,
-                stable_residency(&base_resident) && stable_residency(&treated_resident),
+                &base_resident,
+                &treated_resident,
             );
             report["embedding_path"] = json!(path);
             report["rerank_path"] = json!(super::Dispatch::LemonadeService);
@@ -550,8 +570,8 @@ pub async fn run(
             report["query_bytes"] = json!(search.query.len());
             report["control_start_c"] = json!(base_temp);
             report["treatment_start_c"] = json!(treated_temp);
-            report["control_residency"] = base_resident;
-            report["treatment_residency"] = treated_resident;
+            report["control_residency"] = base_resident.report;
+            report["treatment_residency"] = treated_resident.report;
             emit(report);
         }
     }
@@ -562,6 +582,22 @@ pub async fn run(
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    fn stable_trial(inode: u64) -> TrialResidency {
+        let workers = || {
+            [(8001, 10), (8002, inode), (8003, 30)]
+                .into_iter()
+                .map(|listener| ResidentModel {
+                    device: "cpu".into(),
+                    listener: Some(listener),
+                })
+                .collect::<Vec<_>>()
+        };
+        let before = workers();
+        let report = residency(&before, Ok(workers()));
+        assert!(stable_residency(&report));
+        TrialResidency { before, report }
+    }
 
     #[test]
     fn scoring_requires_usage_that_matches_and_the_same_delta_kind() {
@@ -638,7 +674,10 @@ mod tests {
             retries: 0,
             expected_candidates: 2,
         };
-        let valid = pair_report(&stream, &stream, &[sample()], 1, true);
+        let base = stable_trial(20);
+        let same = stable_trial(20);
+        let valid = pair_report(&stream, &stream, &[sample()], 1, &base, &same);
+        assert_eq!(valid["matched_residency"], true);
         assert_eq!(valid["searches"][0]["violated_50_ms"], false);
         assert_eq!(valid["operation_violations"], 0);
         assert_eq!(valid["total_added_interruption_ms"], 0.0);
@@ -649,7 +688,7 @@ mod tests {
             fingerprints: stream.fingerprints.clone(),
             ..stream
         };
-        let slow = pair_report(&stream, &delayed, &[sample()], 1, true);
+        let slow = pair_report(&stream, &delayed, &[sample()], 1, &base, &same);
         assert_eq!(slow["operation_violations"], 2);
         assert_eq!(slow["search_violations"], 1);
         assert_eq!(slow["total_added_interruption_ms"], 60.0);
@@ -674,15 +713,20 @@ mod tests {
                 }
             }
         };
-        rejected(pair_report(&stream, &stream, &[sample()], 2, true));
-        rejected(pair_report(&stream, &stream, &[], 1, true));
+        // Both trials were stable, but the embedding worker restarted on
+        // the same port during cooldown. No operation in this pair may score.
+        let replaced = pair_report(&stream, &stream, &[sample()], 1, &base, &stable_trial(21));
+        assert_eq!(replaced["matched_residency"], false);
+        rejected(replaced);
+        rejected(pair_report(&stream, &stream, &[sample()], 2, &base, &same));
+        rejected(pair_report(&stream, &stream, &[], 1, &base, &same));
         let mut degraded = sample();
         degraded.semantic = SearchStageStatus::Unavailable;
         degraded.rerank = SearchStageStatus::IntentionallySkipped;
         degraded.calls.clear();
         degraded.embedding_requests.clear();
         degraded.timeouts = 1;
-        let pair = pair_report(&stream, &stream, &[sample(), degraded], 2, true);
+        let pair = pair_report(&stream, &stream, &[sample(), degraded], 2, &base, &same);
         assert_eq!(
             pair["searches"][1]["stages"],
             json!({
@@ -720,13 +764,27 @@ mod tests {
                 ..sample()
             },
         ] {
-            rejected(pair_report(&stream, &stream, &[observation], 1, true));
+            rejected(pair_report(
+                &stream,
+                &stream,
+                &[observation],
+                1,
+                &base,
+                &same,
+            ));
         }
         let mismatched = Stream {
             fingerprints: vec![1, 3],
             delivery: stream.delivery.clone(),
             ..stream
         };
-        rejected(pair_report(&stream, &mismatched, &[sample()], 1, true));
+        rejected(pair_report(
+            &stream,
+            &mismatched,
+            &[sample()],
+            1,
+            &base,
+            &same,
+        ));
     }
 }

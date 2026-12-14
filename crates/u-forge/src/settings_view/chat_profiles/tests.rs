@@ -9,6 +9,16 @@ use u_forge_core::KnowledgeGraph;
 
 mod inventory;
 
+#[cfg(target_os = "linux")]
+impl SettingsView {
+    pub(crate) fn save_test_profile(&mut self, config: &AppConfig, cx: &mut Context<Self>) {
+        self.draft.embedding = config.embedding.clone();
+        self.draft.chat.response_reserve = config.chat.response_reserve;
+        self.mark_dirty(cx);
+        cx.emit(SettingsSaveRequested);
+    }
+}
+
 fn click(cx: &mut VisualTestContext, id: &'static str) {
     let bounds = cx
         .debug_bounds(id)
@@ -1380,7 +1390,7 @@ fn done(model: &str) -> String {
 fn live_save_drains_direct_and_rig_resume_then_uses_the_last_model(cx: &mut TestAppContext) {
     use serde_json::json;
     use std::time::Duration;
-    for (rig, stop) in [(false, false), (true, false), (false, true)] {
+    for (rig, stop) in [(false, false), (true, false), (false, true), (true, true)] {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("u-forge.toml");
         let server = FakeLemonade::configured();
@@ -1427,23 +1437,10 @@ fn live_save_drains_direct_and_rig_resume_then_uses_the_last_model(cx: &mut Test
                 Some("CPU · A-GGUF")
             );
         }
-        panel.update(cx, |p, cx| p.assert_profile_drain(stop, cx));
-        if stop {
-            // Join the producer while the loopback response is deliberately
-            // withheld. The transport still owns admission until its terminal.
-            assert!(rt.block_on(first.clone()).is_err());
-            let connection = server.connection();
-            rt.block_on(async {
-                let drain = connection.wait_for_serving_drain();
-                tokio::pin!(drain);
-                assert!(futures::poll!(drain.as_mut()).is_pending());
-                held.reply.send(done("A-GGUF")).unwrap();
-                tokio::time::timeout(Duration::from_secs(5), drain)
-                    .await
-                    .unwrap()
-                    .unwrap();
-            });
-        } else if rig {
+        // Stop the Rig continuation, not the initial request: the awaited
+        // tool must finish under A even with two pending profile saves.
+        let held = if rig {
+            panel.update(cx, |p, cx| p.assert_profile_drain(false, cx));
             let tool = json!({"index":0,"id":"call-0","type":"function",
                 "function":{"name":"search_hybrid","arguments":json!({"query":"Guardian"}).to_string()}});
             held.reply
@@ -1465,11 +1462,36 @@ fn live_save_drains_direct_and_rig_resume_then_uses_the_last_model(cx: &mut Test
                     .iter()
                     .any(|m| m["role"] == "tool")
             );
-            resume.reply.send(done("A-GGUF")).unwrap();
+            resume
+        } else {
+            held
+        };
+        panel.update(cx, |p, cx| p.assert_profile_drain(stop, cx));
+        if stop {
+            // Join the producer while the loopback response is deliberately
+            // withheld. The transport still owns admission until its terminal.
+            let connection = server.connection();
+            rt.block_on(async {
+                let stopped = tokio::time::timeout(Duration::from_secs(5), first)
+                    .await
+                    .expect("Stop must not wait for the held HTTP response");
+                assert!(matches!(
+                    stopped,
+                    Err(u_forge_core::lemonade::ChatRunError::Interrupted(
+                        u_forge_core::queue::InferenceError::Cancelled
+                    ))
+                ));
+                let drain = connection.wait_for_serving_drain();
+                tokio::pin!(drain);
+                assert!(futures::poll!(drain.as_mut()).is_pending());
+                held.reply.send(done("A-GGUF")).unwrap();
+                tokio::time::timeout(Duration::from_secs(5), drain)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            });
         } else {
             held.reply.send(done("A-GGUF")).unwrap();
-        }
-        if !stop {
             rt.block_on(first).unwrap();
         }
         cx.run_until_parked();
