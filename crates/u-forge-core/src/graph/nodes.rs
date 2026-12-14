@@ -97,7 +97,10 @@ impl KnowledgeGraphStorage {
 
     /// Return every node stored in the graph.
     pub fn get_all_objects(&self) -> Result<Vec<ObjectMetadata>> {
-        let conn = self.conn.lock();
+        Self::get_all_objects_on(&self.conn.lock())
+    }
+
+    pub(super) fn get_all_objects_on(conn: &rusqlite::Connection) -> Result<Vec<ObjectMetadata>> {
         let mut stmt = conn.prepare(
             "SELECT id, object_type, schema_name, name, properties, created_at, updated_at
              FROM nodes",

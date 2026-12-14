@@ -43,7 +43,12 @@ impl KnowledgeGraphStorage {
     ///
     /// Returns an empty map (not an error) when no positions have been saved yet.
     pub fn load_layout(&self) -> Result<HashMap<ObjectId, (f32, f32)>> {
-        let conn = self.conn.lock();
+        Self::load_layout_on(&self.conn.lock())
+    }
+
+    pub(super) fn load_layout_on(
+        conn: &rusqlite::Connection,
+    ) -> Result<HashMap<ObjectId, (f32, f32)>> {
         let mut stmt = conn
             .prepare("SELECT node_id, x, y FROM node_positions")
             .context("Failed to prepare load_layout query")?;
