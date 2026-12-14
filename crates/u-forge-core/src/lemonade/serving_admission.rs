@@ -30,6 +30,18 @@ impl std::fmt::Debug for ServingAdmission {
 }
 
 impl LemonadeConnection {
+    /// Cross the same admission boundary as a replacement load, without
+    /// dispatching one. A joined producer may still have a draining transport.
+    /// This is not a lease: subsequent providers still acquire normal admission.
+    pub async fn wait_for_serving_drain(&self) -> crate::queue::InferenceResult<()> {
+        let serving = self.serving_admission();
+        let _idle = serving
+            .owner()
+            .admit_exclusive(serving.claim(), &crate::queue::CancellationToken::new())
+            .await?;
+        Ok(())
+    }
+
     pub(crate) fn serving_admission(&self) -> ServingAdmission {
         ServingAdmission {
             owner: LEMONADE_ADMISSION.clone(),
@@ -109,7 +121,12 @@ mod tests {
                 });
             tokio::pin!(waiting);
             assert!(poll!(waiting.as_mut()).is_pending());
+            let replacement = connect("http://localhost:8080/v1");
+            let drain = replacement.wait_for_serving_drain();
+            tokio::pin!(drain);
+            assert!(poll!(drain.as_mut()).is_pending());
             fail.send(()).unwrap();
+            assert!(matches!(drain.await, Err(InferenceError::FabricUncertain)));
             assert!(matches!(
                 attempt.await.unwrap(),
                 Err(InferenceError::WorkerDropped)
