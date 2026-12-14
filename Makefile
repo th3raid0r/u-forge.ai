@@ -120,7 +120,7 @@ test-ci:
 .PHONY: test-flm-preparation
 test-flm-preparation:
 	$(call run_tests,offline FLM preparation,$(CI_OFFLINE_ENV) $(CARGO) test --locked --offline -p u-forge-core --example with_embedded_lemonade)
-	$(call run_tests,offline speech selection,$(CI_OFFLINE_ENV) $(CARGO) test --locked --offline -p u-forge-core --lib -- lemonade::selector::tests::test_select_stt lemonade::topology::tests)
+	$(call run_tests,offline speech selection,$(CI_OFFLINE_ENV) $(CARGO) test --locked --offline -p u-forge-core --lib -- lemonade::transcription::tests lemonade::selector::tests::test_select_stt lemonade::topology::tests)
 	$(call run_silent,owned runner lint,$(CI_OFFLINE_ENV) $(CARGO) clippy --locked --offline -p u-forge-core --example with_embedded_lemonade -- -D warnings)
 
 .PHONY: graph-checkpoint test-graph-checkpoint

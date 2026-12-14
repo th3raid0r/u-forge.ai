@@ -1942,12 +1942,10 @@ mod tests {
             .iter()
             .any(|backend| backend.recipe == recipe && backend.lifecycle_state().is_ready());
         if recipe == "flm" {
-            let policy = std::env::var("UFORGE_TEST_FLM_SPEECH");
-            if policy.as_deref() == Ok("unsupported") {
-                eprintln!("SKIP: owned preflight found no ready FLM backend with Whisper");
+            if !crate::test_helpers::flm_speech_available(&catalog) {
                 return None;
             }
-            let id = "whisper-v3-turbo-FLM";
+            let id = crate::test_helpers::FLM_WHISPER;
             let whisper = catalog
                 .models
                 .iter()
@@ -1958,12 +1956,6 @@ mod tests {
                 whisper.is_some_and(|m| m.downloaded),
                 catalog.is_model_loaded(id),
             );
-            if policy.as_deref() == Ok("require") {
-                assert!(
-                    whisper.is_some_and(|m| m.downloaded),
-                    "Required {id} weights disappeared after preparation"
-                );
-            }
             if whisper.is_some_and(|m| m.downloaded) {
                 assert_eq!(selected.as_ref().map(|m| m.model_id.as_str()), Some(id));
             }
