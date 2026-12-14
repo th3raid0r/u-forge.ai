@@ -10,6 +10,7 @@ mod storage;
 mod traversal;
 mod vector_space;
 
+pub(crate) use fts::{Rebuild, RepairGuard};
 pub(crate) use vector_space::EmbeddingLaneAccess;
 
 pub use storage::{

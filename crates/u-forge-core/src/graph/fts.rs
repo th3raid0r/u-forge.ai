@@ -11,8 +11,37 @@ use super::vector_space::{EmbeddingLaneAccess, RechunkAccess};
 use crate::queue::CancellationToken;
 use crate::{ChunkId, EmbeddingSpace, EmbeddingTarget, ObjectId};
 
-pub(crate) struct StandardRebuild {
-    previous: EmbeddingLaneAccess,
+/// Raw metadata is a compare-and-swap fence, never evidence of compatibility.
+/// An unknown legacy identity may be replaced only by explicit repair.
+#[derive(PartialEq, Eq)]
+struct LaneStamp {
+    width: usize,
+    space: Option<String>,
+    legacy: Option<String>,
+    generation: Option<String>,
+}
+
+impl VectorLaneDescriptor {
+    fn stamp(mut self, tx: &Transaction<'_>) -> Result<LaneStamp> {
+        self.read_width(tx)?;
+        Ok(LaneStamp {
+            width: self.stored_dimensions,
+            space: self.metadata(tx, self.space_key)?,
+            legacy: self.metadata(tx, self.legacy_key)?,
+            generation: self.metadata(tx, self.generation_key)?,
+        })
+    }
+}
+
+pub(crate) struct RepairGuard {
+    target: EmbeddingTarget,
+    replacement: EmbeddingSpace,
+    previous: LaneStamp,
+    standard: Option<EmbeddingLaneAccess>,
+}
+
+pub(crate) struct Rebuild {
+    guard: RepairGuard,
     pub(crate) inputs: Vec<(ChunkId, String)>,
 }
 
@@ -27,25 +56,68 @@ fn rebuild_inputs(conn: &rusqlite::Connection) -> Result<Vec<(ChunkId, String)>>
 }
 
 impl KnowledgeGraphStorage {
-    pub(crate) fn prepare_standard_rebuild(&self) -> Result<StandardRebuild> {
+    pub(crate) fn repair_guard(
+        &self,
+        target: EmbeddingTarget,
+        replacement: &EmbeddingSpace,
+        standard: &EmbeddingSpace,
+    ) -> Result<RepairGuard> {
         let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
-        let old = self
-            .vector_lane(VectorLane::Standard)
-            .stored_space(&tx)?
-            .filter(EmbeddingSpace::legacy_cpu_gemma)
-            .context("standard lane is no longer eligible for replacement")?;
-        Ok(StandardRebuild {
-            previous: self.embedding_access(&tx, VectorLane::Standard, &old)?,
+        let descriptor = self.vector_lane(target.into());
+        descriptor.check_target(replacement)?;
+        let standard = (target == EmbeddingTarget::HighQuality)
+            .then(|| self.embedding_access(&tx, VectorLane::Standard, standard))
+            .transpose()?;
+        Ok(RepairGuard {
+            target,
+            replacement: replacement.clone(),
+            previous: descriptor.stamp(&tx)?,
+            standard,
+        })
+    }
+
+    fn validate_repair(&self, tx: &Transaction<'_>, guard: &RepairGuard) -> Result<()> {
+        anyhow::ensure!(
+            self.vector_lane(guard.target.into()).stamp(tx)? == guard.previous,
+            "embedding lane changed; confirm repair again"
+        );
+        if let Some(access) = &guard.standard {
+            anyhow::ensure!(
+                self.validate_embedding_access(tx, access)?,
+                "Standard index required"
+            );
+            self.require_complete_standard_coverage(tx)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn prepare_rebuild(&self, guard: RepairGuard) -> Result<Rebuild> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        self.validate_repair(&tx, &guard)?;
+        Ok(Rebuild {
+            guard,
             inputs: rebuild_inputs(&tx)?,
         })
     }
 
+    // The sole previously approved automatic transition. Never generalize
+    // eligibility from this exact typed identity to unknown fingerprints.
+    pub(crate) fn prepare_standard_rebuild(&self) -> Result<Rebuild> {
+        let replacement = EmbeddingSpace::standard_gemma();
+        let guard = self.repair_guard(EmbeddingTarget::Standard, &replacement, &replacement)?;
+        self.stored_embedding_space(EmbeddingTarget::Standard)?
+            .filter(EmbeddingSpace::legacy_cpu_gemma)
+            .context("standard lane is no longer eligible for replacement")?;
+        self.prepare_rebuild(guard)
+    }
+
     /// No persisted change until every vector is available. Recheck generation
     /// and the entire input snapshot under the same write lock as the swap.
-    pub(crate) fn publish_standard_rebuild(
+    pub(crate) fn publish_rebuild(
         &self,
-        snapshot: StandardRebuild,
+        snapshot: Rebuild,
         vectors: Vec<Vec<f32>>,
         cancellation: &CancellationToken,
     ) -> Result<()> {
@@ -57,20 +129,20 @@ impl KnowledgeGraphStorage {
         let mut conn = self.conn.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         cancellation.check_cancelled()?;
+        self.validate_repair(&tx, &snapshot.guard)?;
         anyhow::ensure!(
-            self.validate_embedding_access(&tx, &snapshot.previous)?
-                && !tx
-                    .prepare(
-                        "SELECT 1 FROM pending_import_index p JOIN chunks c
+            !tx.prepare(
+                "SELECT 1 FROM pending_import_index p JOIN chunks c
                     ON c.object_id=p.object_id WHERE c.projection_slot IS NOT NULL"
-                    )?
-                    .exists([])?
+            )?
+            .exists([])?
                 && rebuild_inputs(&tx)? == snapshot.inputs,
-            "standard rebuild superseded"
+            "embedding rebuild superseded"
         );
-        let space = EmbeddingSpace::standard_gemma();
-        self.reset_lane_on(&tx, EmbeddingTarget::Standard, &space)?;
-        let access = self.embedding_access(&tx, VectorLane::Standard, &space)?;
+        let target = snapshot.guard.target;
+        let space = &snapshot.guard.replacement;
+        self.reset_lane_on(&tx, target, space)?;
+        let access = self.embedding_access(&tx, target.into(), space)?;
         self.write_embedding_rows(
             &tx,
             &access,
