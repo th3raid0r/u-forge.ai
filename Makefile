@@ -1,7 +1,8 @@
 SHELL := /usr/bin/env bash
 
 CARGO ?= cargo
-TEST_THREADS ?= 1
+TEST_THREADS ?= $(shell nproc)
+WORKSPACE_TESTS := $(CARGO) test --workspace --config 'target."cfg(all())".runner = ["bash", "$(CURDIR)/scripts/test-lanes.sh"]' -- --test-threads=$(TEST_THREADS)
 FABRIC_CONFIG ?= benchmarks/inference-fabric-cpu.toml
 CARGO_CLIPPY_FLAGS := --workspace --no-deps
 CI_LEMONADE_TEST_FILTERS := \
@@ -70,11 +71,11 @@ help:
 	@printf '%s\n' '  make release    Build the x86_64 AppImage and checksum in dist/'
 	@printf '%s\n' '  make clean      Remove workspace build outputs'
 	@printf '%s\n' '  make check      Check required targets and run workspace clippy'
-	@printf '%s\n' '  make test       Test serially with one pinned embedded Lemonade server'
+	@printf '%s\n' '  make test       Test in parallel with one pinned embedded Lemonade server'
 	@printf '%s\n' '  make test TEST_FILTER=substring  Focus owned tests and speech preparation'
 	@printf '%s\n' '  make test-flm-preparation        Check speech fixtures offline (requires ffmpeg)'
 	@printf '%s\n' '  make test-canvas  Test graph view and desktop canvas offline'
-	@printf '%s\n' '  make test-ci    Test serially without provisioning or Lemonade tests'
+	@printf '%s\n' '  make test-ci    Test in parallel without provisioning or Lemonade tests'
 	@printf '%s\n' '  make test-backend-settings  Run offline GPUI, startup and provisioning fixtures'
 	@printf '%s\n' '  make check-lemonade-routes       Check the owned runtime pin (see BUILD.md)'
 	@printf '%s\n' '  make test-route-contract         Test pin comparison offline'
@@ -129,8 +130,10 @@ test-canvas:
 	$(call run_tests,desktop graph canvas,$(CI_OFFLINE_ENV) $(CARGO) test --locked --offline -p u-forge --lib graph_canvas::)
 
 test-ci:
-	$(call run_tests,workspace,$(CI_OFFLINE_ENV) $(CARGO) test --workspace -- --test-threads=$(TEST_THREADS) $(CI_LEMONADE_TEST_FILTERS))
+	$(call run_tests,workspace,$(CI_OFFLINE_ENV) $(WORKSPACE_TESTS) $(CI_LEMONADE_TEST_FILTERS))
 
+# Keep focused shared-fixture targets serial by default.
+test-backend-settings test-native-cpu-turn-seam test-isolated-retirement: TEST_THREADS = 1
 .PHONY: test-backend-settings
 test-backend-settings:
 	$(call run_tests,backend settings,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge --lib -- $(if $(TEST_FILTER),$(TEST_FILTER),settings_view:: setup_panel:: startup_tests:: app_view::lemonade::provisioning:: app_view::cpu_routing::tests::opted_profile) --test-threads=$(TEST_THREADS))
@@ -166,7 +169,7 @@ check-lemonade-routes:
 
 _test-with-embedded-lemonade:
 	@test "$${UFORGE_INTEGRATION_TESTS:-}" = require || { printf '%s\n' 'internal test target requires the embedded Lemonade runner' >&2; exit 2; }
-	$(call run_tests,workspace,$(CARGO) test --workspace -- --test-threads=$(TEST_THREADS) $${UFORGE_SPEECH_TEST_FILTER:+-- "$${UFORGE_SPEECH_TEST_FILTER}"})
+	$(call run_tests,workspace,$(WORKSPACE_TESTS) $${UFORGE_SPEECH_TEST_FILTER:+-- "$${UFORGE_SPEECH_TEST_FILTER}"})
 
 fmt:
 	$(call run_silent,workspace format,$(CARGO) fmt --all)
