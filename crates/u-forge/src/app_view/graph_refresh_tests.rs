@@ -399,3 +399,53 @@ fn details_fanout_is_committed_but_pending_before_background_projection(cx: &mut
         )
     });
 }
+
+#[gpui::test]
+fn clean_save_retries_failed_keyword_publication_without_replaying_edit(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let node = fixture.add_node(0);
+    let view = fixture.start(build_snapshot(&fixture.graph).unwrap(), cx);
+    let db =
+        rusqlite::Connection::open(fixture.config.storage.db_path.join("knowledge.db")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_index BEFORE INSERT ON chunks
+        BEGIN SELECT RAISE(ABORT, 'fixture indexing failure'); END;",
+    )
+    .unwrap();
+    view.update(cx, |view, cx| {
+        view.node_editor.update(cx, |editor, cx| {
+            editor.open_or_focus_tab(node.id, cx);
+            let tab = &mut editor.tabs[editor.active_tab.unwrap()];
+            tab.edited_values.insert("name".into(), json!("Westhaven"));
+            tab.dirty = true;
+        });
+        view.do_save_editor(false, cx);
+    });
+    cx.run_until_parked();
+    let saved = fixture.graph.get_object(node.id).unwrap().unwrap();
+    assert_eq!(saved.name, "Westhaven");
+    assert!(fixture.graph.search_pending().unwrap());
+    assert!(
+        fixture
+            .graph
+            .search_chunks_fts("Westhaven", 5)
+            .unwrap()
+            .is_empty()
+    );
+    db.execute_batch(
+        "DROP TRIGGER reject_index;
+        CREATE TRIGGER reject_replay BEFORE UPDATE ON nodes
+        BEGIN SELECT RAISE(ABORT, 'must not replay'); END;",
+    )
+    .unwrap();
+    view.update(cx, |view, cx| {
+        assert!(view.keyword_status.unwrap().contains("retry on Save"));
+        view.do_save_editor(false, cx);
+        assert_eq!(view.keyword_status, Some("Saved · keyword search current"));
+    });
+    assert_eq!(fixture.graph.get_object(node.id).unwrap().unwrap(), saved);
+    assert_eq!(
+        fixture.graph.search_chunks_fts("Westhaven", 5).unwrap()[0].1,
+        node.id
+    );
+}

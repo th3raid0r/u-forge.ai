@@ -1726,6 +1726,10 @@ impl AppView {
     pub(crate) fn do_clear_data(&mut self, cx: &mut Context<Self>) {
         match self.state.graph.clear_data() {
             Ok(()) => {
+                if let Some((token, _task)) = self.projection_task.take() {
+                    token.cancel();
+                }
+                self.keyword_status = None;
                 self.state.data_status = Some("Data cleared.".to_string());
                 self.refresh_snapshot(cx);
             }
@@ -2477,9 +2481,11 @@ impl AppView {
             );
         }
 
-        if result.saved > 0 {
-            eprintln!("Saved {} node(s).", result.saved);
-
+        // A clean-tab Save also retries a previous indexing failure. Never
+        // reapply the edit just to make it searchable.
+        if result.saved > 0
+            || (!result.has_failures() && self.state.graph.search_pending().unwrap_or(false))
+        {
             self.publish_saved_search(cx);
         }
 

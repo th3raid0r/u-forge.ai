@@ -1092,6 +1092,13 @@ mod tests {
 
         {
             let conn = storage.conn.lock();
+            // The graph never mutates a primary key. Remove its dependent
+            // fixture ticket before deliberately corrupting the UUID.
+            assert_eq!(
+                conn.execute("DELETE FROM pending_import_index", [])
+                    .unwrap(),
+                1
+            );
             conn.execute(
                 "UPDATE nodes SET id = 'broken-node-id' WHERE id = ?1",
                 params![node_id.hyphenated().to_string()],
@@ -1103,6 +1110,11 @@ mod tests {
 
         {
             let conn = storage.conn.lock();
+            assert_eq!(
+                conn.execute("DELETE FROM pending_import_index", [])
+                    .unwrap(),
+                1
+            );
             conn.execute(
                 "UPDATE nodes SET id = ?1, created_at = 'broken-created-at' \
                  WHERE id = 'broken-node-id'",
