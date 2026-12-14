@@ -27,6 +27,7 @@ impl gpui::EventEmitter<CloseDirtyTabRequested> for NodeEditorPanel {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EditorSaveFailureStage {
     SchemaValidation,
+    Conflict,
     Persistence,
 }
 
@@ -34,6 +35,7 @@ impl EditorSaveFailureStage {
     fn label(self) -> &'static str {
         match self {
             Self::SchemaValidation => "schema validation",
+            Self::Conflict => "conflict detection",
             Self::Persistence => "persistence",
         }
     }
@@ -64,7 +66,6 @@ impl EditorSaveFailure {
 
 #[derive(Debug, Default)]
 pub(crate) struct EditorSaveResult {
-    pub(crate) saved: usize,
     pub(crate) saved_ids: Vec<ObjectId>,
     failures: Vec<EditorSaveFailure>,
 }
@@ -74,11 +75,23 @@ impl EditorSaveResult {
         !self.failures.is_empty()
     }
 
+    pub(crate) fn failures_still_current(&self, editor: &NodeEditorPanel) -> bool {
+        self.failures.iter().all(|failure| {
+            editor.tabs.iter().any(|tab| {
+                tab.node_id == failure.node_id && tab.save_error.as_ref() == Some(&failure.message)
+            })
+        })
+    }
+
     pub(crate) fn user_diagnostic(&self) -> Option<String> {
-        if self.saved == 0 && !self.has_failures() {
+        if self.saved_ids.is_empty() && !self.has_failures() {
             return None;
         }
-        let mut summary = format!("{} saved · {} unsaved", self.saved, self.failures.len());
+        let mut summary = format!(
+            "{} saved · {} unsaved",
+            self.saved_ids.len(),
+            self.failures.len()
+        );
         for failure in &self.failures {
             summary.push_str(" · ");
             summary.push_str(&failure.user_message());
@@ -438,7 +451,6 @@ impl NodeEditorPanel {
             ) {
                 Ok(receipt) => {
                     result.saved_ids.push(tab.node_id);
-                    result.saved += 1;
                     let names = names.get_or_insert_with(|| {
                         self.snapshot
                             .read()
@@ -843,22 +855,47 @@ fn persist_editor_values(
     graph
         .commit_edit(&edit, &CancellationToken::new())
         .map_err(|error| {
-            let action = match &error {
+            use EditorSaveFailureStage::{Conflict, Persistence, SchemaValidation};
+            let (stage, message) = match &error {
                 EditError::NodeChanged(_)
                 | EditError::EdgeChanged(_)
                 | EditError::Deleted(_)
-                | EditError::AlreadyExists(_) => {
-                    "Copy your changes, then discard and reopen to reconcile"
+                | EditError::AlreadyExists(_) => (
+                    Conflict,
+                    format!("Copy your changes, then discard and reopen to reconcile: {error}"),
+                ),
+                EditError::OntologyChanged => (Conflict, error.to_string()),
+                EditError::Database(_) | EditError::Storage(_) | EditError::Cancelled(_) => {
+                    (Persistence, format!("Check storage and retry: {error:#}"))
                 }
-                EditError::Database(_) | EditError::Storage(_) => "Check storage and retry",
-                EditError::MissingEndpoint(_) => "Choose an existing endpoint or remove the row",
-                _ => "Correct the draft and retry",
+                EditError::MissingEndpoint(_) => (
+                    SchemaValidation,
+                    format!("Choose an existing endpoint or remove the row: {error}"),
+                ),
+                EditError::InvalidEdge { key, reason } => {
+                    let row = rows
+                        .iter()
+                        .position(|row| row.key().as_ref() == Some(key))
+                        .map(|i| format!(" on row {}", i + 1))
+                        .unwrap_or_default();
+                    (
+                        SchemaValidation,
+                        format!(
+                            "Invalid relationship{row} ({}): {reason:#}. Check type and endpoints.",
+                            key.edge_type.as_str()
+                        ),
+                    )
+                }
+                _ => (
+                    SchemaValidation,
+                    format!("Correct the draft and retry: {error:#}"),
+                ),
             };
             EditorSaveFailure {
                 node_id: edit.node.id,
                 node_name: edit.node.name.clone(),
-                stage: EditorSaveFailureStage::Persistence,
-                message: format!("{action}: {error:#}"),
+                stage,
+                message,
             }
         })
 }

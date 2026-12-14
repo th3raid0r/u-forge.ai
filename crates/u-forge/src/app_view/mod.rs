@@ -243,6 +243,7 @@ pub struct AppView {
     import_task: Option<gpui::Task<()>>,
     projection_task: Option<(CancellationToken, gpui::Task<()>)>,
     keyword_status: Option<&'static str>,
+    failed_editor_save: Option<EditorSaveResult>,
     import_generation: u64,
     // ── Path picker modal ─────────────────────────────────────────────────────
     /// Active path-picker dialog and which field it's editing, or None.
@@ -1295,6 +1296,19 @@ impl AppView {
                 NodeEditorPanel::new(snapshot_arc.clone(), selection.clone(), graph.clone(), cx)
             })
         };
+        // A correction, revert or discard invalidates the previous failure
+        // summary. Do not erase a later import or other operation's status.
+        let editor_feedback_sub = cx.observe(&node_editor, |this: &mut Self, editor, cx| {
+            if let Some(result) = &this.failed_editor_save
+                && !result.failures_still_current(editor.read(cx))
+            {
+                if this.state.data_status == result.user_diagnostic() {
+                    this.state.data_status = None;
+                    cx.notify();
+                }
+                this.failed_editor_save = None;
+            }
+        });
         let close_dirty_tab_sub = cx.subscribe(
             &node_editor,
             |this: &mut Self, _editor, event: &CloseDirtyTabRequested, cx| {
@@ -1493,6 +1507,7 @@ impl AppView {
             import_task: None,
             projection_task: None,
             keyword_status: None,
+            failed_editor_save: None,
             import_generation: 0,
             path_picker: None,
             _path_picker_subs: vec![],
@@ -1504,6 +1519,7 @@ impl AppView {
                 node_sub_delete,
                 selection_sub,
                 close_dirty_tab_sub,
+                editor_feedback_sub,
                 drain_sub,
                 connect_sub,
                 chat_demand,
@@ -2406,12 +2422,16 @@ impl AppView {
 
         // A clean-tab Save also retries a previous indexing failure. Never
         // reapply the edit just to make it searchable.
-        if result.saved > 0
+        if !result.saved_ids.is_empty()
             || (!result.has_failures() && self.state.graph.search_pending().unwrap_or(false))
         {
             self.publish_saved_search(cx);
         }
-
+        if result.has_failures() {
+            self.failed_editor_save = Some(result);
+        } else if !result.saved_ids.is_empty() {
+            self.failed_editor_save = None;
+        }
         cx.notify();
     }
 

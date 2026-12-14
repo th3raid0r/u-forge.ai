@@ -95,6 +95,16 @@ fn mixed_save_all_keeps_unnamed_draft_and_retries_only_unsaved_tabs(cx: &mut Tes
         assert_eq!(tower.name, "Tower");
         assert!(view.keyword_status.is_some());
         view.save_and_close_editor_tab(0, cx);
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, cx| {
+        assert!(
+            view.state
+                .data_status
+                .as_deref()
+                .unwrap()
+                .contains("1 unsaved")
+        );
         view.node_editor.update(cx, |editor, cx| {
             assert_eq!(editor.tabs.len(), 2);
             assert!(editor.tabs[0].dirty && !editor.tabs[1].dirty);
@@ -106,6 +116,11 @@ fn mixed_save_all_keeps_unnamed_draft_and_retries_only_unsaved_tabs(cx: &mut Tes
             tab.edited_values.insert("name".into(), json!("Guard"));
             tab.recompute_dirty();
         });
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, cx| {
+        assert!(view.state.data_status.is_none());
+        let tower = graph.get_object(valid_id).unwrap().unwrap();
         view.do_save_all(cx);
         assert_eq!(
             view.state.data_status.as_deref(),
