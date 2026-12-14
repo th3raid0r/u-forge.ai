@@ -284,6 +284,7 @@ impl InferenceQueue {
         while texts.peek().is_some() {
             let demand =
                 acquire_bulk_embedding_demand(&self.embed_dispatcher, &cancellation).await?;
+            cancellation.admit_bulk_batch()?;
             let texts = texts.by_ref().take(BULK_BATCH_SIZE).collect();
             let batch = submit_one_shot(
                 self.has_embedding(),
@@ -1185,6 +1186,35 @@ mod tests {
         tokio::task::yield_now().await;
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(queue.stats().counters.cancelled_active, 1);
+    }
+
+    #[tokio::test]
+    async fn drain_finishes_the_admitted_batch_but_never_submits_the_tail() {
+        let started = Arc::new(Semaphore::new(0));
+        let release = Arc::new(Semaphore::new(0));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let queue = build_embedding_queue(Arc::new(BlockingEmbeddingProvider {
+            calls: calls.clone(),
+            started: started.clone(),
+            release: release.clone(),
+        }));
+        let token = CancellationToken::new();
+        let work = queue.embed_bulk_with_cancellation(
+            std::iter::repeat_n("fixture".to_owned(), BULK_BATCH_SIZE + 1),
+            token.clone(),
+        );
+        tokio::pin!(work);
+        tokio::select! {
+            permit = started.acquire() => permit.unwrap().forget(),
+            _ = &mut work => panic!("batch did not block"),
+        }
+        token.drain_bulk();
+        assert!(futures::poll!(&mut work).is_pending());
+        assert!(!token.is_cancelled());
+        release.add_permits(2);
+        assert!(matches!(work.await, Err(InferenceError::Superseded)));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(queue.stats().counters.submitted, 1);
     }
 
     #[tokio::test]

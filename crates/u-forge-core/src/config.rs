@@ -680,7 +680,7 @@ pub enum ReasoningControl {
 /// Corresponds to `[chat.gpu]`, `[chat.npu]`, and `[chat.cpu]` in
 /// `u-forge.toml`.  All fields are optional; `None` falls back to the
 /// provider default baked into [`LemonadeChatProvider`].
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ChatDeviceConfig {
     /// Override the model id for this device (e.g. `"Gemma-4-26B-A4B-it-GGUF"`).

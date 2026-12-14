@@ -300,7 +300,7 @@ impl Render for ChatPanel {
         let panel_focused = self.focus.contains_focused(window, cx);
         let enter_to_submit = self.enter_to_submit;
         let streaming = self.streaming;
-        let connecting = self.connecting;
+        let connecting = self.connecting || self.profile_pending;
         let profile_reloading = self.profile_reload_state.is_reloading();
         let controls_locked = self.controls_locked();
         let profile_reload_error = self.profile_reload_state.error().map(ToString::to_string);

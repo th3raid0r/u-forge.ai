@@ -212,8 +212,26 @@ impl SearchPanel {
         self.native_cpu_standard = true;
     }
 
+    fn retire_search(&mut self) {
+        self.searching = false;
+        self.search_generation = self.search_generation.wrapping_add(1);
+        if let Some(previous) = self.search_cancellation.take() {
+            previous.supersede();
+        }
+        if let Some(previous) = self.search_task.take() {
+            // Keep observing the cancelled operation until its backend closes;
+            // the generation guard below rejects any stale UI update.
+            previous.detach();
+        }
+    }
+
     /// Update the InferenceQueue references after Lemonade initializes.
     pub(crate) fn set_queues(&mut self, queue: Option<InferenceQueue>, hq: Option<InferenceQueue>) {
+        // An in-flight search holds its own clones of the previous queues.
+        // A keyword search started in the gap has no retiring handles.
+        if self.inference_queue.is_some() || self.hq_queue.is_some() {
+            self.retire_search();
+        }
         self.native_cpu_standard = false;
         self.inference_queue = queue;
         self.hq_queue = hq;
@@ -311,23 +329,15 @@ impl SearchPanel {
             return;
         }
 
-        self.searching = true;
         self.empty = false;
         self.error = None;
         self.stage_outcomes = None;
         self.degradation_hint = None;
         self.results.clear();
         self.results_list.reset(0);
-        self.search_generation = self.search_generation.wrapping_add(1);
+        self.retire_search();
+        self.searching = true;
         let generation = self.search_generation;
-        if let Some(previous) = self.search_cancellation.take() {
-            previous.supersede();
-        }
-        if let Some(previous) = self.search_task.take() {
-            // Keep observing the cancelled operation until its backend closes;
-            // the generation guard below rejects any stale UI update.
-            previous.detach();
-        }
         let cancellation = CancellationToken::new();
         self.search_cancellation = Some(cancellation.clone());
         cx.notify();
