@@ -1,13 +1,6 @@
-//! Chat / LLM provider via Lemonade Server.
-//!
-//! Lemonade's `/chat/completions` endpoint is *almost* OpenAI-compatible, but
-//! deviates at the thinking/reasoning parameter: OpenAI uses a `reasoning` object
-//! or `reasoning_effort` string, while Lemonade uses a flat `enable_thinking: bool`
-//! field in the request body.  Because `async-openai`'s typed builder cannot inject
-//! arbitrary fields, this module hand-rolls both the request struct and the SSE
-//! stream parser using `reqwest` directly (via [`LemonadeHttpClient::post_stream`]).
-//!
-//! All other Lemonade endpoints (embeddings, TTS, STT) remain on `async-openai`.
+//! Direct and Rig chat share Lemonade's flat sampling extensions. Keep raw
+//! HTTP ownership for stream settlement, and omit authorization on keyless
+//! direct requests (the SDK configuration always supplies a bearer token).
 
 use std::sync::Arc;
 
@@ -23,6 +16,7 @@ use super::serving_admission::{
     ServingAdmission,
     transport::{OnWire, ServiceSession},
 };
+use super::sse;
 use crate::queue::CancellationToken;
 
 // This adapter cannot be enabled alongside other live paths that bypass fabric admission.
@@ -42,29 +36,38 @@ struct LemonadeChatReq<'a> {
     messages: &'a [ChatMessage],
     max_completion_tokens: u32,
     temperature: f32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    top_p: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    top_k: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    min_p: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    frequency_penalty: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    presence_penalty: Option<f32>,
-    /// Lemonade's current wire name is `repeat_penalty`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    repeat_penalty: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    seed: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    stop: Option<&'a [String]>,
-    /// Lemonade-specific field — absent when `None` (uses model default).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    enable_thinking: Option<bool>,
+    #[serde(flatten)]
+    sampling: ChatSampling<'a, f32>,
     stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     stream_options: Option<StreamOptions>,
+}
+
+/// Flat Lemonade extensions shared by direct requests and Rig's additional_params.
+/// Rig owns its typed temperature, output limit and streaming usage fields.
+#[derive(Serialize)]
+pub struct ChatSampling<'a, T> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub top_p: Option<T>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub top_k: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_p: Option<T>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frequency_penalty: Option<T>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub presence_penalty: Option<T>,
+    /// Lemonade's current wire name is `repeat_penalty`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "repeat_penalty")]
+    pub repetition_penalty: Option<T>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop: Option<&'a [String]>,
+    /// Lemonade-specific field — absent when `None` (uses model default).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enable_thinking: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -430,27 +433,7 @@ impl LemonadeChatProvider {
 
     async fn complete_response(&self, req: ChatRequest) -> Result<ChatCompletionResponse> {
         let start = std::time::Instant::now();
-        let max_tokens = req.max_tokens.unwrap_or(self.default_max_tokens);
-        let temperature = req.temperature.unwrap_or(self.default_temperature);
-        let model = req.model.as_deref().unwrap_or(&self.model);
-
-        let body = LemonadeChatReq {
-            model,
-            messages: &req.messages,
-            max_completion_tokens: max_tokens,
-            temperature,
-            top_p: req.top_p,
-            top_k: req.top_k,
-            min_p: req.min_p,
-            frequency_penalty: req.frequency_penalty,
-            presence_penalty: req.presence_penalty,
-            repeat_penalty: req.repetition_penalty,
-            seed: req.seed,
-            stop: req.stop.as_deref(),
-            enable_thinking: req.enable_thinking,
-            stream: false,
-            stream_options: None,
-        };
+        let body = self.request_body(&req, false);
 
         let resp: ChatCompletionResponse = self
             .client
@@ -459,7 +442,7 @@ impl LemonadeChatProvider {
             .context("Chat HTTP request failed")?;
 
         tracing::debug!(
-            model         = %model,
+            model         = %body.model,
             n_messages    = req.messages.len(),
             finish_reason = ?resp.choices.first().and_then(|c| c.finish_reason.as_ref()),
             total_tokens  = ?resp.usage.as_ref().map(|u| u.total_tokens),
@@ -613,23 +596,29 @@ impl LemonadeChatProvider {
     }
 
     fn stream_body<'a>(&'a self, req: &'a ChatRequest) -> LemonadeChatReq<'a> {
+        self.request_body(req, true)
+    }
+
+    fn request_body<'a>(&'a self, req: &'a ChatRequest, stream: bool) -> LemonadeChatReq<'a> {
         LemonadeChatReq {
             model: req.model.as_deref().unwrap_or(&self.model),
             messages: &req.messages,
             max_completion_tokens: req.max_tokens.unwrap_or(self.default_max_tokens),
             temperature: req.temperature.unwrap_or(self.default_temperature),
-            top_p: req.top_p,
-            top_k: req.top_k,
-            min_p: req.min_p,
-            frequency_penalty: req.frequency_penalty,
-            presence_penalty: req.presence_penalty,
-            repeat_penalty: req.repetition_penalty,
-            seed: req.seed,
-            stop: req.stop.as_deref(),
-            enable_thinking: req.enable_thinking,
-            stream: true,
+            sampling: ChatSampling {
+                top_p: req.top_p,
+                top_k: req.top_k,
+                min_p: req.min_p,
+                frequency_penalty: req.frequency_penalty,
+                presence_penalty: req.presence_penalty,
+                repetition_penalty: req.repetition_penalty,
+                seed: req.seed,
+                stop: req.stop.as_deref(),
+                enable_thinking: req.enable_thinking,
+            },
+            stream,
             // FastFlowLM no longer sends streaming usage unless requested.
-            stream_options: Some(StreamOptions {
+            stream_options: stream.then_some(StreamOptions {
                 include_usage: true,
             }),
         }
@@ -743,7 +732,7 @@ async fn stream_response(
             && content_type.is_some_and(|mime| mime.essence_str() == "text/event-stream"),
         "Unexpected Lemonade chat response status or content type"
     );
-    let mut decoder = SseDecoder::default();
+    let mut blocks = sse::Blocks::default();
     let mut bytes = response.bytes_stream();
     let mut semantic_seen = false;
     let mut finished = false;
@@ -755,7 +744,8 @@ async fn stream_response(
     while let Some(chunk) =
         read_stream_chunk(&mut bytes, &timeouts, first_token_deadline, semantic_seen).await?
     {
-        for event in decoder.push(&chunk) {
+        let mut input = chunk.as_ref();
+        while let Some(event) = blocks.next(&mut input)? {
             const CANONICAL_DONE: &[u8] = b"data: [DONE]\n\n";
             if done {
                 // The pinned proxy can append a second canonical marker if
@@ -768,7 +758,7 @@ async fn stream_response(
                 allow_duplicate = false;
                 continue;
             }
-            match decode_sse_event(&event)? {
+            match decode_chat_block(&event).await? {
                 SseEvent::Done => {
                     anyhow::ensure!(finished, "Unexpected chat stream terminator");
                     done = true;
@@ -817,35 +807,17 @@ async fn stream_response(
             }
         }
     }
+    blocks.finish()?;
     anyhow::ensure!(
-        done && !decoder.has_unfinished_event(),
+        done,
         "Lemonade SSE stream ended without a complete terminal"
     );
     Ok(())
 }
 
-#[derive(Default)]
-struct SseDecoder {
-    buffer: Vec<u8>,
-}
-
-impl SseDecoder {
-    fn push(&mut self, bytes: &[u8]) -> Vec<Vec<u8>> {
-        self.buffer.extend_from_slice(bytes);
-        let mut events = Vec::new();
-        while let Some((start, length)) = event_boundary(&self.buffer) {
-            // Preserve original framing for Rig and the proxy's exact
-            // duplicate-marker exception.
-            events.push(self.buffer.drain(..start + length).collect());
-        }
-        events
-    }
-
-    fn has_unfinished_event(&self) -> bool {
-        self.buffer.iter().any(|byte| !byte.is_ascii_whitespace())
-    }
-}
-
+// Only the qualified native transports use these exact delimiters. Their
+// byte-level proofs are independent of ordinary SSE decoding.
+#[cfg(target_os = "linux")]
 fn event_boundary(bytes: &[u8]) -> Option<(usize, usize)> {
     let lf = bytes
         .windows(2)
@@ -870,6 +842,23 @@ enum SseEvent {
     },
 }
 
+async fn decode_chat_block(block: &[u8]) -> Result<SseEvent> {
+    // Do not silently discard unsupported fields before forwarding to Rig.
+    let event = sse::decode(block, |line| {
+        line.is_empty()
+            || line.starts_with(':')
+            || line.starts_with("data:")
+            || line.starts_with("event:")
+            || line.starts_with("id:")
+    })
+    .await?
+    .unwrap_or_default();
+    decode_chat_data(event.event.as_deref().map(str::trim), event.data.as_deref())
+}
+
+// Qualified native direct admission validates the original fields, not a
+// normalized SSE event. Keep its acceptance rules independent of the SDK.
+#[cfg(target_os = "linux")]
 fn decode_sse_event(event: &[u8]) -> Result<SseEvent> {
     let event = std::str::from_utf8(event).context("Lemonade SSE event was not valid UTF-8")?;
     let mut data = Vec::new();
@@ -889,20 +878,24 @@ fn decode_sse_event(event: &[u8]) -> Result<SseEvent> {
             return Err(anyhow!("Malformed Lemonade SSE field: {line}"));
         }
     }
-    if data.is_empty() {
+    let joined = (!data.is_empty()).then(|| data.join("\n"));
+    decode_chat_data(event_name, joined.as_deref())
+}
+
+fn decode_chat_data(event_name: Option<&str>, data: Option<&str>) -> Result<SseEvent> {
+    let Some(data) = data else {
         return Ok(SseEvent::Tokens {
             tokens: Vec::new(),
             tool_output: false,
         });
-    }
-    let data = data.join("\n");
+    };
     if event_name == Some("error") {
         return Err(anyhow!("Lemonade SSE error event: {data}"));
     }
     if data == "[DONE]" {
         return Ok(SseEvent::Done);
     }
-    let chunk: StreamChunk = serde_json::from_str(&data)
+    let chunk: StreamChunk = serde_json::from_str(data)
         .with_context(|| format!("Malformed Lemonade SSE JSON: {data}"))?;
     if let Some(error) = chunk.error {
         return Err(anyhow!("Lemonade streaming error: {error}"));
@@ -1012,8 +1005,8 @@ mod tests {
             .find(|model| model.downloaded && model.id == GPU_CPU_TEST_LLM_MODEL)
     }
 
-    fn tokens(event: &[u8]) -> Vec<StreamToken> {
-        match decode_sse_event(event).unwrap() {
+    async fn tokens(event: &[u8]) -> Vec<StreamToken> {
+        match decode_chat_block(event).await.unwrap() {
             SseEvent::Tokens { tokens, .. } => tokens,
             SseEvent::Done => panic!("expected tokens"),
         }
@@ -1021,28 +1014,29 @@ mod tests {
 
     #[test]
     fn direct_chat_serializes_the_complete_sampling_profile() {
-        let messages = vec![ChatMessage::user("hello")];
-        let stop = vec!["END".to_string()];
-        let body = LemonadeChatReq {
-            model: "test-model",
-            messages: &messages,
-            max_completion_tokens: 321,
-            temperature: 0.25,
+        let provider = LemonadeChatProvider::new("http://127.0.0.1:1/v1", "test-model");
+        let req = ChatRequest {
+            max_tokens: Some(321),
+            temperature: Some(0.25),
             top_p: Some(0.8),
             top_k: Some(40),
             min_p: Some(0.05),
             frequency_penalty: Some(0.1),
             presence_penalty: Some(0.2),
-            repeat_penalty: Some(1.1),
+            repetition_penalty: Some(1.1),
             seed: Some(7),
-            stop: Some(&stop),
+            stop: Some(vec!["END".into()]),
             enable_thinking: Some(false),
-            stream: true,
-            stream_options: Some(StreamOptions {
-                include_usage: true,
-            }),
+            ..ChatRequest::new(vec![ChatMessage::user("hello")])
         };
-        let value = serde_json::to_value(body).unwrap();
+        let value = serde_json::to_value(provider.stream_body(&req)).unwrap();
+        let mut plain = serde_json::to_value(provider.request_body(&req, false)).unwrap();
+        assert_eq!(plain["stream"], false);
+        assert!(plain.get("stream_options").is_none());
+        plain["stream"] = true.into();
+        plain["stream_options"] = value["stream_options"].clone();
+        assert_eq!(plain, value);
+        assert_eq!(value["temperature"], 0.25);
         assert_eq!(value["stream_options"]["include_usage"], true);
         assert_eq!(value["max_completion_tokens"], 321);
         assert!((value["top_p"].as_f64().unwrap() - 0.8).abs() < 1e-6);
@@ -1059,25 +1053,9 @@ mod tests {
 
     #[test]
     fn direct_chat_omits_unconfigured_optional_sampling_fields() {
-        let messages = vec![ChatMessage::user("hello")];
-        let body = LemonadeChatReq {
-            model: "test-model",
-            messages: &messages,
-            max_completion_tokens: 10,
-            temperature: 0.7,
-            top_p: None,
-            top_k: None,
-            min_p: None,
-            frequency_penalty: None,
-            presence_penalty: None,
-            repeat_penalty: None,
-            seed: None,
-            stop: None,
-            enable_thinking: None,
-            stream: false,
-            stream_options: None,
-        };
-        let value = serde_json::to_value(body).unwrap();
+        let provider = LemonadeChatProvider::new("http://127.0.0.1:1/v1", "test-model");
+        let req = ChatRequest::new(vec![ChatMessage::user("hello")]);
+        let value = serde_json::to_value(provider.request_body(&req, false)).unwrap();
         for field in [
             "stream_options",
             "top_p",
@@ -1094,8 +1072,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn sse_decoder_handles_arbitrary_fragmentation_and_multiple_events() {
+    #[tokio::test]
+    async fn sse_decoder_handles_arbitrary_fragmentation_and_multiple_events() {
         let wire = concat!(
             "data: {\"choices\":[{\"delta\":{\"content\":\"one\"}}]}\n\n",
             "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"why\"}}]}\r\n\r\n",
@@ -1103,25 +1081,35 @@ mod tests {
         )
         .as_bytes();
         for split in 0..=wire.len() {
-            let mut decoder = SseDecoder::default();
-            let mut events = decoder.push(&wire[..split]);
-            events.extend(decoder.push(&wire[split..]));
+            let mut blocks = sse::Blocks::default();
+            let mut events = Vec::new();
+            for mut chunk in [&wire[..split], &wire[split..]] {
+                while let Some(event) = blocks.next(&mut chunk).unwrap() {
+                    events.push(event);
+                }
+            }
             assert_eq!(events.len(), 3, "split at {split}");
-            assert_eq!(tokens(&events[0]), vec![StreamToken::Content("one".into())]);
             assert_eq!(
-                tokens(&events[1]),
+                tokens(&events[0]).await,
+                vec![StreamToken::Content("one".into())]
+            );
+            assert_eq!(
+                tokens(&events[1]).await,
                 vec![StreamToken::Thinking("why".into())]
             );
-            assert!(matches!(decode_sse_event(&events[2]), Ok(SseEvent::Done)));
-            assert!(!decoder.has_unfinished_event());
+            assert!(matches!(
+                decode_chat_block(&events[2]).await,
+                Ok(SseEvent::Done)
+            ));
+            blocks.finish().unwrap();
         }
     }
 
-    #[test]
-    fn sse_surfaces_finish_reason_and_usage() {
+    #[tokio::test]
+    async fn sse_surfaces_finish_reason_and_usage() {
         let event = br#"data: {"choices":[{"delta":{},"finish_reason":"length"}],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}"#;
         assert_eq!(
-            tokens(event),
+            tokens(&[&event[..], b"\n\n"].concat()).await,
             vec![
                 StreamToken::FinishReason("length".into()),
                 StreamToken::Usage(ChatUsage {
@@ -1172,10 +1160,13 @@ mod tests {
         server.await.unwrap();
     }
 
-    #[test]
-    fn sse_accepts_multiline_data_with_crlf_framing() {
-        let event = b"event: message\r\ndata: {\"choices\":[{\"delta\":\r\ndata: {\"content\":\"joined\"}}]}\r\n";
-        assert_eq!(tokens(event), vec![StreamToken::Content("joined".into())]);
+    #[tokio::test]
+    async fn sse_accepts_multiline_data_with_crlf_framing() {
+        let event = b"event: message\r\ndata: {\"choices\":[{\"delta\":\r\ndata: {\"content\":\"joined\"}}]}\r\n\r\n";
+        assert_eq!(
+            tokens(event).await,
+            vec![StreamToken::Content("joined".into())]
+        );
     }
 
     #[tokio::test]
@@ -1319,13 +1310,18 @@ mod tests {
         server.abort();
     }
 
-    #[test]
-    fn sse_rejects_malformed_json_protocol_and_server_errors() {
-        assert!(decode_sse_event(b"data: {not-json}").is_err());
-        assert!(decode_sse_event(b"unexpected: value").is_err());
-        assert!(decode_sse_event(b"data: \xff").is_err());
-        assert!(decode_sse_event(b"event: error\ndata: failed").is_err());
-        let error = decode_sse_event(br#"data: {"error":{"message":"boom"}}"#)
+    #[tokio::test]
+    async fn sse_rejects_malformed_json_protocol_and_server_errors() {
+        for block in [
+            &b"data: {not-json}\n\n"[..],
+            b"unexpected: value\n\n",
+            b"data: \xff\n\n",
+            b"event: error\ndata: failed\n\n",
+        ] {
+            assert!(decode_chat_block(block).await.is_err());
+        }
+        let error = decode_chat_block(b"data: {\"error\":{\"message\":\"boom\"}}\n\n")
+            .await
             .err()
             .expect("server error must be surfaced");
         assert!(error.to_string().contains("boom"));

@@ -252,7 +252,7 @@ pub struct LemonadeServerCatalog {
 
 impl LemonadeServerCatalog {
     /// Feed synthetic inventory through the same parsers as /system-info.
-    #[cfg(feature = "catalog-fixture")]
+    #[cfg(any(test, feature = "catalog-fixture"))]
     pub fn set_devices_for_test(&mut self, devices: serde_json::Value) {
         let raw = serde_json::json!({"devices":devices});
         self.amd_devices = AmdDevices::from_system_info(&raw);

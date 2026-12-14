@@ -49,6 +49,7 @@ pub mod selector;
 // Staged for the typed caller cutover in #112/#113.
 #[allow(dead_code)]
 pub(crate) mod serving_admission;
+mod sse;
 pub mod stt;
 pub mod system_info;
 pub mod topology;

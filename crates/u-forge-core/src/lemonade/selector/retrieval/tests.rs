@@ -66,6 +66,114 @@ fn fixture() -> (LemonadeServerCatalog, AppConfig) {
     (catalog, config)
 }
 
+/// Explicit, disposable two-slot fixture only. Never resolve the default host,
+/// provision missing weights, or modify the server limit.
+#[tokio::test]
+#[ignore = "requires an isolated cached CPU EmbedGemma + Vulkan Qwen loopback fixture"]
+async fn cached_qwen_hq_typed_smoke() -> anyhow::Result<()> {
+    use crate::{
+        ChunkType, ObjectBuilder, build_hq_embed_queue_with_connection, embed_all_chunks,
+        lemonade::{LemonadeConnection, ProviderFactory},
+        queue::InferenceQueueBuilder,
+    };
+    use std::sync::Arc;
+
+    let port: u16 = std::env::var("UFORGE_HQ_FIXTURE_PORT")?.parse()?;
+    let connection = Arc::new(LemonadeConnection::with_credentials(
+        &format!("http://127.0.0.1:{port}/v1"),
+        LemonadeOwnership::External,
+        None,
+        None,
+        Default::default(),
+    )?);
+    let catalog = LemonadeServerCatalog::discover_with_connection(connection.clone()).await?;
+    assert!(catalog.capacity_for("embedding") >= 2);
+    let mut config: AppConfig = toml::from_str(include_str!(
+        "../../../../../../defaults/config/u-forge.toml"
+    ))?;
+    config.embedding.high_quality_embedding = true;
+    config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Gpu;
+    config.models.default_gpu_runtime = GpuRuntimePreference::Vulkan;
+    let tmp = tempfile::tempdir()?;
+    let graph = KnowledgeGraph::new(tmp.path())?;
+    let node = ObjectBuilder::character("Hardin".into()).add_to_graph(&graph)?;
+    graph.add_text_chunk(node, "Seldon Vault".into(), ChunkType::UserNote)?;
+    let plan = RetrievalPlan::for_startup(&catalog, &config, &graph).unwrap();
+    let standard = plan.standard.as_ref().unwrap();
+    assert_eq!(standard.backend.as_deref(), Some("cpu"));
+    assert_eq!(plan.hq.as_ref().unwrap().backend.as_deref(), Some("vulkan"));
+    let built = ProviderFactory::build_with_connection(
+        standard,
+        Capability::Embedding,
+        connection.clone(),
+        1,
+        &[],
+    )
+    .await?;
+    let standard = InferenceQueueBuilder::new().with_provider(built).build();
+    let hq = build_hq_embed_queue_with_connection(&catalog, &config, connection)
+        .await
+        .unwrap();
+    for (target, queue, width) in [
+        (EmbeddingTarget::Standard, &standard, 768),
+        (EmbeddingTarget::HighQuality, &hq, 4096),
+    ] {
+        plan.confirm_embedding(&graph, target, queue.embedding_space())
+            .unwrap();
+        assert_eq!(embed_all_chunks(&graph, queue, target).await?.stored, 1);
+        assert_eq!(embed_all_chunks(&graph, queue, target).await?.total, 0);
+        let vector = queue.embed("where?").await?;
+        assert_eq!(vector.len(), width);
+        let space = queue.embedding_space().unwrap();
+        let hits = match target {
+            EmbeddingTarget::Standard => graph.search_chunks_semantic(space, &vector, 1)?,
+            EmbeddingTarget::HighQuality => graph.search_chunks_semantic_hq(space, &vector, 1)?,
+        };
+        assert_eq!(hits[0].2, "Seldon Vault");
+    }
+    Ok(())
+}
+
+#[test]
+fn gpu_hq_requires_exact_qwen_registration_and_space() {
+    let tmp = tempfile::tempdir().unwrap();
+    let graph = KnowledgeGraph::new(tmp.path()).unwrap();
+    let (mut catalog, mut config) = fixture();
+    let id = "Qwen3-Embedding-8B-GGUF";
+    let checkpoint = "Qwen/Qwen3-Embedding-8B-GGUF:Qwen3-Embedding-8B-Q8_0.gguf";
+    config.models.high_quality_embedding_models.push(id.into());
+    let mut row = catalog.models[3].clone();
+    row.id = id.into();
+    row.checkpoint = checkpoint.into();
+    catalog.models.push(row);
+    let plan = RetrievalPlan::for_startup(&catalog, &config, &graph).unwrap();
+    let model = plan.hq.as_ref().unwrap();
+    assert_eq!(model.model_id, id);
+    assert_eq!(model.backend.as_deref(), Some("vulkan"));
+    let wrong = EmbeddingSpace::fixture(id, 4096);
+    assert_eq!(
+        plan.confirm_embedding(&graph, EmbeddingTarget::HighQuality, Some(&wrong)),
+        Err(Skip::Incompatible)
+    );
+    for change in 0..5 {
+        let mut catalog = catalog.clone();
+        let row = catalog.models.last_mut().unwrap();
+        match change {
+            0 => row.checkpoint.push_str(".other"),
+            1 => row.recipe = "flm".into(),
+            2 => row.downloaded = false,
+            3 => row.labels.clear(),
+            _ => catalog.backends.retain(|b| b.backend != "vulkan"),
+        }
+        assert!(
+            RetrievalPlan::for_startup(&catalog, &config, &graph)
+                .unwrap()
+                .hq
+                .is_err()
+        );
+    }
+}
+
 #[test]
 fn standard_gemma_routes_only_supported_live_classes() {
     let tmp = tempfile::tempdir().unwrap();
@@ -170,7 +278,7 @@ fn explicit_devices_no_legacy_cpu_substitution_or_gpu_wake() {
     let rank = plan.rerank.unwrap();
     assert_eq!(rank.model_id, "rank");
     assert_eq!(rank.backend.as_deref(), Some("vulkan"));
-    assert_eq!(plan.hq.unwrap_err(), Skip::NoAttestation);
+    assert_eq!(plan.hq.unwrap_err(), Skip::NoProfile);
     config.chat.routing_preference = Some(PowerSaver);
     config.embedding.standard.llamacpp_device = LlamaCppDevice::Gpu;
     let saver = RetrievalPlan::for_startup(&catalog, &config, &graph).unwrap();
