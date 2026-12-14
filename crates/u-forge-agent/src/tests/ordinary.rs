@@ -98,26 +98,123 @@ fn start_with_connection(
     graph: Arc<KnowledgeGraph>,
     queue: Arc<InferenceQueue>,
 ) -> ChatRunHandle {
+    let binding = graph.begin_mutation_run(None, true).unwrap();
+    start_bound(connection, graph, queue, binding)
+}
+
+fn start_bound(
+    connection: LemonadeConnection,
+    graph: Arc<KnowledgeGraph>,
+    queue: Arc<InferenceQueue>,
+    binding: u_forge_core::MutationRun,
+) -> ChatRunHandle {
     let connection = Arc::new(connection);
     let agent =
         GraphAgent::new_with_connection(connection.clone(), graph, queue, None, "system").unwrap();
-    Arc::new(agent).start_run(AgentRunRequest {
-        model_id: "model".into(),
-        prompt: "search".into(),
-        history: vec![],
-        reasoning: ReasoningPolicy::Enabled,
-        params: AgentParams {
-            top_k: Some(13),
-            ..Default::default()
+    Arc::new(agent).start_bound(
+        AgentRunRequest {
+            model_id: "model".into(),
+            prompt: "search".into(),
+            history: vec![],
+            reasoning: ReasoningPolicy::Enabled,
+            params: AgentParams {
+                top_k: Some(13),
+                ..Default::default()
+            },
+            context: ChatRunContext {
+                profile: Some((
+                    Arc::new(LemonadeRuntime::from_connection(connection)),
+                    profile(),
+                )),
+                cancellation: Default::default(),
+            },
         },
-        context: ChatRunContext {
-            profile: Some((
-                Arc::new(LemonadeRuntime::from_connection(connection)),
-                profile(),
-            )),
-            cancellation: Default::default(),
-        },
+        None,
+        binding,
+    )
+}
+
+#[tokio::test]
+async fn lost_rig_delivery_replays_after_restart_with_new_provider_correlation() {
+    timeout(WAIT, async {
+        let (graph, dir, guardian, _, _) = graph_with_edge_contract();
+        let mut edit = graph.begin_patch(guardian).unwrap();
+        edit.node.name = "DoNotInline".repeat(4096);
+        graph.commit_edit(&edit, &CancellationToken::new()).unwrap();
+        let binding =
+            serde_json::to_string(&graph.begin_mutation_run(Some(guardian), true).unwrap())
+                .unwrap();
+        assert!(binding.len() < 512);
+        drop(graph);
+        let mut committed = None;
+        for provider_id in ["first-delivery", "new-provider-id"] {
+            let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+            let mut events = graph.subscribe_changes();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/v1", listener.local_addr().unwrap());
+            let mut run = start_bound(
+                LemonadeConnection::external(&url).unwrap(),
+                graph.clone(),
+                Arc::new(InferenceQueueBuilder::new().build()),
+                serde_json::from_str(&binding).unwrap(),
+            );
+            health(&listener, WARM).await;
+            let (mut socket, request) = receive(&listener, "/v1/chat/completions").await;
+            assert!(
+                request["messages"]
+                    .to_string()
+                    .contains(&guardian.to_string())
+            );
+            assert!(!request.to_string().contains("DoNotInline"));
+            let mut tool = call(
+                0,
+                "upsert_node",
+                json!({"object_type":"location","name":"Moonhaven"}),
+            );
+            tool["id"] = json!(provider_id);
+            let response = delta(json!({"role":"assistant","tool_calls":[tool]}), Value::Null)
+                + &delta(json!({}), json!("tool_calls"))
+                + "data: [DONE]\n\n";
+            reply(&mut socket, "text/event-stream", &response, 0).await;
+            let Some(ChatEvent::ToolCallStart { internal_id, .. }) = run.events.recv().await else {
+                panic!("missing tool start")
+            };
+            if let Some(id) = committed {
+                let Some(ChatEvent::ToolResult {
+                    internal_id: result_id,
+                    content,
+                }) = run.events.recv().await
+                else {
+                    panic!("missing replay")
+                };
+                assert_eq!(internal_id, result_id);
+                assert!(
+                    content.contains("replay") && content.contains(&format!("{id}")),
+                    "{content}"
+                );
+                assert!(events.try_recv().is_err());
+                assert_eq!(graph.find_by_name_only("Moonhaven").unwrap().len(), 1);
+                health(&listener, WARM).await;
+                let (mut answer, request) = receive(&listener, "/v1/chat/completions").await;
+                let last = request["messages"].as_array().unwrap().last().unwrap();
+                assert_eq!(last["tool_call_id"], provider_id);
+                let done = delta(json!({"role":"assistant","content":"saved"}), Value::Null)
+                    + &delta(json!({}), json!("stop"))
+                    + "data: [DONE]\n\n";
+                reply(&mut answer, "text/event-stream", &done, 0).await;
+                assert_eq!(run.completion.await.unwrap().as_deref(), Some("saved"));
+            } else {
+                // Cancel on graph publication, without accepting a tool result.
+                events.recv().await.unwrap();
+                run.cancellation.cancel();
+                drop(run.events);
+                assert!(run.completion.await.is_err());
+                committed = Some(resolve_node(&graph, "Moonhaven").unwrap());
+            }
+        }
     })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
+use crate::stream::{AgentTools, MutationDelivery};
 use rig::tool::{Tool, ToolContext};
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use u_forge_core::types::ObjectMetadata;
 use u_forge_core::{Edge, EdgeEdit, EdgeType, EditReceipt, EmbeddingPlan};
 use u_forge_core::{
@@ -10,6 +11,7 @@ use u_forge_core::{
     queue::{CancellationToken, InferenceQueue},
     types::ObjectId,
 };
+use u_forge_core::{MutationReceipt, MutationRequest};
 
 use super::{ToolError, validation};
 
@@ -17,8 +19,63 @@ fn no_write(error: impl std::fmt::Display) -> ToolError {
     ToolError(format!("No write: {error:#}"))
 }
 
+fn issue(
+    graph: &KnowledgeGraph,
+    tools: Option<&AgentTools>,
+    context: &ToolContext,
+    tool: &str,
+    args: impl Serialize,
+) -> Result<MutationRequest, ToolError> {
+    let delivery = if let Some(tools) = tools {
+        tools.issue()
+    } else if let Some(delivery) = context.get::<MutationDelivery>() {
+        delivery.clone()
+    } else {
+        MutationDelivery {
+            run: graph.begin_mutation_run(None, true).map_err(no_write)?,
+            slot: 0,
+        }
+    };
+    delivery
+        .run
+        .request(delivery.slot, tool, args)
+        .map_err(no_write)
+}
+
+fn replay(
+    graph: &KnowledgeGraph,
+    queue: &InferenceQueue,
+    receipt: &MutationReceipt,
+    fields: &str,
+) -> String {
+    let keyword = if matches!(graph.search_pending(), Ok(false)) {
+        "Keyword search current."
+    } else {
+        "Keyword indexing pending."
+    };
+    let semantic = match queue.embedding_space() {
+        None => "Semantic indexing unavailable (no verified provider).",
+        Some(space) => match graph.standard_index_current(space) {
+            Ok(true) => "Standard semantic indexing current.",
+            Ok(false) => "Semantic indexing pending.",
+            Err(_) => "Semantic indexing unavailable (check index compatibility).",
+        },
+    };
+    let mut summary = format!(
+        "Committed {} (replay). node_id: {}. {fields}",
+        receipt.operation_id, receipt.node
+    );
+    for edge in &receipt.edges {
+        summary.push_str(&format!(
+            " Edge: {} -[{}]-> {}.",
+            edge.from, edge.edge_type, edge.to
+        ));
+    }
+    format!("{summary} Do not repeat the write. {keyword} {semantic}")
+}
+
 /// Arguments for [`UpsertNodeTool`].
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpsertNodeArgs {
     /// UUID of an existing node to update. Omit when creating.
@@ -127,10 +184,27 @@ impl Tool for UpsertNodeTool {
 
     async fn call(
         &self,
-        _context: &mut ToolContext,
+        context: &mut ToolContext,
         raw: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
         let args: UpsertNodeArgs = validation::decode(Self::NAME, raw).map_err(no_write)?;
+        let request = issue(
+            &self.graph,
+            self.deferred.as_ref(),
+            context,
+            Self::NAME,
+            &args,
+        )?;
+        let mut fields = String::from("Fields: /name /object_type");
+        for (key, value) in args.properties.iter().flatten() {
+            if !value.is_null() {
+                fields.push_str(" /properties/");
+                fields.push_str(&key.replace('~', "~0").replace('/', "~1"));
+            }
+        }
+        if let Some(saved) = self.graph.lookup_mutation(&request).map_err(no_write)? {
+            return Ok(replay(&self.graph, &self.queue, &saved, &fields));
+        }
         let mut edit = if let Some(id) = &args.node_id {
             let id = ObjectId::parse_str(id)
                 .map_err(|e| ToolError(format!("No write: Invalid node_id UUID: {e}")))?;
@@ -171,8 +245,11 @@ impl Tool for UpsertNodeTool {
         preflight_node_properties(&self.graph, meta).map_err(no_write)?;
         let receipt = self
             .graph
-            .commit_edit(&edit, &self.cancellation)
+            .commit_mutation(&request, &edit, &self.cancellation)
             .map_err(no_write)?;
+        let Some(receipt) = receipt.publication else {
+            return Ok(replay(&self.graph, &self.queue, &receipt, &fields));
+        };
         let action = if edit.original().is_some() {
             "Updated"
         } else {
@@ -180,7 +257,7 @@ impl Tool for UpsertNodeTool {
         };
         let node = receipt.committed.node();
         let summary = format!(
-            "{action} node \"{}\" ({}). node_id: {}.",
+            "{action} node \"{}\" ({}). node_id: {}. {fields}",
             node.name, node.object_type, node.id
         );
         Ok(after_commit(
@@ -199,7 +276,7 @@ impl Tool for UpsertNodeTool {
 // ── UpsertEdgeTool ────────────────────────────────────────────────────────────
 
 /// Arguments for [`UpsertEdgeTool`].
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpsertEdgeArgs {
     /// Exact name or UUID of the source node.
@@ -255,9 +332,8 @@ impl UpsertEdgeTool {
 /// Try to parse `input` as a UUID; if that fails, do an exact name lookup.
 pub(crate) fn resolve_node(graph: &KnowledgeGraph, input: &str) -> Result<ObjectId, ToolError> {
     // Try UUID first.
-    if let Ok(oid) = ObjectId::parse_str(input)
-        && graph.get_object(oid).ok().flatten().is_some()
-    {
+    if let Ok(oid) = ObjectId::parse_str(input) {
+        // A deleted UUID must not fall through to a same-named object.
         return Ok(oid);
     }
     // Fall back to name lookup.
@@ -359,12 +435,27 @@ impl Tool for UpsertEdgeTool {
 
     async fn call(
         &self,
-        _context: &mut ToolContext,
+        context: &mut ToolContext,
         raw: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
         let args: UpsertEdgeArgs = validation::decode(Self::NAME, raw).map_err(no_write)?;
+        let mut request = issue(
+            &self.graph,
+            self.deferred.as_ref(),
+            context,
+            Self::NAME,
+            &args,
+        )?;
+        if let Some(saved) = self.graph.lookup_mutation(&request).map_err(no_write)? {
+            return Ok(replay(&self.graph, &self.queue, &saved, ""));
+        }
         let source_id = resolve_node(&self.graph, &args.source).map_err(no_write)?;
         let target_id = resolve_node(&self.graph, &args.target).map_err(no_write)?;
+        for (input, id) in [(&args.source, source_id), (&args.target, target_id)] {
+            if ObjectId::parse_str(input).is_err() {
+                request.expect_name(input, id);
+            }
+        }
         let mut edit = self.graph.begin_patch(source_id).map_err(no_write)?;
         if let Some(run) = &self.deferred {
             run.check_revision(&edit).map_err(no_write)?;
@@ -379,8 +470,11 @@ impl Tool for UpsertEdgeTool {
         ));
         let receipt = self
             .graph
-            .commit_edit(&edit, &self.cancellation)
+            .commit_mutation(&request, &edit, &self.cancellation)
             .map_err(no_write)?;
+        let Some(receipt) = receipt.publication else {
+            return Ok(replay(&self.graph, &self.queue, &receipt, ""));
+        };
         let summary = format!(
             "Edge upserted: {} -[{}]-> {} (weight: {weight:.2}). source: {source_id}, target: {target_id}.",
             source.name, args.edge_type, target.name,

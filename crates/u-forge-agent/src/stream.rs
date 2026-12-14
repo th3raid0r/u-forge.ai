@@ -9,11 +9,12 @@ use futures::StreamExt;
 use rig::agent::{MultiTurnStreamItem, StreamingError, StreamingResult};
 use rig::completion::{PromptError, message::ToolResultContent};
 use rig::streaming::{StreamedAssistantContent, StreamedUserContent, StreamingPrompt};
-use u_forge_core::ReasoningPolicy;
+use std::sync::atomic::{AtomicU64, Ordering};
 use u_forge_core::lemonade::{
     ChatEvent, ChatEventSink, ChatRunContext, ChatRunError, ChatRunHandle, ChatRunOutcome,
     ChatUsage,
 };
+use u_forge_core::{MutationRun, ReasoningPolicy};
 
 use crate::agent::{AgentParams, GraphAgent, HistoryMessage};
 use crate::budget::{BudgetController, BudgetTermination};
@@ -23,6 +24,8 @@ use crate::budget::{BudgetController, BudgetTermination};
 /// run it after Rig releases the grant, under the same parent cancellation.
 #[derive(Clone)]
 pub(crate) struct AgentTools {
+    run: MutationRun,
+    next_mutation: Arc<AtomicU64>,
     ontology: Arc<u_forge_core::EffectiveOntology>,
     pub(crate) cancellation: u_forge_core::queue::CancellationToken,
     pending: Arc<std::sync::Mutex<DeferredEmbeddings>>,
@@ -35,11 +38,23 @@ struct DeferredEmbeddings {
 }
 
 impl AgentTools {
+    // Rig's sequential dispatch orders both mutation tools in one namespace.
+    // Provider IDs still correlate messages, never persisted operations.
+    pub(crate) fn issue(&self) -> MutationDelivery {
+        MutationDelivery {
+            run: self.run.clone(),
+            slot: self.next_mutation.fetch_add(1, Ordering::Relaxed),
+        }
+    }
+
     pub(crate) fn new(
+        run: MutationRun,
         ontology: Arc<u_forge_core::EffectiveOntology>,
         cancellation: u_forge_core::queue::CancellationToken,
     ) -> Self {
         Self {
+            run,
+            next_mutation: Default::default(),
             ontology,
             cancellation,
             pending: Default::default(),
@@ -79,6 +94,13 @@ impl AgentTools {
     }
 }
 
+/// Host-supplied Rig ToolContext extension for redelivery outside a stream.
+#[derive(Clone)]
+pub struct MutationDelivery {
+    pub run: MutationRun,
+    pub slot: u64,
+}
+
 pub struct AgentRunRequest {
     pub model_id: String,
     pub prompt: String,
@@ -99,11 +121,32 @@ impl GraphAgent {
         request: AgentRunRequest,
         provider: Option<u_forge_core::lemonade::LemonadeChatProvider>,
     ) -> ChatRunHandle {
+        let run = match self.graph.begin_mutation_run(None, true) {
+            Ok(run) => run,
+            Err(error) => {
+                return request
+                    .context
+                    .start(move |_| async move { Err(ChatRunError::Agent(error.to_string())) });
+            }
+        };
+        self.start_bound(request, provider, run)
+    }
+
+    /// Retries supply the original binding, captured before model admission.
+    pub fn start_bound(
+        self: Arc<Self>,
+        request: AgentRunRequest,
+        provider: Option<u_forge_core::lemonade::LemonadeChatProvider>,
+        run: MutationRun,
+    ) -> ChatRunHandle {
         let parent = request.context.cancellation.clone();
         // Capture before waiting for admission. Prompt and tools share one immutable view.
-        let (budget, history) =
+        let (mut budget, history) =
             self.prepare_budget(&request.prompt, &request.history, &request.params);
-        let tools = AgentTools::new(budget.ontology.clone(), parent);
+        if let Some(id) = run.selection() {
+            budget.bind_selection(id);
+        }
+        let tools = AgentTools::new(run, budget.ontology.clone(), parent);
         request.context.start(move |mut sink| async move {
             let chat = sink
                 .agent_chat(self.connection.clone(), &request.model_id)
@@ -127,6 +170,7 @@ impl GraphAgent {
             let stream = agent
                 .stream_prompt(&request.prompt)
                 .history(rig_history)
+                .tool_concurrency(1)
                 .max_turns(request.params.max_tool_turns)
                 .await;
             let outcome = drive_turns(stream, &sink, &budget).await;
