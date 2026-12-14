@@ -16,7 +16,7 @@ use std::sync::Arc;
 /// Schema manager for validating objects and managing schemas at runtime
 pub struct SchemaManager {
     storage: Arc<KnowledgeGraphStorage>,
-    ontology: RwLock<Arc<EffectiveOntology>>,
+    pub(crate) ontology: RwLock<Arc<EffectiveOntology>>,
 }
 
 impl SchemaManager {
@@ -409,9 +409,12 @@ impl SchemaManager {
         self.storage.list_schemas()
     }
 
-    /// Only after the graph reset commits, before notifying observers.
-    pub(crate) fn forget_cleared_schemas(&self) {
-        *self.ontology.write() = Arc::default();
+    /// Serialize resets with definition publication, including activation.
+    pub(crate) fn clear_world(&self) -> Result<()> {
+        let mut current = self.ontology.write();
+        self.storage.clear_all()?;
+        *current = Arc::default();
+        Ok(())
     }
 
     /// Delete a schema

@@ -51,6 +51,7 @@ pub use graph::{
     DEFAULT_EMBEDDING_CONTEXT_TOKENS, EMBEDDING_DIMENSIONS, GraphStats,
     HIGH_QUALITY_EMBEDDING_DIMENSIONS, KnowledgeGraphStorage, MAX_CHUNK_TOKENS,
 };
+pub use graph::{PreviousSchemas, SchemaPreview};
 pub use ingest::{
     DataIngestion, EmbeddingOutcome, EmbeddingPlan, EmbeddingProgress, EmbeddingResult,
     EmbeddingTarget, IngestionStats, SetupResult, build_hq_embed_queue,
@@ -215,8 +216,10 @@ impl KnowledgeGraph {
     }
 
     fn import_objects(&self, metadata: Vec<ObjectMetadata>) -> Result<()> {
+        let ontology = self.ontology();
         for node in &metadata {
-            self.schema_manager.validate_object_cached_strict(node)?;
+            self.schema_manager
+                .validate_object_strict(&ontology, node)?;
         }
         let changes = metadata
             .iter()
@@ -227,7 +230,8 @@ impl KnowledgeGraph {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        self.storage.upsert_nodes(&metadata)?;
+        self.storage
+            .upsert_nodes_checked(&metadata, Some(&ontology))?;
         for change in changes {
             self.emit_change(change);
         }
@@ -263,8 +267,7 @@ impl KnowledgeGraph {
 
     /// Delete all data from the graph (nodes, edges, chunks, schemas, vectors).
     pub fn clear_all(&self) -> Result<()> {
-        self.storage.clear_all()?;
-        self.schema_manager.forget_cleared_schemas();
+        self.schema_manager.clear_world()?;
         self.emit_change(GraphChange::AllCleared);
         Ok(())
     }
@@ -278,11 +281,8 @@ impl KnowledgeGraph {
 
     /// Delete all schemas from the graph — node data is preserved.
     pub fn clear_schemas(&self) -> Result<()> {
-        let mgr = self.get_schema_manager();
-        for name in mgr.list_schemas()? {
-            mgr.delete_schema(&name)?;
-        }
-        self.emit_change(GraphChange::SchemasCleared);
+        let preview = self.preview_clear_schemas()?;
+        self.activate_schemas(&preview, &queue::CancellationToken::new())?;
         Ok(())
     }
 
