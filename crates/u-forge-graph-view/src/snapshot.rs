@@ -94,13 +94,20 @@ impl GraphSnapshot {
             .collect()
     }
 
-    /// Rebuild the R-tree spatial index from the current node positions.
-    ///
-    /// Call this after mutating any `NodeView::position` values (e.g. after a
-    /// drag operation) so that subsequent viewport culling and hit-testing
-    /// reflect the new positions.
-    pub fn rebuild_spatial_index(&mut self) {
-        self.spatial_index = build_spatial_index(&self.nodes);
+    /// Move one node without invalidating hit tests or bulk-loading the tree.
+    pub fn move_node(&mut self, index: usize, position: Vec2) {
+        let node = &mut self.nodes[index];
+        if !position.is_finite() || node.position == position {
+            return;
+        }
+        let mut entry = NodeEntry {
+            id: node.id,
+            position: node.position.to_array(),
+        };
+        self.spatial_index.remove(&entry);
+        node.position = position;
+        entry.position = position.to_array();
+        self.spatial_index.insert(entry);
     }
 
     /// Return the index of the node closest to `world_pos` within `max_dist` world units,

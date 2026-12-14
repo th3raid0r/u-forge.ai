@@ -155,8 +155,7 @@ fn reconcile_dragged_node(
         .get(&id)
         .map(|index| current.nodes[*index].position)?;
     let refreshed_index = refreshed.id_to_idx.get(&id).copied()?;
-    refreshed.nodes[refreshed_index].position = transient_position;
-    refreshed.rebuild_spatial_index();
+    refreshed.move_node(refreshed_index, transient_position);
     Some(id)
 }
 
@@ -228,13 +227,11 @@ impl Render for GraphCanvas {
                 cx.listener(|this, _event: &MouseUpEvent, _window, cx| {
                     if let Some(node_id) = this.dragging_node.take() {
                         let position = {
-                            let mut snapshot = this.snapshot.write();
-                            snapshot.rebuild_spatial_index();
+                            let snapshot = this.snapshot.read();
                             snapshot
-                                .nodes
-                                .iter()
-                                .find(|node| node.id == node_id)
-                                .map(|node| node.position)
+                                .id_to_idx
+                                .get(&node_id)
+                                .map(|&i| snapshot.nodes[i].position)
                         };
                         if let Some(position) = position
                             && let Err(error) =
@@ -261,8 +258,9 @@ impl Render for GraphCanvas {
                         return;
                     }
                     let mut snap = this.snapshot.write();
-                    if let Some(node) = snap.nodes.iter_mut().find(|n| n.id == drag_id) {
-                        node.position += world_delta;
+                    if let Some(&index) = snap.id_to_idx.get(&drag_id) {
+                        let position = snap.nodes[index].position + world_delta;
+                        snap.move_node(index, position);
                     } else {
                         // Node was removed from snapshot mid-drag; end drag silently.
                         drop(snap);
@@ -316,34 +314,25 @@ impl Render for GraphCanvas {
             }))
             .child(
                 canvas(
-                    |_bounds, _window, _cx| {},
-                    move |bounds, (), window, cx| {
-                        // Record bounds so event handlers can convert window → canvas coords.
+                    move |bounds, window, _cx| {
                         canvas_bounds_arc.set(bounds);
-
-                        window.paint_quad(fill(bounds, rgb(0x1e1e2e)));
-
                         let canvas_size =
                             Vec2::new(f32::from(bounds.size.width), f32::from(bounds.size.height));
-                        // Offset added to every canvas-local position to get window coordinates.
-                        let ox = f32::from(bounds.origin.x);
-                        let oy = f32::from(bounds.origin.y);
-
-                        let Ok(viewport) = Viewport::new(camera, canvas_size, zoom) else {
-                            tracing::warn!("Skipping graph paint for invalid viewport state");
-                            return;
-                        };
-
+                        let viewport = Viewport::new(camera, canvas_size, zoom).ok()?;
                         let font_scale = f32::from(window.rem_size()) / 16.0;
                         let snap = snapshot.read();
-                        let selected_idx = selected_node_id
-                            .and_then(|id| snap.nodes.iter().position(|n| n.id == id));
+                        let selected_idx =
+                            selected_node_id.and_then(|id| snap.id_to_idx.get(&id).copied());
                         let commands = prepare_scene(&snap, &viewport, selected_idx, font_scale);
-                        // Clone the precomputed legend so we can drop the read lock.
-                        // `legend_types` is built once in `build_snapshot()` and only
-                        // changes when the snapshot is rebuilt — no per-frame scan.
-                        let legend_types = snap.legend_types.clone();
-                        drop(snap);
+                        Some((commands, snap.legend_types.clone()))
+                    },
+                    move |bounds, scene, window, cx| {
+                        window.paint_quad(fill(bounds, rgb(0x1e1e2e)));
+                        let Some((commands, legend_types)) = scene else {
+                            return;
+                        };
+                        let ox = f32::from(bounds.origin.x);
+                        let oy = f32::from(bounds.origin.y);
 
                         // ── Edges (batched paths) ────────────────────────────────────
                         if !commands.edges.is_empty() {
@@ -445,8 +434,8 @@ impl Render for GraphCanvas {
                             let legend_w = 160.0_f32;
                             let legend_h = legend_types.len() as f32 * entry_h + pad * 2.0;
                             // Canvas-local bottom-right, then shifted to window coords.
-                            let lx = canvas_size.x - legend_w - pad + ox;
-                            let ly = canvas_size.y - legend_h - pad + oy;
+                            let lx = f32::from(bounds.size.width) - legend_w - pad + ox;
+                            let ly = f32::from(bounds.size.height) - legend_h - pad + oy;
 
                             window.paint_quad(fill(
                                 Bounds::new(
@@ -526,7 +515,10 @@ mod tests {
         graph.save_layout(&[(dragged, 10.0, 20.0)]).unwrap();
         let mut current = build_snapshot(&graph).unwrap();
         let transient = Vec2::new(345.0, -210.0);
-        current.nodes[current.id_to_idx[&dragged]].position = transient;
+        current.move_node(current.id_to_idx[&dragged], transient);
+        assert_eq!(current.spatial_index.size(), 1);
+        assert_eq!(current.node_at_position(Vec2::new(10.0, 20.0), 1.0), None);
+        assert_eq!(current.node_at_position(transient, 1.0), Some(0));
 
         let mut refreshed = build_snapshot_incremental(&graph, &current).unwrap();
         assert_eq!(
