@@ -154,7 +154,21 @@ impl SetupSession {
         };
         let target = SetupChatTarget::capture(&self.catalog, &profile.model)?;
         let backend = self.choose_backend(&target.recipe, &[profile.backend().to_owned()])?;
+        let installing = backend.needs_install();
         let installed = self.install_choice(backend, false).await?;
+        if installing && config.chat.unpinned_auto() {
+            // Installing (or joining an install) can make a downloaded
+            // favorite runnable. Skip the old pull only when fresh demand
+            // and activation agree on the full replacement profile.
+            let refreshed = ChatProfiles::from_catalog(&self.catalog, config);
+            if let Some(winner) = refreshed.configured_target()
+                && winner != &profile
+                && refreshed.resolve(config.chat.mode(), &config.chat).profile == Some(winner)
+            {
+                target.validate(&self.catalog)?;
+                return Ok(installed);
+            }
+        }
         let verify = |session: &Self| {
             ensure!(
                 ChatProfiles::acquisition_target(&session.catalog, config).as_ref()

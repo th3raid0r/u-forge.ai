@@ -200,9 +200,10 @@ impl ServerState {
                 info
             }
             ("/v1/models?show_all=true", Some(gguf)) => {
+                let checkpoint = if self.replace_on_install && gguf.vulkan == Some("installed") { "substitute" } else { "gemma:Q4_K_M" };
                 let mut models = vec![json!(
                 {"id":CPU_CHAT,"labels":["chat","tool-calling"],"recipe":"llamacpp",
-                 "checkpoint":"gemma:Q4_K_M","downloaded":self.downloaded}),
+                 "checkpoint":checkpoint,"downloaded":self.downloaded}),
                 json!({"id":"bge-reranker-v2-m3-GGUF","labels":["reranking"],"recipe":"llamacpp",
                  "checkpoint":"bge:Q8_0","downloaded":gguf.bge_cached})];
                 if self.mixed_gpu {
@@ -1027,6 +1028,64 @@ fn assert_ready_vulkan(f: &Fixture, catalog: &LemonadeServerCatalog, config: &Ap
     let activation = prepare_lemonade_chat(f.connection.clone(), catalog, config);
     assert_eq!(activation.profile.as_ref(), Some(ready));
     assert!(activation.acquiring.is_none() && activation.provider.is_some());
+}
+
+#[tokio::test]
+async fn recommended_lineup_rechecks_runnable_winner_after_install() {
+    for (pinned, replaced) in [(false, false), (true, false), (false, true)] {
+        let f = Fixture::new(LemonadeOwnership::Embedded).await;
+        {
+            let mut state = f.state.lock();
+            state.backend = "installed";
+            state.replace_on_install = replaced;
+            state.ready_alternative = true;
+            state.gguf = Some(GgufSetup {
+                bge_cached: true,
+                vulkan: Some("installable"),
+            });
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = chat_only_config(dir.path());
+        config.chat.gpu.model = pinned.then(|| CPU_CHAT.to_owned());
+        config.chat.preferred_device = u_forge_core::ChatDevice::Auto;
+        config.models.llm_model_preferences = vec![CPU_CHAT.into()];
+        config.models.chat_lineup =
+            u_forge_core::config::ChatLineup::try_from(vec!["Ready-GGUF".into()]).unwrap();
+        let catalog = SetupSession::discover(&f.connection).await.unwrap();
+        let target = ChatProfiles::acquisition_target(&catalog, &config).unwrap();
+        assert_eq!(target.model, CPU_CHAT);
+        assert_eq!(target.backend(), "vulkan");
+        let inventory = f.demand().reconcile(&config).await.unwrap();
+        if replaced {
+            assert!(
+                inventory
+                    .issues
+                    .iter()
+                    .any(|issue| issue.contains("registration changed")),
+                "{:?}",
+                inventory.issues
+            );
+            assert_eq!(f.paths(), ["/v1/install"]);
+            continue;
+        }
+        assert!(
+            inventory.changed && inventory.issues.is_empty(),
+            "{:?}",
+            inventory.issues
+        );
+        if pinned {
+            assert_eq!(f.paths(), ["/v1/install", "/v1/pull"]);
+            assert_eq!(
+                prepare_lemonade_chat(f.connection.clone(), &inventory.catalog, &config)
+                    .profile
+                    .as_ref(),
+                Some(&target)
+            );
+        } else {
+            assert_eq!(f.paths(), ["/v1/install"]);
+            assert_ready_vulkan(&f, &inventory.catalog, &config);
+        }
+    }
 }
 
 #[tokio::test]
