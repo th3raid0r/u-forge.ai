@@ -608,6 +608,85 @@ async fn unsupported_hq_context_is_not_downloaded() {
     assert!(f.paths().is_empty());
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn exact_saver_standard_unlocks_auto_cpu_hq_only_when_enabled() {
+    use u_forge_core::{
+        LlamaCppDevice,
+        config::{ExactSelection, ExecutionTarget},
+        routing_policy::ManualRoutingPreference::PowerSaver,
+    };
+    let f = Fixture::new(LemonadeOwnership::Embedded).await;
+    f.state.lock().retrieval = Some(Retrieval {
+        gpu: true,
+        cached: vec![STANDARD.into()],
+        ..Default::default()
+    });
+    let mut config = AppConfig::default();
+    config.chat.routing_preference = Some(PowerSaver);
+    config.chat.rerank = false;
+    config.embedding.standard.npu_enabled = false;
+    config.embedding.standard.llamacpp_device = LlamaCppDevice::Gpu;
+    config.embedding.high_quality_embedding = true;
+    config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Cpu;
+
+    // A seeded GPU is not consent, and an exact choice cannot enable a disabled lane.
+    f.demand().reconcile(&config).await.unwrap();
+    assert!(f.paths().is_empty());
+    config.selections.standard = Some(ExactSelection {
+        model: STANDARD.into(),
+        target: ExecutionTarget::Gpu,
+    });
+    config.embedding.standard.llamacpp_device = LlamaCppDevice::Disabled;
+    f.demand().reconcile(&config).await.unwrap();
+    assert!(f.paths().is_empty());
+
+    config.embedding.standard.llamacpp_device = LlamaCppDevice::Gpu;
+    config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Gpu;
+    f.demand().reconcile(&config).await.unwrap();
+    assert!(f.paths().is_empty(), "Auto HQ cannot inherit GPU consent");
+
+    config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Cpu;
+    let ready = f.demand().reconcile(&config).await.unwrap();
+    assert!(ready.issues.is_empty(), "{:?}", ready.issues);
+    assert_eq!(f.paths(), ["/v1/pull"]);
+    assert_eq!(f.state.lock().posts[0].1["model_name"], HQ);
+    let tmp = tempfile::tempdir().unwrap();
+    let graph = KnowledgeGraph::new(tmp.path()).unwrap();
+    let chat = prepare_lemonade_chat(f.connection.clone(), &ready.catalog, &config);
+    let activation = activate_lemonade_capabilities(
+        chat,
+        ready.catalog,
+        Arc::new(config),
+        &graph,
+        StartupTimeline::default(),
+    )
+    .await
+    .unwrap();
+    assert!(activation.queue.has_embedding());
+    // The HTTP fixture can exercise CPU activation through the probe, but
+    // cannot attest a native CPU router. Width alone must not publish HQ.
+    assert!(activation.hq_queue.is_none());
+    let state = f.state.lock();
+    assert!(
+        state
+            .posts
+            .iter()
+            .any(|(path, body)| path == "/v1/embeddings"
+                && body["model"] == HQ
+                && body["input"] == json!(["dimension probe"]))
+    );
+    for (model, backend) in [(STANDARD, "vulkan"), (HQ, "cpu")] {
+        assert!(
+            state.posts.iter().any(|(path, body)| path == "/v1/load"
+                && body["model_name"] == model
+                && body["llamacpp_backend"] == backend),
+            "{:?}",
+            state.posts
+        );
+    }
+}
+
 #[tokio::test]
 async fn exact_saver_retrieval_pulls_only_selected_ids_and_dispatches_on_selected_backend() {
     use u_forge_core::{
