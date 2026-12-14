@@ -137,10 +137,17 @@ impl FakeLemonade {
     }
 
     pub(crate) fn management_connection(&self) -> Arc<LemonadeConnection> {
+        self.connection_with_ownership(u_forge_core::lemonade::LemonadeOwnership::External)
+    }
+
+    pub(crate) fn connection_with_ownership(
+        &self,
+        ownership: u_forge_core::lemonade::LemonadeOwnership,
+    ) -> Arc<LemonadeConnection> {
         Arc::new(
             LemonadeConnection::with_credentials(
                 &self.base_url,
-                u_forge_core::lemonade::LemonadeOwnership::External,
+                ownership,
                 Some("fixture-inference".into()),
                 Some("fixture-management".into()),
                 Default::default(),

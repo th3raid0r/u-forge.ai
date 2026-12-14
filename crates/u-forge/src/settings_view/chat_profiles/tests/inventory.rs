@@ -156,6 +156,115 @@ fn inline_inventory_scrolls_and_never_selects_on_download(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn managed_cache_and_save_share_one_missing_registration(cx: &mut TestAppContext) {
+    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+    use u_forge_core::lemonade::LemonadeOwnership;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    let before = r#"[lemonade]
+hardware_profile_initialized = true
+[embedding]
+high_quality_embedding = false
+[embedding.standard]
+npu_enabled = false
+llamacpp_device = 'disabled'
+[reranking]
+llamacpp_device = 'disabled'
+[chat]
+preferred_device = 'cpu'
+[chat.cpu]
+model = 'A'
+"#;
+    std::fs::write(&path, before).unwrap();
+    let server = FakeLemonade::configured();
+    let inventory = |cached: bool| {
+        json!({"data":[
+            {"id":"A","checkpoint":"model-A","recipe":"llamacpp","labels":["chat"],"downloaded":true},
+            {"id":"B","checkpoint":"model-B","recipe":"llamacpp","labels":["chat"],"downloaded":cached}
+        ]})
+    };
+    server.respond("/v1/models", Some(inventory(false)));
+    let connection = server.connection_with_ownership(LemonadeOwnership::Embedded);
+    let (app, settings, cx) = open_with_connection(cx, connection, &path);
+    let active = |cx: &mut VisualTestContext| {
+        app.read_with(cx, |app, cx| app.chat_panel.read(cx).selected_chat_route())
+    };
+    assert!(active(cx).unwrap().ends_with(" · A"));
+    assert!(server.pulls().is_empty());
+    server.complete_next_pull(inventory(true));
+    press(cx, "cache-B");
+    assert_eq!(server.pulls(), ["B"]);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    assert!(active(cx).unwrap().ends_with(" · A"));
+    settings.read_with(cx, |s, _| {
+        assert_eq!(s.draft.chat.cpu.model.as_deref(), Some("A"));
+        assert!(!s.is_dirty());
+    });
+
+    // Eviction leaves a completed durable job. Both callers see the same
+    // missing row, but only the first may replace that job.
+    server.respond(
+        "/v1/downloads",
+        Some(json!({"downloads":[{
+            "id":"model:B", "status":"completed", "running":false
+        }]})),
+    );
+    server.respond("/v1/downloads/control", Some(json!({"status":"ok"})));
+    server.respond("/v1/models", Some(inventory(false)));
+    press(cx, "service-recheck");
+    press(cx, "select-B");
+    let cache = expose(cx, "cache-B").center();
+    let save = cx.debug_bounds("settings-save").unwrap().center();
+    server.complete_next_pull(inventory(true));
+    let service = app.read_with(cx, |app, _| app.setup_panel.clone());
+    let requested = std::rc::Rc::new(std::cell::Cell::new(false));
+    let observed = requested.clone();
+    let _sub = cx.update(|_, cx| {
+        cx.subscribe(
+            &service,
+            move |_, event: &crate::setup_panel::CacheRequested, _| {
+                observed.set(event.target.name() == "B");
+            },
+        )
+    });
+    // Dispatch both clicks before GPUI can drain either background task.
+    cx.update(|window, cx| {
+        for position in [cache, save] {
+            window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    position,
+                    button: MouseButton::Left,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    position,
+                    button: MouseButton::Left,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+                cx,
+            );
+        }
+    });
+    cx.run_until_parked();
+    assert!(requested.get());
+    assert_eq!(server.pulls(), ["B", "B"], "one pull per cache miss");
+    assert_eq!(server.request_count("/v1/downloads/control"), 1);
+    assert_eq!(
+        AppConfig::load(&path).unwrap().chat.cpu.model.as_deref(),
+        Some("B")
+    );
+    assert!(active(cx).unwrap().ends_with(" · B"));
+    assert!(cx.debug_bounds("cache-B").is_none());
+    assert!(!settings.read_with(cx, |s, _| s.is_dirty()));
+}
+
+#[gpui::test]
 fn inline_inventory_saves_a_missing_pin_but_rejects_a_replaced_registration(
     cx: &mut TestAppContext,
 ) {

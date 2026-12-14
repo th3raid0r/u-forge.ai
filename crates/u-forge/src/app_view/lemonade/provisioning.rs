@@ -229,7 +229,7 @@ impl SetupSession {
         Ok(true)
     }
 
-    pub(super) async fn pull(
+    async fn pull(
         &mut self,
         model: &str,
         checkpoint: Option<&str>,
@@ -296,19 +296,39 @@ impl SetupSession {
         device: &u_forge_core::ChatDevice,
         config: &AppConfig,
     ) -> Result<bool> {
-        let id = &target.id;
         let choice = self.chat_backend(target, device, config)?;
         self.install_choice(choice, false).await?;
+        self.cache_chat(target, false, |session| {
+            let backend = session.chat_backend(target, device, config)?;
+            ensure!(!backend.needs_install(), "Backend changed. Recheck Setup.");
+            Ok(())
+        })
+        .await
+    }
+
+    /// Cache-only requests share job recovery and registration checks with
+    /// activation, but do not require or install a serving backend.
+    pub(super) async fn cache_chat(
+        &mut self,
+        target: &SetupChatTarget,
+        retry: bool,
+        check_backend: impl FnOnce(&Self) -> Result<()>,
+    ) -> Result<bool> {
+        let id = &target.id;
         target.validate(&self.catalog)?;
+        ensure!(
+            !target.checkpoint.trim().is_empty(),
+            "Missing checkpoint. Recheck models."
+        );
         match chat_component_state(&self.catalog, id) {
             SetupComponentState::Ready => Ok(false),
             SetupComponentState::NeedsDownload => {
                 // Built-ins are pulled by name, not re-registered. Recheck
                 // after waiting for jobs and before sending that name.
-                let start = self.prepare_job(&format!("model:{id}"), false).await?;
+                let start = self.prepare_job(&format!("model:{id}"), retry).await?;
                 self.catalog = Self::discover(&self.connection).await?;
-                let backend = self.chat_backend(target, device, config)?;
-                ensure!(!backend.needs_install(), "Backend changed. Recheck Setup.");
+                target.validate(&self.catalog)?;
+                check_backend(self)?;
                 if chat_component_state(&self.catalog, id) == SetupComponentState::Ready {
                     return Ok(false);
                 }

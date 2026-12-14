@@ -2,20 +2,13 @@
 use super::*;
 use crate::setup_panel::{CacheRequested, CacheTarget};
 use anyhow::{Result, ensure};
-use u_forge_core::lemonade::{SetupComponentState, chat_component_state, component_state};
-
-impl CacheTarget {
-    fn cached(&self, catalog: &LemonadeServerCatalog) -> Result<bool> {
-        let state = match self {
-            Self::Chat(model) => {
-                model.validate(catalog)?;
-                ensure!(
-                    !model.checkpoint.trim().is_empty(),
-                    "Missing checkpoint. Recheck models."
-                );
-                chat_component_state(catalog, &model.id)
-            }
-            Self::Component(component, observed) => {
+async fn cache_exact(session: &mut SetupSession, request: &CacheRequested) -> Result<()> {
+    match &request.target {
+        CacheTarget::Chat(model) => {
+            session.cache_chat(model, request.retry, |_| Ok(())).await?;
+        }
+        CacheTarget::Component(component, observed) => {
+            let verify = |catalog: &LemonadeServerCatalog| -> Result<()> {
                 let mut registrations = catalog
                     .models
                     .iter()
@@ -43,35 +36,13 @@ impl CacheTarget {
                         "Registration disappeared. Recheck models."
                     );
                 }
-                component_state(catalog, component)
-            }
-        };
-        if let SetupComponentState::Conflict(reason) = state {
-            anyhow::bail!(reason);
-        }
-        Ok(state == SetupComponentState::Ready)
-    }
-}
-
-async fn cache_exact(session: &mut SetupSession, request: &CacheRequested) -> Result<()> {
-    // Another consumer may have finished while this request waited for the lock.
-    if request.target.cached(&session.catalog)? {
-        return Ok(());
-    }
-    match &request.target {
-        CacheTarget::Chat(model) => {
-            session
-                .pull(&model.id, None, None, None, request.retry)
-                .await?
-        }
-        CacheTarget::Component(component, _) => {
+                Ok(())
+            };
+            verify(&session.catalog)?;
             session.pull_component(component, request.retry).await?;
+            verify(&session.catalog)?;
         }
     }
-    ensure!(
-        request.target.cached(&session.catalog)?,
-        "Download not confirmed. Recheck models."
-    );
     Ok(())
 }
 
