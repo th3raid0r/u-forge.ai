@@ -112,10 +112,16 @@ check:
 
 test:
 	$(call run_silent,workspace test build,env -u UFORGE_SKIP_EMBEDDED_LEMONADE -u UFORGE_LEMOND_PATH UFORGE_REQUIRE_EMBEDDED_LEMONADE=1 $(CARGO) test --workspace --no-run)
-	@env -u UFORGE_LEMOND_PATH $(CARGO) run --quiet -p u-forge-core --example with_embedded_lemonade -- $(MAKE) --no-print-directory _test-with-embedded-lemonade
+	@env -u UFORGE_LEMOND_PATH $(CARGO) run --quiet -p u-forge-core --example with_embedded_lemonade -- --prepare-flm $(MAKE) --no-print-directory _test-with-embedded-lemonade
 
 test-ci:
 	$(call run_tests,workspace,$(CI_OFFLINE_ENV) $(CARGO) test --workspace -- --test-threads=$(TEST_THREADS) $(CI_LEMONADE_TEST_FILTERS))
+
+.PHONY: test-flm-preparation
+test-flm-preparation:
+	$(call run_tests,offline FLM preparation,$(CI_OFFLINE_ENV) $(CARGO) test --locked --offline -p u-forge-core --example with_embedded_lemonade)
+	$(call run_tests,offline speech selection,$(CI_OFFLINE_ENV) $(CARGO) test --locked --offline -p u-forge-core --lib -- lemonade::selector::tests::test_select_stt lemonade::topology::tests)
+	$(call run_silent,owned runner lint,$(CI_OFFLINE_ENV) $(CARGO) clippy --locked --offline -p u-forge-core --example with_embedded_lemonade -- -D warnings)
 
 .PHONY: graph-checkpoint test-graph-checkpoint
 # Export literal paths: recursive Make expansion would turn Campaign$2 into Campaign.

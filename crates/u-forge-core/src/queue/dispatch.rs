@@ -1942,7 +1942,11 @@ mod tests {
             .iter()
             .any(|backend| backend.recipe == recipe && backend.lifecycle_state().is_ready());
         if recipe == "flm" {
-            // Don't let a selector regression turn staged Whisper coverage into a skip.
+            let policy = std::env::var("UFORGE_TEST_FLM_SPEECH");
+            if policy.as_deref() == Ok("unsupported") {
+                eprintln!("SKIP: owned preflight found no ready FLM backend with Whisper");
+                return None;
+            }
             let id = "whisper-v3-turbo-FLM";
             let whisper = catalog
                 .models
@@ -1954,6 +1958,12 @@ mod tests {
                 whisper.is_some_and(|m| m.downloaded),
                 catalog.is_model_loaded(id),
             );
+            if policy.as_deref() == Ok("require") {
+                assert!(
+                    whisper.is_some_and(|m| m.downloaded),
+                    "Required {id} weights disappeared after preparation"
+                );
+            }
             if whisper.is_some_and(|m| m.downloaded) {
                 assert_eq!(selected.as_ref().map(|m| m.model_id.as_str()), Some(id));
             }
@@ -2008,6 +2018,7 @@ mod tests {
             "FLM transcribe() failed: {:?}",
             result.err()
         );
+        eprintln!("FLM speech: 1 worker, 1/1 synthetic requests succeeded");
     }
 
     #[tokio::test]
@@ -2062,5 +2073,6 @@ mod tests {
         );
         assert!(r1.is_ok(), "Job 1 failed: {:?}", r1.err());
         assert!(r2.is_ok(), "Job 2 failed: {:?}", r2.err());
+        eprintln!("FLM speech: 2 workers, 2/2 synthetic requests succeeded");
     }
 }

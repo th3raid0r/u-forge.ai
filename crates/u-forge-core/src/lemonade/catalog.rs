@@ -78,7 +78,7 @@ impl CatalogModel {
 
     /// Lemonade deploys chat models as LLMs even with a transcription label.
     /// Audio input and chat-transcription alone do not serve /audio/transcriptions.
-    pub(super) fn supports_transcription(&self) -> bool {
+    pub fn supports_transcription(&self) -> bool {
         self.labels.contains("transcription")
             && !self.labels.contains("chat")
             && !self.labels.contains("tts")

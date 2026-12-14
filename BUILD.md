@@ -73,16 +73,21 @@ either network access or a cached copy of the pinned runtime. Keep the default
 serial execution for the shared runtime; a focused Cargo test does not replace
 this full gate after substantial code changes.
 
-The runner requires the server, not every optional model. It does not stage
-speech weights. For live queue coverage, explicitly stage a ready FLM/NPU
-backend and `whisper-v3-turbo-FLM` in the owned runtime's model cache before
-testing (or a ready whispercpp backend and its Whisper weights for the separate
-whispercpp test). Use an isolated test profile for provisioning. Neither a
-registered model nor an installed engine proves the weights are downloaded;
-preloading is unnecessary. With no downloaded standalone model for a recipe,
-its optional smoke tests report a skip. Use `RUST_TEST_NOCAPTURE=1 make test V=1`
-to see fixture diagnostics. Cached FLM Whisper must be selected and both the
-single- and two-worker requests must succeed.
+On a ready FLM backend advertising standalone `whisper-v3-turbo-FLM`,
+`make test` requires the real single- and two-worker speech fixtures. If missing,
+the owned runner downloads just those weights through Lemonade into the app's
+normal XDG cache before the suite. It never installs a backend, retries an
+existing job, or uses an external server. The 15-minute preparation fails on
+download errors or unconfirmed weights: check Lemonade Downloads before
+retrying. Fresh discovery must report `downloaded=true`; residency is separate
+and preloading is unnecessary. Use `RUST_TEST_NOCAPTURE=1 make test V=1` to
+see the synthetic WAV result counts (not transcript content).
+
+Without a ready backend or advertised Whisper the runner reports why FLM
+coverage is unavailable. Other recipes such as whispercpp still need cached
+standalone weights for optional coverage. `make test-flm-preparation` checks
+the preparation policy and speech selection offline without launching a server.
+Neither desktop startup nor graph-only CI invokes this test preparation.
 
 CI uses the graph-only path:
 

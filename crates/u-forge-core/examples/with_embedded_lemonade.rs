@@ -3,6 +3,9 @@
 //! The root Makefile uses this process boundary to keep the server alive across
 //! every Cargo test binary while still guaranteeing an awaited shutdown.
 
+#[path = "with_embedded_lemonade/speech.rs"]
+mod speech;
+
 use std::{env, ffi::OsString, process::ExitStatus, time::Duration};
 
 use anyhow::{Context, Result, anyhow};
@@ -21,7 +24,8 @@ async fn main() {
 }
 
 async fn run() -> Result<i32> {
-    let mut arguments = env::args_os().skip(1);
+    let mut arguments = env::args_os().skip(1).peekable();
+    let prepare_flm = arguments.next_if(|arg| arg == "--prepare-flm").is_some();
     let program = arguments
         .next()
         .ok_or_else(|| anyhow!("usage: with_embedded_lemonade <command> [arguments...]"))?;
@@ -37,6 +41,25 @@ async fn run() -> Result<i32> {
     );
 
     let mut command = tokio::process::Command::new(&program);
+    command.env_remove("UFORGE_TEST_FLM_SPEECH");
+    if prepare_flm {
+        let preparation = tokio::select! {
+            result = speech::prepare(&embedded) => result,
+            signal = shutdown_signal() => {
+                embedded.shutdown().await;
+                return signal;
+            }
+        };
+        match preparation {
+            Ok(policy) => {
+                command.env("UFORGE_TEST_FLM_SPEECH", policy);
+            }
+            Err(error) => {
+                embedded.shutdown().await;
+                return Err(error);
+            }
+        }
+    }
     command
         .args(arguments)
         .env("LEMONADE_URL", connection.api_base())
