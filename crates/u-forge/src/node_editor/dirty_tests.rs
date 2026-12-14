@@ -38,18 +38,7 @@ fn open_bound_service(
         .with_json_property("description".into(), json!(false));
     let id = service.id;
     graph.add_object(service).unwrap();
-    let snapshot = Arc::new(RwLock::new(
-        u_forge_graph_view::build_snapshot(&graph).unwrap(),
-    ));
-
-    cx.update(UiTheme::init);
-    let (panel, cx) = cx.add_window_view(|_, cx| {
-        let selection = cx.new(|_| SelectionModel::new(snapshot.clone()));
-        let mut panel = NodeEditorPanel::new(snapshot, selection, graph, cx);
-        panel.open_or_focus_tab(id, cx);
-        panel
-    });
-    cx.run_until_parked();
+    let (panel, cx) = open_panel(graph, id, cx);
     panel.read_with(cx, |panel, _| assert!(!panel.has_dirty_tabs()));
     (temp, panel, cx)
 }
@@ -121,6 +110,203 @@ fn bound_boolean_description_save_reopen_and_revert(cx: &mut TestAppContext) {
     panel.read_with(cx, |panel, _| assert!(panel.has_dirty_tabs()));
     toggle(cx);
     panel.read_with(cx, |panel, _| assert!(!panel.has_dirty_tabs()));
+}
+
+fn open_panel(
+    graph: Arc<KnowledgeGraph>,
+    id: ObjectId,
+    cx: &mut TestAppContext,
+) -> (Entity<NodeEditorPanel>, &mut VisualTestContext) {
+    let snapshot = Arc::new(RwLock::new(
+        u_forge_graph_view::build_snapshot(&graph).unwrap(),
+    ));
+    cx.update(UiTheme::init);
+    let (panel, cx) = cx.add_window_view(|_, cx| {
+        let selection = cx.new(|_| SelectionModel::new(snapshot.clone()));
+        let mut panel = NodeEditorPanel::new(snapshot, selection, graph, cx);
+        panel.open_or_focus_tab(id, cx);
+        panel
+    });
+    cx.run_until_parked();
+    (panel, cx)
+}
+
+#[gpui::test]
+fn shipped_currency_quantity_edit_round_trips_without_synthetic_optional_fields(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempDir::new().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(temp.path()).unwrap());
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults/schemas/Sine Nomine");
+    let schema =
+        u_forge_core::SchemaIngestion::load_schemas_from_directory(path, "imported_schemas", "1")
+            .unwrap();
+    graph.get_schema_manager().save_schema(&schema).unwrap();
+    let id = graph
+        .add_object(
+            ObjectMetadata::new("currency".into(), "Crowns".into())
+                .with_schema("imported_schemas".into())
+                .with_json_property("quantity".into(), json!("1")),
+        )
+        .unwrap();
+    let (panel, cx) = open_panel(graph.clone(), id, cx);
+    cx.update(|window, cx| {
+        panel.read(cx).tabs[0].field_entities["quantity"]
+            .read(cx)
+            .focus_handle(cx)
+            .focus(window, cx);
+    });
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("42");
+    panel.update(cx, |panel, cx| {
+        assert!(panel.tabs[0].dirty);
+        let result = panel.save_active_tab(cx);
+        assert_eq!(result.saved_ids, [id], "{result:?}");
+        let stored = graph.get_object(id).unwrap().unwrap();
+        assert_eq!(stored.properties, json!({"quantity":"42"}));
+        assert_eq!(panel.tabs[0].baseline.node, stored);
+        assert!(!panel.tabs[0].dirty);
+    });
+}
+
+#[gpui::test]
+fn replacement_is_atomic_through_incomplete_invalid_and_storage_failures(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(temp.path()).unwrap());
+    let mut schema = SchemaDefinition::new("services".into(), "1".into(), String::new());
+    schema.add_object_type(
+        "Service".into(),
+        ObjectTypeSchema::new("Service".into(), String::new()),
+    );
+    for label in ["calls", "uses"] {
+        schema.add_edge_type(
+            label.into(),
+            u_forge_core::EdgeTypeSchema::new(label.into(), String::new())
+                .with_source_types(vec!["Service".into()])
+                .with_target_types(vec!["Service".into()]),
+        );
+    }
+    graph.get_schema_manager().save_schema(&schema).unwrap();
+    let add = |name: &str| {
+        graph
+            .add_object(ObjectMetadata::new("Service".into(), name.into()))
+            .unwrap()
+    };
+    let (id, other) = (add("Store"), add("Cache"));
+    graph
+        .connect_objects_weighted_str(id, other, "calls", 0.75)
+        .unwrap();
+    let original = graph.get_object(id).unwrap().unwrap();
+    let edges = graph.get_relationships(id).unwrap();
+    let (panel, cx) = open_panel(graph.clone(), id, cx);
+    let db = rusqlite::Connection::open(temp.path().join("knowledge.db")).unwrap();
+    db.execute_batch("CREATE TRIGGER reject_delete BEFORE DELETE ON edges BEGIN SELECT RAISE(ABORT, 'fixture edge rollback'); END;").unwrap();
+    for (label, why) in [
+        (" ", "Relationship 1: fill in type"),
+        ("unknown", "Invalid relationship"),
+        ("uses", "fixture edge rollback"),
+    ] {
+        panel.update(cx, |panel, cx| {
+            let tab = &mut panel.tabs[0];
+            tab.name = "Shop".into();
+            tab.edited_values.insert("name".into(), json!("Shop"));
+            tab.edited_edges[0].edge_type = label.into();
+            tab.recompute_dirty();
+            assert!(tab.save_error.is_none());
+            let result = panel.save_and_close_tab(0, cx);
+            assert!(
+                result.user_diagnostic().unwrap().contains(why),
+                "{result:?}"
+            );
+            assert!(result.saved_ids.is_empty());
+            let tab = &panel.tabs[0];
+            assert!(tab.dirty && tab.save_error.as_deref().unwrap().contains(why));
+            assert_eq!(tab.edited_values["name"], "Shop");
+            assert_eq!(tab.edited_edges[0].edge_type, label);
+            assert_eq!(graph.get_object(id).unwrap().unwrap(), original);
+            assert_eq!(graph.get_relationships(id).unwrap(), edges);
+        });
+        cx.run_until_parked();
+    }
+    db.execute_batch("DROP TRIGGER reject_delete").unwrap();
+    panel.update(cx, |panel, cx| {
+        let result = panel.save_active_tab(cx);
+        assert_eq!(result.saved_ids, [id], "{result:?}");
+        let tab = &mut panel.tabs[0];
+        tab.recompute_dirty();
+        assert!(!tab.dirty && tab.save_error.is_none());
+        assert_eq!(graph.get_object(id).unwrap().unwrap().name, "Shop");
+        let saved = graph.get_relationships(id).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].edge_type.as_str(), "uses");
+        panel.remove_edge_row(0, cx);
+        assert_eq!(panel.save_and_close_tab(0, cx).saved_ids, [id]);
+        assert!(panel.tabs.is_empty());
+        assert!(graph.get_relationships(id).unwrap().is_empty());
+
+        // A complete, invalid row must also roll back a new node.
+        let draft = ObjectMetadata::new("Service".into(), "New".into());
+        let draft_id = draft.id;
+        panel.open_new_draft(draft, cx);
+        panel.add_edge_row(cx);
+        let row = &mut panel.tabs[0].edited_edges[0];
+        row.to = Some(other);
+        row.edge_type = "unknown".into();
+        assert!(panel.save_active_tab(cx).has_failures());
+        assert!(graph.get_object(draft_id).unwrap().is_none());
+        assert!(panel.tabs[0].dirty && panel.tabs[0].baseline.original().is_none());
+        panel.tabs[0].edited_edges[0].edge_type = "calls".into();
+        panel.tabs[0].recompute_dirty();
+        assert_eq!(panel.save_active_tab(cx).saved_ids, [draft_id]);
+        assert!(panel.tabs[0].baseline.original().is_some());
+        assert_eq!(graph.get_relationships(draft_id).unwrap().len(), 1);
+
+        // A concurrent payload-only change also invalidates a replacement.
+        graph
+            .connect_objects_weighted_str(draft_id, other, "calls", 0.5)
+            .unwrap();
+        panel.tabs[0].edited_edges[0].edge_type = "uses".into();
+        panel.tabs[0].recompute_dirty();
+        let result = panel.save_active_tab(cx);
+        assert!(
+            result
+                .user_diagnostic()
+                .unwrap()
+                .contains("Relationship changed")
+        );
+        assert!(panel.tabs[0].dirty);
+        assert_eq!(panel.tabs[0].edited_edges[0].edge_type, "uses");
+        assert_eq!(graph.get_relationships(draft_id).unwrap()[0].weight, 0.5);
+    });
+}
+
+#[gpui::test]
+fn stale_tab_cannot_overwrite_a_concurrent_edit(cx: &mut TestAppContext) {
+    let (_temp, panel, cx) = open_bound_service(cx);
+    panel.update(cx, |panel, cx| {
+        let tab = &mut panel.tabs[0];
+        let mut concurrent = tab.baseline.node.clone();
+        concurrent.name = "External".into();
+        panel.graph.update_object(concurrent).unwrap();
+        tab.edited_values.insert("tags".into(), json!("green"));
+        tab.recompute_dirty();
+        for _ in 0..2 {
+            let result = panel.save_active_tab(cx);
+            assert!(
+                result
+                    .user_diagnostic()
+                    .unwrap()
+                    .contains("changed since the edit began")
+            );
+            let tab = &panel.tabs[0];
+            assert!(tab.dirty);
+            assert_eq!(tab.edited_values["tags"], "green");
+            let stored = panel.graph.get_object(tab.node_id).unwrap().unwrap();
+            assert_eq!(stored.name, "External");
+            assert_eq!(stored.properties["tags"], "blue");
+        }
+    });
 }
 
 #[test]
