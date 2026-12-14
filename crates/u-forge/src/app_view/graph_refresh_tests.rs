@@ -333,6 +333,49 @@ fn schema_review_requires_consent_and_blocks_used_type_removal(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn save_all_persists_surviving_anchor_before_delete_refresh(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let graph = &fixture.graph;
+    for name in ["A", "B"] {
+        graph
+            .add_object(ObjectMetadata::new("character".into(), name.into()))
+            .unwrap();
+    }
+    let mut snapshot = build_snapshot(graph).unwrap();
+    // Delete the first ID in canvas save order, independent of SQLite ordering.
+    let removed = snapshot.nodes[0].id;
+    let survivor = snapshot.nodes[1].id;
+    let displayed = Vec2::new(42.5, -19.25);
+    snapshot.move_node(1, displayed);
+    let view = fixture.start(snapshot, cx);
+    view.update(cx, |view, cx| {
+        view.node_editor.update(cx, |editor, cx| {
+            editor.open_or_focus_tab(survivor, cx);
+            let tab = &mut editor.tabs[0];
+            tab.edited_values.insert("name".into(), json!("Saved"));
+            tab.dirty = true;
+        });
+        view.delete_node_by_id(removed, cx);
+        assert!(graph.get_object(removed).unwrap().is_none());
+        assert_eq!(view.state.snapshot.read().nodes[0].id, removed);
+        assert!(graph.load_layout().unwrap().is_empty());
+        view.do_save_all(cx);
+        assert_eq!(graph.get_object(survivor).unwrap().unwrap().name, "Saved");
+        let layout = graph.load_layout().unwrap();
+        assert_eq!(layout.get(&survivor), Some(&(displayed.x, displayed.y)));
+        assert!(!layout.contains_key(&removed));
+    });
+    flush_debounce(cx);
+    cx.read(|cx| {
+        let snapshot = view.read(cx).state.snapshot.read();
+        assert_eq!(snapshot.nodes.len(), 1);
+        assert_eq!(snapshot.nodes[0].id, survivor);
+        assert_eq!(snapshot.nodes[0].position, displayed);
+        assert!(!snapshot.id_to_idx.contains_key(&removed));
+    });
+}
+
+#[gpui::test]
 fn mixed_save_all_keeps_unnamed_draft_and_retries_only_unsaved_tabs(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let graph = &fixture.graph;
