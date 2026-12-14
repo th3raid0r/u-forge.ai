@@ -4,6 +4,7 @@ mod definition;
 mod ingestion;
 mod manager;
 mod ontology;
+mod relationship;
 pub(crate) mod validation;
 
 pub use definition::{
@@ -13,5 +14,6 @@ pub use definition::{
 };
 pub use ingestion::SchemaIngestion;
 pub use manager::{SchemaManager, SchemaStats};
-pub use ontology::{EffectiveOntology, IdField, Selected};
+pub use ontology::{EffectiveOntology, Selected};
+pub use relationship::IdField;
 pub use validation::PropertyIssue;

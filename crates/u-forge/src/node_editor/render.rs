@@ -367,6 +367,7 @@ impl Render for NodeEditorPanel {
 
             let edges_btn = div()
                 .id("subtab-edges")
+                .debug_selector(|| "subtab-edges".into())
                 .flex()
                 .items_center()
                 .px(px(10.0))
@@ -1121,16 +1122,25 @@ impl NodeEditorPanel {
             let tab = &self.tabs[active_idx];
             let edge = &tab.edited_edges[ei];
 
+            let snapshot = self.snapshot.read();
+            if let Some(inverse) = tab.inverse_field(edge, &snapshot) {
+                section = section.child(div().h(theme.metrics.control_height).child(inverse));
+                continue;
+            }
+            let to_name = edge
+                .to
+                .and_then(|id| snapshot.id_to_idx.get(&id))
+                .map_or(edge.to_name.as_str(), |i| snapshot.nodes[*i].name.as_str());
             // To button label
-            let to_label: SharedString = if edge.to_name.is_empty() {
+            let to_label: SharedString = if to_name.is_empty() {
                 "Select node\u{2026}".into()
             } else {
-                let name = if edge.to_name.len() > 22 {
-                    let mut s: String = edge.to_name.chars().take(21).collect();
+                let name = if to_name.len() > 22 {
+                    let mut s: String = to_name.chars().take(21).collect();
                     s.push('\u{2026}');
                     s
                 } else {
-                    edge.to_name.clone()
+                    to_name.to_owned()
                 };
                 name.into()
             };

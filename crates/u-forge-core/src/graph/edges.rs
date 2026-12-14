@@ -35,7 +35,7 @@ pub(super) fn check_outgoing(
 ) -> Result<()> {
     if ontology
         .edge(edge.edge_type.as_str())
-        .is_some_and(|s| !s.pairs.is_empty())
+        .is_some_and(|s| s.single_target(source))
     {
         ontology.check_cardinality(
             edge,

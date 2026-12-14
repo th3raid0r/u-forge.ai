@@ -58,6 +58,8 @@ fn hardin_id_field_moves_in_one_save_and_reopens_offline(cx: &mut TestAppContext
     });
     cx.run_until_parked();
     assert!(cx.debug_bounds("inverse-hosts").is_some());
+    click(cx, "subtab-edges");
+    assert!(cx.debug_bounds("inverse-hosts").is_some());
     vault.name = "Chroniclevault".into();
     graph.update_object(vault.clone()).unwrap();
     let reopened = KnowledgeGraph::new(temp.path()).unwrap();
@@ -90,6 +92,16 @@ fn hardin_id_field_moves_in_one_save_and_reopens_offline(cx: &mut TestAppContext
     assert_eq!(snapshot.nodes[edge.source_idx].id, id);
     assert_eq!(snapshot.nodes[edge.target_idx].id, vault.id);
     assert_eq!(snapshot.nodes[edge.target_idx].name, "Chroniclevault");
+    panel.update(cx, |panel, cx| {
+        *panel.snapshot.write() = snapshot;
+        while !panel.tabs.is_empty() {
+            panel.close_tab(0, cx);
+        }
+        panel.open_or_focus_tab(id, cx);
+        let tab = &panel.tabs[panel.active_tab.unwrap()];
+        assert_eq!(tab.edited_edges[0].to_name, "Chroniclevault");
+        assert!(!tab.field_entities.contains_key("currentLocation"));
+    });
 }
 
 #[gpui::test]

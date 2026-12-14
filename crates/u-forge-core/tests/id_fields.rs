@@ -90,6 +90,66 @@ async fn imported_evidence_preview_and_explicit_resolution_survive_reopen() -> R
     Ok(())
 }
 
+#[test]
+fn mixed_label_or_unsafe_evidence_slot_never_publish() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path();
+    let graph = KnowledgeGraph::new(dir)?;
+    let original = rules(dir, "Bell", "one")?;
+    graph.get_schema_manager().save_schema(&original)?;
+    for mixed in [true, false] {
+        let mut candidate = original.clone();
+        let field = candidate
+            .object_types
+            .get_mut("Oath")
+            .unwrap()
+            .properties
+            .get_mut("bound")
+            .unwrap()
+            .relationship
+            .as_mut()
+            .unwrap();
+        if mixed {
+            field.inverse_label = None;
+        } else {
+            field.evidence_field = Some("name".into());
+        }
+        assert!(graph.preview_imported_schemas(candidate.clone()).is_err());
+        assert!(graph.get_schema_manager().save_schema(&candidate).is_err());
+    }
+    assert!(rules(dir, "Bell", "sometimes").is_err());
+    let reopened = KnowledgeGraph::new(dir)?;
+    assert_eq!(reopened.ontology().edge("binds").unwrap().pairs.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn retype_cannot_evade_single_target_by_retaining_two_edges() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let graph = KnowledgeGraph::new(temp.path())?;
+    let mut schema = rules(temp.path(), "Door", "many")?;
+    let seal = schema.object_types.get_mut("Seal").unwrap();
+    seal.properties
+        .get_mut("bound")
+        .unwrap()
+        .relationship
+        .as_mut()
+        .unwrap()
+        .cardinality = u_forge_core::schema::Cardinality::ManyToOne;
+    graph.get_schema_manager().save_schema(&schema)?;
+    let oath = graph.add_object(ObjectMetadata::new("Oath".into(), "Vow".into()))?;
+    for name in ["East", "West"] {
+        let door = graph.add_object(ObjectMetadata::new("Door".into(), name.into()))?;
+        graph.connect_objects_str(oath, door, "binds")?;
+    }
+    let mut edit = graph.begin_patch(oath)?;
+    edit.node.object_type = "Seal".into();
+    assert!(graph.commit_edit(&edit, &CancellationToken::new()).is_err());
+    assert_eq!(graph.get_object(oath)?.unwrap().object_type, "Oath");
+    assert_eq!(graph.get_relationships(oath)?.len(), 2);
+    Ok(())
+}
+
 #[tokio::test]
 async fn directed_pairs_import_writes_and_revision_recovery() -> Result<()> {
     let temp = tempfile::tempdir()?;

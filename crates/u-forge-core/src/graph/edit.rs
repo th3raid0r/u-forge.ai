@@ -288,20 +288,28 @@ impl KnowledgeGraph {
             }
         }
         // Validate the final set, never an intermediate Put before its Remove.
-        for change in &changes {
-            if let GraphChange::EdgeUpserted(edge) = change
-                && edit
-                    .ontology
-                    .edge(edge.edge_type.as_str())
-                    .is_some_and(|s| !s.pairs.is_empty())
+        // A retype may narrow a retained field from many to one.
+        for (key, edge) in &edges {
+            if !retyped && original.and_then(|s| s.edges.get(key)) == Some(edge) {
+                continue;
+            }
+            let result = if edge.from == id {
+                edit.ontology
+                    .check_cardinality(edge, &node.object_type, edges.values())
+            } else if edit
+                .ontology
+                .edge(edge.edge_type.as_str())
+                .is_some_and(|s| !s.pairs.is_empty())
             {
                 let source = endpoint(tx, edge.from)?;
                 super::edges::check_outgoing(tx, &edit.ontology, edge, &source.object_type)
-                    .map_err(|reason| EditError::InvalidEdge {
-                        key: EdgeKey::from(edge),
-                        reason,
-                    })?;
-            }
+            } else {
+                continue;
+            };
+            result.map_err(|reason| EditError::InvalidEdge {
+                key: key.clone(),
+                reason,
+            })?;
         }
         edit.check_resolution_targets(&edges)
             .map_err(EditError::InvalidNode)?;

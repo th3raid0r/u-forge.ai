@@ -3,6 +3,33 @@ use super::{NodeEditorPanel, field_spec::SubTab};
 use gpui::{AnyElement, Context, MouseButton, MouseDownEvent, SharedString, div, prelude::*, rgb};
 use u_forge_core::ObjectId;
 
+impl super::EditorTab {
+    /// Inverse rows describe the same edge and are edited at the source.
+    pub(super) fn inverse_field(
+        &self,
+        edge: &super::EditableEdge,
+        snap: &u_forge_graph_view::GraphSnapshot,
+    ) -> Option<AnyElement> {
+        if edge.to != Some(self.node_id) || edge.from == Some(self.node_id) {
+            return None;
+        }
+        let selected = self.baseline.ontology().edge(&edge.edge_type)?;
+        let source = &snap.nodes[*snap.id_to_idx.get(&edge.from?)?];
+        let pair = selected
+            .pairs
+            .iter()
+            .find(|p| p.source == source.object_type && p.target == self.object_type)?;
+        Some(
+            div()
+                .px_3()
+                .text_base()
+                .debug_selector(|| format!("inverse-{}", pair.inverse))
+                .child(format!("{}: {} [{}]", pair.inverse, source.name, source.id))
+                .into_any_element(),
+        )
+    }
+}
+
 impl NodeEditorPanel {
     /// Mouse, keyboard and filter use the same ordered IDs, including homonyms.
     pub(super) fn edge_candidates(&self, filter: &str) -> Vec<(ObjectId, String, String)> {
@@ -159,28 +186,11 @@ impl NodeEditorPanel {
             }
             rows.push(row.into_any_element());
         }
-        for edge in tab
-            .edited_edges
-            .iter()
-            .filter(|e| e.to == Some(tab.node_id))
-        {
-            if let Some(source) = edge.from.as_ref().and_then(lookup)
-                && let Some(selected) = ontology.edge(&edge.edge_type)
-                && let Some(pair) = selected
-                    .pairs
-                    .iter()
-                    .find(|p| p.source == source.object_type && p.target == tab.object_type)
-            {
-                rows.push(
-                    div()
-                        .px_3()
-                        .text_base()
-                        .debug_selector(|| format!("inverse-{}", pair.inverse))
-                        .child(format!("{}: {} [{}]", pair.inverse, source.name, source.id))
-                        .into_any_element(),
-                );
-            }
-        }
+        rows.extend(
+            tab.edited_edges
+                .iter()
+                .filter_map(|edge| tab.inverse_field(edge, &snap)),
+        );
         rows
     }
 }
