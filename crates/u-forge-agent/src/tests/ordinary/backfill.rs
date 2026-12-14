@@ -1,0 +1,234 @@
+use super::*;
+use u_forge_core::{
+    AppConfig, ChunkType,
+    config::SearchAdmission,
+    lemonade::{ProviderFactory, QualityTier, SelectedModel, model_fixture},
+    search::{
+        HybridSearchConfig, search_hybrid_response, search_user_hybrid_response_with_cancellation,
+    },
+};
+
+const MODEL: &str = "embed-gemma-300m-FLM";
+const CHECKPOINT: &str = "embed-gemma:300m";
+
+// Each batch reconciles the registered profile before the POST, including
+// the dimension probe. Keep these exchanges on the same listener as Rig.
+async fn batch(listener: &TcpListener) -> (TcpStream, Value) {
+    health(
+        listener,
+        r#"{"all_models_loaded":[{"model_name":"embed-gemma-300m-FLM"}]}"#,
+    )
+    .await;
+    let next = async |path| {
+        let socket = model_fixture::accept(listener, |request| {
+            request
+                .strip_prefix("/v1/models/")
+                .map(|_| model_fixture::row(MODEL, "flm", "embeddings", CHECKPOINT))
+        })
+        .await;
+        read_request(socket, path).await
+    };
+    let (mut load, body) = next("/v1/load").await;
+    assert_eq!(body["model_name"], MODEL);
+    let loaded =
+        json!({"status":"success","model_name":MODEL,"recipe":"flm","checkpoint":CHECKPOINT});
+    reply(&mut load, "application/json", &loaded.to_string(), 0).await;
+    let (socket, body) = next("/v1/embeddings").await;
+    assert_eq!(body["model"], MODEL);
+    (socket, body["input"].clone())
+}
+
+async fn vectors(mut socket: TcpStream, count: usize) {
+    let data: Vec<_> = (0..count)
+        .map(|index| json!({"index":index,"object":"embedding","embedding":vec![1.;768]}))
+        .collect();
+    let body = json!({"object":"list","model":CHECKPOINT,"data":data,"usage":{"prompt_tokens":count,"total_tokens":count}});
+    reply(&mut socket, "application/json", &body.to_string(), 0).await;
+}
+
+async fn registered_queue(listener: &TcpListener, url: &str) -> Arc<InferenceQueue> {
+    let selected = SelectedModel {
+        model_id: MODEL.into(),
+        recipe: "flm".into(),
+        backend: None,
+        checkpoint: CHECKPOINT.into(),
+        quality_tier: QualityTier::Standard,
+        load_opts: Default::default(),
+        tool_capable: false,
+        reasoning_capable: false,
+        max_context_window: None,
+        diagnostics: vec![],
+    };
+    let (provider, ()) = tokio::join!(
+        ProviderFactory::build(&selected, Capability::Embedding, url, 1, &[]),
+        async {
+            let (probe, input) = batch(listener).await;
+            assert_eq!(input, json!(["dimension probe"]));
+            vectors(probe, 1).await;
+        }
+    );
+    let mut config = AppConfig::default();
+    config.workload.search_admission = SearchAdmission::Immediate;
+    Arc::new(
+        InferenceQueueBuilder::new()
+            .with_config(config)
+            .with_provider(provider.unwrap())
+            .build(),
+    )
+}
+
+// Give the waiting peer a chance to dispatch. Race the wire against a real
+// bounded admission decision, not a sleep or a single poll of accept.
+async fn assert_occupied(listener: &TcpListener, graph: &KnowledgeGraph, queue: &InferenceQueue) {
+    let before = queue.stats().counters;
+    let config = HybridSearchConfig::default();
+    tokio::select! {
+        biased;
+        _ = listener.accept() => panic!("provider entered before held HTTP settled"),
+        probe = search_hybrid_response(graph, queue, None, "bell", &config) => {
+            assert_eq!(probe.unwrap().outcomes.standard_semantic.status, SearchStageStatus::Unavailable);
+            assert_eq!(queue.stats().counters.timed_out, before.timed_out + 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn rig_and_user_search_during_backfill_hold_the_tail_until_cancelled_http_settles() {
+    timeout(WAIT, exercise_backfill()).await.unwrap();
+}
+
+async fn exercise_backfill() {
+    let (graph, _dir, guardian, ..) = graph_with_edge_contract();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let queue = registered_queue(&listener, &url).await;
+    let chunk = graph
+        .add_text_chunk(
+            guardian,
+            "Guardian keeps the bell.".into(),
+            ChunkType::Description,
+        )
+        .unwrap()[0];
+    graph
+        .upsert_chunk_embedding(queue.embedding_space().unwrap(), chunk, &[1.; 768])
+        .unwrap();
+    let texts: Vec<_> = (0..33).map(|i| format!("item {i}")).collect();
+    let serve = async {
+        let (first, input) = batch(&listener).await;
+        assert_eq!(input, json!(&texts[..32]));
+        let mut run = start(&url, graph.clone(), queue.clone());
+        // Even chat health waits for the first batch to finish.
+        assert_occupied(&listener, &graph, &queue).await;
+        vectors(first, 32).await;
+        health(&listener, WARM).await;
+        let (mut socket, request) = receive(&listener, "/v1/chat/completions").await;
+        let tools = request["tools"].as_array().unwrap();
+        assert_eq!(
+            tools
+                .iter()
+                .map(|t| t["function"]["name"].as_str().unwrap())
+                .collect::<HashSet<_>>(),
+            HashSet::from([
+                "search_fts",
+                "search_hybrid",
+                "search_semantic",
+                "upsert_node",
+                "upsert_edge"
+            ])
+        );
+        let search = call(0, "search_hybrid", json!({"query":"Guardian bell"}));
+        let body = delta(
+            json!({"role":"assistant","tool_calls":[search]}),
+            Value::Null,
+        ) + &delta(json!({}), json!("tool_calls"))
+            + "data: [DONE]\n\n";
+        reply(&mut socket, "text/event-stream", &body, 0).await;
+        assert!(
+            matches!(run.events.recv().await, Some(ChatEvent::ToolCallStart {name,..}) if name == "search_hybrid")
+        );
+        let Some(ChatEvent::ToolResult { content, .. }) = run.events.recv().await else {
+            panic!("missing awaited evidence")
+        };
+        assert!(
+            content.contains("keyword-only fallback: chat holds the serving slot")
+                && content.contains("Guardian keeps the bell.")
+                && content.contains(&guardian.to_string()),
+            "{content}"
+        );
+        health(&listener, WARM).await;
+        let (mut answer, continuation) = receive(&listener, "/v1/chat/completions").await;
+        let last = continuation["messages"].as_array().unwrap().last().unwrap();
+        assert_eq!(last["tool_call_id"], "call-0");
+        assert!(
+            last["content"]
+                .to_string()
+                .contains("Guardian keeps the bell.")
+        );
+        let prefix = delta(
+            json!({"role":"assistant","content":"checking"}),
+            Value::Null,
+        );
+        let late = delta(json!({"content":"obsolete"}), Value::Null)
+            + &delta(json!({}), json!("stop"))
+            + "data: [DONE]\n\n";
+        reply(&mut answer, "text/event-stream", &prefix, late.len()).await;
+        assert_eq!(
+            run.events.recv().await,
+            Some(ChatEvent::TextDelta("checking".into()))
+        );
+
+        // Rig's delta doesn't synchronize with the bulk producer. The outer
+        // timeout bounds this wait; join! keeps driving embed_many until the
+        // tail starts behind chat (first batch + admission probe + tail).
+        tokio::select! {
+            biased;
+            _ = listener.accept() => panic!("tail dispatched before chat HTTP settled"),
+            () = async {
+                while queue.stats().counters.started < 3 {
+                    tokio::task::yield_now().await;
+                }
+            } => {}
+        }
+        // The independent search must reach admission, not silently skip an
+        // absent or incompatible lane.
+        let before = queue.stats().counters;
+        assert_eq!(
+            (before.started, before.succeeded, before.timed_out),
+            (3, 1, 1)
+        );
+        let response = search_user_hybrid_response_with_cancellation(
+            &graph,
+            &queue,
+            None,
+            "bell",
+            &HybridSearchConfig::default(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.outcomes.fts.status, SearchStageStatus::Applied);
+        assert_eq!(
+            response.outcomes.standard_semantic.status,
+            SearchStageStatus::Unavailable
+        );
+        assert_eq!(response.results[0].node.id, guardian);
+        let after = queue.stats().counters;
+        assert_eq!(after.started, before.started + 1);
+        assert_eq!(after.unavailable, before.unavailable + 1);
+
+        run.cancellation.cancel();
+        assert!(matches!(
+            run.completion.await,
+            Err(ChatRunError::Interrupted(InferenceError::Cancelled))
+        ));
+        // Logical Stop cannot release the tail while the body is outstanding.
+        assert_occupied(&listener, &graph, &queue).await;
+        answer.write_all(late.as_bytes()).await.unwrap();
+        let (tail, input) = batch(&listener).await;
+        assert_eq!(input, json!(["item 32"]));
+        vectors(tail, 1).await;
+        assert!(run.events.recv().await.is_none());
+    };
+    let (bulk, ()) = tokio::join!(queue.embed_many(texts.clone()), serve);
+    assert_eq!(bulk.unwrap().len(), texts.len());
+}
