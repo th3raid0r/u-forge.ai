@@ -393,6 +393,21 @@ fn retype_protects_both_directions_and_new_incident_edges() -> anyhow::Result<()
 }
 
 #[test]
+fn ontology_revision_includes_even_an_unrelated_namespace_on_reopen() -> anyhow::Result<()> {
+    let (dir, graph) = world()?;
+    let draft = graph.begin_create(node("Team", "Accounts"));
+    let archive = SchemaDefinition::new("archive".into(), "1".into(), String::new());
+    graph.get_schema_manager().save_schema(&archive)?;
+    let reopened = KnowledgeGraph::new(dir.path())?;
+    assert!(matches!(
+        commit(&reopened, &draft),
+        Err(EditError::OntologyChanged)
+    ));
+    assert!(reopened.get_all_objects()?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn persisted_definitions_not_cache_or_version_strings_guard_commit() -> anyhow::Result<()> {
     let (dir, graph) = world()?;
     let old = ownership(&graph)?;
