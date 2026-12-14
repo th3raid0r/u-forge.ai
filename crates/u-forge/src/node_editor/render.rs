@@ -1209,6 +1209,7 @@ impl NodeEditorPanel {
             // Delete button
             let delete_btn = div()
                 .id(SharedString::from(format!("edge-del-{}", ei)))
+                .debug_selector(|| format!("remove-edge-{ei}"))
                 .flex()
                 .items_center()
                 .justify_center()

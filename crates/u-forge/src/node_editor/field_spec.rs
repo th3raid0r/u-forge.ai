@@ -312,6 +312,24 @@ impl EditorTab {
     /// against their original counterparts.
     pub(crate) fn recompute_dirty(&mut self) {
         self.save_error = None;
+        // Removing, relabeling or retargeting a row also withdraws its
+        // confirmation. A later choice must be confirmed independently.
+        let withdrawn: Vec<_> = self
+            .baseline
+            .confirmations()
+            .iter()
+            .filter(|(label, target)| {
+                !self.edited_edges.iter().any(|row| {
+                    row.from == Some(self.node_id)
+                        && row.to == Some(**target)
+                        && row.edge_type == **label
+                })
+            })
+            .map(|(label, _)| label.clone())
+            .collect();
+        for label in withdrawn {
+            self.baseline.confirm_field(&label, None);
+        }
         let orig = &self.baseline.node;
         let vals = &self.edited_values;
 

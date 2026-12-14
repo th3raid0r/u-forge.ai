@@ -40,6 +40,16 @@ fn hardin_id_field_moves_in_one_save_and_reopens_offline(cx: &mut TestAppContext
         assert!(!tab.field_entities.contains_key("currentLocation"));
         assert!(!tab.field_entities.contains_key("originalLocationEvidence"));
     });
+    let terminus = old[0].to;
+    panel.update(cx, |panel, cx| {
+        panel.tabs[0].pinned = true;
+        panel.open_or_focus_tab(terminus, cx);
+        panel.tabs[1].pinned = true;
+        panel.open_or_focus_tab(vault.id, cx);
+        panel.tabs[2].pinned = true;
+        panel.open_or_focus_tab(id, cx);
+    });
+    cx.run_until_parked();
     click(cx, "choose-located_in");
     assert!(cx.debug_bounds("candidate-2").is_none());
     click(cx, "candidate-0");
@@ -54,8 +64,11 @@ fn hardin_id_field_moves_in_one_save_and_reopens_offline(cx: &mut TestAppContext
         assert_eq!(graph.get_relationships(id).unwrap(), old);
         let result = panel.save_active_tab(cx);
         assert_eq!(result.saved_ids, [id], "{result:?}");
-        panel.open_or_focus_tab(vault.id, cx);
+        panel.open_or_focus_tab(terminus, cx);
     });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("inverse-hosts").is_none());
+    panel.update(cx, |panel, cx| panel.open_or_focus_tab(vault.id, cx));
     cx.run_until_parked();
     assert!(cx.debug_bounds("inverse-hosts").is_some());
     click(cx, "subtab-edges");
@@ -102,6 +115,45 @@ fn hardin_id_field_moves_in_one_save_and_reopens_offline(cx: &mut TestAppContext
         assert_eq!(tab.edited_edges[0].to_name, "Chroniclevault");
         assert!(!tab.field_entities.contains_key("currentLocation"));
     });
+}
+
+#[gpui::test]
+fn defer_resolution_after_removing_confirmed_target(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let graph = Arc::new(
+        futures::executor::block_on(foundation::world(temp.path(), Some("Terminus"), None))
+            .unwrap(),
+    );
+    let id = graph.find_by_name("npc", foundation::HARDIN).unwrap()[0].id;
+    let (panel, cx) = open_panel(graph.clone(), id, cx);
+    cx.update(|window, cx| {
+        panel.read(cx).tabs[0].field_entities["role"]
+            .read(cx)
+            .focus_handle(cx)
+            .focus(window, cx);
+    });
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("Mayor");
+    click(cx, "choose-located_in");
+    click(cx, "candidate-0");
+    click(cx, "subtab-properties");
+    click(cx, "resolve-located_in");
+    assert_eq!(
+        panel.read_with(cx, |p, _| p.tabs[0].baseline.confirmations().len()),
+        1
+    );
+    click(cx, "subtab-edges");
+    click(cx, "remove-edge-0");
+    panel.update(cx, |panel, cx| {
+        assert!(panel.tabs[0].edited_edges.is_empty());
+        let result = panel.save_active_tab(cx);
+        assert_eq!(result.saved_ids, [id], "{result:?}");
+    });
+    let saved = graph.get_object(id).unwrap().unwrap();
+    assert_eq!(saved.properties["role"], "Mayor");
+    assert_eq!(saved.properties["currentLocation"], "Terminus");
+    assert!(saved.properties.get("originalLocationEvidence").is_none());
+    assert!(graph.get_relationships(id).unwrap().is_empty());
 }
 
 #[gpui::test]

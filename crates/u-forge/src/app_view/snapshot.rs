@@ -14,14 +14,22 @@ struct Build {
     graph: Arc<KnowledgeGraph>,
     generation: u64,
     revision: u64,
+    open_tabs: Vec<ObjectId>,
 }
 
 impl Build {
-    fn capture(view: &AppView) -> Self {
+    fn capture(view: &AppView, cx: &Context<AppView>) -> Self {
         Self {
             graph: view.state.graph.clone(),
             generation: view.snapshot_refresh.generation,
             revision: view.state.graph.canvas_revision(),
+            open_tabs: view
+                .node_editor
+                .read(cx)
+                .tabs
+                .iter()
+                .map(|tab| tab.node_id)
+                .collect(),
         }
     }
 
@@ -72,28 +80,35 @@ impl AppView {
             return;
         }
 
-        let mut build = Build::capture(self);
+        let mut build = Build::capture(self, cx);
         self.snapshot_refresh.task = Some(cx.spawn(async move |this, cx| {
             loop {
                 let graph = build.graph.clone();
+                let open_tabs = std::mem::take(&mut build.open_tabs);
                 let result = cx
                     .background_executor()
                     .spawn(
                         async move {
                             let snapshot = u_forge_graph_view::build_snapshot(&graph)?;
                             let groups = NodePanel::build_groups(&snapshot);
-                            anyhow::Ok((snapshot, groups))
+                            let patches = open_tabs
+                                .into_iter()
+                                .filter_map(|id| graph.begin_patch(id).ok().map(|edit| (id, edit)))
+                                .collect();
+                            anyhow::Ok((snapshot, groups, patches))
                         }
                         .instrument(tracing::info_span!("graph_snapshot_build")),
                     )
                     .await;
                 let Ok(Some(next)) = this.update(cx, |view, cx| {
                     if !build.current(view) {
-                        return Some(Build::capture(view));
+                        return Some(Build::capture(view, cx));
                     }
                     view.snapshot_refresh.task = None;
                     match result {
-                        Ok((snapshot, groups)) => view.publish_snapshot(snapshot, groups, cx),
+                        Ok((snapshot, groups, patches)) => {
+                            view.publish_snapshot(snapshot, groups, patches, cx)
+                        }
                         // Keep the previous scene and the recovery flag. The next
                         // event (even a rename) retries, without a hot error loop.
                         Err(error) => tracing::warn!(%error, "Failed to rebuild graph snapshot"),
@@ -111,6 +126,7 @@ impl AppView {
         &mut self,
         mut snapshot: GraphSnapshot,
         groups: Vec<TypeGroup>,
+        patches: HashMap<ObjectId, u_forge_core::GraphEdit>,
         cx: &mut Context<Self>,
     ) {
         let deleted = self
@@ -122,6 +138,8 @@ impl AppView {
             canvas.reconcile_snapshot_refresh(&mut snapshot)
         });
         *self.state.snapshot.write() = snapshot;
+        self.node_editor
+            .update(cx, |editor, cx| editor.refresh_clean_edges(patches, cx));
         self.state.snapshot_needs_rebuild = false;
         if std::mem::take(&mut self.snapshot_refresh.recovering_lag) {
             self.state.graph_lag_recoveries = self.state.graph_lag_recoveries.saturating_add(1);

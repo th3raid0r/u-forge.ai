@@ -393,6 +393,54 @@ impl NodeEditorPanel {
         }
     }
 
+    /// Structural builds supply fresh patches for open tabs off-thread.
+    /// Recheck dirtiness at publication: a draft may have started meanwhile.
+    pub(crate) fn refresh_clean_edges(
+        &mut self,
+        mut patches: HashMap<ObjectId, GraphEdit>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut active_changed = false;
+        for (index, tab) in self.tabs.iter_mut().enumerate() {
+            if tab.dirty {
+                continue;
+            }
+            let Some(edit) = patches.remove(&tab.node_id) else {
+                continue;
+            };
+            let Some(current) = edit.original() else {
+                continue;
+            };
+            if tab
+                .baseline
+                .original()
+                .is_some_and(|old| old.edges() == current.edges())
+            {
+                continue;
+            }
+            let names = {
+                let snapshot = self.snapshot.read();
+                current
+                    .edges()
+                    .values()
+                    .flat_map(|edge| [edge.from, edge.to])
+                    .filter_map(|id| {
+                        snapshot
+                            .id_to_idx
+                            .get(&id)
+                            .map(|i| (id, snapshot.nodes[*i].name.clone()))
+                    })
+                    .collect()
+            };
+            tab.refresh(edit, &names, cx);
+            active_changed |= self.active_tab == Some(index);
+        }
+        if active_changed {
+            self.edge_node_dropdown = None;
+            self.rebuild_field_subscriptions(cx);
+        }
+    }
+
     /// A cascade can refresh clean previews, but never rebase a dirty draft.
     pub(crate) fn remove_stale_edge_refs(&mut self, deleted_id: ObjectId, cx: &mut Context<Self>) {
         let names = self.build_node_name_map();
@@ -439,6 +487,7 @@ impl NodeEditorPanel {
     fn save_tabs(&mut self, target: Option<usize>, cx: &mut Context<Self>) -> EditorSaveResult {
         let mut result = EditorSaveResult::default();
 
+        let mut affected = std::collections::HashSet::new();
         let mut names = None;
         for (index, tab) in self.tabs.iter_mut().enumerate() {
             if !tab.dirty || target.is_some_and(|target| target != index) {
@@ -451,6 +500,12 @@ impl NodeEditorPanel {
                 &tab.edited_edges,
             ) {
                 Ok(receipt) => {
+                    affected.extend(
+                        receipt
+                            .affected_ids
+                            .into_iter()
+                            .filter(|id| *id != tab.node_id),
+                    );
                     result.saved_ids.push(tab.node_id);
                     let names = names.get_or_insert_with(|| {
                         self.snapshot
@@ -472,6 +527,19 @@ impl NodeEditorPanel {
                 }
             }
         }
+        // Another pinned tab can be selected before the subscriber publishes.
+        let patches = self
+            .tabs
+            .iter()
+            .filter(|tab| !tab.dirty && affected.contains(&tab.node_id))
+            .filter_map(|tab| {
+                self.graph
+                    .begin_patch(tab.node_id)
+                    .ok()
+                    .map(|edit| (tab.node_id, edit))
+            })
+            .collect();
+        self.refresh_clean_edges(patches, cx);
         cx.notify();
         self.rebuild_field_subscriptions(cx);
         result

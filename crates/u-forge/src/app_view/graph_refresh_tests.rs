@@ -646,6 +646,51 @@ fn editor_save_refreshes_metadata_once_through_the_subscriber(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn structural_publication_refreshes_clean_edges_without_rebasing_dirty_details(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new();
+    let source = fixture.add_node(0).id;
+    let old = fixture.add_node(1).id;
+    let new = fixture.add_node(2).id;
+    let graph = &fixture.graph;
+    graph.connect_objects_str(source, old, "knows").unwrap();
+    let view = fixture.start(build_snapshot(graph).unwrap(), cx);
+    view.update(cx, |view, cx| {
+        view.node_editor.update(cx, |editor, cx| {
+            for id in [old, new, source] {
+                editor.open_or_focus_tab(id, cx);
+                editor.tabs.last_mut().unwrap().pinned = true;
+            }
+            editor.remove_edge_row(0, cx);
+        });
+    });
+    let work = measure_work(|| {
+        graph.delete_edge(source, old, "knows").unwrap();
+        graph.connect_objects_str(source, new, "knows").unwrap();
+        flush_debounce(cx);
+    });
+    assert_eq!(work.spatial_builds, 1);
+    assert_eq!(work.full_reads, 3);
+    view.update(cx, |view, cx| {
+        view.node_editor.update(cx, |editor, cx| {
+            assert!(editor.tabs[0].edited_edges.is_empty());
+            assert_eq!(editor.tabs[1].edited_edges[0].from, Some(source));
+            assert!(editor.tabs[2].dirty);
+            assert!(editor.tabs[2].edited_edges.is_empty());
+            let result = editor.save_active_tab(cx);
+            assert!(
+                result
+                    .user_diagnostic()
+                    .unwrap()
+                    .contains("changed since the edit began")
+            );
+            assert!(editor.tabs[2].dirty);
+        });
+    });
+}
+
+#[gpui::test]
 fn graph_refresh_rebuilds_for_mixed_batches_and_recovers_after_lag(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let mut first = fixture.add_node(0);
