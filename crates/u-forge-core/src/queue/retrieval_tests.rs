@@ -857,6 +857,42 @@ async fn a_waiting_generation_can_overtake_an_ordinary_singleton_tail_only_once(
 }
 
 #[tokio::test]
+async fn malformed_bulk_yields_to_generation_before_each_fallback_post() {
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    let service = Service::new().await;
+    let queue = InferenceQueueBuilder::new()
+        .with_provider(service.embedding("bulk").await)
+        .build();
+    let serving = service.connection().serving_admission();
+    let token = CancellationToken::new();
+    let mut bulk = Box::pin(queue.embed_many(vec!["a".into(), "b".into()]));
+    assert!(futures::poll!(&mut bulk).is_pending());
+    let mut held = service.next("POST /v1/embeddings").await;
+    assert_eq!(held.body["input"], json!(["a", "b"]));
+    for (value, next) in [(0.0, "a"), (1.0, "b")] {
+        let mut generation = Box::pin(serving.owner().reserve_generation(serving.claim(), &token));
+        assert!(futures::poll!(&mut generation).is_pending());
+        service.waiting().await;
+        held.vector("bulk", value).await;
+        let grant = tokio::time::timeout(Duration::from_secs(2), generation)
+            .await
+            .expect("generation must enter before the next singleton")
+            .unwrap();
+        service.waiting().await;
+        drop(grant);
+        held = service.next("POST /v1/embeddings").await;
+        assert_eq!(held.body["input"], json!([next]));
+    }
+    held.vector("bulk", 2.0).await;
+    assert_eq!(bulk.await.unwrap(), vec![vec![1.0], vec![2.0]]);
+    let counts = queue.stats().counters;
+    assert_eq!(
+        (counts.submitted, counts.succeeded, counts.retries),
+        (1, 1, 0)
+    );
+}
+
+#[tokio::test]
 async fn replacement_between_bulk_items_and_cloud_rerank_stop_before_content() {
     let _guard = SHARED_OWNER_TEST.lock().await;
     let service = Service::new().await;
