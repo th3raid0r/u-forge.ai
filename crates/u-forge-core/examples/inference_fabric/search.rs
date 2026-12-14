@@ -13,15 +13,17 @@ use u_forge_core::{
     KnowledgeGraph, embed_all_chunks,
     ingest::EmbeddingTarget,
     lemonade::{
-        BuiltProvider, Capability, ChatEvent, ChatMessage, ChatRequest, ChatRunContext,
-        LemonadeChatProvider, LemonadeRerankProvider, LemonadeRuntime, LemonadeRuntimeProfile,
-        LemonadeServerCatalog, ProviderSlot, unload_all_models_with_connection,
+        BuiltProvider, Capability, ChatMessage, ChatRequest, LemonadeChatProvider,
+        LemonadeRerankProvider, LemonadeRuntime, LemonadeRuntimeProfile, LemonadeServerCatalog,
+        ProviderSlot, StreamToken, rerank::RerankTrace, unload_all_models_with_connection,
     },
     queue::{CancellationToken, InferenceQueue, InferenceQueueBuilder},
-    search::{HybridSearchConfig, SearchStageStatus, search_hybrid_response},
+    search::{
+        HybridSearchConfig, SearchStageStatus, search_user_hybrid_response_with_cancellation,
+    },
 };
 
-use super::metrics::{Call, Kind, Metered, Span, Spread, Trace, added_stall, ms};
+use super::metrics::{Call, Kind, Span, Spread, added_stall, ms};
 use super::{
     Connection, Model, QUERY, corpus, embedding_preflight, emit, residency, snapshot,
     stable_residency,
@@ -147,13 +149,9 @@ impl Chat {
             .with_thinking(false);
         request.seed = Some(SEED);
         request.top_k = Some(1);
-        let mut run = self.provider.start_run(
-            request,
-            ChatRunContext {
-                profile: None,
-                cancellation: CancellationToken::new(),
-            },
-        );
+        // The acquired lease already owns generation. Reuse its session rather
+        // than waiting for a second grant behind ourselves.
+        let mut events = self.provider.complete_stream_with_lease(request, lease);
         let mut stream = Stream {
             start,
             delivery: vec![],
@@ -161,24 +159,21 @@ impl Chat {
             completion_tokens: None,
             profile_reload,
         };
-        while let Some(event) = run.events.recv().await {
+        while let Some(event) = events.recv().await {
+            let event = event?;
             let kind = std::mem::discriminant(&event);
             match event {
-                ChatEvent::TextDelta(text) | ChatEvent::ReasoningDelta(text)
-                    if !text.is_empty() =>
-                {
+                StreamToken::Content(text) | StreamToken::Thinking(text) if !text.is_empty() => {
                     stream.delivery.push(Instant::now());
                     stream.fingerprints.push(delta_fingerprint(kind, &text));
                     progress.send_replace(stream.delivery.len());
                 }
-                ChatEvent::Usage(usage) => stream.completion_tokens = Some(usage.completion_tokens),
+                StreamToken::Usage(usage) => {
+                    stream.completion_tokens = Some(usage.completion_tokens)
+                }
                 _ => {}
             }
         }
-        run.completion
-            .await
-            .map_err(|error| anyhow::anyhow!("chat driver: {error:?}"))?;
-        drop(lease);
         ensure!(
             stream.delivery.len() > 1,
             "chat did not produce a usable stream"
@@ -187,7 +182,7 @@ impl Chat {
     }
 }
 
-fn delta_fingerprint(kind: std::mem::Discriminant<ChatEvent>, text: &str) -> u64 {
+fn delta_fingerprint(kind: std::mem::Discriminant<StreamToken>, text: &str) -> u64 {
     let mut hash = DefaultHasher::new();
     kind.hash(&mut hash);
     text.hash(&mut hash);
@@ -205,42 +200,67 @@ struct Search {
     queue: InferenceQueue,
     config: HybridSearchConfig,
     query: String,
-    trace: Trace,
+    reranks: RerankTrace,
     embeddings: super::EmbeddingTrace,
 }
 
 struct Observation {
     window: Span,
     calls: Vec<Call>,
-    stages_applied: bool,
+    fts: SearchStageStatus,
+    semantic: SearchStageStatus,
+    rerank: SearchStageStatus,
+    embedding_requests: Vec<usize>,
+    timeouts: u64,
+    retries: u64,
     expected_candidates: usize,
 }
 
 impl Search {
     async fn one(&self) -> Result<Observation> {
-        self.trace.lock().clear();
+        self.reranks.take();
         self.embeddings.take();
+        // This fixture owns the queue and runs exactly one search at a time.
+        let before = self.queue.stats().counters;
         let start = Instant::now();
-        let response =
-            search_hybrid_response(&self.graph, &self.queue, None, &self.query, &self.config)
-                .await?;
+        let response = search_user_hybrid_response_with_cancellation(
+            &self.graph,
+            &self.queue,
+            None,
+            &self.query,
+            &self.config,
+            CancellationToken::new(),
+        )
+        .await?;
         let end = Instant::now();
-        let mut calls = std::mem::take(&mut *self.trace.lock());
-        calls.extend(
-            self.embeddings
-                .take()
-                .calls
-                .into_iter()
-                .map(|call| Call::embedding(0, call)),
-        );
+        let after = self.queue.stats().counters;
+        let embeddings = self.embeddings.take();
+        let mut calls = embeddings
+            .calls
+            .into_iter()
+            .map(|call| Call::embedding(0, call))
+            .collect::<Vec<_>>();
+        calls.extend(self.reranks.take().into_iter().map(|call| Call {
+            span: Span {
+                start: call.start,
+                end: call.end,
+            },
+            kind: Kind::Rerank,
+            route: 0,
+            items: call.items,
+            text_bytes: call.text_bytes,
+            ok: call.succeeded,
+        }));
         calls.sort_by_key(|call| call.span.start);
-        let stages_applied = response.outcomes.fts.status == SearchStageStatus::Applied
-            && response.outcomes.standard_semantic.status == SearchStageStatus::Applied
-            && response.outcomes.reranking.status == SearchStageStatus::Applied;
         Ok(Observation {
             window: Span { start, end },
             calls,
-            stages_applied,
+            fts: response.outcomes.fts.status,
+            semantic: response.outcomes.standard_semantic.status,
+            rerank: response.outcomes.reranking.status,
+            embedding_requests: embeddings.request_items,
+            timeouts: after.timed_out - before.timed_out,
+            retries: after.retries - before.retries,
             expected_candidates: self.config.limit,
         })
     }
@@ -265,6 +285,22 @@ impl Search {
 }
 
 impl Observation {
+    fn stages_applied(&self) -> bool {
+        [self.fts, self.semantic, self.rerank]
+            .iter()
+            .all(|&s| s == SearchStageStatus::Applied)
+    }
+
+    fn stages(&self) -> Value {
+        let label = |status| match status {
+            SearchStageStatus::Applied => "applied",
+            SearchStageStatus::IntentionallySkipped => "intentionally_skipped",
+            SearchStageStatus::Unavailable => "unavailable",
+            SearchStageStatus::Failed => "failed",
+        };
+        json!({"fts": label(self.fts), "semantic": label(self.semantic), "rerank": label(self.rerank)})
+    }
+
     fn report(&self, stream: &Stream, baseline: Option<&[f64]>, gaps: &[f64]) -> Value {
         // Missing, failed, or retried operations are not admissible calibration
         // samples. Report each actual call even when it did not fully overlap.
@@ -273,20 +309,29 @@ impl Observation {
         };
         let ops = self.calls.iter().map(|call| {
             let added = call.ok.then(|| stall(&[call.span])).flatten();
-            json!({"operation": if call.kind == Kind::Embed { "semantic" } else { "rerank" }, "inputs": call.items, "text_bytes": call.text_bytes, "provider_ms": call.span.ms(), "start_offset_ms": ms(stream.start, call.span.start), "added_stall_ms": added, "violated_25_ms": added.map(|t| t > OP_BUDGET_MS)})
+            json!({"operation": if call.kind == Kind::Embed { "semantic" } else { "rerank" }, "succeeded": call.ok, "inputs": call.items, "text_bytes": call.text_bytes, "provider_ms": call.span.ms(), "start_offset_ms": ms(stream.start, call.span.start), "added_stall_ms": added, "violated_25_ms": added.map(|t| t > OP_BUDGET_MS)})
         }).collect::<Vec<_>>();
         let e2e = self.valid().then(|| stall(&[self.window])).flatten();
-        json!({"search_wall_ms": self.window.ms(), "agent_tool_wait_ms": null, "stages_applied": self.stages_applied, "expected_rerank_candidates": self.expected_candidates, "start_offset_ms": ms(stream.start, self.window.start), "operations": ops, "end_to_end_added_interruption_ms": e2e, "violated_50_ms": e2e.map(|t| t > SEARCH_BUDGET_MS)})
+        json!({"search_wall_ms": self.window.ms(), "agent_tool_wait_ms": null, "stages_applied": self.stages_applied(), "stages": self.stages(), "timeouts": self.timeouts, "retries": self.retries, "embedding_request_items": self.embedding_requests, "expected_rerank_candidates": self.expected_candidates, "start_offset_ms": ms(stream.start, self.window.start), "operations": ops, "end_to_end_added_interruption_ms": e2e, "violated_50_ms": e2e.map(|t| t > SEARCH_BUDGET_MS)})
     }
 
     fn valid(&self) -> bool {
-        self.stages_applied
+        self.stages_applied()
+            && self.timeouts == 0
+            && self.retries == 0
+            && self.embedding_requests == [1]
             && self.calls.len() == 2
             && self.calls[0].kind == Kind::Embed
             && self.calls[0].items == 1
             && self.calls[1].kind == Kind::Rerank
             && self.calls[1].items == self.expected_candidates
-            && self.calls.iter().all(|call| call.ok)
+            && self.window.start <= self.calls[0].span.start
+            && self.calls[0].span.end <= self.calls[1].span.start
+            && self.calls[1].span.end <= self.window.end
+            && self
+                .calls
+                .iter()
+                .all(|call| call.ok && call.span.start < call.span.end)
     }
 }
 
@@ -337,12 +382,12 @@ pub async fn run(
     for repeat in 0..parent.repetitions {
         unload_all_models_with_connection(connection.clone()).await?;
         let cold_temp = parent.condition().await?;
-        let trace = Trace::default();
+        let reranks = RerankTrace::default();
         let prepared = embedding_preflight(
             connection,
             embed,
             &config.embedding_route,
-            super::Dispatch::GenericWorker,
+            super::Dispatch::LemonadeService,
         )
         .await?;
         let chat_load = config.chat.load(connection).await?;
@@ -357,14 +402,10 @@ pub async fn run(
         let rerank = BuiltProvider {
             name: config.rerank.id.clone(),
             capability: Capability::Reranking,
-            provider: ProviderSlot::Rerank(Arc::new(Metered {
-                inner: LemonadeRerankProvider::from_connection(
-                    connection.clone(),
-                    &config.rerank.id,
-                ),
-                route: 0,
-                trace: trace.clone(),
-            })),
+            provider: ProviderSlot::Rerank(Arc::new(
+                LemonadeRerankProvider::from_connection(connection.clone(), &config.rerank.id)
+                    .with_trace(reranks.clone()),
+            )),
             weight: 1,
         };
         let queue = InferenceQueueBuilder::new()
@@ -372,8 +413,8 @@ pub async fn run(
             .build();
         let path = super::Dispatch::observed(&queue);
         ensure!(
-            path == super::Dispatch::GenericWorker,
-            "unexpected search control dispatch"
+            path == super::Dispatch::LemonadeService && queue.uses_lemonade_rerank_service(),
+            "paired user search requires concrete embedding and rerank services"
         );
         let (_tmp, graph) = corpus(0..64, prepared.dimensions)?;
         ensure!(
@@ -386,7 +427,7 @@ pub async fn run(
         let search = Search {
             graph,
             queue,
-            trace,
+            reranks,
             embeddings: prepared.trace,
             query: std::iter::repeat_n(QUERY, config.query_repetitions)
                 .collect::<Vec<_>>()
@@ -406,7 +447,7 @@ pub async fn run(
             && stable_residency(&cold_search_residency)
             && !chat_cold.profile_reload;
         emit(
-            json!({"kind": "chat_search_cold", "embedding_path": path, "repeat": repeat + 1, "start_c": cold_temp, "chat_load_ms": chat_load, "chat_first_request_delta_ms": ms(chat_cold.start, chat_cold.delivery[0]), "chat_profile_reload_performed": chat_cold.profile_reload, "pins_confirmed": cold_pins_confirmed, "first_search_shape_valid": cold.valid(), "embedding_load_ms": prepared.load_ms, "dimension_probe_ms": prepared.probe_ms, "rerank_load_ms": rerank_load, "first_search_wall_ms": cold.window.ms()}),
+            json!({"kind": "chat_search_cold", "embedding_path": path, "rerank_path": super::Dispatch::LemonadeService, "first_search_stages": cold.stages(), "repeat": repeat + 1, "start_c": cold_temp, "chat_load_ms": chat_load, "chat_first_request_delta_ms": ms(chat_cold.start, chat_cold.delivery[0]), "chat_profile_reload_performed": chat_cold.profile_reload, "pins_confirmed": cold_pins_confirmed, "first_search_shape_valid": cold.valid(), "embedding_load_ms": prepared.load_ms, "dimension_probe_ms": prepared.probe_ms, "rerank_load_ms": rerank_load, "first_search_wall_ms": cold.window.ms()}),
         );
         for count in [1, config.repeated_searches] {
             let (chat, search) = (&chat, &search);
@@ -450,7 +491,7 @@ pub async fn run(
                 .filter_map(|op| op["added_stall_ms"].as_f64())
                 .collect::<Vec<_>>();
             emit(
-                json!({"kind": "chat_search_pair", "embedding_path": path, "repeat": repeat + 1, "requested_searches": count, "matched_delivery": matched, "complete_overlap": complete, "admissible_sample": admissible, "query_bytes": search.query.len(),
+                json!({"kind": "chat_search_pair", "embedding_path": path, "rerank_path": super::Dispatch::LemonadeService, "repeat": repeat + 1, "requested_searches": count, "matched_delivery": matched, "complete_overlap": complete, "admissible_sample": admissible, "query_bytes": search.query.len(),
                     "control": base.summary(), "treatment": treated.summary(), "control_start_c": base_temp, "treatment_start_c": treated_temp,
                     "control_residency": base_resident, "treatment_residency": treated_resident,
                     "searches": reports, "worst_operation_added_stall_ms": stalls.iter().copied().reduce(f64::max), "operation_violations": admissible.then(|| stalls.iter().filter(|t| **t > OP_BUDGET_MS).count()),
@@ -471,8 +512,8 @@ mod tests {
     #[test]
     fn scoring_requires_usage_that_matches_and_the_same_delta_kind() {
         let fingerprint = |event| delta_fingerprint(std::mem::discriminant(&event), "same text");
-        let text = fingerprint(ChatEvent::TextDelta(String::new()));
-        let reasoning = fingerprint(ChatEvent::ReasoningDelta(String::new()));
+        let text = fingerprint(StreamToken::Content(String::new()));
+        let reasoning = fingerprint(StreamToken::Thinking(String::new()));
         let sample = |completion_tokens, delta, profile_reload| Stream {
             start: Instant::now(),
             delivery: vec![],
@@ -515,7 +556,17 @@ mod tests {
             end: t(7),
         };
         let call = |kind, items| Call {
-            span: window,
+            span: if kind == Kind::Embed {
+                Span {
+                    start: t(3),
+                    end: t(4),
+                }
+            } else {
+                Span {
+                    start: t(5),
+                    end: t(6),
+                }
+            },
             kind,
             items,
             route: 0,
@@ -528,7 +579,16 @@ mod tests {
             let observations = [Observation {
                 window,
                 calls: vec![call(Kind::Embed, 1), call(Kind::Rerank, candidates)],
-                stages_applied,
+                fts: SearchStageStatus::Applied,
+                semantic: if stages_applied {
+                    SearchStageStatus::Applied
+                } else {
+                    SearchStageStatus::Unavailable
+                },
+                rerank: SearchStageStatus::Applied,
+                embedding_requests: vec![1],
+                timeouts: 0,
+                retries: 0,
                 expected_candidates: 2,
             }];
             let complete = complete_overlap(&stream, &observations, repetitions);

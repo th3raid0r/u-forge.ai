@@ -882,7 +882,7 @@ async fn run(config: &Config, connection: &Connection) -> Result<()> {
         .set_max_loaded_models(config.max_loaded_models, false)
         .await?;
     emit(
-        json!({"kind": "manifest", "schema": 4, "corpus": CORPUS_VERSION, "u_forge_core_version": env!("CARGO_PKG_VERSION"), "runtime": config.runtime_version, "hardware": config.hardware, "fabric": config.fabric, "power_profile": config.power_profile, "power_profile_probe_configured": config.power_profile_path.is_some(), "ac_online": config.ac_online, "temperature_band_c": config.temperature_band_c, "cooldown_secs": config.cooldown_secs, "repetitions": config.repetitions, "chunks": config.chunks, "backfill_batch_items": BATCH, "interactive_period_ms": config.interactive_period_ms, "meter_max_age_ms": config.meter_max_age_ms, "max_loaded_models": config.max_loaded_models, "models": config.embeddings, "concurrent": config.concurrent, "search": config.search }),
+        json!({"kind": "manifest", "schema": 5, "corpus": CORPUS_VERSION, "u_forge_core_version": env!("CARGO_PKG_VERSION"), "runtime": config.runtime_version, "hardware": config.hardware, "fabric": config.fabric, "power_profile": config.power_profile, "power_profile_probe_configured": config.power_profile_path.is_some(), "ac_online": config.ac_online, "temperature_band_c": config.temperature_band_c, "cooldown_secs": config.cooldown_secs, "repetitions": config.repetitions, "chunks": config.chunks, "backfill_batch_items": BATCH, "interactive_period_ms": config.interactive_period_ms, "meter_max_age_ms": config.meter_max_age_ms, "max_loaded_models": config.max_loaded_models, "models": config.embeddings, "concurrent": config.concurrent, "search": config.search }),
     );
     for class in ["cpu", "gpu", "npu"] {
         if !config
