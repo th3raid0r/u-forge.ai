@@ -210,9 +210,8 @@ impl SettingsView {
                 return Err(stale);
             }
             if preview
-                && ChatProfiles::from_catalog(catalog, &self.draft)
-                    .resolve(pair.active, &self.draft.chat)
-                    != self.chooser.profiles.resolve(pair.active, &self.draft.chat)
+                && ChatProfiles::from_catalog(catalog, &self.draft).preview(&self.draft.chat)
+                    != self.chooser.profiles.preview(&self.draft.chat)
             {
                 return Err(stale);
             }
@@ -346,7 +345,7 @@ impl SettingsView {
             );
         if chat.preferred_device == ChatDevice::Auto || chat.active_device_config().model.is_none()
         {
-            let selection = profiles.resolve(chat.mode(), chat);
+            let selection = profiles.preview(chat);
             let route = selection.profile.map_or_else(
                 || "Unavailable".to_owned(),
                 |p| format!("{} · {}", routing::route_label(p.class), p.model),

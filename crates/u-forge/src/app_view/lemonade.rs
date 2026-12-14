@@ -208,8 +208,9 @@ fn prepare_lemonade_chat(
     // Do not bind a queued cold turn to a downloaded fallback when its
     // preferred registration is eligible and about to be pulled.
     let acquiring = (connection.ownership() == LemonadeOwnership::Embedded)
-        .then(|| ChatProfiles::acquisition_target(catalog, app_config))
+        .then(|| profiles.configured_target())
         .flatten()
+        .cloned()
         .filter(|target| {
             catalog
                 .models

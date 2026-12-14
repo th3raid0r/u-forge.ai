@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use super::{ChatPhase, recommend_chat};
 use crate::{
     AppConfig, ChatConfig, ChatDevice,
-    config::BackendChat,
+    config::{AutoChat, BackendChat},
     lemonade::{
         BackendState, Capability, LemonadeServerCatalog, ModelSelector, SelectedModel,
         selector::is_gpu_backend,
@@ -67,6 +67,10 @@ pub struct ChatSelection<'a> {
 #[derive(Default)]
 pub struct ChatProfiles {
     choices: Vec<ChatProfile>,
+    // Prediction for the active profile at discovery time. Never insert a
+    // provisionable registration into the serving choices.
+    configured: Option<ChatProfile>,
+    managed: bool,
     inventory_failure: Option<&'static str>,
     flm_failure: Option<FlmFailure>,
     flm_downloads: BTreeMap<String, bool>,
@@ -207,23 +211,62 @@ impl ChatProfiles {
             .collect();
         let flm_failure = (!profiles.iter().any(|p| p.class == RouteClass::Npu))
             .then(|| FlmFailure::from_catalog(catalog, &flm_downloads));
-        Self {
+        let mut result = Self {
             choices: profiles,
+            configured: None,
+            managed: topology.ownership() == Some(crate::lemonade::LemonadeOwnership::Embedded),
             inventory_failure,
             flm_failure,
             flm_downloads,
-        }
+        };
+        result.configured = result.predict(catalog, config);
+        result
     }
 
-    /// Apply ordinary pin, mode and fallback ranking to *downloadable*
-    /// registrations. Never add these to the activation picker.
+    /// Predicted managed acquisition, not evidence of loading or admission.
+    pub fn configured_target(&self) -> Option<&ChatProfile> {
+        self.configured.as_ref()
+    }
+
+    /// Preview a draft without offering an uninstalled model for execution.
+    /// External services don't participate in automatic acquisition.
+    pub fn preview(&self, chat: &ChatConfig) -> ChatSelection<'_> {
+        let selection = self.resolve(chat.mode(), chat);
+        if self.managed
+            && let Some(target) = self.configured_target()
+            && selection.profile != Some(target)
+        {
+            return ChatSelection {
+                profile: Some(target),
+                reason: "May require a download or backend install.",
+            };
+        }
+        selection
+    }
+
+    /// Recompute after each management operation against the new inventory.
     pub fn acquisition_target(
         catalog: &LemonadeServerCatalog,
         config: &AppConfig,
     ) -> Option<ChatProfile> {
+        Self::from_catalog(catalog, config).configured
+    }
+
+    fn predict(&self, catalog: &LemonadeServerCatalog, config: &AppConfig) -> Option<ChatProfile> {
         let chat = &config.chat;
+        let intent = BackendChat::from(chat);
+        // Only unpinned Auto may trade a higher-ranked download or backend
+        // install for a route the ordinary activation picker already accepts.
+        if config.workload.auto_chat == AutoChat::PreferReady
+            && chat.preferred_device == ChatDevice::Auto
+            && intent.legacy_auto_pin().is_none()
+            && let Some(ready) = self.resolve(chat.mode(), chat).profile
+        {
+            return Some(ready.clone());
+        }
+
         let mut candidates = Self::provisionable(catalog, config);
-        if let Some(pin) = BackendChat::from(chat).legacy_auto_pin() {
+        if let Some(pin) = intent.legacy_auto_pin() {
             candidates.choices.retain(|p| p.model == pin);
         }
         candidates.resolve(chat.mode(), chat).profile.cloned()
