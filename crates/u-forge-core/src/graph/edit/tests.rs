@@ -54,6 +54,104 @@ fn commit(graph: &KnowledgeGraph, edit: &GraphEdit) -> Result<EditReceipt, EditE
 }
 
 #[test]
+fn mutation_receipt_and_facts_share_the_cancellation_boundary() -> anyhow::Result<()> {
+    let (dir, graph) = world()?;
+    let run = graph.begin_mutation_run(None, true)?;
+    let request = run.request(0, "create", "private value")?;
+    let edit = graph.begin_create(node("Service", "private value"));
+    let token = CancellationToken::new();
+    let interrupt = token.clone();
+    graph
+        .storage
+        .conn
+        .lock()
+        .update_hook(Some(move |action, _: &str, table: &str, _| {
+            if action == Action::SQLITE_INSERT && table == "mutation_receipts" {
+                interrupt.cancel();
+            }
+        }))?;
+    let mut events = graph.subscribe_changes();
+    assert!(matches!(
+        graph.commit_mutation(&request, &edit, &token),
+        Err(EditError::Cancelled(_))
+    ));
+    assert!(graph.lookup_mutation(&request)?.is_none());
+    assert!(graph.get_object(edit.node.id)?.is_none());
+    quiet(&mut events);
+    let token = CancellationToken::new();
+    let saved = graph.commit_mutation(&request, &edit, &token)?;
+    assert!(saved.publication.is_some());
+    events.try_recv()?;
+    let ticket =
+        || {
+            graph.storage.conn.lock().query_row(
+                "SELECT ticket FROM pending_import_index",
+                [],
+                |r| r.get::<_, Vec<u8>>(0),
+            )
+        };
+    let before = ticket()?;
+    let retry = graph.begin_create(node("Service", "private value"));
+    let replay = graph.commit_mutation(&request, &retry, &token)?;
+    assert!(replay.publication.is_none());
+    assert_eq!(saved.node, replay.node);
+    assert_eq!(before, ticket()?);
+    quiet(&mut events);
+    assert!(
+        !graph
+            .storage
+            .conn
+            .lock()
+            .prepare("SELECT 1 FROM mutation_receipts WHERE outcome LIKE '%private value%'")?
+            .exists([])?
+    );
+    drop(graph);
+    let graph = KnowledgeGraph::new(dir.path())?;
+    assert_eq!(graph.lookup_mutation(&request)?.unwrap().node, saved.node);
+    assert!(matches!(
+        graph.lookup_mutation(&run.request(0, "create", "changed")?),
+        Err(EditError::RequestConflict(_))
+    ));
+    assert!(
+        graph
+            .lookup_mutation(&run.request(1, "create", "private value")?)?
+            .is_none()
+    );
+    let (_other, successor) = world()?;
+    assert!(successor.commit_mutation(&request, &retry, &token).is_err());
+    assert!(successor.get_object(retry.node.id)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn mutation_checks_selection_and_unique_names_under_the_writer_lock() -> anyhow::Result<()> {
+    let (_dir, graph) = world()?;
+    let old = ownership(&graph)?;
+    let run = graph.begin_mutation_run(Some(old.to), true)?;
+    let mut request = run.request(0, "link", "Accounts")?;
+    request.expect_name("Accounts", old.to);
+    let mut edit = graph.begin_patch(old.from)?;
+    edit.edges.push(EdgeEdit::Put(old.clone()));
+    graph.add_object(node("Team", "Accounts"))?;
+    let token = CancellationToken::new();
+    assert!(
+        graph
+            .commit_mutation(&request, &edit, &token)
+            .unwrap_err()
+            .to_string()
+            .contains("uniquely")
+    );
+    let mut target = graph.begin_patch(old.to)?;
+    target.node.name = "Changed".into();
+    commit(&graph, &target)?;
+    assert!(
+        matches!(graph.commit_mutation(&request,&edit,&token),Err(EditError::NodeChanged(id)) if id == old.to)
+    );
+    assert!(graph.lookup_mutation(&request)?.is_none());
+    Ok(())
+}
+
+#[test]
 fn create_with_assigned_id_and_self_loop_publishes_once_then_noop_is_silent() -> anyhow::Result<()>
 {
     let (_dir, graph) = world()?;

@@ -46,7 +46,10 @@ pub use config::{
     RerankingConfig, StorageConfig, UiConfig, UserPaths,
 };
 pub use error::{EmbeddingDimensionMismatch, EmbeddingSpaceMismatch, UnidentifiedEmbeddingSpace};
-pub use graph::edit::{EdgeEdit, EdgeKey, EditError, EditReceipt, EditSnapshot, GraphEdit};
+pub use graph::edit::{
+    EdgeEdit, EdgeKey, EditError, EditReceipt, EditSnapshot, GraphEdit, MutationReceipt,
+    MutationRequest, MutationRun,
+};
 pub use graph::{
     DEFAULT_EMBEDDING_CONTEXT_TOKENS, EMBEDDING_DIMENSIONS, GraphStats,
     HIGH_QUALITY_EMBEDDING_DIMENSIONS, KnowledgeGraphStorage, MAX_CHUNK_TOKENS,
