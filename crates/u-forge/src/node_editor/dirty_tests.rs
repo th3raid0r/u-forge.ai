@@ -45,7 +45,7 @@ fn open_bound_service(
     cx.update(UiTheme::init);
     let (panel, cx) = cx.add_window_view(|_, cx| {
         let selection = cx.new(|_| SelectionModel::new(snapshot.clone()));
-        let mut panel = NodeEditorPanel::new(snapshot, selection, graph, schemas, cx);
+        let mut panel = NodeEditorPanel::new(snapshot, selection, graph, cx);
         panel.open_or_focus_tab(id, cx);
         panel
     });
@@ -69,8 +69,8 @@ fn save_and_reopen(
         panel.close_tab(0, cx);
         panel.open_or_focus_tab(id, cx);
         let tab = &panel.tabs[0];
-        assert_eq!(tab.original.schema_name.as_deref(), Some("archive"));
-        assert_eq!(tab.original.properties, expected);
+        assert_eq!(tab.baseline.node.schema_name.as_deref(), Some("archive"));
+        assert_eq!(tab.baseline.node.properties, expected);
         assert!(!tab.dirty);
     });
     cx.run_until_parked();
@@ -128,7 +128,8 @@ fn empty_legacy_controls_stay_clean_after_reverting_edits() {
     let temp = TempDir::new().unwrap();
     let graph = KnowledgeGraph::new(temp.path()).unwrap();
     let original = ObjectMetadata::new("Service".into(), "Search".into());
-    let mut tab = EditorTab::from_metadata(original, false, graph.ontology());
+    graph.add_object(original.clone()).unwrap();
+    let mut tab = EditorTab::from_edit(graph.begin_patch(original.id).unwrap());
     tab.recompute_dirty();
     assert!(!tab.dirty);
     for (key, value, empty) in [

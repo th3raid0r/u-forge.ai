@@ -11,7 +11,8 @@ use gpui::{
 };
 use parking_lot::RwLock;
 use u_forge_core::{
-    EdgeType, KnowledgeGraph, ObjectId, ObjectMetadata, PropertyType, SchemaManager,
+    Edge, EdgeEdit, EditError, EditReceipt, GraphEdit, KnowledgeGraph, ObjectId, ObjectMetadata,
+    PropertyType, queue::CancellationToken,
 };
 use u_forge_graph_view::GraphSnapshot;
 
@@ -65,8 +66,6 @@ impl EditorSaveFailure {
 pub(crate) struct EditorSaveResult {
     pub(crate) saved: usize,
     pub(crate) saved_ids: Vec<ObjectId>,
-    pub(crate) discarded_ids: Vec<ObjectId>,
-    pub(crate) skipped_edges: usize,
     failures: Vec<EditorSaveFailure>,
 }
 
@@ -76,16 +75,15 @@ impl EditorSaveResult {
     }
 
     pub(crate) fn user_diagnostic(&self) -> Option<String> {
-        let first = self.failures.first()?;
-        if self.failures.len() == 1 {
-            Some(first.user_message())
-        } else {
-            Some(format!(
-                "Could not save {} nodes. First failure: {}",
-                self.failures.len(),
-                first.user_message()
-            ))
+        if self.saved == 0 && !self.has_failures() {
+            return None;
         }
+        let mut summary = format!("{} saved · {} unsaved", self.saved, self.failures.len());
+        for failure in &self.failures {
+            summary.push_str(" · ");
+            summary.push_str(&failure.user_message());
+        }
+        Some(summary)
     }
 }
 
@@ -137,7 +135,6 @@ pub(crate) struct NodeEditorPanel {
     #[allow(dead_code)]
     pub(crate) snapshot: Arc<RwLock<GraphSnapshot>>,
     pub(crate) graph: Arc<KnowledgeGraph>,
-    schema_mgr: Arc<SchemaManager>,
     /// Open dropdown field key (for enum fields).
     pub(crate) dropdown_open: Option<String>,
     /// Measured panel size in pixels, updated each frame via canvas measurement.
@@ -160,7 +157,6 @@ impl NodeEditorPanel {
         snapshot: Arc<RwLock<GraphSnapshot>>,
         selection: Entity<SelectionModel>,
         graph: Arc<KnowledgeGraph>,
-        schema_mgr: Arc<SchemaManager>,
         cx: &mut Context<Self>,
     ) -> Self {
         let sub = cx.observe(&selection, |this: &mut Self, sel, cx| {
@@ -181,7 +177,6 @@ impl NodeEditorPanel {
             selection,
             snapshot,
             graph,
-            schema_mgr,
             dropdown_open: None,
             panel_size: gpui::Size {
                 width: gpui::px(900.0),
@@ -205,41 +200,33 @@ impl NodeEditorPanel {
             return;
         }
 
-        // Load the node from DB.
-        let meta = match self.graph.get_object(node_id) {
-            Ok(Some(m)) => m,
-            _ => return,
-        };
-
-        self.open_tab_for_metadata(meta, false, cx);
+        match self.graph.begin_patch(node_id) {
+            Ok(edit) => self.open_edit(edit, cx),
+            Err(error) => tracing::warn!(%node_id, %error, "Cannot open Details"),
+        }
     }
 
     pub(crate) fn open_new_draft(&mut self, meta: ObjectMetadata, cx: &mut Context<Self>) {
-        self.open_tab_for_metadata(meta, true, cx);
+        self.open_edit(self.graph.begin_create(meta), cx);
     }
 
-    /// Shared logic for opening a tab from `ObjectMetadata`.
-    fn open_tab_for_metadata(
-        &mut self,
-        meta: ObjectMetadata,
-        is_new: bool,
+    fn make_tab(
+        edit: GraphEdit,
+        name_map: &HashMap<ObjectId, String>,
         cx: &mut Context<Self>,
-    ) {
-        self.tab_context_menu = None;
-        let node_id = meta.id;
-
-        let mut new_tab = EditorTab::from_metadata(meta, is_new, self.schema_mgr.ontology());
-
-        // ── Load edges incident on this node ──────────────────────────────
-        let db_edges = self.graph.get_relationships(node_id).unwrap_or_default();
-
-        // Build a name-lookup map from all objects so we can resolve display
-        // names for edge endpoints without per-edge DB queries.
-        let name_map = self.build_node_name_map();
+    ) -> EditorTab {
+        let mut new_tab = EditorTab::from_edit(edit);
+        let mut db_edges: Vec<_> = new_tab
+            .baseline
+            .original()
+            .into_iter()
+            .flat_map(|snapshot| snapshot.edges().values())
+            .collect();
+        db_edges.sort_by_key(|edge| edge.created_at);
 
         let edited_edges: Vec<EditableEdge> = db_edges
             .iter()
-            .map(|e| EditableEdge::from_edge(e, &name_map))
+            .map(|e| EditableEdge::from_edge(e, name_map))
             .collect();
 
         // Create text field entities for edge type strings.
@@ -302,8 +289,14 @@ impl NodeEditorPanel {
         }
 
         new_tab.edited_edges = edited_edges;
-        new_tab.original_edges = db_edges;
         new_tab.edge_type_entities = edge_type_entities;
+
+        new_tab
+    }
+
+    fn open_edit(&mut self, edit: GraphEdit, cx: &mut Context<Self>) {
+        self.tab_context_menu = None;
+        let new_tab = Self::make_tab(edit, &self.build_node_name_map(), cx);
 
         // Replace the first unpinned non-dirty tab, or append.
         if let Some(idx) = self.tabs.iter().position(|t| !t.pinned && !t.dirty) {
@@ -386,223 +379,93 @@ impl NodeEditorPanel {
         }
     }
 
-    /// Remove stale edge references to a deleted node from all open tabs.
-    ///
-    /// After a node is deleted, any edge rows in other tabs that reference the
-    /// deleted node become invalid.  This method removes those edge rows,
-    /// refreshes `original_edges` from the DB, and recomputes dirty state.
-    pub(crate) fn remove_stale_edge_refs(&mut self, deleted_id: ObjectId) {
-        self.edge_node_dropdown = None;
-
+    /// A cascade can refresh clean previews, but never rebase a dirty draft.
+    pub(crate) fn remove_stale_edge_refs(&mut self, deleted_id: ObjectId, cx: &mut Context<Self>) {
+        let names = self.build_node_name_map();
         for tab in &mut self.tabs {
-            // Find indices of edited_edges that reference the deleted node.
-            let stale: Vec<usize> = tab
-                .edited_edges
-                .iter()
-                .enumerate()
-                .filter(|(_, e)| e.from == Some(deleted_id) || e.to == Some(deleted_id))
-                .map(|(i, _)| i)
-                .collect();
-
-            if stale.is_empty() {
-                continue;
+            if !tab.dirty
+                && tab
+                    .edited_edges
+                    .iter()
+                    .any(|e| e.from == Some(deleted_id) || e.to == Some(deleted_id))
+                && let Ok(edit) = self.graph.begin_patch(tab.node_id)
+            {
+                tab.refresh(edit, &names, cx);
             }
-
-            // Remove in reverse order so indices stay valid.
-            for &i in stale.iter().rev() {
-                tab.edited_edges.remove(i);
-                if i < tab.edge_type_entities.len() {
-                    tab.edge_type_entities.remove(i);
-                }
-            }
-
-            // Refresh original_edges from DB.
-            tab.original_edges = self
-                .graph
-                .get_relationships(tab.node_id)
-                .unwrap_or_default();
-
-            tab.recompute_dirty();
         }
+        self.edge_node_dropdown = None;
+        self.rebuild_field_subscriptions(cx);
     }
 
-    // ── Save ──────────────────────────────────────────────────────────────
-
-    /// Collect dirty tabs and save them to the DB.
-    ///
-    /// The result includes persisted/discarded IDs, incomplete edges, and
-    /// actionable validation or persistence failures for AppView presentation.
     pub(crate) fn save_dirty_tabs(&mut self, cx: &mut Context<Self>) -> EditorSaveResult {
         self.save_tabs(None, cx)
     }
 
     pub(crate) fn save_active_tab(&mut self, cx: &mut Context<Self>) -> EditorSaveResult {
-        let active = self.active_tab;
-        self.save_tabs(active, cx)
+        self.active_tab
+            .map_or_else(EditorSaveResult::default, |index| self.save_tab(index, cx))
     }
 
     pub(crate) fn save_tab(&mut self, index: usize, cx: &mut Context<Self>) -> EditorSaveResult {
         self.save_tabs(Some(index), cx)
     }
 
+    pub(crate) fn save_and_close_tab(
+        &mut self,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> EditorSaveResult {
+        let result = self.save_tab(index, cx);
+        if !result.has_failures() && self.tabs.get(index).is_some_and(|tab| !tab.dirty) {
+            self.close_tab(index, cx);
+        }
+        result
+    }
+
     fn save_tabs(&mut self, target: Option<usize>, cx: &mut Context<Self>) -> EditorSaveResult {
         let mut result = EditorSaveResult::default();
 
-        // First pass: identify empty-new tabs to discard.
-        let mut discard_indices = Vec::new();
-        for (i, tab) in self.tabs.iter().enumerate() {
-            if target.is_none_or(|target| target == i) && tab.is_new && tab.name.trim().is_empty() {
-                discard_indices.push(i);
-                result.discarded_ids.push(tab.node_id);
-            }
-        }
-        // Empty drafts have never reached storage; removing their tabs is enough.
-        for &idx in discard_indices.iter().rev() {
-            self.tab_context_menu = None;
-            self.tabs.remove(idx);
-            self.active_tab = match self.active_tab {
-                _ if self.tabs.is_empty() => None,
-                Some(active) if active == idx => Some(idx.min(self.tabs.len() - 1)),
-                Some(active) if active > idx => Some(active - 1),
-                active => active,
-            };
-        }
-        let target = if target.is_some() && !discard_indices.is_empty() {
-            Some(usize::MAX)
-        } else {
-            target
-        };
-        self.reveal_active_tab();
-
-        // Second pass: persist dirty tabs.
+        let mut names = None;
         for (index, tab) in self.tabs.iter_mut().enumerate() {
             if !tab.dirty || target.is_some_and(|target| target != index) {
                 continue;
             }
-            let meta = match persist_editor_values(
+            match persist_editor_values(
                 &self.graph,
-                &tab.ontology,
-                &tab.original,
+                &tab.baseline,
                 &tab.edited_values,
-                tab.is_new,
+                &tab.edited_edges,
             ) {
-                Ok(meta) => meta,
-                Err(failure) => {
-                    tracing::warn!(
-                        node_id = %failure.node_id,
-                        node_name = failure.node_name,
-                        stage = failure.stage.label(),
-                        error = failure.message,
-                        "Node save failed"
-                    );
-                    result.failures.push(failure);
-                    continue;
+                Ok(receipt) => {
+                    result.saved_ids.push(tab.node_id);
+                    result.saved += 1;
+                    let names = names.get_or_insert_with(|| {
+                        self.snapshot
+                            .read()
+                            .nodes
+                            .iter()
+                            .map(|n| (n.id, n.name.clone()))
+                            .collect::<HashMap<_, _>>()
+                    });
+                    names.insert(tab.node_id, receipt.committed.node().name.clone());
+                    tab.refresh(receipt.committed.patch(), names, cx);
+                    if self.active_tab == Some(index) {
+                        self.edge_node_dropdown = None;
+                    }
                 }
-            };
-
-            // ── Save edge changes ─────────────────────────────────────────
-            result.skipped_edges += Self::save_edges_for_tab(&self.graph, tab);
-
-            result.saved_ids.push(tab.node_id);
-            tab.original = meta;
-            tab.dirty = false;
-            tab.is_new = false;
-
-            // Refresh original_edges so subsequent dirty checks are correct.
-            tab.original_edges = self
-                .graph
-                .get_relationships(tab.node_id)
-                .unwrap_or_default();
-
-            result.saved += 1;
+                Err(failure) => {
+                    tab.save_error = Some(failure.message.clone());
+                    result.failures.push(failure);
+                }
+            }
         }
         cx.notify();
         self.rebuild_field_subscriptions(cx);
         result
     }
 
-    /// Persist edge changes for a single tab: delete removed edges and add new ones.
-    ///
-    /// Returns the number of edges that were skipped because one or both endpoints
-    /// were still `None` (incomplete edges left by the user before saving).
-    ///
-    /// Takes `graph` explicitly (rather than `&self`) so this can be called
-    /// while iterating over `&mut self.tabs` without a borrow conflict.
-    fn save_edges_for_tab(graph: &KnowledgeGraph, tab: &EditorTab) -> usize {
-        // Build sets of (from, to, type) triples for comparison.
-        let orig_set: Vec<(ObjectId, ObjectId, String)> = tab
-            .original_edges
-            .iter()
-            .map(|e| (e.from, e.to, e.edge_type.as_str().to_string()))
-            .collect();
-
-        let incomplete_count = tab.edited_edges.iter().filter(|e| !e.is_complete()).count();
-
-        let edited_set: Vec<(ObjectId, ObjectId, String)> = tab
-            .edited_edges
-            .iter()
-            .filter(|e| e.is_complete())
-            .map(|e| {
-                let (Some(from), Some(to)) = (e.from, e.to) else {
-                    unreachable!("is_complete() guarantees both endpoints are Some")
-                };
-                (from, to, e.edge_type.trim().to_string())
-            })
-            .collect();
-
-        // Delete edges that were in original but not in edited.
-        for (from, to, et) in &orig_set {
-            if !edited_set
-                .iter()
-                .any(|(f, t, e)| f == from && t == to && e == et)
-            {
-                let _ = graph.delete_edge(*from, *to, et);
-            }
-        }
-
-        // Add edges that are in edited but not in original.
-        for (from, to, et) in &edited_set {
-            if !orig_set
-                .iter()
-                .any(|(f, t, e)| f == from && t == to && e == et)
-            {
-                let _ = graph.connect_objects(*from, *to, EdgeType::new(et.clone()));
-            }
-        }
-
-        incomplete_count
-    }
-
-    /// Return true if any tab has unsaved changes.
     pub(crate) fn has_dirty_tabs(&self) -> bool {
         self.tabs.iter().any(|t| t.dirty)
-    }
-
-    pub(crate) fn incomplete_relationship_count(&self) -> usize {
-        self.incomplete_relationship_count_for(None)
-    }
-
-    pub(crate) fn active_incomplete_relationship_count(&self) -> usize {
-        self.active_tab.map_or(0, |active| {
-            self.incomplete_relationship_count_for(Some(active))
-        })
-    }
-
-    pub(crate) fn incomplete_relationship_count_at(&self, index: usize) -> usize {
-        self.incomplete_relationship_count_for(Some(index))
-    }
-
-    fn incomplete_relationship_count_for(&self, target: Option<usize>) -> usize {
-        self.tabs
-            .iter()
-            .enumerate()
-            .filter(|(index, _tab)| target.is_none_or(|target| target == *index))
-            .filter(|(_index, tab)| tab.dirty)
-            .flat_map(|(_index, tab)| &tab.edited_edges)
-            .filter(|edge| {
-                edge.from.is_none() || edge.to.is_none() || edge.edge_type.trim().is_empty()
-            })
-            .count()
     }
 
     // ── Array inline add ──────────────────────────────────────────────────
@@ -857,36 +720,108 @@ impl NodeEditorPanel {
     }
 }
 
+impl EditorTab {
+    fn refresh(
+        &mut self,
+        edit: GraphEdit,
+        names: &HashMap<ObjectId, String>,
+        cx: &mut Context<NodeEditorPanel>,
+    ) {
+        let mut fresh = NodeEditorPanel::make_tab(edit, names, cx);
+        fresh.pinned = self.pinned;
+        fresh.active_subtab = self.active_subtab;
+        fresh.current_page = self.current_page;
+        *self = fresh;
+    }
+}
+
 fn persist_editor_values(
     graph: &KnowledgeGraph,
-    ontology: &u_forge_core::EffectiveOntology,
-    original: &ObjectMetadata,
+    baseline: &GraphEdit,
     edited_values: &HashMap<String, serde_json::Value>,
-    is_new: bool,
-) -> Result<ObjectMetadata, EditorSaveFailure> {
-    let mut metadata = original.clone();
+    rows: &[EditableEdge],
+) -> Result<EditReceipt, EditorSaveFailure> {
+    let mut edit = baseline.clone();
+    let metadata = &mut edit.node;
     metadata.name = edited_values
         .get("name")
         .and_then(|value| value.as_str())
         .unwrap_or(&metadata.name)
         .to_string();
 
-    // Rebuild properties from edited values. `name` remains top-level, while
-    // every schema property (including description/tags) stays in the JSON map.
-    let mut properties = serde_json::Map::new();
+    let invalid = |message| EditorSaveFailure {
+        node_id: metadata.id,
+        node_name: metadata.name.clone(),
+        stage: EditorSaveFailureStage::SchemaValidation,
+        message,
+    };
+    let mut problems = Vec::new();
+    if metadata.name.trim().is_empty() {
+        problems.push("Enter a name".to_string());
+    }
+    let original = baseline.original().map(|s| s.edges());
+    let mut seen = std::collections::HashSet::new();
+    for (index, row) in rows.iter().enumerate() {
+        let number = index + 1;
+        let Some(key) = row.key() else {
+            let mut missing = Vec::new();
+            if row.from.is_none() {
+                missing.push("source");
+            }
+            if row.edge_type.trim().is_empty() {
+                missing.push("type");
+            }
+            if row.to.is_none() {
+                missing.push("target");
+            }
+            problems.push(format!(
+                "Relationship {number}: fill in {} or remove the row",
+                missing.join(", ")
+            ));
+            continue;
+        };
+        if !seen.insert(key.clone()) {
+            problems.push(format!(
+                "Relationship {number}: change or remove the duplicate row"
+            ));
+        } else if key.from != metadata.id && key.to != metadata.id {
+            problems.push(format!(
+                "Relationship {number}: select this item as source or target"
+            ));
+        } else if !original.is_some_and(|edges| edges.contains_key(&key)) {
+            edit.edges
+                .push(EdgeEdit::Put(Edge::new(key.from, key.to, key.edge_type)));
+        }
+    }
+    if !problems.is_empty() {
+        return Err(invalid(problems.join("; ")));
+    }
+    if let Some(edges) = original {
+        edit.edges.extend(
+            edges
+                .keys()
+                .filter(|key| !seen.contains(*key))
+                .cloned()
+                .map(EdgeEdit::Remove),
+        );
+    }
+
+    // Preserve authored properties not represented by a control.
+    let mut properties = metadata.properties.as_object().cloned().unwrap_or_default();
     for (key, value) in edited_values {
         if key == "name" {
             continue;
         }
         if key == "description" && value.as_str().is_some_and(str::is_empty) {
+            if properties.get(key).is_some_and(|old| old != value) {
+                properties.remove(key);
+            }
             continue;
         }
         properties.insert(key.clone(), value.clone());
     }
 
-    // Normalize against the same revision that supplied the visible fields.
-    // The graph still enforces its active definition before persistence.
-    let issues = ontology.preflight_properties(
+    let issues = baseline.ontology().preflight_properties(
         &metadata.object_type,
         metadata.schema_name.as_deref(),
         &mut properties,
@@ -894,7 +829,7 @@ fn persist_editor_values(
     if !issues.is_empty() {
         return Err(EditorSaveFailure {
             node_id: metadata.id,
-            node_name: metadata.name,
+            node_name: metadata.name.clone(),
             stage: EditorSaveFailureStage::SchemaValidation,
             message: issues
                 .iter()
@@ -905,19 +840,27 @@ fn persist_editor_values(
     }
     metadata.properties = serde_json::Value::Object(properties);
 
-    let persist_result = if is_new {
-        graph.add_object(metadata.clone()).map(|_| ())
-    } else {
-        graph.update_object(metadata.clone())
-    };
-    persist_result.map_err(|error| EditorSaveFailure {
-        node_id: metadata.id,
-        node_name: metadata.name.clone(),
-        stage: EditorSaveFailureStage::Persistence,
-        message: format!("{error:#}"),
-    })?;
-
-    Ok(metadata)
+    graph
+        .commit_edit(&edit, &CancellationToken::new())
+        .map_err(|error| {
+            let action = match &error {
+                EditError::NodeChanged(_)
+                | EditError::EdgeChanged(_)
+                | EditError::Deleted(_)
+                | EditError::AlreadyExists(_) => {
+                    "Copy your changes, then discard and reopen to reconcile"
+                }
+                EditError::Database(_) | EditError::Storage(_) => "Check storage and retry",
+                EditError::MissingEndpoint(_) => "Choose an existing endpoint or remove the row",
+                _ => "Correct the draft and retry",
+            };
+            EditorSaveFailure {
+                node_id: edit.node.id,
+                node_name: edit.node.name.clone(),
+                stage: EditorSaveFailureStage::Persistence,
+                message: format!("{action}: {error:#}"),
+            }
+        })
 }
 
 impl Focusable for NodeEditorPanel {
@@ -1017,30 +960,17 @@ mod tests {
             .with_schema("imported_schemas".into())
             .with_json_property("quantity".into(), serde_json::json!("1"));
         graph.add_object(original.clone()).unwrap();
-        let mut tab = super::EditorTab::from_metadata(original, false, graph.ontology());
+        let mut tab = super::EditorTab::from_edit(graph.begin_patch(original.id).unwrap());
         assert!(!tab.edited_values.contains_key("tags"));
         tab.edited_values
             .insert("quantity".into(), serde_json::json!("42"));
-        persist_editor_values(
-            &graph,
-            &tab.ontology,
-            &tab.original,
-            &tab.edited_values,
-            false,
-        )
-        .unwrap();
+        persist_editor_values(&graph, &tab.baseline, &tab.edited_values, &[]).unwrap();
         let stored = graph.get_object(tab.node_id).unwrap().unwrap();
         assert_eq!(stored.properties, serde_json::json!({"quantity":"42"}));
         tab.edited_values
             .insert("quantity".into(), serde_json::json!(42));
-        let error = persist_editor_values(
-            &graph,
-            &tab.ontology,
-            &tab.original,
-            &tab.edited_values,
-            false,
-        )
-        .unwrap_err();
+        let error =
+            persist_editor_values(&graph, &tab.baseline, &tab.edited_values, &[]).unwrap_err();
         assert!(
             error
                 .message
@@ -1068,10 +998,11 @@ mod tests {
         ]);
 
         let persisted =
-            persist_editor_values(&graph, &graph.ontology(), &original, &edited, true).unwrap();
+            persist_editor_values(&graph, &graph.begin_create(original.clone()), &edited, &[])
+                .unwrap();
 
         assert_eq!(
-            persisted.get_json_property("level"),
+            persisted.committed.node().get_json_property("level"),
             Some(&serde_json::json!(3.0))
         );
         assert!(graph.get_object(original.id).unwrap().is_some());
@@ -1087,7 +1018,8 @@ mod tests {
         )]);
 
         let failure =
-            persist_editor_values(&graph, &graph.ontology(), &original, &edited, true).unwrap_err();
+            persist_editor_values(&graph, &graph.begin_create(original.clone()), &edited, &[])
+                .unwrap_err();
 
         assert_eq!(failure.stage, EditorSaveFailureStage::SchemaValidation);
         assert!(
@@ -1109,10 +1041,8 @@ mod tests {
                 .with_required_property("duration".into()),
         );
         graph.get_schema_manager().save_schema(&archive).unwrap();
-        let draft = super::EditorTab::from_metadata(
-            ObjectMetadata::new("spell".into(), "New".into()),
-            true,
-            graph.ontology(),
+        let draft = super::EditorTab::from_edit(
+            graph.begin_create(ObjectMetadata::new("spell".into(), "New".into())),
         );
         assert!(
             draft
@@ -1124,7 +1054,7 @@ mod tests {
             .with_schema("archive".into())
             .with_json_property("duration".into(), serde_json::json!(1));
         graph.add_object(original.clone()).unwrap();
-        let mut tab = super::EditorTab::from_metadata(original, false, graph.ontology());
+        let mut tab = super::EditorTab::from_edit(graph.begin_patch(original.id).unwrap());
         let fields = tab.field_specs();
         assert!(fields.iter().any(|s| s.key == "duration"
             && s.required
@@ -1136,14 +1066,7 @@ mod tests {
         );
         tab.edited_values
             .insert("duration".into(), serde_json::json!("8"));
-        persist_editor_values(
-            &graph,
-            &tab.ontology,
-            &tab.original,
-            &tab.edited_values,
-            false,
-        )
-        .unwrap();
+        persist_editor_values(&graph, &tab.baseline, &tab.edited_values, &[]).unwrap();
         let stored = graph.get_object(tab.node_id).unwrap().unwrap();
         assert_eq!(stored.schema_name.as_deref(), Some("archive"));
         assert_eq!(stored.properties, serde_json::json!({"duration":8.0}));
@@ -1167,7 +1090,8 @@ mod tests {
         ]);
 
         let failure =
-            persist_editor_values(&graph, &graph.ontology(), &original, &edited, true).unwrap_err();
+            persist_editor_values(&graph, &graph.begin_create(original.clone()), &edited, &[])
+                .unwrap_err();
 
         assert_eq!(failure.stage, EditorSaveFailureStage::SchemaValidation);
         assert!(failure.message.contains("unknown object type 'spell'"));
@@ -1182,7 +1106,8 @@ mod tests {
         let original = ObjectMetadata::new("spell".into(), "Valid".into());
         let edited = HashMap::from([("level".into(), serde_json::json!(3))]);
         let failure =
-            persist_editor_values(&graph, &graph.ontology(), &original, &edited, true).unwrap_err();
+            persist_editor_values(&graph, &graph.begin_create(original.clone()), &edited, &[])
+                .unwrap_err();
         assert_eq!(failure.stage, EditorSaveFailureStage::Persistence);
         assert!(
             failure.message.contains("rejected by fixture"),
@@ -1217,7 +1142,7 @@ mod tests {
         assert_eq!(
             result.user_diagnostic().as_deref(),
             Some(
-                "Could not save 2 nodes. First failure: Could not save \"First\" during schema validation: required property 'role' is missing"
+                "0 saved · 2 unsaved · Could not save \"First\" during schema validation: required property 'role' is missing · Could not save \"Second\" during persistence: database is read-only"
             )
         );
     }

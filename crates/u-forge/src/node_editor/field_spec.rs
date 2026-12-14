@@ -1,8 +1,7 @@
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use gpui::Entity;
-use u_forge_core::{Edge, EffectiveOntology, ObjectId, ObjectMetadata, PropertyType};
+use u_forge_core::{Edge, EdgeKey, GraphEdit, ObjectId, PropertyType};
 
 use crate::text_field::TextFieldView;
 
@@ -135,10 +134,16 @@ impl EditableEdge {
         }
     }
 
-    /// Return `true` when both endpoints are set and the edge type is non-empty
-    /// — i.e. the edge is complete enough to persist.
-    pub(crate) fn is_complete(&self) -> bool {
-        self.from.is_some() && self.to.is_some() && !self.edge_type.trim().is_empty()
+    pub(super) fn key(&self) -> Option<EdgeKey> {
+        let label = self.edge_type.trim();
+        if label.is_empty() {
+            return None;
+        }
+        Some(EdgeKey {
+            from: self.from?,
+            to: self.to?,
+            edge_type: u_forge_core::EdgeType::new(label),
+        })
     }
 }
 
@@ -151,9 +156,9 @@ pub(crate) struct EditorTab {
     #[allow(dead_code)]
     pub(crate) object_type: String,
     pub(crate) pinned: bool,
-    pub(crate) original: ObjectMetadata,
+    pub(super) baseline: GraphEdit,
+    pub(super) save_error: Option<String>,
     pub(crate) edited_values: HashMap<String, serde_json::Value>,
-    pub(super) ontology: Arc<EffectiveOntology>,
     pub(crate) dirty: bool,
     pub(crate) current_page: usize,
     /// Text field entities for the form — keyed by field name.
@@ -162,29 +167,19 @@ pub(crate) struct EditorTab {
     // ── Edge editing state ────────────────────────────────────────────────
     /// The edges as currently edited by the user (may contain incomplete rows).
     pub(crate) edited_edges: Vec<EditableEdge>,
-    /// The edges as they were when the tab was opened — used for dirty tracking.
-    pub(crate) original_edges: Vec<Edge>,
     /// Text field entities for each edge's type string, indexed in parallel
     /// with `edited_edges`.
     pub(crate) edge_type_entities: Vec<Entity<TextFieldView>>,
-
-    // ── New-node lifecycle ────────────────────────────────────────────────
-    /// `true` when this tab was created via the node-panel "+" button and has
-    /// not yet been saved with a non-empty name.  On save, tabs that are still
-    /// `is_new` **and** have an empty name are discarded and the DB record is
-    /// deleted.
-    pub(crate) is_new: bool,
 
     /// Which sub-tab (Properties or Edges) is currently visible.
     pub(crate) active_subtab: SubTab,
 }
 
 impl EditorTab {
-    pub(super) fn from_metadata(
-        meta: ObjectMetadata,
-        is_new: bool,
-        ontology: Arc<EffectiveOntology>,
-    ) -> Self {
+    pub(super) fn from_edit(baseline: GraphEdit) -> Self {
+        let meta = &baseline.node;
+        let is_new = baseline.original().is_none();
+        let ontology = baseline.ontology();
         let mut edited_values =
             HashMap::from([("name".into(), serde_json::Value::String(meta.name.clone()))]);
         if let Some(properties) = meta.properties.as_object() {
@@ -215,16 +210,14 @@ impl EditorTab {
             name: meta.name.clone(),
             object_type: meta.object_type.clone(),
             pinned: is_new,
-            original: meta,
+            baseline,
             edited_values,
-            ontology,
+            save_error: None,
             dirty: is_new,
             current_page: 0,
             field_entities: HashMap::new(),
             edited_edges: Vec::new(),
-            original_edges: Vec::new(),
             edge_type_entities: Vec::new(),
-            is_new,
             active_subtab: SubTab::default(),
         }
     }
@@ -242,10 +235,10 @@ impl EditorTab {
             field_kind: PropertyType::String,
         });
 
-        let selected = self.ontology.object(
-            &self.original.object_type,
-            self.original.schema_name.as_deref(),
-        );
+        let selected = self
+            .baseline
+            .ontology()
+            .object(&self.object_type, self.baseline.node.schema_name.as_deref());
         let schema = selected.map(|s| s.definition);
         // Keep the conventional order without inventing fields or overriding
         // the selected definition's type or requiredness. Preserve extra
@@ -299,7 +292,8 @@ impl EditorTab {
     /// Recompute the dirty flag by comparing edited_values and edited_edges
     /// against their original counterparts.
     pub(crate) fn recompute_dirty(&mut self) {
-        let orig = &self.original;
+        self.save_error = None;
+        let orig = &self.baseline.node;
         let vals = &self.edited_values;
 
         // ── Property dirty checks ─────────────────────────────────────────
@@ -321,65 +315,46 @@ impl EditorTab {
                 .any(|(key, original)| !vals.contains_key(key) && !is_empty_control(key, original))
         });
 
-        self.dirty =
-            self.is_new || name_changed || props_changed || props_removed || self.are_edges_dirty();
+        self.dirty = self.baseline.original().is_none()
+            || name_changed
+            || props_changed
+            || props_removed
+            || self.are_edges_dirty();
         if self.dirty {
             self.pinned = true;
         }
     }
 
-    /// Compare `edited_edges` against `original_edges` to decide if edges
-    /// have been modified.
-    ///
     fn are_edges_dirty(&self) -> bool {
-        relationships_are_dirty(&self.edited_edges, &self.original_edges)
-    }
-}
-
-fn relationships_are_dirty(edited_edges: &[EditableEdge], original_edges: &[Edge]) -> bool {
-    // An unfinished row is user work, not a disposable placeholder. Marking it
-    // dirty pins a preview tab and lets the save path explain what is missing.
-    if edited_edges.iter().any(|edge| !edge.is_complete()) {
-        return true;
-    }
-
-    // Collect the set of complete edited edges as (from, to, type) tuples.
-    let edited_set: Vec<(ObjectId, ObjectId, &str)> = edited_edges
-        .iter()
-        .map(|e| (e.from.unwrap(), e.to.unwrap(), e.edge_type.trim()))
-        .collect();
-
-    let orig_set: Vec<(ObjectId, ObjectId, &str)> = original_edges
-        .iter()
-        .map(|e| (e.from, e.to, e.edge_type.as_str()))
-        .collect();
-
-    if edited_set.len() != orig_set.len() {
-        return true;
-    }
-
-    // Order-independent comparison: every original edge must appear in
-    // edited and vice-versa.
-    for triple in &orig_set {
-        if !edited_set.contains(triple) {
+        let Some(snapshot) = self.baseline.original() else {
             return true;
-        }
+        };
+        let keys: std::collections::HashSet<_> = self
+            .edited_edges
+            .iter()
+            .filter_map(EditableEdge::key)
+            .collect();
+        keys.len() != self.edited_edges.len()
+            || keys.len() != snapshot.edges().len()
+            || keys.iter().any(|key| !snapshot.edges().contains_key(key))
     }
-    for triple in &edited_set {
-        if !orig_set.contains(triple) {
-            return true;
-        }
-    }
-
-    false
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{EditableEdge, relationships_are_dirty};
+    use super::{EditableEdge, EditorTab};
+    use u_forge_core::{KnowledgeGraph, ObjectMetadata};
 
     #[test]
     fn unfinished_relationships_are_dirty_even_before_other_edits() {
-        assert!(relationships_are_dirty(&[EditableEdge::empty()], &[]));
+        let temp = tempfile::tempdir().unwrap();
+        let graph = KnowledgeGraph::new(temp.path()).unwrap();
+        let id = graph
+            .add_object(ObjectMetadata::new("Service".into(), "Store".into()))
+            .unwrap();
+        let mut tab = EditorTab::from_edit(graph.begin_patch(id).unwrap());
+        tab.edited_edges.push(EditableEdge::empty());
+        tab.recompute_dirty();
+        assert!(tab.dirty && tab.pinned);
     }
 }
