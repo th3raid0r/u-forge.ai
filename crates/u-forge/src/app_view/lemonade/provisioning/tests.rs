@@ -12,7 +12,77 @@ struct GgufSetup {
     vulkan: Option<&'static str>,
 }
 
+const STANDARD: &str = "ggml-org/embeddinggemma-300M-GGUF";
+const HQ: &str = "Qwen3-Embedding-8B-GGUF";
+const RERANK: &str = "bge-reranker-v2-m3-GGUF";
+
+#[derive(Default)]
+struct Retrieval {
+    cached: Vec<String>,
+    fail: bool,
+    gpu: bool,
+    routed: bool,
+}
+
+impl Retrieval {
+    fn row(&self, id: &str) -> Value {
+        let checkpoint = if id == STANDARD {
+            "ggml-org/embeddinggemma-300M-GGUF:Q8_0"
+        } else if id == HQ {
+            "Qwen/Qwen3-Embedding-8B-GGUF:Qwen3-Embedding-8B-Q8_0.gguf"
+        } else {
+            "bge:Q8_0"
+        };
+        let label = if id == RERANK {
+            "reranking"
+        } else {
+            "embeddings"
+        };
+        let mut model = json!({"id":id,"recipe":"llamacpp","labels":[label],"checkpoint":checkpoint,"downloaded": self.cached.iter().any(|v| v == id)});
+        if self.routed {
+            model["cloud_provider"] = "remote".into();
+        }
+        model
+    }
+
+    fn response(&mut self, path: &str, body: Option<Value>) -> String {
+        let body = body.unwrap_or_default();
+        match path {
+            "/internal/config" => json!({"max_loaded_models":2}),
+            "/v1/system-info" if self.gpu => json!({
+                "devices":{"cpu":{"available":true},"amd_gpu":[{"available":true,"family":"gfx1151"}]},
+                "recipes":{"llamacpp":{"backends":{"cpu":{"devices":["cpu"],"state":"installed"},"vulkan":{"devices":["amd_gpu"],"state":"installed"}}}}
+            }),
+            "/v1/system-info" => json!({"devices":{"cpu":{"available":true}},"recipes":{"llamacpp":{"backends":{"cpu":{"devices":["cpu"],"state":"installed"}}}}}),
+            "/v1/health" => json!({"status":"ok","max_models":{"embedding":2},"all_models_loaded":[]}),
+            "/v1/downloads" => json!([]),
+            "/v1/models?show_all=true" => json!({"data":[self.row(STANDARD),self.row(HQ),self.row(RERANK)]}),
+            "/v1/pull" => {
+                if self.fail {return "event: error\ndata: {}\n\n".into();}
+                self.cached.push(body["model_name"].as_str().unwrap().trim_start_matches("user.").into());
+                return "event: complete\ndata: {}\n\n".into();
+            }
+            "/v1/load" => {
+                let id=body["model_name"].as_str().unwrap();
+                let row=self.row(id.trim_start_matches("user."));
+                assert_eq!(row["downloaded"],true);
+                json!({"status":"success","model_name":id,"recipe":"llamacpp","checkpoint":row["checkpoint"]})
+            }
+            "/v1/embeddings" => {
+                let width = if body["model"] == HQ {4096} else {768};
+                let data = (0..body["input"].as_array().map_or(1,Vec::len)).map(|i| json!({"object":"embedding","index":i,"embedding":vec![0.1; width]})).collect::<Vec<_>>();
+                json!({"model":body["model"],"object":"list","data":data,"usage":{"prompt_tokens":1,"total_tokens":1}})
+            }
+            _ => {
+                let id = path.strip_prefix("/v1/models/").unwrap().trim_start_matches("user.").replace("%2F","/");
+                self.row(&id)
+            }
+        }.to_string()
+    }
+}
+
 struct ServerState {
+    retrieval: Option<Retrieval>,
     backend: &'static str,
     xdna_available: bool,
     downloaded: bool,
@@ -30,6 +100,12 @@ struct ServerState {
 
 impl ServerState {
     fn response(&mut self, path: &str, body: Option<Value>) -> String {
+        if let Some(retrieval) = &mut self.retrieval {
+            if let Some(body) = &body {
+                self.posts.push((path.into(), body.clone()));
+            }
+            return retrieval.response(path, body);
+        }
         if let Some(body) = body {
             self.posts.push((path.to_owned(), body.clone()));
             match path {
@@ -145,6 +221,7 @@ impl Drop for Fixture {
 impl Fixture {
     async fn new(ownership: LemonadeOwnership) -> Self {
         let state = Arc::new(Mutex::new(ServerState {
+            retrieval: None,
             backend: "action_required",
             xdna_available: true,
             downloaded: false,
@@ -209,6 +286,14 @@ impl Fixture {
             server,
         }
     }
+    fn demand(&self) -> Demand {
+        Demand {
+            connection: self.connection.clone(),
+            events: tokio::sync::broadcast::channel(16).0,
+            lock: self.lock.clone(),
+            cancellation: CancellationToken::new(),
+        }
+    }
     async fn session(&self) -> Result<SetupSession> {
         SetupSession::start(
             self.connection.clone(),
@@ -234,6 +319,405 @@ impl Fixture {
             .map(|(p, _)| p.clone())
             .collect()
     }
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn desktop_reactivates_evicted_weights_and_resumes_pending_search(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext;
+    use u_forge_core::{ChunkType, LlamaCppDevice, ObjectBuilder};
+    cx.update(crate::UiTheme::init);
+    let tmp = tempfile::tempdir().unwrap();
+    let mut config = AppConfig::default();
+    config.storage.db_path = tmp.path().join("world.db");
+    config.lemonade.hardware_profile_initialized = true;
+    config.lemonade.max_loaded_models = 2;
+    config.embedding.standard.llamacpp_device = LlamaCppDevice::Cpu;
+    config.embedding.standard.npu_enabled = false;
+    config.embedding.high_quality_embedding = false;
+    config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Disabled;
+    config.chat.rerank = false;
+    let graph = Arc::new(KnowledgeGraph::with_storage_config(&config.storage).unwrap());
+    let id = ObjectBuilder::character("Mayor".into())
+        .add_to_graph(&graph)
+        .unwrap();
+    graph
+        .add_text_chunk(id, "Seldon Vault".into(), ChunkType::Description)
+        .unwrap();
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let f = rt.block_on(Fixture::new(LemonadeOwnership::Embedded));
+    f.state.lock().retrieval = Some(Retrieval {
+        gpu: true,
+        ..Default::default()
+    });
+    let view = cx.new(|cx| {
+        AppView::new_profiled(
+            u_forge_graph_view::build_snapshot(&graph).unwrap(),
+            graph.clone(),
+            graph.get_schema_manager(),
+            config.data.import_file.clone(),
+            config.data.schema_dir.clone(),
+            Arc::new(config.clone()),
+            rt,
+            StartupTimeline::default(),
+            Some(f.connection.clone()),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        graph.get_stats().unwrap().embedded_count,
+        1,
+        "{:?}",
+        f.paths()
+    );
+    f.state.lock().retrieval.as_mut().unwrap().cached.clear();
+    let search = view.read_with(cx, |view, _| view.search_panel.clone());
+    search.update(cx, |panel, cx| panel.submit_test_query("Vault", cx));
+    cx.run_until_parked();
+    assert!(search.read_with(cx, |panel, _| panel.has_test_result(id)));
+    assert!(
+        search.read_with(cx, |panel, _| panel.test_standard_semantics_applied()),
+        "{:?}",
+        f.paths()
+    );
+    assert_eq!(
+        f.paths()
+            .iter()
+            .filter(|p| p.as_str() == "/v1/pull")
+            .count(),
+        2
+    );
+    // A successful Save hands its new profile to this same live boundary.
+    config.embedding.high_quality_embedding = true;
+    view.read_with(cx, |view, _| {
+        enable_hq_device(&mut config, view.chat_catalog())
+    });
+    assert_eq!(
+        config.embedding.high_quality.llamacpp_device,
+        LlamaCppDevice::Gpu
+    );
+    view.update(cx, |view, cx| {
+        view.saved_config = Some(config);
+        view.request_live_profile(cx);
+    });
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |view, _| !view.profile_pending
+        && view.state.app_config.embedding.high_quality_embedding));
+    assert_eq!(
+        f.paths()
+            .iter()
+            .filter(|p| p.as_str() == "/v1/pull")
+            .count(),
+        3
+    );
+    assert_eq!(graph.get_stats().unwrap().embedded_count, 1);
+    assert!(
+        view.read_with(cx, |view, _| view.state.hq_queue.is_some()),
+        "{:?}",
+        f.paths()
+    );
+    assert_eq!(graph.get_stats().unwrap().embedded_hq_count, 1);
+    let indexed = f.paths();
+    view.update(cx, |view, cx| view.run_embedding_plan(true, cx));
+    cx.run_until_parked();
+    assert_eq!(f.paths(), indexed, "no work on a warm, complete index");
+    search.update(cx, |panel, cx| panel.submit_test_query("Seldon", cx));
+    cx.run_until_parked();
+    assert!(search.read_with(cx, |panel, _| panel.test_hq_semantics_applied()));
+    assert!(search.read_with(cx, |panel, _| panel.has_test_result(id)));
+}
+
+#[tokio::test]
+async fn unsupported_hq_context_is_not_downloaded() {
+    let f = Fixture::new(LemonadeOwnership::Embedded).await;
+    f.state.lock().retrieval = Some(Retrieval {
+        gpu: true,
+        cached: vec![STANDARD.into()],
+        ..Default::default()
+    });
+    let mut config = AppConfig::default();
+    config.chat.rerank = false;
+    config.embedding.standard.npu_enabled = false;
+    config.embedding.standard.llamacpp_device = u_forge_core::LlamaCppDevice::Cpu;
+    config.embedding.high_quality_embedding = true;
+    config.embedding.high_quality.llamacpp_device = u_forge_core::LlamaCppDevice::Gpu;
+    config
+        .models
+        .load_params
+        .entry(HQ.into())
+        .or_default()
+        .ctx_size = Some(2048);
+    let inventory = f.demand().reconcile(&config).await.unwrap();
+    assert!(
+        inventory
+            .issues
+            .iter()
+            .any(|message| message.contains("Unsupported embedding registration"))
+    );
+    assert!(f.paths().is_empty());
+}
+
+#[tokio::test]
+async fn cold_then_enable_hq_and_resume_missing_only_index() {
+    use u_forge_core::{ChunkType, LlamaCppDevice, ObjectBuilder};
+    let f = Fixture::new(LemonadeOwnership::Embedded).await;
+    f.state.lock().retrieval = Some(Retrieval::default());
+    let tmp = tempfile::tempdir().unwrap();
+    let graph = KnowledgeGraph::new(tmp.path()).unwrap();
+    let id = ObjectBuilder::character("Mayor".into())
+        .add_to_graph(&graph)
+        .unwrap();
+    graph
+        .add_text_chunks(vec![(id, "Seldon Vault".into(), ChunkType::Description)])
+        .unwrap();
+    let mut config = AppConfig::default();
+    config.lemonade.hardware_profile_initialized = true;
+    config.embedding.standard.llamacpp_device = LlamaCppDevice::Cpu;
+    config.embedding.standard.npu_enabled = false;
+    config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Disabled;
+    config.embedding.high_quality_embedding = false;
+    config.chat.rerank = true;
+    config.reranking.llamacpp_device = LlamaCppDevice::Cpu;
+    let first = f.demand().reconcile(&config).await.unwrap();
+    assert!(first.issues.is_empty(), "{:?}", first.issues);
+    assert!(
+        !first
+            .catalog
+            .models
+            .iter()
+            .find(|m| m.id == HQ)
+            .unwrap()
+            .downloaded
+    );
+    config.embedding.high_quality_embedding = true;
+    enable_hq_device(&mut config, Some(&first.catalog));
+    assert_eq!(
+        config.embedding.high_quality.llamacpp_device,
+        LlamaCppDevice::Cpu
+    );
+    let (a, b) = tokio::join!(f.demand().reconcile(&config), f.demand().reconcile(&config));
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_ne!(a.changed, b.changed);
+    assert!(a.issues.is_empty(), "{:?}", a.issues);
+    assert!(
+        a.catalog
+            .models
+            .iter()
+            .find(|m| m.id == HQ)
+            .unwrap()
+            .downloaded
+    );
+    assert_eq!(f.paths(), vec!["/v1/pull"; 3]);
+    let chat = prepare_lemonade_chat(f.connection.clone(), &a.catalog, &config);
+    let activation = activate_lemonade_capabilities(
+        chat,
+        a.catalog,
+        Arc::new(config.clone()),
+        &graph,
+        StartupTimeline::default(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        activation.queue.has_embedding(),
+        "{:?} {:?}",
+        activation.retrieval_status,
+        f.paths()
+    );
+    assert!(activation.queue.has_reranking());
+    assert!(
+        f.state
+            .lock()
+            .posts
+            .iter()
+            .any(|(p, b)| p == "/v1/embeddings" && b["model"] == HQ)
+    );
+    // On this base an HTTP fixture cannot attest a real CPU router. Never
+    // accept width as proof; still publish and resume the standard lane.
+    let plan = EmbeddingPlan::embed_all();
+    plan.execute(
+        &graph,
+        &activation.queue,
+        activation.hq_queue.as_ref(),
+        |_| {},
+    )
+    .await;
+    assert_eq!(graph.get_stats().unwrap().embedded_count, 1);
+    let paths = f.paths();
+    assert!(!f.demand().reconcile(&config).await.unwrap().changed);
+    EmbeddingPlan::embed_all()
+        .execute(
+            &graph,
+            &activation.queue,
+            activation.hq_queue.as_ref(),
+            |_| {},
+        )
+        .await;
+    assert_eq!(paths, f.paths());
+    f.state
+        .lock()
+        .retrieval
+        .as_mut()
+        .unwrap()
+        .cached
+        .retain(|id| id != HQ);
+    assert!(f.demand().reconcile(&config).await.unwrap().changed);
+    assert_eq!(f.paths().len(), paths.len() + 1);
+}
+
+#[tokio::test]
+async fn owned_failures_supersession_and_external_are_not_retried() {
+    for owner in [LemonadeOwnership::External, LemonadeOwnership::Embedded] {
+        let f = Fixture::new(owner).await;
+        f.state.lock().retrieval = Some(Retrieval {
+            fail: true,
+            ..Default::default()
+        });
+        let mut config = AppConfig::default();
+        config.chat.rerank = false;
+        config.embedding.standard.npu_enabled = false;
+        config.embedding.standard.llamacpp_device = u_forge_core::LlamaCppDevice::Cpu;
+        config.embedding.high_quality_embedding = false;
+        let demand = f.demand();
+        demand.cancellation.supersede();
+        let _ = demand.reconcile(&config).await;
+        assert!(f.paths().is_empty());
+        let inventory = f.demand().reconcile(&config).await.unwrap();
+        if owner == LemonadeOwnership::Embedded {
+            assert_eq!(f.paths(), ["/v1/pull"]);
+            assert!(!inventory.issues.is_empty());
+        } else {
+            assert!(f.paths().is_empty());
+        }
+        assert!(!inventory.changed);
+    }
+}
+
+#[tokio::test]
+async fn automatic_and_explicit_cpu_chat_share_a_single_pull_without_saving_a_pin() {
+    use u_forge_core::ChatDevice;
+    let f = Fixture::new(LemonadeOwnership::Embedded).await;
+    {
+        let mut state = f.state.lock();
+        state.backend = "installed";
+        state.gguf = Some(GgufSetup {
+            bge_cached: true,
+            vulkan: None,
+        });
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = chat_only_config(dir.path());
+    config.chat.gpu.model = None;
+    config.chat.preferred_device = ChatDevice::Auto;
+    let before = SetupSession::discover(&f.connection).await.unwrap();
+    assert!(
+        prepare_lemonade_chat(f.connection.clone(), &before, &config)
+            .provider
+            .is_none()
+    );
+    let manual = async {
+        let mut exact = config.clone();
+        exact.chat.preferred_device = ChatDevice::Cpu;
+        exact.chat.cpu.model = Some(CPU_CHAT.into());
+        f.session()
+            .await
+            .unwrap()
+            .prepare_chat(
+                &SetupChatTarget {
+                    id: CPU_CHAT.into(),
+                    recipe: "llamacpp".into(),
+                    checkpoint: "gemma:Q4_K_M".into(),
+                },
+                &ChatDevice::Cpu,
+                &exact,
+            )
+            .await
+            .unwrap()
+    };
+    let (a, b, manual) =
+        tokio::join!(biased; f.demand().reconcile(&config),f.demand().reconcile(&config),manual);
+    let inventory = a.unwrap();
+    assert!(inventory.changed, "{:?}", inventory.issues);
+    assert!(!b.unwrap().changed && !manual);
+    assert_eq!(f.paths(), ["/v1/pull"]);
+    assert_eq!(
+        prepare_lemonade_chat(f.connection.clone(), &inventory.catalog, &config)
+            .provider
+            .unwrap()
+            .model,
+        CPU_CHAT
+    );
+    assert!(config.chat.cpu.model.is_none());
+    f.state.lock().downloaded = false;
+    config.chat.cpu.model = Some("unknown-pin".into());
+    config.chat.preferred_device = ChatDevice::Cpu;
+    let missing = f.demand().reconcile(&config).await.unwrap();
+    assert!(!missing.issues.is_empty());
+    assert_eq!(
+        f.paths(),
+        ["/v1/pull"],
+        "an unavailable pin must not pull a substitute"
+    );
+}
+
+#[tokio::test]
+async fn cloud_metadata_and_supersession_under_lock_prevent_mutation() {
+    let f = Fixture::new(LemonadeOwnership::Embedded).await;
+    f.state.lock().retrieval = Some(Retrieval {
+        routed: true,
+        ..Default::default()
+    });
+    let mut config = AppConfig::default();
+    config.embedding.standard.llamacpp_device = u_forge_core::LlamaCppDevice::Cpu;
+    config.embedding.standard.npu_enabled = false;
+    let result = f.demand().reconcile(&config).await.unwrap();
+    assert!(!result.issues.is_empty());
+    assert!(f.paths().is_empty());
+    f.state.lock().retrieval = Some(Retrieval::default());
+    let lock = f.lock.lock().await;
+    let demand = f.demand();
+    let token = demand.cancellation.clone();
+    let switch = async {
+        token.supersede();
+        drop(lock);
+    };
+    let (result, ()) = tokio::join!(biased; demand.reconcile(&config),switch);
+    assert!(result.is_err());
+    assert!(f.paths().is_empty());
+}
+
+#[tokio::test]
+async fn recover_running_job_then_replace_only_evicted_weights() {
+    let f = Fixture::new(LemonadeOwnership::Embedded).await;
+    let id = format!("model:{MODEL}");
+    {
+        let mut s = f.state.lock();
+        s.backend = "installed";
+        s.job = Some(json!({"id":id,"status":"downloading","running":true}));
+    }
+    let mut session = f.session().await.unwrap();
+    let recover = session.prepare_job(&id, false);
+    let finish = async {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let mut s = f.state.lock();
+        s.downloaded = true;
+        s.job = Some(json!({"id":id,"status":"completed","running":false}));
+    };
+    assert!(!tokio::join!(recover, finish).0.unwrap());
+    assert!(session.catalog.models[0].downloaded);
+    drop(session);
+    assert!(f.paths().is_empty());
+    f.state.lock().downloaded = false;
+    let (one, two) = tokio::join!(f.provision(), f.provision());
+    assert_ne!(one.unwrap(), two.unwrap());
+    assert_eq!(f.paths(), ["/v1/downloads/control", "/v1/pull"]);
 }
 
 #[tokio::test]
@@ -476,18 +960,16 @@ async fn setup_provisions_chat_with_all_embedding_lanes_disabled() {
     f.state.lock().backend = "update_available";
     let dir = tempfile::tempdir().unwrap();
     let config = chat_only_config(dir.path());
-    let standard_device = config.embedding.standard.llamacpp_device;
-    assert!(
-        !provision_managed_baseline(
-            f.connection.clone(),
-            u_forge_core::LlamaCppDevice::Gpu,
-            tokio::sync::broadcast::channel(16).0,
-            f.lock.clone()
-        )
-        .await
-        .unwrap(),
+    let mut gpu_only = config.clone();
+    gpu_only.embedding.standard.llamacpp_device = u_forge_core::LlamaCppDevice::Gpu;
+    let acquired = f.demand().reconcile(&gpu_only).await.unwrap();
+    assert!(acquired.changed);
+    assert_eq!(
+        f.paths(),
+        ["/v1/pull"],
         "GPU-only must not auto-install the CPU baseline"
     );
+    assert_eq!(f.state.lock().posts[0].1["model_name"], MODEL);
 
     let (events, _) = tokio::sync::broadcast::channel(16);
     let (catalog, downloads, _) = provision_lemonade(
@@ -508,16 +990,7 @@ async fn setup_provisions_chat_with_all_embedding_lanes_disabled() {
     assert!(panel.is_complete(), "chat-only Setup should stay complete");
 
     // The metadata refresh after Setup must not pull the default CPU embedding either.
-    assert!(
-        !provision_managed_baseline(
-            f.connection.clone(),
-            standard_device,
-            events,
-            f.lock.clone()
-        )
-        .await
-        .unwrap()
-    );
+    assert!(!f.demand().reconcile(&config).await.unwrap().changed);
     assert_eq!(f.paths(), ["/v1/pull"]);
 }
 
