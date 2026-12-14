@@ -592,7 +592,7 @@ pub async fn build_hq_embed_queue_with_connection(
     }
 
     let selector = ModelSelector::new(catalog, &app_cfg.models, &app_cfg.embedding);
-    let hq_model = selector.hq_candidate(app_cfg.chat.mode()).ok()?;
+    let hq_model = selector.hq_candidate(app_cfg).ok()?;
 
     // Reject an insufficient catalog limit early. Only the provider, under
     // its activation claim, can check whether a slot is still vacant before
