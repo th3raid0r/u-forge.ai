@@ -241,6 +241,11 @@ impl InferenceQueue {
         self.retrieval.embedding.is_some()
     }
 
+    /// Whether reranking submissions use the concrete Lemonade service.
+    pub fn uses_lemonade_rerank_service(&self) -> bool {
+        self.retrieval.rerank.is_some()
+    }
+
     /// Identity of the embedding function, provided every worker is verified
     /// for the same space. Provider labels and worker count do not participate.
     pub fn embedding_space(&self) -> Option<&EmbeddingSpace> {

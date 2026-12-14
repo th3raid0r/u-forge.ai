@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use tracing::debug;
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 use super::client::{LemonadeConnection, LemonadeHttpClient};
 use super::load::ModelLoadOptions;
@@ -47,6 +47,25 @@ pub trait RerankProvider: Send + Sync {
     ) -> Result<Vec<RerankDocument>>;
 }
 
+/// Opt-in, content-free call measurements shared by provider clones.
+#[derive(Clone, Debug, Default)]
+pub struct RerankTrace(Arc<parking_lot::Mutex<Vec<RerankCall>>>);
+
+#[derive(Debug)]
+pub struct RerankCall {
+    pub start: Instant,
+    pub end: Instant,
+    pub items: usize,
+    pub text_bytes: usize,
+    pub succeeded: bool,
+}
+
+impl RerankTrace {
+    pub fn take(&self) -> Vec<RerankCall> {
+        std::mem::take(&mut *self.0.lock())
+    }
+}
+
 /// Reranker via `POST /api/v1/rerank` on Lemonade Server.
 ///
 /// Factory profiles are activated on first use, under the same reservation
@@ -55,6 +74,7 @@ pub trait RerankProvider: Send + Sync {
 pub struct LemonadeRerankProvider {
     client: LemonadeHttpClient,
     profile: Option<RetrievalProfile>,
+    trace: Option<RerankTrace>,
     /// The reranker model id (e.g. `"bge-reranker-v2-m3-GGUF"`).
     pub model: String,
 }
@@ -64,6 +84,7 @@ impl LemonadeRerankProvider {
     pub fn new(base_url: &str, model: &str) -> Self {
         Self {
             client: LemonadeHttpClient::new(base_url),
+            trace: None,
             profile: None,
             model: model.to_string(),
         }
@@ -72,9 +93,16 @@ impl LemonadeRerankProvider {
     pub fn from_connection(connection: Arc<LemonadeConnection>, model: &str) -> Self {
         Self {
             client: LemonadeHttpClient::from_connection(connection),
+            trace: None,
             profile: None,
             model: model.to_string(),
         }
+    }
+
+    /// Measure completed calls including admission, without wrapping the provider.
+    pub fn with_trace(mut self, trace: RerankTrace) -> Self {
+        self.trace = Some(trace);
+        self
     }
 
     pub(super) fn with_profile(mut self, profile: RetrievalProfile) -> Self {
@@ -150,7 +178,14 @@ impl LemonadeRerankProvider {
             body["top_n"] = serde_json::json!(n);
         }
 
-        let start = std::time::Instant::now();
+        let start = Instant::now();
+        let measurement = self.trace.as_ref().map(|trace| {
+            (
+                trace,
+                documents.len(),
+                query.len() + documents.iter().map(String::len).sum::<usize>(),
+            )
+        });
 
         #[derive(Deserialize)]
         struct RerankResponseItem {
@@ -167,7 +202,7 @@ impl LemonadeRerankProvider {
         let mut provider = self.clone();
         // Reuse the bounded, non-overlapping search admission class. Never
         // wait indefinitely on a reservation retained by an awaiting tool.
-        let resp: RerankResponse = self
+        let response: InferenceResult<RerankResponse> = self
             .client
             .connection()
             .serving_admission()
@@ -199,9 +234,19 @@ impl LemonadeRerankProvider {
                     exchange(session, "rerank", TimeoutClass::Provider, post).await
                 })
             })
-            .await?;
+            .await;
+        if let Some((trace, items, text_bytes)) = measurement {
+            let end = Instant::now();
+            trace.0.lock().push(RerankCall {
+                start,
+                end,
+                items,
+                text_bytes,
+                succeeded: response.is_ok(),
+            });
+        }
 
-        let mut results: Vec<RerankDocument> = resp
+        let mut results: Vec<RerankDocument> = response?
             .results
             .into_iter()
             .map(|item| {
@@ -295,13 +340,33 @@ mod tests {
             String::from_utf8(request).unwrap()
         });
 
-        let provider = LemonadeRerankProvider::new(&format!("http://{address}/v1"), "reranker");
+        use crate::{
+            lemonade::{BuiltProvider, Capability, ProviderSlot},
+            queue::InferenceQueueBuilder,
+        };
+        let trace = RerankTrace::default();
+        let provider = LemonadeRerankProvider::new(&format!("http://{address}/v1"), "reranker")
+            .with_trace(trace.clone());
+        let queue = InferenceQueueBuilder::new()
+            .with_provider(BuiltProvider {
+                name: "reranker".into(),
+                capability: Capability::Reranking,
+                provider: ProviderSlot::Rerank(Arc::new(provider)),
+                weight: 1,
+            })
+            .build();
+        assert!(queue.uses_lemonade_rerank_service());
         assert!(
-            provider
+            queue
                 .rerank("query", vec!["document".into()], None)
                 .await
                 .is_ok()
         );
+        let calls = trace.take();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].succeeded && calls[0].start <= calls[0].end);
+        assert_eq!((calls[0].items, calls[0].text_bytes), (1, 13));
+        assert!(trace.take().is_empty());
         let request = server.await.unwrap();
         assert!(request.starts_with("POST /v1/rerank HTTP/1.1\r\n"));
     }

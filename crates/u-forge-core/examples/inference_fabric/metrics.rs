@@ -1,16 +1,13 @@
 use std::{
     path::Path,
-    sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
-use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use u_forge_core::{
-    EmbeddingModelInfo, EmbeddingProvider, EmbeddingProviderType,
-    lemonade::{LemonadeProvider, LemonadeRerankProvider, RerankDocument, RerankProvider},
+    EmbeddingModelInfo, EmbeddingProvider, EmbeddingProviderType, lemonade::LemonadeProvider,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -62,39 +59,6 @@ impl Call {
     }
 }
 
-pub type Trace = Arc<Mutex<Vec<Call>>>;
-
-pub struct Metered<P> {
-    pub inner: P,
-    pub route: usize,
-    pub trace: Trace,
-}
-
-impl<P> Metered<P> {
-    async fn record<T>(
-        &self,
-        kind: Kind,
-        items: usize,
-        text_bytes: usize,
-        call: impl Future<Output = Result<T>>,
-    ) -> Result<T> {
-        let start = Instant::now();
-        let result = call.await;
-        self.trace.lock().push(Call {
-            span: Span {
-                start,
-                end: Instant::now(),
-            },
-            kind,
-            route: self.route,
-            items,
-            text_bytes,
-            ok: result.is_ok(),
-        });
-        result
-    }
-}
-
 /// Deliberately omit as_lemonade for the historical worker control only.
 /// Timing is identical on both paths, inside the concrete provider.
 pub struct GenericWorker(pub LemonadeProvider);
@@ -127,24 +91,6 @@ impl EmbeddingProvider for GenericWorker {
 
     fn provider_type(&self) -> EmbeddingProviderType {
         self.0.provider_type()
-    }
-}
-
-#[async_trait]
-impl RerankProvider for Metered<LemonadeRerankProvider> {
-    async fn rerank(
-        &self,
-        query: &str,
-        documents: Vec<String>,
-        top_n: Option<usize>,
-    ) -> Result<Vec<RerankDocument>> {
-        self.record(
-            Kind::Rerank,
-            documents.len(),
-            query.len() + documents.iter().map(String::len).sum::<usize>(),
-            self.inner.rerank(query, documents, top_n),
-        )
-        .await
     }
 }
 

@@ -118,7 +118,7 @@ interactive calls separately; a successful sweep alone is not that evidence.
 | Case | What to compare |
 | --- | --- |
 | `single` | Each verified route separately, via the production `lemonade_service` queue and its serving admission. This tests concrete dispatch, not desktop policy selection. |
-| `generic_single` | Same provider, pins, admission below the provider, corpus and probes via `generic_worker` dispatch. Only this control and the generic multi-route/search experiments intentionally hide the concrete service. Single-route pairs alternate which runs first. Compare matching packages and precisions only. |
+| `generic_single` | Same provider, pins, admission below the provider, corpus and probes via `generic_worker` dispatch. Only this control and the generic multi-route experiments intentionally hide the concrete service. Single-route pairs alternate which runs first. Compare matching packages and precisions only. |
 | `shared_fifo` | Generic worker control: one FIFO with eligible resident providers and one graph. Concrete registration would select one service, not this layout. |
 | `overlap` | Generic worker control: same corpus, partitioned across one actual `embed_all_chunks` sweep per target. Each does its own SQLite transaction; unlike `shared_fifo`, all targets have forced work. Use returned batch counts and request overlap to reject cases that didn't exercise both providers. |
 | One batched request | Repeat the matrix with `chunks = 32`. A single target has one 32-input call with engine-owned parallelism; partitioned overlap splits those same 32 inputs. The shared FIFO may use just one provider on this case; do not interpret it as simultaneous. |
@@ -157,12 +157,17 @@ per size before comparing, even if the process exited successfully.
 
 ## Calibrate the user-search interruption budget
 
-The optional search section remains a `generic_worker` embedding control
-(`embedding_path`), not a production interruption result. It indexes a fixed 64-chunk graph with the selected
+Starting with schema 5, paired search uses the desktop user-search entry point
+and checks that both `embedding_path` and `rerank_path` are `lemonade_service`
+before indexing. Earlier paired records used a generic embedding worker and
+wrapped reranker; keep them as historical controls, not concrete admission
+evidence. Backfill controls are unchanged.
+
+The fixture indexes a fixed 64-chunk graph with the selected
 embedding route and keeps chat, embed, and rerank resident. For each repetition
 it measures chat alone paired with chat + one search, and chat alone paired
-with chat + repeated searches. It uses the real direct chat/profile lease and
-hybrid search stages. Search starts after a fixed number of delivered deltas;
+with chat + repeated searches. Both streams use their acquired chat profile
+lease directly, without requesting a second generation grant. Search starts after a fixed number of delivered deltas;
 repeated searches wait for more delivered deltas between requests. Repeat with
 different `query_repetitions` and `candidates_per_lane` to bound admissible
 inputs on that fabric. Keep the prompt/seed, model, output cap, and shape
@@ -187,8 +192,18 @@ loads/first results are reported separately, not counted as cheap warm work.
   stream interruption. `agent_tool_wait_ms` is null: this workload does **not**
   run a synchronous Rig tool. Such a tool's wait should be separately measured,
   and never counted as interruption against the same already-paused stream.
-- Require FTS and both inference stages to apply, without retry, with the exact
-  requested rerank candidate count, while the stream is active.
+- `first_search_stages` (cold) and `searches[].stages` (paired) report FTS,
+  semantic and rerank separately as `applied`, `unavailable`, `failed` or
+  `intentionally_skipped`. Require all three to apply with one singleton
+  embedding exchange attempt and the exact requested rerank candidate count,
+  without timeout or retry, entirely within the delivered stream. A single
+  degraded, missing or late search invalidates the **whole pair**.
+- The exclusive coordinator may defer work until chat ends or deny admission.
+  Keep these records: inspect `timeouts`, `retries`, `embedding_request_items`,
+  stage outcomes and operation `succeeded`. A provider span includes admission
+  and can end before any HTTP request. An unavailable stage need not have a
+  call at all. Neither a bounded wait nor a missing call measures interruption;
+  null budget results are not zero violations.
   Inspect per-operation and end-to-end violations of **25 ms / 50 ms** and the
   worst observed stall. Do not widen the product targets to admit a workload.
 - Verify all models resident before/after warm runs with unchanged backend
@@ -204,7 +219,7 @@ loads/first results are reported separately, not counted as cheap warm work.
 The stdout schema is versioned in its `manifest` record. `backfill`,
 `chat_search_cold`, and `chat_search_pair` records are independent observations
 keyed by repetition and scenario. Skipped/failed records carry a reason. Schema
-4 retains schema 2's route-specific embedding preflight failures by stable reason and
+5 retains schema 2's route-specific embedding preflight failures by stable reason and
 route key (the requested profile is in `manifest.models`); a failed shared
 queue layout refers to the full set of scenario routes. Raw runtime errors stay
 on stderr. Preflight checks the loaded embedding provider and its verified
