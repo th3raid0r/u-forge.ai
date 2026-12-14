@@ -1,4 +1,10 @@
-# Fabric admission: staged core integration
+# Fabric admission: shared execution and transport drain
+
+Ordinary [generation and speech](ordinary-generation-admission.md) and
+[retrieval](ordinary-retrieval-admission.md) share the process-wide
+[serving owner](../crates/u-forge-core/src/lemonade/serving_admission.rs).
+The staged native adapters below add route-specific proofs. They are not
+prerequisites for ordinary chat, indexing or search.
 
 The [topology adapter](lemonade-topology.md) currently proves only a
 server-exclusive claim. Different endpoint URLs are not evidence of disjoint
@@ -17,10 +23,11 @@ Other adapters without topology evidence use the same conservative bound.
 Interactive single embeddings and other capabilities keep their existing paths.
 
 A producer takes demand before constructing the next request from its text
-snapshot. A healthy producer sends 32 ordered inputs per batch (32 provider
-requests for 1,024 inputs), plus an unpadded tail if needed. Even a one-input
-`embed_many` is a bulk batch. Queue counters and service times count one job
-per batch, not per text or fallback request. Timings are diagnostic only.
+snapshot. The default Throughput profile sends 32 ordered inputs per batch
+(32 provider requests for 1,024 inputs). Balanced uses 16 and Responsive
+uses 8. No profile pads the tail. Even a one-input `embed_many` is a bulk
+batch. Queue counters and service times count one job per batch, not per
+text or fallback request. Timings are diagnostic only.
 
 Persistent lanes stage the snapshot and completed vectors for atomic
 publication rather than writing each batch. Standard completes before HQ in
@@ -28,44 +35,29 @@ a sweep; a rechunk publishes the replacement text, FTS and eligible vectors
 together. A malformed Lemonade batch index/count can fall back to sequential
 single requests in the same bulk job. Per-job retry limits are unchanged.
 Dropping or cancelling a producer doesn't free its outstanding demand slot.
-A worker retires the job locally, or the last worker to exit closes the
-embedding dispatcher and retires any pending jobs, even if old queue handles
-are retained. Surviving workers keep draining the same FIFO.
+The ordinary service route retires the job on its executor. For generic
+workers, the last worker to exit closes the dispatcher and retires pending
+jobs, even if old queue handles are retained.
 
-**This is an enqueue bound, not a fabric lease.** Local job or worker
-retirement does not establish backend quiescence. It does not admit
-work against ongoing chat/search, activate providers differently, or enable
-app-wide exclusion. The integration below concerns that physical routing and
-transport boundary, not the local producer limit.
+**This is an enqueue bound, not a fabric lease.** A cancelled job can retire
+while its transport still holds the claim. A new submission cannot use that
+claim until the previous exchange settles.
 
 ### Handoff to transport and activation
 
-- At the worker/provider boundary, route the bulk job (including
-  `embed_many`, tails and fallback singles) as bulk, not as user search. Keep
-  submission pressure bounded while routing only inside the compatible
-  #110 cohort. Replace the one-slot policy only when disjoint placement and
-  capacity are established for eligible routes.
-- Move actual embedding attempts behind the shared serving owner and
-  transport drain from [#141](https://github.com/th3raid0r/u-forge.ai/pull/141)
-  only once the adapter can classify transport outcomes. Keep the claim
-  through the attempt, including any required activation; on logical
-  cancellation let owned I/O drain separately, and fence uncertainty with
-  the matching handle. A returned/dropped client future or ready health
-  snapshot cannot discharge a claim. Move retry ownership from
-  `queue::workers` to admission at cutover: no nested retry loops, release
-  before backoff and re-admit each retry. Apply admission at each fallback
-  wire request without recursively acquiring a claim already held by the
-  same attempt; none of those singleton requests receive interactive priority.
-- Defer the eager load/probe in `ProviderFactory::build_embedding` and HQ
-  construction until activation can run under the claim. Select and
-  revalidate a live effective profile and its vector-space evidence before
-  dispatch, and do not warm every alternative on a one-slot runtime or change
-  external residency limits. Use the existing model load-options path for
-  any measured engine parallelism; verify effective llama.cpp arguments and
-  user-argument precedence on the actual load payload, and never send
-  llama.cpp flags to FLM. Request batching is not engine batch/ubatch or
-  thread configuration. Rerun the owned-runtime backfill benchmark before
-  the later routing/policy cutover.
+- Select one compatible standard route, then consider HQ only after standard
+  is verified. Check occupancy under admission before a cold HQ load. A
+  residency limit is not a count of independent execution slots.
+- The [ordinary provider](../crates/u-forge-core/src/lemonade/embedding.rs)
+  acquires execution for profile validation, any required load, and the
+  dependent request. Each fallback singleton re-enters as bulk. This lets
+  generation run between safe requests without splitting the logical job.
+- [Queue execution](../crates/u-forge-core/src/queue/workers.rs) owns the
+  ordinary job retry loop. Backoff holds demand but no execution grant;
+  each retry re-enters the provider. Do not nest the staged retry helper
+  around it. Search stages get one attempt, not a fresh budget per candidate.
+- Engine threads and batch/ubatch options are load parameters, not queue
+  concurrency. Preserve explicit llama.cpp options; do not send them to FLM.
 
 ## Implemented core behavior
 
@@ -80,18 +72,22 @@ Verified disjoint claim sets can progress independently in fixtures; there is
 no production constructor for them. Different URLs, worker names and candidate
 placement sets cannot narrow a Lemonade claim.
 
-The staged owner, policy-selecting entry points, attempt outcomes, and chat
+The owner, policy-selecting entry points, attempt outcomes, and chat
 reservation are crate-private to `u-forge-core`. Trusted adapters choose
 exclusive work, bulk embedding, or user-search stages; only the chat driver
 holds the reservation and reports turn boundaries from actual backend work.
 Future caller wiring must expose typed operations, not the owner, generic
 provider closures, or borrow/recovery handles. Queue submitters do not pass
 claims, priorities, estimates, or an agent exemption. Jobs served as bulk stay
-bulk even if split into singleton requests. The 250 ms user-search limit is
-only a per-stage **queue-wait** deadline; the caller may degrade that stage to
-FTS/RRF. Provider timeouts and cancellation remain separate. A confirmed turn
-boundary lets the chat driver lend execution to a single awaited search stage
-while retaining its reservation. The child only ignores its own paused
+bulk even if split into singleton requests.
+
+The default 250 ms search limit is a **queue-wait** deadline, not a provider
+timeout or interruption estimate. An independent desktop search can instead
+request immediate admission; either policy can degrade to FTS/RRF. Ordinary
+Rig retains its reservation and reports keyword fallback for hybrid search
+when it cannot run inference. Only the staged protocol with a confirmed turn
+boundary can lend execution to a single awaited search stage while retaining
+its reservation. The child only ignores its own paused
 parent, never an unrelated blocker or uncertainty fence, and fails fast rather
 than waiting with a parent reservation. The driver must check residency under
 admission and revalidate its chat profile before reuse.
@@ -551,26 +547,20 @@ interrupt other streams. See the [paired baseline](inference-fabric.md#calibrate
 
 ## Deferred integration
 
-Default worker selection, batching, startup, direct chat and Rig dispatch
-are unchanged. Before claiming app-wide exclusion, adapt all of these paths
-and any load/unload/picker activation that can race with them:
+The ordinary deployment remains one execution domain. The [matched CPU
+backfill baseline](https://github.com/th3raid0r/u-forge.ai/issues/112#issuecomment-7682799062)
+compares dispatch paths, not simultaneous hardware. Two independent gates remain:
 
-- **#112 (standard/HQ, backfill and search):** wire the staged adapter with
-  the complete serving cohort and one-slot profile policy above. Rerun the
-  owned-runtime backfill benchmark before manual routing/policy rollout; the
-  pinned CPU protocol test is not a latency or throughput calibration.
-- **#113 (direct chat and Rig):** keep the run's profile lock separate. Take
-  it before admission, recheck the live profile, and run activation/turns
-  under owned execution. Carry the split logical/physical lifetime and the
-  staged native wire proof into the retained Rig reservation and awaited child;
-  allow borrowing only at a trusted paused turn boundary, never just because
-  the client got a terminal. Revalidate on resume. The direct SSE and Rig
-  adapters must establish route-specific terminal evidence and be able to
-  drain without publishing through a blocked or closed sink. Joining a local
-  chat driver proves local teardown, not remote quiescence. STT still needs
-  fail-fast admission before contending for conflicting execution.
+- **Overlapping search:** qualify an exact route and workload against the
+  added-stall policy above. Separate admission wait, activation and service
+  time. A stage that waited until chat ended or returned only lexical hits
+  is not a successful overlap sample.
+- **Concurrent backfill:** demonstrate independent routing, physical
+  placement and compatible embedding spaces before widening bulk demand.
+  End-to-end evidence must show different batches executing concurrently,
+  ordered reassembly after out-of-order completion, sibling cancellation,
+  and no partial lane publication. Synthetic claim tests prove only the
+  coordinator's conflict rules.
 
-At cutover report admission wait, activation and provider service separately
-with content-free route/policy/active-count diagnostics. No calibrated overlap,
-live performance/batching regression verification, or production routing
-change is included.
+Neither gate is met by a second backend label, a spare residency slot, or
+a successful private CPU protocol test.
