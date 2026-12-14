@@ -194,15 +194,19 @@ submission slot across lanes and queue generations; the [fabric admission
 boundary](docs/fabric-admission.md) separately stages the shared owner for
 physical execution and recovery. Existing workers do not use that owner yet.
 The [manual routing policy](docs/manual-routing-policy.md) ranks eligible
-targets. An optional `[chat].routing_preference` selects a single eligible
-ordinary Assistant profile before activation. With the additional
-`[chat].route_retrieval = true` opt-in, `RetrievalPlan` checks lane restrictions
+targets. Ordinary Assistant startup, indexing and retrieval share one
+`[chat].routing_preference` (Performance if absent). An old
+`[chat].route_retrieval` flag does not override the profile. Select one
+eligible chat profile before activation. `RetrievalPlan` checks lane restrictions
 and stored identity before choosing at most one standard probe. Only a
 compatible attested standard queue can be followed by HQ. The ordinary
 desktop uses these queues for indexing, search and Assistant tools. Setup
-does not require downloads for deferred routes. Settings and Setup use the same
-catalog evidence. Manual changes and rollback are saved for the next launch;
-no pending inference settings are published into running queues or reconnects.
+does not require downloads for deferred routes. The Backend Settings tab
+owns profile and service controls; its Setup page projects the backend draft
+and emits edits and explicit management intents. Application Settings shares
+the editor with separate dirty state. Each Save rebases just that tab on the
+latest saved configuration. No pending backend settings are published into
+running queues or reconnects.
 An independent top-level XDG opt-in uses it for isolated native CPU
 direct chat. That startup path owns an offline private runtime and never
 publishes a general connection or Rig agent. A separate explicit
@@ -210,7 +214,6 @@ publishes a general connection or Rig agent. A separate explicit
 attested CPU-only lane to the same owner without changing the chat-only
 default. Settings changes share the first-send gate across both paths and
 persist at trusted drain. Keyword search stays independent of the pilot.
-Profiles without either opt-in use the ordinary Legacy selection flow above.
 
 **`already_loaded`:** catalog IDs are only a warm-start optimization. LLM requests acquire a runtime lease, compare their effective loaded profile against live health, and reload when live state differs. The lease remains held through direct stream completion or the complete Rig tool loop.
 
@@ -222,7 +225,7 @@ Profiles without either opt-in use the ordinary Legacy selection flow above.
 - other recipes (e.g. `whispercpp`, `kokoro`) → recipe name
 
 Fresh profiles keep the chat device on Auto across hardware discovery and leave
-the GPU chat model unpinned. In Legacy, for GPU/Auto, Setup and
+the GPU chat model unpinned. For GPU/Auto, Setup and
 startup prefer `Qwen4-35B-A3B-Gufo`, which needs both a supported AMD GPU
 and an XDNA NPU (not FLM), then `gemma-4-E4B-it-Loom` on eligible AMD GPUs. Both consult device
 availability/family, the exact backend state and the chat catalog. Setup may
@@ -532,7 +535,9 @@ relationship validation, reorder/close behavior, and Save Changes/Save All.
 `actions.rs` is the single descriptor source for menus, shortcuts, tooltips,
 context actions, enabled state, and status toggles.
 
-The permanent World Canvas currently hosts Connections. `GraphCanvas` retains
+The World Canvas hosts Connections, Settings and Backend Settings. The
+Assistant model control opens Backend Settings rather than swapping a loaded
+profile. Connections stays mounted under both tabs. `GraphCanvas` retains
 the force-directed layout, culling, local-coordinate paint path, spatial index,
 selection, saved node positions, and Fit Connections behavior behind a center
 item boundary that does not encode Connections as the only valid item type.
@@ -576,7 +581,7 @@ panel release and application quit cancel and join any still-active producer.
 
 ### File menu and path picker
 
-The File menu exposes Save Changes, Save All, Lemonade AI Setup…, Import
+The File menu exposes Save Changes, Save All, Backend Settings…, Import
 Schema…, Import Data…, Export Data…, Clear Schema, and Clear Data. Availability
 comes from the shared action descriptors rather than menu-local conditions.
 

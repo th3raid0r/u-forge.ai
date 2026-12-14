@@ -66,6 +66,7 @@ impl PanelDescriptor {
 pub enum WorldCanvasViewId {
     Connections,
     Settings,
+    BackendSettings,
 }
 
 impl WorldCanvasViewId {
@@ -73,6 +74,7 @@ impl WorldCanvasViewId {
         match self {
             Self::Connections => "Connections",
             Self::Settings => "Settings",
+            Self::BackendSettings => "Backend Settings",
         }
     }
 }
@@ -114,5 +116,9 @@ mod tests {
     fn world_canvas_exposes_connections_and_settings_views() {
         assert_eq!(WorldCanvasViewId::Connections.title(), "Connections");
         assert_eq!(WorldCanvasViewId::Settings.title(), "Settings");
+        assert_eq!(
+            WorldCanvasViewId::BackendSettings.title(),
+            "Backend Settings"
+        );
     }
 }

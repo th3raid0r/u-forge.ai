@@ -324,7 +324,7 @@ pub const ACTION_DESCRIPTORS: &[ActionDescriptor] = &[
     descriptor!(
         OpenLemonadeSetup,
         "lemonade-setup-item",
-        "Lemonade AI Setup…",
+        "Backend Settings…",
         "Set up local AI capabilities",
         None,
         menu(ActionMenu::File, 1),

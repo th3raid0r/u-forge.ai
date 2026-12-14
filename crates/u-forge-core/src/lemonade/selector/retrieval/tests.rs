@@ -62,7 +62,7 @@ fn fixture() -> (LemonadeServerCatalog, AppConfig) {
     config.reranking.llamacpp_device = LlamaCppDevice::Gpu;
     config.models.default_gpu_runtime = GpuRuntimePreference::Vulkan;
     config.chat.routing_preference = Some(Performance);
-    config.chat.route_retrieval = true;
+
     (catalog, config)
 }
 
@@ -130,6 +130,38 @@ fn standard_gemma_routes_only_supported_live_classes() {
 }
 
 #[test]
+fn saver_uses_confirmed_cpu_when_npu_weights_or_backend_are_missing_and_refuses_external_hq() {
+    let tmp = tempfile::tempdir().unwrap();
+    let graph = KnowledgeGraph::new(tmp.path()).unwrap();
+    let (mut catalog, mut config) = fixture();
+    catalog.topology_observation = catalog
+        .topology_observation
+        .with_context(LemonadeOwnership::External, Instant::now());
+    catalog.models[0].id = "embed-gemma-300m-FLM".into();
+    catalog.models[0].checkpoint = "embed-gemma:300m".into();
+    catalog.models[1].id = "ggml-org/embeddinggemma-300M-GGUF".into();
+    catalog.models[1].checkpoint = "ggml-org/embeddinggemma-300M-GGUF:Q8_0".into();
+    config.chat.routing_preference = Some(PowerSaver);
+    config.embedding.standard.llamacpp_device = LlamaCppDevice::Cpu;
+    config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Cpu;
+    for downloaded in [false, true] {
+        catalog.models[0].downloaded = downloaded;
+        if downloaded {
+            catalog.backends.retain(|backend| backend.recipe != "flm");
+        }
+        let plan = RetrievalPlan::for_startup(&catalog, &config, &graph).unwrap();
+        assert_eq!(
+            embedding_class(plan.standard.as_ref().unwrap()),
+            Some(RouteClass::Cpu)
+        );
+        assert_eq!(plan.hq.unwrap_err(), Skip::NoAttestation);
+    }
+    config.embedding.standard.llamacpp_device = LlamaCppDevice::Disabled;
+    let plan = RetrievalPlan::for_startup(&catalog, &config, &graph).unwrap();
+    assert_eq!(plan.standard.unwrap_err(), Skip::NoProfile);
+}
+
+#[test]
 fn explicit_devices_no_legacy_cpu_substitution_or_gpu_wake() {
     let tmp = tempfile::tempdir().unwrap();
     let graph = KnowledgeGraph::new(tmp.path()).unwrap();
@@ -161,11 +193,9 @@ fn explicit_devices_no_legacy_cpu_substitution_or_gpu_wake() {
     for operation in [disabled.rerank, disabled.standard, disabled.hq] {
         assert_eq!(operation.unwrap_err(), Skip::Disabled);
     }
-    config.chat.route_retrieval = false;
-    assert!(RetrievalPlan::for_startup(&catalog, &config, &graph).is_none());
-    config.chat.route_retrieval = true;
     config.chat.routing_preference = None;
-    assert!(RetrievalPlan::for_startup(&catalog, &config, &graph).is_none());
+    let default_plan = RetrievalPlan::for_startup(&catalog, &config, &graph).unwrap();
+    assert_eq!(default_plan.standard.unwrap_err(), Skip::Disabled);
 }
 
 #[cfg(target_os = "linux")]

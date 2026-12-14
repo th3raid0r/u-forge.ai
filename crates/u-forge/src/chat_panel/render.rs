@@ -305,7 +305,7 @@ impl Render for ChatPanel {
         let controls_locked = self.controls_locked();
         let profile_reload_error = self.profile_reload_state.error().map(ToString::to_string);
         let connect_error = self.connect_error.clone();
-        let model_dropdown_open = self.model_dropdown_open;
+
         let toolbar_menu_open = self.toolbar_menu_open;
         let reasoning_capable = self
             .available_models
@@ -328,54 +328,6 @@ impl Render for ChatPanel {
         // Each item is its own `Entity<ChatMessageView>` — streaming token
         // deltas only invalidate the target entity, not this panel.
         let list_el = self.build_message_list(theme, cx);
-
-        // Model dropdown items.
-        let model_items: Vec<_> = if model_dropdown_open {
-            self.available_models
-                .iter()
-                .enumerate()
-                .map(|(idx, m)| {
-                    let is_selected = idx == self.selected_model_idx;
-                    let label = m.picker_label();
-                    div()
-                        .id(("model", idx))
-                        .flex()
-                        .items_center()
-                        .h(theme.metrics.control_height)
-                        .px_2()
-                        .text_sm()
-                        .text_color(if is_selected {
-                            rgba(0xcdd6f4ff)
-                        } else {
-                            rgba(0xa6adc8ff)
-                        })
-                        .when(is_selected, |el| el.bg(rgba(0x45475a88)))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgba(0x45475a66)))
-                        .debug_selector(move || format!("model-option-{idx}"))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
-                                let changed =
-                                    !this.controls_locked() && this.selected_model_idx != idx;
-                                if changed {
-                                    this.selected_model_idx = idx;
-                                    this.apply_selected_chat_profile();
-                                }
-                                this.model_dropdown_open = false;
-                                if changed {
-                                    this.reload_selected_profile(cx);
-                                } else {
-                                    cx.notify();
-                                }
-                            }),
-                        )
-                        .child(label)
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
 
         // ── Context menu state (captured before root building) ────────────────
         let ctx_pos = self.context_menu.as_ref().map(|m| m.position);
@@ -461,7 +413,7 @@ impl Render for ChatPanel {
                                             cx.listener(|this, _: &MouseDownEvent, _window, cx| {
                                                 this.history_dropdown_open =
                                                     !this.history_dropdown_open;
-                                                this.model_dropdown_open = false;
+
                                                 this.toolbar_menu_open = false;
                                                 cx.notify();
                                             }),
@@ -529,7 +481,7 @@ impl Render for ChatPanel {
                                         cx.listener(|this, _: &MouseDownEvent, _window, cx| {
                                             this.toolbar_menu_open = !this.toolbar_menu_open;
                                             this.history_dropdown_open = false;
-                                            this.model_dropdown_open = false;
+
                                             cx.notify();
                                         }),
                                     )
@@ -664,13 +616,9 @@ impl Render for ChatPanel {
                         MouseButton::Left,
                         cx.listener(|this, _: &MouseDownEvent, _window, cx| {
                             let mut changed = false;
-                            if this.history_dropdown_open
-                                || this.model_dropdown_open
-                                || this.toolbar_menu_open
-                            {
-                                this.history_dropdown_open = false;
-                                this.model_dropdown_open = false;
-                                this.toolbar_menu_open = false;
+                            if this.history_dropdown_open || this.toolbar_menu_open {
+                                this.history_dropdown_open=false;
+                                this.toolbar_menu_open=false;
                                 changed = true;
                             }
                             if this.context_menu.is_some() {
@@ -719,13 +667,9 @@ impl Render for ChatPanel {
                         MouseButton::Left,
                         cx.listener(|this, _: &MouseDownEvent, _window, cx| {
                             let mut changed = false;
-                            if this.history_dropdown_open
-                                || this.model_dropdown_open
-                                || this.toolbar_menu_open
-                            {
-                                this.history_dropdown_open = false;
-                                this.model_dropdown_open = false;
-                                this.toolbar_menu_open = false;
+                            if this.history_dropdown_open || this.toolbar_menu_open {
+                                this.history_dropdown_open=false;
+                                this.toolbar_menu_open=false;
                                 changed = true;
                             }
                             if this.context_menu.is_some() {
@@ -966,28 +910,17 @@ impl Render for ChatPanel {
                                             .border_color(rgb(0x45475a))
                                             .rounded(px(3.0))
                                             .text_sm()
-                                            .text_color(if has_provider && !controls_locked {
-                                                rgba(0xcdd6f4ff)
-                                            } else {
-                                                rgba(0x6c7086ff)
-                                            })
-                                            .when(!controls_locked && can_pick_model, |toggle| {
-                                                toggle.cursor_pointer().on_mouse_down(
+                                            .text_color(if cpu_only {rgba(0x6c7086ff)}else{rgba(0xcdd6f4ff)})
+                                            .when(!cpu_only, |toggle| {
+                                                toggle.cursor_pointer().tooltip(Tooltip::text("Choose a model in Backend Settings")).on_mouse_down(
                                                     MouseButton::Left,
-                                                    cx.listener(
-                                                        |this, _: &MouseDownEvent, _window, cx| {
-                                                            // This control lives inside the input
-                                                            // area's general menu-dismissal handler.
-                                                            // Keep the opening press from bubbling
-                                                            // up and immediately closing the menu.
-                                                            cx.stop_propagation();
-                                                            this.model_dropdown_open =
-                                                                !this.model_dropdown_open;
-                                                            this.history_dropdown_open = false;
-                                                            this.toolbar_menu_open = false;
-                                                            cx.notify();
-                                                        },
-                                                    ),
+                                                    cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                                                        cx.stop_propagation();
+                                                        this.history_dropdown_open=false;
+                                                        this.toolbar_menu_open=false;
+                                                        window.dispatch_action(Box::new(crate::actions::OpenLemonadeSetup),cx);
+                                                        cx.notify();
+                                                    }),
                                                 )
                                             })
                                             .overflow_x_hidden()
@@ -1049,25 +982,7 @@ impl Render for ChatPanel {
                                                 },
                                             )),
                                     ),
-                            )
-                            .when(model_dropdown_open, |container| {
-                                container.child(
-                                    div()
-                                        .id("model-dropdown")
-                                        .debug_selector(|| "model-dropdown".to_string())
-                                        .flex()
-                                        .flex_col()
-                                        .w_full()
-                                        .bg(rgb(0x313244))
-                                        .border_1()
-                                        .border_color(rgb(0x45475a))
-                                        .rounded(px(3.0))
-                                        .mt_1()
-                                        .max_h(px(200.0))
-                                        .overflow_y_scroll()
-                                        .children(model_items),
-                                )
-                            }),
+                            ),
                     ),
             );
         // ── Right-click context menu overlay ─────────────────────────────────

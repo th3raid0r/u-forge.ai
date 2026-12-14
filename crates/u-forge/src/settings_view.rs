@@ -27,6 +27,24 @@ pub(crate) use chat_profiles::RefreshChatProfiles;
 type DeviceMutator = Rc<dyn Fn(&mut SettingsView, LlamaCppDevice)>;
 
 pub(crate) struct SettingsSaveRequested;
+pub(crate) struct ShowBackendSetup;
+impl EventEmitter<ShowBackendSetup> for SettingsView {}
+
+// Both tabs edit one draft. Publish only the current tab, rebased on the
+// latest save (including changes made by the provisioning workflow).
+pub(crate) fn copy_application(to: &mut AppConfig, from: &AppConfig) {
+    to.ui = from.ui.clone();
+    to.data = from.data.clone();
+    to.storage.db_path = from.storage.db_path.clone();
+    to.chat.system_prompt.clone_from(&from.chat.system_prompt);
+    to.chat.max_tool_turns = from.chat.max_tool_turns;
+    to.chat.agent.repeated_call_limit = from.chat.agent.repeated_call_limit;
+    to.chat.fts_limit = from.chat.fts_limit;
+    to.chat.semantic_limit = from.chat.semantic_limit;
+    to.chat.search_limit = from.chat.search_limit;
+    to.chat.alpha = from.chat.alpha;
+    to.chat.hq_semantic_boost = from.chat.hq_semantic_boost;
+}
 pub(crate) struct SettingsRebuildRequested(pub(crate) EmbeddingTarget);
 
 pub(crate) struct SettingsView {
@@ -34,6 +52,8 @@ pub(crate) struct SettingsView {
     draft: AppConfig,
     chooser: chat_profiles::Chooser,
     dirty: bool,
+    pub(crate) backend: bool,
+    application_dirty: bool,
     show_expert: bool,
     status: Option<String>,
     retrieval_status: Option<String>,
@@ -151,6 +171,8 @@ impl SettingsView {
             chooser: chat_profiles::Chooser::new(&config.chat),
             draft: config,
             dirty: false,
+            backend: true,
+            application_dirty: false,
             show_expert: false,
             status: None,
             retrieval_status: None,
@@ -197,13 +219,136 @@ impl SettingsView {
     }
 
     fn mark_dirty(&mut self, cx: &mut Context<Self>) {
-        self.dirty = true;
+        if self.backend {
+            self.dirty = true;
+        } else {
+            self.application_dirty = true;
+        }
         self.status = None;
         cx.notify();
     }
 
     pub(crate) fn is_dirty(&self) -> bool {
-        self.dirty
+        self.dirty_for(self.backend)
+    }
+
+    pub(crate) fn status_for_navigation(&mut self, backend: bool, cx: &mut Context<Self>) {
+        self.status = None;
+        self.backend = backend;
+        self.show_expert = false;
+        cx.notify();
+    }
+
+    pub(crate) fn dirty_for(&self, backend: bool) -> bool {
+        if backend {
+            self.dirty
+        } else {
+            self.application_dirty
+        }
+    }
+
+    pub(crate) fn candidate(&self, saved: &AppConfig, backend: bool) -> AppConfig {
+        if backend {
+            let mut next = self.draft.clone();
+            copy_application(&mut next, saved);
+            next
+        } else {
+            let mut next = saved.clone();
+            copy_application(&mut next, &self.draft);
+            next
+        }
+    }
+
+    pub(crate) fn world_paths_conflict(&self, saved: &AppConfig, next: &AppConfig) -> bool {
+        let draft = &self.draft.data;
+        let old = &saved.data;
+        let new = &next.data;
+        (old.schema_dir != new.schema_dir
+            && draft.schema_dir != old.schema_dir
+            && draft.schema_dir != new.schema_dir)
+            || (old.import_file != new.import_file
+                && draft.import_file != old.import_file
+                && draft.import_file != new.import_file)
+    }
+
+    // Called only after conflict checking and a successful world save. Leave
+    // unrelated edits (including an omitted import path) and dirty flags alone.
+    pub(crate) fn rebase_world_paths(
+        &mut self,
+        saved: &AppConfig,
+        next: &AppConfig,
+        cx: &mut Context<Self>,
+    ) {
+        for (draft, old, new, field) in [
+            (
+                &mut self.draft.data.schema_dir,
+                &saved.data.schema_dir,
+                &next.data.schema_dir,
+                &self.schema_dir,
+            ),
+            (
+                &mut self.draft.data.import_file,
+                &saved.data.import_file,
+                &next.data.import_file,
+                &self.import_file,
+            ),
+        ] {
+            if old != new {
+                draft.clone_from(new);
+                field.update(cx, |field, cx| {
+                    field.set_content(&new.to_string_lossy(), cx)
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn discard(&mut self, saved: &AppConfig, cx: &mut Context<Self>) {
+        if self.backend {
+            self.draft = self.candidate(saved, false);
+            self.chooser.mark_saved(&saved.chat);
+            self.sync_pin_fields(cx);
+            self.rebuild_chat_choices();
+            self.dirty = false;
+        } else {
+            copy_application(&mut self.draft, saved);
+            for (field, value) in [
+                (&self.system_prompt, saved.chat.system_prompt.clone()),
+                (&self.db_path, saved.storage.db_path.display().to_string()),
+                (
+                    &self.import_file,
+                    saved.data.import_file.display().to_string(),
+                ),
+                (
+                    &self.schema_dir,
+                    saved.data.schema_dir.display().to_string(),
+                ),
+            ] {
+                field.update(cx, |field, cx| field.set_content(&value, cx));
+            }
+            self.application_dirty = false;
+        }
+        self.status = None;
+        cx.notify();
+    }
+
+    pub(crate) fn setup_edited(&mut self, config: &AppConfig, hq: bool, cx: &mut Context<Self>) {
+        self.draft.chat.preferred_device = config.chat.preferred_device.clone();
+        self.draft.chat.reasoning_control = config.chat.reasoning_control;
+        if self.draft.chat.active_device_config().model != config.chat.active_device_config().model
+        {
+            self.chooser.untrack(match config.chat.preferred_device {
+                ChatDevice::Auto => ChatDevice::Gpu,
+                ref other => other.clone(),
+            });
+            self.draft.chat.active_device_config_mut().model =
+                config.chat.active_device_config().model.clone();
+        }
+        self.draft.embedding.high_quality_embedding = hq;
+        self.sync_pin_fields(cx);
+        self.rebuild_chat_choices();
+        self.dirty = true;
+        cx.notify();
     }
 
     pub(crate) fn mark_saved(
@@ -212,9 +357,18 @@ impl SettingsView {
         message: String,
         cx: &mut Context<Self>,
     ) {
-        self.chooser.mark_saved(&config.chat);
-        self.draft = config;
-        self.dirty = false;
+        if self.backend {
+            self.chooser.mark_saved(&config.chat);
+            self.draft = if self.application_dirty {
+                self.candidate(&config, false)
+            } else {
+                config
+            };
+            self.dirty = false;
+        } else {
+            copy_application(&mut self.draft, &config);
+            self.application_dirty = false;
+        }
         self.status = Some(message);
         cx.notify();
     }
@@ -224,6 +378,7 @@ impl SettingsView {
         cx.notify();
     }
 
+    #[cfg(test)]
     pub(crate) fn draft(&self) -> AppConfig {
         self.draft.clone()
     }
@@ -439,9 +594,7 @@ impl Render for SettingsView {
                         "On the app-owned server, this limit applies per model type. It does not guarantee that models can run together.",
                     ),
             )
-            .when_some(self.retrieval_status.as_ref(), |section, status| {
-                section.child(format!("This session: {status}"))
-            })
+
             .child(row(
                 "Lemonade max_loaded_models",
                 stepper(
@@ -544,7 +697,12 @@ impl Render for SettingsView {
                     self.draft.reranking.llamacpp_device,
                     Rc::new(|view, device| view.draft.reranking.llamacpp_device = device),
                 ),
-            ))
+            ));
+        let search = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child("Search results")
             .child(row(
                 "FTS candidates",
                 stepper(
@@ -607,21 +765,21 @@ impl Render for SettingsView {
                             (v.draft.chat.hq_semantic_boost + 0.25).min(20.0)
                     }),
                 ),
-            ))
-            .child(row(
-                "Reranking",
-                toggle(
-                    "settings-rerank",
-                    if self.draft.chat.rerank {
-                        "Enabled"
-                    } else {
-                        "Disabled"
-                    }
-                    .to_string(),
-                    self.draft.chat.rerank,
-                    Box::new(|v| v.draft.chat.rerank = !v.draft.chat.rerank),
-                ),
             ));
+        let reranking = div().child(row(
+            "Reranking",
+            toggle(
+                "settings-rerank",
+                if self.draft.chat.rerank {
+                    "Enabled"
+                } else {
+                    "Disabled"
+                }
+                .to_string(),
+                self.draft.chat.rerank,
+                Box::new(|v| v.draft.chat.rerank = !v.draft.chat.rerank),
+            ),
+        ));
 
         let assistant = div()
             .flex()
@@ -633,21 +791,22 @@ impl Render for SettingsView {
                     .text_color(theme.colors.text_muted)
                     .child("System prompt"),
             )
-            .child(self.system_prompt.clone())
-            .child(row(
-                "Reasoning control",
-                toggle(
-                    "settings-reasoning",
-                    format!("{:?}", self.draft.chat.reasoning_control),
-                    true,
-                    Box::new(|v| {
-                        v.draft.chat.reasoning_control = match v.draft.chat.reasoning_control {
-                            ReasoningControl::Request => ReasoningControl::Reload,
-                            ReasoningControl::Reload => ReasoningControl::Request,
-                        }
-                    }),
-                ),
-            ))
+            .child(self.system_prompt.clone());
+        let reasoning = div().child(row(
+            "Reasoning control",
+            toggle(
+                "settings-reasoning",
+                format!("{:?}", self.draft.chat.reasoning_control),
+                true,
+                Box::new(|v| {
+                    v.draft.chat.reasoning_control = match v.draft.chat.reasoning_control {
+                        ReasoningControl::Request => ReasoningControl::Reload,
+                        ReasoningControl::Reload => ReasoningControl::Request,
+                    }
+                }),
+            ),
+        ));
+        let assistant = assistant
             .child(row(
                 "Tool turns",
                 stepper(
@@ -702,10 +861,10 @@ impl Render for SettingsView {
             let target = handle.clone();
             Button::new(
                 "settings-save",
-                if self.dirty { "Save Settings" } else { "Saved" },
+                if self.is_dirty() { "Save" } else { "Saved" },
             )
             .style(ButtonStyle::Filled)
-            .disabled(!self.dirty)
+            .disabled(!self.is_dirty())
             .on_click(move |_, _, cx| {
                 target
                     .update(cx, |_, cx| cx.emit(SettingsSaveRequested))
@@ -740,144 +899,343 @@ impl Render for SettingsView {
         };
 
         let body = div()
-            .id("settings-body")
+            .id(if self.backend {
+                "backend-body"
+            } else {
+                "settings-body"
+            })
             .min_h_0()
             .flex_1()
-            .flex().flex_col().gap(px(theme.metrics.space_4))
+            .flex()
+            .flex_col()
+            .gap(px(theme.metrics.space_4))
             .overflow_y_scroll()
-            .child(div().flex().items_center().justify_between().child(div().text_size(theme.typography.body).child("Application Settings")).child(expert_toggle))
-            .when_some(self.routing.as_ref().and_then(|control| routing::section(control, &theme)), |settings, routing| settings.child(routing))
-            .child(self.chat_profile_section(&theme, cx))
-            .child(appearance)
-            .child(embedding)
-            .child(assistant)
-            .when(self.show_expert, |settings| settings.child(
-                div().flex().flex_col().gap(px(theme.metrics.space_3))
-                    .child(div().text_size(theme.typography.body).child("Expert Paths and Models"))
-                    .child(div().text_color(theme.colors.warning).child("Database path and vector dimensions take effect after restart. Changing dimensions requires rebuilding the semantic index."))
-                    .child(div().child("Default import file")).child(self.import_file.clone())
-                    .child(div().child("Schema directory")).child(self.schema_dir.clone())
-                    .child(div().child("Database directory")).child(self.db_path.clone())
-                    .child(row("Standard vector dimensions", stepper("settings-standard-dims", self.draft.storage.embedding_dimensions.to_string(), Box::new(|v| v.draft.storage.embedding_dimensions = v.draft.storage.embedding_dimensions.saturating_sub(128).max(128)), Box::new(|v| v.draft.storage.embedding_dimensions = v.draft.storage.embedding_dimensions.saturating_add(128)))))
-                    .child(row("HQ vector dimensions", stepper("settings-hq-dims", self.draft.storage.high_quality_embedding_dimensions.to_string(), Box::new(|v| v.draft.storage.high_quality_embedding_dimensions = v.draft.storage.high_quality_embedding_dimensions.saturating_sub(512).max(512)), Box::new(|v| v.draft.storage.high_quality_embedding_dimensions = v.draft.storage.high_quality_embedding_dimensions.saturating_add(512)))))
-                    .child(row(
-                        "Preferred device only (Auto uses the GPU pin)",
-                        toggle(
-                            "settings-device",
-                            format!("{:?}", self.draft.chat.preferred_device),
-                            true,
-                            Box::new(|v| {
-                                v.draft.chat.preferred_device = match v.draft.chat.preferred_device {
-                                    ChatDevice::Auto => ChatDevice::Gpu,
-                                    ChatDevice::Gpu => ChatDevice::Npu,
-                                    ChatDevice::Npu => ChatDevice::Cpu,
-                                    ChatDevice::Cpu => ChatDevice::Auto,
-                                }
-                            }),
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(if self.backend {
+                        "Backend Settings"
+                    } else {
+                        "Application Settings"
+                    })
+                    .child(expert_toggle),
+            )
+            .when(!self.backend, |settings| {
+                settings
+                    .child(appearance)
+                    .child(assistant)
+                    .child(search)
+                    .when(self.show_expert, |s| {
+                        s.child("Default import file")
+                            .child(self.import_file.clone())
+                            .child("Schema directory")
+                            .child(self.schema_dir.clone())
+                            .child("Database directory (restart required)")
+                            .child(self.db_path.clone())
+                    })
+            })
+            .when(self.backend, |settings| {
+                settings
+                    .when_some(
+                        self.routing
+                            .as_ref()
+                            .and_then(|control| routing::section(control, &theme)),
+                        |settings, routing| settings.child(routing),
+                    )
+                    .child(self.chat_profile_section(&theme, cx))
+                    .when_some(self.retrieval_status.as_ref(), |s, status| {
+                        s.child(status.clone())
+                    })
+                    .child(
+                        div().debug_selector(|| "backend-setup".into()).child(
+                            Button::new("backend-setup", "Service, engines & downloads…")
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(ShowBackendSetup))),
                         ),
-                    ))
-                    .child(div().child("GPU model (blank = automatic)")).child(self.gpu_model.clone())
-                    .child(div().child("NPU model (blank = automatic)")).child(self.npu_model.clone())
-                    .child(div().child("CPU model (blank = automatic)")).child(self.cpu_model.clone())
-                    .child(row(
-                        "GPU temperature",
-                        stepper(
-                            "settings-gpu-temp",
-                            format!("{:.1}", self.draft.chat.gpu.temperature.unwrap_or(0.3)),
-                            Box::new(|v| v.draft.chat.gpu.temperature = Some((v.draft.chat.gpu.temperature.unwrap_or(0.3) - 0.1).max(0.0))),
-                            Box::new(|v| v.draft.chat.gpu.temperature = Some((v.draft.chat.gpu.temperature.unwrap_or(0.3) + 0.1).min(2.0))),
+                    )
+            })
+            .when(self.backend && self.show_expert, |settings| {
+                settings.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(theme.metrics.space_3))
+                        .child(embedding)
+                        .child(reranking)
+                        .child(reasoning)
+                        .child(
+                            div().text_color(theme.colors.warning).child(
+                                "Vector dimension changes require restart and index rebuild.",
+                            ),
+                        )
+                        .child(row(
+                            "Standard vector dimensions",
+                            stepper(
+                                "settings-standard-dims",
+                                self.draft.storage.embedding_dimensions.to_string(),
+                                Box::new(|v| {
+                                    v.draft.storage.embedding_dimensions = v
+                                        .draft
+                                        .storage
+                                        .embedding_dimensions
+                                        .saturating_sub(128)
+                                        .max(128)
+                                }),
+                                Box::new(|v| {
+                                    v.draft.storage.embedding_dimensions =
+                                        v.draft.storage.embedding_dimensions.saturating_add(128)
+                                }),
+                            ),
+                        ))
+                        .child(row(
+                            "HQ vector dimensions",
+                            stepper(
+                                "settings-hq-dims",
+                                self.draft
+                                    .storage
+                                    .high_quality_embedding_dimensions
+                                    .to_string(),
+                                Box::new(|v| {
+                                    v.draft.storage.high_quality_embedding_dimensions = v
+                                        .draft
+                                        .storage
+                                        .high_quality_embedding_dimensions
+                                        .saturating_sub(512)
+                                        .max(512)
+                                }),
+                                Box::new(|v| {
+                                    v.draft.storage.high_quality_embedding_dimensions = v
+                                        .draft
+                                        .storage
+                                        .high_quality_embedding_dimensions
+                                        .saturating_add(512)
+                                }),
+                            ),
+                        ))
+                        .child(row(
+                            "Preferred device only (Auto uses the GPU pin)",
+                            toggle(
+                                "settings-device",
+                                format!("{:?}", self.draft.chat.preferred_device),
+                                true,
+                                Box::new(|v| {
+                                    v.draft.chat.preferred_device =
+                                        match v.draft.chat.preferred_device {
+                                            ChatDevice::Auto => ChatDevice::Gpu,
+                                            ChatDevice::Gpu => ChatDevice::Npu,
+                                            ChatDevice::Npu => ChatDevice::Cpu,
+                                            ChatDevice::Cpu => ChatDevice::Auto,
+                                        }
+                                }),
+                            ),
+                        ))
+                        .child(div().child("GPU model (blank = automatic)"))
+                        .child(self.gpu_model.clone())
+                        .child(div().child("NPU model (blank = automatic)"))
+                        .child(self.npu_model.clone())
+                        .child(div().child("CPU model (blank = automatic)"))
+                        .child(self.cpu_model.clone())
+                        .child(row(
+                            "GPU temperature",
+                            stepper(
+                                "settings-gpu-temp",
+                                format!("{:.1}", self.draft.chat.gpu.temperature.unwrap_or(0.3)),
+                                Box::new(|v| {
+                                    v.draft.chat.gpu.temperature = Some(
+                                        (v.draft.chat.gpu.temperature.unwrap_or(0.3) - 0.1)
+                                            .max(0.0),
+                                    )
+                                }),
+                                Box::new(|v| {
+                                    v.draft.chat.gpu.temperature = Some(
+                                        (v.draft.chat.gpu.temperature.unwrap_or(0.3) + 0.1)
+                                            .min(2.0),
+                                    )
+                                }),
+                            ),
+                        ))
+                        .child(row(
+                            "NPU temperature",
+                            stepper(
+                                "settings-npu-temp",
+                                format!("{:.1}", self.draft.chat.npu.temperature.unwrap_or(0.3)),
+                                Box::new(|v| {
+                                    v.draft.chat.npu.temperature = Some(
+                                        (v.draft.chat.npu.temperature.unwrap_or(0.3) - 0.1)
+                                            .max(0.0),
+                                    )
+                                }),
+                                Box::new(|v| {
+                                    v.draft.chat.npu.temperature = Some(
+                                        (v.draft.chat.npu.temperature.unwrap_or(0.3) + 0.1)
+                                            .min(2.0),
+                                    )
+                                }),
+                            ),
+                        ))
+                        .child(row(
+                            "CPU temperature",
+                            stepper(
+                                "settings-cpu-temp",
+                                format!("{:.1}", self.draft.chat.cpu.temperature.unwrap_or(0.3)),
+                                Box::new(|v| {
+                                    v.draft.chat.cpu.temperature = Some(
+                                        (v.draft.chat.cpu.temperature.unwrap_or(0.3) - 0.1)
+                                            .max(0.0),
+                                    )
+                                }),
+                                Box::new(|v| {
+                                    v.draft.chat.cpu.temperature = Some(
+                                        (v.draft.chat.cpu.temperature.unwrap_or(0.3) + 0.1)
+                                            .min(2.0),
+                                    )
+                                }),
+                            ),
+                        ))
+                        .child(
+                            div()
+                                .text_size(theme.typography.body)
+                                .child("Active-device sampling"),
+                        )
+                        .child(row(
+                            "Generation maximum",
+                            stepper(
+                                "settings-active-max-tokens",
+                                active_device
+                                    .max_tokens
+                                    .map_or_else(|| "Auto".to_string(), |value| value.to_string()),
+                                Box::new(|v| {
+                                    let device = v.active_device_mut();
+                                    device.max_tokens = device
+                                        .max_tokens
+                                        .and_then(|value| value.checked_sub(256))
+                                        .filter(|value| *value > 0);
+                                }),
+                                Box::new(|v| {
+                                    let device = v.active_device_mut();
+                                    device.max_tokens =
+                                        Some(device.max_tokens.unwrap_or(768).saturating_add(256));
+                                }),
+                            ),
+                        ))
+                        .child(row(
+                            "Top-p",
+                            stepper(
+                                "settings-active-top-p",
+                                format!("{:.2}", active_device.top_p.unwrap_or(0.9)),
+                                Box::new(|v| {
+                                    let device = v.active_device_mut();
+                                    device.top_p =
+                                        Some((device.top_p.unwrap_or(0.9) - 0.05).max(0.0));
+                                }),
+                                Box::new(|v| {
+                                    let device = v.active_device_mut();
+                                    device.top_p =
+                                        Some((device.top_p.unwrap_or(0.9) + 0.05).min(1.0));
+                                }),
+                            ),
+                        ))
+                        .child(row(
+                            "Top-k",
+                            stepper(
+                                "settings-active-top-k",
+                                active_device.top_k.unwrap_or(0).to_string(),
+                                Box::new(|v| {
+                                    let device = v.active_device_mut();
+                                    device.top_k =
+                                        Some(device.top_k.unwrap_or(0).saturating_sub(5));
+                                }),
+                                Box::new(|v| {
+                                    let device = v.active_device_mut();
+                                    device.top_k =
+                                        Some(device.top_k.unwrap_or(0).saturating_add(5));
+                                }),
+                            ),
+                        ))
+                        .child(row(
+                            "Min-p",
+                            stepper(
+                                "settings-active-min-p",
+                                format!("{:.2}", active_device.min_p.unwrap_or(0.05)),
+                                Box::new(|v| {
+                                    let device = v.active_device_mut();
+                                    device.min_p =
+                                        Some((device.min_p.unwrap_or(0.05) - 0.01).max(0.0));
+                                }),
+                                Box::new(|v| {
+                                    let device = v.active_device_mut();
+                                    device.min_p =
+                                        Some((device.min_p.unwrap_or(0.05) + 0.01).min(1.0));
+                                }),
+                            ),
+                        ))
+                        .child(row(
+                            "Frequency penalty",
+                            stepper(
+                                "settings-active-frequency",
+                                format!("{:.1}", active_device.frequency_penalty.unwrap_or(0.0)),
+                                Box::new(|v| {
+                                    let device = v.active_device_mut();
+                                    device.frequency_penalty = Some(
+                                        (device.frequency_penalty.unwrap_or(0.0) - 0.1).max(-2.0),
+                                    );
+                                }),
+                                Box::new(|v| {
+                                    let device = v.active_device_mut();
+                                    device.frequency_penalty = Some(
+                                        (device.frequency_penalty.unwrap_or(0.0) + 0.1).min(2.0),
+                                    );
+                                }),
+                            ),
+                        ))
+                        .child(row(
+                            "Presence penalty",
+                            stepper(
+                                "settings-active-presence",
+                                format!("{:.1}", active_device.presence_penalty.unwrap_or(0.0)),
+                                Box::new(|v| {
+                                    let device = v.active_device_mut();
+                                    device.presence_penalty = Some(
+                                        (device.presence_penalty.unwrap_or(0.0) - 0.1).max(-2.0),
+                                    );
+                                }),
+                                Box::new(|v| {
+                                    let device = v.active_device_mut();
+                                    device.presence_penalty = Some(
+                                        (device.presence_penalty.unwrap_or(0.0) + 0.1).min(2.0),
+                                    );
+                                }),
+                            ),
+                        ))
+                        .child(row(
+                            "Repetition penalty",
+                            stepper(
+                                "settings-active-repetition",
+                                format!("{:.1}", active_device.repetition_penalty.unwrap_or(1.0)),
+                                Box::new(|v| {
+                                    let device = v.active_device_mut();
+                                    device.repetition_penalty = Some(
+                                        (device.repetition_penalty.unwrap_or(1.0) - 0.1).max(0.0),
+                                    );
+                                }),
+                                Box::new(|v| {
+                                    let device = v.active_device_mut();
+                                    device.repetition_penalty = Some(
+                                        (device.repetition_penalty.unwrap_or(1.0) + 0.1).min(3.0),
+                                    );
+                                }),
+                            ),
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(theme.metrics.space_3))
+                                .child(rebuild_standard)
+                                .child(rebuild_hq),
                         ),
-                    ))
-                    .child(row(
-                        "NPU temperature",
-                        stepper(
-                            "settings-npu-temp",
-                            format!("{:.1}", self.draft.chat.npu.temperature.unwrap_or(0.3)),
-                            Box::new(|v| v.draft.chat.npu.temperature = Some((v.draft.chat.npu.temperature.unwrap_or(0.3) - 0.1).max(0.0))),
-                            Box::new(|v| v.draft.chat.npu.temperature = Some((v.draft.chat.npu.temperature.unwrap_or(0.3) + 0.1).min(2.0))),
-                        ),
-                    ))
-                    .child(row(
-                        "CPU temperature",
-                        stepper(
-                            "settings-cpu-temp",
-                            format!("{:.1}", self.draft.chat.cpu.temperature.unwrap_or(0.3)),
-                            Box::new(|v| v.draft.chat.cpu.temperature = Some((v.draft.chat.cpu.temperature.unwrap_or(0.3) - 0.1).max(0.0))),
-                            Box::new(|v| v.draft.chat.cpu.temperature = Some((v.draft.chat.cpu.temperature.unwrap_or(0.3) + 0.1).min(2.0))),
-                        ),
-                    ))
-                    .child(div().text_size(theme.typography.body).child("Active-device sampling"))
-                    .child(row(
-                        "Generation maximum",
-                        stepper(
-                            "settings-active-max-tokens",
-                            active_device.max_tokens.map_or_else(|| "Auto".to_string(), |value| value.to_string()),
-                            Box::new(|v| {
-                                let device = v.active_device_mut();
-                                device.max_tokens = device.max_tokens.and_then(|value| value.checked_sub(256)).filter(|value| *value > 0);
-                            }),
-                            Box::new(|v| {
-                                let device = v.active_device_mut();
-                                device.max_tokens = Some(device.max_tokens.unwrap_or(768).saturating_add(256));
-                            }),
-                        ),
-                    ))
-                    .child(row(
-                        "Top-p",
-                        stepper(
-                            "settings-active-top-p",
-                            format!("{:.2}", active_device.top_p.unwrap_or(0.9)),
-                            Box::new(|v| { let device = v.active_device_mut(); device.top_p = Some((device.top_p.unwrap_or(0.9) - 0.05).max(0.0)); }),
-                            Box::new(|v| { let device = v.active_device_mut(); device.top_p = Some((device.top_p.unwrap_or(0.9) + 0.05).min(1.0)); }),
-                        ),
-                    ))
-                    .child(row(
-                        "Top-k",
-                        stepper(
-                            "settings-active-top-k",
-                            active_device.top_k.unwrap_or(0).to_string(),
-                            Box::new(|v| { let device = v.active_device_mut(); device.top_k = Some(device.top_k.unwrap_or(0).saturating_sub(5)); }),
-                            Box::new(|v| { let device = v.active_device_mut(); device.top_k = Some(device.top_k.unwrap_or(0).saturating_add(5)); }),
-                        ),
-                    ))
-                    .child(row(
-                        "Min-p",
-                        stepper(
-                            "settings-active-min-p",
-                            format!("{:.2}", active_device.min_p.unwrap_or(0.05)),
-                            Box::new(|v| { let device = v.active_device_mut(); device.min_p = Some((device.min_p.unwrap_or(0.05) - 0.01).max(0.0)); }),
-                            Box::new(|v| { let device = v.active_device_mut(); device.min_p = Some((device.min_p.unwrap_or(0.05) + 0.01).min(1.0)); }),
-                        ),
-                    ))
-                    .child(row(
-                        "Frequency penalty",
-                        stepper(
-                            "settings-active-frequency",
-                            format!("{:.1}", active_device.frequency_penalty.unwrap_or(0.0)),
-                            Box::new(|v| { let device = v.active_device_mut(); device.frequency_penalty = Some((device.frequency_penalty.unwrap_or(0.0) - 0.1).max(-2.0)); }),
-                            Box::new(|v| { let device = v.active_device_mut(); device.frequency_penalty = Some((device.frequency_penalty.unwrap_or(0.0) + 0.1).min(2.0)); }),
-                        ),
-                    ))
-                    .child(row(
-                        "Presence penalty",
-                        stepper(
-                            "settings-active-presence",
-                            format!("{:.1}", active_device.presence_penalty.unwrap_or(0.0)),
-                            Box::new(|v| { let device = v.active_device_mut(); device.presence_penalty = Some((device.presence_penalty.unwrap_or(0.0) - 0.1).max(-2.0)); }),
-                            Box::new(|v| { let device = v.active_device_mut(); device.presence_penalty = Some((device.presence_penalty.unwrap_or(0.0) + 0.1).min(2.0)); }),
-                        ),
-                    ))
-                    .child(row(
-                        "Repetition penalty",
-                        stepper(
-                            "settings-active-repetition",
-                            format!("{:.1}", active_device.repetition_penalty.unwrap_or(1.0)),
-                            Box::new(|v| { let device = v.active_device_mut(); device.repetition_penalty = Some((device.repetition_penalty.unwrap_or(1.0) - 0.1).max(0.0)); }),
-                            Box::new(|v| { let device = v.active_device_mut(); device.repetition_penalty = Some((device.repetition_penalty.unwrap_or(1.0) + 0.1).min(3.0)); }),
-                        ),
-                    ))
-                    .child(div().flex().gap(px(theme.metrics.space_3)).child(rebuild_standard).child(rebuild_hq))
-            ));
+                )
+            });
         // Keep Save and validation feedback in reach even with a long catalog.
         div()
             .id("settings-view")

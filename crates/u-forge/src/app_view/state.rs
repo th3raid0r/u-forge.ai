@@ -2,8 +2,7 @@ use std::{collections::HashSet, sync::Arc};
 
 use parking_lot::{Mutex, RwLock};
 use u_forge_core::{
-    AppConfig, ChatDevice, EmbeddingOutcome, EmbeddingPlan, EmbeddingProgress, KnowledgeGraph,
-    LlamaCppDevice, ReasoningControl,
+    AppConfig, EmbeddingOutcome, EmbeddingPlan, EmbeddingProgress, KnowledgeGraph,
     lemonade::{
         EmbeddedLemonade, LemonadeConnection, LemonadeServerCatalog, chat_selection::ChatProfile,
     },
@@ -260,41 +259,6 @@ impl AppState {
         // takes effect. Save events during activation must not use old queues.
         self.invalidate_embedding_queues();
         self.app_config = config;
-    }
-
-    /// Setup can change optional HQ and chat choices, but not the standard
-    /// lane, its provider options, or the runtime connection. Keep only an
-    /// already verified standard queue; old plans still lose write authority.
-    pub(crate) fn apply_lemonade_setup_choices(
-        &mut self,
-        high_quality_embedding: bool,
-        preferred_device: ChatDevice,
-        chat_pin: Option<&str>,
-        reasoning_control: ReasoningControl,
-    ) -> bool {
-        let hq_changed = high_quality_embedding != self.app_config.embedding.high_quality_embedding;
-        if hq_changed {
-            self.fence_embedding_plan();
-            self.hq_queue = None;
-            let standard = &self.app_config.embedding.standard;
-            if (!standard.npu_enabled && standard.llamacpp_device == LlamaCppDevice::Disabled)
-                || self
-                    .inference_queue
-                    .as_ref()
-                    .and_then(InferenceQueue::embedding_space)
-                    .is_none()
-            {
-                self.inference_queue = None;
-            }
-        }
-        let config = Arc::make_mut(&mut self.app_config);
-        config.embedding.high_quality_embedding = high_quality_embedding;
-        config.chat.preferred_device = preferred_device;
-        config.chat.reasoning_control = reasoning_control;
-        if let Some(pin) = chat_pin {
-            config.chat.active_device_config_mut().model = Some(pin.to_owned());
-        }
-        hq_changed
     }
 
     pub(crate) fn replace_embedding_queues(
@@ -671,9 +635,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn setup_hq_pull_failure_keeps_standard_and_resumes_pending_rechunk(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn staged_setup_keeps_in_flight_standard_rechunk_and_queue(cx: &mut gpui::TestAppContext) {
         use crate::{
             AppView, UiTheme, setup_panel::SetupRequested, startup::StartupTimeline,
             startup_tests::FakeLemonade,
@@ -766,20 +728,31 @@ mod tests {
                 },
                 cx,
             );
-            assert!(!view.state.embedding_plan.is_current(old_generation));
+            assert!(view.state.embedding_plan.is_current(old_generation));
+            assert!(
+                view.saved_for_restart
+                    .as_ref()
+                    .unwrap()
+                    .embedding
+                    .high_quality_embedding
+            );
+            assert!(!view.state.app_config.embedding.high_quality_embedding);
         });
-        assert!(old_token.is_cancelled());
+        assert!(!old_token.is_cancelled());
         release.add_permits(1);
         let old_outcome = rt.block_on(worker).unwrap();
-        assert_eq!(old_outcome.stored, 0);
-        assert_eq!(graph.search_chunks_fts("oldbeacon", 5).unwrap().len(), 1);
-        assert!(graph.search_chunks_fts("newbeacon", 5).unwrap().is_empty());
+        assert_eq!(old_outcome.stored, 1);
+        assert!(graph.search_chunks_fts("oldbeacon", 5).unwrap().is_empty());
+        assert_eq!(graph.search_chunks_fts("newbeacon", 5).unwrap().len(), 1);
 
         cx.run_until_parked();
         view.update(cx, |view, _| {
-            let status = view.state.management_status.as_deref().unwrap();
-            assert!(status.starts_with("Provisioning failed: POST "), "{status}");
-            assert!(status.contains("/v1/pull returned 503"), "{status}");
+            assert!(view.state.embedding_plan.finish(old_generation));
+            assert_eq!(
+                server.request_count("/v1/pull"),
+                0,
+                "external HQ is deferred"
+            );
             let retained = view.state.inference_queue.as_ref().expect("standard queue");
             assert!(std::ptr::eq(
                 retained.embedding_space().unwrap(),

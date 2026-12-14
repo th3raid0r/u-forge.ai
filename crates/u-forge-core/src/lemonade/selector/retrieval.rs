@@ -1,4 +1,4 @@
-//! Ordinary desktop retrieval, opt-in only. Discovery can rule out a probe;
+//! Ordinary desktop retrieval. Discovery can rule out a probe;
 //! it cannot establish embedding identity or reserve runtime capacity.
 
 use super::{LlamaCppDevice, ModelSelector, QualityTier, SelectedModel, is_gpu_backend};
@@ -112,21 +112,36 @@ impl RetrievalPlan {
     }
 }
 
-/// Static opt-in restrictions shared with Setup. A missing download may be
-/// provisionable; a device with no supported identity proof is not.
-pub fn embedding_preflight(
+/// Permission to provision or consider a target, not evidence of a download,
+/// a confirmed device, or a serving provider.
+pub struct EmbeddingEligibility {
+    pub llamacpp: Result<RouteClass, Skip>,
+    pub npu: bool,
+    owned_cpu: bool,
+}
+
+pub fn embedding_eligibility(
     mode: ManualRoutingPreference,
     lane: &EmbeddingLaneConfig,
+    target: EmbeddingTarget,
     ownership: Option<LemonadeOwnership>,
-) -> Result<(), Skip> {
-    if !lane.npu_enabled {
-        match lane.llamacpp_device {
-            LlamaCppDevice::Disabled => return Err(Skip::Disabled),
-            LlamaCppDevice::Gpu if mode.defers_gpu() => return Err(Skip::DeferredGpu),
-            _ => {}
-        }
+) -> EmbeddingEligibility {
+    let standard = target == EmbeddingTarget::Standard;
+    let owned_cpu = cfg!(target_os = "linux")
+        && ownership == Some(LemonadeOwnership::Embedded)
+        && lane.llamacpp_device == LlamaCppDevice::Cpu;
+    let llamacpp = match lane.llamacpp_device {
+        LlamaCppDevice::Disabled => Err(Skip::Disabled),
+        LlamaCppDevice::Gpu if mode.defers_gpu() => Err(Skip::DeferredGpu),
+        _ if ownership.is_none() || (!standard && !owned_cpu) => Err(Skip::NoAttestation),
+        LlamaCppDevice::Cpu => Ok(RouteClass::Cpu),
+        LlamaCppDevice::Gpu => Ok(RouteClass::Gpu),
+    };
+    EmbeddingEligibility {
+        llamacpp,
+        npu: standard && lane.npu_enabled && ownership.is_some(),
+        owned_cpu,
     }
-    ownership.ok_or(Skip::NoAttestation).map(drop)
 }
 
 fn embedding_class(model: &SelectedModel) -> Option<RouteClass> {
@@ -149,20 +164,12 @@ impl ModelSelector<'_> {
             EmbeddingTarget::Standard => (&self.embedding.standard, QualityTier::Standard),
             EmbeddingTarget::HighQuality => (&self.embedding.high_quality, QualityTier::High),
         };
-        embedding_preflight(mode, lane, self.catalog.topology().ownership())?;
-        let stored = stored_space(graph, target)?;
-        let owned_cpu = cfg!(target_os = "linux")
-            && self.catalog.topology().ownership() == Some(LemonadeOwnership::Embedded)
-            && lane.llamacpp_device == LlamaCppDevice::Cpu;
-        if tier == QualityTier::High && !owned_cpu {
-            return Err(
-                if mode.defers_gpu() && lane.llamacpp_device == LlamaCppDevice::Gpu {
-                    Skip::DeferredGpu
-                } else {
-                    Skip::NoAttestation
-                },
-            );
+        let eligible =
+            embedding_eligibility(mode, lane, target, self.catalog.topology().ownership());
+        if !eligible.npu {
+            eligible.llamacpp?;
         }
+        let stored = stored_space(graph, target)?;
         // Keep catalog preferences within each eligible class, then let
         // ordinary policy rank the actual candidates across classes.
         let mut candidates = Vec::new();
@@ -182,7 +189,7 @@ impl ModelSelector<'_> {
                 }) {
                     continue;
                 }
-            } else if !owned_cpu
+            } else if !eligible.owned_cpu
                 || class != RouteClass::Cpu
                 || stored
                     .as_ref()
@@ -192,20 +199,21 @@ impl ModelSelector<'_> {
             }
             let confirmed = match class {
                 RouteClass::Npu => {
-                    self.catalog
-                        .models
-                        .iter()
-                        .filter(|m| m.id == model.model_id)
-                        .count()
-                        == 1
+                    eligible.npu
+                        && self
+                            .catalog
+                            .models
+                            .iter()
+                            .filter(|m| m.id == model.model_id)
+                            .count()
+                            == 1
                         && self
                             .catalog
                             .topology()
                             .assess(&model.model_id, Capability::Embedding, "npu")
                             .confirms_class(class)
                 }
-                RouteClass::Cpu => owned_cpu || lane.llamacpp_device == LlamaCppDevice::Cpu,
-                RouteClass::Gpu => lane.llamacpp_device == LlamaCppDevice::Gpu,
+                RouteClass::Cpu | RouteClass::Gpu => eligible.llamacpp == Ok(class),
                 _ => false,
             };
             if confirmed
@@ -237,9 +245,7 @@ impl ModelSelector<'_> {
                 .map(|(_, model)| model.clone())
                 .ok_or(Skip::NoProfile),
             RouteDecision::Deferred { .. } => Err(Skip::DeferredGpu),
-            _ if mode.defers_gpu() && lane.llamacpp_device == LlamaCppDevice::Gpu => {
-                Err(Skip::DeferredGpu)
-            }
+            _ if eligible.llamacpp == Err(Skip::DeferredGpu) => Err(Skip::DeferredGpu),
             _ if stored.is_some() => Err(Skip::Incompatible),
             _ => Err(Skip::NoProfile),
         }

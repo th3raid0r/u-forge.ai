@@ -411,7 +411,8 @@ fn load_test_config(root: &Path, configured: bool, timeline: &StartupTimeline) -
         std::fs::write(
             &source_path,
             format!(
-                "[storage]\ndb_path = {:?}\n\n[embedding]\nnpu_enabled = false\nhigh_quality_embedding = false\n",
+                // Match the CPU-only catalog. Legacy embedding flags default to a GPU lane.
+                "[storage]\ndb_path = {:?}\n\n[embedding.standard]\nnpu_enabled = false\nllamacpp_device = 'cpu'\n",
                 root.join("db")
             ),
         )
@@ -613,6 +614,18 @@ fn configured_start_measures_metadata_before_activation(cx: &mut TestAppContext)
     cx.read(|app| {
         let view = view.read(app);
         assert!(!view.setup_open);
+        // Setup is complete, but the fake probe names a different model.
+        // Activation must keep keyword search rather than trust that response.
+        assert_eq!(server.request_count("/v1/embeddings"), 1);
+        let queue = view.state.inference_queue.as_ref().unwrap();
+        assert!(!queue.has_embedding());
+        assert!(
+            view.state
+                .retrieval_status
+                .as_deref()
+                .unwrap()
+                .contains("Keyword search")
+        );
         let staged = view.start_staged_cpu_search(
             "Find a harbor".into(),
             u_forge_core::queue::CancellationToken::new(),

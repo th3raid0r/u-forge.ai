@@ -124,37 +124,30 @@ change when it is ready.
 
 ### Choose a chat model
 
-In **Settings → Chat profile**, compare the Assistant’s current selection with
-the saved preference and your draft. Choose a **chat mode**:
+Open **File → Backend Settings…** or click the Assistant’s model name for
+model choices, service status and downloads. One profile governs Assistant
+chat and tools, indexing, search and reranking:
 
-- **Legacy** (default) keeps the existing model picker and startup rules.
-- **Performance** prefers an eligible GPU, then NPU, then CPU.
-- **Power saver** prefers an eligible NPU, then CPU. It won't silently use
-  a GPU-only chat profile. These are preferences, not power measurements.
+- **Performance** (default) prefers compatible GPU, then NPU, then CPU.
+- **Power saver** prefers NPU, then CPU. It defers GPU-only work, including
+  HQ queries and reranking. These are preferences, not power measurements.
 
-Modes keep your pins. **Pin model** sets the displayed device and model;
-**Replace pin** names the pin it replaces. **Auto** clears the GPU pin but
-keeps CPU and NPU pins. Use **Refresh choices** if the catalog has expired.
-Refresh doesn't install, load or switch models.
+Choose a model directly to pin it to its displayed device. **Auto** clears
+the GPU pin but keeps CPU and NPU pins. Changing mode does not clear pins.
+Compare the current session with the saved choice and next-launch preview.
+**Refresh choices** checks the catalog without installing or switching models.
 
-Finish or stop active chat, choose **Save Settings**, then **restart** to
-apply a manual mode, change its profile or return to Legacy. The last Save
-wins. The next launch checks downloaded models and installed backends again.
-The selection is not proof of a successful load. [Routing and rollback](docs/manual-routing-policy.md#ordinary-chat)
-covers pins, fallback and TOML. Chat mode alone never changes retrieval
-or speech. Graph editing still works without a model.
+Open **Service, engines & downloads…** to recheck prerequisites and explicitly
+install or download missing components. External changes require confirmation.
+Under **Show expert settings**, choose Vendor or Vulkan, device limits and
+other advanced constraints. The separate **Settings** tab manages appearance,
+paths, search results and Assistant behavior. Each tab saves its own edits.
 
-To extend either manual mode, turn on **Use chat mode for indexing and
-retrieval** before saving. Check **Embedding and Retrieval** after restart
-for the selected models or reasons they did not start. Power saver defers
-GPU-only work, including HQ queries and reranking. Existing vectors stay
-in place. Indexing and semantic search currently require a compatible CPU
-llama.cpp model on the app-owned Linux server. **Best Match** can still
-return keyword hits. See [retrieval scope and rollback](docs/manual-routing-policy.md#ordinary-indexing-and-retrieval).
-
-Legacy-only saves still reconnect the Assistant. Sending and retrying stay
-disabled during rediscovery; unsent text remains in the input. If connection
-fails, use **Connect** to retry.
+Finish or stop active chat, **Save**, then **restart** to switch profiles.
+Running queues and reconnects keep their launch policy. After restart, check
+Backend Settings for selected targets and reasons a capability was deferred.
+The selected model still needs to load. Graph editing and keyword search
+work offline. See [routing and migration](docs/manual-routing-policy.md#ordinary-chat).
 
 Switching a GGUF between CPU and GPU requires unloading and reloading it.
 See [recipes and device selection](docs/lemonade-topology.md#recipes-and-device-selection)
