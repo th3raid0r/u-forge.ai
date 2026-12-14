@@ -26,7 +26,7 @@ pub struct UpsertNodeArgs {
     /// Flat JSON object of properties for this node type — see the system prompt for valid keys per object_type.
     /// Example for a character: {"description": "An ancient wizard", "tags": ["wizard", "NPC"], "species": "Human", "age": "342"}.
     /// On update: omitted/null keys are kept, "" deletes a key.
-    pub properties: Option<serde_json::Value>,
+    pub properties: Option<std::collections::BTreeMap<String, serde_json::Value>>,
 }
 
 /// Rig tool: create or update a node in the knowledge graph.
@@ -70,24 +70,24 @@ pub(crate) fn preflight_node_properties(
     graph: &KnowledgeGraph,
     metadata: &mut ObjectMetadata,
 ) -> Result<(), ToolError> {
-    let schema_manager = graph.get_schema_manager();
-    if !schema_manager.is_valid_object_type(&metadata.object_type) {
-        let valid = schema_manager.all_object_type_names().join(", ");
+    let ontology = graph.ontology();
+    if ontology.object(&metadata.object_type, None).is_none() {
+        let valid = ontology.object_names().collect::<Vec<_>>().join(", ");
         return Err(ToolError(format!(
             "Unknown object_type \"{}\". Valid types: {valid}",
             metadata.object_type
         )));
     }
 
-    let property_issues = if let serde_json::Value::Object(properties) = &mut metadata.properties {
-        schema_manager.preflight_properties(
-            &metadata.object_type,
-            metadata.schema_name.as_deref(),
-            properties,
-        )
-    } else {
-        vec![]
-    };
+    let properties = metadata
+        .properties
+        .as_object_mut()
+        .ok_or_else(|| ToolError("Object properties must be a JSON object".into()))?;
+    let property_issues = ontology.preflight_properties(
+        &metadata.object_type,
+        metadata.schema_name.as_deref(),
+        properties,
+    );
     if property_issues.is_empty() {
         return Ok(());
     }
@@ -148,9 +148,8 @@ impl Tool for UpsertNodeTool {
         // Apply caller-provided fields.
         meta.name = args.name;
         meta.object_type = args.object_type;
-        if let Some(props) = args.properties
-            && let (serde_json::Value::Object(incoming), serde_json::Value::Object(existing)) =
-                (props, &mut meta.properties)
+        if let Some(incoming) = args.properties
+            && let serde_json::Value::Object(existing) = &mut meta.properties
         {
             // Merge: caller-supplied keys win; null/omitted keys are preserved.
             // An empty string removes the key.

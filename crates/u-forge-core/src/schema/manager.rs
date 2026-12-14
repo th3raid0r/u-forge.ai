@@ -470,14 +470,26 @@ impl SchemaManager {
         binding: Option<&str>,
         properties: &mut serde_json::Map<String, Value>,
     ) -> Vec<PropertyIssue> {
-        let ontology = self.ontology();
-        if ontology.is_empty() {
+        self.ontology()
+            .preflight_properties(object_type, binding, properties)
+    }
+}
+
+impl EffectiveOntology {
+    /// Editor/tool preflight keeps the same binding as the final write.
+    pub fn preflight_properties(
+        &self,
+        object_type: &str,
+        binding: Option<&str>,
+        properties: &mut serde_json::Map<String, Value>,
+    ) -> Vec<PropertyIssue> {
+        if self.is_empty() {
             return vec![];
         }
-        let Some(selected) = ontology.object(object_type, binding) else {
-            let valid = ontology
+        let Some(selected) = self.object(object_type, binding) else {
+            let valid = self
                 .object_names()
-                .filter(|name| ontology.object(name, binding).is_some())
+                .filter(|name| self.object(name, binding).is_some())
                 .map(str::to_owned)
                 .collect();
             return vec![PropertyIssue::UnknownObjectType {

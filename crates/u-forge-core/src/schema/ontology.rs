@@ -198,3 +198,54 @@ impl TryFrom<SchemaDefinition> for EffectiveOntology {
         Self::new(vec![schema])
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::PropertySchema;
+
+    #[test]
+    fn validators_follow_namespace_and_revision_not_label_or_version() {
+        let mut schema = SchemaDefinition::new("default".into(), "1".into(), String::new());
+        schema.add_object_type(
+            "record".into(),
+            ObjectTypeSchema::new("record".into(), String::new()).with_property(
+                "$ref".into(),
+                PropertySchema::reference("file:///world-label"),
+            ),
+        );
+        let old = EffectiveOntology::try_from(schema.clone()).unwrap();
+        let first = old.object("record", None).unwrap();
+        assert!(
+            first
+                .validator
+                .is_valid(&serde_json::json!({"$ref":"https://example.invalid/label"}))
+        );
+        let mut other = schema.clone();
+        other.name = "imported_schemas".into();
+        let combined = old
+            .replacing(&other.name, Some(Arc::new(other.clone())))
+            .unwrap();
+        let unbound = combined.object("record", None).unwrap();
+        let bound = combined.object("record", Some("default")).unwrap();
+        assert!(std::ptr::eq(first.validator, bound.validator));
+        assert!(!std::ptr::eq(unbound.validator, bound.validator));
+        let variants = combined.object_variants("record").collect::<Vec<_>>();
+        assert!(std::ptr::eq(variants[0].validator, unbound.validator));
+        assert!(std::ptr::eq(variants[1].validator, bound.validator));
+        schema
+            .object_types
+            .get_mut("record")
+            .unwrap()
+            .properties
+            .insert("$ref".into(), PropertySchema::boolean("flag"));
+        let changed = combined
+            .replacing("default", Some(Arc::new(schema)))
+            .unwrap();
+        let next = changed.object("record", Some("default")).unwrap();
+        assert!(!std::ptr::eq(next.validator, bound.validator));
+        let value = serde_json::json!({"$ref":true});
+        assert!(next.validator.is_valid(&value));
+        assert!(!bound.validator.is_valid(&value));
+    }
+}

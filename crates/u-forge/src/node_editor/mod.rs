@@ -481,6 +481,7 @@ impl NodeEditorPanel {
             }
             let meta = match persist_editor_values(
                 &self.graph,
+                &tab.ontology,
                 &tab.original,
                 &tab.edited_values,
                 tab.is_new,
@@ -858,6 +859,7 @@ impl NodeEditorPanel {
 
 fn persist_editor_values(
     graph: &KnowledgeGraph,
+    ontology: &u_forge_core::EffectiveOntology,
     original: &ObjectMetadata,
     edited_values: &HashMap<String, serde_json::Value>,
     is_new: bool,
@@ -882,7 +884,9 @@ fn persist_editor_values(
         properties.insert(key.clone(), value.clone());
     }
 
-    let issues = graph.get_schema_manager().preflight_properties(
+    // Normalize against the same revision that supplied the visible fields.
+    // The graph still enforces its active definition before persistence.
+    let issues = ontology.preflight_properties(
         &metadata.object_type,
         metadata.schema_name.as_deref(),
         &mut properties,
@@ -1017,13 +1021,26 @@ mod tests {
         assert!(!tab.edited_values.contains_key("tags"));
         tab.edited_values
             .insert("quantity".into(), serde_json::json!("42"));
-        persist_editor_values(&graph, &tab.original, &tab.edited_values, false).unwrap();
+        persist_editor_values(
+            &graph,
+            &tab.ontology,
+            &tab.original,
+            &tab.edited_values,
+            false,
+        )
+        .unwrap();
         let stored = graph.get_object(tab.node_id).unwrap().unwrap();
         assert_eq!(stored.properties, serde_json::json!({"quantity":"42"}));
         tab.edited_values
             .insert("quantity".into(), serde_json::json!(42));
-        let error =
-            persist_editor_values(&graph, &tab.original, &tab.edited_values, false).unwrap_err();
+        let error = persist_editor_values(
+            &graph,
+            &tab.ontology,
+            &tab.original,
+            &tab.edited_values,
+            false,
+        )
+        .unwrap_err();
         assert!(
             error
                 .message
@@ -1050,7 +1067,8 @@ mod tests {
             ),
         ]);
 
-        let persisted = persist_editor_values(&graph, &original, &edited, true).unwrap();
+        let persisted =
+            persist_editor_values(&graph, &graph.ontology(), &original, &edited, true).unwrap();
 
         assert_eq!(
             persisted.get_json_property("level"),
@@ -1068,7 +1086,8 @@ mod tests {
             serde_json::Value::String("Incomplete".to_string()),
         )]);
 
-        let failure = persist_editor_values(&graph, &original, &edited, true).unwrap_err();
+        let failure =
+            persist_editor_values(&graph, &graph.ontology(), &original, &edited, true).unwrap_err();
 
         assert_eq!(failure.stage, EditorSaveFailureStage::SchemaValidation);
         assert!(
@@ -1117,7 +1136,14 @@ mod tests {
         );
         tab.edited_values
             .insert("duration".into(), serde_json::json!("8"));
-        persist_editor_values(&graph, &tab.original, &tab.edited_values, false).unwrap();
+        persist_editor_values(
+            &graph,
+            &tab.ontology,
+            &tab.original,
+            &tab.edited_values,
+            false,
+        )
+        .unwrap();
         let stored = graph.get_object(tab.node_id).unwrap().unwrap();
         assert_eq!(stored.schema_name.as_deref(), Some("archive"));
         assert_eq!(stored.properties, serde_json::json!({"duration":8.0}));
@@ -1140,7 +1166,8 @@ mod tests {
             ("level".to_string(), serde_json::json!(3)),
         ]);
 
-        let failure = persist_editor_values(&graph, &original, &edited, true).unwrap_err();
+        let failure =
+            persist_editor_values(&graph, &graph.ontology(), &original, &edited, true).unwrap_err();
 
         assert_eq!(failure.stage, EditorSaveFailureStage::SchemaValidation);
         assert!(failure.message.contains("unknown object type 'spell'"));
@@ -1154,7 +1181,8 @@ mod tests {
             .execute_batch("CREATE TRIGGER reject_insert BEFORE INSERT ON nodes BEGIN SELECT RAISE(ABORT, 'rejected by fixture'); END;").unwrap();
         let original = ObjectMetadata::new("spell".into(), "Valid".into());
         let edited = HashMap::from([("level".into(), serde_json::json!(3))]);
-        let failure = persist_editor_values(&graph, &original, &edited, true).unwrap_err();
+        let failure =
+            persist_editor_values(&graph, &graph.ontology(), &original, &edited, true).unwrap_err();
         assert_eq!(failure.stage, EditorSaveFailureStage::Persistence);
         assert!(
             failure.message.contains("rejected by fixture"),

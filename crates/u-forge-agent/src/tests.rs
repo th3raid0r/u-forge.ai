@@ -372,6 +372,12 @@ fn upsert_node_rejects_unknown_field() {
 }
 
 #[test]
+fn upsert_node_rejects_a_non_object_property_payload_instead_of_ignoring_it() {
+    let raw = json!({"name":"Crowns", "object_type":"currency", "properties":["42"]});
+    assert!(validate_tool_args("upsert_node", &raw).is_err());
+}
+
+#[test]
 fn upsert_node_accepts_valid_args() {
     validate_tool_args(
         "upsert_node",
