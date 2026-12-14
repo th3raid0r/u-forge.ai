@@ -11,7 +11,76 @@ use super::vector_space::{EmbeddingLaneAccess, RechunkAccess};
 use crate::queue::CancellationToken;
 use crate::{ChunkId, EmbeddingSpace, EmbeddingTarget, ObjectId};
 
+pub(crate) struct StandardRebuild {
+    previous: EmbeddingLaneAccess,
+    pub(crate) inputs: Vec<(ChunkId, String)>,
+}
+
+fn rebuild_inputs(conn: &rusqlite::Connection) -> Result<Vec<(ChunkId, String)>> {
+    let mut stmt = conn.prepare("SELECT id, content FROM chunks ORDER BY rowid")?;
+    let mut rows = stmt.query([])?;
+    let mut inputs = Vec::new();
+    while let Some(row) = rows.next()? {
+        inputs.push((ChunkId::parse_str(&row.get::<_, String>(0)?)?, row.get(1)?));
+    }
+    Ok(inputs)
+}
+
 impl KnowledgeGraphStorage {
+    pub(crate) fn prepare_standard_rebuild(&self) -> Result<StandardRebuild> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        let old = self
+            .vector_lane(VectorLane::Standard)
+            .stored_space(&tx)?
+            .filter(EmbeddingSpace::legacy_cpu_gemma)
+            .context("standard lane is no longer eligible for replacement")?;
+        Ok(StandardRebuild {
+            previous: self.embedding_access(&tx, VectorLane::Standard, &old)?,
+            inputs: rebuild_inputs(&tx)?,
+        })
+    }
+
+    /// No persisted change until every vector is available. Recheck generation
+    /// and the entire input snapshot under the same write lock as the swap.
+    pub(crate) fn publish_standard_rebuild(
+        &self,
+        snapshot: StandardRebuild,
+        vectors: Vec<Vec<f32>>,
+        cancellation: &CancellationToken,
+    ) -> Result<()> {
+        anyhow::ensure!(
+            vectors.len() == snapshot.inputs.len()
+                && vectors.iter().all(|v| v.iter().all(|x| x.is_finite())),
+            "invalid replacement batch"
+        );
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        cancellation.check_cancelled()?;
+        anyhow::ensure!(
+            self.validate_embedding_access(&tx, &snapshot.previous)?
+                && rebuild_inputs(&tx)? == snapshot.inputs,
+            "standard rebuild superseded"
+        );
+        let space = EmbeddingSpace::standard_gemma();
+        self.reset_lane_on(&tx, EmbeddingTarget::Standard, &space)?;
+        let access = self.embedding_access(&tx, VectorLane::Standard, &space)?;
+        self.write_embedding_rows(
+            &tx,
+            &access,
+            snapshot
+                .inputs
+                .iter()
+                .zip(&vectors)
+                .map(|((id, _), vector)| (*id, vector.as_slice())),
+            Some(cancellation),
+        )?;
+        self.require_complete_standard_coverage(&tx)?;
+        let _permit = cancellation.publication_permit()?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Full-text search over chunk content using the FTS5 index.
     ///
     /// `query` is an FTS5 query string — simple terms (`"wizard"`), phrases

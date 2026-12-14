@@ -1,4 +1,34 @@
-# Owned Lemonade embedding attestation
+# Ordinary standard retrieval versus owned embedding attestation
+
+For ordinary standard retrieval (#208), the interoperability boundary is
+Lemonade's model contract, not a claim about the executing binary. Accept
+`embed-gemma:300m` via FLM and `ggml-org/embeddinggemma-300M-GGUF:Q8_0`
+via llama.cpp for the same literal input, 768-component cosine space. Keep
+the selected serving ID separate from this durable identity. A matching
+width, a similar alias or an arbitrary replacement checkpoint is insufficient.
+This policy trusts a user-selected local Lemonade service to truthfully report
+its models; it is not proof of physical placement, residency or throughput.
+
+A compatible device switch should index missing chunks, not reset either lane.
+Unknown legacy vectors must not be relabeled by inference. Keep them intact
+and retain lexical search until a safe replacement can be published. HQ and
+the staged native pilot do not inherit this equivalence rule.
+
+One exception to manual repair: a typed owned CPU v2 EmbedGemma GGUF
+profile records launch options only inside a hash. We cannot recover its
+input limits. Recompute once instead of reinterpreting the vectors. Keep
+old rows readable under their own identity while running batches, then
+recheck generation, IDs and input text and publish with the cancellation
+permit. All inputs and results must fit in memory, and SQLite needs room
+for the transaction. A failed or interrupted sweep retries on a later
+activation; it never clears lore, FTS or HQ. Other unknown or incompatible
+models, width changes and broad repair remain outside this policy (#129/#130).
+
+The [#208 live check](https://github.com/th3raid0r/u-forge.ai/issues/208)
+compares FLM, Vulkan and CPU on a disposable 24-pair corpus. This is evidence
+for the approved pair, not bitwise equivalence or a general transfer rule.
+
+## Owned Lemonade embedding attestation
 
 The persisted vector lane verifies two different things:
 

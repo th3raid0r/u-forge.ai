@@ -59,6 +59,55 @@ pub struct EmbeddingSpace {
 }
 
 impl EmbeddingSpace {
+    /// Application-approved equivalence class for ordinary standard retrieval.
+    /// Serving names and hardware remain in the live profile, not the index.
+    pub(crate) fn standard_gemma() -> Self {
+        Self {
+            model: "google/embeddinggemma-300m".into(),
+            checkpoint_revision: "lemonade:embed-gemma:300m+ggml-org:Q8_0:v1".into(),
+            preprocessing: "embeddinggemma:literal:2048:v1".into(),
+            output_transform: "embeddinggemma:default-pooling:cosine:v1".into(),
+            implementation: "lemonade:openai-embeddings:standard:v1".into(),
+            dimensions: 768,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn old_cpu_fixture() -> Self {
+        Self {
+            model: "ggml-org/embeddinggemma-300M-GGUF".into(),
+            checkpoint_revision: format!("gguf:sha256:{}", "a".repeat(64)),
+            preprocessing:
+                "lemond:openai-embedding-forward:v1;llamacpp:gguf-tokenizer-and-profile:v1".into(),
+            output_transform:
+                "llamacpp:gguf-pooling-and-profile;lemond:openai-embedding-forward:v1:float".into(),
+            implementation: format!("owned-linux-llamacpp-cpu:v2:sha256:{}", "b".repeat(64)),
+            dimensions: 768,
+        }
+    }
+
+    /// The former CPU profile hashes the context and launch arguments together
+    /// with binaries. It identifies an EmbedGemma lane but cannot certify
+    /// equivalent preprocessing. Recompute, never relabel its vectors.
+    pub(crate) fn legacy_cpu_gemma(&self) -> bool {
+        let digest = |value: &str, prefix| {
+            value
+                .strip_prefix(prefix)
+                .is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        };
+        self.dimensions == 768
+            && matches!(
+                self.model.as_str(),
+                "ggml-org/embeddinggemma-300M-GGUF" | "user.ggml-org/embeddinggemma-300M-GGUF"
+            )
+            && digest(&self.checkpoint_revision, "gguf:sha256:")
+            && digest(&self.implementation, "owned-linux-llamacpp-cpu:v2:sha256:")
+            && self.preprocessing
+                == "lemond:openai-embedding-forward:v1;llamacpp:gguf-tokenizer-and-profile:v1"
+            && self.output_transform
+                == "llamacpp:gguf-pooling-and-profile;lemond:openai-embedding-forward:v1:float"
+    }
+
     #[cfg(any(test, all(target_os = "linux", feature = "native-search-fixture")))]
     pub(crate) fn fixture(model: &str, dimensions: usize) -> Self {
         Self {

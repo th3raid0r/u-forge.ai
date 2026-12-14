@@ -20,6 +20,7 @@ use crate::queue::{InferenceError, InferenceResult, TimeoutClass};
 pub(super) struct RetrievalProfile {
     key: LoadedProfileKey,
     high_quality: bool,
+    standard_gemma: bool,
     origin: Origin,
 }
 
@@ -74,15 +75,58 @@ impl LiveResidency {
     }
 }
 
+impl SelectedModel {
+    // Setup registrations, not a heuristic over model names or vector width.
+    pub(super) fn standard_gemma(&self) -> bool {
+        self.quality_tier == QualityTier::Standard
+            && self.load_opts.llamacpp_args.is_none()
+            && self.load_opts.ctx_size.is_none_or(|n| n == 2048)
+            && matches!(
+                (
+                    self.recipe.as_str(),
+                    self.model_id
+                        .strip_prefix("user.")
+                        .unwrap_or(&self.model_id),
+                    self.checkpoint.as_str()
+                ),
+                ("flm", "embed-gemma-300m-FLM", "embed-gemma:300m")
+                    | (
+                        "llamacpp",
+                        "ggml-org/embeddinggemma-300M-GGUF",
+                        "ggml-org/embeddinggemma-300M-GGUF:Q8_0"
+                    )
+            )
+    }
+}
+
 impl RetrievalProfile {
-    pub(super) fn selected(selected: &SelectedModel, options: ModelLoadOptions) -> Self {
-        Self::new(
+    pub(super) fn selected(selected: &SelectedModel, mut options: ModelLoadOptions) -> Self {
+        let standard_gemma = selected.standard_gemma();
+        if standard_gemma {
+            options.ctx_size = Some(2048);
+        }
+        let mut profile = Self::new(
             &selected.model_id,
             &selected.recipe,
             &selected.checkpoint,
             options,
             selected.quality_tier == QualityTier::High,
-        )
+        );
+        profile.standard_gemma = standard_gemma;
+        profile
+    }
+
+    pub(super) fn standard_gemma_for(&self, model: &str) -> bool {
+        self.standard_gemma && model == self.key.model_id
+    }
+
+    pub(super) fn matches_gemma_reply(&self, wire: Option<&str>, reported: &str) -> bool {
+        // FastFlowLMServer::embeddings in the pin forwards the checkpoint
+        // tag, not the public registration. llama.cpp forwards the request.
+        self.standard_gemma
+            && (reported == self.key.model_id
+                || Some(reported) == wire
+                || (self.key.recipe == "flm" && self.key.checkpoint.as_deref() == Some(reported)))
     }
 
     pub(super) fn inferred(model: &str, options: &ModelLoadOptions) -> Self {
@@ -143,6 +187,7 @@ impl RetrievalProfile {
         Self {
             key,
             high_quality,
+            standard_gemma: false,
             origin: Origin::Selected,
         }
     }
