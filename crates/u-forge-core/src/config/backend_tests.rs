@@ -14,6 +14,30 @@ fn load(source: &str) -> (tempfile::TempDir, PathBuf, AppConfig) {
 }
 
 #[test]
+fn remote_chat_requires_independent_consent_even_with_a_retained_pin() {
+    let (_dir, path, app) = load(SAVER);
+    let mut pair = app.backend_profiles();
+    assert!(pair.performance.chat.local_models_only && pair.power_saver.chat.local_models_only);
+    let pin = RemoteChat {
+        model: "lab.Qwen3-GGUF".into(),
+        provider: "lab".into(),
+        checkpoint: "Qwen3-GGUF".into(),
+    };
+    pair.performance.chat.remote_chat = Some(pin.clone());
+    pair.performance.chat.local_models_only = false;
+    app.persist_backend_profiles(&pair).unwrap();
+    let saved = AppConfig::load(&path).unwrap();
+    assert!(saved.chat.local_models_only);
+    assert_eq!(saved.backend_profiles(), pair);
+    pair.active = Performance;
+    pair.performance.chat.local_models_only = true;
+    saved.persist_backend_profiles(&pair).unwrap();
+    let restored = AppConfig::load(&path).unwrap();
+    assert!(restored.chat.local_models_only);
+    assert_eq!(restored.chat.remote_chat, Some(pin));
+}
+
+#[test]
 fn migration_keeps_only_one_pair_across_two_saves_and_restart() {
     for source in [
         SAVER,

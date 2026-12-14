@@ -35,6 +35,10 @@ pub struct BackendSelections {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BackendChat {
+    #[serde(default = "default_true")]
+    pub local_models_only: bool,
+    #[serde(default)]
+    pub remote_chat: Option<RemoteChat>,
     pub preferred_device: ChatDevice,
     pub reasoning_control: ReasoningControl,
     pub gpu: ChatDeviceConfig,
@@ -49,6 +53,8 @@ pub struct BackendChat {
 impl From<&ChatConfig> for BackendChat {
     fn from(chat: &ChatConfig) -> Self {
         Self {
+            local_models_only: chat.local_models_only,
+            remote_chat: chat.remote_chat.clone(),
             preferred_device: chat.preferred_device.clone(),
             reasoning_control: chat.reasoning_control,
             gpu: chat.gpu.clone(),
@@ -60,6 +66,15 @@ impl From<&ChatConfig> for BackendChat {
             rerank: chat.rerank,
         }
     }
+}
+
+/// Exact Lemonade registration. Neither a device nor a fallback preference.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteChat {
+    pub model: String,
+    pub provider: String,
+    pub checkpoint: String,
 }
 
 impl BackendChat {
@@ -86,6 +101,7 @@ impl BackendChat {
     }
 
     pub fn select(&mut self, choice: Option<ExactSelection>) {
+        self.remote_chat = None;
         let Some(choice) = choice else {
             match self.preferred_device {
                 ChatDevice::Cpu => self.cpu.model = None,
@@ -167,6 +183,8 @@ impl BackendProfile {
 
     fn apply(&self, config: &mut AppConfig) {
         let chat = &mut config.chat;
+        chat.local_models_only = self.chat.local_models_only;
+        chat.remote_chat = self.chat.remote_chat.clone();
         chat.preferred_device = self.chat.preferred_device.clone();
         chat.reasoning_control = self.chat.reasoning_control;
         chat.gpu = self.chat.gpu.clone();
