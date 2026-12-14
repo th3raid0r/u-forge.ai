@@ -487,6 +487,21 @@ impl LemonadeHttpClient {
     }
 
     pub async fn get_admin_json<Resp: DeserializeOwned>(&self, path: &str) -> Result<Resp> {
+        let (response, url) = self.admin_response(path).await?;
+        parse_json_response(response, "GET", &url).await
+    }
+
+    /// External inference credentials need not grant alias administration.
+    /// Distinguish an explicit denial from malformed or interrupted evidence.
+    pub(super) async fn alias_metadata<Resp: DeserializeOwned>(&self) -> Result<Option<Resp>> {
+        let (response, url) = self.admin_response("/aliases").await?;
+        if matches!(response.status().as_u16(), 401 | 403) {
+            return Ok(None);
+        }
+        parse_json_response(response, "GET", &url).await.map(Some)
+    }
+
+    async fn admin_response(&self, path: &str) -> Result<(reqwest::Response, String)> {
         let url = self.connection.internal_url(path);
         let response = self
             .admin_request(self.clients.metadata.get(&url))
@@ -498,7 +513,7 @@ impl LemonadeHttpClient {
             response.url() == &reqwest::Url::parse(&url)?,
             "redirected Lemonade management response"
         );
-        parse_json_response(response, "GET", &url).await
+        Ok((response, url))
     }
 
     pub async fn post_json<Req: Serialize, Resp: DeserializeOwned>(

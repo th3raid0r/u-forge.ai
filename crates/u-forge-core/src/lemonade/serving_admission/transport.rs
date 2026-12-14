@@ -233,44 +233,11 @@ impl ServingAdmission {
 /// The mutex belongs to this attempt, not the server. A cancelled caller can
 /// leave an exchange draining, but cannot start a second one on the claim.
 #[derive(Clone)]
-pub(in crate::lemonade) struct ServiceSession(
-    std::sync::Arc<tokio::sync::Mutex<ExclusiveAttempt>>,
-    Option<std::sync::Arc<crate::lemonade::LemonadeRuntimeProfile>>,
-);
+pub(in crate::lemonade) struct ServiceSession(std::sync::Arc<tokio::sync::Mutex<ExclusiveAttempt>>);
 
 impl ServiceSession {
     pub(in crate::lemonade) fn new(attempt: ExclusiveAttempt) -> Self {
-        Self(std::sync::Arc::new(tokio::sync::Mutex::new(attempt)), None)
-    }
-
-    pub(in crate::lemonade) fn bind_chat(
-        &mut self,
-        profile: &crate::lemonade::LemonadeRuntimeProfile,
-    ) {
-        self.1 = Some(std::sync::Arc::new(profile.clone()));
-    }
-
-    pub(in crate::lemonade) async fn check_chat(
-        &self,
-        client: &crate::lemonade::client::LemonadeHttpClient,
-        model: &str,
-        token: &CancellationToken,
-    ) -> InferenceResult<crate::lemonade::load::ResolvedModel> {
-        let (recipe, checkpoint) = if let Some(profile) = &self.1 {
-            if profile.model_id != model {
-                return Err(InferenceError::CapabilityUnavailable {
-                    capability: "acquired chat model",
-                });
-            }
-            (profile.recipe.as_str(), profile.checkpoint.as_deref())
-        } else {
-            ("", None)
-        };
-        tokio::select! {
-            biased;
-            _ = token.cancelled() => Err(token.error()),
-            result = crate::lemonade::load::local_model(client, model, crate::lemonade::Capability::TextGeneration, recipe, checkpoint) => result,
-        }
+        Self(std::sync::Arc::new(tokio::sync::Mutex::new(attempt)))
     }
 
     pub(in crate::lemonade) async fn generation(

@@ -22,7 +22,7 @@ use super::embedding_identity::EmbeddingIdentity;
 use super::{
     ModelLoadOptions,
     client::{LemonadeConnection, LemonadeHttpClient},
-    retrieval::{RetrievalProfile, exchange, post_inference, prepare_inference},
+    retrieval::{RetrievalProfile, exchange, prepare_inference},
     serving_admission::transport::OwnedTransport,
 };
 use crate::queue::{
@@ -189,23 +189,18 @@ impl LemonadeProvider {
         } else {
             None
         };
-        let wire = session
+        let body = serde_json::json!({"model":model, "input":["dimension probe"]});
+        let post = session
             .prepare(prepare_inference(
                 &client,
-                &model,
+                &body,
                 super::Capability::Embedding,
                 profile.as_ref(),
                 expected.as_deref(),
             ))
             .await?;
-        let body = serde_json::json!({"model":model, "input":["dimension probe"]});
-        let response: CreateEmbeddingResponse = exchange(
-            session,
-            "probe",
-            TimeoutClass::ModelActivation,
-            post_inference(&client, "/embeddings", &body, Some(&wire)),
-        )
-        .await?;
+        let response: CreateEmbeddingResponse =
+            exchange(session, "probe", TimeoutClass::ModelActivation, post).await?;
         let probe = single_vector(response.data).map_err(InferenceError::provider)?;
         let dimensions = probe.len();
         if standard_gemma
@@ -298,16 +293,16 @@ impl LemonadeProvider {
         } else {
             None
         };
-        let wire = session
+        let body = serde_json::json!({"model":self.model,"input":texts});
+        let post = session
             .prepare(prepare_inference(
                 &self.client,
-                &self.model,
+                &body,
                 super::Capability::Embedding,
                 self.profile.as_ref(),
                 expected,
             ))
             .await?;
-        let body = serde_json::json!({"model":self.model,"input":texts});
         if let Some(trace) = &self.trace {
             trace.0.lock().request_items.push(texts.len());
         }
@@ -315,7 +310,7 @@ impl LemonadeProvider {
             session,
             if first { "embeddings" } else { "bulk_fallback" },
             TimeoutClass::Provider,
-            post_inference(&self.client, "/embeddings", &body, Some(&wire)),
+            post,
         )
         .await?;
         #[cfg(target_os = "linux")]

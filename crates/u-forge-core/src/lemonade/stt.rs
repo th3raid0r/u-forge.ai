@@ -34,8 +34,8 @@ pub struct TranscriptionResult {
 pub struct LemonadeSttProvider {
     client: Client<OpenAIConfig>,
     connection: Arc<LemonadeConnection>,
+    pub(super) selection: Option<super::stt::SpeechSelection>,
     /// The model id sent to the API (e.g. `"Whisper-Large-v3-Turbo"`).
-    pub(super) selection: Option<super::SelectedModel>,
     pub model: String,
 }
 
@@ -110,11 +110,36 @@ impl LemonadeSttProvider {
     }
 }
 
+/// Preserve only the factory binding. Checkpoints can be absolute paths;
+/// neither those nor selection diagnostics belong in provider debug output.
+#[derive(Clone)]
+pub(super) struct SpeechSelection {
+    model_id: String,
+    recipe: String,
+    checkpoint: String,
+}
+
+impl From<&super::SelectedModel> for SpeechSelection {
+    fn from(model: &super::SelectedModel) -> Self {
+        Self {
+            model_id: model.model_id.clone(),
+            recipe: model.recipe.clone(),
+            checkpoint: model.checkpoint.clone(),
+        }
+    }
+}
+
+impl std::fmt::Debug for SpeechSelection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SpeechSelection").finish_non_exhaustive()
+    }
+}
+
 /// One complete speech response, never headers or a still-live body.
 pub(super) async fn speech_request<T: Send + 'static>(
     connection: &Arc<LemonadeConnection>,
     model: &str,
-    selected: Option<&super::SelectedModel>,
+    selected: Option<&SpeechSelection>,
     operation: super::Capability,
     fail_fast: bool,
     request: impl Future<Output = Result<T>> + Send + 'static,

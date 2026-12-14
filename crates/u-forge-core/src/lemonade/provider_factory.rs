@@ -172,14 +172,14 @@ impl ProviderFactory {
                 let provider: Arc<dyn TranscriptionProvider> = if selected.recipe == "whispercpp" {
                     let mut provider =
                         LemonadeSttProvider::from_connection(connection.clone(), model_id);
-                    provider.selection = Some(selected.clone());
+                    provider.selection = Some(selected.into());
                     Arc::new(provider)
                 } else {
                     let mut provider = LemonadeTranscriptionProvider::from_connection(
                         connection.clone(),
                         model_id,
                     );
-                    provider.selection = Some(selected.clone());
+                    provider.selection = Some(selected.into());
                     Arc::new(provider)
                 };
                 ProviderSlot::Transcription(provider)
@@ -243,7 +243,7 @@ impl ProviderFactory {
     ) -> ProviderSlot {
         let model_id = selected.model_id.as_str();
         let mut provider = LemonadeTtsProvider::from_connection(connection.clone(), model_id);
-        provider.selection = Some(selected.clone());
+        provider.selection = Some(selected.into());
         info!(model = model_id, name, "TTS provider built");
         ProviderSlot::Tts(Box::new(provider))
     }

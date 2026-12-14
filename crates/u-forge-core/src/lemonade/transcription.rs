@@ -31,8 +31,8 @@ use crate::ai::transcription::{TranscriptionProvider, mime_for_filename};
 /// provider waits for service admission instead of returning busy.
 pub struct LemonadeTranscriptionProvider {
     pub(crate) client: LemonadeHttpClient,
+    pub(super) selection: Option<super::stt::SpeechSelection>,
     /// Whisper model identifier, e.g. `"whisper-v3-turbo-FLM"`.
-    pub(super) selection: Option<super::SelectedModel>,
     model: String,
 }
 

@@ -193,29 +193,38 @@ struct Alias {
 
 /// /models lists aliases as copies. Check the pin's explicit mapping rather
 /// than inferring identity from a shared checkpoint or the load reply itself.
-/// Unavailable metadata leaves the exact-name contract in force.
-async fn ordinary_alias(client: &LemonadeHttpClient, name: &str) -> Option<Alias> {
+/// Absence can leave a direct dynamic FLM row in force. A broken mapping cannot.
+async fn ordinary_alias(client: &LemonadeHttpClient, name: &str) -> InferenceResult<Option<Alias>> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Aliases {
         aliases: Vec<Alias>,
     }
-    let listing: Aliases = client.get_admin_json("/aliases").await.ok()?;
+    let invalid = || unavailable("unambiguous Lemonade alias mapping");
+    let Some(listing) = client
+        .alias_metadata::<Aliases>()
+        .await
+        .map_err(|_| invalid())?
+    else {
+        return Ok(None);
+    };
     let mut current = name;
     // AliasManager allows up to ten hops. Intermediate aliases need not
     // themselves be registry entries; only the terminal row reports the model.
     for _ in 0..10 {
         let mut rows = listing.aliases.iter().filter(|row| row.alias == current);
-        let row = rows.next()?;
+        let Some(row) = rows.next() else {
+            return Ok(None);
+        };
         if rows.next().is_some() || row.target.trim().is_empty() {
-            return None;
+            return Err(invalid());
         }
         current = &row.target;
         if !listing.aliases.iter().any(|other| other.alias == current) {
-            return Some(row.clone());
+            return Ok(Some(row.clone()));
         }
     }
-    None
+    Err(invalid())
 }
 
 #[derive(serde::Deserialize)]
@@ -283,6 +292,9 @@ impl Registration {
         if !self.components.is_empty()
             || [
                 "cloud_provider",
+                "cloud",
+                "router",
+                "alias",
                 "provider",
                 "routing",
                 "collection",
@@ -294,6 +306,7 @@ impl Registration {
             .any(|field| self.extra.contains_key(*field))
             || has("cloud")
             || has("router")
+            || has("classifier")
             || has("collection")
             || self.source.as_deref().is_some_and(|source| {
                 !matches!(
@@ -333,12 +346,15 @@ async fn registration(
     client: &LemonadeHttpClient,
     target: &str,
     operation: super::Capability,
-) -> Result<Option<ResolvedModel>> {
+) -> InferenceResult<Option<ResolvedModel>> {
+    let invalid = || unavailable("unambiguous local Lemonade registration");
     let explicit = Source::PRECEDENCE
         .into_iter()
         .find(|s| target.starts_with(s.prefix()));
     let bare = explicit.map_or(target, |s| &target[s.prefix().len()..]);
-    anyhow::ensure!(!bare.trim().is_empty(), "empty model registration");
+    if bare.trim().is_empty() {
+        return Err(invalid());
+    }
     for source in Source::PRECEDENCE {
         if explicit.is_some_and(|selected| selected != source) {
             continue;
@@ -346,7 +362,11 @@ async fn registration(
         let qualified = format!("{}{bare}", source.prefix());
         // Only absence permits trying the next registration. An unavailable
         // or malformed winner is not evidence that a lower source won.
-        let Some(row) = client.get_model_json::<Registration>(&qualified).await? else {
+        let Some(row) = client
+            .get_model_json::<Registration>(&qualified)
+            .await
+            .map_err(|_| invalid())?
+        else {
             continue;
         };
         row.check(operation)?;
@@ -355,13 +375,9 @@ async fn registration(
         // with an extra.*-looking id (see models/scan_catalog.h).
         let imported =
             row.source.as_deref() == Some("extra_models_dir") && row.recipe == "llamacpp";
-        anyhow::ensure!(
-            (row.id == bare || shadowed)
-                && !row.recipe.trim().is_empty()
-                && !row.checkpoint.trim().is_empty()
-                && (source != Source::Imported || imported),
-            "unverified Lemonade registration"
-        );
+        if (row.id != bare && !shadowed) || (source == Source::Imported && !imported) {
+            return Err(invalid());
+        }
         return Ok(Some(ResolvedModel {
             shadowed_builtin: source == Source::Builtin && shadowed,
             names: ModelNames {
@@ -397,9 +413,7 @@ pub(super) async fn local_model(
     if requested.trim().is_empty() || matches!(requested, "." | "..") {
         return Err(unknown());
     }
-    let direct = registration(client, requested, operation)
-        .await
-        .map_err(|_| unknown())?;
+    let direct = registration(client, requested, operation).await?;
     let explicit = Source::PRECEDENCE
         .iter()
         .any(|s| requested.starts_with(s.prefix()));
@@ -417,13 +431,12 @@ pub(super) async fn local_model(
         }
         let resolved = if let Some(model) = direct {
             model
-        } else if let Some(alias) = ordinary_alias(client, requested).await {
+        } else if let Some(alias) = ordinary_alias(client, requested).await? {
             if !alias.downloaded || alias.recipe != row.recipe {
                 return Err(unknown());
             }
             let target = registration(client, &alias.target, operation)
-                .await
-                .map_err(|_| unknown())?
+                .await?
                 .ok_or_else(unknown)?;
             if target.shadowed_builtin {
                 return Err(unavailable("alias to a shadowed Lemonade built-in"));

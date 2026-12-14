@@ -62,8 +62,8 @@ impl std::fmt::Display for KokoroVoice {
 pub struct LemonadeTtsProvider {
     client: Client<OpenAIConfig>,
     connection: Arc<LemonadeConnection>,
+    pub(super) selection: Option<super::stt::SpeechSelection>,
     /// The model id sent to the API (e.g. `"kokoro-v1"`).
-    pub(super) selection: Option<super::SelectedModel>,
     pub model: String,
     /// Voice used when none is specified at call time.
     pub default_voice: KokoroVoice,

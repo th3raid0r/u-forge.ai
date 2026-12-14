@@ -1079,6 +1079,20 @@ mod tests {
         let server = async {
             // One probe, then a bulk and an interactive call for each queue.
             for n in [1, 32, 1, 32, 1] {
+                for path in ["/v1/models/user.fixture", "/v1/models/fixture"] {
+                    let mut metadata = BufReader::new(listener.accept().await?.0);
+                    let mut line = String::new();
+                    metadata.read_line(&mut line).await?;
+                    assert_eq!(line.trim(), format!("GET {path} HTTP/1.1"));
+                    while line != "\r\n" {
+                        line.clear();
+                        ensure!(metadata.read_line(&mut line).await? > 0, "unexpected EOF");
+                    }
+                    let row = json!({"id":"fixture", "recipe":"llamacpp", "labels":["embeddings"],
+                        "checkpoint":"weights", "downloaded":true})
+                    .to_string();
+                    metadata.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{row}", row.len()).as_bytes()).await?;
+                }
                 let mut socket = BufReader::new(listener.accept().await?.0);
                 let mut length = None;
                 loop {

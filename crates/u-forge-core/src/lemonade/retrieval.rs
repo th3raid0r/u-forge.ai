@@ -318,13 +318,23 @@ impl RetrievalProfile {
 #[error("Lemonade refused model activation before execution")]
 struct LoadRefused;
 
-pub(super) async fn prepare_inference(
-    client: &LemonadeHttpClient,
-    model: &str,
+/// Read-only preparation returns an unpolled POST for the wire arm. Derive
+/// both the endpoint and the checked name from this same request.
+pub(super) async fn prepare_inference<'a, U: serde::de::DeserializeOwned>(
+    client: &'a LemonadeHttpClient,
+    body: &'a serde_json::Value,
     operation: Capability,
     profile: Option<&RetrievalProfile>,
     expected: Option<&str>,
-) -> InferenceResult<String> {
+) -> InferenceResult<impl Future<Output = anyhow::Result<U>> + Send + 'a> {
+    let path = match operation {
+        Capability::Embedding => "/embeddings",
+        Capability::Reranking => "/rerank",
+        _ => return Err(InferenceError::provider("not a retrieval operation")),
+    };
+    let model = body["model"]
+        .as_str()
+        .ok_or_else(|| InferenceError::provider("missing retrieval model"))?;
     let (recipe, checkpoint) = profile.map_or(("", None), |p| {
         (p.key.recipe.as_str(), p.key.checkpoint.as_deref())
     });
@@ -334,23 +344,20 @@ pub(super) async fn prepare_inference(
             capability: "unchanged retrieval registration",
         });
     }
-    Ok(target.names.wire)
+    Ok(async move { post_inference(client, path, body, &target.names.wire).await })
 }
 
 /// ModelRoute::handle can return the same correlated load refusal before
 /// invoking embeddings or rerank, including for providers without a profile.
-pub(super) async fn post_inference<U: serde::de::DeserializeOwned>(
+async fn post_inference<U: serde::de::DeserializeOwned>(
     client: &LemonadeHttpClient,
     path: &str,
     body: &serde_json::Value,
-    expected: Option<&str>,
+    expected: &str,
 ) -> anyhow::Result<U> {
-    let model = body["model"]
-        .as_str()
-        .ok_or_else(|| anyhow::anyhow!("missing model"))?;
     model_response(
         client.post_json_response(path, body).await?,
-        expected.unwrap_or(model),
+        expected,
         false,
     )
     .await
@@ -520,7 +527,7 @@ mod tests {
                                 &client,
                                 &format!("/{route}"),
                                 &serde_json::json!({"model":"user.rank"}),
-                                None,
+                                "user.rank",
                             ),
                         )
                         .await
@@ -641,28 +648,19 @@ mod tests {
             let request = serving.run_owned_exclusive(&token, move |session| {
                 Box::pin(async move {
                     if automatic {
-                        let wire = session
-                            .prepare(prepare_inference(
+                        let body = json!({"model":"rank"});
+                        let post = session
+                            .prepare(prepare_inference::<Value>(
                                 &client,
-                                "rank",
+                                &body,
                                 Capability::Reranking,
                                 None,
                                 None,
                             ))
                             .await?;
-                        return exchange(
-                            session,
-                            "rerank",
-                            TimeoutClass::Provider,
-                            post_inference::<Value>(
-                                &client,
-                                "/rerank",
-                                &json!({"model":"rank"}),
-                                Some(&wire),
-                            ),
-                        )
-                        .await
-                        .map(|_| ());
+                        return exchange(session, "rerank", TimeoutClass::Provider, post)
+                            .await
+                            .map(|_| ());
                     }
                     let mut profile = if selected {
                         RetrievalProfile::new(
@@ -822,7 +820,7 @@ mod tests {
                         &client,
                         "/rerank",
                         &serde_json::json!({"model":"rank"}),
-                        None,
+                        "rank",
                     ),
                 )
                 .await

@@ -179,6 +179,7 @@ pub struct LoadedProfileKey {
 /// RAII proof that one loaded-profile conflict domain is reserved.
 pub struct LemonadeRuntimeLease {
     pub(super) profile_guard: OwnedMutexGuard<()>,
+    pub(super) profile: LemonadeRuntimeProfile,
     pub(super) session: ServiceSession,
     pub reload_performed: bool,
     pub degraded_authority: Option<String>,
@@ -266,12 +267,12 @@ impl LemonadeRuntime {
         // Never queue for profile ownership holding a fabric needed by the
         // current run. Carry the one grant into the provider, not a reacquire.
         let guard = self.gate.clone().lock_owned().await;
-        let mut session = ServiceSession::generation(&self.serving, cancellation).await?;
-        session.bind_chat(profile);
+        let session = ServiceSession::generation(&self.serving, cancellation).await?;
         let (reload_performed, degraded_authority) =
             self.ensure_profile(profile, &session, cancellation).await?;
         Ok(LemonadeRuntimeLease {
             profile_guard: guard,
+            profile: profile.clone(),
             session,
             reload_performed,
             degraded_authority,
@@ -286,9 +287,8 @@ impl LemonadeRuntime {
     ) -> Result<(bool, Option<String>)> {
         let (mut key, load_options) = profile.loaded_key_and_options()?;
         let client = LemonadeHttpClient::from_connection(self.connection.clone());
-        let target = session
-            .check_chat(&client, &key.model_id, cancellation)
-            .await?;
+        let target =
+            super::chat::check_chat(&client, &key.model_id, Some(profile), cancellation).await?;
         let live = LemonadeHealth::fetch_with_client(&client).await;
         let mut reply_name = None;
         let mut release = None;
