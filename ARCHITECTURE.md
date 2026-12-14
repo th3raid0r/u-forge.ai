@@ -780,7 +780,7 @@ AppView
        └─ list_state: ListState                 — virtualized list; reset() on any structural change
             └─ item builder closure (render-site action bar)
                  └─ Entity<ChatMessageView>
-                      └─ body: Option<Entity<TextFieldView>>  — None for ToolCall rows
+                      └─ body: Option<Entity<MessageBody>>  — None for ToolCall rows
 ```
 
 ### Key design rules
@@ -799,7 +799,7 @@ panel release and application quit cancel and join any still-active producer.
 
 **Action bar lives in the list item builder, not in `ChatMessageView`.** The ⟳ retry, × delete, and ⎘ copy buttons are rendered by the closure in `chat_panel.rs` that builds each list item — not inside `ChatMessageView::render`. This eliminates per-message `gpui::Subscription` vectors. See `.rulesdir/gpui-patterns.mdc` — "Render-site action bar pattern".
 
-**`TextFieldView` serves two roles.** The same widget is used as the editable chat input (bottom) and as the read-only, selectable body of User/Assistant/Thinking messages. Construct with `TextFieldView::new_read_only(text, color, cx)` for message bodies. ToolCall rows skip the body entity and render plain divs.
+**Editable and read-only text have different lifetimes.** `editable::TextFieldView` retains a GPUI Base input or textarea for each field, including the composer. `chat_message::body::MessageBody` only displays selectable User/Assistant/Thinking text and retains selection across streaming updates. ToolCall rows skip the body entity and render plain divs.
 
 **`ConnectRequested` event bridges `ChatPanel` → `AppView`.** `ChatPanel` cannot call `do_init_lemonade` directly (it doesn't hold the full app state). Instead it emits `ConnectRequested`; `AppView` subscribes, calls `do_init_lemonade`, and calls `ChatPanel::set_connecting(false)` on completion or `set_connect_failed(msg)` on failure.
 
@@ -836,7 +836,7 @@ keeping low-level model and queue controls behind advanced disclosure.
 
 **Canvas painters must read `window.rem_size()` directly** — they bypass GPUI's layout text-size inheritance. Multipliers to use:
 
-- `TextFieldView`: `rem_size * 1.0` (text_base)
+- `MessageBody`: `rem_size * 1.0` (text_base)
 - Graph node labels: `(screen_radius * 0.75).clamp(7.0 * font_scale, 16.0 * font_scale)` where `font_scale = rem_size / 16.0` — label size is proportional to zoom, capped at text_base
 - Graph canvas legend: `rem_size * 0.875` (text_sm)
 
@@ -919,7 +919,7 @@ and server-decorated Linux; GNOME X11 is unsupported.
 | `tracing` / `tracing-subscriber` | 0.1.44 / 0.3.23 | Structured logging |
 | `rig` | 0.41.0 | LLM agent framework facade (`u-forge-agent`) |
 | `gpui-pre`, `gpui-pre-platform` | =0.3.16 | Published Zed snapshot, imported as `gpui` and `gpui_platform` (Wayland and X11 on Linux) |
-| `gpui-base` | =0.13.0 | Search query editing; uses the same `gpui-pre` runtime |
+| `gpui-base` | =0.13.0 | All editable text; uses the same `gpui-pre` runtime |
 | `glam` | 0.33.3 | Vector math (`u-forge-graph-view`, `u-forge`) |
 | `rstar` | 0.13.0 | R-tree spatial index (`u-forge-graph-view`) |
 | `tempfile` | 3.27.0 | Test isolation (dev/test) |
@@ -932,7 +932,7 @@ GPUI’s Linux backend uses `gpui-pre-wgpu` with upstream `cosmic-text
 0.19.0`. Its HarfRust shape-plan cache replaces the local Rustybuzz backport
 previously needed to avoid a ~550 ms stall when scrolling back to a 4 KB
 assistant message. GPUI also retains line layouts while a view holds them.
-`TextFieldView` shares the wrapped layouts for hit testing and keeps the
+`MessageBody` shares the wrapped layouts for hit testing and keeps the
 decorated lines only through paint.
 
 See the [cold chat scroll check](.rulesdir/gpui-patterns.mdc#cold-chat-scroll-check)

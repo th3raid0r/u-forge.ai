@@ -11,9 +11,10 @@ use gpui::{
 use tracing::trace_span;
 
 use crate::chat_history::{StoredChatMessage, StoredRole, StoredToolCall};
-use crate::text_field::TextFieldView;
+mod body;
 use crate::ui::components::Tooltip;
 use crate::ui::icons::{Icon, IconName, IconSize};
+use body::MessageBody;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChatMessageRole {
@@ -42,7 +43,7 @@ pub(crate) struct ChatMessageView {
     collapsed: bool,
     /// Read-only selectable body for User/Assistant/Thinking messages.
     /// ToolCall messages keep plain div rendering and have no body entity.
-    body: Option<Entity<TextFieldView>>,
+    body: Option<Entity<MessageBody>>,
 }
 
 impl ChatMessageView {
@@ -53,7 +54,7 @@ impl ChatMessageView {
         } else {
             Hsla::from(rgba(0xcdd6f4ff))
         };
-        let body = cx.new(|cx| TextFieldView::new_read_only(&text, body_color, cx));
+        let body = cx.new(|cx| MessageBody::new(&text, body_color, cx));
         Self {
             role,
             text: SharedString::new(text),
@@ -101,7 +102,7 @@ impl ChatMessageView {
             } else {
                 Hsla::from(rgba(0xcdd6f4ff))
             };
-            Some(cx.new(|cx| TextFieldView::new_read_only(&msg.text, body_color, cx)))
+            Some(cx.new(|cx| MessageBody::new(&msg.text, body_color, cx)))
         } else {
             None
         };

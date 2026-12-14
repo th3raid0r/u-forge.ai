@@ -116,30 +116,26 @@ Window-space: window_pos = screen + bounds.origin
 
 ---
 
-## Search query — GPUI Base
+## Editable fields — GPUI Base
 
-`UiTheme::init` installs Base globals and key bindings once at startup, not
-on interface-size changes. Search retains one window-bound `InputState`
-across renders. Use its silent `set_value` for programmatic assignment and
-its actions for clipboard operations. Only `PressEnter` submits from the
-field. The panel owns query validation, mode, pending work and presentation.
-Details, the composer and read-only chat still use `TextFieldView`.
+`UiTheme::init` installs Base globals and key bindings once at startup. Use
+`editable::TextFieldView` for all editable text. Retain the entity with its
+draft: it mounts one window-bound Base input or textarea on first render.
+`set_content` stages a silent assignment; `value(cx)` sees it immediately.
+Use `insert_at_cursor` with a window for real edits. Panels own validation,
+drafts, pending work and submission. Base owns layout, scrolling, selection,
+clipboard, IME and caret. Only picker fields intercept Up/Down. The adapter
+consumes propagated Enter actions and handles inverse Shift+Enter submission;
+remove that policy bridge if Base supports both modes without fallback input.
 
-## TextFieldView — canvas-based text rendering
+## MessageBody — read-only chat
 
-`TextFieldView` renders text via `shape_line`/`shape_text` + `paint()` on a `canvas` element — **not** as a `SharedString` child of a div.
-
-**Why not div child?** When text is placed as a div child, GPUI's own text layout system owns the glyph positions and there is no public API to query those positions from outside the div's render tree. Any cursor overlay div with hardcoded pixel offsets drifts as soon as font, DPI, or font-size varies. This was the root cause of all five cursor/click bugs encountered during development.
-
-**Correct approach (same as Zed's `EditorElement`):**
-1. `window.text_system().shape_line(text, font_size, &[run], None)` (single-line) or `shape_text(text, font_size, &[run], Some(wrap_width), None)` (multiline)
-2. `shaped.paint(origin, line_height, TextAlign::Left, None, window, cx)` to draw glyphs
-3. `ShapedLine::x_for_index` / `WrappedLineLayout::position_for_index(byte_idx, line_h)` for pixel-exact cursor position
-4. `ShapedLine::closest_index_for_x` / `WrappedLineLayout::closest_index_for_position(point, line_h)` for click-to-cursor
-
-Key metrics: font size = `window.rem_size() * 1.0` (matches `text_base()` = 1.0 rem); line height = `font_size * 1.618` (GPUI's `phi()` default). The hardcoded 16px that was there before was wrong.
-
-Single-line mode: `wrap_width = None`, track `h_scroll_offset: f32`, mouse click adds `h_scroll_offset` to `local_x` before hit-testing. Multiline: `wrap_width = Some(inner_w)`, grows up to 120 px cap, `overflow_hidden()` clips.
+`chat_message/body.rs` shapes wrapped text in prepaint and paints it on a
+canvas. Use the same wrapped layouts for selection geometry and pointer hit
+testing. Message height is uncapped; the chat list owns scrolling. Preserve
+streaming selection and the whole-message context-menu fallback. Do not mount
+an editor per message. Replace this path only after proving selection, copy,
+wrapping, streaming and scroll performance parity.
 
 ---
 
@@ -224,7 +220,7 @@ on_click(move |_, window, cx| {
 })
 ```
 
-This applies to any closure that reads from a child entity whose notifications do not propagate to the parent. In the chat panel, `TextFieldView` selection changes notify only `TextFieldView` — not `ChatPanel` — so any render-time capture of selection-dependent state from `ChatMessageView` will be stale.
+This applies to any closure that reads from a child entity whose notifications do not propagate to the parent. In the chat panel, `MessageBody` selection changes notify only `MessageBody` — not `ChatPanel` — so any render-time capture of selection-dependent state from `ChatMessageView` will be stale.
 
 ---
 
