@@ -219,6 +219,14 @@ impl Service {
     }
 
     async fn embedding(&self, model: &str) -> crate::lemonade::BuiltProvider {
+        self.embedding_with_trace(model, None).await
+    }
+
+    async fn embedding_with_trace(
+        &self,
+        model: &str,
+        trace: Option<crate::lemonade::embedding::EmbeddingTrace>,
+    ) -> crate::lemonade::BuiltProvider {
         let mut build = Box::pin(crate::LemonadeProvider::from_connection(
             self.connection(),
             model,
@@ -228,10 +236,14 @@ impl Service {
             .await
             .vector(model, 1.0)
             .await;
+        let mut provider = build.await.unwrap();
+        if let Some(trace) = trace {
+            provider = provider.with_trace(trace);
+        }
         crate::lemonade::BuiltProvider {
             name: model.into(),
             capability: Capability::Embedding,
-            provider: crate::lemonade::ProviderSlot::Embedding(Arc::new(build.await.unwrap())),
+            provider: crate::lemonade::ProviderSlot::Embedding(Arc::new(provider)),
             weight: 1,
         }
     }
@@ -1176,6 +1188,58 @@ async fn cancelled_fallback_drains_before_replacement_and_sends_no_later_singlet
     assert_eq!(next_request.body["input"], json!(["replacement"]));
     next_request.vector("new", 2.0).await;
     assert_eq!(next.await.unwrap(), vec![2.0]);
+}
+
+#[tokio::test]
+async fn wrong_width_fallback_retries_bulk_before_sending_another_singleton() {
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    let service = Service::new().await;
+    let trace = crate::lemonade::embedding::EmbeddingTrace::default();
+    let queue = InferenceQueueBuilder::new()
+        .with_provider(
+            service
+                .embedding_with_trace("embed", Some(trace.clone()))
+                .await,
+        )
+        .build();
+    let mut bulk = Box::pin(queue.embed_many(vec!["a".into(), "b".into()]));
+    let batch = drive_bulk_until(&mut bulk, service.next("POST /v1/embeddings")).await;
+    assert_eq!(batch.body["input"], json!(["a", "b"]));
+    batch.vector("embed", 0.0).await;
+    let first = service.next("POST /v1/embeddings").await;
+    assert_eq!(first.body["input"], json!(["a"]));
+    first.vector_values("embed", vec![1.0, 2.0]).await;
+
+    let retry = service.next("POST /v1/embeddings").await;
+    assert_eq!(retry.body["input"], json!(["a", "b"]));
+    retry
+        .reply(json!({"model":"embed","object":"list","data":[
+            {"index":1,"object":"embedding","embedding":[2.0]},
+            {"index":0,"object":"embedding","embedding":[1.0]}
+        ],"usage":{"prompt_tokens":2,"total_tokens":2}}))
+        .await;
+    let result = tokio::time::timeout(Duration::from_secs(5), bulk)
+        .await
+        .expect("retry must finish without another request")
+        .unwrap();
+    assert_eq!(result, vec![vec![1.0], vec![2.0]]);
+    let counts = queue.stats().counters;
+    assert_eq!(
+        (counts.submitted, counts.started, counts.succeeded),
+        (1, 1, 1)
+    );
+    assert_eq!((counts.retries, counts.provider_failed), (1, 0));
+    let measured = trace.take();
+    assert_eq!(measured.request_items, [2, 1, 2]);
+    assert_eq!(measured.calls.len(), 2);
+    assert!(
+        measured
+            .calls
+            .iter()
+            .all(|call| call.bulk && call.items == 2)
+    );
+    assert!(!measured.calls[0].succeeded);
+    assert!(measured.calls[1].succeeded);
 }
 
 #[tokio::test]
