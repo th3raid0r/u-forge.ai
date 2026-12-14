@@ -576,6 +576,12 @@ impl BudgetController {
         self.inner.lock().unwrap_or_else(|error| error.into_inner())
     }
 
+    pub(crate) fn bind_selection(&mut self, id: u_forge_core::ObjectId) {
+        // Only the UUID is fixed overhead. Fetch evidence through the usual
+        // bounded tools; never splice the selected record into the prompt.
+        self.tool_guidance.push_str(&format!("\nSelection at send: {id}. For this object use this UUID as node_id or endpoint. Preserve explicit targets."));
+    }
+
     pub(crate) fn base_preamble(&self) -> String {
         compose_preamble(&self.base_prompt, &self.tool_guidance, "")
     }

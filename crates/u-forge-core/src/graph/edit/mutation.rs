@@ -1,0 +1,255 @@
+//! Durable Assistant delivery. Run and slot come from the host, never the model.
+use super::*;
+use anyhow::{Result, ensure};
+use rusqlite::OptionalExtension;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+fn digest(value: impl Serialize) -> Result<[u8; 32]> {
+    let mut value = serde_json::to_value(value)?;
+    value.sort_all_objects();
+    Ok(Sha256::digest(serde_json::to_vec(&value)?).into())
+}
+
+fn revision(ontology: &EffectiveOntology) -> Result<[u8; 32]> {
+    digest(
+        ontology
+            .definitions()
+            .map(|s| (&s.name, s))
+            .collect::<std::collections::BTreeMap<_, _>>(),
+    )
+}
+
+fn world(conn: &Connection) -> Result<Uuid> {
+    let id: String = conn.query_row(
+        "SELECT value FROM schema_metadata WHERE key='world_id'",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(Uuid::parse_str(&id)?)
+}
+
+/// A fixed-size send-time binding. Safe to retain with a user turn, not a grant
+/// from the model. Revocation during execution uses the publication token.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MutationRun {
+    world: Uuid,
+    turn: Uuid,
+    selection: Option<(ObjectId, [u8; 32])>,
+    ontology: [u8; 32],
+    writable: bool,
+}
+
+impl MutationRun {
+    pub fn selection(&self) -> Option<ObjectId> {
+        self.selection.map(|(id, _)| id)
+    }
+
+    pub fn request(&self, slot: u64, tool: &str, args: impl Serialize) -> Result<MutationRequest> {
+        let mut hash = Sha256::new();
+        hash.update(self.world.as_bytes());
+        hash.update(self.turn.as_bytes());
+        hash.update(slot.to_be_bytes());
+        let id = Uuid::from_bytes(hash.finalize()[..16].try_into()?);
+        Ok(MutationRequest {
+            id,
+            run: self.clone(),
+            intent: digest((tool, args))?,
+            names: Vec::new(),
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct MutationRequest {
+    id: Uuid,
+    run: MutationRun,
+    intent: [u8; 32],
+    names: Vec<(String, ObjectId)>,
+}
+
+impl MutationRequest {
+    /// Advance only the requesting turn, from its own committed post-image.
+    /// A replay must never adopt a newer live edit, even after restart.
+    pub fn advance_selection(&self, run: &mut MutationRun, receipt: &MutationReceipt) {
+        if *run == self.run
+            && receipt.operation_id == self.id
+            && run.selection() == Some(receipt.node)
+            && let Some(post_image) = receipt.selected_post_image
+        {
+            run.selection = Some((receipt.node, post_image));
+        }
+    }
+
+    /// Exact-name resolution must still be unique at the writer boundary.
+    pub fn expect_name(&mut self, name: &str, id: ObjectId) {
+        self.names.push((name.to_owned(), id));
+    }
+
+    fn lookup(&self, conn: &Connection) -> Result<Option<MutationReceipt>, EditError> {
+        self.run.check_world(conn)?;
+        let row = conn
+            .query_row(
+                "SELECT intent_hash, outcome FROM mutation_receipts WHERE request_id=?1",
+                [self.id.to_string()],
+                |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        let Some((hash, outcome)) = row else {
+            return Ok(None);
+        };
+        if hash != self.intent {
+            return Err(EditError::RequestConflict(self.id));
+        }
+        Ok(Some(
+            serde_json::from_str(&outcome).map_err(anyhow::Error::from)?,
+        ))
+    }
+
+    fn validate(&self, tx: &Transaction<'_>, edit: &GraphEdit) -> Result<(), EditError> {
+        if revision(edit.ontology())? != self.run.ontology {
+            return Err(EditError::OntologyChanged);
+        }
+        if let Some((id, expected)) = self.run.selection
+            && (id == edit.subject
+                || edit.edges.iter().any(|op| match op {
+                    EdgeEdit::Put(edge) => edge.from == id || edge.to == id,
+                    EdgeEdit::Remove(key) => key.from == id || key.to == id,
+                }))
+        {
+            let node = Storage::get_node_on(tx, id)?.ok_or(EditError::Deleted(id))?;
+            if digest(node)? != expected {
+                return Err(EditError::NodeChanged(id));
+            }
+        }
+        for (name, id) in &self.names {
+            let unique: bool = tx.query_row(
+                "SELECT count(*)=1 AND min(id)=?2 FROM nodes WHERE name=?1",
+                params![name, id.to_string()],
+                |row| row.get(0),
+            )?;
+            if !unique {
+                return Err(anyhow::anyhow!(
+                    "Name {name:?} no longer uniquely identifies {id}; search again and use a UUID"
+                )
+                .into());
+            }
+        }
+        Ok(())
+    }
+}
+
+impl MutationRun {
+    fn check_world(&self, conn: &Connection) -> Result<()> {
+        ensure!(
+            self.world == world(conn)?,
+            "World changed; open the original world to retry"
+        );
+        ensure!(
+            self.writable,
+            "Read-only run; start a new turn with editing enabled"
+        );
+        Ok(())
+    }
+}
+
+/// No node values, raw arguments, prompts, projections or cached readiness.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct MutationReceipt {
+    pub operation_id: Uuid,
+    pub node: ObjectId,
+    pub edges: Vec<EdgeKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selected_post_image: Option<[u8; 32]>,
+    /// Present only on the first delivery, for post-commit publication.
+    #[serde(skip)]
+    pub publication: Option<EditReceipt>,
+}
+
+impl KnowledgeGraph {
+    pub fn begin_mutation_run(
+        &self,
+        selected: Option<ObjectId>,
+        writable: bool,
+    ) -> Result<MutationRun> {
+        let ontology = revision(&self.ontology())?;
+        let conn = self.storage.conn.lock();
+        let selection = match selected {
+            None => None,
+            Some(id) => Some((
+                id,
+                digest(Storage::get_node_on(&conn, id)?.ok_or(EditError::Deleted(id))?)?,
+            )),
+        };
+        Ok(MutationRun {
+            world: world(&conn)?,
+            turn: Uuid::new_v4(),
+            selection,
+            ontology,
+            writable,
+        })
+    }
+
+    /// Lookup before resolving live names/subjects: they may have disappeared.
+    pub fn lookup_mutation(
+        &self,
+        request: &MutationRequest,
+    ) -> Result<Option<MutationReceipt>, EditError> {
+        request.lookup(&self.storage.conn.lock())
+    }
+
+    pub fn commit_mutation(
+        &self,
+        request: &MutationRequest,
+        edit: &GraphEdit,
+        token: &CancellationToken,
+    ) -> Result<MutationReceipt, EditError> {
+        self.write_edit(
+            token,
+            |tx| {
+                if let Some(saved) = request.lookup(tx)? {
+                    return Ok(saved);
+                }
+                request.validate(tx, edit)?;
+                let mut publication = self.stage_edit(tx, edit)?;
+                publication.operation_id = request.id;
+                let receipt = MutationReceipt {
+                    operation_id: request.id,
+                    node: edit.subject,
+                    edges: edit
+                        .edges
+                        .iter()
+                        .map(|op| match op {
+                            EdgeEdit::Put(edge) => edge.into(),
+                            EdgeEdit::Remove(key) => key.clone(),
+                        })
+                        .collect(),
+                    selected_post_image: if request.run.selection() == Some(edit.subject) {
+                        Some(digest(publication.committed.node())?)
+                    } else {
+                        None
+                    },
+                    publication: Some(publication),
+                };
+                let written = tx.execute(
+                    "INSERT INTO mutation_receipts VALUES (?1,?2,?3)",
+                    params![
+                        request.id.to_string(),
+                        request.intent,
+                        serde_json::to_string(&receipt).map_err(anyhow::Error::from)?
+                    ],
+                )?;
+                if written != 1 {
+                    return Err(anyhow::anyhow!("Mutation receipt was not stored").into());
+                }
+                Ok(receipt)
+            },
+            |receipt| {
+                receipt
+                    .publication
+                    .as_ref()
+                    .map_or(&[], |edit| edit.changes.as_slice())
+            },
+        )
+    }
+}

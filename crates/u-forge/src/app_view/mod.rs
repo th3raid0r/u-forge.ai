@@ -1242,6 +1242,7 @@ impl AppView {
                     assistant_zoomed,
                     cx,
                 )
+                .with_workspace(graph.clone(), selection.clone())
             })
         };
         let drain_sub = cx.observe(&chat_panel, |this: &mut Self, _, cx| {

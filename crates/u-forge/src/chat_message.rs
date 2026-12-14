@@ -29,6 +29,7 @@ pub(crate) enum ChatMessageRole {
 /// A single message in the chat, backed by its own GPUI entity.
 pub(crate) struct ChatMessageView {
     pub(crate) role: ChatMessageRole,
+    pub(crate) mutation_run: Option<u_forge_core::MutationRun>,
     /// Main text content (or tool name for `ToolCall` entries).
     /// Stored as SharedString so render clones are O(1) Arc refcount bumps
     /// rather than O(n) heap allocations per frame during streaming.
@@ -57,6 +58,7 @@ impl ChatMessageView {
         let body = cx.new(|cx| MessageBody::new(&text, body_color, cx));
         Self {
             role,
+            mutation_run: None,
             text: SharedString::new(text),
             tool_args: None,
             tool_result: None,
@@ -74,6 +76,7 @@ impl ChatMessageView {
     ) -> Self {
         Self {
             role: ChatMessageRole::ToolCall,
+            mutation_run: None,
             text: SharedString::new(name),
             tool_args: Some(args),
             tool_result: None,
@@ -108,6 +111,7 @@ impl ChatMessageView {
         };
         Self {
             role,
+            mutation_run: msg.mutation_run,
             text: SharedString::new(msg.text),
             tool_args,
             tool_result,
@@ -136,6 +140,7 @@ impl ChatMessageView {
         };
         StoredChatMessage {
             role: stored_role,
+            mutation_run: self.mutation_run.clone(),
             text: self.text.to_string(),
             tool_call,
         }

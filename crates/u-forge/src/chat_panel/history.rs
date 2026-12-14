@@ -19,10 +19,10 @@ impl ChatPanel {
     }
 
     /// Save the current messages to the active session (creating one if needed).
-    pub(super) fn save_current_session(&mut self, cx: &mut App) {
+    pub(super) fn save_current_session(&mut self, cx: &mut App) -> bool {
         let store = match &self.history_store {
             Some(s) => s.clone(),
-            None => return,
+            None => return false,
         };
 
         // Derive a title from the first user message.
@@ -57,7 +57,7 @@ impl ChatPanel {
                 }
                 Err(e) => {
                     eprintln!("Failed to create chat session: {e}");
-                    return;
+                    return false;
                 }
             },
         };
@@ -69,11 +69,13 @@ impl ChatPanel {
             .collect();
         if let Err(e) = store.save_session(&session_id, &title, &stored) {
             eprintln!("Failed to save chat session: {e}");
+            return false;
         }
 
         // Refresh the cached session list.
         self.session_list = store.list_sessions().unwrap_or_default();
         self.history_list_state.reset(self.session_list.len());
+        true
     }
 
     /// Start a new empty chat session.

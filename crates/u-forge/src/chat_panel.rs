@@ -16,8 +16,8 @@ use u_forge_agent::{
     AgentParams, AgentRunRequest, GraphAgent, HistoryMessage, select_history_window,
 };
 use u_forge_core::{
-    ChatDeviceConfig, ChatMessage, ChatRequest, EffectiveAgentBudget, LemonadeRuntime,
-    LemonadeRuntimeProfile, ModelLoadOptions, ReasoningPolicy,
+    ChatDeviceConfig, ChatMessage, ChatRequest, EffectiveAgentBudget, KnowledgeGraph,
+    LemonadeRuntime, LemonadeRuntimeProfile, ModelLoadOptions, MutationRun, ReasoningPolicy,
     config::ReasoningControl,
     lemonade::{
         ChatRunCompletion, ChatRunContext, ChatRunHandle, EffectiveChatLimits,
@@ -29,6 +29,7 @@ use u_forge_core::{
 use crate::chat_history::{ChatHistoryStore, ChatSessionSummary, StoredChatMessage};
 use crate::chat_message::{ChatMessageRole, ChatMessageView};
 use crate::editable::{TextFieldView, TextSubmit};
+use crate::selection_model::SelectionModel;
 use crate::ui::components::Tooltip;
 use crate::ui::icons::{Icon, IconName, IconSize};
 use crate::ui::theme::UiTheme;
@@ -87,6 +88,7 @@ struct ProfileReload {
 }
 
 struct QueuedSend {
+    binding: Option<MutationRun>,
     expected: Option<ChatProfile>,
     remote: Option<u_forge_core::lemonade::catalog::RemoteRoute>,
     text: String,
@@ -167,6 +169,7 @@ pub(crate) struct ChatPanel {
     /// Rig agent with graph search tools (None until Lemonade + graph are wired up).
     /// When present, messages are routed through the agent loop instead of direct streaming.
     agent: Option<Arc<GraphAgent>>,
+    workspace: Option<(Arc<KnowledgeGraph>, Entity<SelectionModel>)>,
     /// Metadata makes the chrome usable immediately, but sends wait here until
     /// retrieval and reranking finish activating so tool-capable models do not
     /// accidentally fall back to direct chat during startup.
@@ -420,6 +423,7 @@ impl ChatPanel {
             demand_target: None,
             connect_error: None,
             agent: None,
+            workspace: None,
             capabilities_loading: false,
             queued_send: None,
             system_prompt,
@@ -435,6 +439,15 @@ impl ChatPanel {
             last_render_us: 0,
             context_menu: None,
         }
+    }
+
+    pub(crate) fn with_workspace(
+        mut self,
+        graph: Arc<KnowledgeGraph>,
+        selection: Entity<SelectionModel>,
+    ) -> Self {
+        self.workspace = Some((graph, selection));
+        self
     }
 
     pub(crate) fn set_zoomed(&mut self, zoomed: bool) {
@@ -716,7 +729,13 @@ impl ChatPanel {
             );
             return;
         }
-        self.start_send_with_text(queued.text, queued.history, queued.cancellation, cx);
+        self.start_send_with_text(
+            queued.text,
+            queued.history,
+            queued.cancellation,
+            queued.binding,
+            cx,
+        );
     }
 
     /// Retire both send paths before rediscovery. Keep the shared runtime
@@ -883,13 +902,25 @@ impl ChatPanel {
             }
         };
 
-        let user_text = self.messages[user_idx].read(cx).text().to_string();
+        let user = self.messages[user_idx].read(cx);
+        // Activation can still select a tool model. Refuse before replacing
+        // any rows, without a terminal event that would save over the session.
+        if user.mutation_run.is_none() && self.may_dispatch_agent() {
+            self.connect_error = Some(
+                "No original edit binding. Send a new message instead of retrying this turn."
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
+        let user_text = user.text().to_string();
+        let binding = user.mutation_run.clone();
 
         // Truncate from the user message onward (inclusive); send_with_text re-pushes it.
         self.messages.truncate(user_idx);
         self.list_state.reset(self.messages.len());
 
-        self.send_with_text(user_text, cx);
+        self.send_turn(user_text, Ok(binding), cx);
     }
 
     /// Send the current input. Routes to the agent loop when an agent is
@@ -918,10 +949,36 @@ impl ChatPanel {
         self.send_with_text(text, cx);
     }
 
-    /// Core send path. Pushes the user message, sets streaming state, and
-    /// spawns the agent or direct stream. Used by both `do_send` and
-    /// `retry_message`.
+    fn may_dispatch_agent(&self) -> bool {
+        !self.cpu_only
+            && (self.managed_demand
+                || self.capabilities_loading
+                || (self.agent.is_some()
+                    && self
+                        .available_models
+                        .get(self.selected_model_idx)
+                        .is_some_and(|m| m.tool_capable)))
+    }
+
     fn send_with_text(&mut self, text: String, cx: &mut Context<Self>) {
+        // Capture before any queued model discovery. A retry never reads the picker.
+        let binding = self
+            .workspace
+            .as_ref()
+            .filter(|_| self.may_dispatch_agent())
+            .map(|(graph, selection)| {
+                graph.begin_mutation_run(selection.read(cx).selected_node_id, true)
+            })
+            .transpose();
+        self.send_turn(text, binding, cx);
+    }
+
+    fn send_turn(
+        &mut self,
+        text: String,
+        binding: anyhow::Result<Option<MutationRun>>,
+        cx: &mut Context<Self>,
+    ) {
         self.history_dropdown_open = false;
         self.toolbar_menu_open = false;
         if let Some(previous) = self.stream_cancellation.take() {
@@ -964,7 +1021,33 @@ impl ChatPanel {
             })
             .collect();
         let history = raw_history;
-        self.push_text_message(ChatMessageRole::User, text.clone(), cx);
+        let user = self.push_text_message(ChatMessageRole::User, text.clone(), cx);
+        let binding = match binding {
+            Ok(binding) => binding,
+            Err(error) => {
+                self.apply_run_event(
+                    ChatRunEvent::Terminal(ChatRunTerminal::AgentFailure(format!(
+                        "Cannot bind selection: {error}. Select again and send a new message."
+                    ))),
+                    cx,
+                );
+                return;
+            }
+        };
+        if let Some(run) = &binding {
+            user.update(cx, |message, _| message.mutation_run = Some(run.clone()));
+            // Persist the retry key before Rig can commit, not after delivery.
+            if !self.save_current_session(cx) {
+                self.apply_run_event(
+                    ChatRunEvent::Terminal(ChatRunTerminal::AgentFailure(
+                        "Cannot save retry identity. Check chat history storage before editing."
+                            .into(),
+                    )),
+                    cx,
+                );
+                return;
+            }
+        }
         self.start_pending_assistant(cx);
         self.streaming = true;
         cx.notify();
@@ -974,6 +1057,7 @@ impl ChatPanel {
                 cx.emit(ChatDemand);
             }
             self.queued_send = Some(QueuedSend {
+                binding,
                 expected: self.demand_target.clone(),
                 remote,
                 text,
@@ -983,7 +1067,7 @@ impl ChatPanel {
             return;
         }
 
-        self.start_send_with_text(text, history, cancellation, cx);
+        self.start_send_with_text(text, history, cancellation, binding, cx);
     }
 
     fn start_send_with_text(
@@ -991,6 +1075,7 @@ impl ChatPanel {
         text: String,
         history: Vec<HistoryMessage>,
         cancellation: CancellationToken,
+        binding: Option<MutationRun>,
         cx: &mut Context<Self>,
     ) {
         if self.cpu_only {
@@ -1021,7 +1106,11 @@ impl ChatPanel {
         let handle = if let (Some(agent), Some(model)) =
             (&self.agent, selected.filter(|m| m.tool_capable))
         {
-            agent.clone().start_with_provider(
+            let Some(binding) = binding else {
+                self.apply_run_event(ChatRunEvent::Terminal(ChatRunTerminal::AgentFailure("No original edit binding. Send a new message instead of retrying this turn.".into())),cx);
+                return;
+            };
+            agent.clone().start_bound(
                 AgentRunRequest {
                     model_id: model.model_id.clone(),
                     prompt: text,
@@ -1035,6 +1124,7 @@ impl ChatPanel {
                     context,
                 },
                 self.chat_provider.clone(),
+                binding,
             )
         } else if let Some(provider) = &self.chat_provider {
             provider.start_run(self.direct_request(text, history), context)
@@ -1353,6 +1443,143 @@ mod tests {
         assert!(cx.debug_bounds("model-dropdown").is_none());
         assert!(panel.read_with(cx, |p, _| p.profile_reload_task.is_none()
             && p.selected_model_idx == 0));
+    }
+
+    #[gpui::test]
+    fn unbound_retry_preserves_saved_turns_before_and_during_activation(cx: &mut TestAppContext) {
+        use crate::chat_history::{StoredChatMessage, StoredRole};
+        cx.update(UiTheme::init);
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+        let store = ChatHistoryStore::open(dir.path()).unwrap();
+        let id = store.create_session("Legacy").unwrap();
+        let row = |role, text: &str, mutation_run| StoredChatMessage {
+            role,
+            text: text.into(),
+            mutation_run,
+            tool_call: None,
+        };
+        let saved = vec![
+            row(StoredRole::User, "Earlier", None),
+            row(StoredRole::Assistant, "Original answer", None),
+            row(
+                StoredRole::User,
+                "Later",
+                Some(graph.begin_mutation_run(None, true).unwrap()),
+            ),
+            row(StoredRole::Assistant, "Later answer", None),
+        ];
+        store.save_session(&id, "Legacy", &saved).unwrap();
+        drop(store);
+        for delayed in [false, true] {
+            let panel =
+                cx.new(|cx| ChatPanel::new("system".into(), dir.path(), rt.clone(), false, cx));
+            panel.update(cx, |panel, cx| {
+                panel.set_agent(
+                    GraphAgent::new(
+                        "http://127.0.0.1:1/v1",
+                        graph.clone(),
+                        Arc::new(u_forge_core::queue::InferenceQueueBuilder::new().build()),
+                        None,
+                        "system",
+                    )
+                    .unwrap(),
+                );
+                if delayed {
+                    panel.begin_capability_initialization();
+                } else {
+                    panel.available_models = vec![picker_test_model("Rig")];
+                }
+                assert!(panel.can_retry());
+                panel.retry_message(panel.messages[usize::from(delayed)].entity_id(), cx);
+                if delayed {
+                    panel.available_models = vec![picker_test_model("Rig")];
+                    panel.finish_capability_initialization(cx);
+                }
+                assert!(panel.queued_send.is_none());
+                assert!(!panel.has_active_run());
+                assert_eq!(panel.messages.len(), saved.len());
+            });
+            drop(panel);
+            assert_eq!(
+                ChatHistoryStore::open(dir.path())
+                    .unwrap()
+                    .load_messages(&id)
+                    .unwrap(),
+                saved
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn retry_restores_pre_admission_selection_not_current_picker(cx: &mut TestAppContext) {
+        cx.update(UiTheme::init);
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+        let add = |name: &str| {
+            graph
+                .add_object(u_forge_core::ObjectMetadata::new("npc".into(), name.into()))
+                .unwrap()
+        };
+        let first = add("Echo");
+        let second = add("Echo");
+        let snapshot = u_forge_graph_view::build_snapshot(&graph).unwrap();
+        let selection =
+            cx.new(|_| SelectionModel::new(Arc::new(parking_lot::RwLock::new(snapshot))));
+        selection.update(cx, |s, cx| s.select_by_id(Some(first), cx));
+        let open = |cx: &mut Context<ChatPanel>| {
+            let mut panel = ChatPanel::new("system".into(), dir.path(), rt.clone(), false, cx)
+                .with_workspace(graph.clone(), selection.clone());
+            panel.set_agent(
+                GraphAgent::new(
+                    "http://127.0.0.1:1/v1",
+                    graph.clone(),
+                    Arc::new(u_forge_core::queue::InferenceQueueBuilder::new().build()),
+                    None,
+                    "system",
+                )
+                .unwrap(),
+            );
+            panel.begin_capability_initialization();
+            panel
+        };
+        let panel = cx.new(open);
+        let binding = panel.update(cx, |panel, cx| {
+            panel.send_with_text("Edit this NPC".into(), cx);
+            let binding = panel.queued_send.as_ref().unwrap().binding.clone().unwrap();
+            assert_eq!(binding.selection(), Some(first));
+            let store = ChatHistoryStore::open(dir.path()).unwrap();
+            let saved = store
+                .load_messages(panel.current_session_id.as_ref().unwrap())
+                .unwrap();
+            assert_eq!(saved[0].mutation_run.as_ref(), Some(&binding));
+            panel.stop_stream(cx);
+            binding
+        });
+        drop(panel);
+        selection.update(cx, |s, cx| s.select_by_id(Some(second), cx));
+        let reopened = cx.new(open);
+        reopened.update(cx, |panel, cx| {
+            panel.retry_message(panel.messages[0].entity_id(), cx);
+            assert_eq!(
+                panel.queued_send.as_ref().unwrap().binding.as_ref(),
+                Some(&binding)
+            );
+            panel.stop_stream(cx);
+            panel.send_with_text("Edit this NPC".into(), cx);
+            let fresh = panel
+                .queued_send
+                .as_ref()
+                .unwrap()
+                .binding
+                .as_ref()
+                .unwrap();
+            assert_eq!(fresh.selection(), Some(second));
+            assert_ne!(fresh, &binding);
+            panel.stop_stream(cx);
+        });
     }
 
     #[gpui::test]

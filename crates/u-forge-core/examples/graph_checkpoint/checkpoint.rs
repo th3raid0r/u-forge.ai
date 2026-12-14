@@ -57,6 +57,7 @@ pub enum Action {
 struct Snapshot {
     widths: Widths,
     has_import_journal: bool,
+    has_receipts: bool,
 }
 
 // Recompute the entire allowlist on restore. No path or setting from JSON is
@@ -67,12 +68,16 @@ fn manifest(image: &Path, snapshot: &Snapshot) -> Result<Value> {
     } else {
         &[]
     };
+    let mut authoritative = AUTHORITATIVE.to_vec();
+    if snapshot.has_receipts {
+        authoritative.push("mutation_receipts");
+    }
     let mut digest = Sha256::new();
     io::copy(&mut File::open(image)?, &mut digest)?;
     Ok(json!({
         "version": 1,
         "graph": {"file": IMAGE, "sha256": format!("{:x}", digest.finalize()),
-                  "authoritative": AUTHORITATIVE, "pending_work": pending_work},
+                  "authoritative": authoritative, "pending_work": pending_work},
         "storage": snapshot.widths,
         "derived_indexes": {"copied": INDEXES, "rebuilt": []},
         "sidecars": {
@@ -99,6 +104,9 @@ fn verify_checkpoint(directory: &Path) -> Result<Snapshot> {
         serde_json::from_value(declared["storage"].clone()).context("missing storage settings")?;
     let snapshot = Snapshot {
         widths,
+        has_receipts: declared["graph"]["authoritative"]
+            .as_array()
+            .is_some_and(|tables| tables.contains(&json!("mutation_receipts"))),
         has_import_journal: declared["graph"]["pending_work"] == json!(["pending_import_index"]),
     };
     // Verify the sealed bytes before SQLite opens the file. In particular, do
@@ -135,6 +143,7 @@ fn settings(db: &rusqlite::Transaction<'_>) -> Result<Snapshot> {
     Ok(Snapshot {
         widths,
         has_import_journal,
+        has_receipts: db.table_exists(None, "mutation_receipts")?,
     })
 }
 
