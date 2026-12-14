@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
+use crate::ui::graph_colors::node_type_color;
 use gpui::{
     Anchor, App, Context, Entity, FocusHandle, Focusable, ListAlignment, ListState, MouseButton,
     MouseDownEvent, Pixels, Point, Window, anchored, deferred, div, list, point, prelude::*, px,
@@ -9,7 +10,6 @@ use gpui::{
 use parking_lot::RwLock;
 use u_forge_core::ObjectId;
 use u_forge_graph_view::GraphSnapshot;
-use u_forge_ui_traits::node_color_for_type;
 
 use crate::actions::{
     ActionTone, ContextActionId, ContextActionState, ContextScope, context_descriptors,
@@ -227,11 +227,6 @@ impl Focusable for NodePanel {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus.clone()
     }
-}
-
-fn node_type_color(object_type: &str) -> u32 {
-    let [red, green, blue, _] = node_color_for_type(object_type);
-    ((red as u32) << 16) | ((green as u32) << 8) | blue as u32
 }
 
 fn display_name(name: &str) -> String {

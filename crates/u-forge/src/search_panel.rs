@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use crate::ui::graph_colors::node_type_color;
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, ListAlignment, ListState, MouseButton,
     MouseDownEvent, Window, div, list, prelude::*, px, relative, rgb, rgba,
@@ -11,7 +12,6 @@ use u_forge_core::{
     queue::{CancellationToken, InferenceQueue, InferenceQueueBuilder},
     search::search_user_hybrid_response_with_cancellation,
 };
-use u_forge_ui_traits::node_color_for_type;
 
 use crate::selection_model::SelectionModel;
 use crate::text_field::{TextFieldView, TextSubmit};
@@ -550,13 +550,6 @@ impl Focusable for SearchPanel {
     }
 }
 
-// ── Type color helper (same as node panel) ────────────────────────────────────
-
-fn result_type_color(object_type: &str) -> u32 {
-    let [r, g, b, _] = node_color_for_type(object_type);
-    ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
-}
-
 // ── Rendering ─────────────────────────────────────────────────────────────────
 
 impl Render for SearchPanel {
@@ -770,7 +763,7 @@ impl Render for SearchPanel {
                 };
                 let node_id = result.node_id;
                 let is_selected = panel.selection.read(cx).selected_node_id == Some(node_id);
-                let type_color = result_type_color(&result.object_type);
+                let type_color = node_type_color(&result.object_type);
                 let display_name = if result.name.chars().count() > 24 {
                     let mut name = result.name.chars().take(23).collect::<String>();
                     name.push('…');

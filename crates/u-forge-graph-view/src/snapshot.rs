@@ -9,17 +9,6 @@ use u_forge_core::{KnowledgeGraph, ObjectId};
 use crate::layout::force_directed_layout_with_fixed;
 use crate::spatial::NodeEntry;
 
-/// Level-of-detail for rendering, keyed on zoom level.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LodLevel {
-    /// Circles only — no text shaping cost.
-    Dot,
-    /// Circles + node names.
-    Label,
-    /// Circles + name + type + description.
-    Full,
-}
-
 /// A single node ready for rendering.
 #[derive(Debug, Clone)]
 pub struct NodeView {

@@ -1,5 +1,5 @@
 ---
-globs: crates/u-forge/**/*.rs,crates/u-forge-graph-view/**/*.rs,crates/u-forge-ui-traits/**/*.rs
+globs: crates/u-forge/**/*.rs,crates/u-forge-graph-view/**/*.rs
 ---
 
 # GPUI Patterns for u-forge.ai
@@ -101,7 +101,7 @@ overwrite newer modal state.
 
 ## Canvas coordinate system
 
-`window.paint_*` calls take _window_ coordinates. `generate_draw_commands()` produces _canvas-local_ coordinates (origin at the canvas element's top-left).
+`window.paint_*` calls take _window_ coordinates. `graph_canvas::scene::prepare_scene()` produces _canvas-local_ coordinates (origin at the canvas element's top-left).
 
 When the canvas doesn't fill the full window (it sits below a menu bar and editor pane), all paint positions must be offset by `bounds.origin`. `GraphCanvas` stores `canvas_bounds: Rc<Cell<Bounds<Pixels>>>` — written once per paint closure via `.set(bounds)`, read in mouse handlers via `.get()`. No lock; `Rc` is safe because GPUI runs on a single thread. Mouse handlers subtract `bounds.origin` before `screen_to_world`.
 

@@ -1,8 +1,4 @@
 //! GPUI-local identities and descriptors for workspace panels.
-//!
-//! These types intentionally do not live in `u-forge-ui-traits`: docking,
-//! focus, and actions are application behavior, while that crate defines only
-//! framework-neutral graph drawing contracts.
 
 use serde::{Deserialize, Serialize};
 

@@ -108,7 +108,9 @@ CI uses the graph-only path:
 make test-ci
 ```
 
-That target disables embedded provisioning and skips live Lemonade tests. Use
+That target disables embedded provisioning and skips live Lemonade tests.
+For focused offline checks, `make test-canvas` runs the graph-view library
+and desktop canvas tests with cached dependencies. Use
 `make fmt` to apply Rust formatting and `make help` to list the remaining
 targets.
 

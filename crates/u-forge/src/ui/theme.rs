@@ -1,6 +1,6 @@
 //! Semantic UI tokens for the desktop application.
 //!
-//! Graph-specific node colors deliberately remain in `u-forge-ui-traits`;
+//! Graph-specific node colors live in `ui::graph_colors`;
 //! these tokens describe application chrome and interactive controls.
 
 use gpui::{App, Global, Pixels, Rems, Rgba, px, rems, rgba};

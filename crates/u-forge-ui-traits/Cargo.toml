@@ -1,9 +1,0 @@
-[package]
-name = "u-forge-ui-traits"
-version = "0.1.1"
-edition = "2024"
-publish = false
-
-[dependencies]
-glam = "0.33.3"
-u-forge-graph-view = { path = "../u-forge-graph-view" }
