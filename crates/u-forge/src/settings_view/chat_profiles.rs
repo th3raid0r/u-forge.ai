@@ -148,6 +148,7 @@ impl SettingsView {
 
     fn request_catalog_refresh(&mut self, cx: &mut Context<Self>) {
         if !self.chooser.refreshing {
+            self.status = None;
             self.chooser.refreshing = true;
             self.chooser.catalog = None;
             self.rebuild_chat_choices();
@@ -161,7 +162,7 @@ impl SettingsView {
         catalog: Option<&LemonadeServerCatalog>,
         cx: &mut Context<Self>,
     ) {
-        // A pending explicit refresh owns its own completion and error state.
+        // A pending refresh owns its own completion and error state.
         if !self.chooser.refreshing {
             self.set_chat_catalog(catalog.cloned(), cx);
         }
@@ -172,9 +173,6 @@ impl SettingsView {
         catalog: Option<LemonadeServerCatalog>,
         cx: &mut Context<Self>,
     ) {
-        if self.chooser.refreshing {
-            self.status = None;
-        }
         if let (Some(service), Some(catalog)) = (&self.service, &catalog) {
             service.update(cx, |state, _| state.refresh_catalog(catalog));
         }
@@ -225,7 +223,7 @@ impl SettingsView {
         if preview || !self.chooser.applied.is_empty() {
             let catalog = catalog.ok_or(stale)?;
             if self.chooser.refreshing
-                || catalog.topology().inventory_status() != InventoryStatus::Reported
+                || catalog.topology().inventory_status() == InventoryStatus::Stale
                 || !self
                     .chooser
                     .catalog
@@ -280,8 +278,10 @@ impl SettingsView {
 
     fn chat_choices(&self) -> Option<&ChatProfiles> {
         let catalog = self.chooser.catalog.as_ref()?;
-        (catalog.topology().inventory_status() == InventoryStatus::Reported)
-            .then_some(&self.chooser.profiles)
+        (catalog.topology().inventory_status() == InventoryStatus::Reported
+            && catalog.diagnostics.system_info.is_none()
+            && !catalog.backends.is_empty())
+        .then_some(&self.chooser.profiles)
     }
 
     pub(super) fn chat_profile_section(

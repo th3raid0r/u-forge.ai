@@ -591,12 +591,11 @@ fn reapplying_the_saved_choice_cannot_block_unrelated_edits(cx: &mut TestAppCont
     assert_eq!(saved.chat.cpu.model.as_deref(), Some("Gemma-4-E4B-it-GGUF"));
 }
 
-#[gpui::test]
-fn selecting_after_inventory_expiry_rechecks_without_manual_refresh(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("u-forge.toml");
-    let server = FakeLemonade::configured();
-    let (app, settings, cx) = open(cx, &server, &path);
+fn expire_inventory(
+    app: &Entity<AppView>,
+    settings: &Entity<SettingsView>,
+    cx: &mut VisualTestContext,
+) {
     // Age both copies while the rendered selection buttons are still visible.
     app.update(cx, |app, _| {
         app.state
@@ -614,27 +613,30 @@ fn selecting_after_inventory_expiry_rechecks_without_manual_refresh(cx: &mut Tes
             .topology_observation
             .expire_for_test();
     });
+}
+
+#[gpui::test]
+fn selecting_after_inventory_expiry_rechecks_without_manual_refresh(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = FakeLemonade::configured();
+    let (app, settings, cx) = open(cx, &server, &path);
+    let reads = server.request_count("/v1/models?show_all=true");
+    expire_inventory(&app, &settings, cx);
     click(cx, "chat-model-0");
-    let picked = settings.read_with(cx, |view, _| {
-        view.draft
-            .backend_profiles()
-            .performance
-            .chat
-            .selection()
-            .unwrap()
-    });
+    let picked = settings.read_with(cx, |view, _| view.draft.backend_profiles().performance.chat);
+    assert!(picked.selection().is_some());
+    assert_eq!(server.request_count("/v1/models?show_all=true"), reads + 1);
     assert!(cx.debug_bounds("chat-missing").is_none());
     assert!(cx.debug_bounds("chat-model-0").is_some());
+    expire_inventory(&app, &settings, cx);
     click(cx, "policy-saver");
+    assert_eq!(server.request_count("/v1/models?show_all=true"), reads + 2);
+    assert!(cx.debug_bounds("chat-model-0").is_some());
     click(cx, "policy-performance");
     assert_eq!(
-        settings.read_with(cx, |view, _| view
-            .draft
-            .backend_profiles()
-            .performance
-            .chat
-            .selection()),
-        Some(picked.clone())
+        settings.read_with(cx, |view, _| view.draft.backend_profiles().performance.chat),
+        picked
     );
     click(cx, "settings-save");
     assert_eq!(
@@ -644,8 +646,57 @@ fn selecting_after_inventory_expiry_rechecks_without_manual_refresh(cx: &mut Tes
             .performance
             .chat
             .selection(),
-        Some(picked)
+        picked.selection()
     );
+    assert!(cx.debug_bounds("chat-missing").is_none());
+}
+
+#[gpui::test]
+fn expired_save_rechecks_but_never_commits_a_removed_choice(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = FakeLemonade::configured();
+    let (app, settings, cx) = open(cx, &server, &path);
+    let before = std::fs::read(&path).unwrap();
+    click(cx, "chat-model-0");
+    let picked = settings.read_with(cx, |view, _| view.draft.backend_profiles());
+    // Partial discovery is not proof that the selected target disappeared.
+    settings.update(cx, |view, cx| {
+        let mut partial = view.chooser.catalog.clone().unwrap();
+        partial.backends.clear();
+        view.set_chat_catalog(Some(partial), cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("chat-unknown").is_some());
+    assert!(cx.debug_bounds("chat-missing").is_none());
+    expire_inventory(&app, &settings, cx);
+    server.fail_models(true);
+    click(cx, "settings-save");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert!(settings.read_with(cx, |view, _| {
+        view.status
+            .as_deref()
+            .unwrap()
+            .contains("Could not refresh")
+    }));
+    assert!(cx.debug_bounds("chat-unknown").is_some());
+    assert!(cx.debug_bounds("chat-missing").is_none());
+
+    server.fail_models(false);
+    server.respond("/v1/models", Some(serde_json::json!({"data": []})));
+    // Draw the actual tab before giving the async response a chance to land.
+    settings.update(cx, |view, cx| view.request_catalog_refresh(cx));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("chat-checking").is_some());
+    assert!(cx.debug_bounds("chat-missing").is_none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("chat-missing").is_some());
+    assert!(cx.debug_bounds("chat-checking").is_none());
+    click(cx, "settings-save");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert!(settings.read_with(cx, |view, _| view.is_dirty()
+        && view.draft.backend_profiles() == picked
+        && view.status.as_deref().unwrap().contains("expired")));
 }
 
 #[gpui::test]
