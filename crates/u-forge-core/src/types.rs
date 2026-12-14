@@ -233,48 +233,69 @@ impl ObjectMetadata {
         self.updated_at = chrono::Utc::now();
     }
 
-    /// Flatten all node metadata into a single string for embedding and reranking.
-    ///
-    /// Produces a structured key-value representation that includes the name,
-    /// type, all properties (including description and tags), and any
-    /// pre-formatted edge lines. Pass `edge_lines` as `&[]` when edges are
-    /// not available.
-    ///
-    /// Internal properties whose keys begin with `_` (e.g. `_source_id`) are
-    /// excluded — they are system bookkeeping fields with no semantic meaning.
+    /// Render each public leaf with a JSON Pointer. Object order is stable
+    /// even when another workspace crate enables serde_json/preserve_order.
     pub fn flatten_for_embedding(&self, edge_lines: &[String]) -> String {
-        let mut parts: Vec<String> = Vec::new();
+        let mut lines = vec![
+            format!("Name: {}", self.name),
+            format!("Type: {}", self.object_type),
+        ];
+        append_properties(&mut lines, "/properties", &self.properties);
+        if !edge_lines.is_empty() {
+            let mut edges = edge_lines.to_vec();
+            edges.sort_unstable();
+            lines.extend(edges);
+        }
+        lines.join("\n")
+    }
+}
 
-        parts.push(format!("Name: {}", self.name));
-        parts.push(format!("Type: {}", self.object_type));
+fn pointer_key(key: &str) -> String {
+    key.replace('~', "~0").replace('/', "~1")
+}
 
-        if let Some(props) = self.properties.as_object() {
-            for (key, val) in props {
-                if key.starts_with('_') {
-                    continue;
-                }
-                let val_str = match val {
-                    serde_json::Value::String(s) if !s.is_empty() => s.clone(),
-                    serde_json::Value::Number(n) => n.to_string(),
-                    serde_json::Value::Bool(b) => b.to_string(),
-                    serde_json::Value::Array(arr) => {
-                        let items: Vec<&str> = arr.iter().filter_map(|v| v.as_str()).collect();
-                        if items.is_empty() {
-                            continue;
-                        }
-                        items.join(", ")
-                    }
-                    _ => continue,
-                };
-                parts.push(format!("{}: {}", key, val_str));
+fn append_properties(lines: &mut Vec<String>, path: &str, value: &serde_json::Value) {
+    use serde_json::Value;
+    match value {
+        Value::Object(map) => {
+            let mut fields: Vec<_> = map.iter().filter(|(k, _)| !k.starts_with('_')).collect();
+            fields.sort_unstable_by_key(|(key, _)| *key);
+            for (key, value) in fields {
+                append_properties(lines, &format!("{path}/{}", pointer_key(key)), value);
             }
         }
-
-        if !edge_lines.is_empty() {
-            parts.push(format!("Relationships:\n{}", edge_lines.join("\n")));
+        Value::Array(items) => {
+            for (index, value) in items.iter().enumerate() {
+                append_properties(lines, &format!("{path}/{index}"), value);
+            }
         }
+        Value::Null => {}
+        Value::String(s) if s.is_empty() => {}
+        Value::String(s) => lines.push(format!("{path}: {s}")),
+        Value::Number(_) | Value::Bool(_) => lines.push(format!("{path}: {value}")),
+    }
+}
 
-        parts.join("\n")
+impl Edge {
+    /// Directed primary key distinguishes endpoints with identical labels.
+    pub(crate) fn evidence(&self, from: &str, to: &str) -> String {
+        let path = format!(
+            "/relationships/{}/{}/{}",
+            pointer_key(self.edge_type.as_str()),
+            self.from,
+            self.to
+        );
+        let mut lines = vec![format!("{path}: {from} {} {to}", self.edge_type.as_str())];
+        let mut metadata: Vec<_> = self
+            .metadata
+            .iter()
+            .filter(|(key, _)| !key.starts_with('_'))
+            .collect();
+        metadata.sort_unstable_by_key(|(key, _)| *key);
+        for (key, value) in metadata {
+            lines.push(format!("{path}/metadata/{}: {value}", pointer_key(key)));
+        }
+        lines.join("\n")
     }
 }
 

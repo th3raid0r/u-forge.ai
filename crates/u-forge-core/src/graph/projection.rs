@@ -13,6 +13,39 @@ use crate::{ChunkId, ChunkType, ObjectId, TextChunk};
 #[cfg(test)]
 mod tests;
 
+// A projection contract, not a database schema version. Missing means the
+// original #127 writer. Unknown versions are readable, never overwritten.
+const REVISION: &str =
+    "paths-v2/text-splitter-0.33.6/tiktoken-rs-0.12.0/o200k-harmony-ordinary/1024";
+const _: () = assert!(super::MAX_CHUNK_TOKENS == 1024);
+
+fn bound(conn: &Connection) -> Result<bool> {
+    let revision: Option<String> = conn
+        .prepare_cached("SELECT value FROM schema_metadata WHERE key='search_projection'")?
+        .query_row([], |r| r.get(0))
+        .optional()?;
+    ensure!(
+        revision.as_deref().is_none_or(|v| v == REVISION),
+        "Unsupported search projection revision; use a compatible build"
+    );
+    Ok(revision.is_some())
+}
+
+pub(super) fn needs_upgrade(conn: &Connection) -> Result<bool> {
+    Ok(!bound(conn)?
+        && conn
+            .prepare_cached("SELECT 1 FROM chunks WHERE projection_slot IS NOT NULL LIMIT 1")?
+            .exists([])?)
+}
+
+fn bind(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute(
+        "INSERT INTO schema_metadata(key,value) VALUES ('search_projection',?1)",
+        [REVISION],
+    )?;
+    Ok(())
+}
+
 /// Snapshot taken in one read transaction; no lock spans splitting or inference.
 #[derive(PartialEq, Eq)]
 pub(super) struct ProjectionSource {
@@ -32,6 +65,10 @@ pub(super) struct Projection {
 
 impl ProjectionSource {
     pub(super) fn read(conn: &Connection, node: ObjectId) -> Result<Option<Self>> {
+        ensure!(
+            !needs_upgrade(conn)?,
+            "Refresh offline search before rechunking legacy projections"
+        );
         let Some(meta) = KnowledgeGraphStorage::get_node_on(conn, node)? else {
             return Ok(None);
         };
@@ -51,7 +88,39 @@ impl ProjectionSource {
     }
 
     pub(super) fn plan(self, kind: ChunkType) -> Result<Projection> {
-        let mut chunks: Vec<_> = crate::text::split_text_with_counts(&self.text)
+        // Preserve the actual published boundaries, not merely the splitter
+        // version: a transitive Unicode update must not silently redistribute
+        // unchanged prose. Only the projection writer can assign these slots.
+        let mut owned: Vec<_> = self
+            .chunks
+            .iter()
+            .filter(|c| c.projection_slot.is_some())
+            .collect();
+        owned.sort_unstable_by_key(|c| c.projection_slot);
+        let unchanged = owned
+            .iter()
+            .enumerate()
+            .all(|(slot, c)| c.projection_slot == Some(slot as i64) && !c.content.is_empty())
+            && owned
+                .iter()
+                .flat_map(|c| c.content.bytes())
+                .eq(self.text.trim().bytes());
+        let pieces = if unchanged {
+            owned
+                .into_iter()
+                .map(|c| {
+                    let count = crate::text::count_tokens(&c.content);
+                    ensure!(
+                        count <= super::MAX_CHUNK_TOKENS && c.token_count == count as i64,
+                        "Token counts changed; review the search projection revision"
+                    );
+                    Ok((c.content.clone(), count))
+                })
+                .collect::<Result<Vec<_>>>()?
+        } else {
+            crate::text::split_text_with_counts(&self.text)
+        };
+        let mut chunks: Vec<_> = pieces
             .into_iter()
             .map(|(piece, count)| {
                 TextChunk::with_token_count(self.node, piece, kind.clone(), count)
@@ -89,6 +158,9 @@ impl Projection {
         let node = self.source.node;
         if ProjectionSource::read(tx, node)?.as_ref() != Some(&self.source) {
             return Ok(None);
+        }
+        if !bound(tx)? {
+            bind(tx)?;
         }
         let key = node.to_string();
         let mut delete = tx.prepare_cached(
@@ -154,6 +226,9 @@ impl crate::KnowledgeGraph {
 
     /// Whether a committed edit still needs offline lexical publication.
     pub fn search_pending(&self) -> Result<bool> {
+        if needs_upgrade(&self.storage.conn.lock())? {
+            return Ok(true);
+        }
         Ok(!self.storage.pending_page("", 1)?.is_empty())
     }
 
@@ -171,6 +246,9 @@ impl crate::KnowledgeGraph {
         token: &CancellationToken,
     ) -> Result<Option<Vec<ObjectId>>> {
         token.check_cancelled()?;
+        if needs_upgrade(&self.storage.conn.lock())? {
+            return Ok(None);
+        }
         let ids = self.storage.pending_page("", INLINE + 1)?;
         if ids.len() > INLINE || self.storage.has_large_document(&ids)? {
             return Ok(None);
@@ -211,6 +289,25 @@ impl KnowledgeGraphStorage {
     }
 
     pub(crate) fn project_pending_chunks(&self, token: &CancellationToken) -> Result<usize> {
+        token.check_cancelled()?;
+        // Never mutate on open/checkpoint. The first offline refresh of an
+        // unversioned projection queues only proven-owned documents, retaining
+        // any newer tickets. Crash recovery uses the normal paged replay.
+        {
+            let mut conn = self.conn.lock();
+            if needs_upgrade(&conn)? {
+                let tx =
+                    conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                if needs_upgrade(&tx)? {
+                    tx.execute("INSERT INTO pending_import_index(object_id,ticket)
+                        SELECT object_id,randomblob(16) FROM chunks WHERE projection_slot IS NOT NULL
+                        GROUP BY object_id ON CONFLICT(object_id) DO NOTHING", [])?;
+                    bind(&tx)?;
+                }
+                let _permit = token.publication_permit()?;
+                tx.commit()?;
+            }
+        }
         // Keyset traversal: a concurrent edit cannot cause us to spin retrying
         // a hot object. Superseding tickets remain for the next pass.
         let mut after = String::new();

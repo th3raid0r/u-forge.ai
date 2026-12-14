@@ -206,6 +206,10 @@ impl KnowledgeGraphStorage {
         // Batch results may arrive after a public in-place edit (same UUID)
         // or a graph commit whose old generated slot still awaits projection.
         if !inputs.is_empty() {
+            anyhow::ensure!(
+                !super::projection::needs_upgrade(&tx)?,
+                "Refresh offline search before embedding legacy projections"
+            );
             let mut current = tx.prepare_cached(
                 "SELECT 1 FROM chunks c WHERE c.id = ?1 AND c.content = ?2
                  AND (c.projection_slot IS NULL OR NOT EXISTS (

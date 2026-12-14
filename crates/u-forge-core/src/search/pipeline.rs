@@ -807,12 +807,7 @@ fn build_rerank_documents(results: &[NodeSearchResult]) -> Vec<String> {
                     } else {
                         result.connected_node_names.get(&edge.to)?.name.clone()
                     };
-                    Some(format!(
-                        "{} {} {}",
-                        from_name,
-                        edge.edge_type.as_str(),
-                        to_name
-                    ))
+                    Some(edge.evidence(&from_name, &to_name))
                 })
                 .collect();
             let mut document = result.node.flatten_for_embedding(&edge_lines);

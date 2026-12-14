@@ -4,6 +4,142 @@ use rusqlite::hooks::Action;
 use tempfile::tempdir;
 
 #[test]
+fn revision_matches_locked_splitter_and_tokenizer() {
+    let lock: toml::Value = toml::from_str(include_str!("../../../../../Cargo.lock")).unwrap();
+    for name in ["text-splitter", "tiktoken-rs"] {
+        let package = lock["package"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"].as_str() == Some(name))
+            .unwrap();
+        let version = package["version"].as_str().unwrap();
+        assert!(REVISION.contains(&format!("/{name}-{version}/")));
+    }
+}
+
+#[test]
+fn already_published_boundaries_survive_new_splitter_preferences() -> Result<()> {
+    let root = tempdir()?;
+    let storage = KnowledgeGraphStorage::new(root.path())?;
+    let node = ObjectBuilder::location("Harbor".into()).build();
+    storage.upsert_node(node.clone())?;
+    let token = CancellationToken::new();
+    storage.project_pending_chunks(&token)?;
+    // Simulate a different legal boundary decision without changing source.
+    let doc = node.flatten_for_embedding(&[]);
+    let (a, b) = doc.split_at(doc.find("Type:").unwrap());
+    let id = ChunkId::new_v4();
+    {
+        let db = storage.conn.lock();
+        db.execute(
+            "UPDATE chunks SET content=?1,token_count=?2 WHERE projection_slot=0",
+            params![a, crate::text::count_tokens(a) as i64],
+        )?;
+        db.execute("INSERT INTO chunks(id,object_id,chunk_type,content,token_count,created_at,projection_slot)
+            SELECT ?1,object_id,chunk_type,?2,?3,created_at,1 FROM chunks WHERE projection_slot=0",params![id.to_string(),b,crate::text::count_tokens(b) as i64])?;
+    }
+    storage.upsert_node(node.clone())?;
+    assert_eq!(storage.project_pending_chunks(&token)?, 0);
+    assert_eq!(storage.get_chunks_for_node(node.id)?[1].id, id);
+    Ok(())
+}
+
+#[test]
+fn nested_and_relationship_evidence_replays_only_owned_documents() -> Result<()> {
+    let root = tempdir()?;
+    let graph = crate::KnowledgeGraph::new(root.path())?;
+    let token = CancellationToken::new();
+    let mut oath = crate::ObjectMetadata::new("Oath".into(), "Vow".into());
+    let mut place = ObjectBuilder::location("Oldtower".into()).build();
+    oath.properties = serde_json::json!({"conditions":[{"when":"Oldmoon", "_note":"Privatelore"}],
+        "rolls":[false, 314159],"a/b~c":"Visible", "_source_id":"Privatelore"});
+    let link = crate::Edge::new(oath.id, place.id, crate::EdgeType::new("guards"))
+        .with_metadata("reason".into(), "Moonlight".into())
+        .with_metadata("_private".into(), "Privatelore".into());
+    graph.storage.upsert_nodes(&[oath.clone(), place.clone()])?;
+    graph.storage.upsert_edge(link.clone())?;
+    graph.refresh_search(&token)?;
+    let hits = graph.search_chunks_fts("Oldmoon", 5)?;
+    assert_eq!(hits[0].1, oath.id);
+    let document = &hits[0].2;
+    assert!(document.contains("/properties/conditions/0/when: Oldmoon"));
+    assert!(document.contains("/properties/rolls/0: false\n/properties/rolls/1: 314159"));
+    assert!(document.contains("/properties/a~1b~0c: Visible"));
+    assert!(document.contains(&format!(
+        "/relationships/guards/{}/{}/metadata/reason: Moonlight",
+        oath.id, place.id
+    )));
+    assert!(graph.search_chunks_fts("Privatelore", 5)?.is_empty());
+    graph.storage.upsert_edge(link)?;
+    assert_eq!(graph.refresh_search(&token)?, 0);
+    let note = graph.add_text_chunk(
+        oath.id,
+        "Oldmoon 314159 Oldtower".into(),
+        ChunkType::UserNote,
+    )?[0];
+    oath.properties["conditions"][0]["when"] = "Newmoon".into();
+    oath.properties["rolls"][1] = 271828.into();
+    place.name = "Newtower".into();
+    graph.storage.upsert_nodes(&[oath.clone(), place])?;
+    drop(graph);
+    let graph = crate::KnowledgeGraph::new(root.path())?;
+    assert_eq!(graph.refresh_search(&token)?, 2);
+    for old in ["Oldmoon", "314159", "Oldtower"] {
+        let hits = graph.search_chunks_fts(old, 5)?;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0, note);
+    }
+    let updated = graph.search_chunks_fts("Newmoon AND 271828 AND Newtower", 5)?;
+    assert_eq!(updated[0].1, oath.id);
+    assert!(updated[0].2.contains("Vow guards Newtower"));
+    Ok(())
+}
+
+#[test]
+fn legacy_projection_upgrade_is_offline_and_unknown_revisions_block_publication() -> Result<()> {
+    let root = tempdir()?;
+    let graph = crate::KnowledgeGraph::new(root.path())?;
+    let token = CancellationToken::new();
+    let node = ObjectBuilder::location("Harbor".into()).build();
+    graph.storage.upsert_node(node.clone())?;
+    graph.refresh_search(&token)?;
+    graph.storage.conn.lock().execute_batch(
+        "DELETE FROM schema_metadata WHERE key='search_projection';
+        UPDATE chunks SET content='Outdated' WHERE projection_slot IS NOT NULL",
+    )?;
+    drop(graph);
+    let graph = crate::KnowledgeGraph::new(root.path())?;
+    assert!(graph.search_pending()?);
+    assert!(graph.refresh_search_after_save()?.is_none());
+    assert_eq!(graph.search_chunks_fts("Outdated", 5)?.len(), 1);
+    assert_eq!(graph.refresh_search(&token)?, 1);
+    assert!(graph.search_chunks_fts("Outdated", 5)?.is_empty());
+    let storage = &graph.storage;
+    storage.upsert_node(node.clone())?;
+    let standard = EmbeddingSpace::fixture("standard", super::super::EMBEDDING_DIMENSIONS);
+    let access = storage.prepare_rechunk(node.id, &standard, None)?;
+    storage.conn.lock().execute(
+        "UPDATE schema_metadata SET value='future' WHERE key='search_projection'",
+        [],
+    )?;
+    assert!(
+        storage
+            .replace_rechunked_node(
+                &access,
+                &[vec![1.; super::super::EMBEDDING_DIMENSIONS]],
+                None,
+                &token
+            )
+            .is_err()
+    );
+    assert!(graph.refresh_search(&token).is_err());
+    assert_eq!(graph.get_stats()?.embedded_count, 0);
+    assert_eq!(storage.pending_page("", 1)?, [node.id]);
+    Ok(())
+}
+
+#[test]
 fn cancelled_replacement_keeps_ticket_and_both_indexes_until_offline_retry() -> Result<()> {
     let root = tempdir()?;
     let open = || KnowledgeGraphStorage::new_with_embedding_dimensions(root.path(), 4, 8);
