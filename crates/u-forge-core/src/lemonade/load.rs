@@ -50,15 +50,20 @@ pub(super) fn build_llamacpp_args(opts: &ModelLoadOptions) -> Option<String> {
     let base = opts.llamacpp_args.as_deref().unwrap_or("");
     let mut injections: Vec<String> = Vec::new();
 
-    if !base.contains("--ubatch-size") {
-        if let Some(ubatch) = opts.ubatch_size {
-            injections.push(format!("--ubatch-size {ubatch}"));
-        } else if let Some(ctx) = opts.ctx_size {
-            injections.push(format!("--ubatch-size {ctx}"));
-        }
+    // Inspect option names only; preserve the user's spelling and spacing on the wire.
+    let has_option = |short: &str, long: &str| {
+        base.split_whitespace().any(|token| {
+            let name = token.split_once('=').map_or(token, |(name, _)| name);
+            name == short || name == long
+        })
+    };
+    if !has_option("-ub", "--ubatch-size")
+        && let Some(ubatch) = opts.ubatch_size.or(opts.ctx_size)
+    {
+        injections.push(format!("--ubatch-size {ubatch}"));
     }
 
-    if !base.contains("--batch-size")
+    if !has_option("-b", "--batch-size")
         && let Some(batch) = opts.batch_size
     {
         injections.push(format!("--batch-size {batch}"));
@@ -842,6 +847,33 @@ mod tests {
             "ubatch not found: {args}"
         );
         assert!(args.contains("--batch-size 512"), "batch not found: {args}");
+    }
+
+    #[test]
+    fn test_build_llamacpp_args_respects_exact_batch_tokens_independently() {
+        for (raw, suffix) in [
+            ("--threads 4  -ub 8\t-b 64", ""),
+            ("-ub=8 -b=64", ""),
+            ("--ubatch-size=8 --batch-size=64", ""),
+            ("-ub 8", " --batch-size 512"),
+            ("-b 64", " --ubatch-size 256"),
+            (
+                "--ubatch-size-limit 8 --label=--batch-size",
+                " --ubatch-size 256 --batch-size 512",
+            ),
+        ] {
+            let opts = ModelLoadOptions {
+                ctx_size: Some(2048),
+                batch_size: Some(512),
+                ubatch_size: Some(256),
+                llamacpp_args: Some(raw.into()),
+                ..Default::default()
+            };
+            assert_eq!(
+                build_llamacpp_args(&opts).unwrap(),
+                format!("{raw}{suffix}")
+            );
+        }
     }
 
     #[test]
