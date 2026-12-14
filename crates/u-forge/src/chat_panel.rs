@@ -903,6 +903,16 @@ impl ChatPanel {
         };
 
         let user = self.messages[user_idx].read(cx);
+        // Activation can still select a tool model. Refuse before replacing
+        // any rows, without a terminal event that would save over the session.
+        if user.mutation_run.is_none() && self.may_dispatch_agent() {
+            self.connect_error = Some(
+                "No original edit binding. Send a new message instead of retrying this turn."
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
         let user_text = user.text().to_string();
         let binding = user.mutation_run.clone();
 
@@ -939,24 +949,23 @@ impl ChatPanel {
         self.send_with_text(text, cx);
     }
 
-    /// Core send path. Pushes the user message, sets streaming state, and
-    /// spawns the agent or direct stream. Used by both `do_send` and
-    /// `retry_message`.
+    fn may_dispatch_agent(&self) -> bool {
+        !self.cpu_only
+            && (self.managed_demand
+                || self.capabilities_loading
+                || (self.agent.is_some()
+                    && self
+                        .available_models
+                        .get(self.selected_model_idx)
+                        .is_some_and(|m| m.tool_capable)))
+    }
+
     fn send_with_text(&mut self, text: String, cx: &mut Context<Self>) {
         // Capture before any queued model discovery. A retry never reads the picker.
         let binding = self
             .workspace
             .as_ref()
-            .filter(|_| {
-                !self.cpu_only
-                    && (self.managed_demand
-                        || self.capabilities_loading
-                        || (self.agent.is_some()
-                            && self
-                                .available_models
-                                .get(self.selected_model_idx)
-                                .is_some_and(|m| m.tool_capable)))
-            })
+            .filter(|_| self.may_dispatch_agent())
             .map(|(graph, selection)| {
                 graph.begin_mutation_run(selection.read(cx).selected_node_id, true)
             })
@@ -1434,6 +1443,73 @@ mod tests {
         assert!(cx.debug_bounds("model-dropdown").is_none());
         assert!(panel.read_with(cx, |p, _| p.profile_reload_task.is_none()
             && p.selected_model_idx == 0));
+    }
+
+    #[gpui::test]
+    fn unbound_retry_preserves_saved_turns_before_and_during_activation(cx: &mut TestAppContext) {
+        use crate::chat_history::{StoredChatMessage, StoredRole};
+        cx.update(UiTheme::init);
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
+        let store = ChatHistoryStore::open(dir.path()).unwrap();
+        let id = store.create_session("Legacy").unwrap();
+        let row = |role, text: &str, mutation_run| StoredChatMessage {
+            role,
+            text: text.into(),
+            mutation_run,
+            tool_call: None,
+        };
+        let saved = vec![
+            row(StoredRole::User, "Earlier", None),
+            row(StoredRole::Assistant, "Original answer", None),
+            row(
+                StoredRole::User,
+                "Later",
+                Some(graph.begin_mutation_run(None, true).unwrap()),
+            ),
+            row(StoredRole::Assistant, "Later answer", None),
+        ];
+        store.save_session(&id, "Legacy", &saved).unwrap();
+        drop(store);
+        for delayed in [false, true] {
+            let panel =
+                cx.new(|cx| ChatPanel::new("system".into(), dir.path(), rt.clone(), false, cx));
+            panel.update(cx, |panel, cx| {
+                panel.set_agent(
+                    GraphAgent::new(
+                        "http://127.0.0.1:1/v1",
+                        graph.clone(),
+                        Arc::new(u_forge_core::queue::InferenceQueueBuilder::new().build()),
+                        None,
+                        "system",
+                    )
+                    .unwrap(),
+                );
+                if delayed {
+                    panel.begin_capability_initialization();
+                } else {
+                    panel.available_models = vec![picker_test_model("Rig")];
+                }
+                assert!(panel.can_retry());
+                panel.retry_message(panel.messages[usize::from(delayed)].entity_id(), cx);
+                if delayed {
+                    panel.available_models = vec![picker_test_model("Rig")];
+                    panel.finish_capability_initialization(cx);
+                }
+                assert!(panel.queued_send.is_none());
+                assert!(!panel.has_active_run());
+                assert_eq!(panel.messages.len(), saved.len());
+            });
+            drop(panel);
+            assert_eq!(
+                ChatHistoryStore::open(dir.path())
+                    .unwrap()
+                    .load_messages(&id)
+                    .unwrap(),
+                saved
+            );
+        }
     }
 
     #[gpui::test]
