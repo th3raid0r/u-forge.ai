@@ -122,10 +122,8 @@ struct BackendRow {
     state: String,
     message: String,
     description: String,
-    preferred: bool,
+    tags: Vec<BackendTag>,
     container: bool,
-    version: Option<String>,
-    devices: Vec<String>,
 }
 
 impl BackendRow {
@@ -828,14 +826,15 @@ fn backend_rows(catalog: &LemonadeServerCatalog) -> Vec<BackendRow> {
             state: backend.state.clone(),
             message: backend.message.clone(),
             description: backend.description.clone(),
-            preferred: catalog
-                .recipes
-                .get(&backend.recipe)
-                .and_then(|r| r.default_backend.as_ref())
-                == Some(&backend.backend),
+            tags: backend_tags(
+                backend,
+                catalog
+                    .recipes
+                    .get(&backend.recipe)
+                    .and_then(|r| r.default_backend.as_ref())
+                    == Some(&backend.backend),
+            ),
             container: backend.format == "container",
-            version: backend.version.clone(),
-            devices: backend.devices.clone(),
         })
         .collect();
     rows.sort_by(|left, right| {
@@ -930,7 +929,10 @@ fn backend_display_name(backend: &str) -> String {
     }
 }
 
-fn backend_tags(backend: &BackendRow) -> Vec<BackendTag> {
+fn backend_tags(
+    backend: &u_forge_core::lemonade::InstalledBackend,
+    preferred: bool,
+) -> Vec<BackendTag> {
     let mut tags = vec![BackendTag {
         label: match backend.lifecycle_state() {
             BackendState::Installed => "Installed".to_string(),
@@ -947,7 +949,7 @@ fn backend_tags(backend: &BackendRow) -> Vec<BackendTag> {
             _ => BackendTagTone::Neutral,
         },
     }];
-    if backend.preferred {
+    if preferred {
         tags.push(BackendTag {
             label: "Server default".into(),
             tone: BackendTagTone::Neutral,
@@ -1183,7 +1185,7 @@ impl Render for SetupPanel {
                 let control_label = row.control_label();
                 let steps = row.operator_steps(self.ownership);
                 let mut tags = div().flex().flex_row().flex_wrap().gap(px(4.0));
-                for tag in backend_tags(row) {
+                for tag in &row.tags {
                     let (background, foreground) = match tag.tone {
                         BackendTagTone::Success => (rgba(0xa6e3a126), rgba(0xa6e3a1ff)),
                         BackendTagTone::Info => (rgba(0x89b4fa26), rgba(0x89b4faff)),
@@ -1200,7 +1202,7 @@ impl Render for SetupPanel {
                             .bg(background)
                             .text_xs()
                             .text_color(foreground)
-                            .child(tag.label),
+                            .child(tag.label.clone()),
                     );
                 }
                 let install_row = row.clone();
@@ -1363,7 +1365,7 @@ impl Render for SetupPanel {
         }
 
         let mut downloads = div().flex().flex_col().gap(px(3.0));
-        for (index, job) in self.downloads.iter().enumerate() {
+        for job in &self.downloads {
             let job_id = job.id.clone();
             let active = job.allows(DownloadAction::Cancel);
             let label = match job.progress {
@@ -1407,7 +1409,7 @@ impl Render for SetupPanel {
                     Icon::new(IconName::MinusCircle, IconSize::Medium, rgba(0xf38ba8ff))
                         .into_any_element()
                 }
-                _ => div().child(format!("{operation:?}")).into_any_element(),
+                _ => div().child("Pause").into_any_element(),
             };
             let operation_tooltip = match operation {
                 SetupDownloadOperation::Retry => "Retry download",
@@ -1419,7 +1421,7 @@ impl Render for SetupPanel {
             };
             let mut controls = div().flex().flex_row().gap(px(4.0)).child(
                 div()
-                    .id(format!("setup-download-action-{index}"))
+                    .id(format!("setup-download-action-{}", job.id))
                     .px_2()
                     .h(px(24.0))
                     .flex()
@@ -1439,7 +1441,7 @@ impl Render for SetupPanel {
                 let cancel_job_id = job_id;
                 controls = controls.child(
                     div()
-                        .id(format!("setup-download-cancel-{index}"))
+                        .id(format!("setup-download-cancel-{}", job.id))
                         .px_2()
                         .h(px(24.0))
                         .flex()
@@ -1461,7 +1463,7 @@ impl Render for SetupPanel {
             }
             downloads = downloads.child(
                 div()
-                    .id(format!("setup-download-{index}"))
+                    .id(format!("setup-download-{}", job.id))
                     .flex()
                     .flex_row()
                     .items_center()
@@ -1491,6 +1493,7 @@ impl Render for SetupPanel {
             .min_h_0()
             .gap(px(12.0))
             .child("1 of 2 · Lemonade backends")
+            .when_some(self.chat_diagnostic.clone(), |page, diagnostic| page.child(diagnostic))
             .child(div().id("recheck-lemonade-backends").child("Recheck")
                 .when(!self.busy, |button| button.cursor_pointer().on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                     this.pending_confirmation = None;
@@ -2225,6 +2228,31 @@ mod tests {
             ChatDevice::Npu
         );
         assert!(panel.is_complete());
+
+        catalog.backends.pop();
+        panel.refresh_catalog(&catalog);
+        assert!(
+            panel
+                .chat_diagnostic
+                .as_deref()
+                .unwrap()
+                .contains("FLM backend not reported")
+        );
+        catalog.models.pop();
+        panel.refresh_catalog(&catalog);
+        assert!(
+            panel
+                .chat_diagnostic
+                .as_deref()
+                .unwrap()
+                .contains("No eligible FLM chat model")
+        );
+        catalog.diagnostics.system_info = Some("private endpoint".into());
+        panel.refresh_catalog(&catalog);
+        let reason = panel.chat_diagnostic.as_deref().unwrap();
+        assert!(reason.contains("system-info failed"), "{reason}");
+        assert!(!reason.contains("private endpoint"));
+        assert!(!panel.is_complete());
     }
 
     #[test]
@@ -2417,7 +2445,7 @@ mod tests {
             .flat_map(|group| &group.rows)
             .find(|row| row.recipe == "loom")
             .unwrap();
-        assert_eq!(backend_tags(row)[0].label, "Update available");
+        assert_eq!(row.tags[0].label, "Update available");
         assert_eq!(row.control_label(), "Installed");
         assert!(!row.can_install());
 
@@ -2436,7 +2464,7 @@ mod tests {
             .flat_map(|group| &group.rows)
             .find(|row| row.recipe == "loom")
             .unwrap();
-        assert_eq!(backend_tags(row)[0].label, "Update required");
+        assert_eq!(row.tags[0].label, "Update required");
         assert_eq!(row.control_label(), "Update");
         assert!(row.can_install());
 
@@ -2819,13 +2847,10 @@ mod tests {
             .iter()
             .find(|row| row.backend == "vulkan")
             .unwrap();
-        let labels: Vec<_> = backend_tags(vulkan)
-            .into_iter()
-            .map(|tag| tag.label)
-            .collect();
-        assert!(labels.contains(&"Available".to_string()));
-        assert!(labels.contains(&"Server default".to_string()));
-        assert!(labels.contains(&"AMD iGPU".to_string()));
+        let labels: Vec<_> = vulkan.tags.iter().map(|tag| tag.label.as_str()).collect();
+        assert!(labels.contains(&"Available"));
+        assert!(labels.contains(&"Server default"));
+        assert!(labels.contains(&"AMD iGPU"));
     }
 
     #[test]

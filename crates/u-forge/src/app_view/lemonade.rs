@@ -613,6 +613,7 @@ impl AppView {
         let tokio_rt = self.state.tokio_rt.clone();
         let events = self.state.management_events.clone();
         let management_lock = self.state.management_lock.clone();
+        let generation = self.lemonade_init_generation;
         self.setup_panel.update(cx, |panel, cx| {
             panel.set_busy(
                 true,
@@ -626,7 +627,7 @@ impl AppView {
                 .spawn(async move {
                     tokio_rt.block_on(async move {
                         let manager = LemonadeManagement::new(connection.clone());
-                        match request.operation {
+                        let catalog = match request.operation {
                             SetupDownloadOperation::Control(action) => {
                                 // Pause/cancel must be able to interrupt an SSE stream.
                                 // Serialize removal with new local jobs.
@@ -651,6 +652,7 @@ impl AppView {
                                         request.confirmed_external,
                                     )
                                     .await?;
+                                None
                             }
                             SetupDownloadOperation::Retry => {
                                 let mut session = SetupSession::start(
@@ -661,16 +663,29 @@ impl AppView {
                                 )
                                 .await?;
                                 session.retry(&request.job_id).await?;
+                                Some(session.catalog)
                             }
-                        }
-                        manager.downloads().await
+                        };
+                        Ok::<_, anyhow::Error>((catalog, manager.downloads().await?))
                     })
                 })
                 .await;
             this.update(cx, |view, cx| {
+                if generation != view.lemonade_init_generation {
+                    return;
+                }
+                let result = result.map(|(catalog, downloads)| {
+                    (
+                        catalog.map(|catalog| view.publish_catalog(catalog, cx)),
+                        downloads,
+                    )
+                });
                 view.setup_panel.update(cx, |panel, cx| {
                     match result {
-                        Ok(downloads) => {
+                        Ok((catalog, downloads)) => {
+                            if let Some(catalog) = catalog {
+                                panel.refresh_catalog(&catalog);
+                            }
                             panel.set_downloads(&downloads);
                             panel.set_busy(false, "Download action accepted by Lemonade.");
                         }
