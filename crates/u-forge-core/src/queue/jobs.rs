@@ -55,9 +55,9 @@ impl JobContext {
         self.cancellation.error()
     }
 
-    pub(super) fn begin(&self, stolen: bool) -> Instant {
+    pub(super) fn begin(&self) -> Instant {
         self.metrics
-            .started(self.enqueued_at.elapsed().as_micros() as u64, stolen);
+            .started(self.enqueued_at.elapsed().as_micros() as u64);
         Instant::now()
     }
 }

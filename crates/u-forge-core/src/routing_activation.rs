@@ -460,8 +460,8 @@ impl RoutingActivation {
     }
 
     /// Prepare a revocable route at consumption time, before waiting for real
-    /// admission. `legacy_worker` is the existing dispatcher's exact choice for
-    /// this job (after weighting/stealing); used only in `LegacyPerDispatch`.
+    /// admission. `legacy_worker` is the consuming worker's exact ID
+    /// for this job; used only in `LegacyPerDispatch`.
     pub fn try_prepare(
         &self,
         legacy_worker: Option<&str>,

@@ -99,8 +99,7 @@ pub struct BuiltProvider {
     pub capability: Capability,
     /// The wrapped provider instance.
     pub provider: ProviderSlot,
-    /// Dispatch weight for custom embedding worker cohorts. Never used
-    /// as placement evidence or for ordinary serving admission.
+    /// Compatibility metadata only; the queue ignores this value.
     pub weight: u32,
 }
 
@@ -117,7 +116,7 @@ impl ProviderFactory {
     /// - `selected`       — Model descriptor from [`ModelSelector`].
     /// - `capability`     — Which inference capability to wire up.
     /// - `base_url`       — Lemonade Server API base URL (e.g. `http://localhost:13305/api/v1`).
-    /// - `weight`         — Dispatch weight (relevant only for `Embedding` workers).
+    /// - `weight`         — Compatibility metadata; not a routing input.
     /// - `already_loaded` — Compatibility hint only. Retrieval never uses a
     ///   catalog snapshot to authorize profile reuse.
     ///

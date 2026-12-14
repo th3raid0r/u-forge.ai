@@ -2,9 +2,8 @@
 //!
 //! Ordinary Lemonade embedding and reranking go directly from bounded
 //! producers to shared serving admission. There is no per-device predispatch
-//! queue, EWMA training or stealing on these routes. The private native pilot
-//! keeps its own typed driver. Custom embedding adapters retain the worker
-//! dispatcher and its retirement guarantees.
+//! queue. The private native pilot keeps its typed driver and one ordered
+//! worker. Custom embedding adapters share one FIFO per cohort.
 //!
 //! Other capabilities use Tokio background tasks draining a shared
 //! `Mutex<VecDeque<_>>` with a `Notify` per capability. Only one worker can pop
@@ -17,7 +16,9 @@
 //!
 //! ```text
 //! loop {
-//!     let notified = queue.notify.notified();   // register first
+//!     let notified = queue.notify.notified();
+//!     tokio::pin!(notified);
+//!     notified.as_mut().enable();                // register first
 //!     if let Some(job) = queue.try_pop() {       // then check
 //!         drop(notified);
 //!         process(job).await;
@@ -27,10 +28,9 @@
 //! }
 //! ```
 //!
-//! If a job is pushed between `notified()` and `try_pop()`, the deque will be
-//! non-empty and the worker processes it immediately.  If the push happens after
-//! `try_pop()` returns `None` but before `.await`, the stored `Notify` permit
-//! ensures the worker wakes on the next poll.
+//! Enabling before the pop matters for multiple consumers: concurrent pushes
+//! can wake distinct waiters instead of coalescing into one stored permit.
+//! Drop the waiter before provider execution so busy workers do not absorb wakes.
 //!
 //! # Usage
 //!
@@ -68,13 +68,13 @@
 pub(crate) mod admission;
 mod builder;
 mod dispatch;
+mod embedding;
 mod jobs;
 mod lifecycle;
 mod retrieval;
 #[cfg(test)]
 mod retrieval_tests;
 mod telemetry;
-mod weighted;
 mod workers;
 
 pub use builder::InferenceQueueBuilder;

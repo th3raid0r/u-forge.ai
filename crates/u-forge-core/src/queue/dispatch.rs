@@ -11,6 +11,7 @@ use crate::lemonade::{
     ChatCompletionResponse, ChatRequest, KokoroVoice, RerankDocument, StreamToken,
 };
 
+use super::embedding::EmbedDispatcher;
 use super::jobs::{
     EmbedJob, GenerateJob, GenerateStreamJob, JobContext, RerankJob, SynthesizeJob, TranscribeJob,
     WorkQueue,
@@ -20,7 +21,6 @@ use super::lifecycle::{
     StreamingInferenceJob, submit_one_shot,
 };
 use super::telemetry::{QueueCounters, QueueMetrics};
-use super::weighted::WeightedEmbedDispatcher;
 
 /// On a 1,024-chunk Lemonade CPU fixture, throughput plateaued around 16–32
 /// inputs. Use 32 to halve the request count again without doubling payloads to 64.
@@ -38,7 +38,7 @@ pub(super) static ADMITTED_SEARCH_DEMAND: Semaphore = Semaphore::const_new(1);
 static BULK_EMBEDDING_DEMAND: Semaphore = Semaphore::const_new(1);
 
 async fn acquire_bulk_embedding_demand(
-    dispatcher: &WeightedEmbedDispatcher,
+    dispatcher: &EmbedDispatcher,
     cancellation: &CancellationToken,
 ) -> InferenceResult<SemaphorePermit<'static>> {
     tokio::select! {
@@ -85,7 +85,7 @@ pub struct QueueStats {
 #[derive(Clone)]
 pub struct InferenceQueue {
     pub(super) retrieval: super::retrieval::RetrievalRoutes,
-    pub(super) embed_dispatcher: Arc<WeightedEmbedDispatcher>,
+    pub(super) embed_dispatcher: Arc<EmbedDispatcher>,
     pub(super) transcribe_queue: Arc<WorkQueue<TranscribeJob>>,
     pub(super) synthesize_queue: Arc<WorkQueue<SynthesizeJob>>,
     pub(super) generate_queue: Arc<WorkQueue<GenerateJob>>,
@@ -118,10 +118,7 @@ impl InferenceQueue {
     /// - No embedding-capable device is registered.
     /// - The worker task was dropped before completing the job (internal error).
     /// - The underlying embedding provider returned an error.
-    #[instrument(
-        skip(self, text),
-        fields(text_len, pending_jobs, selected_worker_id, duration_us)
-    )]
+    #[instrument(skip(self, text), fields(text_len, pending_jobs, duration_us))]
     pub async fn embed(&self, text: impl Into<String>) -> InferenceResult<Vec<f32>> {
         self.submit_embed(text).await
     }
@@ -165,7 +162,6 @@ impl InferenceQueue {
                         response,
                         "embedding",
                         "admitted search",
-                        false,
                     ) {
                         reporter.finish(Err(InferenceError::FabricBusy));
                     }
@@ -219,10 +215,9 @@ impl InferenceQueue {
             },
             |job| {
                 if let Some(route) = &self.retrieval.embedding {
-                    span.record("selected_worker_id", "Lemonade");
                     route.submit(job);
-                } else if let Some(worker_id) = self.embed_dispatcher.submit(job) {
-                    span.record("selected_worker_id", worker_id);
+                } else {
+                    self.embed_dispatcher.submit(job);
                 }
             },
         );
@@ -692,7 +687,7 @@ impl std::fmt::Debug for InferenceQueue {
 mod tests {
     use std::sync::{
         Arc,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
     };
 
     use anyhow::Result;
@@ -703,8 +698,8 @@ mod tests {
     use crate::test_helpers::require_integration_url;
 
     use super::super::builder::InferenceQueueBuilder;
+    use super::super::embedding::EmbedDispatcher;
     use super::super::jobs::{TranscribeJob, WorkQueue};
-    use super::super::weighted::WeightedEmbedDispatcher;
     use super::super::workers::{EmbeddingWorker, run_transcribe_worker, spawn_embed_worker};
     use super::*;
 
@@ -922,30 +917,14 @@ mod tests {
     // ── Helper: build a queue wired to mock providers ─────────────────────────
 
     fn build_mock_queue() -> InferenceQueue {
-        build_mock_queue_with_ewma().0
-    }
-
-    fn build_mock_queue_with_ewma() -> (InferenceQueue, Arc<AtomicU64>) {
-        // We bypass the builder's device constructors and create the queue
-        // internals directly so we can inject mock providers without a server.
-        //
-        // Two-phase pattern (mirrors InferenceQueueBuilder::build):
-        // 1. Register all embed workers with the dispatcher.
-        // 2. Wrap dispatcher in Arc, then spawn tasks with the Arc.
-        let mut embed_dispatcher = WeightedEmbedDispatcher::new();
+        let embed_dispatcher = Arc::new(EmbedDispatcher::new(1));
         let transcribe_queue = Arc::new(WorkQueue::<TranscribeJob>::new());
         let synthesize_queue = Arc::new(WorkQueue::new());
 
         let provider: Arc<dyn EmbeddingProvider> = Arc::new(MockEmbeddingProvider(None));
-        let (embed_q, embed_ewma) = embed_dispatcher.add_worker(100, "mock-npu");
-
-        // Wrap before spawning so the worker can call steal_from_busiest.
-        let embed_dispatcher = Arc::new(embed_dispatcher);
         spawn_embed_worker(
-            embed_q,
-            EmbeddingWorker::Legacy(provider),
+            EmbeddingWorker::Generic(provider),
             "mock-npu".to_string(),
-            Arc::clone(&embed_ewma),
             Arc::clone(&embed_dispatcher),
         );
 
@@ -961,7 +940,7 @@ mod tests {
             });
         }
 
-        let queue = InferenceQueue {
+        InferenceQueue {
             retrieval: Default::default(),
             embed_dispatcher,
             transcribe_queue,
@@ -976,8 +955,7 @@ mod tests {
             tts_workers: 0,
             llm_workers: 0,
             reranking_workers: 0,
-        };
-        (queue, embed_ewma)
+        }
     }
 
     // ── Unit tests (no server required) ──────────────────────────────────────
@@ -1106,9 +1084,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn embed_many_counts_batches_without_training_single_request_ewma() {
-        let (queue, ewma) = build_mock_queue_with_ewma();
-        ewma.store(1_000_000, Ordering::Relaxed);
+    async fn embed_many_counts_batches_and_preserves_order() {
+        let queue = build_mock_queue();
         let texts = (0..33).map(|i| "x".repeat(i)).collect();
         let vectors = queue.embed_many(texts).await.unwrap();
         assert_eq!(vectors.len(), 33);
@@ -1120,7 +1097,6 @@ mod tests {
         assert_eq!(counters.succeeded, 2);
         assert_eq!(counters.service_time.samples, 2);
         assert_eq!(counters.retries, 0);
-        assert_eq!(ewma.load(Ordering::Relaxed), 1_000_000);
     }
 
     #[tokio::test]
@@ -1456,7 +1432,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn surviving_worker_steals_pending_batch_after_peer_panics() {
+    async fn surviving_worker_drains_shared_fifo_after_peer_panics() {
         use crate::lemonade::{BuiltProvider, Capability, ProviderSlot};
 
         let panicking = Arc::new(PanickingEmbeddingProvider::default());
@@ -1481,9 +1457,10 @@ mod tests {
                 weight: 50,
             })
             .build();
-        // Each local queue gets one job before either worker runs.
-        let panic_job = queue.submit_embed("panicking worker");
-        let survivor_job = queue.submit_embed("surviving worker");
+        assert_eq!(queue.embed_dispatcher.worker_count(), 2);
+        // Either worker can take the first job. Block both before queuing the batch.
+        let first = queue.submit_embed("first");
+        let second = queue.submit_embed("second");
         panicking.started.notified().await;
         started.acquire().await.unwrap().forget();
         let batch = queue.embed_bulk_with_cancellation(
@@ -1491,13 +1468,12 @@ mod tests {
             CancellationToken::new(),
         );
         tokio::pin!(batch);
-        // Empty queues with no EWMA sample: the higher weight wins again.
         enqueue_pending_bulk(&queue, batch.as_mut()).await;
         panicking.release.notify_one();
-        assert!(matches!(
-            panic_job.await,
-            Err(InferenceError::WorkerDropped)
-        ));
+        let (result, survivor_job) = match futures::future::select(first, second).await {
+            futures::future::Either::Left(pair) | futures::future::Either::Right(pair) => pair,
+        };
+        assert!(matches!(result, Err(InferenceError::WorkerDropped)));
         assert_eq!(queue.stats().pending_embeddings, 1);
         assert!(futures::poll!(&mut batch).is_pending());
         let fresh = build_embedding_queue(Arc::new(MockEmbeddingProvider(None)));
@@ -1506,20 +1482,32 @@ mod tests {
         assert!(futures::poll!(&mut next_bulk).is_pending());
         assert_eq!(fresh.stats().counters.submitted, 0);
 
+        // A later singleton cannot pass the batch. With two permits only
+        // the in-flight singleton and the batch can complete.
+        let mut tail = queue.submit_embed("new work after peer exit");
         release.add_permits(2);
         survivor_job.await.unwrap();
         let vectors = tokio::time::timeout(std::time::Duration::from_secs(5), batch)
             .await
-            .expect("surviving worker did not drain peer's queue")
+            .expect("surviving worker did not drain shared FIFO")
             .unwrap();
         assert_eq!(vectors.len(), 2);
-        assert_eq!(queue.stats().counters.steals, 1);
+        let counters = queue.stats().counters;
+        assert_eq!(
+            (
+                counters.submitted,
+                counters.succeeded,
+                counters.worker_dropped
+            ),
+            (4, 2, 1)
+        );
+        assert!(futures::poll!(&mut tail).is_pending());
         tokio::time::timeout(std::time::Duration::from_secs(5), next_bulk)
             .await
             .expect("surviving worker did not free the bulk permit")
             .unwrap();
         release.add_permits(1);
-        queue.embed("new work after peer exit").await.unwrap();
+        tail.await.unwrap();
         assert_eq!(queue.stats().counters.succeeded, 3);
     }
 
@@ -1681,7 +1669,7 @@ mod tests {
         // Build a queue with no embedding workers
         let q = InferenceQueue {
             retrieval: Default::default(),
-            embed_dispatcher: Arc::new(WeightedEmbedDispatcher::new()),
+            embed_dispatcher: Arc::new(EmbedDispatcher::new(0)),
             transcribe_queue: Arc::new(WorkQueue::new()),
             synthesize_queue: Arc::new(WorkQueue::new()),
             generate_queue: Arc::new(WorkQueue::new()),
@@ -1708,7 +1696,7 @@ mod tests {
     async fn test_transcribe_errors_when_no_transcription_device() {
         let q = InferenceQueue {
             retrieval: Default::default(),
-            embed_dispatcher: Arc::new(WeightedEmbedDispatcher::new()),
+            embed_dispatcher: Arc::new(EmbedDispatcher::new(0)),
             transcribe_queue: Arc::new(WorkQueue::new()),
             synthesize_queue: Arc::new(WorkQueue::new()),
             generate_queue: Arc::new(WorkQueue::new()),
@@ -1758,15 +1746,11 @@ mod tests {
             }
         }
 
-        let mut embed_dispatcher = WeightedEmbedDispatcher::new();
+        let embed_dispatcher = Arc::new(EmbedDispatcher::new(1));
         let provider: Arc<dyn EmbeddingProvider> = Arc::new(SlowProvider);
-        let (q, ewma) = embed_dispatcher.add_worker(100, "slow-npu");
-        let embed_dispatcher = Arc::new(embed_dispatcher);
         spawn_embed_worker(
-            q,
-            EmbeddingWorker::Legacy(provider),
+            EmbeddingWorker::Generic(provider),
             "slow-npu".to_string(),
-            ewma,
             Arc::clone(&embed_dispatcher),
         );
 
@@ -1819,7 +1803,7 @@ mod tests {
     fn test_queue_debug_format() {
         let q = InferenceQueue {
             retrieval: Default::default(),
-            embed_dispatcher: Arc::new(WeightedEmbedDispatcher::new()),
+            embed_dispatcher: Arc::new(EmbedDispatcher::new(0)),
             transcribe_queue: Arc::new(WorkQueue::new()),
             synthesize_queue: Arc::new(WorkQueue::new()),
             generate_queue: Arc::new(WorkQueue::new()),
@@ -1852,7 +1836,7 @@ mod tests {
     fn test_worker_count_accessors() {
         let q = InferenceQueue {
             retrieval: Default::default(),
-            embed_dispatcher: Arc::new(WeightedEmbedDispatcher::new()),
+            embed_dispatcher: Arc::new(EmbedDispatcher::new(0)),
             transcribe_queue: Arc::new(WorkQueue::new()),
             synthesize_queue: Arc::new(WorkQueue::new()),
             generate_queue: Arc::new(WorkQueue::new()),
@@ -1875,7 +1859,7 @@ mod tests {
     fn test_capability_flags() {
         let q = InferenceQueue {
             retrieval: Default::default(),
-            embed_dispatcher: Arc::new(WeightedEmbedDispatcher::new()),
+            embed_dispatcher: Arc::new(EmbedDispatcher::new(0)),
             transcribe_queue: Arc::new(WorkQueue::new()),
             synthesize_queue: Arc::new(WorkQueue::new()),
             generate_queue: Arc::new(WorkQueue::new()),

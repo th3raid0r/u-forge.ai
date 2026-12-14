@@ -49,7 +49,7 @@ async fn desktop_native_cpu_embedding_joint_drain() {
         Err(panic) => std::panic::resume_unwind(panic),
     };
     drop(cpu);
-    // Send through the weighted worker, not just the per-search shortcut.
+    // Send through the staged worker, not just the per-search shortcut.
     // This also gives the spawned session Drop fallback a chance to run.
     assert!(matches!(
         timeout(

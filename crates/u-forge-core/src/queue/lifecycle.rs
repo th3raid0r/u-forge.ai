@@ -365,7 +365,6 @@ impl<T> OneShotReporter<T> {
         response: oneshot::Sender<InferenceResult<T>>,
         capability: &'static str,
         device_name: &str,
-        stolen: bool,
     ) -> Option<Self> {
         if let Some(error) = pending_one_shot_cancellation(&context, &response) {
             record_pending_cancellation(&context, capability, device_name, &error);
@@ -373,8 +372,8 @@ impl<T> OneShotReporter<T> {
             return None;
         }
 
-        let span = queue_job_span(&context, capability, device_name, stolen);
-        let started_at = context.begin(stolen);
+        let span = queue_job_span(&context, capability, device_name);
+        let started_at = context.begin();
         Some(Self {
             context,
             response: Some(response),
@@ -505,8 +504,8 @@ impl<T> StreamingReporter<T> {
             return None;
         }
 
-        let span = queue_job_span(&context, capability, device_name, false);
-        let started_at = context.begin(false);
+        let span = queue_job_span(&context, capability, device_name);
+        let started_at = context.begin();
         Some(Self {
             context,
             response,
@@ -588,14 +587,12 @@ pub(super) fn queue_job_span(
     context: &JobContext,
     capability: &'static str,
     device_name: &str,
-    stolen: bool,
 ) -> tracing::Span {
     tracing::info_span!(
         "inference_queue_job",
         job_id = context.id,
         capability,
         selected_worker = device_name,
-        stolen,
         queue_wait_us = context.enqueued_at.elapsed().as_micros() as u64,
         service_time_us = tracing::field::Empty,
         retries = 0_u32,
@@ -730,7 +727,6 @@ mod tests {
                 response,
                 "test",
                 "worker",
-                false,
             )
             .is_none()
         );
@@ -751,7 +747,6 @@ mod tests {
             response,
             "test",
             "worker",
-            false,
         )
         .unwrap();
         drop(receiver);
@@ -781,7 +776,6 @@ mod tests {
             response,
             "test",
             "worker",
-            false,
         )
         .unwrap();
 
@@ -809,7 +803,6 @@ mod tests {
             response,
             "test",
             "worker",
-            false,
         )
         .unwrap();
 
@@ -842,7 +835,6 @@ mod tests {
                 response,
                 "test",
                 "worker",
-                false,
             )
             .is_none()
         );

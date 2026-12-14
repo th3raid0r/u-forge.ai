@@ -206,8 +206,7 @@ async fn exercise(launcher: Arc<EmbeddedLemonade>) {
     .await
     .unwrap();
     let space = provider.embedding_space().unwrap();
-    let queue =
-        InferenceQueueBuilder::admitted_embedding_lane("standard".into(), 100, provider.clone());
+    let queue = InferenceQueueBuilder::admitted_embedding_lane("standard".into(), provider.clone());
     let text = "A harbor shines beside the reef";
     let before = queue
         .submit_search_embedding(text, token.clone(), SearchCaller::User)
@@ -273,7 +272,7 @@ async fn exercise(launcher: Arc<EmbeddedLemonade>) {
     );
 
     let replacement =
-        InferenceQueueBuilder::admitted_embedding_lane("replacement".into(), 100, provider);
+        InferenceQueueBuilder::admitted_embedding_lane("replacement".into(), provider);
     let live = identity.resident().await.unwrap().unwrap();
     cancel_and_drain(&queue, &replacement, &http, &live.backend).await;
 
