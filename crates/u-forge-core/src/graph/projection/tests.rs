@@ -145,6 +145,31 @@ fn public_edit_relinquishes_generated_ownership_even_without_a_kind_change() -> 
 }
 
 #[test]
+fn endpoint_rename_supersedes_neighbor_plan_across_connections() -> Result<()> {
+    let root = tempdir()?;
+    let storage = KnowledgeGraphStorage::new(root.path())?;
+    let other = KnowledgeGraphStorage::new(root.path())?;
+    let a = ObjectBuilder::location("Harbor".into()).build();
+    let mut b = ObjectBuilder::location("Oldtown".into()).build();
+    storage.upsert_nodes(&[a.clone(), b.clone()])?;
+    storage.upsert_edge(crate::Edge::new(a.id, b.id, crate::EdgeType::new("guards")))?;
+    let stale = ProjectionSource::read(&storage.conn.lock(), a.id)?
+        .unwrap()
+        .plan(ChunkType::Imported)?;
+    b.name = "Newtown".into();
+    other.upsert_nodes(&[b])?;
+    let token = CancellationToken::new();
+    assert_eq!(storage.publish_pending(&[stale], &token)?, 0);
+    assert!(storage.search_chunks_fts("Oldtown", 5)?.is_empty());
+    drop((other, storage));
+    let reopened = KnowledgeGraphStorage::new(root.path())?;
+    assert_eq!(reopened.project_pending_chunks(&token)?, 2);
+    assert_eq!(reopened.search_chunks_fts("Newtown", 5)?.len(), 2);
+    assert!(reopened.search_chunks_fts("Oldtown", 5)?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn edge_tickets_follow_commits_cascades_and_renames() -> Result<()> {
     let root = tempdir()?;
     let storage = KnowledgeGraphStorage::new(root.path())?;
