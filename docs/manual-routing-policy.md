@@ -15,10 +15,10 @@ preferred_device = "auto"
 ```
 
 To restore Performance, select it and save or remove `chat.routing_preference`
-with the app closed. Restart. The **top-level** `manual_routing_preference`
+with the app closed. The **top-level** `manual_routing_preference`
 is a separate isolated CPU pilot and still takes precedence.
 
-- **Mode vs pin.** A mode ranks eligible profiles again at startup, not on
+- **Mode vs pin.** A mode ranks eligible profiles at startup and on Save, not on
   every turn. Choosing a model sets a specific device and pin, not the mode.
   Auto uses the GPU pin if present. **Use Auto** explicitly clears that pin;
   CPU and NPU pins continue to influence their devices. Vendor/Vulkan is
@@ -40,12 +40,15 @@ is a separate isolated CPU pilot and still takes precedence.
   backend if needed, and download the requested **chat** model. An FLM
   embedding download does not satisfy a chat pin. Refresh choices afterward.
   A runnable CPU fallback does not mark a missing NPU pin ready.
-- **Restart boundary.** Finish or stop active chat before Save. Conflicting
-  saves leave the draft open. Backend Settings and its service page share
-  one draft. The application Settings tab saves independently. Provisioning
-  requires explicit action; opening the tab never starts an install. The
-  current Assistant, queues and reconnects retain the launch policy. Further
-  backend saves replace the pending choice. There is no hot cutover.
+- **Save boundary.** A validated Backend Save closes new sends and retries.
+  An accepted turn (including tools and resume) and the current indexing
+  batch finish first. The newest saved profile is checked against fresh
+  discovery. Keyword search stays available. If the previous request's end
+  is uncertain, serving remains fenced; changing profiles cannot clear it.
+  Conflicts leave the draft open without affecting running work.
+  Setup provisioning is separate and explicit. Its saved choices, database
+  and dimension changes, managed residency limit and agent prompt/budget
+  changes still require restart. External server settings are not changed.
 - **Scope.** One profile applies to direct chat, Rig, indexing, retrieval and
   reranking. Tools require model support. Speech is independent.
 
@@ -80,14 +83,14 @@ explicit disables remain in effect. A mode change does not reset vectors.
   profile and successful activation. Keep HQ enabled to fill only missing
   coverage when a compatible route becomes available. No mode raises the
   residency limit or establishes independent execution slots.
-- **After restart**, see **Backend Settings** for the
-  launch selection, exclusions and deferred HQ coverage at activation.
+- **After activation**, see **Backend Settings** for the
+  session selection, exclusions and deferred HQ coverage at activation.
   Registration is not a guarantee that a future request will run. Best Match
   retains keyword hits even at the semantic-only slider endpoint if the
   selected lanes produce no hits. Words remains available without a service.
   An explicit Meaning-only query still requires a compatible lane.
 
-Mode selection is not a hardware benchmark or a live handoff.
+Mode selection is not a hardware benchmark.
 Runtime admission, profile reuse and capacity remain service-boundary work;
 the selector is not a scheduler.
 

@@ -5,6 +5,8 @@
 use super::*;
 use crate::setup_panel::{ComponentBackend, SetupRoles, component_backend};
 
+mod live;
+pub(super) use live::profile_changed;
 mod provisioning;
 use provisioning::SetupSession;
 use u_forge_core::{
@@ -643,6 +645,13 @@ impl AppView {
         request: SetupRequested,
         cx: &mut Context<Self>,
     ) {
+        if self.profile_pending {
+            self.setup_panel.update(cx, |panel, cx| {
+                panel.set_busy(false, "Wait for the saved profile before provisioning.");
+                cx.notify();
+            });
+            return;
+        }
         if self.chat_panel.read(cx).has_active_run() {
             let message = "Wait for the active chat to finish before saving Setup.";
             self.setup_panel.update(cx, |panel, cx| {
@@ -728,7 +737,8 @@ impl AppView {
                     request.reasoning_control,
                 )?;
             }
-            self.saved_for_restart = Some(next_config.clone());
+            self.saved_config = Some(next_config.clone());
+            self.setup_staged = true;
             if let Some(settings) = backend_editor {
                 settings.update(cx, |settings, cx| {
                     settings.mark_saved(next_config.clone(), "Saved for restart.".into(), cx);
@@ -801,6 +811,9 @@ impl AppView {
     }
 
     pub(crate) fn do_init_lemonade(&mut self, cx: &mut Context<Self>) {
+        if self.profile_pending {
+            return;
+        }
         if self.uses_cpu_routing() {
             self.start_cpu_routing(cx);
             return;
@@ -857,6 +870,10 @@ impl AppView {
                         }
                         eprintln!("Lemonade init skipped: {error}");
                         view.lemonade_init_state = LemonadeInitState::Failed;
+                        if view.profile_pending {
+                            view.advance_live_profile(cx);
+                            return;
+                        }
                         view.setup_panel.update(cx, |panel, cx| {
                             panel.set_busy(
                                 false,
@@ -889,7 +906,7 @@ impl AppView {
                 Some((
                     view.publish_catalog(metadata.catalog, cx),
                     view.state.app_config.clone(),
-                    view.saved_for_restart.is_some(),
+                    view.saved_config.is_some(),
                 ))
             }) else {
                 return;
@@ -966,6 +983,13 @@ impl AppView {
 
             this.update(cx, move |view: &mut AppView, cx| {
                 if view.lemonade_init_generation != generation {
+                    return;
+                }
+                if view.profile_pending && !view.chat_panel.read(cx).has_active_run() {
+                    view.lemonade_init_state = LemonadeInitState::Offline;
+                    view.chat_panel
+                        .update(cx, |panel, cx| panel.finish_capability_initialization(cx));
+                    view.advance_live_profile(cx);
                     return;
                 }
                 match activation_result {
@@ -1144,18 +1168,23 @@ impl AppView {
         }
         let has_embedding =
             queue.has_embedding() || hq_queue.as_ref().is_some_and(|queue| queue.has_embedding());
-        self.state
-            .replace_embedding_queues(queue.clone(), hq_queue.clone());
-        self.state.retrieval_status = retrieval_status;
-        if let Some(settings) = &self.settings_view {
-            settings.update(cx, |view, cx| {
-                view.set_retrieval_status(self.state.retrieval_status.clone(), cx);
+        // An accepted startup turn still needs its original agent and tools.
+        // Never reopen search/index admission for that retiring generation.
+        if !self.profile_pending {
+            self.state
+                .replace_embedding_queues(queue.clone(), hq_queue.clone());
+            self.state.retrieval_status = retrieval_status;
+            if let Some(settings) = &self.settings_view {
+                settings.update(cx, |view, cx| {
+                    view.set_retrieval_status(self.state.retrieval_status.clone(), cx);
+                });
+            }
+            self.search_panel.update(cx, |panel, cx| {
+                panel.set_queues(Some(queue.clone()), hq_queue.clone());
+                cx.notify();
             });
         }
-        let hq_arc = hq_queue.clone().map(Arc::new);
-        self.search_panel.update(cx, |panel, _cx| {
-            panel.set_queues(Some(queue.clone()), hq_queue);
-        });
+        let hq_arc = hq_queue.map(Arc::new);
 
         if let Some(provider) = chat.provider {
             match GraphAgent::new_with_connection(

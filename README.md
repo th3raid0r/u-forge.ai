@@ -134,7 +134,7 @@ chat and tools, indexing, search and reranking:
 
 Choose a model directly to pin it to its displayed device. **Auto** clears
 the GPU pin but keeps CPU and NPU pins. Changing mode does not clear pins.
-Compare the current session with the saved choice and next-launch preview.
+Compare the current session with the saved choice and selection preview.
 **Refresh choices** checks the catalog without installing or switching models.
 
 Open **Service, engines & downloads…** to recheck prerequisites and explicitly
@@ -143,8 +143,8 @@ Under **Show expert settings**, choose Vendor or Vulkan, device limits and
 other advanced constraints. The separate **Settings** tab manages appearance,
 paths, search results and Assistant behavior. Each tab saves its own edits.
 
-Finish or stop active chat, **Save**, then **restart** to switch profiles.
-Running queues and reconnects keep their launch policy. After restart, check
+**Save** switches ordinary profiles after the current Assistant turn and
+indexing batch finish. A later Save replaces a pending choice. Check
 Backend Settings for selected targets and reasons a capability was deferred.
 The selected model still needs to load. Graph editing and keyword search
 work offline. See [routing and migration](docs/manual-routing-policy.md#ordinary-chat).

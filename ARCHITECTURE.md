@@ -205,8 +205,12 @@ does not require downloads for deferred routes. The Backend Settings tab
 owns profile and service controls; its Setup page projects the backend draft
 and emits edits and explicit management intents. Application Settings shares
 the editor with separate dirty state. Each Save rebases just that tab on the
-latest saved configuration. No pending backend settings are published into
-running queues or reconnects.
+latest saved configuration. Ordinary profile changes close new send and
+bulk admission, retire cloned searches, then await the accepted turn, plan
+acknowledgment and shared serving admission. The latest saved revision uses
+fresh discovery on the same connection. Publish the agent, picker and both
+retrieval queues together or keep unavailable capabilities offline. Rebase
+on the current application paths; activation never writes the saved file.
 An independent top-level XDG opt-in uses it for isolated native CPU
 direct chat. That startup path owns an offline private runtime and never
 publishes a general connection or Rig agent. A separate explicit

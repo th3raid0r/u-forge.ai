@@ -196,6 +196,12 @@ impl EmbeddingPlanAuthority {
         !self.waiting_rechunks.is_empty()
     }
 
+    pub(crate) fn drain(&self) {
+        if let Some(active) = &self.active {
+            active.cancellation.drain_bulk();
+        }
+    }
+
     pub(crate) fn is_active(&self) -> bool {
         self.active.is_some()
     }
@@ -730,7 +736,7 @@ mod tests {
             );
             assert!(view.state.embedding_plan.is_current(old_generation));
             assert!(
-                view.saved_for_restart
+                view.saved_config
                     .as_ref()
                     .unwrap()
                     .embedding

@@ -336,7 +336,7 @@ fn recovered_inventory_uses_first_startup_policy_for_preview_and_save(cx: &mut T
     assert_eq!(saved.chat.preferred_device, ChatDevice::Cpu);
     assert_eq!(saved.chat.cpu.model.as_deref(), Some("Gemma-4-E4B-it-GGUF"));
 
-    // No rediscovery until restart; a second save must preserve the staged profile.
+    // Live discovery cannot write defaults; Application saves retain the profile.
     cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
     settings.update(cx, |view, cx| {
         view.draft.ui.font_size = 21.0;
@@ -568,7 +568,7 @@ fn late_discovery_cannot_restore_a_removed_chat_model(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn staged_profile_keeps_launch_route_until_explicit_reconnect(cx: &mut TestAppContext) {
+fn failed_live_discovery_retires_both_routes_and_allows_reconnect(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("u-forge.toml");
     let server = FakeLemonade::configured();
@@ -577,17 +577,27 @@ fn staged_profile_keeps_launch_route_until_explicit_reconnect(cx: &mut TestAppCo
     click(cx, "chat-model-0");
     server.fail_models(true);
     settings.update(cx, |_, cx| cx.emit(SettingsSaveRequested));
-    // Saving never tears down the running provider.
+    // The saved profile owns the next reconnect.
     assert_eq!(
         AppConfig::load(&path).unwrap().chat.preferred_device,
         ChatDevice::Cpu
     );
-    assert!(panel.read_with(cx, |panel, _| panel.selected_chat_route().is_some()));
-    app.update(cx, |view, cx| view.do_init_lemonade(cx));
+    assert!(settings.read_with(cx, |s, _| s.chooser.live_pending));
     panel.update(cx, |panel, cx| {
         panel.assert_send_and_retry_blocked(true, cx)
     });
     cx.run_until_parked();
+    app.read_with(cx, |view, _| {
+        assert!(view.state.inference_queue.is_none());
+        assert!(
+            view.state
+                .retrieval_status
+                .as_deref()
+                .unwrap()
+                .contains("Discovery failed")
+        );
+        assert_eq!(view.state.app_config.chat.preferred_device, ChatDevice::Cpu);
+    });
     server.fail_models(false);
     // Enter now requests a reconnect without consuming input.
     panel.update(cx, |panel, cx| {
@@ -638,9 +648,7 @@ fn failed_rediscovery_can_refresh_and_save_without_claiming_activation(cx: &mut 
 }
 
 #[gpui::test]
-fn policy_save_keeps_launch_route_across_cancel_second_save_reopen_and_rollback(
-    cx: &mut TestAppContext,
-) {
+fn policy_save_coalesces_across_cancel_second_save_and_reopen(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("u-forge.toml");
     let server = FakeLemonade::configured();
@@ -663,38 +671,42 @@ fn policy_save_keeps_launch_route_across_cancel_second_save_reopen_and_rollback(
         settings.update(cx, |_, cx| cx.emit(SettingsSaveRequested));
         completion
     });
-    panel.update(cx, |panel, cx| panel.shutdown_run(cx));
+    assert_ne!(std::fs::read(&path).unwrap(), before);
+    assert!(settings.read_with(cx, |s, _| !s.is_dirty() && s.chooser.live_pending));
+    let before_discovery = server.request_count("/v1/models?show_all=true");
+    settings.update(cx, |s, cx| {
+        s.draft.chat.routing_preference = Some(PowerSaver);
+        s.mark_dirty(cx);
+        cx.emit(SettingsSaveRequested);
+    });
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.selected_chat_route()),
+        Some(launch.clone())
+    );
+    assert_eq!(
+        app.read_with(cx, |a, _| a.state.app_config.chat.routing_preference),
+        None
+    );
+    let saved = AppConfig::load(&path).unwrap();
+    assert_eq!(saved.chat.routing_preference, Some(PowerSaver));
+    assert_eq!(saved.chat.preferred_device, ChatDevice::Auto);
+    assert_eq!(saved.chat.gpu.model.as_deref(), Some("old"));
+    assert_eq!(saved.manual_routing_preference, None);
+    panel.update(cx, |panel, cx| {
+        panel.shutdown_run(cx);
+        cx.notify();
+    });
     assert!(completion.peek().is_some());
     cx.run_until_parked();
-    assert_eq!(std::fs::read(&path).unwrap(), before);
-    assert!(settings.read_with(cx, |s, _| s.is_dirty()
-        && s.status.as_deref().unwrap().contains("active chat")));
-
-    // A manual Save must not trigger even a failed provider replacement.
-    server.fail_models(true);
-    for (button, mode) in [
-        ("policy-performance", Performance),
-        ("policy-saver", PowerSaver),
-    ] {
-        click(cx, button);
-        click(cx, "settings-save");
-        let saved = AppConfig::load(&path).unwrap();
-        assert_eq!(saved.chat.routing_preference, Some(mode));
-        assert_eq!(saved.chat.preferred_device, ChatDevice::Auto);
-        assert_eq!(saved.chat.gpu.model.as_deref(), Some("old"));
-        assert_eq!(saved.manual_routing_preference, None);
-        settings.read_with(cx, |s, _| {
-            assert!(!s.is_dirty());
-            assert!(s.chooser.restart_pending);
-            assert!(s.status.as_deref().unwrap().contains("Restart"));
-            assert_eq!(s.chooser.session_mode, None);
-            assert_eq!(s.chooser.session_route.as_ref(), Some(&launch));
-        });
-        assert_eq!(
-            app.read_with(cx, |a, _| a.state.app_config.chat.routing_preference),
-            None
-        );
-    }
+    assert_eq!(
+        server.request_count("/v1/models?show_all=true"),
+        before_discovery + 1
+    );
+    settings.read_with(cx, |s, _| {
+        assert!(!s.is_dirty() && !s.chooser.live_pending && !s.chooser.restart_pending);
+        assert_eq!(s.chooser.session_mode, Some(PowerSaver));
+        assert_eq!(s.chooser.session_route.as_ref(), Some(&launch));
+    });
 
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {
@@ -706,7 +718,8 @@ fn policy_save_keeps_launch_route_across_cancel_second_save_reopen_and_rollback(
     let reopened = app.read_with(cx, |app, _| app.settings_view.clone().unwrap());
     reopened.read_with(cx, |s, _| {
         assert_eq!(s.draft.chat.routing_preference, Some(PowerSaver));
-        assert!(s.chooser.restart_pending);
+        assert!(!s.chooser.restart_pending && !s.chooser.live_pending);
+        assert_eq!(s.chooser.session_mode, Some(PowerSaver));
         assert!(!s.is_dirty());
     });
     app.update(cx, |app, _| app.state.lemonade_catalog = None);
@@ -718,6 +731,117 @@ fn policy_save_keeps_launch_route_across_cancel_second_save_reopen_and_rollback(
         panel.read_with(cx, |panel, _| panel.selected_chat_route()),
         Some(launch)
     );
+}
+
+#[gpui::test]
+fn live_save_drains_direct_and_rig_resume_then_uses_the_last_model(cx: &mut TestAppContext) {
+    use serde_json::json;
+    use std::time::Duration;
+    let delta = |model: &str, content: serde_json::Value, finish: serde_json::Value| {
+        let chunk = json!({
+            "id":"chat","object":"chat.completion.chunk","created":0,"model":model,
+            "choices":[{"index":0,"delta":content,"finish_reason":finish}],
+        });
+        format!("data: {chunk}\n\n")
+    };
+    let done = |model: &str| {
+        delta(
+            model,
+            json!({"role":"assistant","content":"ready"}),
+            json!(null),
+        ) + &delta(model, json!({}), json!("stop"))
+            + "data: [DONE]\n\n"
+    };
+    for rig in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("u-forge.toml");
+        let server = FakeLemonade::configured();
+        let turns = server.hold_turns();
+        let labels = if rig {
+            vec!["chat", "tool-calling"]
+        } else {
+            vec!["chat"]
+        };
+        let models = ["A-GGUF", "B-GGUF", "C-GGUF"].map(|id| {
+            json!({
+                "id":id, "recipe":"llamacpp", "labels":labels, "downloaded":true, "checkpoint":id
+            })
+        });
+        server.respond("/v1/models", Some(json!({"data":models})));
+        std::fs::write(&path, "[lemonade]\nhardware_profile_initialized = true\n[chat]\npreferred_device = 'cpu'\n[chat.cpu]\nmodel = 'A-GGUF'\n").unwrap();
+        let (app, settings, cx) = open_existing(cx, &server, &path);
+        let (panel, rt) =
+            app.read_with(cx, |a, _| (a.chat_panel.clone(), a.state.tokio_rt.clone()));
+        let send = |cx: &mut VisualTestContext| {
+            panel.update(cx, |p, cx| p.send_cpu_test_message("search", cx))
+        };
+        let receive = || turns.recv_timeout(Duration::from_secs(3));
+        let first = send(cx);
+        let held = receive().expect("expected a chat request");
+        assert_eq!(held.request["model"], "A-GGUF");
+        assert_eq!(held.request["tools"].is_array(), rig);
+        let loads = server.request_count("/v1/load");
+        for id in ["B-GGUF", "C-GGUF"] {
+            settings.update(cx, |s, cx| {
+                s.draft.chat.cpu.model = Some(id.into());
+                s.mark_dirty(cx);
+                cx.emit(SettingsSaveRequested);
+            });
+            assert_eq!(
+                AppConfig::load(&path).unwrap().chat.cpu.model.as_deref(),
+                Some(id)
+            );
+            assert!(settings.read_with(cx, |s, _| s.chooser.live_pending));
+            assert_eq!(
+                panel
+                    .read_with(cx, |p, _| p.selected_chat_route())
+                    .as_deref(),
+                Some("CPU · A-GGUF")
+            );
+        }
+        if rig {
+            let tool = json!({"index":0,"id":"call-0","type":"function",
+                "function":{"name":"search_hybrid","arguments":json!({"query":"Guardian"}).to_string()}});
+            held.reply
+                .send(
+                    delta(
+                        "A-GGUF",
+                        json!({"role":"assistant","tool_calls":[tool]}),
+                        json!(null),
+                    ) + &delta("A-GGUF", json!({}), json!("tool_calls"))
+                        + "data: [DONE]\n\n",
+                )
+                .unwrap();
+            let resume = receive().expect("expected a chat request");
+            assert_eq!(resume.request["model"], "A-GGUF");
+            assert!(
+                resume.request["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|m| m["role"] == "tool")
+            );
+            resume.reply.send(done("A-GGUF")).unwrap();
+        } else {
+            held.reply.send(done("A-GGUF")).unwrap();
+        }
+        rt.block_on(first).unwrap();
+        cx.run_until_parked();
+        assert_eq!(server.request_count("/v1/load"), loads);
+        assert_eq!(
+            panel
+                .read_with(cx, |p, _| p.selected_chat_route())
+                .as_deref(),
+            Some("CPU · C-GGUF")
+        );
+        let next = send(cx);
+        let current = receive().expect("expected a chat request");
+        assert_eq!(current.request["model"], "C-GGUF");
+        assert_eq!(current.request["tools"].is_array(), rig);
+        current.reply.send(done("C-GGUF")).unwrap();
+        rt.block_on(next).unwrap();
+        cx.run_until_parked();
+    }
 }
 
 fn cpu_gpu_server() -> FakeLemonade {
@@ -787,7 +911,7 @@ fn mode_only_save_rejects_competing_runtime_or_lane_edit(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn saved_policy_changes_the_ordinary_assistant_only_on_fresh_launch(cx: &mut TestAppContext) {
+fn saved_policy_changes_the_ordinary_assistant_live_and_after_restart(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("u-forge.toml");
     let server = cpu_gpu_server();
@@ -808,7 +932,7 @@ fn saved_policy_changes_the_ordinary_assistant_only_on_fresh_launch(cx: &mut Tes
             assert!(chat.gpu.model.is_none() && chat.cpu.model.is_none());
         });
         click(cx, "settings-save");
-        assert_eq!(route(cx), "GPU · Chat-GGUF");
+        assert_eq!(route(cx), "CPU · Chat-GGUF");
         let saved = AppConfig::load(&path).unwrap();
         assert_eq!(saved.chat.routing_preference, Some(PowerSaver));
         assert!(saved.lemonade.hardware_profile_initialized);
@@ -835,17 +959,17 @@ fn saved_policy_changes_the_ordinary_assistant_only_on_fresh_launch(cx: &mut Tes
     app.read_with(cx, |app, cx| {
         assert_eq!(
             app.state.app_config.chat.routing_preference,
-            Some(PowerSaver)
+            Some(Performance)
         );
         assert_eq!(
             app.chat_panel.read(cx).selected_chat_route().as_deref(),
-            Some("CPU · Chat-GGUF")
+            Some("GPU · Chat-GGUF")
         );
     });
 }
 
 #[gpui::test]
-fn shared_profile_stays_staged_across_saves_and_restarts(cx: &mut TestAppContext) {
+fn shared_profile_replaces_verified_queues_live_and_rechecks_on_restart(cx: &mut TestAppContext) {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("u-forge.toml");
     let server = FakeLemonade::configured();
@@ -911,14 +1035,24 @@ default_gpu_runtime = "vulkan"
                     .contains("gpu_weight = 15 # keep")
             );
             settings.read_with(cx, |view, _| {
-                assert!(!view.is_dirty() && view.chooser.restart_pending);
-                assert!(view.retrieval_status.is_some());
+                assert!(
+                    !view.is_dirty() && !view.chooser.restart_pending && !view.chooser.live_pending
+                );
+                assert!(
+                    view.retrieval_status
+                        .as_ref()
+                        .unwrap()
+                        .contains(mode.label())
+                );
             });
             app.read_with(cx, |app, _| {
-                assert_eq!(app.state.app_config.chat.mode(), Performance);
+                assert_eq!(app.state.app_config.chat.mode(), mode);
                 assert!(app.state.inference_queue.as_ref().unwrap().has_embedding());
             });
-            assert_eq!(server.request_count("/v1/embeddings"), initial_probes);
+            assert_eq!(
+                server.request_count("/v1/embeddings"),
+                initial_probes + if mode == Performance { 1 } else { 2 }
+            );
         }
     }
 
@@ -1025,12 +1159,17 @@ fn policy_rejects_stale_catalog_and_external_mode_change(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn active_run_rejects_profile_save(cx: &mut TestAppContext) {
+fn failed_persistence_during_active_run_keeps_the_provider_and_draft(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("u-forge.toml");
     let server = FakeLemonade::configured();
     let (app, settings, cx) = open(cx, &server, &path);
     click(cx, "chat-model-0");
+    let disk = AppConfig::load(&path).unwrap();
+    let mut other = disk.clone();
+    other.chat.routing_preference = Some(PowerSaver);
+    disk.persist_settings(&other).unwrap();
+    let discoveries = server.request_count("/v1/models?show_all=true");
     let before = std::fs::read(&path).unwrap();
     let panel = app.read_with(cx, |app, _| app.chat_panel.clone());
     let completion = cx.update(|_, cx| {
@@ -1049,6 +1188,11 @@ fn active_run_rejects_profile_save(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(!panel.read_with(cx, |panel, _| panel.has_active_run()));
     assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(
+        server.request_count("/v1/models?show_all=true"),
+        discoveries
+    );
     assert!(settings.read_with(cx, |s, _| s.is_dirty()
-        && s.status.as_deref().unwrap().contains("active chat")));
+        && !s.chooser.live_pending
+        && s.status.as_deref().unwrap().contains("changed on disk")));
 }
