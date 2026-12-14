@@ -92,6 +92,7 @@ struct ServerState {
     downloaded: bool,
     cached_after_install: bool,
     ready_alternative: bool,
+    mixed_gpu: bool,
     checkpoint: &'static str,
     replace_on_install: bool,
     replace_on_pull: bool,
@@ -188,6 +189,10 @@ impl ServerState {
                         "cpu": {"state": self.backend, "devices": ["cpu"]}
                     }}}
                 });
+                if self.mixed_gpu {
+                    info["recipes"]["llamacpp"]["backends"]["rocm"] = json!({"state":"installable","devices":["amd_gpu"]});
+                    info["recipes"]["loom"] = json!({"backends":{"hrx":{"state":"installed","devices":["amd_gpu"]}}});
+                }
                 if let Some(state) = gguf.vulkan {
                     info["devices"]["amd_gpu"] = json!([{"available":true,"family":"gfx1151"}]);
                     info["recipes"]["llamacpp"]["backends"]["vulkan"] = json!({"state":state,"devices":["amd_gpu"]});
@@ -200,6 +205,9 @@ impl ServerState {
                  "checkpoint":"gemma:Q4_K_M","downloaded":self.downloaded}),
                 json!({"id":"bge-reranker-v2-m3-GGUF","labels":["reranking"],"recipe":"llamacpp",
                  "checkpoint":"bge:Q8_0","downloaded":gguf.bge_cached})];
+                if self.mixed_gpu {
+                    models.push(json!({"id":"gemma-4-E4B-it-Loom","labels":["chat"],"recipe":"loom","checkpoint":"gemma:loom","downloaded":true}));
+                }
                 if self.ready_alternative {
                     models.push(json!({"id":"Ready-GGUF","labels":["chat"],"recipe":"llamacpp","checkpoint":"ready:Q4","downloaded":true}));
                 }
@@ -262,6 +270,7 @@ impl Fixture {
             downloaded: false,
             cached_after_install: false,
             ready_alternative: false,
+            mixed_gpu: false,
             checkpoint: "expected",
             replace_on_install: false,
             replace_on_pull: false,
@@ -966,6 +975,58 @@ async fn owned_failures_supersession_and_external_are_not_retried() {
         }
         assert!(!inventory.changed);
     }
+}
+
+#[tokio::test]
+async fn recommended_lineup_keeps_ready_vulkan_over_installable_rocm() {
+    let f = Fixture::new(LemonadeOwnership::Embedded).await;
+    {
+        let mut state = f.state.lock();
+        state.backend = "installed";
+        state.ready_alternative = true;
+        state.mixed_gpu = true;
+        state.gguf = Some(GgufSetup {
+            bge_cached: true,
+            vulkan: Some("installed"),
+        });
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = chat_only_config(dir.path());
+    config.chat.gpu.model = None;
+    config.chat.preferred_device = u_forge_core::ChatDevice::Auto;
+    let catalog = SetupSession::discover(&f.connection).await.unwrap();
+    assert_eq!(
+        ChatProfiles::acquisition_target(&catalog, &config)
+            .unwrap()
+            .backend(),
+        "hrx"
+    );
+    config.models.chat_lineup =
+        u_forge_core::config::ChatLineup::try_from(vec!["Ready-GGUF".into()]).unwrap();
+    assert_ready_vulkan(&f, &catalog, &config);
+    let inventory = f.demand().reconcile(&config).await.unwrap();
+    assert!(
+        !inventory.changed && inventory.issues.is_empty(),
+        "{:?}",
+        inventory.issues
+    );
+    assert!(f.paths().is_empty());
+    assert_ready_vulkan(&f, &inventory.catalog, &config);
+}
+
+fn assert_ready_vulkan(f: &Fixture, catalog: &LemonadeServerCatalog, config: &AppConfig) {
+    let profiles = ChatProfiles::from_catalog(catalog, config);
+    let ready = profiles
+        .resolve(config.chat.mode(), &config.chat)
+        .profile
+        .unwrap();
+    assert_eq!(ready.model, "Ready-GGUF");
+    assert_eq!(ready.backend(), "vulkan");
+    assert_eq!(profiles.configured_target(), Some(ready));
+    assert_eq!(profiles.preview(&config.chat).profile, Some(ready));
+    let activation = prepare_lemonade_chat(f.connection.clone(), catalog, config);
+    assert_eq!(activation.profile.as_ref(), Some(ready));
+    assert!(activation.acquiring.is_none() && activation.provider.is_some());
 }
 
 #[tokio::test]

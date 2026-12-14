@@ -409,7 +409,9 @@ impl ChatProfiles {
         } else {
             &[]
         };
-        let mut candidates = Vec::new();
+        // One route key per device. Keep its exact winner: a model and
+        // class can name multiple backends with different readiness.
+        let mut winners = Vec::new();
         for (device, key, pin) in [
             (ChatDevice::Gpu, "gpu", &chat.gpu.model),
             (ChatDevice::Npu, "npu", &chat.npu.model),
@@ -430,13 +432,17 @@ impl ChatProfiles {
                     )
                 })
             {
-                candidates.push(EligibleRoute {
-                    target_id: key,
-                    model_id: &profile.model,
-                    class: profile.class,
-                });
+                winners.push((key, profile));
             }
         }
+        let candidates: Vec<_> = winners
+            .iter()
+            .map(|&(key, profile)| EligibleRoute {
+                target_id: key,
+                model_id: &profile.model,
+                class: profile.class,
+            })
+            .collect();
         let resolution = resolve_route(Some(mode), RoutingRole::Chat, preferences, &candidates);
         // Saver prefers NPU; only explain a missing download on Auto
         // when the server actually confirms the engine and device.
@@ -476,10 +482,9 @@ impl ChatProfiles {
                 }),
             };
         };
-        let profile = self
-            .choices
-            .iter()
-            .find(|p| p.class == target.class && p.model == target.model_id);
+        let profile = winners
+            .into_iter()
+            .find_map(|(key, profile)| (key == target.target_id).then_some(profile));
         let reason = failure.unwrap_or(match (resolution.device, resolution.pin, reason) {
             (DeviceStatus::Ineligible, _, _) => {
                 "Preferred device unavailable; using a compatible route."
