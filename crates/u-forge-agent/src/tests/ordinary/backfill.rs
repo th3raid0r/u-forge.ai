@@ -177,8 +177,20 @@ async fn exercise_backfill() {
             Some(ChatEvent::TextDelta("checking".into()))
         );
 
-        // Both bulk jobs have started. The independent search must reach
-        // admission, not silently skip an absent or incompatible lane.
+        // Rig's delta doesn't synchronize with the bulk producer. The outer
+        // timeout bounds this wait; join! keeps driving embed_many until the
+        // tail starts behind chat (first batch + admission probe + tail).
+        tokio::select! {
+            biased;
+            _ = listener.accept() => panic!("tail dispatched before chat HTTP settled"),
+            () = async {
+                while queue.stats().counters.started < 3 {
+                    tokio::task::yield_now().await;
+                }
+            } => {}
+        }
+        // The independent search must reach admission, not silently skip an
+        // absent or incompatible lane.
         let before = queue.stats().counters;
         assert_eq!(
             (before.started, before.succeeded, before.timed_out),
