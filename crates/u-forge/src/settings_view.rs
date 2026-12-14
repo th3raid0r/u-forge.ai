@@ -34,7 +34,7 @@ use u_forge_core::lemonade::SetupRole;
 // latest save (including changes made by the provisioning workflow).
 pub(crate) fn copy_application(to: &mut AppConfig, from: &AppConfig) {
     copy_live_application(to, from);
-    to.storage.db_path = from.storage.db_path.clone();
+    to.storage = from.storage.clone();
     to.chat.system_prompt.clone_from(&from.chat.system_prompt);
     to.chat.max_tool_turns = from.chat.max_tool_turns;
     to.chat.agent.repeated_call_limit = from.chat.agent.repeated_call_limit;
@@ -226,6 +226,20 @@ impl SettingsView {
         cx.notify();
     }
 
+    fn switch_profile(
+        &mut self,
+        mode: u_forge_core::routing_policy::ManualRoutingPreference,
+        cx: &mut Context<Self>,
+    ) {
+        // AppConfig carries the other draft alongside its editable projection.
+        // Capture before switching so even advanced, unrendered fields round-trip.
+        let mut profiles = self.draft.backend_profiles();
+        profiles.active = mode;
+        self.draft = profiles.project(&self.draft);
+        self.rebuild_chat_choices();
+        self.mark_dirty(cx);
+    }
+
     fn mark_dirty(&mut self, cx: &mut Context<Self>) {
         if self.backend {
             self.dirty = true;
@@ -258,9 +272,7 @@ impl SettingsView {
 
     pub(crate) fn candidate(&self, saved: &AppConfig, backend: bool) -> AppConfig {
         if backend {
-            let mut next = self.draft.clone();
-            copy_application(&mut next, saved);
-            next
+            self.draft.backend_profiles().project(saved)
         } else {
             let mut next = saved.clone();
             copy_application(&mut next, &self.draft);
@@ -373,6 +385,8 @@ impl SettingsView {
                 config
             };
             self.dirty = false;
+            self.rebuild_chat_choices();
+            self.project_profile(cx);
         } else {
             copy_application(&mut self.draft, &config);
             self.application_dirty = false;
@@ -654,7 +668,13 @@ impl Render for SettingsView {
                     self.draft.embedding.high_quality_embedding,
                     Box::new(|v| {
                         v.draft.embedding.high_quality_embedding =
-                            !v.draft.embedding.high_quality_embedding
+                            !v.draft.embedding.high_quality_embedding;
+                        if v.draft.embedding.high_quality_embedding {
+                            crate::app_view::enable_hq_device(
+                                &mut v.draft,
+                                v.chooser.catalog.as_ref(),
+                            );
+                        }
                     }),
                 ),
             ))
@@ -776,7 +796,7 @@ impl Render for SettingsView {
             .gap(px(theme.metrics.space_3))
             .child(div().text_size(theme.typography.body).child("Runtime"))
             .child(row(
-                "Loaded models per type (managed)",
+                "Managed model limit (restart)",
                 stepper(
                     "settings-max-loaded-models",
                     self.draft.lemonade.max_loaded_models.to_string(),
@@ -962,6 +982,53 @@ impl Render for SettingsView {
                             .child(self.schema_dir.clone())
                             .child("Database directory (restart required)")
                             .child(self.db_path.clone())
+                            .child(div().text_color(theme.colors.warning).child(
+                                "Vector dimension changes require restart and index rebuild.",
+                            ))
+                            .child(row(
+                                "Standard vector dimensions",
+                                stepper(
+                                    "settings-standard-dims",
+                                    self.draft.storage.embedding_dimensions.to_string(),
+                                    Box::new(|v| {
+                                        v.draft.storage.embedding_dimensions = v
+                                            .draft
+                                            .storage
+                                            .embedding_dimensions
+                                            .saturating_sub(128)
+                                            .max(128)
+                                    }),
+                                    Box::new(|v| {
+                                        v.draft.storage.embedding_dimensions =
+                                            v.draft.storage.embedding_dimensions.saturating_add(128)
+                                    }),
+                                ),
+                            ))
+                            .child(row(
+                                "HQ vector dimensions",
+                                stepper(
+                                    "settings-hq-dims",
+                                    self.draft
+                                        .storage
+                                        .high_quality_embedding_dimensions
+                                        .to_string(),
+                                    Box::new(|v| {
+                                        v.draft.storage.high_quality_embedding_dimensions = v
+                                            .draft
+                                            .storage
+                                            .high_quality_embedding_dimensions
+                                            .saturating_sub(512)
+                                            .max(512)
+                                    }),
+                                    Box::new(|v| {
+                                        v.draft.storage.high_quality_embedding_dimensions = v
+                                            .draft
+                                            .storage
+                                            .high_quality_embedding_dimensions
+                                            .saturating_add(512)
+                                    }),
+                                ),
+                            ))
                     })
             })
             .when(self.backend, |settings| {
@@ -997,55 +1064,6 @@ impl Render for SettingsView {
                         .flex_none()
                         .child(runtime)
                         .child(reasoning)
-                        .child(
-                            div().text_color(theme.colors.warning).child(
-                                "Vector dimension changes require restart and index rebuild.",
-                            ),
-                        )
-                        .child(row(
-                            "Standard vector dimensions",
-                            stepper(
-                                "settings-standard-dims",
-                                self.draft.storage.embedding_dimensions.to_string(),
-                                Box::new(|v| {
-                                    v.draft.storage.embedding_dimensions = v
-                                        .draft
-                                        .storage
-                                        .embedding_dimensions
-                                        .saturating_sub(128)
-                                        .max(128)
-                                }),
-                                Box::new(|v| {
-                                    v.draft.storage.embedding_dimensions =
-                                        v.draft.storage.embedding_dimensions.saturating_add(128)
-                                }),
-                            ),
-                        ))
-                        .child(row(
-                            "HQ vector dimensions",
-                            stepper(
-                                "settings-hq-dims",
-                                self.draft
-                                    .storage
-                                    .high_quality_embedding_dimensions
-                                    .to_string(),
-                                Box::new(|v| {
-                                    v.draft.storage.high_quality_embedding_dimensions = v
-                                        .draft
-                                        .storage
-                                        .high_quality_embedding_dimensions
-                                        .saturating_sub(512)
-                                        .max(512)
-                                }),
-                                Box::new(|v| {
-                                    v.draft.storage.high_quality_embedding_dimensions = v
-                                        .draft
-                                        .storage
-                                        .high_quality_embedding_dimensions
-                                        .saturating_add(512)
-                                }),
-                            ),
-                        ))
                         .child(div().child("GPU model (blank = automatic)"))
                         .child(self.gpu_model.clone())
                         .child(div().child("NPU model (blank = automatic)"))
@@ -1109,11 +1127,13 @@ impl Render for SettingsView {
                                 }),
                             ),
                         ))
-                        .child(
-                            div()
-                                .text_size(theme.typography.body)
-                                .child("Active-device sampling"),
-                        )
+                        .child(div().text_size(theme.typography.body).child(
+                            if self.draft.chat.preferred_device == ChatDevice::Auto {
+                                "GPU slot sampling (Auto does not force GPU)"
+                            } else {
+                                "Selected-device sampling"
+                            },
+                        ))
                         .child(row(
                             "Generation maximum",
                             stepper(

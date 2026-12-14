@@ -131,7 +131,17 @@ fn inline_inventory_scrolls_and_never_selects_on_download(cx: &mut TestAppContex
             app.read_with(cx, |app, cx| app.chat_panel.read(cx).selected_chat_route())
         );
         settings.read_with(cx, |s, _| {
-            assert_eq!(s.draft.chat.cpu.model.as_deref(), Some("A"));
+            assert_eq!(s.draft.chat.cpu.model, None);
+            assert_eq!(
+                s.draft
+                    .backend_profiles()
+                    .performance
+                    .chat
+                    .cpu
+                    .model
+                    .as_deref(),
+                Some("A")
+            );
             assert_eq!(s.draft.chat.mode(), PowerSaver);
             assert!(s.is_dirty());
         });
@@ -144,7 +154,7 @@ fn inline_inventory_scrolls_and_never_selects_on_download(cx: &mut TestAppContex
     assert_eq!(server.request_count("/v1/downloads/control"), 1);
     assert_eq!(
         settings.read_with(cx, |s, _| s.draft.chat.cpu.model.clone()),
-        Some("A".into())
+        None
     );
     press(cx, "select-B");
     assert_eq!(

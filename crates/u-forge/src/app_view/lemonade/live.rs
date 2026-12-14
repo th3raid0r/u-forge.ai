@@ -204,3 +204,30 @@ impl AppView {
         self.sync_profile_status(cx);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use u_forge_core::config::{ExactSelection, ExecutionTarget};
+
+    #[test]
+    fn only_effective_live_profile_changes_require_handoff() {
+        let launch = AppConfig::default();
+        let mut pair = launch.backend_profiles();
+        pair.power_saver.chat.max_context_tokens += 1;
+        pair.performance.max_loaded_models += 1;
+        let staged = pair.project(&launch);
+        assert!(!profile_changed(&launch, &staged));
+        pair.performance.chat.response_reserve += 1;
+        assert!(profile_changed(&staged, &pair.project(&launch)));
+        let mut selection = staged.clone();
+        selection.selections.standard = Some(ExactSelection {
+            model: "same".into(),
+            target: ExecutionTarget::Cpu,
+        });
+        assert!(profile_changed(&staged, &selection));
+        let mut gpu = selection.clone();
+        gpu.selections.standard.as_mut().unwrap().target = ExecutionTarget::Gpu;
+        assert!(profile_changed(&selection, &gpu));
+    }
+}

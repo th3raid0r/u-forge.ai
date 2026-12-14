@@ -22,7 +22,7 @@ pub(super) struct Chooser {
     session_route: Option<String>,
     restart_pending: bool,
     live_pending: bool,
-    catalog: Option<LemonadeServerCatalog>,
+    pub(super) catalog: Option<LemonadeServerCatalog>,
     profiles: ChatProfiles,
     refreshing: bool,
     // An applied pin stays in the draft even after selecting another device.
@@ -547,10 +547,7 @@ impl SettingsView {
                     .selected(Some(chat.mode()) == mode)
                     .on_click(cx.listener(move |view, _, _, cx| {
                         if view.draft.chat.routing_preference != mode {
-                            view.draft.chat.routing_preference = mode;
-
-                            view.rebuild_chat_choices();
-                            view.mark_dirty(cx);
+                            view.switch_profile(mode.unwrap(), cx);
                         }
                     })),
             )

@@ -777,6 +777,10 @@ fn policy_save_coalesces_across_cancel_second_save_and_reopen(cx: &mut TestAppCo
         .read_with(cx, |panel, _| panel.selected_chat_route())
         .unwrap();
     click(cx, "policy-performance");
+    settings.update(cx, |s, cx| {
+        s.draft.chat.response_reserve += 1;
+        s.mark_dirty(cx);
+    });
     settings.read_with(cx, |view, _| {
         assert!(view.is_dirty());
         assert_eq!(view.draft.chat.routing_preference, Some(Performance));
@@ -793,8 +797,7 @@ fn policy_save_coalesces_across_cancel_second_save_and_reopen(cx: &mut TestAppCo
     assert!(settings.read_with(cx, |s, _| !s.is_dirty() && s.chooser.live_pending));
     let before_discovery = server.request_count("/v1/models?show_all=true");
     settings.update(cx, |s, cx| {
-        s.draft.chat.routing_preference = Some(PowerSaver);
-        s.mark_dirty(cx);
+        s.switch_profile(PowerSaver, cx);
         cx.emit(SettingsSaveRequested);
     });
     assert_eq!(
@@ -808,7 +811,17 @@ fn policy_save_coalesces_across_cancel_second_save_and_reopen(cx: &mut TestAppCo
     let saved = AppConfig::load(&path).unwrap();
     assert_eq!(saved.chat.routing_preference, Some(PowerSaver));
     assert_eq!(saved.chat.preferred_device, ChatDevice::Auto);
-    assert_eq!(saved.chat.gpu.model.as_deref(), Some("old"));
+    assert_eq!(saved.chat.gpu.model, None);
+    assert_eq!(
+        saved
+            .backend_profiles()
+            .performance
+            .chat
+            .gpu
+            .model
+            .as_deref(),
+        Some("old")
+    );
     assert_eq!(saved.manual_routing_preference, None);
     panel.update(cx, |panel, cx| {
         panel.shutdown_run(cx);
@@ -1264,6 +1277,15 @@ default_gpu_runtime = "vulkan"
             ("policy-saver", PowerSaver),
         ] {
             click(cx, id);
+            settings.update(cx, |s, cx| {
+                // Exercise two real activations with equivalent retrieval settings.
+                let first = s.draft.backend_profiles().performance;
+                s.draft.embedding = first.embedding;
+                s.draft.reranking = first.reranking;
+                s.draft.models.default_gpu_runtime = GpuRuntimePreference::Vulkan;
+                s.draft.chat.response_reserve += 1;
+                s.mark_dirty(cx);
+            });
             click(cx, "settings-save");
             let saved = AppConfig::load(&path).unwrap();
             assert_eq!(saved.chat.retrieval_preference(), Some(mode));
