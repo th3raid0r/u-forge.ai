@@ -86,6 +86,42 @@ impl GraphEdit {
         Ok(prepared)
     }
 
+    /// An incoming row belongs to another source. Only that source can
+    /// confirm and archive its prior edges. Read it under the writer lock:
+    /// the target draft does not carry a revision of the source.
+    pub(super) fn check_incoming_evidence(
+        &self,
+        tx: &Transaction<'_>,
+        key: &EdgeKey,
+    ) -> Result<(), EditError> {
+        let label = key.edge_type.as_str();
+        if self
+            .ontology
+            .edge(label)
+            .is_none_or(|edge| edge.pairs.is_empty())
+        {
+            return Ok(());
+        }
+        let source = endpoint(tx, key.from)?;
+        if let Some((_, pair)) = self
+            .ontology
+            .id_fields(&source.object_type, source.schema_name.as_deref())
+            .find(|(name, _)| *name == label)
+            && source.properties.get(&pair.field).is_some()
+        {
+            return Err(EditError::InvalidEdge {
+                key: key.clone(),
+                reason: anyhow::anyhow!(
+                    "First resolve {} on {} [{}] before changing this relationship",
+                    pair.field,
+                    source.name,
+                    source.id
+                ),
+            });
+        }
+        Ok(())
+    }
+
     pub(super) fn check_resolution_baseline(
         &self,
         current: &HashMap<EdgeKey, Edge>,

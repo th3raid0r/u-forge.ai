@@ -207,8 +207,7 @@ impl KnowledgeGraph {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         token.check_cancelled()?;
         check_ontology(&tx, &edit.ontology)?;
-        let prepared = edit.prepare_resolutions().map_err(EditError::InvalidNode)?;
-        let receipt = self.stage_edit(&tx, &prepared)?;
+        let receipt = self.stage_edit(&tx, edit)?;
         {
             let _permit = token.publication_permit()?;
             tx.commit()?;
@@ -220,6 +219,8 @@ impl KnowledgeGraph {
     }
 
     fn stage_edit(&self, tx: &Transaction<'_>, edit: &GraphEdit) -> Result<EditReceipt, EditError> {
+        let prepared = edit.prepare_resolutions().map_err(EditError::InvalidNode)?;
+        let edit = prepared.as_ref();
         let id = edit.subject;
         if edit.node.id != id {
             return Err(EditError::WrongSubject);
@@ -250,6 +251,12 @@ impl KnowledgeGraph {
         }
 
         for (key, operation) in operations {
+            if key.from != id
+                && let Some(previous) = edges.get(&key)
+                && !matches!(operation, EdgeEdit::Put(edge) if edge == previous)
+            {
+                edit.check_incoming_evidence(tx, &key)?;
+            }
             match operation {
                 EdgeEdit::Put(edge) => {
                     if edges.get(&key) == Some(edge) {

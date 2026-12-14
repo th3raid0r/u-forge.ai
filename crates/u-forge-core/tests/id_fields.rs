@@ -54,6 +54,19 @@ async fn imported_evidence_preview_and_explicit_resolution_survive_reopen() -> R
         if status != "conflicting" {
             continue;
         }
+        let mut incoming = graph.begin_patch(old[0].to)?;
+        let mut replacement = old[0].clone();
+        replacement.metadata.insert("note".into(), "changed".into());
+        incoming.edges.push(EdgeEdit::Put(replacement));
+        assert!(graph.commit_edit(&incoming, &token).is_err());
+        incoming.edges.clear();
+        incoming.edges.push(EdgeEdit::Remove((&old[0]).into()));
+        let err = graph.commit_edit(&incoming, &token).unwrap_err();
+        assert!(err.to_string().contains("resolve"), "{err}");
+        drop(graph);
+        let graph = KnowledgeGraph::new(dir)?;
+        assert_eq!(graph.get_object(id)?.unwrap(), node);
+        assert_eq!(graph.get_relationships(id)?, old);
         let new = graph.find_by_name("location", "Terminus")?[0].id;
         let mut patch = graph.begin_patch(id)?;
         patch.node.properties["currentLocation"] = json!("changed");
@@ -83,6 +96,12 @@ async fn imported_evidence_preview_and_explicit_resolution_survive_reopen() -> R
         )?;
         assert_eq!(evidence, json!({"text":text,"originalEdges":old}));
         assert_eq!(graph.get_relationships(id)?[0].to, new);
+        let mut incoming = graph.begin_patch(new)?;
+        let edge = graph.get_relationships(id)?.remove(0);
+        incoming.edges.push(EdgeEdit::Remove((&edge).into()));
+        graph.commit_edit(&incoming, &token)?;
+        assert!(graph.get_relationships(id)?.is_empty());
+        graph.connect_objects_str(id, new, "located_in")?;
         graph.delete_object(new)?;
         assert!(graph.get_relationships(id)?.is_empty());
         assert_eq!(graph.get_object(id)?.unwrap(), saved);
