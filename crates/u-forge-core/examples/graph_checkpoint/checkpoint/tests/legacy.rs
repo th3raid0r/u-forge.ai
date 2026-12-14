@@ -181,7 +181,7 @@ fn released_world_upgrades_only_the_restored_copy() -> Result<()> {
     let copy = Connection::open(restored.join(GRAPH))?;
     assert_eq!(
         copy.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
-        2
+        3
     );
     assert!(
         !copy
@@ -235,7 +235,16 @@ fn released_world_upgrades_only_the_restored_copy() -> Result<()> {
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect()
     };
-    assert_eq!(metadata(&copy)?, metadata(&db)?);
+    let mut expected = metadata(&db)?;
+    let world_id: String = copy.query_row(
+        "SELECT value FROM schema_metadata WHERE key='world_id'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(world_id.len(), 32);
+    expected.push(("world_id".into(), world_id));
+    expected.sort();
+    assert_eq!(metadata(&copy)?, expected);
     // v0.1.1 did not ship a checkpoint tool. Rollback must be possible
     // with this tool without letting its ordinary opener upgrade the result.
     let rollback = root.path().join("rollback");

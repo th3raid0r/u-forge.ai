@@ -8,12 +8,14 @@ use rusqlite_migration::{HookError, M, Migrations};
 #[cfg(test)]
 mod tests;
 
+const RECEIPTS: &str = include_str!("migrations/003.sql");
 const OWNED_CHUNKS: &str = include_str!("migrations/002.sql");
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Baseline {
     Empty,
     Legacy,
+    OwnedChunks,
     Current,
 }
 
@@ -23,7 +25,8 @@ impl Baseline {
         match version {
             0 if !conn.prepare("SELECT 1 FROM sqlite_schema")?.exists([])? => Ok(Self::Empty),
             0 => Ok(Self::Legacy),
-            2 => Ok(Self::Current),
+            2 => Ok(Self::OwnedChunks),
+            3 => Ok(Self::Current),
             _ => bail!("Unsupported graph schema version {version}"),
         }
     }
@@ -38,6 +41,8 @@ impl Baseline {
             reference_schema(embedding_dimensions, high_quality_embedding_dimensions)?;
         if self != Self::Current {
             let expected = LegacyCatalog::new(&reference)?;
+            reference.execute_batch(OWNED_CHUNKS)?;
+            let v2 = catalog(&reference)?;
             Migrations::new(vec![
                 // Check *inside* the same transaction as the table copy and version
                 // write. No guessing how to complete an unfamiliar partial schema.
@@ -56,9 +61,19 @@ impl Baseline {
                     Ok(())
                 }),
                 M::up(OWNED_CHUNKS).foreign_key_check(),
+                M::up_with_hook("", move |tx: &Transaction| {
+                    if catalog(tx)? != v2 {
+                        return Err(HookError::Hook("Unrecognized version 2 graph".into()));
+                    }
+                    tx.execute_batch(RECEIPTS)?;
+                    Ok(())
+                }),
             ])
             .to_latest(conn)?;
+        } else {
+            reference.execute_batch(OWNED_CHUNKS)?;
         }
+        reference.execute_batch(RECEIPTS)?;
         // A concurrent opener can initialize the world after our empty check,
         // making to_latest a no-op. Verify the actual DDL, including vec0 widths.
         verify_current(conn, &reference)
@@ -81,7 +96,11 @@ impl super::KnowledgeGraphStorage {
             Baseline::Legacy => Ok(LegacyCatalog::new(&reference)?
                 .journal_to_add(snapshot)?
                 .is_none()),
-            Baseline::Current => {
+            Baseline::OwnedChunks | Baseline::Current => {
+                reference.execute_batch(OWNED_CHUNKS)?;
+                if baseline == Baseline::Current {
+                    reference.execute_batch(RECEIPTS)?;
+                }
                 verify_current(snapshot, &reference)?;
                 Ok(true)
             }
@@ -132,7 +151,6 @@ fn reference_schema(
 }
 
 fn verify_current(conn: &Connection, reference: &Connection) -> Result<()> {
-    reference.execute_batch(OWNED_CHUNKS)?;
     ensure!(
         catalog(conn)? == catalog(reference)?,
         "Unrecognized graph schema or vector table dimensions"

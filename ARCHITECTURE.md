@@ -71,8 +71,9 @@ version-zero world must match one of two complete catalogs: released
 only difference is `pending_import_index`: step 1 creates an empty journal
 for the release and preserves existing development tickets. Both require
 matching triggers, FTS, both vec0 definitions and both stored widths.
-The baseline step (1) and explicit chunk identity/ownership step (2) commit
-together. Only version 2 with the recognized catalog can reopen as current.
+The baseline step (1), explicit chunk identity/ownership step (2) and
+Assistant mutation receipts (3) commit together. Recognized version 2
+worlds add only a random world ID and the receipt table. Only version 3 reopens as current.
 Unknown, incomplete or newer schemas stop without attempted repair.
 Connection pragmas, sqlite-vec registration and embedding compatibility
 are separate from ordered DDL.

@@ -80,7 +80,9 @@ live `knowledge.db` as a backup. A committed edit can still be in the WAL.
   retry with a new path. No automatic cutover, retention or repair.
 - Backup and both restore modes check the [same catalogs as the graph
   opener](../ARCHITECTURE.md#opening-and-upgrading-a-world): exact v0.1.1
-  (`31acc767`) and `35eac3e` at SQLite `user_version=0`, or current version 2.
+  (`31acc767`) and `35eac3e` at SQLite `user_version=0`, version 2, or current version 3.
+  Version 3 also seals `mutation_receipts` as authoritative retry evidence.
+  Restore-original retains version 2 without adding that table.
   Missing widths, other partial schemas, version 1 and newer formats fail
   closed. Both restore modes verify the digest, declared journal, widths,
   SQLite integrity and foreign keys. Only `restore` runs the graph opener
