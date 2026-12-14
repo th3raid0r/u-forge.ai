@@ -14,9 +14,10 @@ use u_forge_core::{
 };
 
 use crate::selection_model::SelectionModel;
-mod query;
 use crate::ui::components::{Button, ButtonStyle, Label, LabelSize, LabelTone, Tab, Tooltip};
 use crate::ui::theme::UiTheme;
+
+mod query;
 use query::QueryField;
 
 // ── Search mode ───────────────────────────────────────────────────────────────

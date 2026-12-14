@@ -82,7 +82,7 @@ impl QueryField {
         self.state.update(cx, |input, _| {
             input.set_editor_style(InputEditorStyle {
                 foreground: colors.text.into(),
-                muted_foreground: colors.text_muted.into(),
+                muted_foreground: colors.text_disabled.into(),
                 caret: colors.text.into(),
                 selection: colors.selected.into(),
                 background: colors.elevated_surface.into(),
@@ -104,7 +104,8 @@ impl QueryField {
             } else {
                 colors.border
             })
-            .text_size(theme.typography.label)
+            .font_family(".SystemUIMonospacedFont")
+            .text_size(theme.typography.body)
             .text_color(colors.text)
             .on_mouse_down(gpui::MouseButton::Left, {
                 let focus = focus.clone();
@@ -112,7 +113,9 @@ impl QueryField {
             })
             .child(Input::new(&self.state))
             .when_some(self.menu.clone(), |field, (position, menu_focus)| {
-                let mut body = div().w(px(120.));
+                let mut body = div()
+                    .debug_selector(|| "search-edit-actions".into())
+                    .w(px(120.));
                 for (label, action) in [
                     ("Copy", Box::new(input::Copy) as Box<dyn gpui::Action>),
                     ("Paste", Box::new(input::Paste)),

@@ -4,9 +4,11 @@ globs: crates/u-forge/**/*.rs,crates/u-forge-graph-view/**/*.rs
 
 # GPUI Patterns for u-forge.ai
 
-The desktop uses Zed's `gpui` and `gpui_platform` 0.3.0 from crates.io.
+The desktop imports `gpui-pre` and `gpui-pre-platform` 0.3.16 from crates.io
+as `gpui` and `gpui_platform`. Keep both on the same snapshot as GPUI Base;
+check the resolved graph before upgrading to avoid a second runtime.
 Start the app with `gpui_platform::application()`. Linux enables both Wayland
-and X11 and renders through `gpui_renderer_wgpu`. Opening a window returns a
+and X11 and renders through `gpui-pre-wgpu`. Opening a window returns a
 task; dropping it before completion cancels the request.
 
 ---
@@ -33,7 +35,7 @@ Wrap heavy sub-views that re-lay-out on every root-view notify with:
 AnyView::from(entity).cached(StyleRefinement::default().size_full())
 ```
 
-GPUI 0.3.0 checks bounds, content mask, text style and opacity during prepaint. With a matching cache key, a clean view and no window refresh, GPUI can reuse prepaint and paint without rendering or laying out the subtree again.
+GPUI checks bounds, content mask, text style and opacity during prepaint. With a matching cache key, a clean view and no window refresh, GPUI can reuse prepaint and paint without rendering or laying out the subtree again.
 
 `cx.notify()` **only marks the calling entity** — children are not transitively dirtied. So dragging a sidebar handle notifies `AppView` only; `ChatPanel` is not in `dirty_views` and its `.cached()` hits. Streaming a token notifies one `ChatMessageView`; other panels stay clean.
 
@@ -113,6 +115,15 @@ Window-space: window_pos = screen + bounds.origin
 ```
 
 ---
+
+## Search query — GPUI Base
+
+`UiTheme::init` installs Base globals and key bindings once at startup, not
+on interface-size changes. Search retains one window-bound `InputState`
+across renders. Use its silent `set_value` for programmatic assignment and
+its actions for clipboard operations. Only `PressEnter` submits from the
+field. The panel owns query validation, mode, pending work and presentation.
+Details, the composer and read-only chat still use `TextFieldView`.
 
 ## TextFieldView — canvas-based text rendering
 

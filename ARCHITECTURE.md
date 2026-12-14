@@ -918,7 +918,8 @@ and server-decorated Linux; GNOME X11 is unsupported.
 | `async-trait` | 0.1.91 | Trait-object async methods |
 | `tracing` / `tracing-subscriber` | 0.1.44 / 0.3.23 | Structured logging |
 | `rig` | 0.41.0 | LLM agent framework facade (`u-forge-agent`) |
-| `gpui`, `gpui_platform` | 0.3.0 | Zed’s UI framework and native platform selection (Wayland and X11 on Linux) |
+| `gpui-pre`, `gpui-pre-platform` | =0.3.16 | Published Zed snapshot, imported as `gpui` and `gpui_platform` (Wayland and X11 on Linux) |
+| `gpui-base` | =0.13.0 | Search query editing; uses the same `gpui-pre` runtime |
 | `glam` | 0.33.3 | Vector math (`u-forge-graph-view`, `u-forge`) |
 | `rstar` | 0.13.0 | R-tree spatial index (`u-forge-graph-view`) |
 | `tempfile` | 3.27.0 | Test isolation (dev/test) |
@@ -927,7 +928,7 @@ and server-decorated Linux; GNOME X11 is unsupported.
 
 ## Linux text shaping
 
-GPUI’s Linux backend uses `gpui_renderer_wgpu` with upstream `cosmic-text
+GPUI’s Linux backend uses `gpui-pre-wgpu` with upstream `cosmic-text
 0.19.0`. Its HarfRust shape-plan cache replaces the local Rustybuzz backport
 previously needed to avoid a ~550 ms stall when scrolling back to a 4 KB
 assistant message. GPUI also retains line layouts while a view holds them.
