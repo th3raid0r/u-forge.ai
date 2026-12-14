@@ -444,7 +444,9 @@ and settings to reuse the index. Search reports incompatible stages as
 unavailable and retains keyword results when enabled. An incompatible HQ
 lane does not disable standard. An unavailable standard lane prevents HQ
 substitution; a transient failure of an eligible standard query does not.
-HQ results require corresponding standard rows, including after a reset.
+HQ results require corresponding standard rows. If historical partial
+coverage crowds an eligible hit out of top-k, retry within the same snapshot
+using vec0's rowid IN prefilter. Normal searches check candidate rowids only.
 
 Each lane binds an `EmbeddingSpace` on its first committed vector write.
 The versioned record covers the checkpoint and revision (including
@@ -463,17 +465,26 @@ It checks both affected lanes before the delete triggers run and does not
 retire protected HQ rows if it cannot replace them. User-requested graph
 deletes stay independent. A short commit permit orders SQLite publication
 with the operation's cancellation and supersession; no inference holds it.
-Readiness checks and query embeddings never bind an empty lane. An explicit
-same-width reset reserves the replacement space and changes a generation
-marker, fencing results still in flight, including from the same space.
+Readiness checks and query embeddings never bind an empty lane. Replacement
+rotates a generation marker even for the same space. HQ also depends on the
+standard generation. Handles re-read persisted widths in each transaction.
 
 A legacy model-name/width fingerprint, even for one model, cannot establish
 the artifact or processing profile that produced stored vectors. Missing,
 malformed, legacy, and ambiguous populated lanes are left untouched and
 unavailable for ANN and embedding writes. Hybrid search can still use FTS5.
 Restore the original verified model revision and settings if the space is
-known, or use **Rebuild Index** with a verified same-width model to explicitly
-replace derivable vectors. Do not run older binaries against a world using
+known, or use **Rebuild Index** with a verified model matching the configured
+width. Settings probes the saved route separately from search admission.
+Only after confirmation does it stage vectors for every stored chunk. One
+immediate transaction rechecks the lane, standard dependency for HQ and
+input snapshot, then replaces the selected rows (or recreates only its vec0
+table from the recognized catalog when width changes), width, identity and
+generation. The cleanup triggers remain on chunks. Interruption before commit
+leaves no partial replacement; retry explicitly. No version change is needed:
+the v2 catalog already supports both widths. See the
+[repair procedure](docs/embedding-attestation.md#explicit-index-repair).
+Do not run older binaries against a world using
 typed space metadata; downgrading does not establish compatibility.
 
 Ordinary standard EmbedGemma uses the [Lemonade service contract](docs/embedding-attestation.md).

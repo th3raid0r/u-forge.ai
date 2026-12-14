@@ -85,6 +85,7 @@ impl RechunkWork {
 
 #[derive(Debug)]
 struct ActiveEmbeddingPlan {
+    repair: bool,
     cancellation: CancellationToken,
     rechunks: RechunkWork,
 }
@@ -198,7 +199,13 @@ impl EmbeddingPlanAuthority {
 
     pub(crate) fn drain(&self) {
         if let Some(active) = &self.active {
-            active.cancellation.drain_bulk();
+            if active.repair {
+                // Unlike compatible backfill, a repair would change the binding.
+                // Fence even its final admitted batch at durable profile Save.
+                active.cancellation.supersede();
+            } else {
+                active.cancellation.drain_bulk();
+            }
         }
     }
 
@@ -206,7 +213,16 @@ impl EmbeddingPlanAuthority {
         self.active.is_some()
     }
 
+    pub(super) fn start_repair(&mut self) -> (u64, CancellationToken) {
+        let started = self.start_plan(true);
+        (started.generation, started.cancellation)
+    }
+
     pub(crate) fn start(&mut self) -> StartedEmbeddingPlan {
+        self.start_plan(false)
+    }
+
+    fn start_plan(&mut self, repair: bool) -> StartedEmbeddingPlan {
         let superseded = self.supersede();
         self.generation = self.generation.wrapping_add(1);
         let cancellation = CancellationToken::new();
@@ -214,6 +230,7 @@ impl EmbeddingPlanAuthority {
             &mut self.waiting_rechunks,
         ))));
         self.active = Some(ActiveEmbeddingPlan {
+            repair,
             cancellation: cancellation.clone(),
             rechunks: rechunks.clone(),
         });
@@ -466,6 +483,83 @@ mod tests {
             dimensions: 768,
         };
         (legacy, standard)
+    }
+
+    #[tokio::test]
+    async fn explicit_repair_rejects_late_edit_and_profile_save_then_retries() -> anyhow::Result<()>
+    {
+        use u_forge_core::{ChunkType, EmbeddingTarget::Standard, ingest::EmbeddingRepair};
+        for save_profile in [false, true] {
+            let tmp = tempfile::tempdir()?;
+            let graph = Arc::new(KnowledgeGraph::new(tmp.path())?);
+            let other = KnowledgeGraph::new(tmp.path())?;
+            let id = ObjectBuilder::location("Newbeacon".into()).add_to_graph(&graph)?;
+            let original = fixture_queue(None);
+            let old = original.embedding_space().unwrap();
+            let initial = EmbeddingPlan::rechunk(vec![id])
+                .execute(&graph, &original, None, |_| {})
+                .await;
+            assert_eq!(initial.stored, 1);
+            let note =
+                graph.add_text_chunk(id, "Independent prose".into(), ChunkType::UserNote)?[0];
+            let mut changed = old.clone();
+            changed.checkpoint_revision.push_str("-replacement");
+            let started = Arc::new(Semaphore::new(0));
+            let release = Arc::new(Semaphore::new(0));
+            let queue = queue_for_space(changed.clone(), Some((started.clone(), release.clone())));
+            let request = || EmbeddingRepair::prepare(graph.clone(), &queue, None, Standard);
+
+            // Neither ordinary startup nor viewing and declining the dialog
+            // may start work, even with a missing row in the old index.
+            let ordinary = EmbeddingPlan::embed_all()
+                .execute(&graph, &queue, None, |_| {})
+                .await;
+            assert_eq!(ordinary.stored, 0);
+            drop(request()?);
+            assert_eq!(queue.stats().counters.submitted, 0);
+            other.check_embedding_space(Standard, old)?;
+
+            let mut authority = EmbeddingPlanAuthority::default();
+            let (generation, token) = authority.start_repair();
+            let race = async {
+                tokio::time::timeout(std::time::Duration::from_secs(5), started.acquire())
+                    .await??
+                    .forget();
+                assert_eq!(other.search_chunks_fts("Independent", 1)?[0].0, note);
+                other.check_embedding_space(Standard, old)?;
+                if save_profile {
+                    authority.drain();
+                } else {
+                    save_name(&other, id, "Newharborlight");
+                    other.refresh_search_after_save()?;
+                }
+                release.add_permits(1);
+                anyhow::Ok(())
+            };
+            let (result, action) = tokio::join!(request()?.execute(token), race);
+            action?;
+            assert!(result.is_err());
+            assert!(authority.finish(generation));
+            graph.check_embedding_space(Standard, old)?;
+            assert!(graph.check_embedding_space(Standard, &changed).is_err());
+            assert_eq!(graph.get_stats()?.embedded_count, usize::from(save_profile));
+            let current = if save_profile {
+                "Newbeacon"
+            } else {
+                "Newharborlight"
+            };
+            assert_eq!(graph.get_object(id)?.unwrap().name, current);
+            assert_eq!(graph.search_chunks_fts(current, 1)?.len(), 1);
+            assert_eq!(
+                request()?.execute(CancellationToken::new()).await?.stored,
+                2
+            );
+            other.check_embedding_space(Standard, &changed)?;
+            assert_eq!(other.search_chunks_fts("Independent", 1)?[0].0, note);
+            assert_eq!(other.get_object(id)?.unwrap().name, current);
+            assert_eq!(other.get_stats()?.embedded_count, 2);
+        }
+        Ok(())
     }
 
     #[tokio::test]

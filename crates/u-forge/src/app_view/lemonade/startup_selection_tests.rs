@@ -94,7 +94,7 @@ async fn startup_profiles(
         .map(|chat| chat.models[chat.preferred_idx].clone())
 }
 
-fn embedding_probe(server: &crate::startup_tests::FakeLemonade, model: &str) {
+pub(super) fn embedding_probe(server: &crate::startup_tests::FakeLemonade, model: &str) {
     server.respond(
         "/v1/embeddings",
         Some(serde_json::json!({

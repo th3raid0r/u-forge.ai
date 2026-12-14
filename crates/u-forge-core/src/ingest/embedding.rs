@@ -408,6 +408,74 @@ fn verified_space(
     ))
 }
 
+/// Captures the exact live queue and current lane before the user confirms.
+/// Dropping the request is a no-op. Never used by startup or ordinary backfill.
+pub struct EmbeddingRepair {
+    graph: Arc<KnowledgeGraph>,
+    queue: InferenceQueue,
+    guard: crate::graph::RepairGuard,
+}
+
+impl EmbeddingRepair {
+    pub fn prepare(
+        graph: Arc<KnowledgeGraph>,
+        standard: &InferenceQueue,
+        hq: Option<&InferenceQueue>,
+        target: EmbeddingTarget,
+    ) -> Result<Self> {
+        let queue = match target {
+            EmbeddingTarget::Standard => standard,
+            EmbeddingTarget::HighQuality => {
+                hq.ok_or_else(|| anyhow::anyhow!("Verified HQ model required"))?
+            }
+        };
+        let guard = graph.storage.repair_guard(
+            target,
+            verified_space(queue, target)?,
+            verified_space(standard, EmbeddingTarget::Standard)?,
+        )?;
+        Ok(Self {
+            graph,
+            queue: queue.clone(),
+            guard,
+        })
+    }
+
+    pub async fn execute(self, cancellation: CancellationToken) -> Result<EmbeddingResult> {
+        cancellation.check_cancelled()?;
+        let snapshot = self.graph.storage.prepare_rebuild(self.guard)?;
+        run_rebuild(&self.graph, &self.queue, snapshot, cancellation).await
+    }
+}
+
+async fn run_rebuild(
+    graph: &KnowledgeGraph,
+    queue: &InferenceQueue,
+    snapshot: crate::graph::Rebuild,
+    cancellation: CancellationToken,
+) -> Result<EmbeddingResult> {
+    let total = snapshot.inputs.len();
+    let _mode = queue.begin_bulk_publication()?;
+    let vectors = if total == 0 {
+        Vec::new()
+    } else {
+        queue
+            .embed_bulk_with_cancellation(
+                snapshot.inputs.iter().map(clone_rebuild_input),
+                cancellation.clone(),
+            )
+            .await?
+    };
+    graph
+        .storage
+        .publish_rebuild(snapshot, vectors, &cancellation)?;
+    Ok(EmbeddingResult {
+        stored: total,
+        skipped: 0,
+        total,
+    })
+}
+
 fn clone_rebuild_input(input: &(crate::ChunkId, String)) -> String {
     input.1.clone()
 }
@@ -460,26 +528,7 @@ pub async fn embed_all_chunks_with_cancellation(
         && graph.needs_standard_rebuild(verified_space(queue, target)?)?
     {
         let snapshot = graph.storage.prepare_standard_rebuild()?;
-        let total = snapshot.inputs.len();
-        let _mode = queue.begin_bulk_publication()?;
-        let vectors = if total == 0 {
-            Vec::new()
-        } else {
-            queue
-                .embed_bulk_with_cancellation(
-                    snapshot.inputs.iter().map(clone_rebuild_input),
-                    cancellation.clone(),
-                )
-                .await?
-        };
-        graph
-            .storage
-            .publish_standard_rebuild(snapshot, vectors, &cancellation)?;
-        return Ok(EmbeddingResult {
-            stored: total,
-            skipped: 0,
-            total,
-        });
+        return run_rebuild(graph, queue, snapshot, cancellation).await;
     }
     let access = prepare_lane(graph, queue, target)?;
 

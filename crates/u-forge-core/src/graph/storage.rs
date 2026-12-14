@@ -360,7 +360,7 @@ impl RawEdgeRow {
 impl VectorLaneDescriptor {
     /// Existing worlds must declare both widths. Migration independently checks
     /// the actual vec0 definitions against these values, never the active profile.
-    fn read_width(&mut self, conn: &Connection) -> Result<()> {
+    pub(super) fn read_width(&mut self, conn: &Connection) -> Result<()> {
         let key = format!("{}_dims", self.table);
         let value: String = conn
             .query_row(
@@ -371,9 +371,7 @@ impl VectorLaneDescriptor {
             .with_context(|| format!("Missing graph metadata: {key}"))?;
         self.stored_dimensions = value.parse().with_context(|| format!("Invalid {key}"))?;
         anyhow::ensure!(self.stored_dimensions > 0, "Invalid {key}");
-        if let Err(error) = self.check_configuration() {
-            tracing::warn!(%error, "Vector lane unavailable; preserving stored index");
-        }
+
         Ok(())
     }
 }
@@ -434,6 +432,11 @@ impl KnowledgeGraphStorage {
         if baseline != migrations::Baseline::Empty {
             standard.read_width(&conn)?;
             high_quality.read_width(&conn)?;
+            for lane in [standard, high_quality] {
+                if let Err(error) = lane.check_configuration() {
+                    tracing::warn!(%error, "Vector lane unavailable; preserving stored index");
+                }
+            }
         }
         let dimensions_duration_us = dimensions_start.elapsed().as_micros() as u64;
         let schema_start = std::time::Instant::now();

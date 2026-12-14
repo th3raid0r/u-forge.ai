@@ -8,6 +8,7 @@ use crate::setup_panel::{ComponentBackend, SetupRoles, component_backend};
 mod live;
 mod manual;
 mod on_use;
+mod repair;
 pub(super) use live::profile_changed;
 pub(super) use on_use::Routes;
 mod provisioning;
