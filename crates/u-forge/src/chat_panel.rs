@@ -21,7 +21,7 @@ use u_forge_core::{
     config::ReasoningControl,
     lemonade::{
         ChatRunCompletion, ChatRunContext, ChatRunHandle, EffectiveChatLimits,
-        LemonadeChatProvider, SelectedModel,
+        LemonadeChatProvider, SelectedModel, chat_selection::ChatProfile,
     },
     queue::CancellationToken,
 };
@@ -87,6 +87,7 @@ struct ProfileReload {
 }
 
 struct QueuedSend {
+    expected: Option<ChatProfile>,
     text: String,
     history: Vec<HistoryMessage>,
     cancellation: CancellationToken,
@@ -154,6 +155,8 @@ pub(crate) struct ChatPanel {
     connecting: bool,
     profile_pending: bool,
     pub(crate) managed_demand: bool,
+    /// Exact registration, independent of whether its weights are ready.
+    pub(crate) demand_target: Option<ChatProfile>,
     /// Brief error string shown under the button when the last connect attempt failed.
     connect_error: Option<String>,
     /// Rig agent with graph search tools (None until Lemonade + graph are wired up).
@@ -403,6 +406,7 @@ impl ChatPanel {
             connecting: false,
             profile_pending: false,
             managed_demand: false,
+            demand_target: None,
             connect_error: None,
             agent: None,
             capabilities_loading: false,
@@ -682,6 +686,19 @@ impl ChatPanel {
         if queued.cancellation.is_cancelled() {
             return;
         }
+        // Check at release, not just at discovery: another send can be queued
+        // while retrieval is activating, and a cold picker has no provider.
+        if self.managed_demand && queued.expected != self.demand_target {
+            queued.cancellation.cancel();
+            self.apply_run_event(
+                ChatRunEvent::Terminal(ChatRunTerminal::ProviderFailure(
+                    "Assistant model changed. Message not sent. Check Backend Settings and retry."
+                        .into(),
+                )),
+                cx,
+            );
+            return;
+        }
         self.start_send_with_text(queued.text, queued.history, queued.cancellation, cx);
     }
 
@@ -934,6 +951,7 @@ impl ChatPanel {
                 cx.emit(ChatDemand);
             }
             self.queued_send = Some(QueuedSend {
+                expected: self.demand_target.clone(),
                 text,
                 history,
                 cancellation,
@@ -1123,6 +1141,10 @@ mod tests {
     use super::*;
 
     impl ChatPanel {
+        pub(crate) fn last_test_message<'a>(&self, cx: &'a App) -> &'a str {
+            self.messages.last().unwrap().read(cx).text()
+        }
+
         pub(crate) fn test_completion(&self) -> Option<ChatRunCompletion> {
             self.stream_completion.clone()
         }

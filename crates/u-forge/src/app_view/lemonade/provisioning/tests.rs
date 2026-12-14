@@ -89,6 +89,8 @@ struct ServerState {
     cached_after_install: bool,
     checkpoint: &'static str,
     replace_on_install: bool,
+    replace_on_pull: bool,
+    loaded: Option<Value>,
     hide_guest: bool,
     install_event: &'static str,
     state_after_install: &'static str,
@@ -144,7 +146,24 @@ impl ServerState {
                         json!({"model_name":chat,"stream":true,"subscribe":true})
                     );
                     self.downloaded = true;
+                    if self.replace_on_pull {
+                        self.checkpoint = "substitute";
+                    }
                     return "event: complete\ndata: {}\n\n".into();
+                }
+                "/v1/load" => {
+                    assert_eq!(body["model_name"], MODEL);
+                    self.loaded = Some(
+                        json!({"model_name":MODEL,"recipe":"gufo","type":"llm","device":"gpu",
+                        "checkpoint":self.checkpoint,"recipe_options":body}),
+                    );
+                    return json!({"status":"success","model_name":MODEL,"recipe":"gufo",
+                        "checkpoint":self.checkpoint})
+                    .to_string();
+                }
+                "/v1/chat/completions" => {
+                    assert_eq!(body["model"], MODEL);
+                    return "data: {\"choices\":[{\"delta\":{\"content\":\"ready\"}}]}\n\ndata: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".into();
                 }
                 "/v1/downloads/control" => {
                     assert_eq!(body["action"], "remove");
@@ -188,7 +207,13 @@ impl ServerState {
                 })));
                 json!({"data": models})
             }
-            ("/v1/health", _) => json!({"status":"ok"}),
+            ("/internal/config", _) => json!({"max_loaded_models":2}),
+            ("/v1/health", _) => json!({"status":"ok","all_models_loaded":self.loaded.iter().collect::<Vec<_>>()}),
+            (path, None) if path.starts_with("/v1/models/") => {
+                let id = path.trim_start_matches("/v1/models/").trim_start_matches("user.");
+                assert_eq!(id, MODEL);
+                json!({"id":MODEL,"labels":["chat"],"recipe":"gufo","checkpoint":self.checkpoint,"downloaded":self.downloaded})
+            }
             ("/v1/system-info", None) => {
                 let mut info = json!({"devices":{"amd_gpu":[{"available":true,"family":"gfx1151","integrated":true}],"amd_npu":{"available":self.xdna_available,"family":"XDNA2"}},"recipes":{"gufo":{"backends":{"rocm":{"state":self.backend,"devices":["amd_gpu"],"format":"container","message":"Account cannot open GPU devices","action":"untrusted server text"}}}}});
                 if !self.ready_embeddings.is_empty() {
@@ -228,6 +253,8 @@ impl Fixture {
             cached_after_install: false,
             checkpoint: "expected",
             replace_on_install: false,
+            replace_on_pull: false,
+            loaded: None,
             hide_guest: false,
             install_event: "complete",
             state_after_install: "installed",
@@ -272,8 +299,13 @@ impl Fixture {
                     &path,
                     (!data.is_empty()).then(|| serde_json::from_slice(&data).unwrap()),
                 );
+                let content_type = if path == "/v1/chat/completions" {
+                    "Content-Type: text/event-stream\r\n"
+                } else {
+                    ""
+                };
                 let response = format!(
-                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    "HTTP/1.1 200 OK\r\n{content_type}Connection: close\r\nContent-Length: {}\r\n\r\n{body}",
                     body.len()
                 );
                 socket.write_all(response.as_bytes()).await.unwrap();
@@ -318,6 +350,102 @@ impl Fixture {
             .iter()
             .map(|(p, _)| p.clone())
             .collect()
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn cold_queued_turn_requires_the_original_registration(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext;
+    cx.update(crate::UiTheme::init);
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    for (startup, replace) in [(true, false), (false, false), (true, true), (false, true)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut config = chat_only_config(tmp.path());
+        config.storage.db_path = tmp.path().join("world.db");
+        let graph = Arc::new(KnowledgeGraph::with_storage_config(&config.storage).unwrap());
+        let f = rt.block_on(Fixture::new(LemonadeOwnership::Embedded));
+        {
+            let mut state = f.state.lock();
+            state.backend = "installed";
+            state.replace_on_pull = replace;
+            // Leave startup cold for the on-use cases, then clear the stopped job.
+            if !startup {
+                state.job =
+                    Some(json!({"id":format!("model:{MODEL}"),"status":"error","running":false}));
+            }
+        }
+        let view = cx.new(|cx| {
+            AppView::new_profiled(
+                u_forge_graph_view::build_snapshot(&graph).unwrap(),
+                graph.clone(),
+                graph.get_schema_manager(),
+                config.data.import_file.clone(),
+                config.data.schema_dir.clone(),
+                Arc::new(config),
+                rt.clone(),
+                StartupTimeline::default(),
+                Some(f.connection.clone()),
+                cx,
+            )
+        });
+        let panel = view.read_with(cx, |view, _| view.chat_panel.clone());
+        let runtime = rt.clone();
+        let mut queue_at_metadata = startup;
+        let _observer = view.update(cx, |_, cx| {
+            cx.observe(&panel, move |view, panel, cx| {
+                if queue_at_metadata
+                    && view.lemonade_init_state == LemonadeInitState::CapabilitiesLoading
+                {
+                    queue_at_metadata = false;
+                    panel.update(cx, |panel, cx| panel.queue_startup_turn(cx));
+                }
+                // Join before GPUI polls its observer on the deterministic dispatcher.
+                if let Some(run) = panel.read(cx).test_completion() {
+                    runtime.block_on(async {
+                        tokio::time::timeout(std::time::Duration::from_secs(5), run)
+                            .await
+                            .unwrap()
+                            .unwrap();
+                    });
+                }
+            })
+        });
+        cx.run_until_parked();
+        if !startup {
+            assert!(f.paths().is_empty());
+            f.state.lock().job = None;
+            panel.update(cx, |panel, cx| panel.queue_startup_turn(cx));
+            cx.run_until_parked();
+        }
+        // A later warm inventory check must not replay either terminal turn.
+        view.update(cx, |view, cx| assert!(view.check_demand(None, cx)));
+        cx.run_until_parked();
+        let paths = f.paths();
+        let count = |path| paths.iter().filter(|p| p.as_str() == path).count();
+        assert_eq!(count("/v1/pull"), 1, "{paths:?}");
+        assert_eq!(count("/v1/load"), usize::from(!replace), "{paths:?}");
+        assert_eq!(
+            count("/v1/chat/completions"),
+            usize::from(!replace),
+            "startup={startup} {paths:?}"
+        );
+        panel.read_with(cx, |panel, cx| {
+            assert!(!panel.has_active_run());
+            let message = panel.last_test_message(cx);
+            let expected = if replace {
+                "model changed. Message not sent"
+            } else {
+                "ready"
+            };
+            assert!(message.contains(expected), "{message}");
+        });
     }
 }
 
