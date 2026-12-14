@@ -170,7 +170,9 @@ fn opted_profile_rejects_external_without_even_discovering_it(cx: &mut TestAppCo
     assert!(cx.debug_bounds("backend-service").is_none());
     assert!(cx.debug_bounds("settings-inference-routing").is_none());
     let panel = view.read_with(cx, |view, _| view.search_panel.clone());
-    panel.update(cx, |panel, cx| panel.submit_test_query("tidebeacon", cx));
+    panel.update_in(cx, |panel, window, cx| {
+        panel.submit_test_query("tidebeacon", window, cx)
+    });
     cx.run_until_parked();
     assert!(panel.read_with(cx, |panel, _| panel.has_test_result(id)));
     assert!(!external.saw_any_request());
@@ -259,7 +261,9 @@ fn desktop_native_cpu_chat_settings_and_search(cx: &mut TestAppContext) {
         "production send did not complete: {result:?}"
     );
     let panel = view.read_with(cx, |view, _| view.search_panel.clone());
-    panel.update(cx, |panel, cx| panel.submit_test_query("tidebeacon", cx));
+    panel.update_in(cx, |panel, window, cx| {
+        panel.submit_test_query("tidebeacon", window, cx)
+    });
     cx.run_until_parked();
     assert!(panel.read_with(cx, |panel, _| panel.has_test_result(id)));
     assert!(
@@ -447,7 +451,9 @@ fn desktop_native_cpu_embedding_index_and_search(cx: &mut TestAppContext) {
         assert!(Arc::ptr_eq(&serving, view.cpu_chat.as_ref().unwrap()));
     });
     let panel = view.read_with(cx, |view, _| view.search_panel.clone());
-    panel.update(cx, |panel, cx| panel.submit_test_query("tidebeacon", cx));
+    panel.update_in(cx, |panel, window, cx| {
+        panel.submit_test_query("tidebeacon", window, cx)
+    });
     cx.run_until_parked();
     assert!(
         panel.read_with(cx, |panel, _| panel.test_standard_semantics_applied()
@@ -479,7 +485,9 @@ fn desktop_native_cpu_embedding_index_and_search(cx: &mut TestAppContext) {
             panel
         })
     });
-    empty_panel.update(cx, |panel, cx| panel.submit_test_query("watchtower", cx));
+    empty_panel.update_in(cx, |panel, window, cx| {
+        panel.submit_test_query("watchtower", window, cx)
+    });
     cx.run_until_parked();
     assert!(empty_panel.read_with(cx, |panel, _| {
         panel.test_used_words_without_standard_semantics() && panel.has_test_result(unindexed)
@@ -489,7 +497,9 @@ fn desktop_native_cpu_embedding_index_and_search(cx: &mut TestAppContext) {
     // A retired lane still referenced by a panel must degrade to FTS, even
     // when Best Match has a saved pure-semantic weight. Never attach legacy.
     rt.block_on(serving.shutdown()).unwrap();
-    panel.update(cx, |panel, cx| panel.submit_test_query("tidebeacon", cx));
+    panel.update_in(cx, |panel, window, cx| {
+        panel.submit_test_query("tidebeacon", window, cx)
+    });
     cx.run_until_parked();
     assert!(
         panel.read_with(cx, |panel, _| !panel.test_standard_semantics_applied()

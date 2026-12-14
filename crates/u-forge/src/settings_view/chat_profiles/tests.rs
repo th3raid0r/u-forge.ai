@@ -332,7 +332,7 @@ fn live_save_rebases_world_paths_and_rejects_a_revoked_activation(cx: &mut TestA
         })
     });
     click(cx, "policy-saver");
-    search.update(cx, |p, cx| p.submit_test_query("Vault", cx));
+    search.update_in(cx, |p, window, cx| p.submit_test_query("Vault", window, cx));
     settings.update(cx, |_, cx| cx.emit(SettingsSaveRequested));
     assert!(settings.read_with(cx, |s, _| s.chooser.live_pending));
     // Hardin already exists. Change the path through Application Settings,
@@ -375,7 +375,7 @@ fn live_save_rebases_world_paths_and_rejects_a_revoked_activation(cx: &mut TestA
                 .is_empty()
         );
     });
-    search.update(cx, |p, cx| p.submit_test_query("Vault", cx));
+    search.update_in(cx, |p, window, cx| p.submit_test_query("Vault", window, cx));
     cx.run_until_parked();
     assert!(search.read_with(cx, |p, _| p.has_test_result(id)));
 }
@@ -1723,7 +1723,9 @@ default_gpu_runtime = "vulkan"
             );
             assert_eq!(graph.get_stats().unwrap().embedded_count, 1);
         }
-        search.update(cx, |p, cx| p.submit_test_query("no lexical match", cx));
+        search.update_in(cx, |p, window, cx| {
+            p.submit_test_query("no lexical match", window, cx)
+        });
         cx.run_until_parked();
         assert!(search.read_with(cx, |p, _| p.has_test_result(node)));
         assert_eq!(server.request_count("/v1/embeddings"), initial_probes + 4);
@@ -1752,7 +1754,9 @@ default_gpu_runtime = "vulkan"
     graph
         .add_text_chunk(id, "Seldon Vault".into(), u_forge_core::ChunkType::UserNote)
         .unwrap();
-    panel.update(cx, |panel, cx| panel.submit_test_query("Vault", cx));
+    panel.update_in(cx, |panel, window, cx| {
+        panel.submit_test_query("Vault", window, cx)
+    });
     cx.run_until_parked();
     assert!(panel.read_with(cx, |panel, _| panel.has_test_result(id)));
     assert_eq!(server.request_count("/v1/embeddings"), before + 1);

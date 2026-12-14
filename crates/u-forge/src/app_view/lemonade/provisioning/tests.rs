@@ -539,8 +539,11 @@ fn desktop_reactivates_evicted_weights_and_resumes_pending_search(cx: &mut gpui:
         f.paths()
     );
     f.state.lock().retrieval.as_mut().unwrap().cached.clear();
+    let cx = cx.add_empty_window();
     let search = view.read_with(cx, |view, _| view.search_panel.clone());
-    search.update(cx, |panel, cx| panel.submit_test_query("Vault", cx));
+    search.update_in(cx, |panel, window, cx| {
+        panel.submit_test_query("Vault", window, cx)
+    });
     cx.run_until_parked();
     assert!(search.read_with(cx, |panel, _| panel.has_test_result(id)));
     assert!(
@@ -589,7 +592,9 @@ fn desktop_reactivates_evicted_weights_and_resumes_pending_search(cx: &mut gpui:
     view.update(cx, |view, cx| view.run_embedding_plan(true, cx));
     cx.run_until_parked();
     assert_eq!(f.paths(), indexed, "no work on a warm, complete index");
-    search.update(cx, |panel, cx| panel.submit_test_query("Seldon", cx));
+    search.update_in(cx, |panel, window, cx| {
+        panel.submit_test_query("Seldon", window, cx)
+    });
     cx.run_until_parked();
     assert!(search.read_with(cx, |panel, _| panel.test_hq_semantics_applied()));
     assert!(search.read_with(cx, |panel, _| panel.has_test_result(id)));

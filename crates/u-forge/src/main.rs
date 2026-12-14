@@ -39,7 +39,6 @@ fn main() {
     let application = gpui_platform::application().with_assets(Assets);
     application.run(move |cx: &mut App| {
         let launch_phase = startup.phase("gpui_application_start");
-        gpui_base::init(cx);
         UiTheme::init(cx);
         cx.bind_keys(action_key_bindings(cx));
 
