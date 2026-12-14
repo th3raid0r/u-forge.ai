@@ -6,6 +6,7 @@ pub mod chat_message;
 pub mod chat_panel;
 mod confirmation_modal;
 mod dock_state;
+mod editable;
 pub mod graph_canvas;
 pub mod node_editor;
 pub mod node_panel;

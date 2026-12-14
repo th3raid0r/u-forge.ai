@@ -1,6 +1,7 @@
 use super::*;
 use crate::selection_model::SelectionModel;
 use gpui::EntityInputHandler;
+use gpui_base::input::InputEvent;
 use parking_lot::RwLock;
 use std::sync::Arc;
 use u_forge_core::KnowledgeGraph;
@@ -20,16 +21,16 @@ fn search_edits_compose_and_submit_only_on_enter(cx: &mut gpui::TestAppContext) 
         panel.managed_demand = true;
         panel
     });
-    let state = panel.read_with(cx, |p, _| p.query_field.as_ref().unwrap().state.clone());
+    let state = panel.read_with(cx, |p, cx| p.query_field.read(cx).line());
     let position = state.read_with(cx, |s, _| s.input_bounds().center());
     cx.simulate_click(position, Default::default());
     assert!(cx.update(|window, cx| state.focus_handle(cx).is_focused(window)));
     cx.run_until_parked();
     let mut events = cx.events::<InputEvent, _>(&state);
-    panel.update_in(cx, |panel, window, cx| {
+    panel.update(cx, |panel, cx| {
         panel
-            .query_field(window, cx)
-            .set_value("e\u{301}🧙", window, cx);
+            .query_field
+            .update(cx, |field, cx| field.set_content("e\u{301}🧙", cx))
     });
     cx.run_until_parked();
     assert!(
@@ -55,16 +56,16 @@ fn search_edits_compose_and_submit_only_on_enter(cx: &mut gpui::TestAppContext) 
     cx.simulate_mouse_down(position, gpui::MouseButton::Right, Default::default());
     cx.simulate_mouse_up(position, gpui::MouseButton::Right, Default::default());
     cx.run_until_parked();
-    assert!(cx.debug_bounds("search-edit-actions").is_some());
+    assert!(cx.debug_bounds("field-edit-actions").is_some());
     cx.simulate_keystrokes("escape");
-    assert!(cx.debug_bounds("search-edit-actions").is_none());
+    assert!(cx.debug_bounds("field-edit-actions").is_none());
     assert!(cx.update(|window, cx| state.focus_handle(cx).is_focused(window)));
     cx.simulate_keystrokes("ctrl-a backspace");
     cx.write_to_clipboard(gpui::ClipboardItem::new_string("Vault".into()));
     cx.simulate_mouse_down(position, gpui::MouseButton::Right, Default::default());
     cx.simulate_mouse_up(position, gpui::MouseButton::Right, Default::default());
     cx.run_until_parked();
-    let menu = cx.debug_bounds("search-edit-actions").unwrap();
+    let menu = cx.debug_bounds("field-edit-actions").unwrap();
     let paste = menu.center() + gpui::point(px(0.), menu.size.height / 4.);
     cx.simulate_click(paste, Default::default());
     assert_eq!(state.read_with(cx, |s, _| s.value().to_string()), "Vault");

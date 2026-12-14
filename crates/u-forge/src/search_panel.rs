@@ -17,8 +17,9 @@ use crate::selection_model::SelectionModel;
 use crate::ui::components::{Button, ButtonStyle, Label, LabelSize, LabelTone, Tab, Tooltip};
 use crate::ui::theme::UiTheme;
 
-mod query;
-use query::QueryField;
+#[cfg(test)]
+mod query_tests;
+use crate::editable::{TextFieldView, TextSubmit};
 
 // ── Search mode ───────────────────────────────────────────────────────────────
 
@@ -212,7 +213,7 @@ pub(crate) struct SearchPanel {
     focus: FocusHandle,
     selection: Entity<SelectionModel>,
     graph: Arc<KnowledgeGraph>,
-    query_field: Option<QueryField>,
+    query_field: Entity<TextFieldView>,
     mode: SearchMode,
     results: Vec<SearchResult>,
     results_list: ListState,
@@ -250,12 +251,17 @@ impl SearchPanel {
         cx: &mut Context<Self>,
     ) -> Self {
         let search_limit = app_config.chat.search_limit;
+        let query_field = cx.new(|cx| TextFieldView::new(false, "Search nodes...", cx));
+        cx.subscribe(&query_field, |panel, _, _: &TextSubmit, cx| {
+            panel.do_search(cx)
+        })
+        .detach();
 
         Self {
             focus: cx.focus_handle(),
             selection,
             graph,
-            query_field: None,
+            query_field,
             mode: SearchMode::Hybrid,
             results: Vec::new(),
             results_list: ListState::new(0, ListAlignment::Top, px(22.0)),
@@ -352,13 +358,6 @@ impl SearchPanel {
         })
     }
 
-    // InputState installs window-bound focus listeners. Mount it once, when
-    // Search first appears, and keep the same selection across panel toggles.
-    fn query_field(&mut self, window: &mut Window, cx: &mut Context<Self>) -> &QueryField {
-        self.query_field
-            .get_or_insert_with(|| QueryField::new(window, cx))
-    }
-
     #[cfg(test)]
     pub(crate) fn submit_test_query(
         panel: &Entity<Self>,
@@ -366,10 +365,12 @@ impl SearchPanel {
         cx: &mut gpui::VisualTestContext,
     ) {
         // Routing fixtures can create the panel before mounting a window.
-        cx.update(|window, cx| {
+        cx.update(|_, cx| {
             panel.update(cx, |panel, cx| {
                 panel.mode = SearchMode::Hybrid;
-                panel.query_field(window, cx).set_value(query, window, cx);
+                panel
+                    .query_field
+                    .update(cx, |field, cx| field.set_content(query, cx));
                 panel.do_search(cx);
             });
         });
@@ -407,10 +408,7 @@ impl SearchPanel {
 
     /// Execute a search using the current query and mode.
     pub(crate) fn do_search(&mut self, cx: &mut Context<Self>) {
-        let Some(field) = &self.query_field else {
-            return;
-        };
-        let query = field.value(cx).to_string();
+        let query = self.query_field.read(cx).value(cx).to_string();
         self.cancel_pending_demand();
         if query.trim().is_empty() {
             return;
@@ -435,12 +433,7 @@ impl SearchPanel {
     pub(crate) fn resume_pending_search(&mut self, cx: &mut Context<Self>) {
         if let Some((query, mode)) = self.pending_query.take() {
             self.searching = false;
-            if mode == self.mode
-                && self
-                    .query_field
-                    .as_ref()
-                    .is_some_and(|field| field.value(cx).as_ref() == query)
-            {
+            if mode == self.mode && self.query_field.read(cx).value(cx).as_ref() == query {
                 self.dispatch_search(query, cx);
             }
             cx.notify();
@@ -765,7 +758,7 @@ impl Render for SearchPanel {
             .py(px(4.0))
             .border_b_1()
             .border_color(theme.colors.border_subtle)
-            .child(field_container.child(self.query_field(window, cx).render(window, cx)))
+            .child(field_container.child(self.query_field.clone()))
             .child(
                 Button::new("search-btn", "Search")
                     .style(ButtonStyle::Filled)
