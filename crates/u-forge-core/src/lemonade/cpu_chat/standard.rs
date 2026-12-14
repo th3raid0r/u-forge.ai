@@ -131,6 +131,7 @@ pub(super) async fn activate(
     routing: &OwnedChatRouting,
     graph: &Arc<KnowledgeGraph>,
     selected: &SelectedModel,
+    queue_builder: InferenceQueueBuilder,
     cancellation: &CancellationToken,
 ) -> Result<InferenceQueue> {
     let before_probe = graph.clone();
@@ -155,10 +156,7 @@ pub(super) async fn activate(
     graph.check_embedding_space(EmbeddingTarget::Standard, &space)?;
     let (target, generation) = provider.route_identity();
     let provider = provider.bind_fixed_companion(routing.fixed_companion(target, generation));
-    Ok(InferenceQueueBuilder::admitted_embedding_lane(
-        "native-cpu-standard".into(),
-        provider,
-    ))
+    Ok(queue_builder.build_admitted_lane("native-cpu-standard".into(), provider))
 }
 
 #[cfg(test)]

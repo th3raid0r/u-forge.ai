@@ -323,7 +323,7 @@ impl InferenceQueueBuilder {
         self
     }
 
-    /// Override the application configuration used for chat reasoning control.
+    /// Override the application configuration used for chat reasoning and bulk indexing.
     pub fn with_config(mut self, config: AppConfig) -> Self {
         self.config = config;
         self
@@ -343,14 +343,22 @@ impl InferenceQueueBuilder {
     /// A staged lane contains only its explicitly activated, claim-aware
     /// adapter. Never mix generic workers into its FIFO.
     #[cfg(target_os = "linux")]
-    #[allow(dead_code, reason = "staged for combined embedding/chat cutover")]
     pub(crate) fn admitted_embedding_lane(
+        name: String,
+        provider: crate::lemonade::embedding::admitted::AdmittedEmbedding,
+    ) -> InferenceQueue {
+        Self::new().build_admitted_lane(name, provider)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn build_admitted_lane(
+        self,
         name: String,
         provider: crate::lemonade::embedding::admitted::AdmittedEmbedding,
     ) -> InferenceQueue {
         let mut registration = RegistrationState::new();
         registration.register_embedding(name, EmbeddingWorker::Admitted(Arc::new(provider)));
-        Self::new().build_with_registration(registration)
+        self.build_with_registration(registration)
     }
 
     fn build_with_registration(self, mut registration: RegistrationState) -> InferenceQueue {
@@ -379,6 +387,7 @@ impl InferenceQueueBuilder {
         }
 
         InferenceQueue {
+            indexing: self.config.workload.indexing,
             retrieval: registration.retrieval,
             embed_dispatcher: registration.embed_dispatcher,
             transcribe_queue: queues.transcribe,

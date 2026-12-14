@@ -889,19 +889,21 @@ mod tests {
     }
 
     fn counting_queue(provider: &Arc<CountingEmbeddingProvider>) -> InferenceQueue {
-        InferenceQueueBuilder::new()
-            .with_providers(
-                ["primary", "compatible alternative"]
-                    .into_iter()
-                    .map(|name| BuiltProvider {
-                        name: name.into(),
-                        capability: Capability::Embedding,
-                        provider: ProviderSlot::Embedding(provider.clone()),
-                        weight: 100,
-                    })
-                    .collect(),
-            )
-            .build()
+        counting_builder(provider).build()
+    }
+
+    fn counting_builder(provider: &Arc<CountingEmbeddingProvider>) -> InferenceQueueBuilder {
+        InferenceQueueBuilder::new().with_providers(
+            ["primary", "compatible alternative"]
+                .into_iter()
+                .map(|name| BuiltProvider {
+                    name: name.into(),
+                    capability: Capability::Embedding,
+                    provider: ProviderSlot::Embedding(provider.clone()),
+                    weight: 100,
+                })
+                .collect(),
+        )
     }
 
     fn add_fixture_chunks(graph: &KnowledgeGraph, range: std::ops::Range<usize>) -> Vec<ChunkId> {
@@ -976,6 +978,32 @@ mod tests {
                     .flat_map(f32::to_le_bytes)
                     .collect();
                 assert!(stored == expected, "wrong vector for chunk {id} in {table}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn indexing_plan_bounds_both_lanes_and_keeps_singleton_tails_bulk() {
+        use crate::config::BackgroundIndexing::{Responsive, Throughput};
+        for (policy, expected) in [(Throughput, vec![32, 1]), (Responsive, vec![8, 8, 8, 8, 1])] {
+            let (graph, _tmp) = make_graph();
+            add_fixture_chunks(&graph, 0..33);
+            let mut config = crate::AppConfig::default();
+            config.workload.indexing = policy;
+            let standard = CountingEmbeddingProvider::new(EMBEDDING_DIMENSIONS, false);
+            let hq = CountingEmbeddingProvider::new(HIGH_QUALITY_EMBEDDING_DIMENSIONS, false);
+            let build = |provider| {
+                counting_builder(provider)
+                    .with_config(config.clone())
+                    .build()
+            };
+            let result = EmbeddingPlan::embed_all()
+                .execute(&graph, &build(&standard), Some(&build(&hq)), |_| {})
+                .await;
+            assert_eq!((result.stored, result.hq_stored), (33, 33));
+            for provider in [&standard, &hq] {
+                assert_eq!(*provider.batch_sizes.lock(), expected);
+                assert_eq!(provider.singles.load(Ordering::SeqCst), 0);
             }
         }
     }
