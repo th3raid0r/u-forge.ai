@@ -100,6 +100,7 @@ pub(crate) struct StoredToolCall {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StoredChatMessage {
     pub role: StoredRole,
+    pub mutation_run: Option<u_forge_core::MutationRun>,
     pub text: String,
     /// `Some` only when `role == StoredRole::ToolCall`.
     pub tool_call: Option<StoredToolCall>,
@@ -195,8 +196,26 @@ impl ChatHistoryStore {
                 } else {
                     None
                 };
+                // The correlation column is role-scoped. Legacy user rows
+                // have NULL; tool rows retain Rig's internal ID verbatim.
+                let mutation_run = if role == StoredRole::User {
+                    row.get::<_, Option<String>>(4)?
+                        .map(|value| {
+                            serde_json::from_str(&value).map_err(|error| {
+                                rusqlite::Error::FromSqlConversionFailure(
+                                    4,
+                                    rusqlite::types::Type::Text,
+                                    Box::new(error),
+                                )
+                            })
+                        })
+                        .transpose()?
+                } else {
+                    None
+                };
                 Ok(StoredChatMessage {
                     role,
+                    mutation_run,
                     text: row.get(1)?,
                     tool_call,
                 })
@@ -241,7 +260,12 @@ impl ChatHistoryStore {
                         tc.collapsed,
                     )
                 } else {
-                    (None, None, None, false)
+                    let binding = msg
+                        .mutation_run
+                        .as_ref()
+                        .map(serde_json::to_string)
+                        .transpose()?;
+                    (None, None, binding, false)
                 };
             insert.execute(params![
                 session_id,
@@ -284,16 +308,24 @@ mod tests {
         let messages = vec![
             StoredChatMessage {
                 role: StoredRole::User,
+                mutation_run: Some(
+                    u_forge_core::KnowledgeGraph::new(temp_dir.path())
+                        .unwrap()
+                        .begin_mutation_run(None, true)
+                        .unwrap(),
+                ),
                 text: "Tell me about the observatory.".into(),
                 tool_call: None,
             },
             StoredChatMessage {
                 role: StoredRole::Thinking,
+                mutation_run: None,
                 text: "Find the location before answering.".into(),
                 tool_call: None,
             },
             StoredChatMessage {
                 role: StoredRole::ToolCall,
+                mutation_run: None,
                 text: "search_world".into(),
                 tool_call: Some(StoredToolCall {
                     internal_id: "tool-1".into(),
@@ -304,6 +336,7 @@ mod tests {
             },
             StoredChatMessage {
                 role: StoredRole::Assistant,
+                mutation_run: None,
                 text: "The old observatory overlooks the northern pass.".into(),
                 tool_call: None,
             },
@@ -331,6 +364,7 @@ mod tests {
                 "Temporary",
                 &[StoredChatMessage {
                     role: StoredRole::Assistant,
+                    mutation_run: None,
                     text: "This will be removed.".into(),
                     tool_call: None,
                 }],

@@ -72,7 +72,10 @@ live `knowledge.db` as a backup. A committed edit can still be in the WAL.
 - No optional sidecars are included. `chat_history.db` and its SQLite journals,
   and the dock layout `workspace-ui.json`, have independent writers and no
   common snapshot boundary. Back them up separately with their writers stopped
-  if needed. Unsaved drafts, import files and diagnostics, profile settings,
+  if needed. The graph preserves committed Assistant receipts and the world
+  ID, but Retry buttons and their original turn bindings live in chat history.
+  Do not pair a newer history with a rolled-back graph: receipts from after
+  that checkpoint are absent. Unsaved drafts, import files and diagnostics, profile settings,
   credentials, model artifacts and caches are outside this contract.
 - Restore only a complete checkpoint into a **new** world directory. Reject a
   missing or unsupported manifest, a changed image or inconsistent settings.
