@@ -125,6 +125,7 @@ async fn rig_retains_the_slot_across_tools_and_revalidates_before_resuming() {
         graph.add_text_chunk(guardian, "Guardian keeps the bell.".into(), u_forge_core::ChunkType::Description).unwrap();
         assert_eq!(first["tools"].as_array().unwrap().len(), 5);
         assert_eq!(first["top_k"], 13);
+        assert_eq!(first["stream_options"]["include_usage"], true);
         assert_eq!(first["enable_thinking"], true);
         let text = delta(json!({"role":"assistant","content":"checking"}), Value::Null);
         let tools = delta(json!({"tool_calls":[

@@ -399,27 +399,7 @@ impl LemonadeChatProvider {
 
     async fn complete_response(&self, req: ChatRequest) -> Result<ChatCompletionResponse> {
         let start = std::time::Instant::now();
-        let max_tokens = req.max_tokens.unwrap_or(self.default_max_tokens);
-        let temperature = req.temperature.unwrap_or(self.default_temperature);
-        let model = req.model.as_deref().unwrap_or(&self.model);
-
-        let body = LemonadeChatReq {
-            model,
-            messages: &req.messages,
-            max_completion_tokens: max_tokens,
-            temperature,
-            top_p: req.top_p,
-            top_k: req.top_k,
-            min_p: req.min_p,
-            frequency_penalty: req.frequency_penalty,
-            presence_penalty: req.presence_penalty,
-            repeat_penalty: req.repetition_penalty,
-            seed: req.seed,
-            stop: req.stop.as_deref(),
-            enable_thinking: req.enable_thinking,
-            stream: false,
-            stream_options: None,
-        };
+        let body = self.request_body(&req, false);
 
         let resp: ChatCompletionResponse = self
             .client
@@ -428,7 +408,7 @@ impl LemonadeChatProvider {
             .context("Chat HTTP request failed")?;
 
         tracing::debug!(
-            model         = %model,
+            model         = %body.model,
             n_messages    = req.messages.len(),
             finish_reason = ?resp.choices.first().and_then(|c| c.finish_reason.as_ref()),
             total_tokens  = ?resp.usage.as_ref().map(|u| u.total_tokens),
@@ -572,6 +552,10 @@ impl LemonadeChatProvider {
     }
 
     fn stream_body<'a>(&'a self, req: &'a ChatRequest) -> LemonadeChatReq<'a> {
+        self.request_body(req, true)
+    }
+
+    fn request_body<'a>(&'a self, req: &'a ChatRequest, stream: bool) -> LemonadeChatReq<'a> {
         LemonadeChatReq {
             model: req.model.as_deref().unwrap_or(&self.model),
             messages: &req.messages,
@@ -586,9 +570,9 @@ impl LemonadeChatProvider {
             seed: req.seed,
             stop: req.stop.as_deref(),
             enable_thinking: req.enable_thinking,
-            stream: true,
+            stream,
             // FastFlowLM no longer sends streaming usage unless requested.
-            stream_options: Some(StreamOptions {
+            stream_options: stream.then_some(StreamOptions {
                 include_usage: true,
             }),
         }
