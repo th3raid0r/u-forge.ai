@@ -33,6 +33,7 @@ mod ctrl_c;
 // Missing key: default fixture. None: fail the request with a 503.
 #[derive(Default)]
 struct Responses {
+    pulls: Mutex<Vec<String>>,
     bodies: Mutex<HashMap<&'static str, Option<String>>>,
     turns: Mutex<Option<std::sync::mpsc::Sender<HeldTurn>>>,
 }
@@ -145,6 +146,10 @@ impl FakeLemonade {
             )
             .unwrap(),
         )
+    }
+
+    pub(crate) fn pulls(&self) -> Vec<String> {
+        self.responses.pulls.lock().clone()
     }
 
     pub(crate) fn saw_any_request(&self) -> bool {
@@ -316,6 +321,11 @@ fn serve_request(
             load_response(&payload, catalog.as_deref())
         }
     } else if method == "POST" && path == "/v1/pull" {
+        let request: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+        responses
+            .pulls
+            .lock()
+            .push(request["model_name"].as_str().unwrap().to_owned());
         (
             "503 Service Unavailable",
             "fixture model download failed".into(),
@@ -625,7 +635,12 @@ fn fresh_start_measures_until_setup_is_painted(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
 
-    assert!(cx.read(|app| view.read(app).setup_open));
+    assert!(cx.read(|app| {
+        view.read(app)
+            .settings_view
+            .as_ref()
+            .is_some_and(|s| s.read(app).backend)
+    }));
     assert!(timeline.contains(StartupMilestone::SetupFirstPaint));
     assert!(
         event_index(&timeline, StartupMilestone::LemonadeMetadataReady.as_str())
@@ -687,7 +702,7 @@ fn configured_start_measures_metadata_before_activation(cx: &mut TestAppContext)
     assert!(timeline.contains(StartupMilestone::LemonadeMetadataReady));
     cx.read(|app| {
         let view = view.read(app);
-        assert!(!view.setup_open);
+        assert!(view.settings_view.is_none());
         // Setup is complete, but the fake probe names a different model.
         // Activation must keep keyword search rather than trust that response.
         assert_eq!(server.request_count("/v1/embeddings"), 1);

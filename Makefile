@@ -74,6 +74,7 @@ help:
 	@printf '%s\n' '  make test TEST_FILTER=substring  Focus owned tests and speech preparation'
 	@printf '%s\n' '  make test-flm-preparation        Check speech fixtures offline (requires ffmpeg)'
 	@printf '%s\n' '  make test-ci    Test serially without provisioning or Lemonade tests'
+	@printf '%s\n' '  make test-backend-settings  Run offline GPUI, startup and provisioning fixtures'
 	@printf '%s\n' '  make check-lemonade-routes       Check the owned runtime pin (see BUILD.md)'
 	@printf '%s\n' '  make test-route-contract         Test pin comparison offline'
 	@printf '%s\n' '  make graph-checkpoint            ACTION=backup|restore|restore-original SOURCE_DIR=... DEST_DIR=... (see BUILD.md)'
@@ -119,6 +120,10 @@ test:
 
 test-ci:
 	$(call run_tests,workspace,$(CI_OFFLINE_ENV) $(CARGO) test --workspace -- --test-threads=$(TEST_THREADS) $(CI_LEMONADE_TEST_FILTERS))
+
+.PHONY: test-backend-settings
+test-backend-settings:
+	$(call run_tests,backend settings,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge --lib -- $(if $(TEST_FILTER),$(TEST_FILTER),settings_view:: setup_panel:: startup_tests:: app_view::lemonade::provisioning:: app_view::cpu_routing::tests::opted_profile) --test-threads=$(TEST_THREADS))
 
 .PHONY: test-flm-preparation
 test-flm-preparation:

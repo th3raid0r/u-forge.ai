@@ -7,6 +7,8 @@ use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use std::sync::Arc;
 use u_forge_core::KnowledgeGraph;
 
+mod inventory;
+
 fn click(cx: &mut VisualTestContext, id: &'static str) {
     let bounds = cx
         .debug_bounds(id)
@@ -115,7 +117,6 @@ fn open_with_connection<'a>(
     let settings = cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             app.world_setup = None;
-            app.setup_open = false;
             app.open_backend_settings(window, cx);
             app.settings_view.clone().unwrap()
         })
@@ -526,15 +527,13 @@ fn workspace_tabs_share_one_draft_without_cross_saving_or_provisioning(cx: &mut 
     click(cx, "settings-tab");
     assert!(settings.read_with(cx, |s, _| s.is_dirty() && s.draft.ui.font_size == 22.));
     click(cx, "settings-save");
-    click(cx, "backend-tab");
     let reads = server.request_count("/v1/downloads");
-    click(cx, "backend-setup");
+    click(cx, "backend-tab");
     assert_eq!(server.request_count("/v1/downloads"), reads + 1);
     assert_eq!(server.request_count("/v1/downloads/control"), 0);
     assert!(cx.debug_bounds("backend-service").is_some());
-    click(cx, "setup-provision"); // Engines → Models; does not start a job.
-    click(cx, "setup-device-cycle");
-    click(cx, "setup-close");
+    assert!(cx.debug_bounds("backend-setup").is_none());
+    click(cx, "chat-device");
     assert!(settings.read_with(cx, |s, _| s.is_dirty()
         && s.draft.chat.preferred_device == ChatDevice::Gpu));
     cx.update(|window, cx| app.update(cx, |app, cx| app.request_close_settings(window, cx)));
@@ -748,7 +747,6 @@ fn failed_rediscovery_can_refresh_and_save_without_claiming_activation(cx: &mut 
     cx.run_until_parked();
     app.update(cx, |app, cx| {
         app.world_setup = None;
-        app.setup_open = false;
         cx.notify();
     });
     cx.run_until_parked();
@@ -891,11 +889,11 @@ llamacpp_device = 'disabled'
     let route =
         |cx: &mut VisualTestContext| panel.read_with(cx, |p, _| p.selected_chat_route().unwrap());
     assert_eq!(route(cx), "CPU · A-GGUF");
+    settings.update(cx, |s, cx| {
+        s.draft.chat.cpu.model = Some("B-GGUF".into());
+        s.mark_dirty(cx);
+    });
     setup.update(cx, |p, cx| {
-        let (mut config, _) = p.profile();
-        config.chat.cpu.model = Some("B-GGUF".into());
-        p.set_profile(config);
-        cx.emit(crate::setup_panel::SetupEdited);
         assert!(p.setup_request().is_err()); // Confirm external provisioning.
         cx.emit(p.setup_request().unwrap());
     });

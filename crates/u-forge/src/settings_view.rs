@@ -27,8 +27,8 @@ pub(crate) use chat_profiles::RefreshChatProfiles;
 type DeviceMutator = Rc<dyn Fn(&mut SettingsView, LlamaCppDevice)>;
 
 pub(crate) struct SettingsSaveRequested;
-pub(crate) struct ShowBackendSetup;
-impl EventEmitter<ShowBackendSetup> for SettingsView {}
+use crate::setup_panel::SetupPanel;
+use u_forge_core::lemonade::SetupRole;
 
 // Both tabs edit one draft. Publish only the current tab, rebased on the
 // latest save (including changes made by the provisioning workflow).
@@ -54,6 +54,7 @@ pub(crate) fn copy_live_application(to: &mut AppConfig, from: &AppConfig) {
 pub(crate) struct SettingsRebuildRequested(pub(crate) EmbeddingTarget);
 
 pub(crate) struct SettingsView {
+    service: Option<gpui::Entity<SetupPanel>>,
     focus: FocusHandle,
     draft: AppConfig,
     chooser: chat_profiles::Chooser,
@@ -173,6 +174,7 @@ impl SettingsView {
         });
 
         Self {
+            service: None,
             focus: cx.focus_handle(),
             chooser: chat_profiles::Chooser::new(&config.chat),
             draft: config,
@@ -227,6 +229,7 @@ impl SettingsView {
     fn mark_dirty(&mut self, cx: &mut Context<Self>) {
         if self.backend {
             self.dirty = true;
+            self.project_profile(cx);
         } else {
             self.application_dirty = true;
         }
@@ -315,6 +318,7 @@ impl SettingsView {
             self.chooser.mark_saved(&saved.chat);
             self.sync_pin_fields(cx);
             self.rebuild_chat_choices();
+            self.project_profile(cx);
             self.dirty = false;
         } else {
             copy_application(&mut self.draft, saved);
@@ -338,23 +342,21 @@ impl SettingsView {
         cx.notify();
     }
 
-    pub(crate) fn setup_edited(&mut self, config: &AppConfig, hq: bool, cx: &mut Context<Self>) {
-        self.draft.chat.preferred_device = config.chat.preferred_device.clone();
-        self.draft.chat.reasoning_control = config.chat.reasoning_control;
-        if self.draft.chat.active_device_config().model != config.chat.active_device_config().model
-        {
-            self.chooser.untrack(match config.chat.preferred_device {
-                ChatDevice::Auto => ChatDevice::Gpu,
-                ref other => other.clone(),
-            });
-            self.draft.chat.active_device_config_mut().model =
-                config.chat.active_device_config().model.clone();
+    pub(crate) fn bind_service(
+        &mut self,
+        service: &gpui::Entity<SetupPanel>,
+        cx: &mut Context<Self>,
+    ) {
+        self._subscriptions
+            .push(cx.observe(service, |_, _, cx| cx.notify()));
+        self.service = Some(service.clone());
+        self.project_profile(cx);
+    }
+
+    fn project_profile(&self, cx: &mut Context<Self>) {
+        if let Some(service) = &self.service {
+            service.update(cx, |state, _| state.set_profile(self.draft.clone()));
         }
-        self.draft.embedding.high_quality_embedding = hq;
-        self.sync_pin_fields(cx);
-        self.rebuild_chat_choices();
-        self.dirty = true;
-        cx.notify();
     }
 
     pub(crate) fn mark_saved(
@@ -584,58 +586,22 @@ impl Render for SettingsView {
                 ),
             ));
 
+        let models = |role| {
+            self.service
+                .as_ref()
+                .map(|service| service.read(cx).component_control(service, role, &theme))
+        };
         let embedding = div()
+            .flex_none()
             .flex()
             .flex_col()
             .gap(px(theme.metrics.space_3))
             .child(
                 div()
+                    .debug_selector(|| "standard-heading".into())
                     .text_size(theme.typography.body)
-                    .child("Embedding and Retrieval"),
+                    .child("Standard embeddings"),
             )
-            .child(
-                div()
-                    .text_color(theme.colors.text_muted)
-                    .child(
-                        "On the app-owned server, this limit applies per model type. It does not guarantee that models can run together.",
-                    ),
-            )
-
-            .child(row(
-                "Lemonade max_loaded_models",
-                stepper(
-                    "settings-max-loaded-models",
-                    self.draft.lemonade.max_loaded_models.to_string(),
-                    Box::new(|v| {
-                        v.draft.lemonade.max_loaded_models =
-                            v.draft.lemonade.max_loaded_models.saturating_sub(1).max(1)
-                    }),
-                    Box::new(|v| {
-                        v.draft.lemonade.max_loaded_models =
-                            v.draft.lemonade.max_loaded_models.saturating_add(1)
-                    }),
-                ),
-            ))
-            .child(row(
-                "Default GPU runtime",
-                toggle(
-                    "settings-gpu-runtime",
-                    match self.draft.models.default_gpu_runtime {
-                        GpuRuntimePreference::Vendor => "Vendor",
-                        GpuRuntimePreference::Vulkan => "Vulkan",
-                    }
-                    .to_string(),
-                    true,
-                    Box::new(|v| {
-                        v.draft.models.default_gpu_runtime =
-                            match v.draft.models.default_gpu_runtime {
-                                GpuRuntimePreference::Vendor => GpuRuntimePreference::Vulkan,
-                                GpuRuntimePreference::Vulkan => GpuRuntimePreference::Vendor,
-                            };
-                        v.rebuild_chat_choices();
-                    }),
-                ),
-            ))
             .child(row(
                 "Standard NPU (FLM)",
                 toggle(
@@ -660,11 +626,17 @@ impl Render for SettingsView {
                     "settings-standard-gpu",
                     "settings-standard-off",
                     self.draft.embedding.standard.llamacpp_device,
-                    Rc::new(|view, device| {
-                        view.draft.embedding.standard.llamacpp_device = device
-                    }),
+                    Rc::new(|view, device| view.draft.embedding.standard.llamacpp_device = device),
                 ),
             ))
+            .children(models(SetupRole::StandardEmbedding))
+            .children(models(SetupRole::NpuEmbedding))
+            .child(
+                div()
+                    .debug_selector(|| "hq-heading".into())
+                    .text_size(theme.typography.body)
+                    .child("High-quality embeddings"),
+            )
             .child(row(
                 "High-quality lane",
                 toggle(
@@ -694,6 +666,27 @@ impl Render for SettingsView {
                     }),
                 ),
             ))
+            .children(models(SetupRole::HighQualityEmbedding))
+            .child(
+                div()
+                    .debug_selector(|| "rerank-heading".into())
+                    .text_size(theme.typography.body)
+                    .child("Reranking"),
+            )
+            .child(row(
+                "Rerank results",
+                toggle(
+                    "settings-rerank",
+                    if self.draft.chat.rerank {
+                        "Enabled"
+                    } else {
+                        "Disabled"
+                    }
+                    .to_string(),
+                    self.draft.chat.rerank,
+                    Box::new(|v| v.draft.chat.rerank = !v.draft.chat.rerank),
+                ),
+            ))
             .child(row(
                 "Reranking llama.cpp device",
                 device_picker(
@@ -703,7 +696,8 @@ impl Render for SettingsView {
                     self.draft.reranking.llamacpp_device,
                     Rc::new(|view, device| view.draft.reranking.llamacpp_device = device),
                 ),
-            ));
+            ))
+            .children(models(SetupRole::Reranking));
         let search = div()
             .flex()
             .flex_col()
@@ -772,20 +766,42 @@ impl Render for SettingsView {
                     }),
                 ),
             ));
-        let reranking = div().child(row(
-            "Reranking",
-            toggle(
-                "settings-rerank",
-                if self.draft.chat.rerank {
-                    "Enabled"
-                } else {
-                    "Disabled"
-                }
-                .to_string(),
-                self.draft.chat.rerank,
-                Box::new(|v| v.draft.chat.rerank = !v.draft.chat.rerank),
-            ),
-        ));
+        let runtime = div()
+            .flex()
+            .flex_col()
+            .gap(px(theme.metrics.space_3))
+            .child(div().text_size(theme.typography.body).child("Runtime"))
+            .child(row(
+                "Loaded models per type (managed)",
+                stepper(
+                    "settings-max-loaded-models",
+                    self.draft.lemonade.max_loaded_models.to_string(),
+                    Box::new(|v| {
+                        v.draft.lemonade.max_loaded_models =
+                            v.draft.lemonade.max_loaded_models.saturating_sub(1).max(1)
+                    }),
+                    Box::new(|v| {
+                        v.draft.lemonade.max_loaded_models =
+                            v.draft.lemonade.max_loaded_models.saturating_add(1)
+                    }),
+                ),
+            ))
+            .child(row(
+                "GPU runtime",
+                toggle(
+                    "settings-gpu-runtime",
+                    format!("{:?}", self.draft.models.default_gpu_runtime),
+                    true,
+                    Box::new(|v| {
+                        v.draft.models.default_gpu_runtime =
+                            match v.draft.models.default_gpu_runtime {
+                                GpuRuntimePreference::Vendor => GpuRuntimePreference::Vulkan,
+                                GpuRuntimePreference::Vulkan => GpuRuntimePreference::Vendor,
+                            };
+                        v.rebuild_chat_choices();
+                    }),
+                ),
+            ));
 
         let assistant = div()
             .flex()
@@ -910,6 +926,8 @@ impl Render for SettingsView {
             } else {
                 "settings-body"
             })
+            .debug_selector(|| "settings-viewport".into())
+            .pr(px(theme.metrics.space_2))
             .min_h_0()
             .flex_1()
             .flex()
@@ -950,16 +968,21 @@ impl Render for SettingsView {
                             .and_then(|control| routing::section(control, &theme)),
                         |settings, routing| settings.child(routing),
                     )
-                    .child(self.chat_profile_section(&theme, cx))
-                    .when_some(self.retrieval_status.as_ref(), |s, status| {
-                        s.child(status.clone())
+                    .when_some(self.service.as_ref(), |s, service| {
+                        s.child(service.read(cx).header(service, &theme))
                     })
-                    .child(
-                        div().debug_selector(|| "backend-setup".into()).child(
-                            Button::new("backend-setup", "Service, engines & downloads…")
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(ShowBackendSetup))),
-                        ),
-                    )
+                    .child(self.chat_profile_section(&theme, cx))
+                    .child(embedding)
+                    .when_some(self.retrieval_status.as_ref(), |s, status| {
+                        s.child(
+                            div()
+                                .text_color(theme.colors.text_muted)
+                                .child(status.clone()),
+                        )
+                    })
+                    .when_some(self.service.as_ref(), |s, service| {
+                        s.child(service.read(cx).engines(service, &theme))
+                    })
             })
             .when(self.backend && self.show_expert, |settings| {
                 settings.child(
@@ -967,8 +990,8 @@ impl Render for SettingsView {
                         .flex()
                         .flex_col()
                         .gap(px(theme.metrics.space_3))
-                        .child(embedding)
-                        .child(reranking)
+                        .flex_none()
+                        .child(runtime)
                         .child(reasoning)
                         .child(
                             div().text_color(theme.colors.warning).child(
@@ -1016,23 +1039,6 @@ impl Render for SettingsView {
                                         .storage
                                         .high_quality_embedding_dimensions
                                         .saturating_add(512)
-                                }),
-                            ),
-                        ))
-                        .child(row(
-                            "Preferred device only (Auto uses the GPU pin)",
-                            toggle(
-                                "settings-device",
-                                format!("{:?}", self.draft.chat.preferred_device),
-                                true,
-                                Box::new(|v| {
-                                    v.draft.chat.preferred_device =
-                                        match v.draft.chat.preferred_device {
-                                            ChatDevice::Auto => ChatDevice::Gpu,
-                                            ChatDevice::Gpu => ChatDevice::Npu,
-                                            ChatDevice::Npu => ChatDevice::Cpu,
-                                            ChatDevice::Cpu => ChatDevice::Auto,
-                                        }
                                 }),
                             ),
                         ))
@@ -1263,14 +1269,25 @@ impl Render for SettingsView {
                     .items_center()
                     .justify_end()
                     .gap_2()
-                    .when_some(self.status.clone(), |footer, status| {
-                        footer.child(
-                            div()
-                                .min_w_0()
-                                .text_color(theme.colors.text_muted)
-                                .child(status),
-                        )
-                    })
+                    .when_some(
+                        self.status.clone().or_else(|| {
+                            self.service
+                                .as_ref()
+                                .filter(|_| self.backend)
+                                .and_then(|s| s.read(cx).feedback())
+                        }),
+                        |footer, status| {
+                            footer.child(
+                                div()
+                                    .id("settings-feedback")
+                                    .min_w_0()
+                                    .max_h(px(theme.metrics.space_4 * 5.))
+                                    .overflow_y_scroll()
+                                    .text_color(theme.colors.text_muted)
+                                    .child(status),
+                            )
+                        },
+                    )
                     .child(
                         div()
                             .flex_none()

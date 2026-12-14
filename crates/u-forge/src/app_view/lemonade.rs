@@ -1194,7 +1194,6 @@ impl AppView {
         });
         if setup_incomplete && !self.backend_tab {
             self.select_preferences(true, cx);
-            self.setup_open = true;
         }
         if !setup_incomplete && !self.state.schema_loaded {
             self.open_world_setup(cx);

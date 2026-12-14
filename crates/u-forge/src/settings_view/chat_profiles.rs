@@ -24,7 +24,6 @@ pub(super) struct Chooser {
     catalog: Option<LemonadeServerCatalog>,
     profiles: ChatProfiles,
     refreshing: bool,
-    expanded: bool,
     // An applied pin stays in the draft even after selecting another device.
     // Revalidate *all* such pins, not just the last one clicked.
     applied: Vec<ChatProfile>,
@@ -42,7 +41,6 @@ impl Chooser {
             catalog: None,
             profiles: ChatProfiles::default(),
             refreshing: false,
-            expanded: false,
             applied: Vec::new(),
         }
     }
@@ -167,6 +165,9 @@ impl SettingsView {
         if self.chooser.refreshing {
             self.status = None;
         }
+        if let (Some(service), Some(catalog)) = (&self.service, &catalog) {
+            service.update(cx, |state, _| state.refresh_catalog(catalog));
+        }
         self.chooser.catalog = catalog;
         self.rebuild_chat_choices();
         self.chooser.refreshing = false;
@@ -281,29 +282,45 @@ impl SettingsView {
     ) -> impl IntoElement + use<> {
         let device = profile.map_or(ChatDevice::Auto, ChatProfile::device);
         let previous = pin(&self.draft.chat, &device).map(str::to_owned);
-        let mut description = String::new();
-        let action = if let Some(profile) = profile {
-            description.push_str(&format!(
-                "{} · {}",
-                routing::route_label(profile.class),
-                profile.model
-            ));
-            if let Some(old) = previous.as_ref().filter(|old| **old != profile.model) {
-                description.push_str(&format!(" (replaces {old})"));
-                "Replace pin"
-            } else {
-                "Pin model"
-            }
-        } else if let Some(old) = &previous {
-            description.push_str(&format!("Auto · clears GPU pin {old}"));
-            "Clear GPU pin"
+        let selected = self.draft.chat.preferred_device == device
+            && previous.as_deref() == profile.map(|p| p.model.as_str());
+        let description = profile.map_or_else(
+            || {
+                if previous.is_some() {
+                    "Auto · clear GPU pin".to_owned()
+                } else {
+                    "Auto".to_owned()
+                }
+            },
+            |p| format!("{} · {}", routing::route_label(p.class), p.model),
+        );
+        let action = if selected {
+            "Selected"
+        } else if previous.is_some() {
+            "Replace"
         } else {
-            description.push_str("Auto · keep CPU and NPU pins");
-            "Use Auto"
+            "Select"
         };
+        let cache = profile.and_then(|profile| {
+            let service = self.service.as_ref()?;
+            let model = crate::setup_panel::SetupChatTarget::capture(
+                self.chooser.catalog.as_ref()?,
+                &profile.model,
+            )
+            .ok()?;
+            Some(service.read(cx).cache_control(
+                service,
+                format!("cache-{id}"),
+                crate::setup_panel::CacheTarget::Chat(model),
+                true,
+                UiTheme::get(cx),
+            ))
+        });
         let profile = profile.cloned();
-        let button =
-            Button::new(id.clone(), action).on_click(cx.listener(move |view, _, _, cx| {
+        let button = Button::new(id.clone(), action)
+            .selected(selected)
+            .tooltip(description.clone())
+            .on_click(cx.listener(move |view, _, _, cx| {
                 if pin(&view.draft.chat, &device) != previous.as_deref()
                     || profile.as_ref().is_some_and(|p| {
                         view.chat_choices()
@@ -343,13 +360,121 @@ impl SettingsView {
             .items_center()
             .justify_between()
             .gap_2()
-            .child(div().min_w_0().child(description))
+            .flex_none()
+            .child(div().min_w_0().flex_1().truncate().child(description))
             .child(
                 div()
                     .flex_none()
                     .debug_selector(move || id.clone())
                     .child(button),
             )
+            .children(cache)
+    }
+
+    fn pending_models(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        use crate::setup_panel::{CacheTarget, SetupChatTarget};
+        use u_forge_core::lemonade::setup_chat_models;
+        let (Some(catalog), Some(service)) = (&self.chooser.catalog, &self.service) else {
+            return Vec::new();
+        };
+        let theme = *UiTheme::get(cx);
+        setup_chat_models(catalog)
+            .into_iter()
+            .filter(|model| {
+                !self
+                    .chooser
+                    .profiles
+                    .choices()
+                    .iter()
+                    .any(|profile| profile.model == model.id)
+            })
+            .filter_map(|model| {
+                let target = SetupChatTarget::capture(catalog, &model.id).ok()?;
+                let id = model.id.clone();
+                let selected = self.draft.chat.active_device_config().model.as_ref() == Some(&id);
+                let select = format!("select-{id}");
+                let cache = service.read(cx).cache_control(
+                    service,
+                    format!("cache-{id}"),
+                    CacheTarget::Chat(target.clone()),
+                    model.downloaded,
+                    &theme,
+                );
+                let label = if model.downloaded {
+                    "Check engine"
+                } else {
+                    &model.recipe
+                };
+                let tip = format!("{} · {label}", model.id);
+                Some(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .truncate()
+                                .text_color(if model.downloaded {
+                                    theme.colors.text
+                                } else {
+                                    theme.colors.text_muted
+                                })
+                                .child(tip.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .debug_selector({
+                                    let select = select.clone();
+                                    move || select.clone()
+                                })
+                                .child(
+                                    Button::new(
+                                        select,
+                                        if selected { "Selected" } else { "Select" },
+                                    )
+                                    .selected(selected)
+                                    .tooltip(tip)
+                                    .on_click(cx.listener(
+                                        move |view, _, _, cx| {
+                                            if !view.chooser.catalog.as_ref().is_some_and(
+                                                |catalog| target.validate(catalog).is_ok(),
+                                            ) {
+                                                view.set_error(
+                                                    "Registration changed. Recheck models.".into(),
+                                                    cx,
+                                                );
+                                                return;
+                                            }
+                                            let device = match target.recipe.as_str() {
+                                                "flm" => ChatDevice::Npu,
+                                                "llamacpp"
+                                                    if view.draft.chat.preferred_device
+                                                        == ChatDevice::Cpu
+                                                        || view.draft.chat.mode().defers_gpu() =>
+                                                {
+                                                    ChatDevice::Cpu
+                                                }
+                                                _ => ChatDevice::Gpu,
+                                            };
+                                            view.chooser.untrack(device.clone());
+                                            view.draft.chat.preferred_device = device;
+                                            view.draft.chat.active_device_config_mut().model =
+                                                Some(id.clone());
+                                            view.sync_pin_fields(cx);
+                                            view.mark_dirty(cx);
+                                        },
+                                    )),
+                                ),
+                        )
+                        .child(cache)
+                        .into_any_element(),
+                )
+            })
+            .collect()
     }
 
     pub(super) fn chat_profile_section(
@@ -365,7 +490,7 @@ impl SettingsView {
             if self.chooser.refreshing {
                 "Refreshing…"
             } else {
-                "Refresh choices"
+                "Refresh"
             },
         )
         .disabled(self.chooser.refreshing)
@@ -405,11 +530,7 @@ impl SettingsView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(
-                        div()
-                            .text_size(theme.typography.body)
-                            .child("Chat, indexing and search"),
-                    )
+                    .child(div().text_size(theme.typography.body).child("Chat"))
                     .child(
                         div()
                             .debug_selector(|| "refresh-chat-profiles".into())
@@ -461,8 +582,25 @@ impl SettingsView {
             )
             .child(
                 div()
-                    .text_color(theme.colors.text_muted)
-                    .child("Save to switch after the current turn and batch. Model loading is checked on send."),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child("Preferred device")
+                    .child(
+                        div().debug_selector(|| "chat-device".into()).child(
+                            Button::new("chat-device", format!("{:?}", chat.preferred_device))
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.draft.chat.preferred_device =
+                                        match view.draft.chat.preferred_device {
+                                            ChatDevice::Auto => ChatDevice::Gpu,
+                                            ChatDevice::Gpu => ChatDevice::Npu,
+                                            ChatDevice::Npu => ChatDevice::Cpu,
+                                            ChatDevice::Cpu => ChatDevice::Auto,
+                                        };
+                                    view.mark_dirty(cx);
+                                })),
+                        ),
+                    ),
             );
         let mode = chat.mode();
         {
@@ -473,43 +611,27 @@ impl SettingsView {
             );
             section = section.child(format!("Preview: {route}. {}", selection.reason));
         }
-        if profiles.choices().is_empty() {
-            section =
-                section.child("No confirmed models. Recheck installed engines and downloads.");
-        } else {
-            const VISIBLE: usize = 3;
-            let count = if self.chooser.expanded {
-                usize::MAX
-            } else {
-                VISIBLE
-            };
-            for (index, profile) in profiles.choices().iter().take(count).enumerate() {
-                section = section.child(self.choice_row(
-                    format!("chat-model-{index}"),
-                    Some(profile),
-                    cx,
-                ));
-            }
-            if profiles.choices().len() > VISIBLE {
-                section = section.child(
-                    div().debug_selector(|| "chat-exact".into()).child(
-                        Button::new(
-                            "chat-exact",
-                            if self.chooser.expanded {
-                                "Fewer models"
-                            } else {
-                                "All models"
-                            },
-                        )
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            view.chooser.expanded = !view.chooser.expanded;
-                            cx.notify();
-                        })),
-                    ),
-                );
-            }
+        let pending = self.pending_models(cx);
+        let mut list = div()
+            .id("chat-inventory")
+            .debug_selector(|| "chat-inventory".into())
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(theme.metrics.space_1))
+            .max_h(theme.metrics.control_height * 6.)
+            .overflow_y_scroll();
+        for (index, profile) in profiles.choices().iter().enumerate() {
+            list = list.child(self.choice_row(format!("chat-model-{index}"), Some(profile), cx));
         }
-        section = section.child(self.choice_row("chat-auto".into(), None, cx));
+        if pending.is_empty() && profiles.choices().is_empty() {
+            section = section.child("No models reported. Check engines and recheck Lemonade.");
+        }
+        section = section.child(list.children(pending)).child(self.choice_row(
+            "chat-auto".into(),
+            None,
+            cx,
+        ));
         if !self.chooser.matches_saved(chat) || !self.chooser.applied.is_empty() {
             section = section.child(Button::new("undo-chat", "Undo profile changes").on_click(
                 cx.listener(|view, _, _, cx| {

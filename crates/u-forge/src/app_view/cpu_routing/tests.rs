@@ -127,7 +127,6 @@ fn no_legacy(view: &AppView) {
     assert!(view.state.embedded_lemonade.is_none());
     assert!(view.state.inference_queue.is_none());
     assert!(view.state.hq_queue.is_none());
-    assert!(!view.setup_open);
 }
 
 #[gpui::test]
@@ -168,6 +167,7 @@ fn opted_profile_rejects_external_without_even_discovering_it(cx: &mut TestAppCo
         })
     });
     cx.run_until_parked();
+    assert!(cx.debug_bounds("backend-service").is_none());
     assert!(cx.debug_bounds("settings-inference-routing").is_none());
     let panel = view.read_with(cx, |view, _| view.search_panel.clone());
     panel.update(cx, |panel, cx| panel.submit_test_query("tidebeacon", cx));
