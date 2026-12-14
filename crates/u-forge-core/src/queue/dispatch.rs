@@ -30,6 +30,7 @@ impl crate::config::BackgroundIndexing {
     fn batch_size(self) -> usize {
         match self {
             Self::Throughput => BULK_BATCH_SIZE,
+            Self::Balanced => 16,
             Self::Responsive => 8,
         }
     }

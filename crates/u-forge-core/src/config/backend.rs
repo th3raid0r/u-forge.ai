@@ -157,6 +157,7 @@ pub enum AutoChat {
 pub enum BackgroundIndexing {
     #[default]
     Throughput,
+    Balanced,
     Responsive,
 }
 
