@@ -1,8 +1,9 @@
 SHELL := /usr/bin/env bash
 
 CARGO ?= cargo
-TEST_THREADS ?= $(shell nproc)
-WORKSPACE_TESTS := $(CARGO) test --workspace --config 'target."cfg(all())".runner = ["bash", "$(CURDIR)/scripts/test-lanes.sh"]' -- --test-threads=$(TEST_THREADS)
+WORKSPACE_TESTS = $(CARGO) test --workspace \
+	--config 'target."cfg(all())".runner = ["bash", "$(CURDIR)/scripts/test-lanes.sh"]' \
+	-- --test-threads=$(TEST_THREADS)
 FABRIC_CONFIG ?= benchmarks/inference-fabric-cpu.toml
 CARGO_CLIPPY_FLAGS := --workspace --no-deps
 CI_LEMONADE_TEST_FILTERS := \
@@ -43,14 +44,19 @@ else \
 	exit 1; \
 fi
 endef
+# Each extra lane repeats the entire binary count as run or filtered tests.
 define run_tests
 @printf '%s\n' '$(1): starting'
 @log_file="$$(mktemp)"; \
 trap 'rm -f "$$log_file"' EXIT; \
 if $(2) >"$$log_file" 2>&1; then \
-	awk '/^test result:/ { \
+	awk '/^test lanes:/ { extra = ($$3>0) + ($$5>0) + ($$7>0) - 1 } \
+	/^test result:/ { \
 		suites++; passed += $$4; failed += $$6; ignored += $$8; \
-		measured += $$10; filtered += $$12 \
+		measured += $$10; filtered += $$12; \
+		if (extra > 0) { \
+			filtered -= $$4 + $$6 + $$8 + $$10 + $$12; suites--; extra-- \
+		} \
 	} END { \
 		printf "$(1): %d passed; %d failed; %d ignored; %d measured; %d filtered out across %d suites\n", \
 			passed, failed, ignored, measured, filtered, suites \
@@ -129,11 +135,12 @@ test-canvas:
 	$(call run_tests,graph viewport and snapshots,$(CI_OFFLINE_ENV) $(CARGO) test --locked --offline -p u-forge-graph-view --lib)
 	$(call run_tests,desktop graph canvas,$(CI_OFFLINE_ENV) $(CARGO) test --locked --offline -p u-forge --lib graph_canvas::)
 
+test-ci _test-with-embedded-lemonade: TEST_THREADS ?= $(shell nproc)
 test-ci:
 	$(call run_tests,workspace,$(CI_OFFLINE_ENV) $(WORKSPACE_TESTS) $(CI_LEMONADE_TEST_FILTERS))
 
 # Keep focused shared-fixture targets serial by default.
-test-backend-settings test-native-cpu-turn-seam test-isolated-retirement: TEST_THREADS = 1
+test-backend-settings test-native-cpu-turn-seam test-isolated-retirement: TEST_THREADS ?= 1
 .PHONY: test-backend-settings
 test-backend-settings:
 	$(call run_tests,backend settings,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge --lib -- $(if $(TEST_FILTER),$(TEST_FILTER),settings_view:: setup_panel:: startup_tests:: app_view::lemonade::provisioning:: app_view::cpu_routing::tests::opted_profile) --test-threads=$(TEST_THREADS))

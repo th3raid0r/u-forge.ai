@@ -67,11 +67,18 @@ make test
 ```
 
 `make test` builds the workspace, provisions one checksum-pinned embedded
-Lemonade server for the complete serial suite, and tears down the owned process
-tree afterward. It requires x86_64 GNU/Linux and
-either network access or a cached copy of the pinned runtime. Keep the default
-serial execution for the shared runtime; a focused Cargo test does not replace
-this full gate after substantial code changes.
+Lemonade server for the entire suite, and tears down the owned process tree
+afterward. It requires x86_64 GNU/Linux and either network access or a cached
+copy of the pinned runtime. A focused Cargo test does not replace this gate.
+
+Both workspace targets (`make test` and `make test-ci`) use Cargo's target
+runner to split each selected test binary. Live inference always runs one
+test at a time. Independent offline tests run concurrently (default: `nproc`),
+alongside a separate serial process for shared offline fixtures. Only live
+tests get the owned connection. Cargo still runs doctests and builds each
+harness once. Use `TEST_THREADS=8` to limit offline workers, `TEST_THREADS=1`
+to run each binary unsplit and serially, or `V=1` for full output (split
+offline logs print when the binary finishes).
 
 ### Owned speech tests
 
