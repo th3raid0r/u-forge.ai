@@ -166,6 +166,69 @@ fn vector_sink_rejects_superseded_generated_rows_without_blocking_authored_text(
 }
 
 #[test]
+fn expanded_paths_defer_until_offline_replay() -> Result<()> {
+    let root = tempdir()?;
+    let graph = crate::KnowledgeGraph::new(root.path())?;
+    let mut node = ObjectBuilder::location("Harbor".into()).build();
+    node.properties = serde_json::json!({"rolls":vec![0; 7000], "signal":"Tailmoon"});
+    assert!(node.properties.to_string().len() < 16384);
+    graph.storage.upsert_node(node)?;
+    assert!(graph.refresh_search_after_save()?.is_none());
+    assert!(graph.search_pending()?);
+    assert!(graph.search_chunks_fts("Tailmoon", 2)?.is_empty());
+    assert!(graph.refresh_search(&CancellationToken::new())? > 1);
+    assert!(!graph.search_pending()?);
+    assert_eq!(graph.search_chunks_fts("Tailmoon", 2)?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn save_budget_is_shared_across_both_endpoint_documents() -> Result<()> {
+    let root = tempdir()?;
+    let graph = crate::KnowledgeGraph::new(root.path())?;
+    let a = ObjectBuilder::location("Harbor".into()).build();
+    let b = ObjectBuilder::location("Tower".into()).build();
+    let mut link = crate::Edge::new(a.id, b.id, crate::EdgeType::new("guards"));
+    for i in 0..80 {
+        link.metadata.insert(format!("key{i}"), "Tailmoon".into());
+    }
+    let size = a
+        .search_document(link.evidence(&a.name, &b.name).collect())
+        .text
+        .len();
+    assert!((8193..16384).contains(&size));
+    graph.storage.upsert_nodes(&[a, b])?;
+    graph.storage.upsert_edge(link)?;
+    assert!(graph.refresh_search_after_save()?.is_none());
+    assert!(graph.search_pending()?);
+    assert!(graph.search_chunks_fts("Tailmoon", 2)?.is_empty());
+    graph.refresh_search(&CancellationToken::new())?;
+    assert!(!graph.search_pending()?);
+    assert_eq!(graph.search_chunks_fts("Tailmoon", 2)?.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn relationship_metadata_defers_until_offline_replay() -> Result<()> {
+    let root = tempdir()?;
+    let graph = crate::KnowledgeGraph::new(root.path())?;
+    let a = ObjectBuilder::location("Harbor".into()).build();
+    let b = ObjectBuilder::location("Tower".into()).build();
+    let link = crate::Edge::new(a.id, b.id, crate::EdgeType::new("guards"))
+        .with_metadata("note".into(), format!("{} Tailmoon", "word ".repeat(4000)));
+    graph.storage.upsert_nodes(&[a, b])?;
+    assert!(graph.refresh_search_after_save()?.is_some());
+    graph.storage.upsert_edge(link)?;
+    assert!(graph.refresh_search_after_save()?.is_none());
+    assert!(graph.search_pending()?);
+    assert!(graph.search_chunks_fts("Tailmoon", 2)?.is_empty());
+    assert!(graph.refresh_search(&CancellationToken::new())? > 2);
+    assert!(!graph.search_pending()?);
+    assert_eq!(graph.search_chunks_fts("Tailmoon", 2)?.len(), 2);
+    Ok(())
+}
+
+#[test]
 fn legacy_projection_upgrade_is_offline_and_unknown_revisions_block_publication() -> Result<()> {
     let root = tempdir()?;
     let graph = crate::KnowledgeGraph::new(root.path())?;

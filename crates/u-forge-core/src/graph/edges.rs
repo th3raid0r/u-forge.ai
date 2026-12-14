@@ -30,7 +30,8 @@ impl KnowledgeGraphStorage {
     pub(super) fn edge_lines_on(
         conn: &rusqlite::Connection,
         id: ObjectId,
-    ) -> Result<Vec<crate::types::EvidenceField>> {
+        mut remaining: usize,
+    ) -> Result<Option<Vec<crate::types::EvidenceField>>> {
         let mut stmt = conn.prepare_cached(
             "SELECT e.source_id, e.target_id, e.edge_type, e.weight, e.metadata, e.created_at,
                     src.name, dst.name FROM edges e
@@ -47,9 +48,17 @@ impl KnowledgeGraphStorage {
         let mut fields = Vec::new();
         for row in rows {
             let (edge, from, to) = row?;
-            fields.extend(edge.into_edge()?.evidence(&from, &to));
+            // Each metadata key repeats the complete directed path. Stop
+            // expanding before collecting and sorting an oversized edge.
+            for (path, value) in edge.into_edge()?.evidence(&from, &to) {
+                let Some(left) = remaining.checked_sub(path.len() + value.len() + 3) else {
+                    return Ok(None);
+                };
+                remaining = left;
+                fields.push((path, value));
+            }
         }
-        Ok(fields)
+        Ok(Some(fields))
     }
 
     /// Atomically insert or update a batch of edges.

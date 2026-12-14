@@ -127,6 +127,10 @@ impl crate::types::SearchDocument {
 
 impl ProjectionSource {
     pub(super) fn read(conn: &Connection, node: ObjectId) -> Result<Option<Self>> {
+        Self::read_bounded(conn, node, usize::MAX)
+    }
+
+    fn read_bounded(conn: &Connection, node: ObjectId, limit: usize) -> Result<Option<Self>> {
         ensure!(
             !needs_upgrade(conn)?,
             "Refresh offline search before rechunking legacy projections"
@@ -134,14 +138,19 @@ impl ProjectionSource {
         let Some(meta) = KnowledgeGraphStorage::get_node_on(conn, node)? else {
             return Ok(None);
         };
-        let edges = KnowledgeGraphStorage::edge_lines_on(conn, node)?;
+        let Some(edges) = KnowledgeGraphStorage::edge_lines_on(conn, node, limit)? else {
+            return Ok(None);
+        };
+        let Some(document) = meta.bounded_search_document(edges, limit) else {
+            return Ok(None);
+        };
         let ticket = conn
             .prepare_cached("SELECT ticket FROM pending_import_index WHERE object_id = ?1")?
             .query_row([node.to_string()], |r| r.get(0))
             .optional()?;
         Ok(Some(Self {
             node,
-            document: meta.search_document(edges),
+            document,
             created_at: meta.created_at,
             updated_at: meta.updated_at,
             chunks: KnowledgeGraphStorage::chunk_rows_for_node_on(conn, node)?,
@@ -304,31 +313,63 @@ impl crate::KnowledgeGraph {
             return Ok(None);
         }
         let ids = self.storage.pending_page("", INLINE + 1)?;
-        if ids.len() > INLINE || self.storage.has_large_document(&ids)? {
+        if ids.len() > INLINE {
             return Ok(None);
         }
-        self.storage.project_page(&ids, token)?;
+        let Some(sources) = self.storage.inline_sources(&ids, token)? else {
+            return Ok(None);
+        };
+        let mut plans = Vec::with_capacity(sources.len());
+        for source in sources {
+            token.check_cancelled()?;
+            plans.push(source.plan(ChunkType::Imported)?);
+        }
+        if !plans.is_empty() {
+            self.storage.publish_pending(&plans, token)?;
+        }
         Ok(self.storage.pending_page("", 1)?.is_empty().then_some(ids))
     }
 }
 
 impl KnowledgeGraphStorage {
-    // A property-only edit or a single link can still touch a hub. Probe
-    // indexed adjacency with a cutoff rather than loading the entire star.
-    fn has_large_document(&self, ids: &[ObjectId]) -> Result<bool> {
-        let conn = self.conn.lock();
-        let mut large = conn.prepare_cached(
+    // Probe raw inputs and snapshot the exact documents in the same read
+    // transaction. No tokenization until the entire page fits the Save budget.
+    fn inline_sources(
+        &self,
+        ids: &[ObjectId],
+        token: &CancellationToken,
+    ) -> Result<Option<Vec<ProjectionSource>>> {
+        const INLINE_BYTES: usize = 16 * 1024;
+        let mut remaining = INLINE_BYTES;
+        let mut sources = Vec::with_capacity(ids.len());
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        let mut large = tx.prepare_cached(
             "SELECT 1 FROM nodes WHERE id = ?1 AND (
-                length(CAST(properties AS BLOB)) > 16384 OR
+                length(CAST(properties AS BLOB)) + length(CAST(name AS BLOB)) +
+                length(CAST(object_type AS BLOB)) > ?2 OR
                 EXISTS (SELECT 1 FROM edges WHERE source_id = ?1 OR target_id = ?1
-                        LIMIT 1 OFFSET 32))",
+                        LIMIT 1 OFFSET 32) OR
+                EXISTS (SELECT 1 FROM edges e JOIN nodes src ON src.id = e.source_id
+                        JOIN nodes dst ON dst.id = e.target_id
+                        WHERE (e.source_id = ?1 OR e.target_id = ?1) AND
+                        length(CAST(e.metadata AS BLOB)) + length(CAST(e.edge_type AS BLOB)) +
+                        length(CAST(src.name AS BLOB)) + length(CAST(dst.name AS BLOB)) > ?2))",
         )?;
-        for id in ids {
-            if large.exists([id.to_string()])? {
-                return Ok(true);
+        for &id in ids {
+            token.check_cancelled()?;
+            if large.exists(params![id.to_string(), remaining as i64])? {
+                return Ok(None);
+            }
+            let Some(source) = ProjectionSource::read_bounded(&tx, id, remaining)? else {
+                return Ok(None);
+            };
+            if source.ticket.is_some() {
+                remaining -= source.document.text.len();
+                sources.push(source);
             }
         }
-        Ok(false)
+        Ok(Some(sources))
     }
 
     fn pending_page(&self, after: &str, limit: usize) -> Result<Vec<ObjectId>> {
