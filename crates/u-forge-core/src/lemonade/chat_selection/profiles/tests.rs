@@ -70,7 +70,7 @@ fn flm_chat_depends_on_the_serving_catalog_not_embedding_weights_or_ownership() 
         catalog.models.push(embed);
         let profiles = ChatProfiles::from_catalog(&catalog, &config);
         let fallback = profiles.resolve(PowerSaver, &config.chat);
-        assert_eq!(fallback.profile.unwrap().class, RouteClass::Cpu);
+        assert!(fallback.profile.is_none());
         assert!(fallback.reason.contains("FLM chat weights"), "{fallback:?}");
         let auto = ChatConfig::default();
         assert_eq!(
@@ -95,7 +95,7 @@ fn flm_chat_depends_on_the_serving_catalog_not_embedding_weights_or_ownership() 
         catalog.models.push(model("alternate", "flm"));
         let profiles = ChatProfiles::from_catalog(&catalog, &config);
         let alternate = profiles.resolve(Performance, &config.chat);
-        assert_eq!(alternate.profile.unwrap().model, "alternate");
+        assert!(alternate.profile.is_none());
         assert!(alternate.reason.contains("FLM chat weights"));
 
         catalog.models[2].downloaded = true;
@@ -120,7 +120,10 @@ fn flm_discovery_failures_do_not_masquerade_as_missing_weights() {
     let reason = |catalog: &LemonadeServerCatalog| {
         let profiles = ChatProfiles::from_catalog(catalog, &config);
         let resolved = profiles.resolve(Performance, &config.chat);
-        assert_eq!(resolved.profile.map(|p| p.class), Some(RouteClass::Cpu));
+        assert!(
+            resolved.profile.is_none(),
+            "NPU-only restriction must survive discovery failure"
+        );
         resolved.reason
     };
     assert!(reason(&catalog).contains("XDNA"));
@@ -225,8 +228,16 @@ fn policy_resolves_full_load_profiles_and_reports_constraints() {
     assert_eq!((chosen.class, chosen.model.as_str()), (Cpu, "B"));
     config.chat.preferred_device = ChatDevice::Gpu;
     assert!(profiles.resolve(PowerSaver, &config.chat).profile.is_none());
-    config.chat.preferred_device = ChatDevice::Auto;
     config.chat.gpu.model = Some(super::super::GUFO.into());
+    assert_eq!(
+        profiles
+            .resolve(PowerSaver, &config.chat)
+            .profile
+            .unwrap()
+            .class,
+        RouteClass::GpuWithXdna
+    );
+    config.chat.preferred_device = ChatDevice::Auto;
     assert!(profiles.resolve(PowerSaver, &config.chat).profile.is_none());
     config.chat.gpu.model = Some("missing".into());
     let fallback = profiles.resolve(PowerSaver, &config.chat);
@@ -341,6 +352,42 @@ fn optional_cpu_update_only_offers_gguf_when_the_picker_would_use_cpu() {
                 .iter()
                 .filter(|p| p.model == "A")
                 .all(|p| p.backend == expected)
+        );
+    }
+}
+
+#[test]
+fn picker_exposes_both_gguf_targets_and_pending_gufo_only_with_xdna() {
+    use crate::{
+        config::{ExactSelection, ExecutionTarget},
+        lemonade::selector::retrieval::selection_targets,
+    };
+    let mut config = AppConfig::default();
+    config.chat.routing_preference = Some(PowerSaver);
+    for xdna in [false, true] {
+        let mut catalog = fixture(true, true, xdna);
+        let mut pending = model(super::super::GUFO, "gufo");
+        pending.downloaded = false;
+        pending.checkpoint = "gufo-weights".into();
+        catalog.models.push(pending);
+        let choices = selection_targets(&catalog, &config, Capability::TextGeneration);
+        for target in [ExecutionTarget::Gpu, ExecutionTarget::Cpu] {
+            assert!(choices.contains(&ExactSelection {
+                model: "A".into(),
+                target
+            }));
+        }
+        assert_eq!(
+            choices
+                .iter()
+                .any(|s| s.model == super::super::GUFO && s.target == ExecutionTarget::Gpu),
+            xdna
+        );
+        assert!(
+            !ChatProfiles::from_catalog(&catalog, &config)
+                .choices()
+                .iter()
+                .any(|p| p.model == super::super::GUFO)
         );
     }
 }

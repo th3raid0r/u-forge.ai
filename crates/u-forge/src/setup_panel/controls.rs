@@ -101,9 +101,8 @@ impl SetupPanel {
             let mode = config.chat.mode();
             let reason = match role {
                 SetupRole::HighQualityEmbedding if self.high_quality_embedding => {
-                    embedding_eligibility(
-                        mode,
-                        &config.embedding.high_quality,
+                    configured_embedding_eligibility(
+                        config,
                         EmbeddingTarget::HighQuality,
                         Some(self.ownership),
                     )

@@ -4,7 +4,7 @@ use super::*;
 use crate::setup_panel::CacheTarget;
 use u_forge_core::{
     config::{BackendProfile, ExactSelection, ExecutionTarget},
-    lemonade::{Capability, initial_setup_components},
+    lemonade::{Capability, initial_setup_components, selector::retrieval::selection_targets},
 };
 
 #[derive(Clone, PartialEq, Eq)]
@@ -51,7 +51,7 @@ pub(super) fn rows(
         Capability::Embedding,
         Capability::Reranking,
     ] {
-        for choice in targets::selection_targets(catalog, config, capability) {
+        for choice in selection_targets(catalog, config, capability) {
             let role = match capability {
                 Capability::TextGeneration => SetupRole::Chat,
                 Capability::Reranking => SetupRole::Reranking,

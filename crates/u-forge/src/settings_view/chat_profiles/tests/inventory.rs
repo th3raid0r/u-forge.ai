@@ -489,6 +489,80 @@ fn edit_both_profiles_save_once_reopen_and_change_only_inactive(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn saver_gpu_save_dispatches_cached_target_and_inactive_edit_does_not_reload(
+    cx: &mut TestAppContext,
+) {
+    use u_forge_core::{config::ExecutionTarget, lemonade::LemonadeOwnership};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    std::fs::write(&path, "[lemonade]\nhardware_profile_initialized=true\n[chat]\nrouting_preference='power_saver'\nrerank=false\n[embedding]\nhigh_quality_embedding=false\n[embedding.standard]\nnpu_enabled=false\nllamacpp_device='disabled'\n").unwrap();
+    let server = cpu_gpu_server();
+    let turns = server.hold_turns();
+    server.respond("/v1/models", Some(json!({"data":[
+        {"id":"Chat-GGUF","recipe":"llamacpp","labels":["chat"],"checkpoint":"Chat-GGUF","downloaded":true}
+    ]})));
+    let (app, _, cx) = open_with_connection(
+        cx,
+        server.connection_with_ownership(LemonadeOwnership::Embedded),
+        &path,
+    );
+    let (panel, rt) = app.read_with(cx, |a, _| (a.chat_panel.clone(), a.state.tokio_rt.clone()));
+    let route =
+        |cx: &mut VisualTestContext| panel.read_with(cx, |p, _| p.selected_chat_route().unwrap());
+    assert_eq!(route(cx), "CPU · Chat-GGUF");
+    press(cx, "chat-model-0");
+    assert!(cx.debug_bounds("chat-power-warning").is_some());
+    click(cx, "settings-save");
+    let saved = AppConfig::load(&path).unwrap().backend_profiles();
+    assert_eq!(saved.active, PowerSaver);
+    assert_eq!(
+        saved.power_saver.chat.selection().unwrap().target,
+        ExecutionTarget::Gpu
+    );
+    assert_eq!(route(cx), "GPU · Chat-GGUF");
+
+    // Managed sends queue for discovery. Join the producer before the
+    // deterministic GPUI dispatcher polls its completion observer.
+    let _observer = app.update(cx, |_, cx| {
+        cx.observe(&panel, move |_, panel, cx| {
+            if let Some(task) = panel.read(cx).test_completion() {
+                let turn = turns
+                    .recv_timeout(std::time::Duration::from_secs(3))
+                    .unwrap();
+                assert_eq!(turn.request["model"], "Chat-GGUF");
+                turn.reply.send(done("Chat-GGUF")).unwrap();
+                rt.block_on(task).unwrap();
+            }
+        })
+    });
+    let dispatch = |cx: &mut VisualTestContext| {
+        panel.update(cx, |p, cx| p.queue_startup_turn(cx));
+        cx.run_until_parked();
+        assert_eq!(server.loaded_options()["llamacpp_backend"], "cuda");
+    };
+    dispatch(cx);
+    let loads = server.request_count("/v1/load");
+    assert!(loads > 0);
+    let discoveries = server.request_count("/v1/models?show_all=true");
+    press(cx, "policy-performance");
+    press(cx, "chat-model-1");
+    press(cx, "policy-saver");
+    click(cx, "settings-save");
+    let edited = AppConfig::load(&path).unwrap().backend_profiles();
+    assert_ne!(saved.performance, edited.performance);
+    assert_eq!(saved.power_saver, edited.power_saver);
+    assert_eq!(route(cx), "GPU · Chat-GGUF");
+    assert_eq!(
+        server.request_count("/v1/models?show_all=true"),
+        discoveries
+    );
+    dispatch(cx);
+    assert_eq!(server.request_count("/v1/load"), loads);
+    assert_eq!(server.request_count("/v1/chat/completions"), 2);
+    assert!(server.pulls().is_empty());
+}
+
+#[gpui::test]
 fn saver_gpu_then_auto_reopens_with_cpu_retrieval(cx: &mut TestAppContext) {
     use u_forge_core::lemonade::selector::retrieval::RetrievalPlan;
     let dir = tempfile::tempdir().unwrap();

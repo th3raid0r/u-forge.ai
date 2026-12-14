@@ -7,14 +7,11 @@ type Registration = (String, String, String, Option<String>);
 #[derive(Clone, PartialEq)]
 pub(in crate::app_view) struct Routes {
     chat: Option<ChatProfile>,
+    acquiring: Option<ChatProfile>,
     retrieval: [Option<Registration>; 3],
 }
 
 impl Routes {
-    pub(super) fn chat_changed(&self, chat: &LemonadeChatActivation) -> bool {
-        self.chat.is_some() && self.chat != chat.profile
-    }
-
     pub(super) fn retain_active(&mut self, standard: bool, hq: bool, rerank: bool) {
         for (route, active) in self.retrieval.iter_mut().zip([standard, hq, rerank]) {
             if !active {
@@ -26,6 +23,7 @@ impl Routes {
     pub(super) fn new(chat: &LemonadeChatActivation, plan: &RetrievalPlan) -> Self {
         Self {
             chat: chat.profile.clone(),
+            acquiring: chat.acquiring.clone(),
             retrieval: [&plan.standard, &plan.hq, &plan.rerank].map(|route| {
                 route.as_ref().ok().map(|m| {
                     (

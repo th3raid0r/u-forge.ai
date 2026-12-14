@@ -146,15 +146,31 @@ fn gpu_hq_requires_exact_qwen_registration_and_space() {
     row.id = id.into();
     row.checkpoint = checkpoint.into();
     catalog.models.push(row);
+    config.embedding.standard.llamacpp_device = LlamaCppDevice::Cpu;
+    config.chat.routing_preference = Some(PowerSaver);
+    config.selections.high_quality = Some(ExactSelection {
+        model: id.into(),
+        target: ExecutionTarget::Gpu,
+    });
     let plan = RetrievalPlan::for_startup(&catalog, &config, &graph).unwrap();
     let model = plan.hq.as_ref().unwrap();
     assert_eq!(model.model_id, id);
     assert_eq!(model.backend.as_deref(), Some("vulkan"));
+    plan.confirm_embedding(
+        &graph,
+        EmbeddingTarget::HighQuality,
+        Some(&EmbeddingSpace::hq_qwen()),
+    )
+    .unwrap();
     let wrong = EmbeddingSpace::fixture(id, 4096);
     assert_eq!(
         plan.confirm_embedding(&graph, EmbeddingTarget::HighQuality, Some(&wrong)),
         Err(Skip::Incompatible)
     );
+    let mut disabled = config.clone();
+    disabled.embedding.standard.llamacpp_device = LlamaCppDevice::Disabled;
+    disabled.embedding.standard.npu_enabled = false;
+    assert!(configured_backend(&catalog, &disabled, Some(EmbeddingTarget::HighQuality)).is_none());
     for change in 0..5 {
         let mut catalog = catalog.clone();
         let row = catalog.models.last_mut().unwrap();
@@ -170,6 +186,75 @@ fn gpu_hq_requires_exact_qwen_registration_and_space() {
                 .unwrap()
                 .hq
                 .is_err()
+        );
+    }
+}
+
+#[test]
+fn exact_saver_routes_survive_confirmation_without_authorizing_other_targets() {
+    use ExecutionTarget::{Cpu, Gpu};
+    let tmp = tempfile::tempdir().unwrap();
+    let graph = KnowledgeGraph::new(tmp.path()).unwrap();
+    let (mut catalog, mut config) = fixture();
+    let gemma = "ggml-org/embeddinggemma-300M-GGUF";
+    catalog.models[2].id = gemma.into();
+    catalog.models[2].checkpoint = format!("{gemma}:Q8_0");
+    catalog.models[5].checkpoint = "rank:Q8_0".into();
+    let mut alternate = catalog.models[5].clone();
+    alternate.id = "preferred".into();
+    catalog.models.insert(0, alternate);
+    config.chat.routing_preference = Some(PowerSaver);
+    config.models.reranker_model_preferences = vec!["preferred".into()];
+    config.reranking.llamacpp_device = LlamaCppDevice::Cpu;
+    config.embedding.standard.llamacpp_device = LlamaCppDevice::Cpu;
+    let choice = |model: &str, target| ExactSelection {
+        model: model.into(),
+        target,
+    };
+    for (target, backend) in [(Gpu, "vulkan"), (Cpu, "cpu")] {
+        config.selections.standard = Some(choice(gemma, target));
+        config.selections.reranking = Some(choice("rank", target));
+        let plan = RetrievalPlan::for_startup(&catalog, &config, &graph).unwrap();
+        let model = plan.standard.as_ref().unwrap();
+        assert_eq!(model.backend.as_deref(), Some(backend));
+        assert_eq!(model.model_id, gemma);
+        let rank = plan.rerank.as_ref().unwrap();
+        assert_eq!(rank.backend.as_deref(), Some(backend));
+        assert_eq!(rank.model_id, "rank");
+        plan.confirm_embedding(
+            &graph,
+            EmbeddingTarget::Standard,
+            Some(&EmbeddingSpace::standard_gemma()),
+        )
+        .unwrap();
+        assert_eq!(plan.hq.unwrap_err(), Skip::DeferredGpu);
+    }
+    for change in 0..5 {
+        let mut catalog = catalog.clone();
+        let mut config = config.clone();
+        match change {
+            0 => catalog.models.retain(|m| m.id != gemma && m.id != "rank"),
+            1 => catalog.models.iter_mut().for_each(|m| m.downloaded = false),
+            2 => catalog.backends.retain(|b| b.backend != "cpu"),
+            3 => {
+                config.embedding.standard.llamacpp_device = LlamaCppDevice::Disabled;
+                config.chat.rerank = false;
+            }
+            _ => catalog
+                .diagnostics
+                .blocked_acquisitions
+                .extend([gemma.into(), "rank".into()]),
+        }
+        let plan = RetrievalPlan::for_startup(&catalog, &config, &graph).unwrap();
+        assert!(plan.standard.is_err() && plan.rerank.is_err());
+        let choices = selection_targets(&catalog, &config, Capability::Embedding);
+        assert_eq!(
+            choices.contains(&choice(gemma, Cpu)),
+            matches!(change, 1 | 3)
+        );
+        assert_eq!(
+            choices.contains(&choice(gemma, Gpu)),
+            matches!(change, 1..=3)
         );
     }
 }

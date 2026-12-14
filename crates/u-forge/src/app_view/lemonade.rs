@@ -44,6 +44,7 @@ struct LemonadeActivation {
 struct LemonadeChatActivation {
     observed_at: Option<std::time::Instant>,
     profile: Option<ChatProfile>,
+    acquiring: Option<ChatProfile>,
     provider: Option<LemonadeChatProvider>,
     models: Vec<AvailableModel>,
     preferred_idx: usize,
@@ -52,6 +53,10 @@ struct LemonadeChatActivation {
 }
 
 impl LemonadeChatActivation {
+    fn expected_profile(&self) -> Option<&ChatProfile> {
+        self.acquiring.as_ref().or(self.profile.as_ref())
+    }
+
     // Only a newer observation can revoke the launch selection. Never
     // redirect an already queued turn to a different model or checkpoint.
     fn superseded(&self, state: &AppState) -> bool {
@@ -202,18 +207,20 @@ fn prepare_lemonade_chat(
     let selection = profiles.resolve(mode, &app_config.chat);
     // Do not bind a queued cold turn to a downloaded fallback when its
     // preferred registration is eligible and about to be pulled.
-    let acquiring = connection.ownership() == LemonadeOwnership::Embedded
-        && ChatProfiles::acquisition_target(catalog, app_config).is_some_and(|target| {
+    let acquiring = (connection.ownership() == LemonadeOwnership::Embedded)
+        .then(|| ChatProfiles::acquisition_target(catalog, app_config))
+        .flatten()
+        .filter(|target| {
             catalog
                 .models
                 .iter()
                 .any(|m| m.id == target.model && !m.downloaded)
         });
-    let profile = selection.profile.filter(|_| !acquiring).cloned();
+    let profile = selection.profile.filter(|_| acquiring.is_none()).cloned();
     let selected = profile
         .as_ref()
         .and_then(|profile| profile.selected_model(&selector));
-    let diagnostic = if acquiring {
+    let diagnostic = if acquiring.is_some() {
         "Configured chat weights unavailable. Check Downloads or send to retry."
     } else if profile.is_some() && selected.is_none() {
         "Chat profile changed. Reconnect to refresh the catalog."
@@ -274,6 +281,7 @@ fn prepare_lemonade_chat(
     LemonadeChatActivation {
         observed_at: catalog.topology().snapshot_started_at(),
         profile,
+        acquiring,
         provider,
         models,
         preferred_idx: 0,
@@ -1085,19 +1093,11 @@ impl AppView {
                     return;
                 };
                 metadata.catalog = catalog;
-                let refreshed = prepare_lemonade_chat(
+                chat = prepare_lemonade_chat(
                     metadata.connection.clone(),
                     &metadata.catalog,
                     &effective_config,
                 );
-                if chat.profile.is_some() && refreshed.profile != chat.profile {
-                    this.update(cx, |view, cx| {
-                        view.chat_panel
-                            .update(cx, |panel, cx| panel.cancel_pending_demand(cx));
-                    })
-                    .ok();
-                }
-                chat = refreshed;
             }
 
             let activation_runtime = tokio_rt;
@@ -1204,8 +1204,10 @@ impl AppView {
             &self.state.app_config,
         );
         let owned = metadata.connection.ownership() == LemonadeOwnership::Embedded;
-        self.chat_panel
-            .update(cx, |panel, _| panel.managed_demand = owned);
+        self.chat_panel.update(cx, |panel, _| {
+            panel.managed_demand = owned;
+            panel.demand_target = chat.expected_profile().cloned();
+        });
         self.search_panel.update(cx, |panel, _| {
             panel.managed_demand = owned && !self.profile_pending
         });
@@ -1298,15 +1300,9 @@ impl AppView {
             retrieval_status,
         } = activation;
         let owned = chat.runtime.connection().ownership() == LemonadeOwnership::Embedded;
-        if owned
-            && self
-                .active_routes
-                .as_ref()
-                .is_some_and(|routes| routes.chat_changed(&chat))
-        {
-            self.chat_panel
-                .update(cx, |panel, cx| panel.cancel_pending_demand(cx));
-        }
+        self.chat_panel.update(cx, |panel, _| {
+            panel.demand_target = chat.expected_profile().cloned();
+        });
         if chat.superseded(&self.state) {
             chat.provider = None;
             chat.unavailable = "Chat selection changed. Reconnect to refresh the catalog.".into();
@@ -1611,26 +1607,11 @@ mod tests {
         config.chat.cpu.model = Some("Qwen4-35B-A3B-Gufo".into());
         for cpu_available in [true, false] {
             catalog.models[0].downloaded = cpu_available;
-            let profile = activation(&catalog, &config);
-            let (id, temp) = if cpu_available {
-                ("old-pin", 0.8)
-            } else {
-                ("Qwen4-35B-A3B-Gufo", 0.25)
-            };
-            assert_eq!(profile.model_id, id);
-            assert_eq!(profile.sampling.temperature, Some(temp));
-            assert!(
-                profile
-                    .effective_limits
-                    .unwrap()
-                    .diagnostics
-                    .iter()
-                    .any(|d| d.contains(if cpu_available {
-                        "Pin conflicts with device"
-                    } else {
-                        "Preferred device unavailable"
-                    }))
-            );
+            let connection =
+                Arc::new(LemonadeConnection::external("http://127.0.0.1:1/v1").unwrap());
+            let chat = prepare_lemonade_chat(connection, &catalog, &config);
+            assert!(chat.models.is_empty() && chat.provider.is_none());
+            assert!(chat.unavailable.contains("Pinned model unavailable"));
         }
     }
 

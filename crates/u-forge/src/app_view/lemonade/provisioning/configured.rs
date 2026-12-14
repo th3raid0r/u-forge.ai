@@ -3,7 +3,8 @@
 use super::*;
 use u_forge_core::{
     LlamaCppDevice,
-    lemonade::{CatalogModel, topology::DeviceKind},
+    config::{ExactSelection, ExecutionTarget},
+    lemonade::{CatalogModel, selector::retrieval::configured_backend, topology::DeviceKind},
     routing_policy::RouteClass,
 };
 
@@ -52,6 +53,7 @@ impl Demand {
             components.sort_by_key(|c| c.role != SetupRole::NpuEmbedding);
         }
         let mut standard = false;
+        let mut registrations = Vec::new();
         for component in components {
             session.check_current()?;
             let role = component.role;
@@ -59,10 +61,50 @@ impl Demand {
             if baseline && standard {
                 continue;
             }
-            if !roles.includes(role, config.embedding.high_quality_embedding) {
+            // An exact baseline owns both standard roles. Never let an
+            // unavailable selected registration trigger the other recipe.
+            let exact = match role {
+                SetupRole::StandardEmbedding | SetupRole::NpuEmbedding => {
+                    if let Some(choice) = &config.selections.standard
+                        && (role == SetupRole::NpuEmbedding)
+                            != (choice.target == ExecutionTarget::Npu)
+                    {
+                        continue;
+                    }
+                    config
+                        .selections
+                        .standard
+                        .as_ref()
+                        .map(|s| (Some(EmbeddingTarget::Standard), s))
+                }
+                SetupRole::HighQualityEmbedding if config.embedding.high_quality_embedding => {
+                    config
+                        .selections
+                        .high_quality
+                        .as_ref()
+                        .map(|s| (Some(EmbeddingTarget::HighQuality), s))
+                }
+                SetupRole::Reranking if config.chat.rerank => {
+                    config.selections.reranking.as_ref().map(|s| (None, s))
+                }
+                _ => None,
+            };
+            let result = if let Some((lane, selection)) = exact {
+                if let Some(row) = session
+                    .catalog
+                    .models
+                    .iter()
+                    .find(|m| m.id == selection.model)
+                {
+                    registrations.push(row.clone());
+                }
+                session.exact_component(config, lane, selection).await
+            } else if roles.includes(role, config.embedding.high_quality_embedding) {
+                session.configured_component(&component, config).await
+            } else {
                 continue;
-            }
-            match session.configured_component(&component, config).await {
+            };
+            match result {
                 Ok(updated) => {
                     changed |= updated;
                     standard |= baseline;
@@ -81,6 +123,13 @@ impl Demand {
         if !issues.is_empty() || session.catalog.topology_observation.is_stale() {
             session.catalog = SetupSession::discover(&session.connection).await?;
         }
+        // Later jobs can refresh the entire inventory. Do not publish a
+        // replacement under the same ID, even if the pull itself failed.
+        for row in registrations {
+            if session.catalog.models.iter().any(|m| m.id == row.id) {
+                session.same_registration(&row)?;
+            }
+        }
         Ok(Inventory {
             catalog: session.catalog,
             issues,
@@ -98,30 +147,69 @@ impl SetupSession {
             );
             return Ok(false);
         };
-        let model = self
+        let target = SetupChatTarget::capture(&self.catalog, &profile.model)?;
+        let backend = self.choose_backend(&target.recipe, &[profile.backend().to_owned()])?;
+        let installed = self.install_choice(backend, false).await?;
+        let verify = |session: &Self| {
+            ensure!(
+                ChatProfiles::acquisition_target(&session.catalog, config).as_ref()
+                    == Some(&profile)
+                    && session
+                        .catalog
+                        .has_ready_backend(&target.recipe, profile.backend()),
+                "Selected chat backend changed; recheck inventory"
+            );
+            Ok(())
+        };
+        verify(self)?;
+        let pulled = self.cache_chat(&target, false, verify).await?;
+        verify(self)?;
+        Ok(installed || pulled)
+    }
+
+    async fn exact_component(
+        &mut self,
+        config: &AppConfig,
+        lane: Option<EmbeddingTarget>,
+        selection: &ExactSelection,
+    ) -> Result<bool> {
+        let backend = configured_backend(&self.catalog, config, lane).ok_or_else(|| {
+            anyhow!("Selected registration or device unavailable; check Backend Settings")
+        })?;
+        let id = &selection.model;
+        let expected = self
             .catalog
             .models
             .iter()
-            .find(|m| m.id == profile.model)
-            .unwrap();
-        let target = SetupChatTarget {
-            id: model.id.clone(),
-            recipe: model.recipe.clone(),
-            checkpoint: model.checkpoint.clone(),
+            .find(|m| &m.id == id)
+            .cloned()
+            .ok_or_else(|| anyhow!("Unknown registration"))?;
+        let installed = self.install_choice(backend.clone(), false).await?;
+        let verify = |session: &Self| -> Result<bool> {
+            session.check_current()?;
+            ensure!(
+                configured_backend(&session.catalog, config, lane)
+                    .is_some_and(
+                        |current| current.backend == backend.backend && !current.needs_install()
+                    ),
+                "Selected backend changed; recheck inventory"
+            );
+            Ok(session.same_registration(&expected)?.downloaded)
         };
-        let device = profile.device();
-        let mut exact = config.clone();
-        // Bind Setup's preflight to this single recommendation without
-        // persisting it or changing the user's preferred device.
-        exact.chat.preferred_device = device.clone();
-        exact.chat.active_device_config_mut().model = Some(profile.model.clone());
-        let backend = self.chat_backend(&target, &device, &exact)?;
-        ensure!(
-            backend.backend == profile.backend(),
-            "Selected backend changed; recheck inventory"
-        );
-        let installed = backend.needs_install();
-        Ok(self.prepare_chat(&target, &device, &exact).await? || installed)
+        if verify(self)? {
+            return Ok(installed);
+        }
+        // Exact means the catalog ID, never a fixed component's alias or
+        // registration payload. Revalidate after any management job wait.
+        let start = self.prepare_job(&format!("model:{id}"), false).await?;
+        self.catalog = Self::discover(&self.connection).await?;
+        if verify(self)? {
+            return Ok(true);
+        }
+        ensure!(start, "Recovered weights unavailable; recheck Downloads");
+        self.start_pull(id, None, None, None).await?;
+        ensure!(verify(self)?, "Weights unavailable after pull");
+        Ok(true)
     }
 
     async fn configured_component(

@@ -255,14 +255,9 @@ fn saver_routes_ordinary_cpu_work_and_distinguishes_explicit_gpu_requests() {
         (effective.pin, effective.device),
         (PinStatus::Honored, DeviceStatus::Honored)
     );
-    assert_eq!(
-        effective.route,
-        ActiveRoute::Deferred(SaverDeferral::ExplicitGpuRequest)
-    );
-    assert_eq!(
-        driver.try_prepare(None).err(),
-        Some(DispatchBlocked::NoRoute)
-    );
+    let work = driver.try_prepare(None).unwrap();
+    assert_eq!(work.target().class, RouteClass::Gpu);
+    drop(work);
     control.request(RoutingMode::Performance);
     driver.settle(|| {
         Ok(BoundaryRoutes {

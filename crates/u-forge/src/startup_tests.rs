@@ -160,6 +160,13 @@ impl FakeLemonade {
         *self.responses.after_pull.lock() = Some(catalog);
     }
 
+    pub(crate) fn loaded_options(&self) -> serde_json::Value {
+        let responses = self.responses.bodies.lock();
+        let health: serde_json::Value =
+            serde_json::from_str(responses["/v1/health"].as_deref().unwrap()).unwrap();
+        health["all_models_loaded"][0]["recipe_options"].clone()
+    }
+
     pub(crate) fn pulls(&self) -> Vec<String> {
         self.responses.pulls.lock().clone()
     }
@@ -301,7 +308,7 @@ fn serve_request(
                     serde_json::json!({
                         "status":"ok", "all_models_loaded":[{
                             "model_name":name, "checkpoint":name, "recipe":"llamacpp",
-                            "type":"llm", "device":"cpu", "recipe_options":options
+                            "type":"llm", "device":if options["llamacpp_backend"] == "cuda" { "gpu" } else { "cpu" }, "recipe_options":options
                         }]
                     })
                     .to_string(),

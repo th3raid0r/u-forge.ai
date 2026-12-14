@@ -21,7 +21,7 @@ use u_forge_core::routing_activation::{RoutingControl, RoutingPhase};
 
 mod chat_profiles;
 mod routing;
-mod targets;
+
 pub(crate) use chat_profiles::RefreshChatProfiles;
 
 pub(crate) struct SettingsSaveRequested;

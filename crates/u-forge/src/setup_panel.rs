@@ -10,7 +10,8 @@ use u_forge_core::{
         BackendState, DownloadAction, LemonadeOwnership, LemonadeServerCatalog,
         ManagementEventKind, ManagementProgressEvent, SetupBackendChoice, SetupComponent,
         SetupComponentState, SetupRole, component_state, initial_setup_components,
-        select_setup_backend, selector::retrieval::embedding_eligibility, setup_chat_models,
+        select_setup_backend, selector::retrieval::configured_embedding_eligibility,
+        setup_chat_models,
     },
 };
 
@@ -281,9 +282,9 @@ impl SetupRoles {
         let hq = &config.embedding.high_quality;
         let mode = config.chat.mode();
         let standard_targets =
-            embedding_eligibility(mode, standard, EmbeddingTarget::Standard, Some(ownership));
+            configured_embedding_eligibility(config, EmbeddingTarget::Standard, Some(ownership));
         let hq_targets =
-            embedding_eligibility(mode, hq, EmbeddingTarget::HighQuality, Some(ownership));
+            configured_embedding_eligibility(config, EmbeddingTarget::HighQuality, Some(ownership));
         let standard_llamacpp = standard_targets.llamacpp.is_ok();
         // Configured lanes survive deferral; only admitted roles require downloads.
         Self {
@@ -295,7 +296,9 @@ impl SetupRoles {
             hq_llamacpp: (standard_llamacpp || standard_targets.npu) && hq_targets.llamacpp.is_ok(),
             reranking: config.chat.rerank
                 && config.reranking.llamacpp_device != LlamaCppDevice::Disabled
-                && !(mode.defers_gpu() && config.reranking.llamacpp_device == LlamaCppDevice::Gpu),
+                && (config.selections.reranking.is_some()
+                    || !mode.defers_gpu()
+                    || config.reranking.llamacpp_device != LlamaCppDevice::Gpu),
         }
     }
 
@@ -454,39 +457,19 @@ pub(crate) fn manual_setup_backend(
         "No checkpoint was reported for this download. Recheck before saving Setup."
     );
     if let Some(exact) = config.backend_profiles().get(mode).chat.selection() {
-        use u_forge_core::{
-            config::ExecutionTarget, lemonade::Capability, routing_policy::RouteClass,
-        };
         anyhow::ensure!(
             exact.model == model,
             "Selected chat registration changed. Recheck Setup."
         );
-        let registration = SetupChatTarget::capture(catalog, model)?;
-        registration.validate(catalog)?;
-        let class = match exact.target {
-            ExecutionTarget::Gpu if registration.recipe == "gufo" => RouteClass::GpuWithXdna,
-            ExecutionTarget::Gpu => RouteClass::Gpu,
-            ExecutionTarget::Cpu => RouteClass::Cpu,
-            ExecutionTarget::Npu => RouteClass::Npu,
-        };
-        let backend = chat_backend_preference(
-            catalog,
-            config,
-            &registration.recipe,
-            &chat.preferred_device,
-        )
-        .into_iter()
-        .find(|backend| {
-            catalog
-                .topology()
-                .assess(model, Capability::TextGeneration, backend)
-                .can_provision(class)
-        });
-        anyhow::ensure!(
-            backend.is_some(),
-            "Selected chat target is unavailable. Recheck Setup."
-        );
-        return Ok(backend);
+        SetupChatTarget::capture(catalog, model)?.validate(catalog)?;
+        let target = ChatProfiles::acquisition_target(catalog, config)
+            .filter(|target| {
+                target.model == model && target.class.execution_target() == exact.target
+            })
+            .ok_or_else(|| {
+                anyhow::anyhow!("Selected chat target is unavailable. Recheck Setup.")
+            })?;
+        return Ok(Some(target.backend().to_owned()));
     }
     let profiles = ChatProfiles::from_catalog(catalog, config);
     if let Some(profile) = profiles
@@ -503,10 +486,6 @@ pub(crate) fn manual_setup_backend(
     if mode == ManualRoutingPreference::PowerSaver {
         // Consent to download a missing pinned GGUF is not consent to
         // install a GPU backend. FLM has its own NPU backend.
-        anyhow::ensure!(
-            chat.preferred_device != ChatDevice::Gpu,
-            "Power saver excludes the requested GPU. Choose Auto, NPU or CPU."
-        );
         let recipe = catalog
             .models
             .iter()
@@ -1501,17 +1480,20 @@ mod tests {
         panel.choose_model(0);
         let request = panel.setup_request().unwrap();
         assert_eq!(request.chat_pin.as_deref(), Some("Gemma-4-E4B-it-GGUF"));
-        panel.cycle_device(); // Model plus GPU is explicit, unlike the legacy Auto pin.
+        panel.cycle_device(); // The model and GPU together are exact.
         let request = panel.setup_request().unwrap();
+        assert_eq!(request.preferred_device, ChatDevice::Gpu);
+        assert_eq!(request.chat_pin.as_deref(), Some("Gemma-4-E4B-it-GGUF"));
         assert_eq!(
             manual_setup_backend(&panel.config, &catalog, &request.chat_model.id)
                 .unwrap()
                 .as_deref(),
             Some("cuda")
         );
-        let mut missing = catalog.clone();
-        missing.backends.retain(|b| b.backend != "cuda");
-        assert!(manual_setup_backend(&panel.config, &missing, &request.chat_model.id).is_err());
+        let mut cpu_only = catalog.clone();
+        cpu_only.backends.retain(|b| b.backend != "cuda");
+        assert!(panel.validate_choice(&cpu_only).is_err());
+        assert!(manual_setup_backend(&panel.config, &cpu_only, &request.chat_model.id).is_err());
     }
 
     #[test]
@@ -1585,7 +1567,7 @@ mod tests {
     }
 
     #[test]
-    fn setup_waits_for_exact_flm_weights_even_when_cpu_chat_is_ready() {
+    fn setup_keeps_exact_flm_unavailable_until_chat_weights_are_ready() {
         use u_forge_core::lemonade::InstalledBackend;
         let mut flm = chat_model("gemma4-it-e4b-FLM", &[], false);
         flm.recipe = "flm".into();
@@ -2014,6 +1996,49 @@ mod tests {
             roles(&config).includes(SetupRole::HighQualityEmbedding, true),
             cfg!(target_os = "linux")
         );
+    }
+
+    #[test]
+    fn saver_exact_roles_do_not_bootstrap_defaults_or_enable_disabled_lanes() {
+        use u_forge_core::config::{ExactSelection, ExecutionTarget};
+        let mut config = AppConfig::default();
+        config.chat.routing_preference =
+            Some(u_forge_core::routing_policy::ManualRoutingPreference::PowerSaver);
+        config.embedding.standard.npu_enabled = true;
+        config.embedding.standard.llamacpp_device = LlamaCppDevice::Cpu;
+        config.embedding.high_quality_embedding = true;
+        config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Gpu;
+        config.reranking.llamacpp_device = LlamaCppDevice::Gpu;
+        let gpu = |model: &str| {
+            Some(ExactSelection {
+                model: model.into(),
+                target: ExecutionTarget::Gpu,
+            })
+        };
+        config.selections.standard = gpu("Standard");
+        config.selections.high_quality = gpu("HQ");
+        config.selections.reranking = gpu("Rank");
+        let roles = SetupRoles::from_config(&config, LemonadeOwnership::Embedded);
+        assert!(!roles.includes(SetupRole::NpuEmbedding, true));
+        for role in [
+            SetupRole::StandardEmbedding,
+            SetupRole::HighQualityEmbedding,
+            SetupRole::Reranking,
+        ] {
+            assert!(roles.includes(role, true));
+            assert!(!roles.includes_default(&config, role, true));
+        }
+        config.embedding.standard.llamacpp_device = LlamaCppDevice::Disabled;
+        config.reranking.llamacpp_device = LlamaCppDevice::Disabled;
+        let roles = SetupRoles::from_config(&config, LemonadeOwnership::Embedded);
+        for role in [
+            SetupRole::StandardEmbedding,
+            SetupRole::NpuEmbedding,
+            SetupRole::HighQualityEmbedding,
+            SetupRole::Reranking,
+        ] {
+            assert!(!roles.includes(role, true));
+        }
     }
 
     #[test]

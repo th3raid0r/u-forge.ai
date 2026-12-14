@@ -1,9 +1,7 @@
 use super::*;
 use ManualRoutingPreference::{Performance, PowerSaver};
 use RouteClass::{Cpu, Gpu, GpuWithXdna, Npu};
-use SelectionReason::{
-    CompatibleFallback, EligibleAutoGufo, ExplicitPin, PreferredClass, PreferredDevice,
-};
+use SelectionReason::{CompatibleFallback, EligibleAutoGufo, ExplicitPin, PreferredClass};
 
 fn route(id: &str, class: RouteClass) -> EligibleRoute<'_> {
     EligibleRoute {
@@ -100,7 +98,11 @@ fn eligibility_excludes_disabled_and_incompatible_routes_even_when_pinned() {
             assert_eq!(
                 resolve(&eligible),
                 RouteResolution {
-                    decision: selected(cpu, CompatibleFallback),
+                    decision: if preferences.model_pin.is_some() {
+                        RouteDecision::NoEligibleRoute
+                    } else {
+                        selected(cpu, CompatibleFallback)
+                    },
                     pin: expected_pin,
                     device: expected_device,
                 }
@@ -142,7 +144,7 @@ fn class_ties_use_stable_route_ids_and_keep_the_same_reason() {
 }
 
 #[test]
-fn explicit_model_and_device_follow_startup_fallback_precedence() {
+fn exact_model_and_device_never_fall_back() {
     let cpu = route("cpu-pin", Cpu);
     let gpu = route("gpu-auto", Gpu);
     let resolve = |device: &ChatDevice, routes: &[EligibleRoute<'static>]| {
@@ -167,27 +169,17 @@ fn explicit_model_and_device_follow_startup_fallback_precedence() {
     assert_eq!(
         resolve(&ChatDevice::Gpu, &[gpu, cpu]),
         RouteResolution {
-            decision: selected(gpu, PreferredDevice),
+            decision: RouteDecision::NoEligibleRoute,
             pin: PinStatus::ConflictsWithPreferredDevice,
             device: DeviceStatus::Honored,
         }
     );
-    assert_eq!(
-        resolve(&ChatDevice::Gpu, &[cpu]),
-        RouteResolution {
-            decision: selected(cpu, ExplicitPin),
-            pin: PinStatus::Honored,
-            device: DeviceStatus::Ineligible,
-        }
-    );
-    assert_eq!(
-        resolve(&ChatDevice::Gpu, &[gpu]),
-        RouteResolution {
-            decision: selected(gpu, PreferredDevice),
-            pin: PinStatus::Ineligible,
-            device: DeviceStatus::Honored,
-        }
-    );
+    for routes in [[cpu], [gpu]] {
+        assert_eq!(
+            resolve(&ChatDevice::Gpu, &routes).decision,
+            RouteDecision::NoEligibleRoute
+        );
+    }
     assert_eq!(
         resolve(&ChatDevice::Gpu, &[]),
         RouteResolution {
