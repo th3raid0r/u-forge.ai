@@ -1809,14 +1809,14 @@ mod tests {
     #[tokio::test]
     async fn same_import_source_uuids_resolve_created_and_reused_nodes() {
         let (_temp_dir, graph) = create_test_graph();
-        let reused_target = ObjectMetadata::new("location".to_string(), "Target".to_string());
+        let reused_target = ObjectMetadata::new("location".to_string(), "Echo".to_string());
         graph.add_object(reused_target.clone()).unwrap();
 
         let source_uuid = "00000000-0000-0000-0000-000000000001";
         let target_uuid = "00000000-0000-0000-0000-000000000002";
         let jsonl = format!(
-            "{{\"entitytype\":\"node\",\"id\":\"{source_uuid}\",\"nodetype\":\"location\",\"properties\":{{\"name\":\"Source\"}}}}\n\
-             {{\"entitytype\":\"node\",\"id\":\"{target_uuid}\",\"nodetype\":\"location\",\"properties\":{{\"name\":\"Target\"}}}}\n\
+            "{{\"entitytype\":\"node\",\"id\":\"{source_uuid}\",\"nodetype\":\"faction\",\"properties\":{{\"name\":\"Echo\"}}}}\n\
+             {{\"entitytype\":\"node\",\"id\":\"{target_uuid}\",\"nodetype\":\"location\",\"properties\":{{\"name\":\"Echo\"}}}}\n\
              {{\"entitytype\":\"edge\",\"from\":\"{source_uuid}\",\"to\":\"{target_uuid}\",\"edgeType\":\"knows\"}}"
         );
         let temp = TempDir::new().unwrap();
@@ -1830,10 +1830,12 @@ mod tests {
         assert_eq!(ingestion.get_stats().objects_reused, 1);
         assert_eq!(ingestion.get_stats().relationships_created, 1);
         let source = graph
-            .find_by_name("location", "Source")
+            .find_by_name("faction", "Echo")
             .unwrap()
             .pop()
             .unwrap();
+        assert_ne!(source.id.to_string(), source_uuid);
+        assert_ne!(reused_target.id.to_string(), target_uuid);
         let edges = graph.get_all_edges().unwrap();
         assert_eq!(edges.len(), 1);
         assert_eq!(edges[0].from, source.id);
