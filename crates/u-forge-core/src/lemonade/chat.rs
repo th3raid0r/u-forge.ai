@@ -803,23 +803,16 @@ enum SseEvent {
 
 async fn decode_chat_block(block: &[u8]) -> Result<SseEvent> {
     // Do not silently discard unsupported fields before forwarding to Rig.
-    let text = std::str::from_utf8(block)?;
-    anyhow::ensure!(
-        text.lines().all(|line| line.is_empty()
+    let event = sse::decode(block, |line| {
+        line.is_empty()
             || line.starts_with(':')
             || line.starts_with("data:")
             || line.starts_with("event:")
-            || line.starts_with("id:")),
-        "Malformed Lemonade SSE field"
-    );
-    let event = sse::decode(block).await?;
-    decode_chat_data(
-        event
-            .as_ref()
-            .and_then(|e| e.event.as_deref())
-            .map(str::trim),
-        event.as_ref().and_then(|e| e.data.as_deref()),
-    )
+            || line.starts_with("id:")
+    })
+    .await?
+    .unwrap_or_default();
+    decode_chat_data(event.event.as_deref().map(str::trim), event.data.as_deref())
 }
 
 // Qualified native direct admission validates the original fields, not a

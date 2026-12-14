@@ -583,7 +583,13 @@ async fn decode_management_event(
     operation: ManagementOperationKind,
     target: &str,
 ) -> Result<Option<ManagementProgressEvent>> {
-    let Some(event) = sse::decode(block).await? else {
+    // SSE allows a bare field name as an empty value. It must not turn a
+    // missing management payload into a successful terminal.
+    let Some(event) = sse::decode(block, |line| {
+        !matches!(line.trim_start_matches('\u{feff}'), "data" | "event")
+    })
+    .await?
+    else {
         return Ok(None);
     };
     let Some(payload_text) = event.data else {
@@ -591,7 +597,7 @@ async fn decode_management_event(
     };
     let event_name = event.event.as_deref().map(str::trim);
     let payload = serde_json::from_str::<serde_json::Value>(&payload_text)
-        .unwrap_or_else(|_| serde_json::Value::String(payload_text.clone()));
+        .unwrap_or(serde_json::Value::String(payload_text));
     let normalized_name = event_name.unwrap_or("progress").to_ascii_lowercase();
     let failed = |s| {
         matches!(
@@ -1064,10 +1070,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn closing_progress_drops_a_stalled_observation() {
+        let (tx, rx) = mpsc::unbounded_channel();
+        drop(rx);
+        let bytes = futures::stream::pending::<Result<&[u8], reqwest::Error>>();
+        let observe = read_progress(bytes, ManagementOperationKind::ModelPull, "model", &tx);
+        assert!(matches!(
+            futures::poll!(Box::pin(observe)),
+            std::task::Poll::Ready(Ok(()))
+        ));
+    }
+
+    #[tokio::test]
     async fn management_progress_requires_an_explicit_complete_block() {
         for (tail, valid) in [
             ("", false),
             ("event: complete\ndata: {}\n", false),
+            ("event: complete\ndata\n\n", false),
             ("event: complete\r\ndata: {}\r\n\r\n", true),
         ] {
             let (tx, mut rx) = mpsc::unbounded_channel();

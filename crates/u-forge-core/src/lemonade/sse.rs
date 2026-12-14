@@ -48,8 +48,9 @@ impl Blocks {
 
 /// Decode one delimited block. Comments can produce no event. Validate the
 /// entire block, including comments and ignored fields, before forwarding it.
-pub(super) async fn decode(block: &[u8]) -> Result<Option<Sse>> {
-    std::str::from_utf8(block).context("Lemonade SSE block was not valid UTF-8")?;
+pub(super) async fn decode(block: &[u8], valid_line: impl Fn(&str) -> bool) -> Result<Option<Sse>> {
+    let text = std::str::from_utf8(block).context("Lemonade SSE block was not valid UTF-8")?;
+    ensure!(text.lines().all(valid_line), "Malformed Lemonade SSE field");
     let input = stream::iter([Ok::<_, std::convert::Infallible>(block)]);
     SseByteStream::new(input)
         .next()
@@ -71,7 +72,7 @@ mod tests {
             let mut events = Vec::new();
             for mut chunk in [&wire[..split], &wire[split..]] {
                 while let Some(block) = blocks.next(&mut chunk).unwrap() {
-                    if let Some(event) = decode(&block).await.unwrap() {
+                    if let Some(event) = decode(&block, |_| true).await.unwrap() {
                         events.push((event.event, event.data));
                     }
                 }
@@ -105,7 +106,7 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_comment_and_unterminated_block_fail() {
-        assert!(decode(b": \xff\n\n").await.is_err());
+        assert!(decode(b": \xff\n\n", |_| true).await.is_err());
         let mut blocks = Blocks::default();
         assert!(blocks.next(&mut &b"data: [DONE]\n"[..]).unwrap().is_none());
         assert!(blocks.finish().is_err());
