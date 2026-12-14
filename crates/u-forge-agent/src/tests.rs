@@ -93,14 +93,30 @@ async fn tool_catalog_matches_validation_budget_and_rig_registration() {
     run.completion.await.unwrap();
 }
 
+enum EmbeddingBehavior {
+    Success,
+    Slow,
+    Fail,
+    Cancel(CancellationToken),
+}
+
 struct CountingEmbeddingProvider {
     calls: Arc<AtomicUsize>,
+    behavior: EmbeddingBehavior,
 }
 
 #[async_trait::async_trait]
 impl EmbeddingProvider for CountingEmbeddingProvider {
     async fn embed(&self, text: &str) -> anyhow::Result<Vec<f32>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        match &self.behavior {
+            EmbeddingBehavior::Success => {}
+            EmbeddingBehavior::Slow => {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await
+            }
+            EmbeddingBehavior::Fail => anyhow::bail!("simulated embedding failure"),
+            EmbeddingBehavior::Cancel(token) => token.cancel(),
+        }
         let seed = text.len() as f32;
         Ok((0..768)
             .map(|index| ((seed + index as f32) % 1000.0) / 1000.0)
@@ -148,9 +164,14 @@ impl EmbeddingProvider for CountingEmbeddingProvider {
 }
 
 fn counting_embedding_queue() -> (Arc<InferenceQueue>, Arc<AtomicUsize>) {
+    embedding_queue(EmbeddingBehavior::Success)
+}
+
+fn embedding_queue(behavior: EmbeddingBehavior) -> (Arc<InferenceQueue>, Arc<AtomicUsize>) {
     let calls = Arc::new(AtomicUsize::new(0));
     let provider = CountingEmbeddingProvider {
         calls: calls.clone(),
+        behavior,
     };
     let queue = InferenceQueueBuilder::new()
         .with_provider(BuiltProvider {
@@ -530,6 +551,248 @@ fn upsert_edge_preflight_reports_invalid_endpoint_pair() {
 }
 
 #[tokio::test]
+async fn offline_create_and_link_are_searchable_in_the_same_run() {
+    let (graph, _temp, guardian, _, _) = graph_with_edge_contract();
+    let queue = Arc::new(InferenceQueueBuilder::new().build());
+    let tools = super::stream::AgentTools::default();
+    let create = super::UpsertNodeTool::new(graph.clone(), queue.clone(), None)
+        .during_generation(tools.clone());
+    let link = super::UpsertEdgeTool::new(graph.clone(), queue, None).during_generation(tools);
+    let search = super::tools::FtsSearchTool::new(graph.clone());
+    let mut ctx = ToolContext::new();
+    let start = std::time::Instant::now();
+    let saved = create
+        .call(
+            &mut ctx,
+            json!({"object_type":"location","name":"Moonhaven"}),
+        )
+        .await
+        .unwrap();
+    let returned = start.elapsed();
+    let hits = search
+        .call(&mut ctx, json!({"query":"Moonhaven"}))
+        .await
+        .unwrap();
+    eprintln!(
+        "offline create: return {returned:?}, FTS {:?}",
+        start.elapsed()
+    );
+    assert!(
+        saved.starts_with("Committed ") && saved.contains("Semantic indexing unavailable"),
+        "{saved}"
+    );
+    let id = resolve_node(&graph, "Moonhaven").unwrap().to_string();
+    assert!(
+        saved.contains(&id) && hits.contains(&id),
+        "{saved} / {hits}"
+    );
+
+    let start = std::time::Instant::now();
+    let linked = link
+        .call(
+            &mut ctx,
+            json!({"source":"Guardian","target":"Moonhaven","edge_type":"protects"}),
+        )
+        .await
+        .unwrap();
+    let returned = start.elapsed();
+    let hits = search
+        .call(&mut ctx, json!({"query":"protects"}))
+        .await
+        .unwrap();
+    eprintln!(
+        "offline link: return {returned:?}, FTS {:?}",
+        start.elapsed()
+    );
+    assert!(
+        linked.contains("Keyword search current")
+            && linked.contains("Semantic indexing unavailable"),
+        "{linked}"
+    );
+    assert!(
+        linked.contains(&id) && linked.contains(&guardian.to_string()),
+        "{linked}"
+    );
+    assert!(
+        hits.contains(&id) && hits.contains(&guardian.to_string()),
+        "{hits}"
+    );
+}
+
+#[tokio::test]
+async fn failed_embedding_retains_create_receipt_and_only_indexing_needs_retry() {
+    let (graph, _temp, _, _, _) = graph_with_edge_contract();
+    let (queue, calls) = embedding_queue(EmbeddingBehavior::Fail);
+    let create = super::UpsertNodeTool::new(graph.clone(), queue, None);
+    let mut ctx = ToolContext::new();
+    let saved = create
+        .call(
+            &mut ctx,
+            json!({"object_type":"character","name":"Silverwind"}),
+        )
+        .await
+        .unwrap();
+    let id = resolve_node(&graph, "Silverwind").unwrap();
+    assert!(calls.load(Ordering::SeqCst) > 0);
+    assert!(
+        saved.starts_with("Committed ") && saved.contains(&id.to_string()),
+        "{saved}"
+    );
+    assert!(
+        saved.contains("Semantic indexing failed") && saved.contains("Do not repeat"),
+        "{saved}"
+    );
+    let hits = super::tools::FtsSearchTool::new(graph.clone())
+        .call(&mut ctx, json!({"query":"Silverwind"}))
+        .await
+        .unwrap();
+    assert!(hits.contains(&id.to_string()), "{hits}");
+    assert_eq!(graph.get_stats().unwrap().embedded_count, 0);
+
+    let (healthy, _) = counting_embedding_queue();
+    let retry = u_forge_core::EmbeddingPlan::rechunk(vec![id])
+        .execute(&graph, &healthy, None, |_| {})
+        .await;
+    assert_eq!(retry.stored, 1);
+    assert_eq!(resolve_node(&graph, "Silverwind").unwrap(), id);
+}
+
+#[tokio::test]
+async fn cancelled_embedding_retains_link_receipt_and_both_search_hits() {
+    let (graph, _temp, guardian, sanctum, _) = graph_with_edge_contract();
+    let token = CancellationToken::new();
+    let (queue, _) = embedding_queue(EmbeddingBehavior::Cancel(token.clone()));
+    let link =
+        super::UpsertEdgeTool::new(graph.clone(), queue, None).with_cancellation(token.clone());
+    let mut ctx = ToolContext::new();
+    let saved = link
+        .call(
+            &mut ctx,
+            json!({"source":"Guardian","target":"Sanctum","edge_type":"protects"}),
+        )
+        .await
+        .unwrap();
+    assert!(token.is_cancelled());
+    assert!(
+        saved.starts_with("Committed ") && saved.contains("Semantic indexing pending (cancelled)"),
+        "{saved}"
+    );
+    assert_eq!(graph.get_relationships(guardian).unwrap().len(), 1);
+    assert_eq!(graph.get_stats().unwrap().embedded_count, 0);
+    let hits = super::tools::FtsSearchTool::new(graph)
+        .call(&mut ctx, json!({"query":"protects"}))
+        .await
+        .unwrap();
+    for id in [guardian, sanctum] {
+        assert!(
+            saved.contains(&id.to_string()) && hits.contains(&id.to_string()),
+            "{saved} / {hits}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn direct_create_waits_for_slow_embedding_before_same_run_search() {
+    let (graph, _temp, _, _, _) = graph_with_edge_contract();
+    let (queue, calls) = embedding_queue(EmbeddingBehavior::Slow);
+    let create = super::UpsertNodeTool::new(graph.clone(), queue, None);
+    let search = super::tools::FtsSearchTool::new(graph.clone());
+    let mut ctx = ToolContext::new();
+    let start = std::time::Instant::now();
+    let saved = create
+        .call(
+            &mut ctx,
+            json!({"object_type":"location","name":"Starfall"}),
+        )
+        .await
+        .unwrap();
+    let returned = start.elapsed();
+    let hits = search
+        .call(&mut ctx, json!({"query":"Starfall"}))
+        .await
+        .unwrap();
+    eprintln!(
+        "slow create: return {returned:?}, FTS {:?}",
+        start.elapsed()
+    );
+    assert!(returned >= std::time::Duration::from_millis(50));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(graph.get_stats().unwrap().embedded_count, 1);
+    let id = resolve_node(&graph, "Starfall").unwrap().to_string();
+    assert!(
+        saved.contains("Standard semantic indexing current")
+            && saved.contains(&id)
+            && hits.contains(&id),
+        "{saved} / {hits}"
+    );
+}
+
+#[tokio::test]
+async fn rejected_create_has_no_write_or_deferred_work() {
+    let (graph, _temp, _, _, _) = graph_with_edge_contract();
+    let (queue, _) = counting_embedding_queue();
+    let tools = super::stream::AgentTools::default();
+    let create =
+        super::UpsertNodeTool::new(graph.clone(), queue, None).during_generation(tools.clone());
+    let error = create
+        .call(
+            &mut ToolContext::new(),
+            json!({"object_type":"invented","name":"Starfall"}),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("No write") && error.contains("Unknown object_type"),
+        "{error}"
+    );
+    assert!(graph.find_by_name_only("Starfall").unwrap().is_empty());
+    assert!(tools.take_pending().is_none());
+}
+
+#[tokio::test]
+async fn large_offline_rename_reports_pending_then_refreshes_without_repeating_the_edit() {
+    let (graph, _temp, guardian, _, _) = graph_with_edge_contract();
+    for i in 0..9 {
+        let location = graph
+            .add_object(ObjectMetadata::new("location".into(), format!("Post {i}")))
+            .unwrap();
+        graph
+            .connect_objects_str(guardian, location, "protects")
+            .unwrap();
+    }
+    graph.refresh_search(&CancellationToken::new()).unwrap();
+    let tools = super::stream::AgentTools::default();
+    let queue = Arc::new(InferenceQueueBuilder::new().build());
+    let rename = super::UpsertNodeTool::new(graph.clone(), queue.clone(), None)
+        .during_generation(tools.clone());
+    let saved = rename
+        .call(
+            &mut ToolContext::new(),
+            json!({"node_id": guardian.to_string(), "object_type":"character","name":"Silverwind"}),
+        )
+        .await
+        .unwrap();
+    assert!(
+        saved.contains("Keyword indexing pending")
+            && saved.contains("Semantic indexing unavailable"),
+        "{saved}"
+    );
+    assert!(graph.search_pending().unwrap());
+    let agent = GraphAgent::new(
+        "http://127.0.0.1:13305/api/v1",
+        graph.clone(),
+        queue,
+        None,
+        "test",
+    )
+    .unwrap();
+    agent.finish_indexing(&tools).await;
+    assert!(!graph.search_pending().unwrap());
+    assert_eq!(graph.search_chunks_fts("Silverwind", 20).unwrap().len(), 10);
+}
+
+#[tokio::test]
 async fn offline_tool_rename_refreshes_destination_and_relationship_before_return() {
     let (graph, _temp, guardian, sanctum, _) = graph_with_edge_contract();
     graph
@@ -549,7 +812,11 @@ async fn offline_tool_rename_refreshes_destination_and_relationship_before_retur
         .await
         .unwrap();
     assert!(output.contains("Keyword search current"), "{output}");
-    assert!(output.contains("Semantic indexing pending"), "{output}");
+    assert!(output.contains("Semantic indexing unavailable"), "{output}");
+    assert!(
+        output.contains(&guardian.to_string()) && output.contains(&sanctum.to_string()),
+        "{output}"
+    );
     assert!(graph.search_chunks_fts("Sanctum", 5).unwrap().is_empty());
     let hits = graph.search_chunks_fts("Westhaven", 5).unwrap();
     assert_eq!(hits.len(), 2);
@@ -631,7 +898,10 @@ async fn upsert_edge_cancellation_before_persistence_prevents_write() {
         .unwrap_err()
         .to_string();
 
-    assert!(error.to_lowercase().contains("cancel"), "{error}");
+    assert!(
+        error.contains("No write") && error.to_lowercase().contains("cancel"),
+        "{error}"
+    );
     assert!(graph.get_relationships(guardian).unwrap().is_empty());
 }
 

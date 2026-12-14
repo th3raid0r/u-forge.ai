@@ -3,8 +3,8 @@ use std::sync::Arc;
 use rig::tool::{Tool, ToolContext};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use u_forge_core::EmbeddingPlan;
 use u_forge_core::types::ObjectMetadata;
+use u_forge_core::{Edge, EdgeEdit, EdgeType, EditReceipt, EmbeddingPlan};
 use u_forge_core::{
     KnowledgeGraph,
     queue::{CancellationToken, InferenceQueue},
@@ -12,6 +12,10 @@ use u_forge_core::{
 };
 
 use super::{ToolError, validation};
+
+fn no_write(error: impl std::fmt::Display) -> ToolError {
+    ToolError(format!("No write: {error:#}"))
+}
 
 /// Arguments for [`UpsertNodeTool`].
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -126,23 +130,18 @@ impl Tool for UpsertNodeTool {
         _context: &mut ToolContext,
         raw: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
-        let args: UpsertNodeArgs = validation::decode(Self::NAME, raw)?;
-        // Single DB read: verify existence and load metadata in one step.
-        let (object_id, is_update, mut meta) = if let Some(ref id_str) = args.node_id {
-            let oid = ObjectId::parse_str(id_str)
-                .map_err(|e| ToolError(format!("Invalid node_id UUID: {e}")))?;
-            let existing = self
-                .graph
-                .get_object(oid)
-                .map_err(|e| ToolError(format!("Failed to look up node: {e:#}")))?
-                .ok_or_else(|| ToolError(format!("Node {id_str} not found")))?;
-            (oid, true, existing)
+        let args: UpsertNodeArgs = validation::decode(Self::NAME, raw).map_err(no_write)?;
+        let mut edit = if let Some(id) = &args.node_id {
+            let id = ObjectId::parse_str(id)
+                .map_err(|e| ToolError(format!("No write: Invalid node_id UUID: {e}")))?;
+            self.graph.begin_patch(id).map_err(no_write)?
         } else {
-            let oid = ObjectId::new_v4();
-            let mut new_meta = ObjectMetadata::new(args.object_type.clone(), args.name.clone());
-            new_meta.id = oid;
-            (oid, false, new_meta)
+            self.graph.begin_create(ObjectMetadata::new(
+                args.object_type.clone(),
+                args.name.clone(),
+            ))
         };
+        let meta = &mut edit.node;
 
         // Apply caller-provided fields.
         meta.name = args.name;
@@ -166,35 +165,31 @@ impl Tool for UpsertNodeTool {
 
         // Validate and normalize before persistence so the tool can return
         // actionable nested/rule diagnostics without relying on the final guard.
-        preflight_node_properties(&self.graph, &mut meta)?;
-
-        // Persist the node.
-        if self.cancellation.is_cancelled() {
-            return Err(ToolError(self.cancellation.error().to_string()));
-        }
-        if is_update {
-            self.graph
-                .update_object(meta.clone())
-                .map_err(|e| ToolError(format!("Failed to update node: {e:#}")))?;
+        preflight_node_properties(&self.graph, meta).map_err(no_write)?;
+        let receipt = self
+            .graph
+            .commit_edit(&edit, &self.cancellation)
+            .map_err(no_write)?;
+        let action = if edit.original().is_some() {
+            "Updated"
         } else {
-            self.graph
-                .add_object(meta.clone())
-                .map_err(|e| ToolError(format!("Failed to create node: {e:#}")))?;
-        }
-
-        let action = if is_update { "Updated" } else { "Created" };
-        let indexing = after_commit(
+            "Created"
+        };
+        let node = receipt.committed.node();
+        let summary = format!(
+            "{action} node \"{}\" ({}). node_id: {}.",
+            node.name, node.object_type, node.id
+        );
+        Ok(after_commit(
+            summary,
+            receipt,
             &self.graph,
             &self.queue,
             self.hq_queue.as_deref(),
             &self.cancellation,
             self.deferred.as_ref(),
         )
-        .await;
-        Ok(format!(
-            "{action} node \"{}\" ({}). node_id: {object_id}. {indexing}",
-            meta.name, meta.object_type
-        ))
+        .await)
     }
 }
 
@@ -364,77 +359,110 @@ impl Tool for UpsertEdgeTool {
         _context: &mut ToolContext,
         raw: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
-        let args: UpsertEdgeArgs = validation::decode(Self::NAME, raw)?;
-        let source_id = resolve_node(&self.graph, &args.source)?;
-        let target_id = resolve_node(&self.graph, &args.target)?;
+        let args: UpsertEdgeArgs = validation::decode(Self::NAME, raw).map_err(no_write)?;
+        let source_id = resolve_node(&self.graph, &args.source).map_err(no_write)?;
+        let target_id = resolve_node(&self.graph, &args.target).map_err(no_write)?;
         let (source, target) =
-            preflight_edge_contract(&self.graph, source_id, target_id, &args.edge_type)?;
+            preflight_edge_contract(&self.graph, source_id, target_id, &args.edge_type)
+                .map_err(no_write)?;
 
         let weight = args.weight.unwrap_or(1.0);
-        if self.cancellation.is_cancelled() {
-            return Err(ToolError(self.cancellation.error().to_string()));
-        }
-        self.graph
-            .connect_objects_weighted_str(source_id, target_id, &args.edge_type, weight)
-            .map_err(|e| ToolError(format!("Failed to upsert edge: {e:#}")))?;
-
-        let indexing = after_commit(
+        let mut edit = self.graph.begin_patch(source_id).map_err(no_write)?;
+        edit.edges.push(EdgeEdit::Put(
+            Edge::new(source_id, target_id, EdgeType::new(&args.edge_type)).with_weight(weight),
+        ));
+        let receipt = self
+            .graph
+            .commit_edit(&edit, &self.cancellation)
+            .map_err(no_write)?;
+        let summary = format!(
+            "Edge upserted: {} -[{}]-> {} (weight: {weight:.2}). source: {source_id}, target: {target_id}.",
+            source.name, args.edge_type, target.name,
+        );
+        Ok(after_commit(
+            summary,
+            receipt,
             &self.graph,
             &self.queue,
             self.hq_queue.as_deref(),
             &self.cancellation,
             self.deferred.as_ref(),
         )
-        .await;
-        Ok(format!(
-            "Edge created: {} -[{}]-> {} (weight: {weight:.2}). {indexing}",
-            source.name, args.edge_type, target.name,
-        ))
+        .await)
     }
 }
 
-// A tool success describes the graph commit. A model failure is not a
-// reason to repeat that mutation. Only optional enrichment waits for Rig.
+// Everything after commit is a successful tool result, even if publication
+// is cancelled. A projection page may include unrelated edits or have been
+// drained by another caller; only the receipt tells us what this write touched.
 async fn after_commit(
+    summary: String,
+    receipt: EditReceipt,
     graph: &KnowledgeGraph,
     queue: &InferenceQueue,
     hq: Option<&InferenceQueue>,
     token: &CancellationToken,
     deferred: Option<&crate::stream::AgentTools>,
 ) -> String {
-    let refreshed = match graph.refresh_search_after_save_with_cancellation(token) {
-        Ok(ids) => ids,
+    let mut ids: Vec<_> = receipt.affected_ids.into_iter().collect();
+    ids.sort_unstable_by_key(|id| id.0);
+    let saved = format!(
+        "Committed {}. {summary} Affected: [{}]. Do not repeat the write.",
+        receipt.operation_id,
+        ids.iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+
+    let current = match graph.refresh_search_after_save_with_cancellation(token) {
+        Ok(Some(_)) => true,
+        Ok(None) if deferred.is_some() => false,
+        Ok(None) => {
+            graph.refresh_search(token).is_ok() && matches!(graph.search_pending(), Ok(false))
+        }
         Err(error) => {
             tracing::warn!(%error, "Committed tool edit awaiting keyword indexing");
-            return "Keyword indexing pending.".into();
+            false
         }
     };
-    if let Some(tools) = deferred {
-        let pending = refreshed.is_none();
-        tools.defer(refreshed);
-        return if pending {
-            "Keyword indexing pending. Indexing deferred until generation ends."
+    let keyword = if current {
+        "Keyword search current."
+    } else {
+        "Keyword indexing pending."
+    };
+    // An unchanged patch has no dirty IDs; still verify the subject before
+    // promising semantic coverage (it may have been created offline).
+    if ids.is_empty() {
+        ids.push(receipt.committed.node().id);
+    }
+    drop(receipt.committed);
+    let semantic = if token.is_cancelled() {
+        "Semantic indexing pending (cancelled).".into()
+    } else if !queue.has_embedding() {
+        if !current && let Some(tools) = deferred {
+            tools.defer(None);
+        }
+        "Semantic indexing unavailable (no provider).".into()
+    } else if let Some(tools) = deferred {
+        tools.defer(current.then_some(ids));
+        "Semantic indexing pending. Indexing deferred until generation ends.".into()
+    } else if !current {
+        "Semantic indexing pending keyword refresh.".into()
+    } else {
+        let outcome = EmbeddingPlan::rechunk(ids)
+            .execute_with_cancellation(graph, queue, hq, token.clone(), |_| {})
+            .await;
+        if token.is_cancelled() {
+            "Semantic indexing pending (cancelled).".into()
+        } else if outcome.skipped > 0 {
+            "Semantic indexing failed.".into()
         } else {
-            "Keyword search current. Indexing deferred until generation ends."
+            format!(
+                "Standard semantic indexing current. chunks_embedded: {}.",
+                outcome.stored
+            )
         }
-        .into();
-    }
-    let plan = if let Some(ids) = refreshed {
-        EmbeddingPlan::rechunk(ids)
-    } else if graph.refresh_search(token).is_ok() {
-        EmbeddingPlan::embed_all()
-    } else {
-        return "Keyword indexing pending.".into();
     };
-    let outcome = plan
-        .execute_with_cancellation(graph, queue, hq, token.clone(), |_| {})
-        .await;
-    if outcome.skipped > 0 || !queue.has_embedding() {
-        "Keyword search current. Semantic indexing pending.".into()
-    } else {
-        format!(
-            "Keyword search current. chunks_embedded: {}.",
-            outcome.stored
-        )
-    }
+    format!("{saved} {keyword} {semantic}")
 }

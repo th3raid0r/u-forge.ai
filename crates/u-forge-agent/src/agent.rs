@@ -233,6 +233,9 @@ impl GraphAgent {
             tracing::warn!(%error, "Deferred keyword indexing did not complete");
             return;
         }
+        if !self.queue.has_embedding() {
+            return;
+        }
         plan.execute_with_cancellation(
             &self.graph,
             &self.queue,
