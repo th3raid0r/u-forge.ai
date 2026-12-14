@@ -243,6 +243,7 @@ pub struct AppView {
     import_task: Option<gpui::Task<()>>,
     projection_task: Option<(CancellationToken, gpui::Task<()>)>,
     keyword_status: Option<&'static str>,
+    failed_editor_save: Option<EditorSaveResult>,
     import_generation: u64,
     // ── Path picker modal ─────────────────────────────────────────────────────
     /// Active path-picker dialog and which field it's editing, or None.
@@ -1222,7 +1223,7 @@ impl AppView {
     pub fn new_profiled(
         snapshot: GraphSnapshot,
         graph: Arc<KnowledgeGraph>,
-        schema_mgr: Arc<SchemaManager>,
+        _schema_mgr: Arc<SchemaManager>,
         data_file: std::path::PathBuf,
         schema_dir: std::path::PathBuf,
         app_config: Arc<AppConfig>,
@@ -1292,15 +1293,22 @@ impl AppView {
         let node_editor = {
             let _phase = startup.phase("node_editor_construct");
             cx.new(|cx| {
-                NodeEditorPanel::new(
-                    snapshot_arc.clone(),
-                    selection.clone(),
-                    graph.clone(),
-                    schema_mgr,
-                    cx,
-                )
+                NodeEditorPanel::new(snapshot_arc.clone(), selection.clone(), graph.clone(), cx)
             })
         };
+        // A correction, revert or discard invalidates the previous failure
+        // summary. Do not erase a later import or other operation's status.
+        let editor_feedback_sub = cx.observe(&node_editor, |this: &mut Self, editor, cx| {
+            if let Some(result) = &this.failed_editor_save
+                && !result.failures_still_current(editor.read(cx))
+            {
+                if this.state.data_status == result.user_diagnostic() {
+                    this.state.data_status = None;
+                    cx.notify();
+                }
+                this.failed_editor_save = None;
+            }
+        });
         let close_dirty_tab_sub = cx.subscribe(
             &node_editor,
             |this: &mut Self, _editor, event: &CloseDirtyTabRequested, cx| {
@@ -1499,6 +1507,7 @@ impl AppView {
             import_task: None,
             projection_task: None,
             keyword_status: None,
+            failed_editor_save: None,
             import_generation: 0,
             path_picker: None,
             _path_picker_subs: vec![],
@@ -1510,6 +1519,7 @@ impl AppView {
                 node_sub_delete,
                 selection_sub,
                 close_dirty_tab_sub,
+                editor_feedback_sub,
                 drain_sub,
                 connect_sub,
                 chat_demand,
@@ -2388,21 +2398,6 @@ impl AppView {
             self.graph_canvas.read(cx).save_layout();
         }
 
-        let incomplete_relationships = if all {
-            self.node_editor.read(cx).incomplete_relationship_count()
-        } else {
-            self.node_editor
-                .read(cx)
-                .active_incomplete_relationship_count()
-        };
-        if incomplete_relationships > 0 {
-            self.state.data_status = Some(format!(
-                "Cannot save: complete all {incomplete_relationships} unfinished relationship(s)."
-            ));
-            cx.notify();
-            return;
-        }
-
         let result = self.node_editor.update(cx, |editor, cx| {
             if all {
                 editor.save_dirty_tabs(cx)
@@ -2414,81 +2409,29 @@ impl AppView {
     }
 
     fn save_and_close_editor_tab(&mut self, index: usize, cx: &mut Context<Self>) {
-        let incomplete = self
-            .node_editor
-            .read(cx)
-            .incomplete_relationship_count_at(index);
-        if incomplete > 0 {
-            self.state.data_status = Some(format!(
-                "Cannot save: complete all {incomplete} unfinished relationship(s)."
-            ));
-            cx.notify();
-            return;
-        }
-        let node_id = self
-            .node_editor
-            .read(cx)
-            .tabs
-            .get(index)
-            .map(|tab| tab.node_id);
         let result = self
             .node_editor
-            .update(cx, |editor, cx| editor.save_tab(index, cx));
-        let had_detailed_failure = result.has_failures();
+            .update(cx, |editor, cx| editor.save_and_close_tab(index, cx));
         self.finish_editor_save(result, cx);
-
-        if let Some(node_id) = node_id {
-            let still_dirty = self
-                .node_editor
-                .read(cx)
-                .tabs
-                .iter()
-                .any(|tab| tab.node_id == node_id && tab.dirty);
-            if still_dirty {
-                if !had_detailed_failure {
-                    self.state.data_status = Some(
-                        "Could not close the tab because its changes did not pass validation."
-                            .to_string(),
-                    );
-                }
-            } else {
-                self.node_editor.update(cx, |editor, cx| {
-                    if let Some(index) = editor.tabs.iter().position(|tab| tab.node_id == node_id) {
-                        editor.close_tab(index, cx);
-                    }
-                });
-            }
-        }
-        cx.notify();
     }
 
     fn finish_editor_save(&mut self, result: EditorSaveResult, cx: &mut Context<Self>) {
         if let Some(diagnostic) = result.user_diagnostic() {
             self.state.data_status = Some(diagnostic);
-        } else if result.skipped_edges > 0 {
-            self.state.data_status = Some(format!(
-                "{} incomplete relationship(s) skipped — fill both endpoints before saving.",
-                result.skipped_edges
-            ));
-        }
-
-        // Empty drafts were never in the snapshot. Committed node and edge
-        // writes already notify the snapshot subscriber, so do not refresh twice.
-        if !result.discarded_ids.is_empty() {
-            eprintln!(
-                "Discarded {} empty new node(s).",
-                result.discarded_ids.len()
-            );
         }
 
         // A clean-tab Save also retries a previous indexing failure. Never
         // reapply the edit just to make it searchable.
-        if result.saved > 0
+        if !result.saved_ids.is_empty()
             || (!result.has_failures() && self.state.graph.search_pending().unwrap_or(false))
         {
             self.publish_saved_search(cx);
         }
-
+        if result.has_failures() {
+            self.failed_editor_save = Some(result);
+        } else if !result.saved_ids.is_empty() {
+            self.failed_editor_save = None;
+        }
         cx.notify();
     }
 
@@ -2562,7 +2505,7 @@ impl AppView {
                     if let Some(idx) = editor.tabs.iter().position(|t| t.node_id == node_id) {
                         editor.close_tab(idx, cx);
                     }
-                    editor.remove_stale_edge_refs(node_id);
+                    editor.remove_stale_edge_refs(node_id, cx);
                     cx.notify();
                 });
                 if self.selection.read(cx).selected_node_id == Some(node_id) {

@@ -68,6 +68,70 @@ impl Fixture {
     }
 }
 
+#[gpui::test]
+fn mixed_save_all_keeps_unnamed_draft_and_retries_only_unsaved_tabs(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let graph = &fixture.graph;
+    let view = fixture.start(build_snapshot(graph).unwrap(), cx);
+    let blocked = ObjectMetadata::new("character".into(), String::new());
+    let valid = ObjectMetadata::new("location".into(), "Tower".into());
+    let (blocked_id, valid_id) = (blocked.id, valid.id);
+    view.update(cx, |view, cx| {
+        view.node_editor.update(cx, |editor, cx| {
+            editor.open_new_draft(blocked, cx);
+            editor.add_edge_row(cx);
+            editor.open_new_draft(valid, cx);
+        });
+        assert!(graph.get_object(valid_id).unwrap().is_none());
+        view.do_save_all(cx);
+        let message = view.state.data_status.as_deref().unwrap();
+        assert!(message.contains("1 saved · 1 unsaved"), "{message}");
+        assert!(
+            message.contains("Enter a name")
+                && message.contains("Relationship 1: fill in type, target")
+        );
+        assert!(graph.get_object(blocked_id).unwrap().is_none());
+        let tower = graph.get_object(valid_id).unwrap().unwrap();
+        assert_eq!(tower.name, "Tower");
+        assert!(view.keyword_status.is_some());
+        view.save_and_close_editor_tab(0, cx);
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, cx| {
+        assert!(
+            view.state
+                .data_status
+                .as_deref()
+                .unwrap()
+                .contains("1 unsaved")
+        );
+        view.node_editor.update(cx, |editor, cx| {
+            assert_eq!(editor.tabs.len(), 2);
+            assert!(editor.tabs[0].dirty && !editor.tabs[1].dirty);
+            assert_eq!(editor.tabs[0].edited_edges.len(), 1);
+            editor.activate_tab(0, cx);
+            editor.remove_edge_row(0, cx);
+            let tab = &mut editor.tabs[0];
+            tab.name = "Guard".into();
+            tab.edited_values.insert("name".into(), json!("Guard"));
+            tab.recompute_dirty();
+        });
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, cx| {
+        assert!(view.state.data_status.is_none());
+        let tower = graph.get_object(valid_id).unwrap().unwrap();
+        view.do_save_all(cx);
+        assert_eq!(
+            view.state.data_status.as_deref(),
+            Some("1 saved · 0 unsaved")
+        );
+        assert!(!view.node_editor.read(cx).has_dirty_tabs());
+        assert_eq!(graph.get_object(blocked_id).unwrap().unwrap().name, "Guard");
+        assert_eq!(graph.get_object(valid_id).unwrap().unwrap(), tower);
+    });
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 struct SnapshotWork {
     metadata_reads: u64,

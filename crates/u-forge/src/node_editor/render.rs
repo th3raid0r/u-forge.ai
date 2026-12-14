@@ -124,7 +124,9 @@ impl Render for NodeEditorPanel {
             let tab_tooltip: SharedString = format!(
                 "{} — {}",
                 display_name,
-                if is_dirty {
+                if let Some(reason) = &tab.save_error {
+                    reason.as_str()
+                } else if is_dirty {
                     "unsaved changes"
                 } else if is_pinned {
                     "kept open"
@@ -134,8 +136,10 @@ impl Render for NodeEditorPanel {
             )
             .into();
 
-            let accent_color = if is_dirty {
-                rgb(0xfab387) // Catppuccin peach (orange) for dirty
+            let accent_color = if tab.save_error.is_some() {
+                theme.colors.danger
+            } else if is_dirty {
+                theme.colors.warning
             } else {
                 rgb(0x89b4fa) // Catppuccin blue for clean
             };
@@ -257,14 +261,15 @@ impl Render for NodeEditorPanel {
 
             tab_el = tab_el.child(pin_btn).child(name_el);
 
-            // Dirty indicator dot
-            if is_dirty {
+            if tab.save_error.is_some() {
+                tab_el = tab_el.child(div().text_color(accent_color).child("! Cannot save"));
+            } else if is_dirty {
                 tab_el = tab_el.child(
                     div()
                         .w(px(6.0))
                         .h(px(6.0))
                         .rounded(px(3.0))
-                        .bg(rgb(0xfab387)),
+                        .bg(accent_color),
                 );
             }
 
@@ -302,6 +307,22 @@ impl Render for NodeEditorPanel {
         }
 
         let tab = &self.tabs[active_idx];
+        let outer = outer.child(measure_canvas).child(tab_bar);
+        let (outer, detail_tab_height) = if let Some(reason) = &tab.save_error {
+            let message: SharedString = format!("Cannot save: {reason}").into();
+            let warning = div()
+                .id("details-save-error")
+                .flex_none()
+                .h(theme.metrics.control_height_small)
+                .px(px(8.0))
+                .text_color(theme.colors.danger)
+                .truncate()
+                .tooltip(Tooltip::text(message.clone()))
+                .child(message);
+            (outer.child(warning), detail_tab_height + subtab_bar_height)
+        } else {
+            (outer, detail_tab_height)
+        };
         let specs = tab.field_specs();
         let active_subtab = tab.active_subtab;
 
@@ -831,7 +852,7 @@ impl Render for NodeEditorPanel {
 
         // ── Assemble content area based on active sub-tab ────────────────────
 
-        let base = outer.child(measure_canvas).child(tab_bar).child(subtab_bar);
+        let base = outer.child(subtab_bar);
 
         let root = if active_subtab == SubTab::Properties {
             // ── Properties sub-tab: scrollable form columns + page nav ────────
