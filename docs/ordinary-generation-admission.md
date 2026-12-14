@@ -83,6 +83,33 @@ does not create an independent slot. The factory selects fail-fast admission
 for whispercpp at provider entry (after any worker backlog); direct and queued
 calls preserve `FabricBusy`. Other transcription and TTS wait for admission.
 
+## Ordinary stream decoding
+
+Direct and Rig chat and management progress use
+[`sse-stream` 0.3.0](https://docs.rs/sse-stream/0.3.0/sse_stream/struct.SseByteStream.html)
+for SSE fields and multiline data. The transport supplies one complete LF or
+CRLF block at a time, at most 1 MiB including comments and framing, independent
+of HTTP read boundaries. Reject invalid UTF-8, bare CR and unfinished blocks.
+Management needs a named job terminal, not 100% progress, chat's `[DONE]` or
+EOF. Closing the progress receiver ends observation, not the durable job.
+
+The locked `eventsource-stream` 0.2.3 silently ignores unknown fields and
+non-data blocks. Neither library reports unfinished input on clean EOF or
+provides a hard block limit and exact wire bytes for Rig and duplicate-marker
+validation. Retire the guard when upstream exposes these together with strict
+chat field validation. The isolated native transports still check their own
+qualified delimiters, fields and exact trailers. Replace those checks only
+with equivalent raw-frame evidence, never a decoder's end-of-stream.
+
+[The pinned API](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/docs/api/openai.md#post-v1chatcompletions)
+uses flat sampling extensions. Rig supplies its typed temperature, token
+limit and streaming usage request; direct chat requests usage only on streams.
+[`async-openai` 0.41.3 BYOT](https://docs.rs/async-openai/0.41.3/async_openai/struct.Chat.html)
+would still need the custom request and result, and the shared SDK config
+sends a placeholder bearer for keyless connections. Keep direct JSON POST
+until the SDK removes local mapping without changing optional authorization,
+timeout or retry policy. Never reconnect and replay a chat POST.
+
 ## Tools
 
 Rig builds the OpenAI request, runs hooks and correlates the full tool set.

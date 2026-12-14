@@ -655,10 +655,11 @@ and server-decorated Linux; GNOME X11 is unsupported.
 
 ## Current Design Boundaries
 
-- **Chat uses two intentional adapters** — direct chat uses hand-crafted HTTP
-  because Lemonade's flat `enable_thinking: bool` request field is not modeled
-  by `async-openai`; agent/tool chat uses Rig's OpenAI-compatible adapter and
-  flattened additional parameters. Embeddings, TTS, and STT use
+- **Chat uses two intentional adapters** — direct chat and Rig share flat
+  Lemonade sampling and reasoning fields. Rig builds tool requests; direct
+  chat uses the connection's HTTP client, including for keyless requests.
+  Both share [bounded SSE decoding](docs/ordinary-generation-admission.md#ordinary-stream-decoding)
+  with management, not its job semantics. Embeddings, TTS, and STT use
   `async-openai`; Lemonade management and reranking remain custom HTTP.
 - **LLM runtime profiles are server-global** — `LemonadeRuntime` compares model,
   load options, and the configured reasoning strategy as one effective
