@@ -17,8 +17,8 @@ use u_forge_core::{
 };
 use u_forge_graph_view::GraphSnapshot;
 
+use crate::editable::{TextArrowKey, TextChanged, TextFieldView, TextSubmit};
 use crate::selection_model::SelectionModel;
-use crate::text_field::{TextArrowKey, TextChanged, TextFieldView, TextSubmit};
 
 pub(crate) use field_spec::{EditableEdge, EditorTab};
 
@@ -555,7 +555,7 @@ impl NodeEditorPanel {
     /// and close the inline editor.
     pub(crate) fn commit_array_add(&mut self, cx: &mut Context<Self>) {
         if let Some((key, entity, _sub)) = self.array_add_field.take() {
-            let text = entity.read(cx).content.trim().to_string();
+            let text = entity.read(cx).value(cx).trim().to_string();
             if !text.is_empty()
                 && let Some(tab_idx) = self.active_tab
                 && let Some(tab) = self.tabs.get_mut(tab_idx)
@@ -625,7 +625,11 @@ impl NodeEditorPanel {
         self.edge_node_dropdown = None;
         self.dropdown_open = None;
 
-        let filter_entity = cx.new(|cx| TextFieldView::new(false, "search nodes\u{2026}", cx));
+        let filter_entity = cx.new(|cx| {
+            let mut field = TextFieldView::new(false, "search nodes\u{2026}", cx);
+            field.picker = true;
+            field
+        });
         filter_entity.read(cx).focus_handle(cx).focus(window, cx);
 
         let sub = cx.subscribe(&filter_entity, {

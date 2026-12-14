@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use gpui::Entity;
 use u_forge_core::{Edge, EdgeKey, GraphEdit, ObjectId, PropertyType};
 
-use crate::text_field::TextFieldView;
+use crate::editable::TextFieldView;
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 

@@ -7,7 +7,7 @@ use crate::actions::{
     ActionId, ActionTone, ContextActionId, ContextActionState, ContextScope, context_descriptors,
     descriptor,
 };
-use crate::text_field::{TextFieldView, TextSubmit};
+use crate::editable::{TextFieldView, TextSubmit};
 use crate::ui::components::{ContextMenu, IconButton, LabelTone, MenuItem, Tooltip};
 use crate::ui::icons::{Icon, IconName, IconSize};
 use crate::ui::theme::UiTheme;

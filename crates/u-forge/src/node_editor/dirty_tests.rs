@@ -118,6 +118,43 @@ fn hardin_id_field_moves_in_one_save_and_reopens_offline(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn details_retains_draft_and_selection_across_tabs(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let graph = Arc::new(
+        futures::executor::block_on(foundation::world(temp.path(), Some("Terminus"), None))
+            .unwrap(),
+    );
+    let id = graph.find_by_name("npc", foundation::HARDIN).unwrap()[0].id;
+    let other = graph.find_by_name("location", foundation::VAULT).unwrap()[0].id;
+    let (panel, cx) = open_panel(graph, id, cx);
+    let field = panel.read_with(cx, |p, _| {
+        assert!(!p.tabs[0].dirty);
+        p.tabs[0].field_entities["role"].clone()
+    });
+    cx.update(|window, cx| field.focus_handle(cx).focus(window, cx));
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("Mayor");
+    cx.simulate_keystrokes("shift-left");
+    panel.update(cx, |p, cx| {
+        assert!(p.tabs[0].dirty);
+        p.open_or_focus_tab(other, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    panel.update(cx, |p, cx| {
+        assert_eq!(p.active_tab, Some(1));
+        assert!(!p.tabs[1].dirty);
+        p.activate_tab(0, cx);
+    });
+    cx.run_until_parked();
+    panel.read_with(cx, |p, cx| {
+        assert_eq!(p.tabs[0].edited_values["role"], json!("Mayor"));
+        assert_eq!(p.tabs[0].field_entities["role"], field);
+        assert_eq!(field.read(cx).selected_text(cx), "r");
+    });
+}
+
+#[gpui::test]
 fn defer_resolution_after_removing_confirmed_target(cx: &mut TestAppContext) {
     let temp = TempDir::new().unwrap();
     let graph = Arc::new(
