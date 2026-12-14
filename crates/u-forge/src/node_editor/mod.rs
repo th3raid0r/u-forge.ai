@@ -997,6 +997,45 @@ mod tests {
     }
 
     #[test]
+    fn currency_details_save_preserves_string_quantity_without_synthetic_tags() {
+        let temp = tempfile::tempdir().unwrap();
+        let graph = KnowledgeGraph::new(temp.path()).unwrap();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../defaults/schemas/Sine Nomine");
+        let schema = u_forge_core::SchemaIngestion::load_schemas_from_directory(
+            path,
+            "imported_schemas",
+            "1",
+        )
+        .unwrap();
+        graph.get_schema_manager().save_schema(&schema).unwrap();
+        let original = ObjectMetadata::new("currency".into(), "Crowns".into())
+            .with_schema("imported_schemas".into())
+            .with_json_property("quantity".into(), serde_json::json!("1"));
+        graph.add_object(original.clone()).unwrap();
+        let mut tab = super::EditorTab::from_metadata(original, false, graph.ontology());
+        assert!(!tab.edited_values.contains_key("tags"));
+        tab.edited_values
+            .insert("quantity".into(), serde_json::json!("42"));
+        persist_editor_values(&graph, &tab.original, &tab.edited_values, false).unwrap();
+        let stored = graph.get_object(tab.node_id).unwrap().unwrap();
+        assert_eq!(stored.properties, serde_json::json!({"quantity":"42"}));
+        tab.edited_values
+            .insert("quantity".into(), serde_json::json!(42));
+        let error =
+            persist_editor_values(&graph, &tab.original, &tab.edited_values, false).unwrap_err();
+        assert!(
+            error
+                .message
+                .contains("property 'quantity': expected string, got number")
+        );
+        assert_eq!(
+            graph.get_object(tab.node_id).unwrap().unwrap().properties,
+            stored.properties
+        );
+    }
+
+    #[test]
     fn editor_save_normalizes_before_the_final_write() {
         let (graph, _temp) = graph_with_spell_schema();
         let original = ObjectMetadata::new("spell".to_string(), "Shield".to_string());
