@@ -402,6 +402,38 @@ mod tests {
 
     // ── Integration (requires running Lemonade Server) ────────────────────────
 
+    // The first downloaded embedding may be a GGUF. Exercise the actual FLM
+    // registration separately, including the post-probe query and reply tag.
+    #[tokio::test]
+    async fn exact_dynamic_flm_embed_gemma_query() {
+        const ID: &str = "embed-gemma-300m-FLM";
+        let url = crate::test_helpers::require_integration_url!();
+        let catalog = crate::lemonade::LemonadeServerCatalog::discover(&url)
+            .await
+            .unwrap();
+        if !catalog.models.iter().any(|m| m.id == ID && m.downloaded) {
+            eprintln!("SKIP {ID}: exact registration not cached");
+            return;
+        }
+        let mut selected = sel(ID, "flm", None);
+        selected.quality_tier = QualityTier::Standard;
+        selected.checkpoint = "embed-gemma:300m".into();
+        let built = ProviderFactory::build(&selected, Capability::Embedding, &url, 100, &[])
+            .await
+            .expect("activate exact FLM EmbedGemma");
+        let ProviderSlot::Embedding(provider) = built.provider else {
+            panic!("expected embedding provider");
+        };
+        assert_eq!(
+            provider.embedding_space(),
+            Some(crate::ai::embeddings::EmbeddingSpace::standard_gemma())
+        );
+        let vector = provider.embed("query probe").await.unwrap();
+        assert_eq!(vector.len(), 768);
+        assert!(vector.iter().all(|x| x.is_finite()));
+        eprintln!("{ID}: standard probe and query succeeded");
+    }
+
     #[tokio::test]
     async fn test_build_embedding_provider() {
         let url = crate::test_helpers::require_integration_url!();
