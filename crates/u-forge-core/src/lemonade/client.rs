@@ -81,18 +81,14 @@ impl fmt::Debug for LemonadeClients {
 }
 
 impl LemonadeClients {
-    fn build(
-        timeouts: LemonadeTimeouts,
-        ownership: LemonadeOwnership,
-        fresh: bool,
-    ) -> Result<Self> {
+    fn build(timeouts: LemonadeTimeouts, fresh: bool) -> Result<Self> {
         let client = |timeout: Option<Duration>| -> Result<reqwest::Client> {
             let mut builder = reqwest::Client::builder().connect_timeout(timeouts.connect);
             if fresh {
                 builder = fresh_direct_http(timeouts.connect);
-            } else if ownership == LemonadeOwnership::Embedded {
-                // Owned loopback requests must not traverse a proxy or be
-                // redirected to an operator-controlled service.
+            } else {
+                // Model evidence and content must stay on the selected server,
+                // including when the operator supplies the endpoint.
                 builder = builder
                     .no_proxy()
                     .redirect(reqwest::redirect::Policy::none());
@@ -185,7 +181,7 @@ impl LemonadeConnection {
             api_key: nonempty_secret(api_key),
             admin_api_key: nonempty_secret(admin_api_key),
             timeouts,
-            clients: LemonadeClients::build(timeouts, ownership, false)?,
+            clients: LemonadeClients::build(timeouts, false)?,
             llm_runtime_gate: Arc::new(tokio::sync::Mutex::new(())),
         })
     }
@@ -407,7 +403,7 @@ impl LemonadeHttpClient {
                     .is_ok_and(|ip| ip.is_loopback())),
             "standard embeddings require local Lemonade"
         );
-        let clients = LemonadeClients::build(connection.timeouts(), connection.ownership(), true)?;
+        let clients = LemonadeClients::build(connection.timeouts(), true)?;
         Ok(Self {
             base_url: connection.api_base().into(),
             connection,
@@ -429,7 +425,7 @@ impl LemonadeHttpClient {
     #[cfg(target_os = "linux")]
     pub(super) fn fresh_direct_hop(connection: Arc<LemonadeConnection>) -> Result<Self> {
         anyhow::ensure!(connection.ownership() == LemonadeOwnership::Embedded);
-        let clients = LemonadeClients::build(connection.timeouts(), connection.ownership(), true)?;
+        let clients = LemonadeClients::build(connection.timeouts(), true)?;
         Ok(Self {
             base_url: connection.api_base().to_string(),
             clients,
