@@ -59,7 +59,6 @@ pub fn mime_for_filename(filename: &str) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::lemonade::{CatalogModel, LemonadeServerCatalog};
     use crate::test_helpers::{require_integration_url, speech::Speech};
 
     // ── WAV helper ────────────────────────────────────────────────────────────
@@ -179,26 +178,6 @@ pub(crate) mod tests {
 
     // ── Integration tests (require a running Lemonade Server) ─────────────────
 
-    async fn discover_transcription_model(
-        url: &str,
-        recipe: &str,
-    ) -> Option<(LemonadeServerCatalog, CatalogModel)> {
-        let catalog = crate::lemonade::LemonadeServerCatalog::discover(url)
-            .await
-            .unwrap();
-        let model = catalog
-            .models
-            .iter()
-            .find(|model| {
-                model.downloaded
-                    && model.recipe == recipe
-                    && model.labels.contains("transcription")
-                    && !model.labels.contains("tts")
-            })
-            .cloned();
-        model.map(|model| (catalog, model))
-    }
-
     async fn assert_transcribes_silence(url: &str, model_id: &str) {
         let provider = LemonadeTranscriptionProvider::new(url, model_id);
 
@@ -234,18 +213,12 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn test_lemonade_transcribe_error_on_empty_body() {
         let url = require_integration_url!();
-        let Some((_catalog, model)) = discover_transcription_model(&url, "flm").await else {
-            eprintln!("SKIP: No downloaded FLM transcription model available in catalog");
+        let Some((_, model)) = Speech::Flm.live(&url).await else {
             return;
         };
-        let provider = LemonadeTranscriptionProvider::new(&url, &model.id);
+        let provider = LemonadeTranscriptionProvider::new(&url, &model.model_id);
 
-        // Sending an empty byte slice — the server should return an error.
-        let result = provider.transcribe(vec![], "empty.wav").await;
-        assert!(
-            result.is_err(),
-            "Expected error for empty audio, got Ok: {:?}",
-            result.ok()
-        );
+        let error = provider.transcribe(vec![], "empty.wav").await.unwrap_err();
+        assert_eq!(error.to_string(), "transcription audio is empty");
     }
 }
