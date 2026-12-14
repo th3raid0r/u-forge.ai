@@ -592,6 +592,63 @@ fn reapplying_the_saved_choice_cannot_block_unrelated_edits(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn selecting_after_inventory_expiry_rechecks_without_manual_refresh(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = FakeLemonade::configured();
+    let (app, settings, cx) = open(cx, &server, &path);
+    // Age both copies while the rendered selection buttons are still visible.
+    app.update(cx, |app, _| {
+        app.state
+            .lemonade_catalog
+            .as_mut()
+            .unwrap()
+            .topology_observation
+            .expire_for_test();
+    });
+    settings.update(cx, |view, _| {
+        view.chooser
+            .catalog
+            .as_mut()
+            .unwrap()
+            .topology_observation
+            .expire_for_test();
+    });
+    click(cx, "chat-model-0");
+    let picked = settings.read_with(cx, |view, _| {
+        view.draft
+            .backend_profiles()
+            .performance
+            .chat
+            .selection()
+            .unwrap()
+    });
+    assert!(cx.debug_bounds("chat-missing").is_none());
+    assert!(cx.debug_bounds("chat-model-0").is_some());
+    click(cx, "policy-saver");
+    click(cx, "policy-performance");
+    assert_eq!(
+        settings.read_with(cx, |view, _| view
+            .draft
+            .backend_profiles()
+            .performance
+            .chat
+            .selection()),
+        Some(picked.clone())
+    );
+    click(cx, "settings-save");
+    assert_eq!(
+        AppConfig::load(&path)
+            .unwrap()
+            .backend_profiles()
+            .performance
+            .chat
+            .selection(),
+        Some(picked)
+    );
+}
+
+#[gpui::test]
 fn stale_save_and_close_save_leave_draft_open_until_refresh(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("u-forge.toml");
