@@ -21,6 +21,7 @@ pub(crate) struct ConfirmationModal {
     cancel_label: String,
     alternative_label: Option<String>,
     destructive: bool,
+    cancel_only: bool,
     focus: FocusHandle,
     return_focus: FocusHandle,
     focus_pending: bool,
@@ -51,6 +52,7 @@ impl ConfirmationModal {
             cancel_label: "Cancel".to_string(),
             alternative_label: None,
             destructive: true,
+            cancel_only: false,
             focus: cx.focus_handle(),
             return_focus,
             focus_pending: true,
@@ -64,6 +66,11 @@ impl ConfirmationModal {
 
     pub(crate) fn with_cancel_label(mut self, label: impl Into<String>) -> Self {
         self.cancel_label = label.into();
+        self
+    }
+
+    pub(crate) fn cancel_only(mut self) -> Self {
+        self.cancel_only = true;
         self
     }
 
@@ -103,6 +110,9 @@ impl Render for ConfirmationModal {
         let mut dialog = Dialog::new(
             self.title.clone(),
             div()
+                .id("confirmation-message")
+                .max_h(window.viewport_size().height * 0.55)
+                .overflow_y_scroll()
                 .text_size(theme.typography.label)
                 .text_color(theme.colors.text_muted)
                 .child(self.message.clone()),
@@ -129,15 +139,15 @@ impl Render for ConfirmationModal {
             );
         }
 
-        dialog = dialog
-            .action(
-                Button::new("confirmation-cancel", self.cancel_label.clone()).on_click(
-                    move |_, window, cx| {
-                        cancel.update(cx, |modal, cx| modal.cancel(window, cx)).ok();
-                    },
-                ),
-            )
-            .action(
+        dialog = dialog.action(
+            Button::new("confirmation-cancel", self.cancel_label.clone()).on_click(
+                move |_, window, cx| {
+                    cancel.update(cx, |modal, cx| modal.cancel(window, cx)).ok();
+                },
+            ),
+        );
+        if !self.cancel_only {
+            dialog = dialog.action(
                 Button::new("confirmation-accept", self.confirm_label.clone())
                     .style(if self.destructive {
                         ButtonStyle::Danger
@@ -148,6 +158,7 @@ impl Render for ConfirmationModal {
                         accept.update(cx, |modal, cx| modal.accept(window, cx)).ok();
                     }),
             );
+        }
 
         deferred(
             div()

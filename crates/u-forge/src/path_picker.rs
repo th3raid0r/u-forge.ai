@@ -28,11 +28,13 @@ pub(crate) enum PathPickerKind {
 
 pub(crate) struct PathConfirmed(pub(crate) PathBuf);
 pub(crate) struct PathCancelled;
+pub(crate) struct PreviousRequested;
 
 // ── PathPickerModal ───────────────────────────────────────────────────────────
 
 pub(crate) struct PathPickerModal {
     mode: PickerMode,
+    pub(crate) offer_previous: bool,
     title: String,
     confirm_label: String,
     pub(crate) path_field: Entity<TextFieldView>,
@@ -42,6 +44,7 @@ pub(crate) struct PathPickerModal {
     browse_task: Option<Task<()>>,
 }
 
+impl EventEmitter<PreviousRequested> for PathPickerModal {}
 impl EventEmitter<PathConfirmed> for PathPickerModal {}
 impl EventEmitter<PathCancelled> for PathPickerModal {}
 
@@ -68,6 +71,7 @@ impl PathPickerModal {
         });
         Self {
             mode,
+            offer_previous: false,
             title: title.to_string(),
             confirm_label: confirm_label.to_string(),
             path_field,
@@ -246,6 +250,21 @@ impl Render for PathPickerModal {
                                 .gap(px(8.0))
                                 .border_t_1()
                                 .border_color(rgb(0x45475a))
+                                .when(self.offer_previous, |row| {
+                                    row.child(
+                                        crate::ui::components::Button::new(
+                                            "preview-previous",
+                                            "Preview previous",
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.invalidate_browse();
+                                                this.return_focus.focus(window, cx);
+                                                cx.emit(PreviousRequested);
+                                            }),
+                                        ),
+                                    )
+                                })
                                 .child(
                                     div()
                                         .id("path-picker-cancel")
