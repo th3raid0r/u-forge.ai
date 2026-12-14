@@ -2,6 +2,8 @@ use super::*;
 use gpui::{Bounds, Pixels, ScrollDelta, ScrollEvent, point, size};
 use serde_json::json;
 
+mod migration;
+
 fn wheel(cx: &mut VisualTestContext, position: gpui::Point<Pixels>, dy: f32) {
     cx.simulate_event(ScrollEvent {
         position,

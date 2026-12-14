@@ -302,13 +302,30 @@ fn serve_request(
             // Reflect the actual requested options for live runtime revalidation.
             let options: serde_json::Value = serde_json::from_slice(&payload).unwrap();
             let name = &options["model_name"];
-            responses.bodies.lock().insert(
+            let mut bodies = responses.bodies.lock();
+            let catalog = bodies
+                .get("/v1/models")
+                .and_then(Option::as_ref)
+                .and_then(|body| serde_json::from_str::<serde_json::Value>(body).ok());
+            let row = catalog
+                .as_ref()
+                .and_then(|data| data["data"].as_array())
+                .and_then(|rows| rows.iter().find(|row| &row["id"] == name));
+            let recipe = row
+                .and_then(|row| row["recipe"].as_str())
+                .unwrap_or("llamacpp");
+            let device = match (recipe, options["llamacpp_backend"].as_str()) {
+                ("flm", _) => "npu",
+                (_, Some("cuda")) => "gpu",
+                _ => "cpu",
+            };
+            bodies.insert(
                 "/v1/health",
                 Some(
                     serde_json::json!({
                         "status":"ok", "all_models_loaded":[{
-                            "model_name":name, "checkpoint":name, "recipe":"llamacpp",
-                            "type":"llm", "device":if options["llamacpp_backend"] == "cuda" { "gpu" } else { "cpu" }, "recipe_options":options
+                            "model_name":name, "checkpoint":row.map_or(name, |r| &r["checkpoint"]), "recipe":recipe,
+                            "type":"llm", "device":device, "recipe_options":options
                         }]
                     })
                     .to_string(),
