@@ -45,6 +45,7 @@ impl Session {
             std::env::var_os("LEMONADE_URL").is_none(),
             "Native CPU chat cannot use an external Lemonade server"
         );
+        let queue_builder = crate::queue::InferenceQueueBuilder::new().with_config(config.clone());
         let cache = private_cache_root()?;
         let inputs = cache.with_file_name("cpu-routing-inputs");
         let ws = TcpListener::bind("127.0.0.1:0").await?;
@@ -101,6 +102,7 @@ impl Session {
                     &routing,
                     &graph,
                     &selected,
+                    queue_builder,
                     &cancellation,
                 )
                 .await

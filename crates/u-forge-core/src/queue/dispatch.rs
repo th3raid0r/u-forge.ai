@@ -26,6 +26,15 @@ use super::telemetry::{QueueCounters, QueueMetrics};
 /// inputs. Use 32 to halve the request count again without doubling payloads to 64.
 const BULK_BATCH_SIZE: usize = 32;
 
+impl crate::config::BackgroundIndexing {
+    fn batch_size(self) -> usize {
+        match self {
+            Self::Throughput => BULK_BATCH_SIZE,
+            Self::Responsive => 8,
+        }
+    }
+}
+
 // One independently admitted user-search stage may wait or run across all
 // lanes and reranking. Contention degrades without building a predispatch queue.
 pub(super) static ADMITTED_SEARCH_DEMAND: Semaphore = Semaphore::const_new(1);
@@ -84,6 +93,7 @@ pub struct QueueStats {
 /// as many callers as needed.
 #[derive(Clone)]
 pub struct InferenceQueue {
+    pub(super) indexing: crate::config::BackgroundIndexing,
     pub(super) retrieval: super::retrieval::RetrievalRoutes,
     pub(super) embed_dispatcher: Arc<EmbedDispatcher>,
     pub(super) transcribe_queue: Arc<WorkQueue<TranscribeJob>>,
@@ -285,7 +295,7 @@ impl InferenceQueue {
             let demand =
                 acquire_bulk_embedding_demand(&self.embed_dispatcher, &cancellation).await?;
             cancellation.admit_bulk_batch()?;
-            let texts = texts.by_ref().take(BULK_BATCH_SIZE).collect();
+            let texts = texts.by_ref().take(self.indexing.batch_size()).collect();
             let batch = submit_one_shot(
                 self.has_embedding(),
                 "embedding",
@@ -917,6 +927,7 @@ mod tests {
         }
 
         InferenceQueue {
+            indexing: Default::default(),
             retrieval: Default::default(),
             embed_dispatcher,
             transcribe_queue,
@@ -1673,6 +1684,7 @@ mod tests {
     async fn test_embed_errors_when_no_embedding_device() {
         // Build a queue with no embedding workers
         let q = InferenceQueue {
+            indexing: Default::default(),
             retrieval: Default::default(),
             embed_dispatcher: Arc::new(EmbedDispatcher::new(0)),
             transcribe_queue: Arc::new(WorkQueue::new()),
@@ -1700,6 +1712,7 @@ mod tests {
     #[tokio::test]
     async fn test_transcribe_errors_when_no_transcription_device() {
         let q = InferenceQueue {
+            indexing: Default::default(),
             retrieval: Default::default(),
             embed_dispatcher: Arc::new(EmbedDispatcher::new(0)),
             transcribe_queue: Arc::new(WorkQueue::new()),
@@ -1760,6 +1773,7 @@ mod tests {
         );
 
         let queue = InferenceQueue {
+            indexing: Default::default(),
             retrieval: Default::default(),
             embed_dispatcher,
             transcribe_queue: Arc::new(WorkQueue::new()),
@@ -1807,6 +1821,7 @@ mod tests {
     #[test]
     fn test_queue_debug_format() {
         let q = InferenceQueue {
+            indexing: Default::default(),
             retrieval: Default::default(),
             embed_dispatcher: Arc::new(EmbedDispatcher::new(0)),
             transcribe_queue: Arc::new(WorkQueue::new()),
@@ -1840,6 +1855,7 @@ mod tests {
     #[test]
     fn test_worker_count_accessors() {
         let q = InferenceQueue {
+            indexing: Default::default(),
             retrieval: Default::default(),
             embed_dispatcher: Arc::new(EmbedDispatcher::new(0)),
             transcribe_queue: Arc::new(WorkQueue::new()),
@@ -1863,6 +1879,7 @@ mod tests {
     #[test]
     fn test_capability_flags() {
         let q = InferenceQueue {
+            indexing: Default::default(),
             retrieval: Default::default(),
             embed_dispatcher: Arc::new(EmbedDispatcher::new(0)),
             transcribe_queue: Arc::new(WorkQueue::new()),

@@ -91,6 +91,7 @@ struct ServerState {
     xdna_available: bool,
     downloaded: bool,
     cached_after_install: bool,
+    ready_alternative: bool,
     checkpoint: &'static str,
     replace_on_install: bool,
     replace_on_pull: bool,
@@ -193,12 +194,17 @@ impl ServerState {
                 }
                 info
             }
-            ("/v1/models?show_all=true", Some(gguf)) => json!({"data":[
+            ("/v1/models?show_all=true", Some(gguf)) => {
+                let mut models = vec![json!(
                 {"id":CPU_CHAT,"labels":["chat","tool-calling"],"recipe":"llamacpp",
-                 "checkpoint":"gemma:Q4_K_M","downloaded":self.downloaded},
-                {"id":"bge-reranker-v2-m3-GGUF","labels":["reranking"],"recipe":"llamacpp",
-                 "checkpoint":"bge:Q8_0","downloaded":gguf.bge_cached}
-            ]}),
+                 "checkpoint":"gemma:Q4_K_M","downloaded":self.downloaded}),
+                json!({"id":"bge-reranker-v2-m3-GGUF","labels":["reranking"],"recipe":"llamacpp",
+                 "checkpoint":"bge:Q8_0","downloaded":gguf.bge_cached})];
+                if self.ready_alternative {
+                    models.push(json!({"id":"Ready-GGUF","labels":["chat"],"recipe":"llamacpp","checkpoint":"ready:Q4","downloaded":true}));
+                }
+                json!({"data":models})
+            },
             ("/v1/models?show_all=true", None) if self.hide_guest && self.backend != "installed" => json!({"data":[]}),
             ("/v1/models?show_all=true", None) => {
                 let mut models = vec![json!({"id":MODEL,"labels":["chat"],"recipe":"gufo","checkpoint":self.checkpoint,"downloaded":self.downloaded})];
@@ -255,6 +261,7 @@ impl Fixture {
             xdna_available: true,
             downloaded: false,
             cached_after_install: false,
+            ready_alternative: false,
             checkpoint: "expected",
             replace_on_install: false,
             replace_on_pull: false,
@@ -957,6 +964,65 @@ async fn owned_failures_supersession_and_external_are_not_retried() {
         }
         assert!(!inventory.changed);
     }
+}
+
+#[tokio::test]
+async fn prefer_ready_matches_cold_picker_and_managed_demand_without_install_or_pull() {
+    use u_forge_core::{ChatDevice, config::AutoChat};
+    let f = Fixture::new(LemonadeOwnership::Embedded).await;
+    {
+        let mut state = f.state.lock();
+        state.backend = "installed";
+        state.ready_alternative = true;
+        state.gguf = Some(GgufSetup {
+            bge_cached: true,
+            vulkan: Some("installable"),
+        });
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = chat_only_config(dir.path());
+    config.chat.gpu.model = None;
+    config.chat.preferred_device = ChatDevice::Auto;
+    config.models.llm_model_preferences = vec![CPU_CHAT.into()];
+    let catalog = SetupSession::discover(&f.connection).await.unwrap();
+    let cold = prepare_lemonade_chat(f.connection.clone(), &catalog, &config);
+    let recommended = ChatProfiles::from_catalog(&catalog, &config);
+    assert_eq!(
+        recommended.preview(&config.chat).profile,
+        cold.acquiring.as_ref()
+    );
+    assert_eq!(cold.acquiring.unwrap().model, CPU_CHAT);
+    assert!(cold.provider.is_none());
+
+    config.workload.auto_chat = AutoChat::PreferReady;
+    let preview = ChatProfiles::from_catalog(&catalog, &config);
+    let ready = preview.preview(&config.chat).profile.unwrap();
+    assert_eq!(ready.model, "Ready-GGUF");
+    assert_eq!(ready.backend(), "cpu");
+    let initial = prepare_lemonade_chat(f.connection.clone(), &catalog, &config);
+    assert_eq!(initial.profile.as_ref(), Some(ready));
+    assert!(initial.acquiring.is_none());
+    let result = f.demand().reconcile(&config).await.unwrap();
+    assert!(
+        !result.changed && result.issues.is_empty(),
+        "{:?}",
+        result.issues
+    );
+    assert!(f.paths().is_empty());
+    let activated = prepare_lemonade_chat(f.connection.clone(), &result.catalog, &config);
+    assert_eq!(activated.provider.unwrap().model, ready.model);
+
+    f.state.lock().ready_alternative = false;
+    let acquired = f.demand().reconcile(&config).await.unwrap();
+    assert!(acquired.changed, "{:?}", acquired.issues);
+    assert_eq!(f.paths(), ["/v1/install", "/v1/pull"]);
+    assert_eq!(
+        prepare_lemonade_chat(f.connection.clone(), &acquired.catalog, &config)
+            .provider
+            .unwrap()
+            .model,
+        CPU_CHAT
+    );
 }
 
 #[tokio::test]

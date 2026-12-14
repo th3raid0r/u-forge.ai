@@ -393,6 +393,66 @@ fn picker_exposes_both_gguf_targets_and_pending_gufo_only_with_xdna() {
 }
 
 #[test]
+fn prefer_ready_uses_activation_evidence_only_for_unpinned_auto() {
+    let mut catalog = fixture(true, true, true);
+    for m in &mut catalog.models {
+        m.checkpoint = m.id.clone();
+    }
+    catalog.models[0].downloaded = false;
+    let mut config = AppConfig::default();
+    config.models.llm_model_preferences = vec!["A".into(), "B".into()];
+    let target = |catalog: &LemonadeServerCatalog, config: &AppConfig| {
+        ChatProfiles::acquisition_target(catalog, config).map(|p| (p.model, p.class))
+    };
+    let gpu_a = Some(("A".into(), RouteClass::Gpu));
+    assert_eq!(target(&catalog, &config), gpu_a);
+    config.workload.auto_chat = AutoChat::PreferReady;
+    let profiles = ChatProfiles::from_catalog(&catalog, &config);
+    assert_eq!(
+        profiles.configured_target(),
+        profiles.resolve(Performance, &config.chat).profile
+    );
+    assert_eq!(
+        target(&catalog, &config),
+        Some(("B".into(), RouteClass::Gpu))
+    );
+    config.chat.gpu.model = Some("A".into());
+    assert_eq!(target(&catalog, &config), gpu_a); // model-only legacy pin
+    config.chat.preferred_device = ChatDevice::Gpu;
+    assert_eq!(target(&catalog, &config), gpu_a);
+    config.chat.gpu.model = None;
+    assert_eq!(target(&catalog, &config), gpu_a); // device-only legacy choice
+    config.chat.preferred_device = ChatDevice::Auto;
+    catalog.diagnostics.blocked_acquisitions.insert("B".into());
+    assert_eq!(
+        target(&catalog, &config),
+        Some(("C".into(), RouteClass::Npu))
+    );
+    catalog.models[2].downloaded = false;
+    assert_eq!(target(&catalog, &config), gpu_a);
+    config.chat.routing_preference = Some(PowerSaver);
+    assert_eq!(
+        target(&catalog, &config),
+        Some(("C".into(), RouteClass::Npu))
+    );
+    catalog.diagnostics.blocked_acquisitions.clear();
+    assert_eq!(
+        target(&catalog, &config),
+        Some(("B".into(), RouteClass::Cpu))
+    );
+    catalog.backends[0].state = "installable".into();
+    assert_eq!(
+        target(&catalog, &config),
+        Some(("C".into(), RouteClass::Npu))
+    );
+    // Downloaded Gufo still requires XDNA; a GPU alone is not enough.
+    let mut no_npu = fixture(true, true, false);
+    no_npu.models = vec![catalog.models[0].clone(), model(super::super::GUFO, "gufo")];
+    config.chat.routing_preference = Some(Performance);
+    assert_eq!(target(&no_npu, &config), gpu_a);
+}
+
+#[test]
 fn no_guesses_from_weights_slots_or_expired_inventory() {
     let config = AppConfig::default();
     let empty = |catalog| {

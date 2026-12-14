@@ -28,7 +28,11 @@ fn migration_keeps_only_one_pair_across_two_saves_and_restart() {
         } else {
             Performance
         };
+        assert_eq!(profiles.performance.workload, WorkloadPlan::default());
+        assert_eq!(profiles.power_saver.workload, WorkloadPlan::default());
+        profiles.get_mut(legacy).workload.indexing = BackgroundIndexing::Responsive;
         let other = profiles.get_mut(profiles.active);
+        other.workload.auto_chat = AutoChat::PreferReady;
         assert!(other.chat.selection().is_none());
         assert!(!other.models.load_params.contains_key("custom.model"));
         other.max_loaded_models = 4;
@@ -46,6 +50,8 @@ fn migration_keeps_only_one_pair_across_two_saves_and_restart() {
         assert!(document["chat"].get("gpu").is_none());
         assert!(document["chat"].get("routing_preference").is_none());
         assert_eq!(saved.backend_profiles(), profiles);
+        assert_eq!(saved.workload.auto_chat, AutoChat::PreferReady);
+        assert_eq!(saved.workload.indexing, BackgroundIndexing::Throughput);
         assert_eq!(saved.lemonade.max_loaded_models, 4);
         assert_eq!(saved.manual_routing_preference, Some(Performance));
         assert_eq!(saved.storage.embedding_dimensions, 384);
@@ -55,6 +61,8 @@ fn migration_keeps_only_one_pair_across_two_saves_and_restart() {
         assert_eq!(reopened.backend_profiles(), profiles);
         profiles.active = legacy;
         let saved = reopened.persist_backend_profiles(&profiles).unwrap();
+        assert_eq!(saved.workload.auto_chat, AutoChat::Recommended);
+        assert_eq!(saved.workload.indexing, BackgroundIndexing::Responsive);
         assert_eq!(saved.chat.gpu.model, app.chat.gpu.model);
         assert_eq!(saved.chat.max_context_tokens, 8192);
         assert_eq!(saved.reranking.llamacpp_device, LlamaCppDevice::Disabled);
@@ -63,6 +71,27 @@ fn migration_keeps_only_one_pair_across_two_saves_and_restart() {
             Some(2048)
         );
     }
+}
+
+#[test]
+fn old_pairs_default_both_plans_and_flat_settings_cannot_drop_a_plan() {
+    let (_dir, path, app) = load(SAVER);
+    let mut changed = app.clone();
+    changed.workload.auto_chat = AutoChat::PreferReady;
+    app.persist_settings(&changed).unwrap();
+    let saved = AppConfig::load(&path).unwrap();
+    assert_eq!(saved.workload, changed.workload);
+    let mut document: toml::Table = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    for mode in ["performance", "power_saver"] {
+        document["backend"][mode]
+            .as_table_mut()
+            .unwrap()
+            .remove("workload")
+            .unwrap();
+    }
+    let old = toml::to_string(&document).unwrap();
+    let (_, _, reopened) = load(&old);
+    assert_eq!(reopened.backend_profiles(), app.backend_profiles());
 }
 
 #[test]

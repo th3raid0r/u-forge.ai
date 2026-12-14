@@ -85,7 +85,7 @@ impl NativeSearchFixture {
         let chunk = graph.get_unembedded_chunks()?[0].id;
         graph.upsert_chunk_embedding(&standard.embedding_space().unwrap(), chunk, &[1.0])?;
         let bulk =
-            InferenceQueueBuilder::admitted_embedding_lane("standard".into(), standard.clone());
+            InferenceQueueBuilder::new().build_admitted_lane("standard".into(), standard.clone());
         Ok(Self {
             listener,
             route,

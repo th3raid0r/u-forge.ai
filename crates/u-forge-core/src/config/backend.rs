@@ -109,6 +109,8 @@ impl BackendChat {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BackendProfile {
+    #[serde(default)]
+    pub workload: WorkloadPlan,
     pub chat: BackendChat,
     pub embedding: EmbeddingDeviceConfig,
     pub reranking: RerankingConfig,
@@ -116,6 +118,30 @@ pub struct BackendProfile {
     pub max_loaded_models: usize,
     #[serde(default)]
     pub selections: BackendSelections,
+}
+
+/// Scheduling preferences, independent of exact selections and vector identity.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WorkloadPlan {
+    pub auto_chat: AutoChat,
+    pub indexing: BackgroundIndexing,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoChat {
+    #[default]
+    Recommended,
+    PreferReady,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundIndexing {
+    #[default]
+    Throughput,
+    Responsive,
 }
 
 impl BackendProfile {
@@ -134,6 +160,7 @@ impl BackendProfile {
             reranking: config.reranking.clone(),
             models,
             max_loaded_models: config.lemonade.max_loaded_models,
+            workload: config.workload,
             selections: config.selections.clone(),
         }
     }
@@ -153,6 +180,7 @@ impl BackendProfile {
         config.reranking = self.reranking.clone();
         config.models = self.models.clone();
         config.lemonade.max_loaded_models = self.max_loaded_models;
+        config.workload = self.workload;
         config.selections = self.selections.clone();
     }
 }

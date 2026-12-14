@@ -353,6 +353,16 @@ file before cutover if older builds must still read it.
   high_quality, reranking, transcription and speech each take an optional
   model + CPU/GPU/NPU target. Absence means Auto, independent of enablement.
   These are preferences, not evidence of eligibility or installed weights.
+- Each profile's `workload` table defaults to `auto_chat = "recommended"`
+  and `indexing = "throughput"`, including when loading older pairs.
+  `"prefer_ready"` uses the ordinary eligible, downloaded chat selection for
+  unpinned Auto before considering provisionable routes. `ChatProfiles`
+  keeps this prediction separate from execution choices. Managed acquisition
+  rechecks it after inventory changes; external servers do not auto-provision.
+  The queue snapshots the indexing policy at build time: `"responsive"`
+  bounds bulk requests to 8 texts instead of 32. Even a one-text tail stays
+  bulk. Plan-only changes use the same live handoff; they do not change
+  workers, priority, admission, residency or embedding-space identity.
 - UI, paths, both storage widths, prompt, agent/tool limits, search limits,
   alpha, HQ boost, hardware initialization and the separate native routing
   opt-in stay shared. The pair does not own a service, inventory or cache.
