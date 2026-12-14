@@ -1,0 +1,24 @@
+# Preserve this application setting and the separate native opt-in.
+manual_routing_preference = "performance"
+[storage]
+embedding_dimensions = 384
+[chat]
+routing_preference = "power_saver"
+system_prompt = "Campaign prompt" # shared
+preferred_device = "auto"
+max_context_tokens = 8192
+rerank = false
+[chat.gpu]
+model = "my-local-chat"
+temperature = 0.25
+stop = ["end"]
+[embedding]
+npu_enabled = false
+gpu_enabled = false
+cpu_enabled = true
+[reranking]
+llamacpp_device = "disabled"
+[models]
+llamacpp_backend_preference = ["vulkan"]
+[models.load_params."custom.model"]
+ctx_size = 2048

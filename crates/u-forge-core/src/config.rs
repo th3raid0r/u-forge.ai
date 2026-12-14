@@ -2153,6 +2153,25 @@ mod tests {
     }
 
     #[test]
+    fn legacy_saver_import_keeps_auto_slot_pin_and_device_restrictions_without_writing() {
+        use crate::routing_policy::ManualRoutingPreference::{Performance, PowerSaver};
+        let source = include_str!("config/fixtures/legacy-saver.toml");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("u-forge.toml");
+        std::fs::write(&path, source).unwrap();
+        let saved = AppConfig::load(&path).unwrap();
+        assert_eq!(saved.manual_routing_preference, Some(Performance));
+        assert_eq!(saved.chat.mode(), PowerSaver);
+        assert_eq!(saved.chat.preferred_device, ChatDevice::Auto);
+        assert_eq!(saved.chat.active_device_config().model, saved.chat.gpu.model);
+        assert_eq!(saved.chat.gpu.model.as_deref(), Some("my-local-chat"));
+        assert_eq!(saved.models.default_gpu_runtime, GpuRuntimePreference::Vulkan);
+        assert_eq!(saved.embedding.standard, EmbeddingLaneConfig::default());
+        assert_eq!(saved.reranking.llamacpp_device, LlamaCppDevice::Disabled);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), source);
+    }
+
+    #[test]
     fn legacy_embedding_flags_preserve_disabled_reranking_across_retrieval_changes() {
         use crate::routing_policy::ManualRoutingPreference::Performance;
         let temp = tempfile::tempdir().unwrap();
