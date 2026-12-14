@@ -124,7 +124,7 @@ fn start_with_connection(
 async fn rig_retains_the_slot_across_tools_and_revalidates_before_resuming() {
     timeout(WAIT, async {
         let (graph, _temp, guardian, sanctum, _) = graph_with_edge_contract();
-        let (queue, calls) = counting_embedding_queue();
+        let (queue, calls) = embedding_queue(EmbeddingBehavior::Slow);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/v1", listener.local_addr().unwrap());
         let mut run = start(&url, graph.clone(), queue);
@@ -145,6 +145,7 @@ async fn rig_retains_the_slot_across_tools_and_revalidates_before_resuming() {
         ]}), Value::Null) + &delta(json!({}),json!("tool_calls")) + "data: [DONE]\n\n";
         reply(&mut socket, "text/event-stream", &text, tools.len()).await;
         assert_eq!(run.events.recv().await, Some(ChatEvent::TextDelta("checking".into())));
+        let start = std::time::Instant::now();
         socket.write_all(tools.as_bytes()).await.unwrap();
 
         let mut ids = HashSet::new();
@@ -161,7 +162,8 @@ async fn rig_retains_the_slot_across_tools_and_revalidates_before_resuming() {
         }
         assert_eq!(results.iter().filter(|s| s.contains("keyword-only fallback")).count(), 2, "{results:?}");
         assert!(results.iter().any(|s| s.contains("Guardian keeps the bell.") && s.contains(&guardian.to_string())));
-        assert!(results.iter().any(|s| s.contains("Indexing deferred")));
+        let returned = start.elapsed();
+        assert!(results.iter().any(|s| s.contains("Committed ") && s.contains("Semantic indexing pending") && s.contains("Indexing deferred")));
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         assert_eq!(graph.get_relationships(guardian).unwrap().len(), 1);
         assert_eq!(graph.search_chunks_fts("protects", 5).unwrap().len(), 2);
@@ -181,6 +183,21 @@ async fn rig_retains_the_slot_across_tools_and_revalidates_before_resuming() {
         health(&listener, WARM).await;
         let (mut answer, request) = receive(&listener, "/v1/chat/completions").await;
         assert!(request["messages"].to_string().contains("keyword-only fallback"));
+        // Search in a subsequent model turn, not concurrently with the link.
+        let mut lookup = call(0, "search_fts", json!({"query":"protects"}));
+        lookup["id"] = json!("lookup");
+        let followup = delta(json!({"role":"assistant","tool_calls":[lookup]}), Value::Null)
+            + &delta(json!({}),json!("tool_calls")) + "data: [DONE]\n\n";
+        reply(&mut answer, "text/event-stream", &followup, 0).await;
+        assert!(matches!(run.events.recv().await, Some(ChatEvent::ToolCallStart {name,..}) if name == "search_fts"));
+        let Some(ChatEvent::ToolResult {content,..}) = run.events.recv().await else {
+            panic!("expected follow-up FTS result");
+        };
+        eprintln!("Rig link batch: return {returned:?}, next-turn FTS {:?}", start.elapsed());
+        assert!(content.contains(&guardian.to_string()) && content.contains(&sanctum.to_string()), "{content}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        health(&listener, WARM).await;
+        let (mut answer, _) = receive(&listener, "/v1/chat/completions").await;
         let result = delta(json!({"role":"assistant","content":"ready"}), Value::Null)
             + &delta(json!({}), json!("stop")) + "data: [DONE]\n\n";
         reply(&mut answer,"text/event-stream",&result,0).await;

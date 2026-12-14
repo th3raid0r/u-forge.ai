@@ -93,14 +93,30 @@ async fn tool_catalog_matches_validation_budget_and_rig_registration() {
     run.completion.await.unwrap();
 }
 
+enum EmbeddingBehavior {
+    Success,
+    Slow,
+    Fail,
+    Cancel(CancellationToken),
+}
+
 struct CountingEmbeddingProvider {
     calls: Arc<AtomicUsize>,
+    behavior: EmbeddingBehavior,
 }
 
 #[async_trait::async_trait]
 impl EmbeddingProvider for CountingEmbeddingProvider {
     async fn embed(&self, text: &str) -> anyhow::Result<Vec<f32>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        match &self.behavior {
+            EmbeddingBehavior::Success => {}
+            EmbeddingBehavior::Slow => {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await
+            }
+            EmbeddingBehavior::Fail => anyhow::bail!("simulated embedding failure"),
+            EmbeddingBehavior::Cancel(token) => token.cancel(),
+        }
         let seed = text.len() as f32;
         Ok((0..768)
             .map(|index| ((seed + index as f32) % 1000.0) / 1000.0)
@@ -148,9 +164,14 @@ impl EmbeddingProvider for CountingEmbeddingProvider {
 }
 
 fn counting_embedding_queue() -> (Arc<InferenceQueue>, Arc<AtomicUsize>) {
+    embedding_queue(EmbeddingBehavior::Success)
+}
+
+fn embedding_queue(behavior: EmbeddingBehavior) -> (Arc<InferenceQueue>, Arc<AtomicUsize>) {
     let calls = Arc::new(AtomicUsize::new(0));
     let provider = CountingEmbeddingProvider {
         calls: calls.clone(),
+        behavior,
     };
     let queue = InferenceQueueBuilder::new()
         .with_provider(BuiltProvider {
@@ -595,6 +616,114 @@ async fn offline_create_and_link_are_searchable_in_the_same_run() {
     assert!(
         hits.contains(&id) && hits.contains(&guardian.to_string()),
         "{hits}"
+    );
+}
+
+#[tokio::test]
+async fn failed_embedding_retains_create_receipt_and_only_indexing_needs_retry() {
+    let (graph, _temp, _, _, _) = graph_with_edge_contract();
+    let (queue, calls) = embedding_queue(EmbeddingBehavior::Fail);
+    let create = super::UpsertNodeTool::new(graph.clone(), queue, None);
+    let mut ctx = ToolContext::new();
+    let saved = create
+        .call(
+            &mut ctx,
+            json!({"object_type":"character","name":"Silverwind"}),
+        )
+        .await
+        .unwrap();
+    let id = resolve_node(&graph, "Silverwind").unwrap();
+    assert!(calls.load(Ordering::SeqCst) > 0);
+    assert!(
+        saved.starts_with("Committed ") && saved.contains(&id.to_string()),
+        "{saved}"
+    );
+    assert!(
+        saved.contains("Semantic indexing failed") && saved.contains("Do not repeat"),
+        "{saved}"
+    );
+    let hits = super::tools::FtsSearchTool::new(graph.clone())
+        .call(&mut ctx, json!({"query":"Silverwind"}))
+        .await
+        .unwrap();
+    assert!(hits.contains(&id.to_string()), "{hits}");
+    assert_eq!(graph.get_stats().unwrap().embedded_count, 0);
+
+    let (healthy, _) = counting_embedding_queue();
+    let retry = u_forge_core::EmbeddingPlan::rechunk(vec![id])
+        .execute(&graph, &healthy, None, |_| {})
+        .await;
+    assert_eq!(retry.stored, 1);
+    assert_eq!(resolve_node(&graph, "Silverwind").unwrap(), id);
+}
+
+#[tokio::test]
+async fn cancelled_embedding_retains_link_receipt_and_both_search_hits() {
+    let (graph, _temp, guardian, sanctum, _) = graph_with_edge_contract();
+    let token = CancellationToken::new();
+    let (queue, _) = embedding_queue(EmbeddingBehavior::Cancel(token.clone()));
+    let link =
+        super::UpsertEdgeTool::new(graph.clone(), queue, None).with_cancellation(token.clone());
+    let mut ctx = ToolContext::new();
+    let saved = link
+        .call(
+            &mut ctx,
+            json!({"source":"Guardian","target":"Sanctum","edge_type":"protects"}),
+        )
+        .await
+        .unwrap();
+    assert!(token.is_cancelled());
+    assert!(
+        saved.starts_with("Committed ") && saved.contains("Semantic indexing pending (cancelled)"),
+        "{saved}"
+    );
+    assert_eq!(graph.get_relationships(guardian).unwrap().len(), 1);
+    assert_eq!(graph.get_stats().unwrap().embedded_count, 0);
+    let hits = super::tools::FtsSearchTool::new(graph)
+        .call(&mut ctx, json!({"query":"protects"}))
+        .await
+        .unwrap();
+    for id in [guardian, sanctum] {
+        assert!(
+            saved.contains(&id.to_string()) && hits.contains(&id.to_string()),
+            "{saved} / {hits}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn direct_create_waits_for_slow_embedding_before_same_run_search() {
+    let (graph, _temp, _, _, _) = graph_with_edge_contract();
+    let (queue, calls) = embedding_queue(EmbeddingBehavior::Slow);
+    let create = super::UpsertNodeTool::new(graph.clone(), queue, None);
+    let search = super::tools::FtsSearchTool::new(graph.clone());
+    let mut ctx = ToolContext::new();
+    let start = std::time::Instant::now();
+    let saved = create
+        .call(
+            &mut ctx,
+            json!({"object_type":"location","name":"Starfall"}),
+        )
+        .await
+        .unwrap();
+    let returned = start.elapsed();
+    let hits = search
+        .call(&mut ctx, json!({"query":"Starfall"}))
+        .await
+        .unwrap();
+    eprintln!(
+        "slow create: return {returned:?}, FTS {:?}",
+        start.elapsed()
+    );
+    assert!(returned >= std::time::Duration::from_millis(50));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(graph.get_stats().unwrap().embedded_count, 1);
+    let id = resolve_node(&graph, "Starfall").unwrap().to_string();
+    assert!(
+        saved.contains("Standard semantic indexing current")
+            && saved.contains(&id)
+            && hits.contains(&id),
+        "{saved} / {hits}"
     );
 }
 
