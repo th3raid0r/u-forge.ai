@@ -57,8 +57,8 @@ mod backend_file;
 #[path = "config/backend_tests.rs"]
 mod backend_tests;
 pub use backend::{
-    BackendChat, BackendProfile, BackendProfiles, BackendSelections, ExactSelection,
-    ExecutionTarget,
+    AutoChat, BackendChat, BackendProfile, BackendProfiles, BackendSelections, BackgroundIndexing,
+    ExactSelection, ExecutionTarget, WorkloadPlan,
 };
 
 const DEFAULTS_REVISION: u32 = 1;
@@ -1246,6 +1246,9 @@ pub struct AppConfig {
     /// Exact non-chat selections in the effective profile.
     #[serde(skip)]
     pub selections: BackendSelections,
+
+    #[serde(skip)]
+    pub workload: WorkloadPlan,
 
     /// File this configuration was loaded from, or the per-user path selected
     /// for first persistence. Never serialized into TOML.
