@@ -11,13 +11,14 @@ use super::{
     selector::chat_device_slot,
     serving_admission::transport::{OwnedTransport, WireOutcome},
 };
+use crate::EmbeddingSpace;
 use crate::queue::{InferenceError, InferenceResult, TimeoutClass};
 
 #[derive(Debug, Clone)]
 pub(super) struct RetrievalProfile {
     key: LoadedProfileKey,
     high_quality: bool,
-    standard_gemma: bool,
+    space: Option<EmbeddingSpace>,
     origin: Origin,
 }
 
@@ -74,7 +75,21 @@ impl LiveResidency {
 
 impl SelectedModel {
     // Setup registrations, not a heuristic over model names or vector width.
-    pub(super) fn standard_gemma(&self) -> bool {
+    pub(super) fn registered_space(&self) -> Option<EmbeddingSpace> {
+        if self.standard_gemma() {
+            return Some(EmbeddingSpace::standard_gemma());
+        }
+        (self.quality_tier == QualityTier::High
+            && self.recipe == "llamacpp"
+            && super::selector::is_gpu_backend(self.backend.as_deref())
+            && self.model_id == EmbeddingSpace::HQ_MODEL
+            && self.checkpoint == EmbeddingSpace::HQ_CHECKPOINT
+            && self.load_opts.llamacpp_args.is_none()
+            && self.load_opts.ctx_size.is_none_or(|n| n == 32768))
+        .then(EmbeddingSpace::hq_qwen)
+    }
+
+    fn standard_gemma(&self) -> bool {
         self.quality_tier == QualityTier::Standard
             && self.load_opts.llamacpp_args.is_none()
             && self.load_opts.ctx_size.is_none_or(|n| n == 2048)
@@ -98,9 +113,13 @@ impl SelectedModel {
 
 impl RetrievalProfile {
     pub(super) fn selected(selected: &SelectedModel, mut options: ModelLoadOptions) -> Self {
-        let standard_gemma = selected.standard_gemma();
-        if standard_gemma {
-            options.ctx_size = Some(2048);
+        let space = selected.registered_space();
+        if space.is_some() {
+            options.ctx_size = Some(if selected.quality_tier == QualityTier::High {
+                32768
+            } else {
+                2048
+            });
         }
         let mut profile = Self::new(
             &selected.model_id,
@@ -109,18 +128,18 @@ impl RetrievalProfile {
             options,
             selected.quality_tier == QualityTier::High,
         );
-        profile.standard_gemma = standard_gemma;
+        profile.space = space;
         profile
     }
 
-    pub(super) fn standard_gemma_for(&self, model: &str) -> bool {
-        self.standard_gemma && model == self.key.model_id
+    pub(super) fn space_for(&self, model: &str) -> Option<&EmbeddingSpace> {
+        self.space.as_ref().filter(|_| model == self.key.model_id)
     }
 
-    pub(super) fn matches_gemma_reply(&self, wire: Option<&str>, reported: &str) -> bool {
+    pub(super) fn matches_embedding_reply(&self, wire: Option<&str>, reported: &str) -> bool {
         // FastFlowLMServer::embeddings in the pin forwards the checkpoint
         // tag, not the public registration. llama.cpp forwards the request.
-        self.standard_gemma
+        self.space.is_some()
             && (reported == self.key.model_id
                 || Some(reported) == wire
                 || (self.key.recipe == "flm" && self.key.checkpoint.as_deref() == Some(reported)))
@@ -184,7 +203,7 @@ impl RetrievalProfile {
         Self {
             key,
             high_quality,
-            standard_gemma: false,
+            space: None,
             origin: Origin::Selected,
         }
     }
@@ -267,6 +286,15 @@ impl RetrievalProfile {
         }) {
             key.model_id = target.names.public;
         }
+        if self.high_quality
+            && !live
+                .as_ref()
+                .is_some_and(|health| health.has_room_for_hq(&key))
+        {
+            return Err(InferenceError::CapabilityUnavailable {
+                capability: "spare HQ embedding residency",
+            });
+        }
         if can_reuse
             && live.as_ref().is_some_and(|health| {
                 let models = &health.all_models_loaded;
@@ -280,11 +308,6 @@ impl RetrievalProfile {
         {
             tracing::debug!(model, "Reusing live retrieval profile");
             return Ok(reply);
-        }
-        if self.high_quality && !live.is_some_and(|health| health.has_room_for_hq(&key)) {
-            return Err(InferenceError::CapabilityUnavailable {
-                capability: "spare HQ embedding residency",
-            });
         }
         let body = LoadRequest::for_recipe(model, &key.recipe, &key.load_options);
         exchange(session, "load", TimeoutClass::ModelActivation, async {

@@ -20,7 +20,7 @@ use crate::config::AppConfig;
 use crate::graph::EmbeddingLaneAccess;
 use crate::lemonade::catalog::LemonadeServerCatalog;
 use crate::lemonade::provider_factory::{BuiltProvider, Capability, ProviderFactory};
-use crate::lemonade::selector::{ModelSelector, QualityTier};
+use crate::lemonade::selector::ModelSelector;
 use crate::queue::{CancellationToken, InferenceQueue, InferenceQueueBuilder};
 
 /// Which embedding index to target.
@@ -592,10 +592,7 @@ pub async fn build_hq_embed_queue_with_connection(
     }
 
     let selector = ModelSelector::new(catalog, &app_cfg.models, &app_cfg.embedding);
-    let hq_model = selector
-        .select_embedding_models()
-        .into_iter()
-        .find(|s| s.quality_tier == QualityTier::High)?;
+    let hq_model = selector.hq_candidate(app_cfg.chat.mode()).ok()?;
 
     // Reject an insufficient catalog limit early. Only the provider, under
     // its activation claim, can check whether a slot is still vacant before
@@ -633,12 +630,12 @@ pub async fn build_hq_embed_queue_with_connection(
     if let crate::lemonade::provider_factory::ProviderSlot::Embedding(ref provider) = built.provider
     {
         let dims = provider.dimensions().unwrap_or(0);
-        if dims != HIGH_QUALITY_EMBEDDING_DIMENSIONS {
+        if dims != HIGH_QUALITY_EMBEDDING_DIMENSIONS || provider.embedding_space().is_none() {
             warn!(
                 actual = dims,
                 expected = HIGH_QUALITY_EMBEDDING_DIMENSIONS,
                 model = %hq_model_id,
-                "HQ model dimension mismatch — skipped"
+                "HQ model space unverified or dimension mismatch — skipped"
             );
             return None;
         }

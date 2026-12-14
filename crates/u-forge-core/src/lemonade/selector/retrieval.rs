@@ -88,8 +88,8 @@ impl RetrievalPlan {
         };
         let model = probe.as_ref().map_err(|skip| *skip)?;
         let space = live.ok_or(Skip::NoAttestation)?;
-        let matches = if model.standard_gemma() {
-            space == &EmbeddingSpace::standard_gemma()
+        let matches = if let Some(expected) = model.registered_space() {
+            space == &expected
         } else {
             space.model == model.model_id
         };
@@ -133,7 +133,8 @@ pub fn embedding_eligibility(
     let llamacpp = match lane.llamacpp_device {
         LlamaCppDevice::Disabled => Err(Skip::Disabled),
         LlamaCppDevice::Gpu if mode.defers_gpu() => Err(Skip::DeferredGpu),
-        _ if ownership.is_none() || (!standard && !owned_cpu) => Err(Skip::NoAttestation),
+        _ if ownership.is_none() => Err(Skip::NoAttestation),
+        LlamaCppDevice::Cpu if !standard && !owned_cpu => Err(Skip::NoAttestation),
         LlamaCppDevice::Cpu => Ok(RouteClass::Cpu),
         LlamaCppDevice::Gpu => Ok(RouteClass::Gpu),
     };
@@ -160,6 +161,23 @@ impl ModelSelector<'_> {
         graph: &KnowledgeGraph,
         target: EmbeddingTarget,
     ) -> Result<SelectedModel, Skip> {
+        self.embedding_candidate(mode, target, Some(graph))
+    }
+
+    /// Queue activation must apply the same policy before device deduplication.
+    pub(crate) fn hq_candidate(
+        &self,
+        mode: ManualRoutingPreference,
+    ) -> Result<SelectedModel, Skip> {
+        self.embedding_candidate(mode, EmbeddingTarget::HighQuality, None)
+    }
+
+    fn embedding_candidate(
+        &self,
+        mode: ManualRoutingPreference,
+        target: EmbeddingTarget,
+        graph: Option<&KnowledgeGraph>,
+    ) -> Result<SelectedModel, Skip> {
         let (lane, tier) = match target {
             EmbeddingTarget::Standard => (&self.embedding.standard, QualityTier::Standard),
             EmbeddingTarget::HighQuality => (&self.embedding.high_quality, QualityTier::High),
@@ -169,7 +187,10 @@ impl ModelSelector<'_> {
         if !eligible.npu {
             eligible.llamacpp?;
         }
-        let stored = stored_space(graph, target)?;
+        let stored = match graph {
+            Some(graph) => stored_space(graph, target)?,
+            None => None,
+        };
         // Keep catalog preferences within each eligible class, then let
         // ordinary policy rank the actual candidates across classes.
         let mut candidates = Vec::new();
@@ -183,9 +204,10 @@ impl ModelSelector<'_> {
             if candidates.iter().any(|(seen, _)| *seen == class) {
                 continue;
             }
-            if model.standard_gemma() {
+            if let Some(expected) = model.registered_space() {
                 if stored.as_ref().is_some_and(|space| {
-                    space != &EmbeddingSpace::standard_gemma() && !space.legacy_cpu_gemma()
+                    space != &expected
+                        && !(target == EmbeddingTarget::Standard && space.legacy_cpu_gemma())
                 }) {
                     continue;
                 }
