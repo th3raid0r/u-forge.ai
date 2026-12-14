@@ -1708,6 +1708,7 @@ impl AppConfig {
         if self.inactive_backend.is_some()
             || settings.inactive_backend.is_some()
             || settings.selections != BackendSelections::default()
+            || settings.workload != WorkloadPlan::default()
         {
             if self.inactive_backend.is_some()
                 && (self.chat.routing_preference != settings.chat.routing_preference

@@ -74,6 +74,27 @@ fn migration_keeps_only_one_pair_across_two_saves_and_restart() {
 }
 
 #[test]
+fn old_pairs_default_both_plans_and_flat_settings_cannot_drop_a_plan() {
+    let (_dir, path, app) = load(SAVER);
+    let mut changed = app.clone();
+    changed.workload.auto_chat = AutoChat::PreferReady;
+    app.persist_settings(&changed).unwrap();
+    let saved = AppConfig::load(&path).unwrap();
+    assert_eq!(saved.workload, changed.workload);
+    let mut document: toml::Table = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    for mode in ["performance", "power_saver"] {
+        document["backend"][mode]
+            .as_table_mut()
+            .unwrap()
+            .remove("workload")
+            .unwrap();
+    }
+    let old = toml::to_string(&document).unwrap();
+    let (_, _, reopened) = load(&old);
+    assert_eq!(reopened.backend_profiles(), app.backend_profiles());
+}
+
+#[test]
 fn native_cpu_veto_survives_even_when_the_ordinary_lane_permits_cpu() {
     let (_dir, path, app) =
         load("[embedding]\ncpu_enabled = false\n[embedding.standard]\nllamacpp_device = 'cpu'\n");
