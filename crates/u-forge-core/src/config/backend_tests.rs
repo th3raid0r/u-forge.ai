@@ -38,6 +38,17 @@ fn remote_chat_requires_independent_consent_even_with_a_retained_pin() {
 }
 
 #[test]
+fn lineup_rejects_empty_duplicate_and_excess_ids() {
+    for ids in [
+        vec![" ".into()],
+        vec!["A".into(), "A".into()],
+        (0..=ChatLineup::LIMIT).map(|i| i.to_string()).collect(),
+    ] {
+        assert!(ChatLineup::try_from(ids).is_err());
+    }
+}
+
+#[test]
 fn migration_keeps_only_one_pair_across_two_saves_and_restart() {
     for source in [
         SAVER,

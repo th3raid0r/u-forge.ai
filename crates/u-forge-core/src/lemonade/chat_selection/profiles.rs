@@ -404,12 +404,11 @@ impl ChatProfiles {
         chat: &ChatConfig,
         preferences: RoutePreferences<'_>,
     ) -> ChatSelection<'_> {
-        let lineup =
-            if preferences.device == Some(&ChatDevice::Auto) && preferences.model_pin.is_none() {
-                self.lineup.as_slice()
-            } else {
-                &[]
-            };
+        let lineup = if chat.unpinned_auto() {
+            self.lineup.as_slice()
+        } else {
+            &[]
+        };
         let mut candidates = Vec::new();
         for (device, key, pin) in [
             (ChatDevice::Gpu, "gpu", &chat.gpu.model),

@@ -195,14 +195,19 @@ impl TryFrom<Vec<String>> for ChatLineup {
     }
 }
 
+impl ChatConfig {
+    pub fn unpinned_auto(&self) -> bool {
+        self.preferred_device == ChatDevice::Auto
+            && self.active_device_config().model.is_none()
+            && self.remote_chat.is_none()
+    }
+}
+
 impl AutoChat {
     /// A device choice, legacy Auto pin or remote registration retains
     /// its own acquisition contract, regardless of the activity preset.
     pub fn effective(self, chat: &ChatConfig) -> Self {
-        if chat.preferred_device == ChatDevice::Auto
-            && chat.active_device_config().model.is_none()
-            && chat.remote_chat.is_none()
-        {
+        if chat.unpinned_auto() {
             self
         } else {
             Self::Recommended

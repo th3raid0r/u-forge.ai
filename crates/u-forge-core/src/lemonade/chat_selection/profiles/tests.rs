@@ -284,8 +284,20 @@ fn presets_honor_per_device_pins_and_combined_requirements() {
     config.chat.gpu.model = None;
     let mut no_xdna = fixture(true, true, false);
     no_xdna.models = catalog.models;
+    config.models.chat_lineup =
+        crate::config::ChatLineup::try_from(vec![super::super::GUFO.into(), "A".into()]).unwrap();
     let profiles = ChatProfiles::from_catalog(&no_xdna, &config);
     assert!(!profiles.choices().iter().any(|p| p.recipe == "gufo"));
+    assert_eq!(
+        profiles
+            .resolve(Performance, &config.chat)
+            .profile
+            .unwrap()
+            .model,
+        "A"
+    );
+    config.models.chat_lineup = Default::default();
+    let profiles = ChatProfiles::from_catalog(&no_xdna, &config);
     assert_eq!(
         profiles.recommend(Performance, &config.chat).unwrap().model,
         super::super::LOOM
