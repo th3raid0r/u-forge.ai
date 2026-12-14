@@ -1,4 +1,5 @@
 //! Ordinary GraphAgent through Rig's real HTTP, hooks and tools. No CPU pilot.
+mod remote;
 use super::*;
 use crate::AgentRunRequest;
 use serde_json::Value;
@@ -36,7 +37,7 @@ fn profile() -> LemonadeRuntimeProfile {
 async fn receive(listener: &TcpListener, path: &str) -> (TcpStream, Value) {
     use u_forge_core::lemonade::model_fixture;
     let mut socket = model_fixture::accept(listener, |request| {
-        if request == path {
+        if request.eq_ignore_ascii_case(path) {
             return None;
         }
         model_fixture::direct(request, "llamacpp", "chat")

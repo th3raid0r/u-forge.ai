@@ -13,6 +13,7 @@ use tokio::sync::{Mutex, mpsc};
 /// crosses the crate boundary. Only the service adapter issues requests.
 #[derive(Clone)]
 pub struct AgentChat {
+    remote: Option<crate::lemonade::catalog::RemoteRoute>,
     client: LemonadeHttpClient,
     model: String,
     session: ServiceSession,
@@ -44,6 +45,7 @@ impl ChatEventSink {
             }
         };
         Ok(AgentChat {
+            remote: None,
             client: LemonadeHttpClient::from_connection(connection),
             model: model.into(),
             session,
@@ -55,6 +57,11 @@ impl ChatEventSink {
 }
 
 impl AgentChat {
+    pub fn with_provider(mut self, provider: &super::LemonadeChatProvider) -> Self {
+        self.remote = provider.remote.clone();
+        self
+    }
+
     /// Poll the exchange alongside its bounded feed. Dropping Rig drops the
     /// waiter, not the on-wire HTTP future; EOF waits for both settlement and
     /// consumption of the last buffered event. No detached Rig/tool producer.
@@ -72,7 +79,7 @@ impl AgentChat {
         stream::select(events, terminal)
     }
 
-    async fn turn(&self, body: serde_json::Value, tx: mpsc::Sender<Vec<u8>>) -> Result<()> {
+    async fn turn(&self, mut body: serde_json::Value, tx: mpsc::Sender<Vec<u8>>) -> Result<()> {
         ensure!(
             body["model"] == self.model && body["stream"] == true,
             "unexpected agent completion request"
@@ -86,13 +93,40 @@ impl AgentChat {
                 .ensure_profile(profile, &self.session, &self.cancellation)
                 .await?;
         }
-        super::check_chat(
-            &self.client,
-            &self.model,
-            self.profile.as_ref().map(|(_, profile)| profile),
-            &self.cancellation,
-        )
-        .await?;
+        if let Some(route) = &self.remote {
+            ensure!(
+                self.profile.is_none(),
+                "Remote chat cannot use a local lease"
+            );
+            route.verify(&self.client, &self.model, true).await?;
+            // Lemonade forwards unknown extensions and may add max_tokens
+            // alongside max_completion_tokens. Send one portable budget.
+            let obj = body.as_object_mut().expect("checked request object");
+            if let Some(limit) = obj.remove("max_completion_tokens") {
+                obj.insert("max_tokens".into(), limit);
+            }
+            obj.retain(|key, value| {
+                !value.is_null()
+                    && matches!(
+                        key.as_str(),
+                        "model"
+                            | "messages"
+                            | "stream"
+                            | "stream_options"
+                            | "tools"
+                            | "tool_choice"
+                            | "max_tokens"
+                    )
+            });
+        } else {
+            super::check_chat(
+                &self.client,
+                &self.model,
+                self.profile.as_ref().map(|(_, profile)| profile),
+                &self.cancellation,
+            )
+            .await?;
+        }
         *subsequent = true;
         let client = self.client.clone();
         self.session

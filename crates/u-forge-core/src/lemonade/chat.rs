@@ -327,6 +327,7 @@ impl ChatRequest {
 /// Generation waits for service admission, independent of the selected device.
 #[derive(Debug, Clone)]
 pub struct LemonadeChatProvider {
+    remote: Option<super::catalog::RemoteRoute>,
     client: LemonadeHttpClient,
     serving: ServingAdmission,
     /// The model id sent to the API (e.g. `"GLM-4.7-Flash-GGUF"`).
@@ -371,12 +372,28 @@ impl LemonadeChatProvider {
 
     pub fn from_connection(connection: Arc<LemonadeConnection>, model: &str) -> Self {
         Self {
+            remote: None,
             serving: connection.serving_admission(),
             client: LemonadeHttpClient::from_connection(connection),
             model: model.to_string(),
             default_max_tokens: 2048,
             default_temperature: 0.7,
         }
+    }
+
+    pub fn remote(
+        connection: Arc<LemonadeConnection>,
+        catalog: &super::LemonadeServerCatalog,
+        chat: &crate::ChatConfig,
+    ) -> Option<Self> {
+        let route = catalog.remote_route(chat)?;
+        let mut provider = Self::from_connection(connection, &route.pin().model);
+        provider.remote = Some(route.clone());
+        Some(provider)
+    }
+
+    pub fn remote_route(&self) -> Option<&super::catalog::RemoteRoute> {
+        self.remote.as_ref()
     }
 
     /// Override the default max tokens ceiling.
@@ -401,6 +418,7 @@ impl LemonadeChatProvider {
         req: ChatRequest,
         lease: Option<&LemonadeRuntimeLease>,
     ) -> Result<ChatCompletionResponse> {
+        anyhow::ensure!(self.remote.is_none(), "Remote chat requires streaming");
         let cancellation = CancellationToken::new();
         let session = self
             .generation(lease.map(|l| &l.session), &cancellation)
@@ -578,6 +596,19 @@ impl LemonadeChatProvider {
         publisher: StreamPublisher,
     ) -> Result<()> {
         let session = self.generation(session, cancellation).await?;
+        if let Some(route) = &self.remote {
+            anyhow::ensure!(profile.is_none(), "Remote chat cannot use a local lease");
+            let model = req.model.as_deref().unwrap_or(&self.model);
+            route.verify(&self.client, model, false).await?;
+            let body = serde_json::json!({"model":model,"messages":req.messages,"stream":true,"stream_options":{"include_usage":true},"max_tokens":req.max_tokens.unwrap_or(self.default_max_tokens)});
+            let client = self.client.clone();
+            session
+                .request(cancellation, move |wire| async move {
+                    stream_response(&client, &body, publisher, wire).await
+                })
+                .await?;
+            return Ok(());
+        }
         check_chat(
             &self.client,
             req.model.as_deref().unwrap_or(&self.model),

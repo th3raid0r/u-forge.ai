@@ -19,6 +19,9 @@ use super::health::LemonadeHealth;
 use super::system_info::AmdDevices;
 use super::topology::{LemonadeTopology, TopologyObservation};
 
+mod remote;
+pub use remote::RemoteRoute;
+
 // ── Wire-format helpers ───────────────────────────────────────────────────────
 
 #[derive(Debug, serde::Deserialize)]
@@ -229,6 +232,7 @@ pub struct CatalogDiagnostics {
 /// no 16-boolean struct, no stored capability flags.
 #[derive(Debug, Clone, Default)]
 pub struct LemonadeServerCatalog {
+    pub remote_chats: Vec<RemoteRoute>,
     pub base_url: String,
     /// All models returned by the server (downloaded and not yet downloaded).
     pub models: Vec<CatalogModel>,
@@ -323,6 +327,19 @@ impl LemonadeServerCatalog {
         );
         let models_resp = models_result?;
 
+        let mut seen = HashSet::new();
+        let mut duplicates = HashSet::new();
+        for m in &models_resp.data {
+            if !seen.insert(&m.id) {
+                duplicates.insert(&m.id);
+            }
+        }
+        let remote_chats = models_resp
+            .data
+            .iter()
+            .filter(|m| !duplicates.contains(&m.id))
+            .filter_map(|m| m.remote(&base, &sysinfo_result.as_ref().ok()?.6))
+            .collect();
         let blocked_acquisitions = models_resp
             .data
             .iter()
@@ -367,7 +384,7 @@ impl LemonadeServerCatalog {
         let health_status = health_error.is_none().then_some(status);
 
         let system_info_error = sysinfo_result.as_ref().err().map(ToString::to_string);
-        let (backends, recipes, processor, memory_gb, amd_devices, devices) =
+        let (backends, recipes, processor, memory_gb, amd_devices, devices, _) =
             sysinfo_result.unwrap_or_default();
         let topology_observation = devices.with_context(ownership, total_start);
         info!(
@@ -383,6 +400,7 @@ impl LemonadeServerCatalog {
 
         Ok(Self {
             base_url: base,
+            remote_chats,
             amd_devices,
             topology_observation,
             models,
@@ -485,6 +503,7 @@ impl LemonadeServerCatalog {
         f64,
         AmdDevices,
         TopologyObservation,
+        HashSet<String>,
     )> {
         let raw: serde_json::Value = client.get_json("/system-info").await?;
 
@@ -571,6 +590,7 @@ impl LemonadeServerCatalog {
             memory_gb,
             amd_devices,
             observation,
+            remote::providers(&raw),
         ))
     }
 }
