@@ -28,6 +28,27 @@ placement, user-search overlap or a performance improvement. The stricter
    work. There is no ordinary automatic fence reset: a fresh connection,
    health response or elapsed time cannot establish recovery.
 
+### Local models only
+
+Backend Settings defaults **Local models only** to On in each profile, including
+old profiles. To use a cloud provider or another Lemonade behind an
+OpenAI-compatible provider, configure it on the serving Lemonade, refresh,
+turn the option off, select an explicit Remote chat row and Save. Messages,
+history, system instructions and tool results may leave the server. Auto and
+non-chat inference remain local. Turning it back on retains but disables the
+pin; choose Auto or a local row to resume local chat. A live switch cancels
+remote work; already transmitted data cannot be recalled.
+
+Remote chat takes the same generation grant without a local lease, load or
+download. Before each POST, including Rig continuations, the adapter rechecks
+the exact registration, checkpoint, provider, chat/tool capabilities, OpenAI
+wire and a configured key. Lemonade reports environment and runtime keys
+separately; either `env_var_set` or `runtime_key_set` must be true.
+Alias metadata must prove this is not an alias.
+Routing collections are not direct leaves. No provider URL or secret is needed
+by the client. These observations cannot bind a subsequent request atomically
+or establish the ultimate destination behind a provider name.
+
 ### Live profile evidence
 
 Catalog discovery and activation decode the same `/health` rows. Discovery

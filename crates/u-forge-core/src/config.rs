@@ -58,7 +58,7 @@ mod backend_file;
 mod backend_tests;
 pub use backend::{
     AutoChat, BackendChat, BackendProfile, BackendProfiles, BackendSelections, BackgroundIndexing,
-    ExactSelection, ExecutionTarget, WorkloadPlan,
+    ExactSelection, ExecutionTarget, RemoteChat, WorkloadPlan,
 };
 
 const DEFAULTS_REVISION: u32 = 1;
@@ -876,6 +876,10 @@ impl Default for EffectiveAgentBudget {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChatConfig {
+    #[serde(default = "default_true")]
+    pub local_models_only: bool,
+    #[serde(default)]
+    pub remote_chat: Option<RemoteChat>,
     /// Preferred inference device (`auto` | `gpu` | `npu` | `cpu`).
     #[serde(default)]
     pub preferred_device: ChatDevice,
@@ -1037,6 +1041,8 @@ impl ChatConfig {
 impl Default for ChatConfig {
     fn default() -> Self {
         Self {
+            local_models_only: true,
+            remote_chat: None,
             preferred_device: ChatDevice::Auto,
             routing_preference: None,
 

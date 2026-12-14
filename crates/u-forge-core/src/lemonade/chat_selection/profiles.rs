@@ -219,7 +219,9 @@ impl ChatProfiles {
             flm_failure,
             flm_downloads,
         };
-        result.configured = result.predict(catalog, config);
+        if config.chat.remote_chat.is_none() {
+            result.configured = result.predict(catalog, config);
+        }
         result
     }
 
@@ -353,6 +355,16 @@ impl ChatProfiles {
     /// requested device and active pin (the GPU pin for Auto). Keep inactive
     /// pins local to their device; they don't force that device to win.
     pub fn resolve(&self, mode: ManualRoutingPreference, chat: &ChatConfig) -> ChatSelection<'_> {
+        if chat.remote_chat.is_some() {
+            return ChatSelection {
+                profile: None,
+                reason: if chat.local_models_only {
+                    "Remote selection disabled by Local models only. Choose Auto or another model."
+                } else {
+                    "Check the selected Lemonade provider and registration in Backend Settings."
+                },
+            };
+        }
         let intent = BackendChat::from(chat);
         let exact = intent.selection();
         self.rank(

@@ -354,6 +354,7 @@ impl ChatPanel {
         self.stream_completion = None;
         self.queued_send = None;
         self.stream_cancellation = None;
+        self.stream_is_remote = false;
         self.streaming_thinking = None;
         self.streaming_assistant = None;
         self.streaming_tool_calls.clear();

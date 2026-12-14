@@ -52,6 +52,14 @@ pub struct AgentRunRequest {
 impl GraphAgent {
     /// Start the whole Rig operation, including profile acquisition, on Tokio.
     pub fn start_run(self: Arc<Self>, request: AgentRunRequest) -> ChatRunHandle {
+        self.start_with_provider(request, None)
+    }
+
+    pub fn start_with_provider(
+        self: Arc<Self>,
+        request: AgentRunRequest,
+        provider: Option<u_forge_core::lemonade::LemonadeChatProvider>,
+    ) -> ChatRunHandle {
         let parent = request.context.cancellation.clone();
         request.context.start(move |mut sink| async move {
             let tools = AgentTools {
@@ -62,6 +70,10 @@ impl GraphAgent {
                 .agent_chat(self.connection.clone(), &request.model_id)
                 .await
                 .map_err(|e| ChatRunError::Runtime(format!("{e:#}")))?;
+            let chat = match provider {
+                Some(provider) => chat.with_provider(&provider),
+                None => chat,
+            };
             let (budget, history) =
                 self.prepare_budget(&request.prompt, &request.history, &request.params);
             let agent = self

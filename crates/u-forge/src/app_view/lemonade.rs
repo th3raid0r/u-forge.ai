@@ -16,6 +16,7 @@ use u_forge_core::{
     EmbeddingTarget,
     lemonade::{
         ProviderSlot, SelectedModel,
+        catalog::RemoteRoute,
         chat_selection::ChatProfile,
         selector::retrieval::{RetrievalPlan, Skip},
     },
@@ -53,6 +54,10 @@ struct LemonadeChatActivation {
 }
 
 impl LemonadeChatActivation {
+    fn remote(&self) -> Option<&RemoteRoute> {
+        self.provider.as_ref()?.remote_route()
+    }
+
     fn expected_profile(&self) -> Option<&ChatProfile> {
         self.acquiring.as_ref().or(self.profile.as_ref())
     }
@@ -65,7 +70,10 @@ impl LemonadeChatActivation {
         };
         catalog.base_url != self.runtime.connection().api_base()
             || (catalog.topology().snapshot_started_at() > self.observed_at
-                && state.catalog_chat_profile != self.profile)
+                && (state.catalog_chat_profile != self.profile
+                    || self
+                        .remote()
+                        .is_some_and(|r| !catalog.remote_chats.contains(r))))
     }
 }
 
@@ -218,10 +226,15 @@ fn prepare_lemonade_chat(
                 .any(|m| m.id == target.model && !m.downloaded)
         });
     let profile = selection.profile.filter(|_| acquiring.is_none()).cloned();
-    let selected = profile
-        .as_ref()
-        .and_then(|profile| profile.selected_model(&selector));
-    let diagnostic = if acquiring.is_some() {
+    let remote = catalog.remote_route(&app_config.chat);
+    let selected = remote.map(RemoteRoute::selected_model).or_else(|| {
+        profile
+            .as_ref()
+            .and_then(|profile| profile.selected_model(&selector))
+    });
+    let diagnostic = if remote.is_some() {
+        "Remote via Lemonade. Messages and tool results may leave the server."
+    } else if acquiring.is_some() {
         "Configured chat weights unavailable. Check Downloads or send to retry."
     } else if profile.is_some() && selected.is_none() {
         "Chat profile changed. Reconnect to refresh the catalog."
@@ -232,7 +245,11 @@ fn prepare_lemonade_chat(
     let models = selected
         .iter()
         .map(|selected| {
-            let device_config = chat_device_config_for_model(&app_config.chat, selected).clone();
+            let device_config = if remote.is_some() {
+                Default::default()
+            } else {
+                chat_device_config_for_model(&app_config.chat, selected).clone()
+            };
             let configured_generation = device_config
                 .max_tokens
                 .map(|value| value as usize)
@@ -278,7 +295,11 @@ fn prepare_lemonade_chat(
             )
         })
         .collect::<Vec<_>>();
-    let provider = picker_provider(&connection, selected.as_ref());
+    let provider = if app_config.chat.remote_chat.is_some() {
+        LemonadeChatProvider::remote(connection.clone(), catalog, &app_config.chat)
+    } else {
+        picker_provider(&connection, selected.as_ref())
+    };
     LemonadeChatActivation {
         observed_at: catalog.topology().snapshot_started_at(),
         profile,
@@ -804,6 +825,15 @@ impl AppView {
             anyhow::ensure!(
                 selected == request.chat_model && connection.api_base() == catalog.base_url,
                 "Chat selection changed. Recheck Setup."
+            );
+            // Setup stages local provisioning for restart. It must never save
+            // revocation while leaving a remote chat live until restart.
+            let saved = &self.saved_settings().chat;
+            anyhow::ensure!(
+                next_config.chat.remote_chat.is_none()
+                    && saved.remote_chat.is_none()
+                    && next_config.chat.local_models_only == saved.local_models_only,
+                "Save chat policy changes and choose Auto or a local model in Backend Settings before provisioning."
             );
             next_config.embedding.high_quality_embedding = request.high_quality_embedding;
             next_config.chat.preferred_device = request.preferred_device.clone();

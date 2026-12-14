@@ -583,6 +583,59 @@ async fn ordinary_terminal_accepts_one_split_proxy_duplicate_but_no_late_tool_da
 }
 
 #[tokio::test]
+async fn remote_chat_sse_error_fences_the_request_even_on_http_success() {
+    use crate::lemonade::{LemonadeServerCatalog, model_fixture};
+    use serde_json::json;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let connection = Arc::new(
+        LemonadeConnection::external(&format!("http://{}/v1", listener.local_addr().unwrap()))
+            .unwrap(),
+    );
+    let server = async {
+        let detail = json!({"id":"relay","cloud_provider":"lab","checkpoint":"fixture","recipe":"cloud","labels":["chat","cloud"],"downloaded":true});
+        let mut socket=model_fixture::accept(&listener,|path|Some(match path {
+            "/v1/models?show_all=true"=>json!({"data":[detail]}),
+            "/v1/models/relay"=>detail.clone(),
+            "/v1/system-info"=>json!({"cloud":{"providers":[{"name":"lab","wire_format":"openai","runtime_key_set":true}]}}),
+            "/internal/aliases"=>json!({"aliases":[]}),
+            "/v1/health"=>json!({"status":"ok"}),
+            _=>panic!("unexpected metadata request"),
+        })).await;
+        let mut bytes = vec![];
+        while !bytes.windows(4).any(|w| w == b"\r\n\r\n") {
+            assert_ne!(socket.read_buf(&mut bytes).await.unwrap(), 0);
+        }
+        assert!(bytes.starts_with(b"POST /v1/chat/completions "));
+        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"error\":{\"message\":\"denied\"}}\n\n").await.unwrap();
+    };
+    let client = async {
+        let catalog = LemonadeServerCatalog::discover_with_connection(connection.clone())
+            .await
+            .unwrap();
+        let chat = crate::ChatConfig {
+            local_models_only: false,
+            remote_chat: Some(catalog.remote_chats[0].pin().clone()),
+            ..Default::default()
+        };
+        let mut provider =
+            LemonadeChatProvider::remote(connection.clone(), &catalog, &chat).unwrap();
+        // A deliberately uncertain exchange must not fence other tests.
+        provider.serving = ServingAdmission::fixture(&connection, Default::default());
+        let mut stream = provider.complete_stream(prompt());
+        assert!(stream.recv().await.unwrap().is_err());
+        let mut retry = provider.complete_stream(prompt());
+        let error = retry.recv().await.unwrap().unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<InferenceError>(),
+            Some(InferenceError::FabricUncertain)
+        ));
+    };
+    timeout(WAIT, async { tokio::join!(client, server) })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn truncated_stream_fences_the_exact_fixture_instead_of_admitting_a_retry() {
     let (provider, server) = super::tests::mock_stream_provider(
         vec![(Duration::ZERO, DELTA.as_bytes())],

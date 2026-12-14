@@ -4,6 +4,8 @@ use crate::routing_policy::ManualRoutingPreference as Mode;
 use toml_edit::{DocumentMut, Item, Table};
 
 const CHAT_KEYS: &[&str] = &[
+    "local_models_only",
+    "remote_chat",
     "preferred_device",
     "reasoning_control",
     "gpu",

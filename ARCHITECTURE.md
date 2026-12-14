@@ -225,17 +225,26 @@ persist at trusted drain. Keyword search stays independent of the pilot.
 
 **`already_loaded`:** catalog IDs are only a warm-start optimization. LLM requests acquire a runtime lease, compare their effective loaded profile against live health, and reload when live state differs. The lease remains held through direct stream completion or the complete Rig tool loop.
 
-**Local execution:** Discovery is not permission to send content. Under service
+**Local execution (default):** Discovery is not permission to send content. Under service
 admission, ordinary providers check current `/v1/models/{id}` evidence before
 activation and again for each send, including Rig continuations and singleton
 embedding retries. `load::local_model` checks registration precedence, explicit
 alias targets, downloaded local recipes, operation labels and any bound
 checkpoint. Dynamic FLM models can have only a public row. Cloud, routed,
-conflicting or unverifiable models fail before dispatch, without a substitute
+conflicting or unverifiable models fail on local paths, without a substitute
 or an uncertain-service fence. Metadata and inference do not follow redirects
 or use proxies. External Lemonade remains a trusted service: the check is not
 atomic with execution and does not attest operator logging or offline settings.
 The staged native paths retain their separate process and transport proofs.
+
+**Explicit remote chat:** Each profile defaults to Local models only, including
+legacy configurations. Turning it off and saving a Remote chat pin permits
+even loopback Lemonade to forward messages, history, system instructions and
+tool results. Auto and non-chat routes remain local. Each direct or Rig POST
+requires the pinned registration and an OpenAI-compatible provider with an
+environment or runtime key. The client cannot attest the final destination.
+Restoring Local models only disables the pin and cancels active remote chat;
+it cannot recall sent content. See [generation admission](docs/ordinary-generation-admission.md#local-models-only).
 
 **Device slots** — deduplication key in `ModelSelector`:
 - `flm` recipe → `"npu"`
@@ -828,7 +837,7 @@ New managed roots disable both telemetry and the independent [local usage
 log](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/docs/guide/telemetry.md#local-usage-log)
 with usage content set to `none`. Existing privacy choices are not reset.
 
-Ordinary inference checks current downloaded-local model evidence before
+Ordinary local inference checks current downloaded-local model evidence before
 sending content. This is not network isolation: Lemonade 2026.50.10 has no
 per-request cache-only switch for those calls. Its [server-wide `offline`
 setting](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/docs/guide/configuration/README.md#L243)

@@ -7,6 +7,7 @@ type Registration = (String, String, String, Option<String>);
 #[derive(Clone, PartialEq)]
 pub(in crate::app_view) struct Routes {
     chat: Option<ChatProfile>,
+    remote: Option<RemoteRoute>,
     acquiring: Option<ChatProfile>,
     retrieval: [Option<Registration>; 3],
 }
@@ -23,6 +24,7 @@ impl Routes {
     pub(super) fn new(chat: &LemonadeChatActivation, plan: &RetrievalPlan) -> Self {
         Self {
             chat: chat.profile.clone(),
+            remote: chat.remote().cloned(),
             acquiring: chat.acquiring.clone(),
             retrieval: [&plan.standard, &plan.hq, &plan.rerank].map(|route| {
                 route.as_ref().ok().map(|m| {
