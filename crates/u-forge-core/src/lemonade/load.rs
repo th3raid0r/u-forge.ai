@@ -933,14 +933,19 @@ mod tests {
             ctx_size: Some(4096),
             ..Default::default()
         };
-        let result = load_model(
-            "http://127.0.0.1:19999/api/v1",
-            "embed-gemma-300m-FLM",
-            &opts,
-            &[],
-        )
-        .await;
-        assert!(result.is_err(), "Expected error for unreachable server");
+        // Reserve the port without listening so no other service can receive the load.
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let url = format!("http://{}/api/v1", socket.local_addr().unwrap());
+        let error = load_model(&url, "embed-gemma-300m-FLM", &opts, &[])
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .downcast_ref::<reqwest::Error>()
+                .is_some_and(reqwest::Error::is_connect),
+            "expected a connection failure, got {error:#}"
+        );
     }
 
     /// Integration test: explicitly load `ggml-org/embeddinggemma-300M-GGUF` with
