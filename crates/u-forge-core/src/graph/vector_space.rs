@@ -371,17 +371,21 @@ impl KnowledgeGraphStorage {
     }
 
     pub(super) fn require_complete_standard_coverage(&self, conn: &Connection) -> Result<()> {
+        anyhow::ensure!(
+            self.complete_standard_coverage(conn)?,
+            "High-quality embeddings require a complete standard embedding lane"
+        );
+        Ok(())
+    }
+
+    fn complete_standard_coverage(&self, conn: &Connection) -> Result<bool> {
         let missing: bool = conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM chunks c LEFT JOIN chunks_vec v ON v.rowid = c.rowid
                             WHERE v.rowid IS NULL)",
             [],
             |row| row.get(0),
         )?;
-        anyhow::ensure!(
-            !missing,
-            "High-quality embeddings require a complete standard embedding lane"
-        );
-        Ok(())
+        Ok(!missing)
     }
 
     pub(super) fn validate_embedding_access(
@@ -444,6 +448,21 @@ impl KnowledgeGraphStorage {
             params![descriptor.generation_key, uuid::Uuid::new_v4().to_string()],
         )?;
         Ok(())
+    }
+}
+
+impl crate::KnowledgeGraph {
+    /// Read-only replay check. Never provision, bind a lane, or collect missing chunks.
+    pub fn standard_index_current(&self, space: &EmbeddingSpace) -> Result<bool> {
+        let mut conn = self.storage.conn.lock();
+        let tx = conn.transaction()?;
+        self.storage
+            .embedding_access(&tx, VectorLane::Standard, space)?;
+        Ok(!super::projection::needs_upgrade(&tx)?
+            && !tx
+                .prepare("SELECT 1 FROM pending_import_index LIMIT 1")?
+                .exists([])?
+            && self.storage.complete_standard_coverage(&tx)?)
     }
 }
 

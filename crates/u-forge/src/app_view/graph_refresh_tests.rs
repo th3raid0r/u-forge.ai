@@ -787,13 +787,25 @@ fn graph_refresh_rebuilds_for_unknown_ids_and_type_changes(cx: &mut TestAppConte
 #[gpui::test]
 fn details_fanout_is_committed_but_pending_before_background_projection(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
-    let hub = fixture.add_node(1);
+    // Alternating digits and letters make the UUIDs in relationship paths
+    // token-heavy enough to split the hub across multiple search chunks.
+    let add_node = |index: u128, kind: &str, name: &str| {
+        let mut node = ObjectMetadata::new(kind.into(), name.into());
+        node.id = ObjectId(uuid::Uuid::from_u128(
+            0xa1b2c3d4_e5f6_4a7b_8c9d_0a1b2c3d4e00 + index,
+        ));
+        fixture.graph.add_object(node).unwrap()
+    };
+    let hub = add_node(1, "location", "Node 1");
+    let mut owners = vec![hub];
     for i in 1..=16 {
-        let from = fixture.add_node(i * 2);
+        // Identical names must not collapse distinct guards.
+        let guard = add_node(i * 2, "character", "Guard");
         fixture
             .graph
-            .connect_objects_str(from.id, hub.id, "guards")
+            .connect_objects_str(guard, hub, "guards")
             .unwrap();
+        owners.push(guard);
     }
     fixture
         .graph
@@ -802,14 +814,14 @@ fn details_fanout_is_committed_but_pending_before_background_projection(cx: &mut
     let view = fixture.start(build_snapshot(&fixture.graph).unwrap(), cx);
     view.update(cx, |view, cx| {
         view.node_editor.update(cx, |editor, cx| {
-            editor.open_or_focus_tab(hub.id, cx);
+            editor.open_or_focus_tab(hub, cx);
             let tab = &mut editor.tabs[editor.active_tab.unwrap()];
             tab.edited_values.insert("name".into(), json!("Summergate"));
             tab.dirty = true;
         });
         view.do_save_editor(false, cx);
         assert_eq!(
-            fixture.graph.get_object(hub.id).unwrap().unwrap().name,
+            fixture.graph.get_object(hub).unwrap().unwrap().name,
             "Summergate"
         );
         assert_eq!(
@@ -818,14 +830,33 @@ fn details_fanout_is_committed_but_pending_before_background_projection(cx: &mut
         );
     });
     cx.run_until_parked();
-    assert_eq!(
-        fixture
-            .graph
-            .search_chunks_fts("Summergate", 20)
-            .unwrap()
-            .len(),
-        17
-    );
+
+    // FTS returns chunks, not distinct nodes. Require a match for every
+    // owner and consume each matching chunk exactly once, in any rank order.
+    let mut expected = HashMap::new();
+    for owner in owners {
+        let chunks = fixture.graph.get_text_chunks(owner).unwrap();
+        let mut matches = 0;
+        for chunk in chunks {
+            if chunk.content.contains("Summergate") {
+                assert!(expected.insert(chunk.id, (owner, chunk.content)).is_none());
+                matches += 1;
+            }
+        }
+        if owner == hub {
+            assert!(matches > 1, "fixture must exercise a split hub");
+        } else {
+            assert_eq!(matches, 1, "guard {owner}");
+        }
+    }
+    let hits = fixture
+        .graph
+        .search_chunks_fts("Summergate", expected.len() + 1)
+        .unwrap();
+    for (id, owner, content) in hits {
+        assert_eq!(expected.remove(&id), Some((owner, content)), "chunk {id}");
+    }
+    assert!(expected.is_empty(), "missing chunks: {expected:?}");
     cx.read(|cx| {
         assert_eq!(
             view.read(cx).keyword_status,

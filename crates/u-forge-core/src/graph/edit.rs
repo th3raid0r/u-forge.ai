@@ -13,12 +13,14 @@ use crate::{
     Edge, EdgeType, EffectiveOntology, GraphChange, KnowledgeGraph, ObjectId, ObjectMetadata,
 };
 
+mod mutation;
 mod resolution;
+pub use mutation::{MutationReceipt, MutationRequest, MutationRun};
 #[cfg(test)]
 mod tests;
 
 /// The directed UNIQUE key. A self-loop has exactly one key.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct EdgeKey {
     pub from: ObjectId,
     pub to: ObjectId,
@@ -108,6 +110,8 @@ pub struct EditReceipt {
 
 #[derive(Debug, thiserror::Error)]
 pub enum EditError {
+    #[error("Request {0} already committed a different operation; start a new turn")]
+    RequestConflict(Uuid),
     #[error("Node {0} already exists")]
     AlreadyExists(ObjectId),
     #[error("Node {0} no longer exists")]
@@ -202,23 +206,36 @@ impl KnowledgeGraph {
         edit: &GraphEdit,
         token: &CancellationToken,
     ) -> Result<EditReceipt, EditError> {
+        self.write_edit(
+            token,
+            |tx| self.stage_edit(tx, edit),
+            |receipt| &receipt.changes,
+        )
+    }
+
+    fn write_edit<T>(
+        &self,
+        token: &CancellationToken,
+        stage: impl FnOnce(&Transaction<'_>) -> Result<T, EditError>,
+        events: impl FnOnce(&T) -> &[GraphChange],
+    ) -> Result<T, EditError> {
         token.check_cancelled()?;
         let mut conn = self.storage.conn.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         token.check_cancelled()?;
-        check_ontology(&tx, &edit.ontology)?;
-        let receipt = self.stage_edit(&tx, edit)?;
+        let result = stage(&tx)?;
         {
             let _permit = token.publication_permit()?;
             tx.commit()?;
         }
-        for change in &receipt.changes {
+        for change in events(&result) {
             self.emit_change(change.clone());
         }
-        Ok(receipt)
+        Ok(result)
     }
 
     fn stage_edit(&self, tx: &Transaction<'_>, edit: &GraphEdit) -> Result<EditReceipt, EditError> {
+        check_ontology(tx, &edit.ontology)?;
         let prepared = edit.prepare_resolutions().map_err(EditError::InvalidNode)?;
         let edit = prepared.as_ref();
         let id = edit.subject;

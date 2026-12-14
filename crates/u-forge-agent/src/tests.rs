@@ -1,5 +1,6 @@
 #[path = "../../u-forge-core/tests/support/foundation.rs"]
 mod foundation;
+mod mutations;
 mod ordinary;
 #[path = "../../u-forge-core/tests/support/pairs.rs"]
 mod pairs;
@@ -189,7 +190,11 @@ async fn tool_catalog_matches_validation_budget_and_rig_registration() {
                 "test-model",
                 u_forge_core::ReasoningPolicy::Default,
                 &params,
-                &super::stream::AgentTools::new(budget.ontology.clone(), CancellationToken::new()),
+                &super::stream::AgentTools::new(
+                    graph_agent.graph.begin_mutation_run(None, true).unwrap(),
+                    budget.ontology.clone(),
+                    CancellationToken::new(),
+                ),
                 budget,
                 chat,
             )
@@ -664,7 +669,11 @@ fn upsert_edge_preflight_reports_invalid_endpoint_pair() {
 async fn stale_run_cannot_write_even_when_new_rules_still_allow_both_tools() {
     let (graph, _temp, _, _, _) = graph_with_edge_contract();
     let queue = Arc::new(InferenceQueueBuilder::new().build());
-    let run = super::stream::AgentTools::new(graph.ontology(), CancellationToken::new());
+    let run = super::stream::AgentTools::new(
+        graph.begin_mutation_run(None, true).unwrap(),
+        graph.ontology(),
+        CancellationToken::new(),
+    );
     graph
         .get_schema_manager()
         .save_schema(&SchemaDefinition::new(
@@ -724,7 +733,11 @@ async fn offline_assistant_cites_nested_evidence_without_bookkeeping() {
 async fn offline_create_and_link_are_searchable_in_the_same_run() {
     let (graph, _temp, guardian, _, _) = graph_with_edge_contract();
     let queue = Arc::new(InferenceQueueBuilder::new().build());
-    let tools = super::stream::AgentTools::new(graph.ontology(), CancellationToken::new());
+    let tools = super::stream::AgentTools::new(
+        graph.begin_mutation_run(None, true).unwrap(),
+        graph.ontology(),
+        CancellationToken::new(),
+    );
     let create = super::UpsertNodeTool::new(graph.clone(), queue.clone(), None)
         .during_generation(tools.clone());
     let link = super::UpsertEdgeTool::new(graph.clone(), queue, None).during_generation(tools);
@@ -905,7 +918,11 @@ async fn direct_create_waits_for_slow_embedding_before_same_run_search() {
 async fn rejected_create_has_no_write_or_deferred_work() {
     let (graph, _temp, _, _, _) = graph_with_edge_contract();
     let (queue, _) = counting_embedding_queue();
-    let tools = super::stream::AgentTools::new(graph.ontology(), CancellationToken::new());
+    let tools = super::stream::AgentTools::new(
+        graph.begin_mutation_run(None, true).unwrap(),
+        graph.ontology(),
+        CancellationToken::new(),
+    );
     let create =
         super::UpsertNodeTool::new(graph.clone(), queue, None).during_generation(tools.clone());
     let error = create
@@ -936,7 +953,11 @@ async fn large_offline_rename_reports_pending_then_refreshes_without_repeating_t
             .unwrap();
     }
     graph.refresh_search(&CancellationToken::new()).unwrap();
-    let tools = super::stream::AgentTools::new(graph.ontology(), CancellationToken::new());
+    let tools = super::stream::AgentTools::new(
+        graph.begin_mutation_run(None, true).unwrap(),
+        graph.ontology(),
+        CancellationToken::new(),
+    );
     let queue = Arc::new(InferenceQueueBuilder::new().build());
     let rename = super::UpsertNodeTool::new(graph.clone(), queue.clone(), None)
         .during_generation(tools.clone());

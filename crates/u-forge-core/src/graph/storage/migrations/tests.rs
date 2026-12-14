@@ -64,6 +64,35 @@ fn reject(schema: &str, change: &str) -> Result<()> {
 }
 
 #[test]
+fn version_two_upgrade_only_adds_receipts_to_recognized_worlds() -> Result<()> {
+    let schema = format!("{}\n{OWNED_CHUNKS}\nPRAGMA user_version=2;", development());
+    reject(&schema, "DROP INDEX idx_nodes_name_only")?;
+    reject(&schema, "PRAGMA user_version=4")?;
+    let (root, conn) = unversioned(&schema)?;
+    conn.execute_batch(
+        "INSERT INTO nodes VALUES ('a','location',NULL,'Town','{}','now','now');
+        INSERT INTO pending_import_index VALUES ('a',x'01')",
+    )?;
+    let mut before = catalog(&conn)?;
+    let _storage = KnowledgeGraphStorage::new_with_embedding_dimensions(root.path(), 4, 8)?;
+    assert!(Baseline::read(&conn)? == Baseline::Current);
+    assert!(
+        conn.prepare("SELECT 1 FROM pending_import_index WHERE ticket=x'01'")?
+            .exists([])?
+    );
+    before.push(conn.query_row(
+        "SELECT sql FROM sqlite_schema WHERE name='mutation_receipts'",
+        [],
+        |row| row.get(0),
+    )?);
+    before.sort();
+    let mut after = catalog(&conn)?;
+    after.sort();
+    assert_eq!(before, after);
+    Ok(())
+}
+
+#[test]
 fn concurrent_first_open_cannot_skip_the_width_guard() -> Result<()> {
     let root = tempdir()?;
     let mut first = Connection::open(root.path().join("knowledge.db"))?;
