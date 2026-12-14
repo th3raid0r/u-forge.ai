@@ -15,6 +15,7 @@ pub enum IconName {
     Close,
     CloseCircle,
     Copy,
+    Download,
     Edit,
     FloppyDisc,
     FolderOpen,
@@ -65,6 +66,7 @@ impl IconName {
         Self::Close,
         Self::CloseCircle,
         Self::Copy,
+        Self::Download,
         Self::Edit,
         Self::FloppyDisc,
         Self::FolderOpen,
@@ -99,6 +101,7 @@ impl IconName {
         match self {
             Self::ArrowRight => "icons/arrow-right.svg",
             Self::Bot => "icons/bot.svg",
+            Self::Download => "icons/download.svg",
             Self::Check => "icons/check.svg",
             Self::ChevronDown => "icons/chevron-down.svg",
             Self::ChevronLeft => "icons/chevron-left.svg",

@@ -20,14 +20,14 @@ is a separate isolated CPU pilot and still takes precedence.
 
 - **Mode vs pin.** A mode ranks eligible profiles at startup and on Save, not on
   every turn. Choosing a model sets a specific device and pin, not the mode.
-  Auto uses the GPU pin if present. **Use Auto** explicitly clears that pin;
+  Auto uses the GPU pin if present. **Auto** explicitly clears that pin;
   CPU and NPU pins continue to influence their devices. Vendor/Vulkan is
   independent of power mode.
 - **Availability vs readiness.** Only downloaded models with confirmed device
   and backend evidence qualify. Refresh expired inventory before saving a
   new selection. With no eligible route, existing manual profiles leave chat
   unavailable, without falling through to an unrestricted picker. Choose a
-  compatible model or use **Service, engines & downloads…**. Setup distinguishes
+  compatible model or use the download arrow on its row. Backend Settings distinguishes
   the catalog choice from the model you consent to provision. It won't provision
   a substitute for a missing pin. Recheck expired choices before saving.
   Setup checks the requested registration (ID, recipe and checkpoint) again
@@ -46,7 +46,7 @@ is a separate isolated CPU pilot and still takes precedence.
   discovery. Keyword search stays available. If the previous request's end
   is uncertain, serving remains fenced; changing profiles cannot clear it.
   Conflicts leave the draft open without affecting running work.
-- **Setup.** Saving and provisioning do not switch the running profile.
+- **Save & install profile.** This provisioning action does not switch the running profile.
   Restart to use those choices, or save a profile change in Backend Settings.
   That Save applies the **full saved profile**, not just the latest edit.
   For example, if Setup pins B while A is active, changing only the mode

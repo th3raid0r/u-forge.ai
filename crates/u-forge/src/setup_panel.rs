@@ -1,11 +1,9 @@
-//! Reopenable Lemonade provisioning dialog.
+//! Service state and management intents. Only SettingsView renders the editor.
+mod controls;
 
 use std::collections::BTreeMap;
 
-use gpui::{
-    Context, EventEmitter, MouseButton, MouseDownEvent, Render, Window, canvas, div, prelude::*,
-    px, rgb, rgba,
-};
+use gpui::{Context, EventEmitter};
 use u_forge_core::{
     AppConfig, ChatDevice, EmbeddingTarget, LlamaCppDevice, ReasoningControl,
     lemonade::{
@@ -16,9 +14,8 @@ use u_forge_core::{
     },
 };
 
-use crate::startup::{StartupMilestone, StartupTimeline};
-use crate::ui::components::Tooltip;
-use crate::ui::icons::{Icon, IconName, IconSize};
+use crate::startup::StartupTimeline;
+#[cfg(test)]
 use crate::ui::theme::UiTheme;
 
 /// A runnable fallback is not consent to download a different registration.
@@ -30,7 +27,7 @@ pub(crate) struct SetupChatTarget {
 }
 
 impl SetupChatTarget {
-    fn capture(catalog: &LemonadeServerCatalog, id: &str) -> anyhow::Result<Self> {
+    pub(crate) fn capture(catalog: &LemonadeServerCatalog, id: &str) -> anyhow::Result<Self> {
         anyhow::ensure!(
             !catalog.topology_observation.is_stale(),
             "Chat choices expired. Recheck before saving Setup."
@@ -95,24 +92,39 @@ pub(crate) enum SetupDownloadOperation {
 }
 
 pub(crate) enum SetupClosed {
-    Profile,
     ContinueOffline,
 }
-pub(crate) struct SetupEdited;
-impl EventEmitter<SetupEdited> for SetupPanel {}
 pub(crate) struct SetupRecheck;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CacheTarget {
+    Chat(SetupChatTarget),
+    Component(SetupComponent, Option<SetupChatTarget>),
+}
+
+impl CacheTarget {
+    pub(crate) fn name(&self) -> &str {
+        match self {
+            Self::Chat(model) => &model.id,
+            Self::Component(component, _) => component.pull_spec().model_name,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct CacheRequested {
+    pub(crate) target: CacheTarget,
+    pub(crate) retry: bool,
+    pub(crate) confirmed_external: bool,
+}
+impl EventEmitter<CacheRequested> for SetupPanel {}
 
 #[derive(Debug, PartialEq, Eq)]
 enum ExternalAction {
     Provision,
+    Cache(CacheTarget, bool),
     Install(String, String),
     Download(String, SetupDownloadOperation),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SetupPage {
-    Backends,
-    Configuration,
 }
 
 #[derive(Debug, Clone)]
@@ -207,7 +219,6 @@ struct ChatChoice {
     id: String,
     recipe: String,
     downloaded: bool,
-    size_gb: Option<f64>,
     tools: bool,
     reasoning: bool,
 }
@@ -226,7 +237,6 @@ impl ChatChoice {
                 id: model.id.clone(),
                 recipe: model.recipe.clone(),
                 downloaded: model.downloaded,
-                size_gb: model.size_gb,
                 tools: model.supports_tool_calling(),
                 reasoning: model.supports_reasoning(),
             })
@@ -454,7 +464,6 @@ pub(crate) fn manual_setup_backend(
 pub(crate) struct SetupPanel {
     ownership: LemonadeOwnership,
     catalog: LemonadeServerCatalog,
-    page: SetupPage,
     backend_groups: Vec<BackendGroup>,
     show_all_backends: bool,
     component_rows: Vec<ComponentRow>,
@@ -463,8 +472,6 @@ pub(crate) struct SetupPanel {
     resolved_chat: Option<u_forge_core::lemonade::chat_selection::ChatProfile>,
     config: AppConfig,
     chat_diagnostic: Option<String>,
-    show_advanced_models: bool,
-    chat_dropdown_open: bool,
     high_quality_embedding: bool,
     roles: SetupRoles,
     downloads: Vec<DownloadJob>,
@@ -472,6 +479,9 @@ pub(crate) struct SetupPanel {
     download_revision: u64,
     status: String,
     busy: bool,
+    manual_target: Option<String>,
+    failed_target: Option<String>,
+    progress: BTreeMap<String, String>,
     has_schema: bool,
     pending_confirmation: Option<ExternalAction>,
     startup: Option<StartupTimeline>,
@@ -496,7 +506,6 @@ impl SetupPanel {
         let mut panel = Self {
             ownership,
             catalog: catalog.clone(),
-            page: SetupPage::Backends,
             backend_groups: Vec::new(),
             show_all_backends: false,
             component_rows,
@@ -505,16 +514,16 @@ impl SetupPanel {
             resolved_chat: None,
             config: config.clone(),
             chat_diagnostic: None,
-            show_advanced_models: false,
-            chat_dropdown_open: false,
             high_quality_embedding,
             roles,
             downloads: Vec::new(),
             download_error: None,
             download_revision: 0,
-            status: "Install the backends you want Lemonade to use, then continue to model configuration."
-                .to_string(),
+            status: String::new(),
             busy: false,
+            manual_target: None,
+            failed_target: None,
+            progress: BTreeMap::new(),
             has_schema: false,
             pending_confirmation: None,
             startup: None,
@@ -573,10 +582,6 @@ impl SetupPanel {
         self.refresh_projection();
     }
 
-    pub(crate) fn profile(&self) -> (AppConfig, bool) {
-        (self.config.clone(), self.high_quality_embedding)
-    }
-
     pub(crate) fn refresh_catalog(&mut self, catalog: &LemonadeServerCatalog) {
         self.catalog = catalog.clone();
         self.pending_confirmation = None;
@@ -630,10 +635,7 @@ impl SetupPanel {
                 device_text(&chat.preferred_device)
             ));
         } else if self.selected_chat.is_none() {
-            diagnostic.push_str(" Choose a model to provision, or change modes in Settings.");
-            if !self.chat_models.iter().any(ChatChoice::is_recommended) {
-                self.show_advanced_models = true;
-            }
+            diagnostic.push_str(" Select a model or change modes.");
         }
         self.chat_diagnostic = Some(diagnostic);
         self.backend_groups = backend_groups(
@@ -642,10 +644,12 @@ impl SetupPanel {
             &self.chat_models,
             &self.component_rows,
         );
+    }
 
-        if self.selected_model().is_some_and(|m| !m.is_recommended()) {
-            self.show_advanced_models = true;
-        }
+    pub(crate) fn recommended(&self, id: &str) -> bool {
+        self.chat_models
+            .iter()
+            .any(|model| model.id == id && model.is_recommended())
     }
 
     pub(crate) fn set_downloads(&mut self, value: &serde_json::Value) {
@@ -695,16 +699,22 @@ impl SetupPanel {
             .as_deref()
             .map(|message| format!(": {message}"))
             .unwrap_or_default();
+        if event.is_terminal() {
+            self.progress.remove(&event.target);
+        } else {
+            self.progress.insert(event.target.clone(), progress.clone());
+        }
         self.busy = !event.is_terminal();
         self.status = match event.kind {
             ManagementEventKind::Progress => {
                 format!("Preparing {}{progress}{detail}", event.target)
             }
-            ManagementEventKind::Complete => format!("{} is ready{detail}", event.target),
+            ManagementEventKind::Complete => format!("{} finished{detail}", event.target),
             ManagementEventKind::Failed => format!("{} failed{detail}", event.target),
         };
     }
 
+    #[cfg(test)]
     fn cycle_device(&mut self) {
         self.config.chat.preferred_device = match self.config.chat.preferred_device {
             ChatDevice::Auto => ChatDevice::Gpu,
@@ -716,11 +726,11 @@ impl SetupPanel {
         self.pending_confirmation = None;
     }
 
+    #[cfg(test)]
     fn choose_model(&mut self, index: usize) {
         self.config.chat.active_device_config_mut().model =
             Some(self.chat_models[index].id.clone());
         self.refresh_chat_choice();
-        self.chat_dropdown_open = false;
         self.pending_confirmation = None;
     }
 
@@ -781,6 +791,34 @@ impl SetupPanel {
             reasoning_control: self.config.chat.reasoning_control,
             confirmed_external: true,
         })
+    }
+
+    pub(crate) fn finish_cache(&mut self, failed: bool, status: String) {
+        self.failed_target = self.manual_target.take().filter(|_| failed);
+        self.set_busy(false, status);
+    }
+
+    fn request_cache(&mut self, target: CacheTarget, retry: bool, cx: &mut Context<Self>) {
+        if self.manual_target.is_some() || self.busy {
+            return;
+        }
+        if !self.confirm_action(ExternalAction::Cache(target.clone(), retry)) {
+            self.status = format!(
+                "Download {} on the external server? Click again to confirm.",
+                target.name()
+            );
+            cx.notify();
+            return;
+        }
+        self.failed_target = None;
+        self.manual_target = Some(target.name().to_owned());
+        self.set_busy(true, format!("Checking {}…", target.name()));
+        cx.emit(CacheRequested {
+            target,
+            retry,
+            confirmed_external: self.ownership == LemonadeOwnership::External,
+        });
+        cx.notify();
     }
 
     fn request_setup(&mut self, cx: &mut Context<Self>) {
@@ -1163,761 +1201,6 @@ fn device_text(device: &ChatDevice) -> &'static str {
     }
 }
 
-fn chat_choice_label(model: &ChatChoice) -> String {
-    format!(
-        "{} · {} · {}{}{}{}",
-        model.id,
-        model.recipe,
-        if model.downloaded {
-            "downloaded"
-        } else {
-            "download"
-        },
-        model
-            .size_gb
-            .map(|size| format!(" {size:.1} GB"))
-            .unwrap_or_default(),
-        if model.tools { " · tools" } else { "" },
-        if model.reasoning { " · thinking" } else { "" },
-    )
-}
-
-impl Render for SetupPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = *UiTheme::get(cx);
-        let startup = self.startup.clone();
-        let mut components = div().flex().flex_col().gap(px(3.0));
-        for (index, row) in self.component_rows.iter().enumerate() {
-            let ready = row.ready();
-            components = components.child(
-                div()
-                    .id(format!("setup-component-{index}"))
-                    .flex()
-                    .flex_row()
-                    .justify_between()
-                    .text_xs()
-                    .text_color(if ready {
-                        rgba(0xa6e3a1ff)
-                    } else {
-                        rgba(0xf9e2afff)
-                    })
-                    .child(row.label.clone())
-                    .child(row.status.clone()),
-            );
-        }
-
-        let mut groups = self
-            .backend_groups
-            .iter()
-            .filter(|group| self.show_all_backends || group.relevant)
-            .peekable();
-        let has_visible_backends = groups.peek().is_some();
-        let mut backends = div().flex().flex_col().gap(px(16.0));
-        for (group_index, group) in groups.enumerate() {
-            let mut group_rows = div().flex().flex_col().gap(px(6.0));
-            for (row_index, row) in group
-                .rows
-                .iter()
-                .enumerate()
-                .filter(|(_, row)| self.show_all_backends || row.relevant)
-            {
-                let can_install = row.can_install();
-                let control_label = row.control_label();
-                let steps = row.operator_steps(self.ownership);
-                let mut tags = div().flex().flex_row().flex_wrap().gap(px(4.0));
-                for tag in &row.tags {
-                    let (background, foreground) = match tag.tone {
-                        BackendTagTone::Success => (rgba(0xa6e3a126), rgba(0xa6e3a1ff)),
-                        BackendTagTone::Info => (rgba(0x89b4fa26), rgba(0x89b4faff)),
-                        BackendTagTone::Warning => (rgba(0xf9e2af26), rgba(0xf9e2afff)),
-                        BackendTagTone::Neutral => (rgba(0x45475a80), rgba(0xbac2deff)),
-                    };
-                    tags = tags.child(
-                        div()
-                            .h(px(20.0))
-                            .px_2()
-                            .flex()
-                            .items_center()
-                            .rounded(px(10.0))
-                            .bg(background)
-                            .text_xs()
-                            .text_color(foreground)
-                            .child(tag.label.clone()),
-                    );
-                }
-                let install_row = row.clone();
-                group_rows = group_rows.child(
-                    div()
-                        .id(format!("setup-backend-{group_index}-{row_index}"))
-                        .when(!row.description.is_empty(), |row_view| {
-                            row_view.tooltip(Tooltip::text(row.description.clone()))
-                        })
-                        .p_3()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(12.0))
-                        .rounded(px(4.0))
-                        .bg(rgba(0x1e1e2e80))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(5.0))
-                                .child(backend_display_name(&row.backend))
-                                .child(tags)
-                                .when_some(steps, |details, steps| {
-                                    details.child(div().text_xs().child(steps)).child(
-                                        div()
-                                            .id(format!("copy-steps-{group_index}-{row_index}"))
-                                            .text_xs()
-                                            .cursor_pointer()
-                                            .child("Copy operator steps")
-                                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                                cx.write_to_clipboard(
-                                                    gpui::ClipboardItem::new_string(
-                                                        steps.to_owned(),
-                                                    ),
-                                                );
-                                            }),
-                                    )
-                                })
-                                .when(!row.message.is_empty(), |details| {
-                                    details.child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgba(0xa6adc8ff))
-                                            .child(row.message.clone()),
-                                    )
-                                }),
-                        )
-                        .child(
-                            div()
-                                .id(format!("setup-backend-install-{group_index}-{row_index}"))
-                                .h(px(26.0))
-                                .px_3()
-                                .flex()
-                                .items_center()
-                                .bg(if can_install {
-                                    rgb(0x89b4fa)
-                                } else {
-                                    rgb(0x45475a)
-                                })
-                                .text_color(if can_install {
-                                    rgba(0x1e1e2eff)
-                                } else {
-                                    rgba(0xa6adc8ff)
-                                })
-                                .when(can_install, |button| {
-                                    button.cursor_pointer().on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _, _, cx| {
-                                            this.request_backend_install(install_row.clone(), cx)
-                                        }),
-                                    )
-                                })
-                                .child(control_label),
-                        ),
-                );
-            }
-            backends = backends.child(
-                div()
-                    .id(format!("setup-backend-group-{group_index}"))
-                    .flex()
-                    .flex_col()
-                    .gap(px(7.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(group.title.clone())
-                            .when(!group.summary.is_empty(), |header| {
-                                header.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgba(0xa6adc8ff))
-                                        .child(group.summary.clone()),
-                                )
-                            }),
-                    )
-                    .child(group_rows),
-            );
-        }
-
-        let chat_label = self
-            .selected_model()
-            .map(chat_choice_label)
-            .unwrap_or_else(|| {
-                self.config
-                    .chat
-                    .active_device_config()
-                    .model
-                    .as_ref()
-                    .map(|id| format!("{id} (unavailable)"))
-                    .unwrap_or_else(|| "No compatible chat model".into())
-            });
-        let visible_chat_models = self
-            .chat_models
-            .iter()
-            .enumerate()
-            .filter(|(_, model)| self.show_advanced_models || model.is_recommended())
-            .map(|(index, model)| (index, chat_choice_label(model)))
-            .collect::<Vec<_>>();
-        let mut chat_options = div()
-            .id("setup-chat-options")
-            .w_full()
-            .max_h(px(220.0))
-            .overflow_y_scroll()
-            .border_1()
-            .border_color(rgb(0x585b70))
-            .rounded(px(4.0))
-            .bg(rgb(0x1e1e2e));
-        for (index, label) in visible_chat_models {
-            let selected = Some(index) == self.selected_chat;
-            chat_options = chat_options.child(
-                div()
-                    .id(format!("setup-chat-option-{index}"))
-                    .h(px(30.0))
-                    .px_3()
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
-                    .bg(if selected {
-                        rgba(0x89b4fa30)
-                    } else {
-                        rgba(0x00000000)
-                    })
-                    .hover(|style| style.bg(rgba(0x45475aaa)))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            this.choose_model(index);
-                            cx.emit(SetupEdited);
-                            cx.notify();
-                        }),
-                    )
-                    .child(label),
-            );
-        }
-
-        let mut downloads = div().flex().flex_col().gap(px(3.0));
-        for job in &self.downloads {
-            let job_id = job.id.clone();
-            let active = job.allows(DownloadAction::Cancel);
-            let label = match job.progress {
-                Some(progress) => format!("{} — {} ({progress:.1}%)", job.label, job.status),
-                None => format!("{} — {}", job.label, job.status),
-            };
-            let details = match (job.bytes_downloaded, job.bytes_total) {
-                (Some(done), Some(total)) if total > 0 => {
-                    format!(" · {done}/{total} bytes")
-                }
-                _ => String::new(),
-            };
-            let label = format!(
-                "{label}{}{}{}",
-                job.file
-                    .as_deref()
-                    .map(|file| format!(" · {file}"))
-                    .unwrap_or_default(),
-                details,
-                job.error
-                    .as_deref()
-                    .map(|error| format!(" · {error}"))
-                    .unwrap_or_default()
-            );
-            let Some(operation) = job.operation() else {
-                let note = if job.running == Some(true) {
-                    "worker still running"
-                } else {
-                    "recheck status"
-                };
-                downloads = downloads.child(format!("{label} · {note}"));
-                continue;
-            };
-            let primary_job_id = job_id.clone();
-            let operation_content = match operation {
-                SetupDownloadOperation::Retry => {
-                    Icon::new(IconName::Refresh, IconSize::Medium, rgba(0xcdd6f4ff))
-                        .into_any_element()
-                }
-                SetupDownloadOperation::Control(DownloadAction::Remove) => {
-                    Icon::new(IconName::MinusCircle, IconSize::Medium, rgba(0xf38ba8ff))
-                        .into_any_element()
-                }
-                _ => div().child("Pause").into_any_element(),
-            };
-            let operation_tooltip = match operation {
-                SetupDownloadOperation::Retry => "Retry download",
-                SetupDownloadOperation::Control(DownloadAction::Remove) => {
-                    "Remove completed download from this list"
-                }
-                SetupDownloadOperation::Control(DownloadAction::Pause) => "Pause download",
-                SetupDownloadOperation::Control(DownloadAction::Cancel) => "Cancel download",
-            };
-            let mut controls = div().flex().flex_row().gap(px(4.0)).child(
-                div()
-                    .id(format!("setup-download-action-{}", job.id))
-                    .px_2()
-                    .h(px(24.0))
-                    .flex()
-                    .items_center()
-                    .bg(rgb(0x45475a))
-                    .cursor_pointer()
-                    .tooltip(Tooltip::text(operation_tooltip))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
-                            this.request_download_operation(primary_job_id.clone(), operation, cx);
-                        }),
-                    )
-                    .child(operation_content),
-            );
-            if active {
-                let cancel_job_id = job_id;
-                controls = controls.child(
-                    div()
-                        .id(format!("setup-download-cancel-{}", job.id))
-                        .px_2()
-                        .h(px(24.0))
-                        .flex()
-                        .items_center()
-                        .bg(rgb(0x45475a))
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
-                                this.request_download_operation(
-                                    cancel_job_id.clone(),
-                                    SetupDownloadOperation::Control(DownloadAction::Cancel),
-                                    cx,
-                                );
-                            }),
-                        )
-                        .child("Cancel"),
-                );
-            }
-            downloads = downloads.child(
-                div()
-                    .id(format!("setup-download-{}", job.id))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(label)
-                    .child(controls),
-            );
-        }
-
-        let provision_label = if self.busy {
-            "Working…"
-        } else if self.page == SetupPage::Backends {
-            "Next"
-        } else if self.pending_confirmation == Some(ExternalAction::Provision) {
-            "Confirm external provisioning"
-        } else {
-            "Save & provision"
-        };
-
-        let backend_content = div()
-            .id("setup-backend-page")
-            .p_4()
-            .flex_1()
-            .flex()
-            .flex_col()
-            .overflow_y_scroll()
-            .min_h_0()
-            .gap(px(12.0))
-            .child("1 of 2 · Lemonade backends")
-            .when_some(self.chat_diagnostic.clone(), |page, diagnostic| page.child(diagnostic))
-            .child(div().id("recheck-lemonade-backends").child("Recheck")
-                .when(!self.busy, |button| button.cursor_pointer().on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                    this.pending_confirmation = None;
-                    cx.emit(SetupRecheck);
-                }))))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(rgba(0xa6adc8ff))
-                    .child(
-                        "Backends are Lemonade's hardware runtimes. Install the ones you want before downloading or registering models.",
-                    ),
-            )
-            .child(
-                div()
-                    .id("setup-show-all-backends")
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.show_all_backends = !this.show_all_backends;
-                            this.pending_confirmation = None;
-                            cx.notify();
-                        }),
-                    )
-                    .child(
-                        div()
-                            .w(px(16.0))
-                            .h(px(16.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .border_1()
-                            .border_color(rgb(0x89b4fa))
-                            .bg(if self.show_all_backends {
-                                rgb(0x89b4fa)
-                            } else {
-                                rgb(0x313244)
-                            })
-                            .text_color(rgba(0x1e1e2eff))
-                            .when(self.show_all_backends, |checkbox| {
-                                checkbox.child(Icon::new(
-                                    IconName::Check,
-                                    IconSize::Small,
-                                    rgba(0x1e1e2eff),
-                                ))
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child("Show all backends")
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgba(0xa6adc8ff))
-                                    .child(
-                                        "Includes other server runtimes, even without a compatible model in this profile.",
-                                    ),
-                            ),
-                    ),
-            )
-            .child(if !has_visible_backends {
-                div()
-                    .text_color(rgba(0xf9e2afff))
-                    .child(if self.backend_groups.is_empty() {
-                        "No backend information was reported by Lemonade."
-                    } else {
-                        "No matching backends for this profile. Show all backends to inspect other runtimes."
-                    })
-            } else {
-                backends
-            })
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(rgba(0xf9e2afff))
-                    .child(self.status.clone()),
-            );
-
-        let configuration_content = div()
-            .id("setup-configuration-page")
-            .p_4()
-            .flex_1()
-            .flex()
-            .flex_col()
-            .overflow_y_scroll()
-            .min_h_0()
-            .gap(px(12.0))
-            .child("2 of 2 · Models and configuration")
-            .child(if self.config.chat.mode().defers_gpu() {
-                "Power saver · GPU-only work deferred"
-            } else {
-                "Performance"
-            })
-            .child(components)
-            .child(div().h(px(1.0)).bg(rgb(0x45475a)))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child("Chat model")
-                    .child(
-                        div()
-                            .id("setup-chat-dropdown")
-                            .w_full()
-                            .min_h(px(32.0))
-                            .px_3()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .border_1()
-                            .border_color(rgb(0x585b70))
-                            .rounded(px(4.0))
-                            .bg(rgb(0x1e1e2e))
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    this.chat_dropdown_open = !this.chat_dropdown_open;
-                                    cx.notify();
-                                }),
-                            )
-                            .child(chat_label)
-                            .child(Icon::new(
-                                IconName::ChevronDown,
-                                IconSize::Medium,
-                                rgba(0xcdd6f4ff),
-                            )),
-                    )
-                    .when(self.chat_dropdown_open, |field| field.child(chat_options)),
-            )
-            .child(
-                div()
-                    .id("setup-advanced-models")
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.show_advanced_models = !this.show_advanced_models;
-                            this.chat_dropdown_open = false;
-                            this.pending_confirmation = None;
-                            cx.notify();
-                        }),
-                    )
-                    .child(if self.show_advanced_models {
-                        "☑"
-                    } else {
-                        "☐"
-                    })
-                    .child("Advanced · show models without both tool use and thinking"),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .justify_between()
-                    .child("High-quality embedding (optional)")
-                    .child(
-                        div()
-                            .id("setup-hq-toggle")
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    this.high_quality_embedding = !this.high_quality_embedding;
-                                    cx.emit(SetupEdited);
-                                    this.refresh_projection();
-                                    this.pending_confirmation = None;
-                                    cx.notify();
-                                }),
-                            )
-                            .child(if self.high_quality_embedding {
-                                "Enabled"
-                            } else {
-                                "Disabled"
-                            }),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .justify_between()
-                    .child("Preferred device")
-                    .child(
-                        div()
-                            .id("setup-device-cycle")
-                            .debug_selector(|| "setup-device-cycle".into())
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    this.cycle_device();
-                                    cx.emit(SetupEdited);
-                                    cx.notify();
-                                }),
-                            )
-                            .child(device_text(&self.config.chat.preferred_device)),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .justify_between()
-                    .child("Reasoning control")
-                    .child(
-                        div()
-                            .id("setup-reasoning-toggle")
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    this.config.chat.reasoning_control =
-                                        match this.config.chat.reasoning_control {
-                                            ReasoningControl::Request => ReasoningControl::Reload,
-                                            ReasoningControl::Reload => ReasoningControl::Request,
-                                        };
-                                    this.pending_confirmation = None;
-                                    cx.emit(SetupEdited);
-                                    cx.notify();
-                                }),
-                            )
-                            .child(match self.config.chat.reasoning_control {
-                                ReasoningControl::Request => "Request",
-                                ReasoningControl::Reload => "Reload fallback",
-                            }),
-                    ),
-            )
-            .child(div().h(px(1.0)).bg(rgb(0x45475a)))
-            .when_some(self.chat_diagnostic.clone(), |panel, diagnostic| {
-                panel.child(diagnostic)
-            })
-            .child("Server-owned downloads")
-            .child(if let Some(error) = &self.download_error {
-                div().child(error.clone())
-            } else if self.downloads.is_empty() {
-                div().text_color(rgba(0x6c7086ff)).child("No active jobs")
-            } else {
-                downloads
-            })
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(rgba(0xf9e2afff))
-                    .child(self.status.clone()),
-            );
-
-        div().id("backend-service").debug_selector(||"backend-service".into()).size_full().relative().flex().flex_col()
-                .child(
-                    div().id("setup-dialog").size_full().min_h_0()
-                        .flex()
-                        .flex_col()
-                        .bg(theme.colors.elevated_surface)
-                        .border_1()
-                        .border_color(theme.colors.border)
-                        .rounded(px(theme.metrics.radius_medium))
-                        .text_color(theme.colors.text)
-                        .text_size(theme.typography.label)
-                        .child(
-                            div()
-                                .h(theme.metrics.panel_header_height)
-                                .px(px(theme.metrics.space_4))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .bg(theme.colors.title_bar_surface)
-                                .child(if self.catalog.base_url.is_empty() {
-                                    "No live catalog"
-                                } else {match self.ownership {
-                                    LemonadeOwnership::Embedded => "Managed Lemonade",
-                                    LemonadeOwnership::External => "External Lemonade",
-                                }})
-                                .child(div().id("setup-close").debug_selector(||"setup-close".into())
-                                    .cursor_pointer().child("Profile")
-                                    .on_mouse_down(MouseButton::Left,cx.listener(|_,_,_,cx|cx.emit(SetupClosed::Profile))))
-                                .when(!self.has_schema,|header|header.child(
-                                    div().id("setup-offline").debug_selector(||"setup-offline".into())
-                                        .cursor_pointer().child("Continue offline")
-                                        .on_mouse_down(MouseButton::Left,cx.listener(|_,_,_,cx|cx.emit(SetupClosed::ContinueOffline)))))
-                        )
-                        .child(if self.page == SetupPage::Backends {
-                            backend_content
-                        } else {
-                            configuration_content
-                        })
-                        .child(
-                            div()
-                                .min_h(theme.metrics.panel_header_height)
-                                .px(px(theme.metrics.space_4))
-                                .flex()
-                                .items_center()
-                                .justify_end()
-                                .gap(px(8.0))
-                                .border_t_1()
-                                .border_color(theme.colors.border)
-                                .when(self.page == SetupPage::Configuration, |footer| {
-                                    footer.child(
-                                        div()
-                                            .id("setup-back")
-                                            .h(px(28.0))
-                                            .px_3()
-                                            .flex()
-                                            .items_center()
-                                            .cursor_pointer()
-                                            .bg(rgb(0x45475a))
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.page = SetupPage::Backends;
-                                                    this.pending_confirmation = None;
-                                                    this.status = "Review or install Lemonade backends."
-                                                        .to_string();
-                                                    cx.notify();
-                                                }),
-                                            )
-                                            .child("Back"),
-                                    )
-                                })
-                                .child(
-                                    div()
-                                        .id("setup-provision").debug_selector(||"setup-provision".into())
-                                        .h(px(28.0))
-                                        .px_3()
-                                        .flex()
-                                        .items_center()
-                                        .cursor_pointer()
-                                        .bg(rgb(0x89b4fa))
-                                        .text_color(rgba(0x1e1e2eff))
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _, _, cx| {
-                                                if this.busy {
-                                                    return;
-                                                }
-                                                if this.page == SetupPage::Backends {
-                                                    this.page = SetupPage::Configuration;
-                                                    this.pending_confirmation = None;
-                                                    this.status = "Choose models and runtime preferences, then continue."
-                                                        .to_string();
-                                                    cx.notify();
-                                                } else {
-                                                    this.request_setup(cx);
-                                                }
-                                            }),
-                                        )
-                                        .child(provision_label),
-                                ),
-                        ),
-                )
-                .when_some(startup, |root, startup| {
-                    root.child(
-                        canvas(
-                            |_, _, _| {},
-                            move |_, (), _, cx| {
-                                if startup.milestone(StartupMilestone::SetupFirstPaint)
-                                    && startup.should_exit_after(StartupMilestone::SetupFirstPaint)
-                                {
-                                    cx.quit();
-                                }
-                            },
-                        )
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .w(px(1.0))
-                        .h(px(1.0)),
-                    )
-                })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2143,7 +1426,7 @@ mod tests {
     }
 
     #[test]
-    fn basic_model_picker_defaults_to_tools_and_thinking_models() {
+    fn recommendation_requires_tools_and_thinking_without_hiding_other_models() {
         let catalog = LemonadeServerCatalog {
             models: vec![
                 chat_model("plain", &[], true),
@@ -2166,7 +1449,9 @@ mod tests {
                 .id,
             "recommended"
         );
-        assert!(!panel.show_advanced_models);
+        assert!(panel.recommended("recommended"));
+        assert!(!panel.recommended("tools-only"));
+        assert_eq!(panel.chat_models.len(), 3);
     }
 
     #[test]
@@ -2361,7 +1646,7 @@ mod tests {
         auto.refresh_catalog(&catalog);
         assert_eq!(id(&auto), "Qwen4-35B-A3B-Gufo");
         assert_eq!(id(&pinned), "existing");
-        assert!(pinned.show_advanced_models);
+        assert!(!pinned.recommended(&id(&pinned)));
         auto.cycle_device(); // GPU
         assert_eq!(id(&auto), "Qwen4-35B-A3B-Gufo");
         auto.cycle_device(); // NPU, no FLM in this catalog
@@ -2525,14 +1810,14 @@ mod tests {
     }
 
     #[test]
-    fn model_picker_falls_back_to_advanced_when_catalog_has_no_recommended_model() {
+    fn model_picker_retains_plain_choices_without_recommendations() {
         let catalog = LemonadeServerCatalog {
             models: vec![chat_model("plain", &[], true)],
             ..Default::default()
         };
         let panel = SetupPanel::new(LemonadeOwnership::Embedded, &catalog, &AppConfig::default());
 
-        assert!(panel.show_advanced_models);
+        assert!(!panel.recommended("plain"));
         assert!(panel.selected_model().is_none());
         assert_eq!(panel.chat_models[0].id, "plain");
     }

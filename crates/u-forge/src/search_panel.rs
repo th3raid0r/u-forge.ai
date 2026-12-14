@@ -150,6 +150,8 @@ pub(crate) struct SearchPanel {
     /// Monotonically identifies the latest requested search so a slower prior
     /// request cannot overwrite newer results.
     search_generation: u64,
+    pub(crate) managed_demand: bool,
+    pending_query: Option<(String, SearchMode)>,
     /// Retaining the task lets a new search cancel its predecessor promptly.
     search_task: Option<gpui::Task<()>>,
     search_cancellation: Option<CancellationToken>,
@@ -163,6 +165,9 @@ pub(crate) struct SearchPanel {
     #[allow(dead_code)]
     submit_sub: gpui::Subscription,
 }
+
+pub(crate) struct SearchDemand;
+impl gpui::EventEmitter<SearchDemand> for SearchPanel {}
 
 impl SearchPanel {
     pub(crate) fn new(
@@ -194,6 +199,8 @@ impl SearchPanel {
             stage_outcomes: None,
             degradation_hint: None,
             search_generation: 0,
+            managed_demand: false,
+            pending_query: None,
             search_task: None,
             search_cancellation: None,
             search_limit,
@@ -303,6 +310,14 @@ impl SearchPanel {
     }
 
     #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn test_hq_semantics_applied(&self) -> bool {
+        self.stage_outcomes.as_ref().is_some_and(|outcomes| {
+            outcomes.standard_semantic.status == SearchStageStatus::Applied
+                && outcomes.high_quality_semantic.status == SearchStageStatus::Applied
+        })
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn test_used_words_without_standard_semantics(&self) -> bool {
         self.stage_outcomes.as_ref().is_some_and(|outcomes| {
             outcomes.fts.status == SearchStageStatus::Applied
@@ -313,10 +328,38 @@ impl SearchPanel {
     /// Execute a search using the current query and mode.
     pub(crate) fn do_search(&mut self, cx: &mut Context<Self>) {
         let query = self.query_field.read(cx).content.clone();
+        self.cancel_pending_demand();
         if query.trim().is_empty() {
             return;
         }
+        if self.managed_demand && self.mode != SearchMode::Fts5 {
+            self.retire_search();
+            self.pending_query = Some((query, self.mode));
+            self.searching = true;
+            cx.emit(SearchDemand);
+            cx.notify();
+            return;
+        }
+        self.dispatch_search(query, cx);
+    }
 
+    pub(crate) fn cancel_pending_demand(&mut self) {
+        if self.pending_query.take().is_some() {
+            self.searching = false;
+        }
+    }
+
+    pub(crate) fn resume_pending_search(&mut self, cx: &mut Context<Self>) {
+        if let Some((query, mode)) = self.pending_query.take() {
+            self.searching = false;
+            if mode == self.mode && self.query_field.read(cx).content == query {
+                self.dispatch_search(query, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    fn dispatch_search(&mut self, query: String, cx: &mut Context<Self>) {
         // Validate queue availability for modes that need it.
         let native_cpu = self.app_config.manual_routing_preference.is_some();
         let keyword_only = native_cpu && !self.native_cpu_standard;

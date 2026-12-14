@@ -347,18 +347,33 @@ impl TargetEligibility<'_> {
     /// A multi-device backend may match only the host CPU. Require evidence
     /// for the actual class offered, not just any supported device.
     pub(crate) fn confirms_class(&self, class: crate::routing_policy::RouteClass) -> bool {
-        use crate::routing_policy::RouteClass;
-        self.eligible_for_serial()
-            && self.target.as_ref().is_some_and(|target| {
-                target.candidate_devices.iter().any(|d| match class {
-                    RouteClass::Cpu => d.kind == DeviceKind::Cpu,
-                    RouteClass::Npu => d.kind == DeviceKind::XdnaNpu,
-                    RouteClass::Gpu | RouteClass::GpuWithXdna => matches!(
-                        d.kind,
-                        DeviceKind::AmdGpu | DeviceKind::NvidiaGpu | DeviceKind::MetalGpu
-                    ),
-                })
+        self.eligible_for_serial() && self.has_device_class(class)
+    }
+
+    /// Permission to acquire weights, never evidence of serving readiness.
+    pub fn can_provision(&self, class: crate::routing_policy::RouteClass) -> bool {
+        self.backend_state.is_setup_candidate()
+            && self.reasons.iter().all(|r| {
+                matches!(
+                    r,
+                    Ineligibility::WeightsNotDownloaded | Ineligibility::BackendNotInstalled
+                )
             })
+            && self.has_device_class(class)
+    }
+
+    fn has_device_class(&self, class: crate::routing_policy::RouteClass) -> bool {
+        use crate::routing_policy::RouteClass;
+        self.target.as_ref().is_some_and(|target| {
+            target.candidate_devices.iter().any(|d| match class {
+                RouteClass::Cpu => d.kind == DeviceKind::Cpu,
+                RouteClass::Npu => d.kind == DeviceKind::XdnaNpu,
+                RouteClass::Gpu | RouteClass::GpuWithXdna => matches!(
+                    d.kind,
+                    DeviceKind::AmdGpu | DeviceKind::NvidiaGpu | DeviceKind::MetalGpu
+                ),
+            })
+        })
     }
 }
 

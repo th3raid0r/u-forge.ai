@@ -779,7 +779,7 @@ impl Render for ChatPanel {
                                     BtnState::Connecting
                                 } else if !has_provider && cpu_only {
                                     BtnState::Unavailable
-                                } else if !has_provider {
+                                } else if !has_provider && !self.managed_demand {
                                     BtnState::Connect
                                 } else {
                                     BtnState::Send

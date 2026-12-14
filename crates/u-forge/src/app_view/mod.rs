@@ -196,6 +196,10 @@ pub struct AppView {
     saved_config: Option<AppConfig>,
     setup_staged: bool,
     profile_revision: u64,
+    demand_token: CancellationToken,
+    acquisition_issues: Vec<String>,
+    active_routes: Option<lemonade::Routes>,
+    pending_sweep: Option<bool>,
     profile_pending: bool,
     cpu_launch: Option<cpu_routing::CpuLaunch>,
     cpu_chat: Option<Arc<u_forge_core::lemonade::cpu_chat::CpuChat>>,
@@ -215,7 +219,6 @@ pub struct AppView {
     /// Bottom-left window coordinates measured from the File/View buttons.
     pub(crate) menu_anchors: Rc<Cell<[Point<Pixels>; 2]>>,
     pub(crate) window_control_focus: WindowControlFocusHandles,
-    pub(crate) setup_open: bool,
     backend_tab: bool,
     application_tab: bool,
     pub(crate) world_setup: Option<Entity<WorldSetupModal>>,
@@ -557,13 +560,15 @@ impl AppView {
     }
 
     pub(crate) fn open_backend_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.setup_open = false;
         self.open_preferences(true, window, cx);
     }
 
     fn open_preferences(&mut self, backend: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.remember_current_region_focus(window, cx);
         self.select_preferences(backend, cx);
+        if backend && !self.uses_cpu_routing() {
+            self.refresh_downloads_on_open(cx);
+        }
         let focus = self
             .settings_view
             .as_ref()
@@ -585,6 +590,7 @@ impl AppView {
                 if self.uses_cpu_routing() {
                     settings.set_cpu_routing(self.cpu_chat.clone(), self.cpu_status.clone(), cx);
                 } else {
+                    settings.bind_service(&self.setup_panel, cx);
                     settings.track_chat_session(
                         &self.chat_panel,
                         &self.state.app_config.chat,
@@ -616,26 +622,9 @@ impl AppView {
             let refresh = cx.subscribe(&settings, |this, settings, _: &RefreshChatProfiles, cx| {
                 this.refresh_chat_profiles(settings, cx);
             });
-            let setup = cx.subscribe(
-                &settings,
-                |this, settings, _: &crate::settings_view::ShowBackendSetup, cx| {
-                    let config = settings.read(cx).candidate(this.saved_settings(), true);
-                    let catalog = this.chat_catalog().cloned();
-                    this.setup_panel.update(cx, |panel, cx| {
-                        panel.set_profile(config);
-                        if let Some(catalog) = catalog {
-                            panel.refresh_catalog(&catalog);
-                        }
-                        cx.notify();
-                    });
-                    this.setup_open = true;
-                    this.refresh_downloads_on_open(cx);
-                    cx.notify();
-                },
-            );
             let changed = cx.observe(&settings, |_, _, cx| cx.notify());
             self.settings_view = Some(settings);
-            self._settings_subs = vec![saved, rebuild, refresh, setup, changed];
+            self._settings_subs = vec![saved, rebuild, refresh, changed];
         }
         self.backend_tab |= backend;
         self.application_tab |= !backend;
@@ -668,7 +657,6 @@ impl AppView {
         if let Some(settings) = &self.settings_view {
             if settings.read(cx).backend {
                 self.backend_tab = false;
-                self.setup_open = false;
             } else {
                 self.application_tab = false;
             }
@@ -701,10 +689,6 @@ impl AppView {
             return;
         }
 
-        // Save errors need to be visible even when closing the service page.
-        if settings.read(cx).backend {
-            self.setup_open = false;
-        }
         let return_focus = settings.read(cx).focus_handle(cx);
         let modal = cx.new(|cx| {
             ConfirmationModal::new(
@@ -828,6 +812,17 @@ impl AppView {
         }
         let mut next_config = settings.read(cx).candidate(self.saved_settings(), backend);
         next_config.source_path = self.state.app_config.source_path.clone();
+        if backend
+            && !self.saved_settings().embedding.high_quality_embedding
+            && next_config.embedding.high_quality_embedding
+            && self
+                .state
+                .lemonade_connection
+                .as_ref()
+                .is_some_and(|c| c.ownership() == LemonadeOwnership::Embedded)
+        {
+            lemonade::enable_hq_device(&mut next_config, self.chat_catalog());
+        }
         if next_config.lemonade.max_loaded_models == 0 {
             settings.update(cx, |settings, cx| {
                 settings.set_error(
@@ -858,7 +853,13 @@ impl AppView {
         let agent_changed = next_config.chat.system_prompt != running.system_prompt
             || next_config.chat.max_tool_turns != running.max_tool_turns
             || next_config.chat.agent.repeated_call_limit != running.agent.repeated_call_limit;
-        let switch = backend && lemonade::profile_changed(self.saved_settings(), &next_config);
+        let switch = backend
+            && (lemonade::profile_changed(self.saved_settings(), &next_config)
+                || self
+                    .state
+                    .lemonade_connection
+                    .as_ref()
+                    .is_some_and(|c| c.ownership() == LemonadeOwnership::Embedded));
         match self.saved_settings().persist_settings(&next_config) {
             Ok(path) => {
                 self.ui_font_size = next_config.ui.font_size.clamp(10.0, 28.0);
@@ -1108,6 +1109,7 @@ impl AppView {
     /// process group. `EmbeddedLemonade::shutdown` is idempotent, and taking
     /// the handle makes repeated quit/release paths a cheap no-op.
     fn shutdown_for_exit(&mut self) {
+        self.demand_token.cancel();
         self.state.embedding_plan.cancel();
         if let Some(cancellation) = self.import_cancellation.take() {
             cancellation.cancel();
@@ -1308,6 +1310,18 @@ impl AppView {
         let drain_sub = cx.observe(&chat_panel, |this: &mut Self, _, cx| {
             this.advance_live_profile(cx);
         });
+        let chat_demand = cx.subscribe(
+            &chat_panel,
+            |this: &mut Self, _, _: &crate::chat_panel::ChatDemand, cx| {
+                this.check_demand(None, cx);
+            },
+        );
+        let search_demand = cx.subscribe(
+            &search_panel,
+            |this: &mut Self, _, _: &crate::search_panel::SearchDemand, cx| {
+                this.check_demand(None, cx);
+            },
+        );
         let connect_sub = cx.subscribe(
             &chat_panel,
             |this: &mut Self, _panel, _ev: &ConnectRequested, cx| {
@@ -1355,25 +1369,21 @@ impl AppView {
                 this.do_install_lemonade_backend(request.clone(), cx);
             },
         );
+        let cache_requested = cx.subscribe(
+            &setup_panel,
+            |this: &mut Self, _, request: &crate::setup_panel::CacheRequested, cx| {
+                this.cache_model(request.clone(), cx);
+            },
+        );
         let setup_download = cx.subscribe(
             &setup_panel,
             |this: &mut Self, _panel, request: &SetupDownloadRequested, cx| {
                 this.do_control_lemonade_download(request.clone(), cx);
             },
         );
-        let setup_edited = cx.subscribe(
-            &setup_panel,
-            |this: &mut Self, panel, _: &crate::setup_panel::SetupEdited, cx| {
-                if let Some(settings) = &this.settings_view {
-                    let (config, hq) = panel.read(cx).profile();
-                    settings.update(cx, |settings, cx| settings.setup_edited(&config, hq, cx));
-                }
-            },
-        );
         let setup_closed = cx.subscribe(
             &setup_panel,
             |this: &mut Self, _panel, event: &SetupClosed, cx| {
-                this.setup_open = false;
                 if matches!(event, SetupClosed::ContinueOffline) && !this.state.schema_loaded {
                     this.open_world_setup(cx);
                 }
@@ -1428,6 +1438,10 @@ impl AppView {
             saved_config: None,
             setup_staged: false,
             profile_revision: 0,
+            demand_token: CancellationToken::new(),
+            acquisition_issues: vec![],
+            active_routes: None,
+            pending_sweep: None,
             profile_pending: false,
             lemonade_init_started: std::time::Instant::now(),
             cpu_launch: None,
@@ -1451,7 +1465,6 @@ impl AppView {
                 maximize: cx.focus_handle(),
                 close: cx.focus_handle(),
             },
-            setup_open: false,
             backend_tab: false,
             application_tab: false,
             world_setup: None,
@@ -1483,13 +1496,15 @@ impl AppView {
                 close_dirty_tab_sub,
                 drain_sub,
                 connect_sub,
+                chat_demand,
+                search_demand,
                 assistant_zoom_sub,
                 setup_requested,
                 setup_recheck,
                 setup_backend_install,
                 setup_download,
+                cache_requested,
                 setup_closed,
-                setup_edited,
             ],
             _app_quit_sub: app_quit_sub,
             lemonade_signal: None,
@@ -1598,7 +1613,7 @@ impl AppView {
                             ManagementEventKind::Progress => {
                                 format!("Preparing {}{progress}", event.target)
                             }
-                            ManagementEventKind::Complete => format!("{} is ready", event.target),
+                            ManagementEventKind::Complete => format!("{} finished", event.target),
                             ManagementEventKind::Failed => {
                                 format!("{} failed", event.target)
                             }
@@ -2006,7 +2021,6 @@ impl AppView {
         if self.state.schema_loaded || self.world_setup.is_some() {
             return;
         }
-        self.setup_open = false;
         let schema_dir = self.state.schema_dir.to_string_lossy().into_owned();
         let data_file = self.state.data_file.to_string_lossy().into_owned();
         // Initial import commits authored data and FTS even with no inference queue.
@@ -2521,6 +2535,12 @@ impl AppView {
     /// Run pending rechunks and, if requested, a bulk backfill. Supersession
     /// fences old writes but keeps uncommitted rechunk IDs for the successor.
     fn run_embedding_plan(&mut self, sweep_requested: bool, cx: &mut Context<Self>) {
+        if !self.check_demand(Some(sweep_requested), cx) {
+            self.dispatch_embedding_plan(sweep_requested, cx);
+        }
+    }
+
+    fn dispatch_embedding_plan(&mut self, sweep_requested: bool, cx: &mut Context<Self>) {
         if self.profile_pending {
             return; // Edits stay in the authority for the successor.
         }
