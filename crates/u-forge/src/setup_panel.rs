@@ -345,36 +345,60 @@ impl SetupRoles {
     }
 }
 
-pub(crate) enum ComponentBackend<'a> {
-    Recipe(Option<&'a str>),
-    Gpu(SetupBackendChoice),
-    UnavailableGpu,
+pub(crate) enum ComponentBackend {
+    Selected(SetupBackendChoice),
+    Unavailable(String),
+    SkipGpuReranker,
 }
 
-/// Re-evaluate against each fresh catalog. A CPU backend for the same recipe
-/// neither satisfies a GPU restriction nor makes a GPU install possible.
-pub(crate) fn component_backend<'a>(
+/// Use the same exact backend for the row and the management recheck.
+/// A downloaded GGUF can be present without its requested runtime.
+pub(crate) fn component_backend(
     component: &SetupComponent,
     config: &AppConfig,
-    catalog: &'a LemonadeServerCatalog,
-) -> ComponentBackend<'a> {
-    let recipe = component.recipe.or_else(|| {
-        catalog
-            .models
-            .iter()
-            .find(|model| component.matches_model_id(&model.id))
-            .map(|model| model.recipe.as_str())
-    });
-    if component.role == SetupRole::Reranking
-        && config.reranking.llamacpp_device == LlamaCppDevice::Gpu
-    {
-        let preference = config.models.gpu_backend_preference(catalog);
-        return recipe
-            .filter(|recipe| *recipe == "llamacpp")
-            .and_then(|recipe| select_setup_backend(catalog, recipe, &preference))
-            .map_or(ComponentBackend::UnavailableGpu, ComponentBackend::Gpu);
+    catalog: &LemonadeServerCatalog,
+) -> ComponentBackend {
+    let device = match component.role {
+        SetupRole::StandardEmbedding => Some(config.embedding.standard.llamacpp_device),
+        SetupRole::HighQualityEmbedding => Some(config.embedding.high_quality.llamacpp_device),
+        SetupRole::Reranking => Some(config.reranking.llamacpp_device),
+        SetupRole::NpuEmbedding => None,
+        SetupRole::Chat => unreachable!("chat uses the profile resolver"),
+    };
+    let (recipe, preference) = match device {
+        Some(LlamaCppDevice::Gpu) => ("llamacpp", config.models.gpu_backend_preference(catalog)),
+        Some(LlamaCppDevice::Cpu) => ("llamacpp", vec!["cpu".into()]),
+        Some(LlamaCppDevice::Disabled) => {
+            return ComponentBackend::Unavailable("Device disabled".into());
+        }
+        None => ("flm", vec!["npu".into()]),
+    };
+    let registration = catalog
+        .models
+        .iter()
+        .find(|m| component.matches_model_id(&m.id));
+    // GPU reranking is optional. Without a registration there is no
+    // catalog evidence for installing a GPU runtime on its behalf.
+    let gpu_reranker =
+        component.role == SetupRole::Reranking && device == Some(LlamaCppDevice::Gpu);
+    if gpu_reranker && registration.is_none() {
+        return ComponentBackend::SkipGpuReranker;
     }
-    ComponentBackend::Recipe(recipe)
+    if registration.is_some_and(|model| model.recipe != recipe) {
+        return ComponentBackend::Unavailable(format!(
+            "Expected {recipe} registration; recheck Setup"
+        ));
+    }
+    if let Some(choice) = select_setup_backend(catalog, recipe, &preference) {
+        ComponentBackend::Selected(choice)
+    } else if gpu_reranker {
+        ComponentBackend::SkipGpuReranker
+    } else {
+        ComponentBackend::Unavailable(format!(
+            "{recipe} backend unavailable: {}",
+            preference.join(" or ")
+        ))
+    }
 }
 
 /// Use the same evidence for provisioning as for startup. A model that
@@ -999,19 +1023,21 @@ fn component_rows(
             let state = component_state(catalog, &component);
             let backend = component_backend(&component, config, catalog);
             let requirement = match &backend {
-                ComponentBackend::UnavailableGpu => {
-                    Some("GPU reranking unavailable · skipped".to_string())
+                ComponentBackend::SkipGpuReranker => {
+                    Some("GPU reranking unavailable · skipped".into())
                 }
-                ComponentBackend::Gpu(choice) if choice.needs_install() => Some(format!(
-                    "{}:{} install or update required",
-                    choice.recipe, choice.backend
-                )),
-                ComponentBackend::Recipe(Some(recipe))
-                    if !recipe.is_empty() && !recipe_has_ready_backend(catalog, recipe) =>
-                {
-                    Some(backend_requirement_text(catalog, recipe))
+                ComponentBackend::Unavailable(message) => Some(message.clone()),
+                ComponentBackend::Selected(choice) if choice.needs_install() => {
+                    let action = if BackendState::from_reported(&choice.state)
+                        == BackendState::UpdateRequired
+                    {
+                        "update"
+                    } else {
+                        "install"
+                    };
+                    Some(format!("{} backend {action} required", choice.recipe))
                 }
-                _ => None,
+                ComponentBackend::Selected(_) => None,
             };
             let backend_ready = requirement.is_none();
             let status = requirement.unwrap_or_else(|| state_text(&state));
@@ -1020,39 +1046,10 @@ fn component_rows(
                 state,
                 status,
                 backend_ready,
-                skipped: matches!(backend, ComponentBackend::UnavailableGpu),
+                skipped: matches!(backend, ComponentBackend::SkipGpuReranker),
             }
         })
         .collect()
-}
-
-fn recipe_has_ready_backend(catalog: &LemonadeServerCatalog, recipe: &str) -> bool {
-    use u_forge_core::lemonade::chat_selection::ChatPhase;
-    ChatPhase::Activation.amd_recipe_ready(catalog, recipe)
-        && catalog
-            .backends
-            .iter()
-            .any(|backend| backend.recipe == recipe && backend.lifecycle_state().is_ready())
-}
-
-fn backend_requirement_text(catalog: &LemonadeServerCatalog, recipe: &str) -> String {
-    let mut states = catalog
-        .backends
-        .iter()
-        .filter(|backend| backend.recipe == recipe)
-        .map(|backend| backend.lifecycle_state())
-        .peekable();
-    let requirement = if states.peek().is_none() {
-        "not reported"
-    } else if let Some(state) = states.find(|state| state.needs_provisioning()) {
-        match state {
-            BackendState::UpdateRequired => "update required",
-            _ => "install required",
-        }
-    } else {
-        "unavailable"
-    };
-    format!("{recipe} backend {requirement}")
 }
 
 fn parse_download_jobs(value: &serde_json::Value) -> Vec<DownloadJob> {
@@ -2223,6 +2220,16 @@ mod tests {
                 .unwrap()
                 .contains("Download the model on this server")
         );
+        catalog.models[0].downloaded = false;
+        panel.refresh_catalog(&catalog);
+        assert!(panel.resolved_chat.is_none());
+        assert!(
+            panel
+                .chat_diagnostic
+                .as_deref()
+                .unwrap()
+                .contains("Download the model on this server")
+        );
         catalog.models[1].downloaded = true;
         panel.refresh_catalog(&catalog);
         assert_eq!(
@@ -2589,6 +2596,44 @@ mod tests {
         panel.refresh_catalog(&catalog);
         assert!(panel.component_rows.is_empty());
         assert!(!panel.is_complete());
+    }
+
+    #[test]
+    fn downloaded_gguf_does_not_satisfy_a_different_backend() {
+        let component = initial_setup_components()
+            .into_iter()
+            .find(|c| c.role == SetupRole::StandardEmbedding)
+            .unwrap();
+        let mut catalog = LemonadeServerCatalog {
+            backends: vec![u_forge_core::lemonade::InstalledBackend {
+                recipe: "llamacpp".into(),
+                backend: "cpu".into(),
+                state: "installed".into(),
+                ..Default::default()
+            }],
+            models: vec![u_forge_core::lemonade::CatalogModel {
+                id: component.model_id.into(),
+                recipe: "llamacpp".into(),
+                checkpoint: component.checkpoint.unwrap().into(),
+                labels: ["embeddings".into()].into(),
+                downloaded: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut config = AppConfig::default();
+        config.chat.rerank = false;
+        config.embedding.standard.llamacpp_device = LlamaCppDevice::Gpu;
+        let mut panel = SetupPanel::new(LemonadeOwnership::Embedded, &catalog, &config);
+        assert_eq!(panel.component_rows[0].state, SetupComponentState::Ready);
+        assert!(!panel.component_rows[0].ready());
+        catalog.backends[0].backend = "vulkan".into();
+        panel.refresh_catalog(&catalog);
+        assert!(panel.component_rows[0].ready());
+        assert_eq!(panel.component_rows[0].status, "downloaded");
+        config.embedding.standard.llamacpp_device = LlamaCppDevice::Cpu;
+        panel.set_profile(config);
+        assert!(!panel.component_rows[0].ready());
     }
 
     #[test]

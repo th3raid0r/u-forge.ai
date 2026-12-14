@@ -163,7 +163,7 @@ async fn forward_management_events(
 }
 
 /// Ensure the small CPU retrieval baseline for the runtime owned by u-forge,
-/// unless the standard llama.cpp embedding lane is disabled. Optional
+/// only when standard llama.cpp explicitly targets CPU. Optional
 /// accelerators and chat models remain explicit setup choices.
 async fn provision_managed_baseline(
     connection: Arc<LemonadeConnection>,
@@ -172,7 +172,7 @@ async fn provision_managed_baseline(
     management_lock: Arc<tokio::sync::Mutex<()>>,
 ) -> anyhow::Result<bool> {
     if connection.ownership() != LemonadeOwnership::Embedded
-        || standard_device == u_forge_core::LlamaCppDevice::Disabled
+        || standard_device != u_forge_core::LlamaCppDevice::Cpu
     {
         return Ok(false);
     }
@@ -1256,39 +1256,19 @@ async fn provision_lemonade(
 
     let mut skipped_reranker = false;
     for component in &components {
-        let backend = component_backend(component, &config, &session.catalog);
-        if matches!(backend, ComponentBackend::UnavailableGpu) {
-            skipped_reranker = true;
-            continue;
-        }
+        let choice = match component_backend(component, &config, &session.catalog) {
+            ComponentBackend::Selected(choice) => choice,
+            ComponentBackend::Unavailable(reason) => anyhow::bail!(reason),
+            ComponentBackend::SkipGpuReranker => {
+                skipped_reranker = true;
+                continue;
+            }
+        };
         let state = component_state(&session.catalog, component);
         if let u_forge_core::lemonade::SetupComponentState::Conflict(message) = &state {
             anyhow::bail!(message.clone());
         }
-        let installed = match backend {
-            ComponentBackend::Gpu(choice) => session.install_choice(choice, false).await?,
-            ComponentBackend::Recipe(Some(recipe)) if !recipe.is_empty() => {
-                let recipe = recipe.to_owned();
-                let lane_device = match component.role {
-                    SetupRole::StandardEmbedding => Some(config.embedding.standard.llamacpp_device),
-                    SetupRole::HighQualityEmbedding => {
-                        Some(config.embedding.high_quality.llamacpp_device)
-                    }
-                    SetupRole::Reranking => Some(config.reranking.llamacpp_device),
-                    SetupRole::NpuEmbedding | SetupRole::Chat => None,
-                };
-                let preference = match lane_device {
-                    Some(u_forge_core::LlamaCppDevice::Cpu) => vec!["cpu".to_string()],
-                    Some(u_forge_core::LlamaCppDevice::Gpu) => {
-                        config.models.gpu_backend_preference(&session.catalog)
-                    }
-                    Some(u_forge_core::LlamaCppDevice::Disabled) => Vec::new(),
-                    None => Vec::new(),
-                };
-                session.ensure_backend(&recipe, &preference, false).await?
-            }
-            _ => false,
-        };
+        let installed = session.install_choice(choice, false).await?;
         if installed {
             request.chat_model.validate(&session.catalog)?;
         }
@@ -1309,7 +1289,7 @@ async fn provision_lemonade(
     let message = if skipped_reranker {
         format!("Completed {jobs_started} model download(s). GPU reranking unavailable; skipped.")
     } else if jobs_started == 0 {
-        "Selections saved; all selected models are already downloaded.".to_string()
+        "Selections saved; no model downloads started.".to_string()
     } else {
         format!("Completed {jobs_started} model download(s). The setup catalog is current.")
     };

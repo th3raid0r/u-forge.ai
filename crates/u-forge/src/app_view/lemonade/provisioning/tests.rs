@@ -477,6 +477,17 @@ async fn setup_provisions_chat_with_all_embedding_lanes_disabled() {
     let dir = tempfile::tempdir().unwrap();
     let config = chat_only_config(dir.path());
     let standard_device = config.embedding.standard.llamacpp_device;
+    assert!(
+        !provision_managed_baseline(
+            f.connection.clone(),
+            u_forge_core::LlamaCppDevice::Gpu,
+            tokio::sync::broadcast::channel(16).0,
+            f.lock.clone()
+        )
+        .await
+        .unwrap(),
+        "GPU-only must not auto-install the CPU baseline"
+    );
 
     let (events, _) = tokio::sync::broadcast::channel(16);
     let (catalog, downloads, _) = provision_lemonade(
