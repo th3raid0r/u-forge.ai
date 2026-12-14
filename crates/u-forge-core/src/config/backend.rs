@@ -150,6 +150,22 @@ pub enum AutoChat {
     #[default]
     Recommended,
     PreferReady,
+    ReadyOnly,
+}
+
+impl AutoChat {
+    /// A device choice, legacy Auto pin or remote registration retains
+    /// its own acquisition contract, regardless of the activity preset.
+    pub fn effective(self, chat: &ChatConfig) -> Self {
+        if chat.preferred_device == ChatDevice::Auto
+            && chat.active_device_config().model.is_none()
+            && chat.remote_chat.is_none()
+        {
+            self
+        } else {
+            Self::Recommended
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

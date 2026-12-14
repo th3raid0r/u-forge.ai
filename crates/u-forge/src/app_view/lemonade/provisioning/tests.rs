@@ -851,6 +851,8 @@ async fn cold_then_enable_hq_and_resume_missing_only_index() {
     config.embedding.high_quality_embedding = false;
     config.chat.rerank = true;
     config.reranking.llamacpp_device = LlamaCppDevice::Cpu;
+    // Ready only constrains ordinary chat, not independent retrieval jobs.
+    config.workload.auto_chat = u_forge_core::config::AutoChat::ReadyOnly;
     let first = f.demand().reconcile(&config).await.unwrap();
     assert!(first.issues.is_empty(), "{:?}", first.issues);
     assert!(
@@ -1012,7 +1014,28 @@ async fn prefer_ready_matches_cold_picker_and_managed_demand_without_install_or_
     let activated = prepare_lemonade_chat(f.connection.clone(), &result.catalog, &config);
     assert_eq!(activated.provider.unwrap().model, ready.model);
 
+    config.workload.auto_chat = AutoChat::ReadyOnly;
+    let warm = f.demand().reconcile(&config).await.unwrap();
+    assert!(!warm.changed && warm.issues.is_empty());
+    let activated = prepare_lemonade_chat(f.connection.clone(), &warm.catalog, &config);
+    assert_eq!(activated.profile.as_ref(), Some(ready));
+    assert!(activated.acquiring.is_none());
+
     f.state.lock().ready_alternative = false;
+    let cold = f.demand().reconcile(&config).await.unwrap();
+    assert!(!cold.changed && cold.issues.is_empty());
+    let preview = ChatProfiles::from_catalog(&cold.catalog, &config);
+    assert!(preview.preview(&config.chat).profile.is_none());
+    let chat = prepare_lemonade_chat(f.connection.clone(), &cold.catalog, &config);
+    assert!(chat.provider.is_none() && chat.acquiring.is_none() && chat.models.is_empty());
+    assert!(
+        chat.unavailable
+            .contains(preview.preview(&config.chat).reason)
+    );
+    assert!(chat.unavailable.contains("Ready only"));
+    assert!(f.paths().is_empty());
+
+    config.workload.auto_chat = AutoChat::PreferReady;
     let acquired = f.demand().reconcile(&config).await.unwrap();
     assert!(acquired.changed, "{:?}", acquired.issues);
     assert_eq!(f.paths(), ["/v1/install", "/v1/pull"]);

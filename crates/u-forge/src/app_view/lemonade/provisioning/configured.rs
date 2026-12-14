@@ -3,7 +3,7 @@
 use super::*;
 use u_forge_core::{
     LlamaCppDevice,
-    config::{ExactSelection, ExecutionTarget},
+    config::{AutoChat, ExactSelection, ExecutionTarget},
     lemonade::{CatalogModel, selector::retrieval::configured_backend, topology::DeviceKind},
     routing_policy::RouteClass,
 };
@@ -140,6 +140,11 @@ impl Demand {
 
 impl SetupSession {
     async fn configured_chat(&mut self, config: &AppConfig) -> Result<bool> {
+        // Ready only still predicts a serving choice. Never enter the
+        // management path for it, even if inventory changes during a job.
+        if config.workload.auto_chat.effective(&config.chat) == AutoChat::ReadyOnly {
+            return Ok(false);
+        }
         let Some(profile) = ChatProfiles::acquisition_target(&self.catalog, config) else {
             ensure!(
                 config.chat.active_device_config().model.is_none(),
