@@ -153,7 +153,7 @@ obsolete vectors.
 - Edge uniqueness `UNIQUE(source_id, target_id, edge_type)` replaces old manual adjacency-list deduplication.
 - `ON CONFLICT DO UPDATE` on `chunks` — preserves the explicit SQLite `rowid` that `chunks_fts` and both vector lanes reference. Do not use `INSERT OR REPLACE` on chunks.
 - `ON CONFLICT(id) DO UPDATE` on `nodes` preserves dependent edges and chunks. Do not use `INSERT OR REPLACE`: SQLite deletes the conflicting row before inserting its replacement, so the delete activates foreign-key cascades even though dependents reference the node by UUID rather than rowid.
-- Chunk size: `add_text_chunk` splits at word boundaries into ≤350-token pieces (`MAX_CHUNK_TOKENS`). Uses `len.div_ceil(3)` heuristic (≈ 1,050 chars per chunk). Guards against the llamacpp 512-token batch limit.
+- `add_text_chunk` and generated documents use `text-splitter` with ordinary `o200k_harmony` counts (≤1,024 tokens). Outer whitespace is trimmed once; interior whitespace and UTF-8 source ranges are preserved.
 - All complex fields (tags, properties, metadata) stored as JSON text. UUIDs as hyphenated `TEXT`. Datetimes as RFC 3339 `TEXT`.
 - FKs enabled at connection time: `PRAGMA foreign_keys = ON`.
 
@@ -629,6 +629,28 @@ non-null `projection_slot` (the piece ordinal within one object's document).
 Public upserts clear ownership. All legacy chunks, including `Imported` and
 `Description`, remain independent text even if they look generated. This can
 retain stale legacy terms; guessing which prose to delete would risk data loss.
+
+Search and Assistant receive the owning object ID and matched text. The
+renderer uses `/properties/...` JSON Pointers (sorted keys, array indices in
+order), omits `_` keys at every depth and skips nulls and empty strings.
+Relationships use `/relationships/type/source-id/target-id` plus readable
+endpoint labels and sorted public metadata. The reranker uses the same renderer.
+For oversized generated documents, the splitter leaves 128 tokens for a
+continuation citation. UTF-8 byte ranges recorded while rendering locate the
+field without interpreting lore as a path. If the path itself exceeds the
+reserve, the citation gives the rendered byte offset. Citation text counts
+toward the 1,024-token cap. The desktop tooltip includes a matching line and
+node/chunk IDs; Assistant tools retain the complete best matching chunk.
+
+`schema_metadata.search_projection` binds the renderer, splitter, ordinary
+tokenizer and budget. Pins and golden fixtures require review together. The
+first offline refresh of pre-versioned owned output queues its owners and
+records the revision atomically; open and checkpoint do neither. Existing
+tickets survive. Unknown revisions block projection and enrichment rather
+than silently rewriting output. For unchanged documents, contiguous owned
+slots reconstructing the exact text retain their boundaries even if a
+transitive dependency would choose others. Changing the contract requires
+an explicit transition and replay policy, not just a lockfile update.
 
 Graph commits record fresh random tickets in `pending_import_index` (the
 historical name). Every graph connection installs the TEMP triggers in

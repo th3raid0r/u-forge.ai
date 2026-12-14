@@ -27,21 +27,38 @@ impl KnowledgeGraph {
 }
 
 impl KnowledgeGraphStorage {
-    pub(super) fn edge_lines_on(conn: &rusqlite::Connection, id: ObjectId) -> Result<Vec<String>> {
+    pub(super) fn edge_lines_on(
+        conn: &rusqlite::Connection,
+        id: ObjectId,
+        mut remaining: usize,
+    ) -> Result<Option<Vec<crate::types::EvidenceField>>> {
         let mut stmt = conn.prepare_cached(
-            "SELECT src.name, e.edge_type, dst.name FROM edges e
+            "SELECT e.source_id, e.target_id, e.edge_type, e.weight, e.metadata, e.created_at,
+                    src.name, dst.name FROM edges e
              JOIN nodes src ON src.id = e.source_id JOIN nodes dst ON dst.id = e.target_id
-             WHERE e.source_id = ?1 OR e.target_id = ?1 ORDER BY e.rowid",
+             WHERE e.source_id = ?1 OR e.target_id = ?1",
         )?;
-        let lines = stmt.query_map([id.to_string()], |row| {
-            Ok(format!(
-                "{} {} {}",
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?
+        let rows = stmt.query_map([id.to_string()], |row| {
+            Ok((
+                RawEdgeRow::from_row(row)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, String>(7)?,
             ))
         })?;
-        Ok(lines.collect::<rusqlite::Result<_>>()?)
+        let mut fields = Vec::new();
+        for row in rows {
+            let (edge, from, to) = row?;
+            // Each metadata key repeats the complete directed path. Stop
+            // expanding before collecting and sorting an oversized edge.
+            for (path, value) in edge.into_edge()?.evidence(&from, &to) {
+                let Some(left) = remaining.checked_sub(path.len() + value.len() + 3) else {
+                    return Ok(None);
+                };
+                remaining = left;
+                fields.push((path, value));
+            }
+        }
+        Ok(Some(fields))
     }
 
     /// Atomically insert or update a batch of edges.
