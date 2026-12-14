@@ -33,7 +33,10 @@
 //! ```
 
 // Keep the pure comparison in test-ci, separate from the opt-in owned probe.
+pub(crate) mod live_speech;
 pub(crate) mod route_contract;
+pub(crate) mod speech;
+use crate::lemonade::LemonadeServerCatalog;
 
 /// Small GGUF model used by live GPU/CPU LLM tests.
 ///

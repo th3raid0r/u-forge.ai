@@ -57,10 +57,10 @@ pub fn mime_for_filename(filename: &str) -> String {
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::lemonade::{CatalogModel, LemonadeServerCatalog};
-    use crate::test_helpers::require_integration_url;
+    use crate::test_helpers::{require_integration_url, speech::Speech};
 
     // ── WAV helper ────────────────────────────────────────────────────────────
 
@@ -212,28 +212,23 @@ mod tests {
         );
         // May be empty or contain hallucinated noise words — both are acceptable.
         let _text = result.unwrap();
+        eprintln!("{model_id}: direct transcription succeeded");
     }
 
     #[tokio::test]
     async fn test_lemonade_transcribe_silence_wav_flm() {
         let url = require_integration_url!();
-        let Some((_catalog, model)) = discover_transcription_model(&url, "flm").await else {
-            eprintln!("SKIP: No downloaded FLM transcription model available in catalog");
-            return;
-        };
-
-        assert_transcribes_silence(&url, &model.id).await;
+        if let Some((_, model)) = Speech::Flm.live(&url).await {
+            assert_transcribes_silence(&url, &model.model_id).await;
+        }
     }
 
     #[tokio::test]
-    async fn test_lemonade_transcribe_silence_wav_llamacpp() {
+    async fn test_lemonade_transcribe_silence_wav_whispercpp() {
         let url = require_integration_url!();
-        let Some((_catalog, model)) = discover_transcription_model(&url, "llamacpp").await else {
-            eprintln!("SKIP: No downloaded llamacpp transcription model available in catalog");
-            return;
-        };
-
-        assert_transcribes_silence(&url, &model.id).await;
+        if let Some((_, model)) = Speech::Tiny.live(&url).await {
+            assert_transcribes_silence(&url, &model.model_id).await;
+        }
     }
 
     #[tokio::test]

@@ -47,7 +47,10 @@ impl Speech {
                 && match self {
                     Self::Flm => b.backend == "npu",
                     Self::Kokoro => b.backend == "cpu",
-                    Self::Tiny => matches!(b.backend.as_str(), "cpu" | "vulkan"),
+                    Self::Tiny => matches!(
+                        b.backend.as_str(),
+                        "cpu" | "vulkan" | "rocm" | "npu" | "metal"
+                    ),
                 }
         }) {
             eprintln!("SKIP {id}: no ready compatible {} backend", self.recipe());
