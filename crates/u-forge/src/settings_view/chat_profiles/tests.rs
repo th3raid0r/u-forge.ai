@@ -224,6 +224,14 @@ fn live_save_rebases_world_paths_and_rejects_a_revoked_activation(cx: &mut TestA
             data_file: None,
         })
     });
+    // Supersede the first discovery before driving its GPUI completion.
+    // Same mode, explicit pin: only this revision may reach activation.
+    settings.update(cx, |s, cx| {
+        s.draft.chat.preferred_device = ChatDevice::Cpu;
+        s.draft.chat.cpu.model = Some("Chat-GGUF".into());
+        s.mark_dirty(cx);
+        cx.emit(SettingsSaveRequested);
+    });
     cx.run_until_parked();
     assert!(!search.read_with(cx, |p, _| p.has_test_result(id)));
     assert!(panel.read_with(cx, |p, _| p.selected_chat_route().is_none()));
@@ -232,6 +240,7 @@ fn live_save_rebases_world_paths_and_rejects_a_revoked_activation(cx: &mut TestA
     let saved = AppConfig::load(&path).unwrap();
     assert_eq!(saved.data.schema_dir, schema);
     assert_eq!(saved.chat.mode(), PowerSaver);
+    assert_eq!(saved.chat.cpu.model.as_deref(), Some("Chat-GGUF"));
     app.read_with(cx, |app, _| {
         assert_eq!(app.state.app_config.data.schema_dir, schema);
         assert!(
@@ -848,7 +857,7 @@ fn live_save_drains_direct_and_rig_resume_then_uses_the_last_model(cx: &mut Test
         ) + &delta(model, json!({}), json!("stop"))
             + "data: [DONE]\n\n"
     };
-    for rig in [false, true] {
+    for (rig, stop) in [(false, false), (true, false), (false, true)] {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("u-forge.toml");
         let server = FakeLemonade::configured();
@@ -895,7 +904,23 @@ fn live_save_drains_direct_and_rig_resume_then_uses_the_last_model(cx: &mut Test
                 Some("CPU · A-GGUF")
             );
         }
-        if rig {
+        panel.update(cx, |p, cx| p.assert_profile_drain(stop, cx));
+        if stop {
+            // Join the producer while the loopback response is deliberately
+            // withheld. The transport still owns admission until its terminal.
+            assert!(rt.block_on(first.clone()).is_err());
+            let connection = server.connection();
+            rt.block_on(async {
+                let drain = connection.wait_for_serving_drain();
+                tokio::pin!(drain);
+                assert!(futures::poll!(drain.as_mut()).is_pending());
+                held.reply.send(done("A-GGUF")).unwrap();
+                tokio::time::timeout(Duration::from_secs(5), drain)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            });
+        } else if rig {
             let tool = json!({"index":0,"id":"call-0","type":"function",
                 "function":{"name":"search_hybrid","arguments":json!({"query":"Guardian"}).to_string()}});
             held.reply
@@ -921,7 +946,9 @@ fn live_save_drains_direct_and_rig_resume_then_uses_the_last_model(cx: &mut Test
         } else {
             held.reply.send(done("A-GGUF")).unwrap();
         }
-        rt.block_on(first).unwrap();
+        if !stop {
+            rt.block_on(first).unwrap();
+        }
         cx.run_until_parked();
         assert_eq!(server.request_count("/v1/load"), loads);
         assert_eq!(
@@ -1113,6 +1140,18 @@ default_gpu_runtime = "vulkan"
             initial_probes, 1,
             "probe the portable standard registration once"
         );
+        let (search, graph) =
+            app.read_with(cx, |a, _| (a.search_panel.clone(), a.state.graph.clone()));
+        let node = u_forge_core::ObjectBuilder::character("Hardin".into())
+            .add_to_graph(&graph)
+            .unwrap();
+        graph
+            .add_text_chunk(
+                node,
+                "Seldon Vault".into(),
+                u_forge_core::ChunkType::UserNote,
+            )
+            .unwrap();
         for (id, mode) in [
             ("policy-performance", Performance),
             ("policy-saver", PowerSaver),
@@ -1147,9 +1186,15 @@ default_gpu_runtime = "vulkan"
             });
             assert_eq!(
                 server.request_count("/v1/embeddings"),
-                initial_probes + if mode == Performance { 1 } else { 2 }
+                // One probe per activation and just one write for both modes.
+                initial_probes + if mode == Performance { 2 } else { 3 }
             );
+            assert_eq!(graph.get_stats().unwrap().embedded_count, 1);
         }
+        search.update(cx, |p, cx| p.submit_test_query("no lexical match", cx));
+        cx.run_until_parked();
+        assert!(search.read_with(cx, |p, _| p.has_test_result(node)));
+        assert_eq!(server.request_count("/v1/embeddings"), initial_probes + 4);
     }
 
     let restart = tmp.path().join("restart.toml");

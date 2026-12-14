@@ -1126,6 +1126,18 @@ mod tests {
             self.shutdown_run(cx);
         }
 
+        pub(crate) fn assert_profile_drain(&mut self, stop: bool, cx: &mut Context<Self>) {
+            assert!(self.profile_pending);
+            assert!(!self.can_retry());
+            self.input_field
+                .update(cx, |field, cx| field.set_content("unsent", cx));
+            self.do_send(cx);
+            assert_eq!(self.input_field.read(cx).content, "unsent");
+            if stop {
+                self.stop_stream(cx);
+            }
+        }
+
         pub(crate) fn assert_send_and_retry_blocked(
             &mut self,
             connecting: bool,

@@ -339,9 +339,9 @@ app-wide routing evidence.
   change follows from resolution.
 - [#114] tracks live switching, warm-profile reuse and matched [cutover checks].
   The Performance default is a routing preference, not a measured speedup.
-  Keep live switching off until the complete drain and revalidation path has
-  been verified. Retain graph-only and owned live verification at cutover;
-  offline policy fixtures are not that evidence.
+  Ordinary live Save has offline integration fixtures, not hardware rollout
+  evidence. Retain graph-only and owned live verification at cutover and
+  verify drain and revalidation on the supported hardware matrix.
 
 [#114]: https://github.com/th3raid0r/u-forge.ai/issues/114
 [#112]: https://github.com/th3raid0r/u-forge.ai/issues/112

@@ -845,20 +845,18 @@ impl AppView {
                     .app_config
                     .storage
                     .high_quality_embedding_dimensions;
-        let external_lemonade_limit_changed = next_config.lemonade.max_loaded_models
-            != self.state.app_config.lemonade.max_loaded_models
+        let limit_changed = next_config.lemonade.max_loaded_models
+            != self.state.app_config.lemonade.max_loaded_models;
+        let external_limit = limit_changed
             && self
                 .state
                 .lemonade_connection
                 .as_ref()
                 .is_some_and(|connection| connection.ownership() == LemonadeOwnership::External);
-        // A new policy must never be paired with a running queue or stream.
         let running = &self.state.app_config.chat;
         let agent_changed = next_config.chat.system_prompt != running.system_prompt
             || next_config.chat.max_tool_turns != running.max_tool_turns
             || next_config.chat.agent.repeated_call_limit != running.agent.repeated_call_limit;
-        let limit_changed = next_config.lemonade.max_loaded_models
-            != self.state.app_config.lemonade.max_loaded_models;
         let switch = backend && lemonade::profile_changed(self.saved_settings(), &next_config);
         match self.saved_settings().persist_settings(&next_config) {
             Ok(path) => {
@@ -880,34 +878,24 @@ impl AppView {
                     self.saved_config = Some(next_config.clone());
                 }
                 let active = Arc::make_mut(&mut self.state.app_config);
-                // The direct panel and GraphAgent retain their launch prompt
-                // and budgets. Never silently adopt those on a later reconnect.
-                let launch = active.chat.clone();
-                let db = active.storage.db_path.clone();
-                crate::settings_view::copy_application(active, &next_config);
-                active.storage.db_path = db;
-                active.chat.system_prompt = launch.system_prompt;
-                active.chat.agent = launch.agent;
-                active.chat.max_tool_turns = launch.max_tool_turns;
+                crate::settings_view::copy_live_application(active, &next_config);
                 self.search_panel.update(cx, |panel, _| {
                     panel.set_app_config(self.state.app_config.clone())
                 });
                 self.refresh_native_menus(cx);
-                let mut message = if external_lemonade_limit_changed {
-                    format!(
-                        "Settings saved to {}. The external Lemonade server was not changed; manage its max_loaded_models setting on that server.",
-                        path.display()
-                    )
-                } else if restart_required {
-                    format!(
-                        "Settings saved to {}. Restart and rebuild the semantic index to apply storage changes.",
-                        path.display()
-                    )
-                } else {
-                    format!("Settings saved to {}", path.display())
-                };
-                if agent_changed || (limit_changed && !external_lemonade_limit_changed) {
-                    message.push_str(" Restart to apply agent or server limit changes.");
+                let mut message = format!("Settings saved to {}.", path.display());
+                if restart_required {
+                    message.push_str(
+                        " Restart and rebuild the semantic index to apply storage changes.",
+                    );
+                }
+                if agent_changed {
+                    message.push_str(" Restart to apply Assistant prompt or budget changes.");
+                }
+                if external_limit {
+                    message.push_str(" The external Lemonade server was not changed; manage its max_loaded_models setting on that server.");
+                } else if limit_changed {
+                    message.push_str(" Restart to apply the managed server limit.");
                 }
                 if switch {
                     self.setup_staged = false;

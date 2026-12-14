@@ -45,7 +45,9 @@ impl AppView {
             panel.set_profile_pending(true);
             cx.notify();
         });
-        self.state.retrieval_status = Some("Switch pending: waiting for current work and checking providers. Keyword search remains available.".into());
+        self.state.retrieval_status = Some(
+            "Switch pending: waiting for current work and checking providers. Keyword search remains available.".into(),
+        );
         self.sync_profile_status(cx);
     }
 
@@ -170,7 +172,8 @@ impl AppView {
 
     fn commit_live_config(&mut self, cx: &mut Context<Self>) {
         self.profile_pending = false;
-        self.state.apply_inference_config(self.live_config());
+        let config = self.live_config();
+        self.state.apply_inference_config(config);
         self.search_panel.update(cx, |panel, cx| {
             panel.set_app_config(self.state.app_config.clone());
             cx.notify();

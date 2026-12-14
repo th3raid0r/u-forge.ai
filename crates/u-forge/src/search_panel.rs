@@ -228,7 +228,10 @@ impl SearchPanel {
     /// Update the InferenceQueue references after Lemonade initializes.
     pub(crate) fn set_queues(&mut self, queue: Option<InferenceQueue>, hq: Option<InferenceQueue>) {
         // An in-flight search holds its own clones of the previous queues.
-        self.retire_search();
+        // A keyword search started in the gap has no retiring handles.
+        if self.inference_queue.is_some() || self.hq_queue.is_some() {
+            self.retire_search();
+        }
         self.native_cpu_standard = false;
         self.inference_queue = queue;
         self.hq_queue = hq;
