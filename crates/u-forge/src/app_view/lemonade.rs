@@ -826,6 +826,15 @@ impl AppView {
                 selected == request.chat_model && connection.api_base() == catalog.base_url,
                 "Chat selection changed. Recheck Setup."
             );
+            // Setup stages local provisioning for restart. It must never save
+            // revocation while leaving a remote chat live until restart.
+            let saved = &self.saved_settings().chat;
+            anyhow::ensure!(
+                next_config.chat.remote_chat.is_none()
+                    && saved.remote_chat.is_none()
+                    && next_config.chat.local_models_only == saved.local_models_only,
+                "Save chat policy changes and choose Auto or a local model in Backend Settings before provisioning."
+            );
             next_config.embedding.high_quality_embedding = request.high_quality_embedding;
             next_config.chat.preferred_device = request.preferred_device.clone();
             next_config.chat.reasoning_control = request.reasoning_control;

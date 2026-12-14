@@ -327,6 +327,9 @@ impl LemonadeServerCatalog {
         );
         let models_resp = models_result?;
 
+        let system_info_error = sysinfo_result.as_ref().err().map(ToString::to_string);
+        let (backends, recipes, processor, memory_gb, amd_devices, devices, providers) =
+            sysinfo_result.unwrap_or_default();
         let mut seen = HashSet::new();
         let mut duplicates = HashSet::new();
         for m in &models_resp.data {
@@ -338,7 +341,7 @@ impl LemonadeServerCatalog {
             .data
             .iter()
             .filter(|m| !duplicates.contains(&m.id))
-            .filter_map(|m| m.remote(&base, &sysinfo_result.as_ref().ok()?.6))
+            .filter_map(|m| m.remote(&base, &providers))
             .collect();
         let blocked_acquisitions = models_resp
             .data
@@ -383,9 +386,6 @@ impl LemonadeServerCatalog {
         } = health_result.unwrap_or_default();
         let health_status = health_error.is_none().then_some(status);
 
-        let system_info_error = sysinfo_result.as_ref().err().map(ToString::to_string);
-        let (backends, recipes, processor, memory_gb, amd_devices, devices, _) =
-            sysinfo_result.unwrap_or_default();
         let topology_observation = devices.with_context(ownership, total_start);
         info!(
             model_count = models.len(),

@@ -404,7 +404,9 @@ impl SettingsView {
                     ),
             );
         if !chat.local_models_only {
-            section=section.child(div().text_color(theme.colors.warning).child("Remote chat via Lemonade (cloud or another Lemonade): messages and tool results may leave this server. Auto stays local."));
+            section = section.child(div().text_color(theme.colors.warning).child(
+                "Remote chat via Lemonade (cloud or another Lemonade): messages and tool results may leave this server. Auto stays local.",
+            ));
         }
         if let Some(pin) = &chat.remote_chat {
             let state = if chat.local_models_only {
