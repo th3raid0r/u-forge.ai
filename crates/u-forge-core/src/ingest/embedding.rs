@@ -1912,6 +1912,19 @@ mod tests {
                 (0, 1, 1),
                 "{change:?}"
             );
+            if matches!(change, StandardChange::PartialReset) {
+                // HQ survives, but cannot stand in for a missing standard row.
+                assert!(
+                    other
+                        .storage
+                        .search_chunks_semantic_hq(hq, &hq_vector, 5)
+                        .unwrap()
+                        .is_empty()
+                );
+                other
+                    .upsert_chunk_embedding(&standard, ids[0], &vector)
+                    .unwrap();
+            }
             let hits = other
                 .storage
                 .search_chunks_semantic_hq(hq, &hq_vector, 5)

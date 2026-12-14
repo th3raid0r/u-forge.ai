@@ -15,9 +15,13 @@ use tracing::{debug, info, warn};
 
 use super::{
     ConnectedNode, HybridSearchConfig, MatchedChunk, NodeSearchResult, SearchCaller,
-    SearchResponse, SearchSources, SearchStageOutcome, SearchStageOutcomes, fts5_sanitize,
+    SearchResponse, SearchSources, SearchStageOutcome, SearchStageOutcomes, SearchStageStatus,
+    fts5_sanitize,
 };
-use crate::error::{EmbeddingLaneChanged, EmbeddingSpaceMismatch, UnidentifiedEmbeddingSpace};
+use crate::error::{
+    EmbeddingDimensionMismatch, EmbeddingLaneChanged, EmbeddingSpaceMismatch,
+    UnidentifiedEmbeddingSpace,
+};
 use crate::ingest::EmbeddingTarget;
 use crate::lemonade::RerankDocument;
 use crate::queue::{CancellationToken, InferenceError, InferenceQueue, TimeoutClass};
@@ -242,6 +246,12 @@ impl SemanticLane {
     }
 
     fn incompatible_outcome(self, error: &anyhow::Error) -> SearchStageOutcome {
+        if let Some(mismatch) = error.downcast_ref::<EmbeddingDimensionMismatch>() {
+            return SearchStageOutcome::unavailable(format!(
+                "{} search unavailable: {mismatch}",
+                self.display_name()
+            ));
+        }
         let reason = if error.is::<UnidentifiedEmbeddingSpace>() {
             "stored vector provenance is unknown. Use keyword search or explicitly rebuild this index with a verified model."
         } else if error.is::<EmbeddingLaneChanged>() {
@@ -345,21 +355,28 @@ async fn retrieve_semantic(
         ));
     }
 
+    // Selection may have already excluded an incompatible provider. Report
+    // the persisted cause rather than suggesting a worker is simply missing.
+    let missing = |fallback| {
+        let outcome = match request
+            .graph
+            .storage
+            .stored_embedding_space(semantic_lane.target())
+        {
+            Err(error) => semantic_lane.incompatible_outcome(&error),
+            Ok(_) => fallback,
+        };
+        RetrievalStageResult::empty(lane, outcome)
+    };
     let Some(queue) = semantic_lane.queue(request) else {
-        return Ok(RetrievalStageResult::empty(
-            lane,
-            semantic_lane.missing_lane_outcome(),
-        ));
+        return Ok(missing(semantic_lane.missing_lane_outcome()));
     };
     if !queue.has_embedding() {
         info!(
             lane = semantic_lane.display_name(),
             "Semantic lane has no embedding worker"
         );
-        return Ok(RetrievalStageResult::empty(
-            lane,
-            semantic_lane.missing_worker_outcome(),
-        ));
+        return Ok(missing(semantic_lane.missing_worker_outcome()));
     }
 
     let Some(space) = queue.embedding_space() else {
@@ -459,7 +476,8 @@ async fn retrieve_semantic_with(
                 lane = semantic_lane.display_name(),
                 "Semantic ANN search failed; retaining other search paths"
             );
-            let outcome = if error.is::<EmbeddingLaneChanged>()
+            let outcome = if error.is::<EmbeddingDimensionMismatch>()
+                || error.is::<EmbeddingLaneChanged>()
                 || error.is::<EmbeddingSpaceMismatch>()
                 || error.is::<UnidentifiedEmbeddingSpace>()
             {
@@ -915,6 +933,15 @@ pub(super) async fn execute(request: SearchRequest<'_>) -> Result<SearchResponse
     // must not incur a fresh queue deadline for every remaining stage.
     let high_quality = if standard.admission_denied && request.hq_queue.is_some() {
         RetrievalStageResult::deferred(RetrievalLane::HighQualitySemantic)
+    } else if standard.outcome.status == SearchStageStatus::Unavailable
+        && request.hq_queue.is_some()
+    {
+        RetrievalStageResult::empty(
+            RetrievalLane::HighQualitySemantic,
+            SearchStageOutcome::unavailable(
+                "HQ semantic search requires a compatible standard embedding lane",
+            ),
+        )
     } else {
         retrieve_semantic(&request, SemanticLane::HighQuality).await?
     };

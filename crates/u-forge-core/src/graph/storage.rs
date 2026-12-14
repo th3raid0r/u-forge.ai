@@ -13,7 +13,6 @@
 //! in the facade layer.  `parking_lot::Mutex` has no poisoning semantics, so
 //! lock guards are obtained without `.unwrap()`.
 
-use crate::error::EmbeddingDimensionMismatch;
 use crate::ingest::EmbeddingTarget;
 use crate::schema::SchemaDefinition;
 use crate::types::{ChunkId, ChunkType, Edge, EdgeType, ObjectId, ObjectMetadata, TextChunk};
@@ -88,8 +87,8 @@ fn register_sqlite_vec() {
 /// the struct is cheaply cloneable and safe to share across threads.
 pub struct KnowledgeGraphStorage {
     pub(super) conn: Arc<Mutex<Connection>>,
-    pub(super) embedding_dimensions: usize,
-    pub(super) high_quality_embedding_dimensions: usize,
+    standard: VectorLaneDescriptor,
+    high_quality: VectorLaneDescriptor,
 }
 
 /// One of the two fixed sqlite-vec storage lanes.
@@ -103,15 +102,12 @@ pub(super) enum VectorLane {
 }
 
 impl VectorLane {
-    fn descriptor(
-        self,
-        embedding_dimensions: usize,
-        high_quality_embedding_dimensions: usize,
-    ) -> VectorLaneDescriptor {
+    fn descriptor(self, expected_dimensions: usize) -> VectorLaneDescriptor {
         match self {
             Self::Standard => VectorLaneDescriptor {
                 table: "chunks_vec",
-                expected_dimensions: embedding_dimensions,
+                expected_dimensions,
+                stored_dimensions: expected_dimensions,
                 legacy_key: "chunks_vec_fingerprint",
                 space_key: "chunks_vec_space_v1",
                 generation_key: "chunks_vec_generation",
@@ -119,7 +115,8 @@ impl VectorLane {
             },
             Self::HighQuality => VectorLaneDescriptor {
                 table: "chunks_vec_hq",
-                expected_dimensions: high_quality_embedding_dimensions,
+                expected_dimensions,
+                stored_dimensions: expected_dimensions,
                 legacy_key: "chunks_vec_hq_fingerprint",
                 space_key: "chunks_vec_hq_space_v1",
                 generation_key: "chunks_vec_hq_generation",
@@ -164,6 +161,7 @@ impl From<EmbeddingTarget> for VectorLane {
 pub(super) struct VectorLaneDescriptor {
     pub(super) table: &'static str,
     pub(super) expected_dimensions: usize,
+    pub(super) stored_dimensions: usize,
     pub(super) legacy_key: &'static str,
     pub(super) space_key: &'static str,
     pub(super) generation_key: &'static str,
@@ -359,38 +357,35 @@ impl RawEdgeRow {
 
 // ─── Internal helpers ─────────────────────────────────────────────────────────
 
-/// Existing widths must match before migration. Never infer a missing width.
-fn check_embedding_dims(conn: &Connection, checks: &[(&str, usize)]) -> Result<()> {
-    for &(table, expected) in checks {
-        let key = format!("{table}_dims");
+impl VectorLaneDescriptor {
+    /// Existing worlds must declare both widths. Migration independently checks
+    /// the actual vec0 definitions against these values, never the active profile.
+    fn read_width(&mut self, conn: &Connection) -> Result<()> {
+        let key = format!("{}_dims", self.table);
         let value: String = conn
             .query_row(
                 "SELECT value FROM schema_metadata WHERE key = ?1",
-                params![key],
+                [&key],
                 |r| r.get(0),
             )
             .with_context(|| format!("Missing graph metadata: {key}"))?;
-        let stored: usize = value.parse().with_context(|| format!("Invalid {key}"))?;
-        if stored != expected {
-            return Err(EmbeddingDimensionMismatch {
-                table: table.to_string(),
-                stored,
-                expected,
-            }
-            .into());
+        self.stored_dimensions = value.parse().with_context(|| format!("Invalid {key}"))?;
+        anyhow::ensure!(self.stored_dimensions > 0, "Invalid {key}");
+        if let Err(error) = self.check_configuration() {
+            tracing::warn!(%error, "Vector lane unavailable; preserving stored index");
         }
+        Ok(())
     }
-    Ok(())
 }
 
 // ─── Implementation ───────────────────────────────────────────────────────────
 
 impl KnowledgeGraphStorage {
     pub(super) fn vector_lane(&self, lane: VectorLane) -> VectorLaneDescriptor {
-        lane.descriptor(
-            self.embedding_dimensions,
-            self.high_quality_embedding_dimensions,
-        )
+        match lane {
+            VectorLane::Standard => self.standard,
+            VectorLane::HighQuality => self.high_quality,
+        }
     }
 
     // ── Construction ──────────────────────────────────────────────────────────
@@ -432,27 +427,28 @@ impl KnowledgeGraphStorage {
 
         conn.execute_batch("PRAGMA foreign_keys=ON")?;
         let dimensions_start = std::time::Instant::now();
-        let standard = VectorLane::Standard
-            .descriptor(embedding_dimensions, high_quality_embedding_dimensions);
-        let high_quality = VectorLane::HighQuality
-            .descriptor(embedding_dimensions, high_quality_embedding_dimensions);
+        let mut standard = VectorLane::Standard.descriptor(embedding_dimensions);
+        let mut high_quality =
+            VectorLane::HighQuality.descriptor(high_quality_embedding_dimensions);
         let baseline = migrations::Baseline::read(&conn)?;
         if baseline != migrations::Baseline::Empty {
-            check_embedding_dims(
-                &conn,
-                &[
-                    (standard.table, standard.expected_dimensions),
-                    (high_quality.table, high_quality.expected_dimensions),
-                ],
-            )?;
+            standard.read_width(&conn)?;
+            high_quality.read_width(&conn)?;
         }
         let dimensions_duration_us = dimensions_start.elapsed().as_micros() as u64;
         let schema_start = std::time::Instant::now();
-        baseline.migrate(
-            &mut conn,
-            embedding_dimensions,
-            high_quality_embedding_dimensions,
-        )?;
+        baseline
+            .migrate(
+                &mut conn,
+                standard.stored_dimensions,
+                high_quality.stored_dimensions,
+            )
+            .with_context(|| {
+                format!(
+                    "Validating graph schema (chunks_vec={}, chunks_vec_hq={})",
+                    standard.stored_dimensions, high_quality.stored_dimensions,
+                )
+            })?;
         conn.execute_batch("PRAGMA journal_mode=WAL")?;
         conn.execute_batch(include_str!("projection/writers.sql"))?;
         let schema_duration_us = schema_start.elapsed().as_micros() as u64;
@@ -468,8 +464,8 @@ impl KnowledgeGraphStorage {
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
-            embedding_dimensions,
-            high_quality_embedding_dimensions,
+            standard,
+            high_quality,
         })
     }
 
@@ -1843,27 +1839,10 @@ mod tests {
             msg.contains("chunks_vec") && msg.contains("999"),
             "error must name the table and stored dim, got: {msg}"
         );
-        // Confirm it downcasts to the structured error type.
         assert!(
-            err.downcast_ref::<EmbeddingDimensionMismatch>().is_some(),
-            "error must be EmbeddingDimensionMismatch"
+            err.root_cause()
+                .to_string()
+                .contains("Unrecognized graph schema")
         );
-    }
-
-    #[test]
-    fn test_open_with_changed_configured_dims_returns_error() {
-        let dir = TempDir::new().unwrap();
-        KnowledgeGraphStorage::new_with_embedding_dimensions(dir.path(), 16, 32)
-            .expect("first open must succeed");
-
-        let result = KnowledgeGraphStorage::new_with_embedding_dimensions(dir.path(), 24, 32);
-        assert!(result.is_err(), "changed standard dims must fail");
-        let err = result.err().unwrap();
-        let mismatch = err
-            .downcast_ref::<EmbeddingDimensionMismatch>()
-            .expect("error must be EmbeddingDimensionMismatch");
-        assert_eq!(mismatch.table, "chunks_vec");
-        assert_eq!(mismatch.stored, 16);
-        assert_eq!(mismatch.expected, 24);
     }
 }

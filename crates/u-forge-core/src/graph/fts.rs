@@ -390,6 +390,12 @@ impl KnowledgeGraphStorage {
         if !self.validate_embedding_access(&conn, access)? {
             return Ok(Vec::new());
         }
+        // A standard reset preserves HQ rows, but they are not independent
+        // evidence until their own standard rows are present again.
+        let baseline = match lane {
+            VectorLane::Standard => "",
+            VectorLane::HighQuality => "JOIN chunks_vec s ON s.rowid = c.rowid",
+        };
         let bytes = vector_bytes(query_embedding);
         let mut stmt = conn.prepare(&format!(
             "SELECT c.id, c.object_id, c.content, v.distance
@@ -401,6 +407,7 @@ impl KnowledgeGraphStorage {
                  ORDER  BY distance
                  LIMIT  ?2
              ) v ON c.rowid = v.rowid
+             {baseline}
              ORDER BY v.distance",
             descriptor.table
         ))?;
