@@ -187,8 +187,11 @@ fn first_run_settings_font_save_keeps_world_paths(cx: &mut TestAppContext) {
     assert_eq!(saved.data.schema_dir, schema);
     assert_eq!(saved.data.import_file, import);
     settings.read_with(cx, |view, cx| {
-        assert_eq!(view.schema_dir.read(cx).content, schema.to_str().unwrap());
-        assert_eq!(view.import_file.read(cx).content, import.to_str().unwrap());
+        assert_eq!(view.schema_dir.read(cx).value(cx), schema.to_str().unwrap());
+        assert_eq!(
+            view.import_file.read(cx).value(cx),
+            import.to_str().unwrap()
+        );
     });
     app.read_with(cx, |app, _| {
         assert_eq!(app.state.schema_dir, schema);
@@ -339,9 +342,13 @@ fn live_save_rebases_world_paths_and_rejects_a_revoked_activation(cx: &mut TestA
     // not first-run setup, without draining the pending search or discovery.
     cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
     let field = settings.read_with(cx, |s, _| s.schema_dir.clone());
-    field.update(cx, |field, cx| {
-        field.set_content("", cx);
-        field.insert_at_cursor(schema.to_str().unwrap(), cx);
+    // This tab has not painted yet; use the fixture window without
+    // draining discovery or relying on the entity's last render.
+    cx.update(|window, cx| {
+        field.update(cx, |field, cx| {
+            field.set_content("", cx);
+            field.insert_at_cursor(schema.to_str().unwrap(), window, cx);
+        })
     });
     settings.update(cx, |_, cx| cx.emit(SettingsSaveRequested));
     assert_eq!(AppConfig::load(&path).unwrap().data.schema_dir, schema);

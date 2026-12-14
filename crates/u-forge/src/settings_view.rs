@@ -14,7 +14,7 @@ use u_forge_core::{
     ReasoningControl,
 };
 
-use crate::text_field::{TextChanged, TextFieldView};
+use crate::editable::{TextChanged, TextFieldView};
 use crate::ui::components::{Button, ButtonStyle};
 use crate::ui::theme::UiTheme;
 use u_forge_core::routing_activation::{RoutingControl, RoutingPhase};
