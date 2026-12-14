@@ -728,6 +728,71 @@ async fn direct_create_waits_for_slow_embedding_before_same_run_search() {
 }
 
 #[tokio::test]
+async fn rejected_create_has_no_write_or_deferred_work() {
+    let (graph, _temp, _, _, _) = graph_with_edge_contract();
+    let (queue, _) = counting_embedding_queue();
+    let tools = super::stream::AgentTools::default();
+    let create =
+        super::UpsertNodeTool::new(graph.clone(), queue, None).during_generation(tools.clone());
+    let error = create
+        .call(
+            &mut ToolContext::new(),
+            json!({"object_type":"invented","name":"Starfall"}),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("No write") && error.contains("Unknown object_type"),
+        "{error}"
+    );
+    assert!(graph.find_by_name_only("Starfall").unwrap().is_empty());
+    assert!(tools.take_pending().is_none());
+}
+
+#[tokio::test]
+async fn large_offline_rename_reports_pending_then_refreshes_without_repeating_the_edit() {
+    let (graph, _temp, guardian, _, _) = graph_with_edge_contract();
+    for i in 0..9 {
+        let location = graph
+            .add_object(ObjectMetadata::new("location".into(), format!("Post {i}")))
+            .unwrap();
+        graph
+            .connect_objects_str(guardian, location, "protects")
+            .unwrap();
+    }
+    graph.refresh_search(&CancellationToken::new()).unwrap();
+    let tools = super::stream::AgentTools::default();
+    let queue = Arc::new(InferenceQueueBuilder::new().build());
+    let rename = super::UpsertNodeTool::new(graph.clone(), queue.clone(), None)
+        .during_generation(tools.clone());
+    let saved = rename
+        .call(
+            &mut ToolContext::new(),
+            json!({"node_id": guardian.to_string(), "object_type":"character","name":"Silverwind"}),
+        )
+        .await
+        .unwrap();
+    assert!(
+        saved.contains("Keyword indexing pending")
+            && saved.contains("Semantic indexing unavailable"),
+        "{saved}"
+    );
+    assert!(graph.search_pending().unwrap());
+    let agent = GraphAgent::new(
+        "http://127.0.0.1:13305/api/v1",
+        graph.clone(),
+        queue,
+        None,
+        "test",
+    )
+    .unwrap();
+    agent.finish_indexing(&tools).await;
+    assert!(!graph.search_pending().unwrap());
+    assert_eq!(graph.search_chunks_fts("Silverwind", 20).unwrap().len(), 10);
+}
+
+#[tokio::test]
 async fn offline_tool_rename_refreshes_destination_and_relationship_before_return() {
     let (graph, _temp, guardian, sanctum, _) = graph_with_edge_contract();
     graph

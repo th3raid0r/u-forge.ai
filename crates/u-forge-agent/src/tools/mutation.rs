@@ -13,6 +13,10 @@ use u_forge_core::{
 
 use super::{ToolError, validation};
 
+fn no_write(error: impl std::fmt::Display) -> ToolError {
+    ToolError(format!("No write: {error:#}"))
+}
+
 /// Arguments for [`UpsertNodeTool`].
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -126,13 +130,11 @@ impl Tool for UpsertNodeTool {
         _context: &mut ToolContext,
         raw: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
-        let args: UpsertNodeArgs = validation::decode(Self::NAME, raw)?;
+        let args: UpsertNodeArgs = validation::decode(Self::NAME, raw).map_err(no_write)?;
         let mut edit = if let Some(id) = &args.node_id {
             let id = ObjectId::parse_str(id)
-                .map_err(|e| ToolError(format!("Invalid node_id UUID: {e}")))?;
-            self.graph
-                .begin_patch(id)
-                .map_err(|e| ToolError(format!("No write: {e:#}")))?
+                .map_err(|e| ToolError(format!("No write: Invalid node_id UUID: {e}")))?;
+            self.graph.begin_patch(id).map_err(no_write)?
         } else {
             self.graph.begin_create(ObjectMetadata::new(
                 args.object_type.clone(),
@@ -163,11 +165,11 @@ impl Tool for UpsertNodeTool {
 
         // Validate and normalize before persistence so the tool can return
         // actionable nested/rule diagnostics without relying on the final guard.
-        preflight_node_properties(&self.graph, meta)?;
+        preflight_node_properties(&self.graph, meta).map_err(no_write)?;
         let receipt = self
             .graph
             .commit_edit(&edit, &self.cancellation)
-            .map_err(|e| ToolError(format!("No write: {e:#}")))?;
+            .map_err(no_write)?;
         let action = if edit.original().is_some() {
             "Updated"
         } else {
@@ -357,24 +359,22 @@ impl Tool for UpsertEdgeTool {
         _context: &mut ToolContext,
         raw: Self::Args,
     ) -> Result<Self::Output, Self::Error> {
-        let args: UpsertEdgeArgs = validation::decode(Self::NAME, raw)?;
-        let source_id = resolve_node(&self.graph, &args.source)?;
-        let target_id = resolve_node(&self.graph, &args.target)?;
+        let args: UpsertEdgeArgs = validation::decode(Self::NAME, raw).map_err(no_write)?;
+        let source_id = resolve_node(&self.graph, &args.source).map_err(no_write)?;
+        let target_id = resolve_node(&self.graph, &args.target).map_err(no_write)?;
         let (source, target) =
-            preflight_edge_contract(&self.graph, source_id, target_id, &args.edge_type)?;
+            preflight_edge_contract(&self.graph, source_id, target_id, &args.edge_type)
+                .map_err(no_write)?;
 
         let weight = args.weight.unwrap_or(1.0);
-        let mut edit = self
-            .graph
-            .begin_patch(source_id)
-            .map_err(|e| ToolError(format!("No write: {e:#}")))?;
+        let mut edit = self.graph.begin_patch(source_id).map_err(no_write)?;
         edit.edges.push(EdgeEdit::Put(
             Edge::new(source_id, target_id, EdgeType::new(&args.edge_type)).with_weight(weight),
         ));
         let receipt = self
             .graph
             .commit_edit(&edit, &self.cancellation)
-            .map_err(|e| ToolError(format!("No write: {e:#}")))?;
+            .map_err(no_write)?;
         let summary = format!(
             "Edge upserted: {} -[{}]-> {} (weight: {weight:.2}). source: {source_id}, target: {target_id}.",
             source.name, args.edge_type, target.name,
