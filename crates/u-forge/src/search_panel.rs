@@ -310,6 +310,14 @@ impl SearchPanel {
     }
 
     #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn test_hq_semantics_applied(&self) -> bool {
+        self.stage_outcomes.as_ref().is_some_and(|outcomes| {
+            outcomes.standard_semantic.status == SearchStageStatus::Applied
+                && outcomes.high_quality_semantic.status == SearchStageStatus::Applied
+        })
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn test_used_words_without_standard_semantics(&self) -> bool {
         self.stage_outcomes.as_ref().is_some_and(|outcomes| {
             outcomes.fts.status == SearchStageStatus::Applied

@@ -335,7 +335,7 @@ fn desktop_reactivates_evicted_weights_and_resumes_pending_search(cx: &mut gpui:
     config.embedding.standard.llamacpp_device = LlamaCppDevice::Cpu;
     config.embedding.standard.npu_enabled = false;
     config.embedding.high_quality_embedding = false;
-    config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Cpu;
+    config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Disabled;
     config.chat.rerank = false;
     let graph = Arc::new(KnowledgeGraph::with_storage_config(&config.storage).unwrap());
     let id = ObjectBuilder::character("Mayor".into())
@@ -352,7 +352,10 @@ fn desktop_reactivates_evicted_weights_and_resumes_pending_search(cx: &mut gpui:
             .unwrap(),
     );
     let f = rt.block_on(Fixture::new(LemonadeOwnership::Embedded));
-    f.state.lock().retrieval = Some(Retrieval::default());
+    f.state.lock().retrieval = Some(Retrieval {
+        gpu: true,
+        ..Default::default()
+    });
     let view = cx.new(|cx| {
         AppView::new_profiled(
             u_forge_graph_view::build_snapshot(&graph).unwrap(),
@@ -392,17 +395,14 @@ fn desktop_reactivates_evicted_weights_and_resumes_pending_search(cx: &mut gpui:
         2
     );
     // A successful Save hands its new profile to this same live boundary.
-    f.state.lock().retrieval.as_mut().unwrap().gpu = true;
-    config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Gpu;
     config.embedding.high_quality_embedding = true;
-    let supported = u_forge_core::lemonade::selector::retrieval::embedding_eligibility(
-        config.chat.mode(),
-        &config.embedding.high_quality,
-        EmbeddingTarget::HighQuality,
-        Some(LemonadeOwnership::Embedded),
-    )
-    .llamacpp
-    .is_ok();
+    view.read_with(cx, |view, _| {
+        enable_hq_device(&mut config, view.chat_catalog())
+    });
+    assert_eq!(
+        config.embedding.high_quality.llamacpp_device,
+        LlamaCppDevice::Gpu
+    );
     view.update(cx, |view, cx| {
         view.saved_config = Some(config);
         view.request_live_profile(cx);
@@ -418,16 +418,50 @@ fn desktop_reactivates_evicted_weights_and_resumes_pending_search(cx: &mut gpui:
         3
     );
     assert_eq!(graph.get_stats().unwrap().embedded_count, 1);
-    // #227 supplies the GPU serving contract. On the independent base
-    // acquisition still runs but a downloaded row is not an attested queue.
-    assert_eq!(
+    assert!(
         view.read_with(cx, |view, _| view.state.hq_queue.is_some()),
-        supported
+        "{:?}",
+        f.paths()
     );
-    assert_eq!(
-        graph.get_stats().unwrap().embedded_hq_count,
-        usize::from(supported)
+    assert_eq!(graph.get_stats().unwrap().embedded_hq_count, 1);
+    let indexed = f.paths();
+    view.update(cx, |view, cx| view.run_embedding_plan(true, cx));
+    cx.run_until_parked();
+    assert_eq!(f.paths(), indexed, "no work on a warm, complete index");
+    search.update(cx, |panel, cx| panel.submit_test_query("Seldon", cx));
+    cx.run_until_parked();
+    assert!(search.read_with(cx, |panel, _| panel.test_hq_semantics_applied()));
+    assert!(search.read_with(cx, |panel, _| panel.has_test_result(id)));
+}
+
+#[tokio::test]
+async fn unsupported_hq_context_is_not_downloaded() {
+    let f = Fixture::new(LemonadeOwnership::Embedded).await;
+    f.state.lock().retrieval = Some(Retrieval {
+        gpu: true,
+        cached: vec![STANDARD.into()],
+        ..Default::default()
+    });
+    let mut config = AppConfig::default();
+    config.chat.rerank = false;
+    config.embedding.standard.npu_enabled = false;
+    config.embedding.standard.llamacpp_device = u_forge_core::LlamaCppDevice::Cpu;
+    config.embedding.high_quality_embedding = true;
+    config.embedding.high_quality.llamacpp_device = u_forge_core::LlamaCppDevice::Gpu;
+    config
+        .models
+        .load_params
+        .entry(HQ.into())
+        .or_default()
+        .ctx_size = Some(2048);
+    let inventory = f.demand().reconcile(&config).await.unwrap();
+    assert!(
+        inventory
+            .issues
+            .iter()
+            .any(|message| message.contains("Unsupported embedding registration"))
     );
+    assert!(f.paths().is_empty());
 }
 
 #[tokio::test]

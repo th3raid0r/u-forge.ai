@@ -59,19 +59,7 @@ impl Demand {
             if baseline && standard {
                 continue;
             }
-            let enabled = if role == SetupRole::HighQualityEmbedding {
-                // Acquisition is not the activation probe: GPU HQ can require
-                // a pull before an attested serving profile is possible.
-                config.embedding.high_quality_embedding
-                    && roles.validate_hq_request(true).is_ok()
-                    && (roles.includes(SetupRole::StandardEmbedding, false)
-                        || roles.includes(SetupRole::NpuEmbedding, false))
-                    && !(config.chat.mode().defers_gpu()
-                        && config.embedding.high_quality.llamacpp_device == LlamaCppDevice::Gpu)
-            } else {
-                roles.includes(role, false)
-            };
-            if !enabled {
+            if !roles.includes(role, config.embedding.high_quality_embedding) {
                 continue;
             }
             match session.configured_component(&component, config).await {
@@ -202,6 +190,18 @@ impl SetupSession {
                         .contains(&model.id),
                 "Unsupported local registration for {id}"
             );
+            if component.is_embedding() {
+                let target = if component.role == SetupRole::HighQualityEmbedding {
+                    EmbeddingTarget::HighQuality
+                } else {
+                    EmbeddingTarget::Standard
+                };
+                ensure!(
+                    ModelSelector::new(&self.catalog, models, &config.embedding)
+                        .supports_embedding_registration(model, &choice.backend, target),
+                    "Unsupported embedding registration for {id}"
+                );
+            }
             ensure!(
                 self.catalog
                     .topology()

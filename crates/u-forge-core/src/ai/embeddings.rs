@@ -72,6 +72,22 @@ impl EmbeddingSpace {
         }
     }
 
+    pub(crate) const HQ_MODEL: &'static str = "Qwen3-Embedding-8B-GGUF";
+    pub(crate) const HQ_CHECKPOINT: &'static str =
+        "Qwen/Qwen3-Embedding-8B-GGUF:Qwen3-Embedding-8B-Q8_0.gguf";
+
+    /// Service-level identity, distinct from any prior process-attested CPU space.
+    pub(crate) fn hq_qwen() -> Self {
+        Self {
+            model: Self::HQ_MODEL.into(),
+            checkpoint_revision: Self::HQ_CHECKPOINT.into(),
+            preprocessing: "qwen3-embedding:literal:32768:v1".into(),
+            output_transform: "qwen3-embedding:default-pooling:cosine:v1".into(),
+            implementation: "lemonade:llamacpp:gpu:openai-embeddings:v1".into(),
+            dimensions: crate::HIGH_QUALITY_EMBEDDING_DIMENSIONS,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn old_cpu_fixture() -> Self {
         Self {

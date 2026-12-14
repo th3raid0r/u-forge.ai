@@ -88,8 +88,8 @@ impl RetrievalPlan {
         };
         let model = probe.as_ref().map_err(|skip| *skip)?;
         let space = live.ok_or(Skip::NoAttestation)?;
-        let matches = if model.standard_gemma() {
-            space == &EmbeddingSpace::standard_gemma()
+        let matches = if let Some(expected) = model.registered_space() {
+            space == &expected
         } else {
             space.model == model.model_id
         };
@@ -133,7 +133,8 @@ pub fn embedding_eligibility(
     let llamacpp = match lane.llamacpp_device {
         LlamaCppDevice::Disabled => Err(Skip::Disabled),
         LlamaCppDevice::Gpu if mode.defers_gpu() => Err(Skip::DeferredGpu),
-        _ if ownership.is_none() || (!standard && !owned_cpu) => Err(Skip::NoAttestation),
+        _ if ownership.is_none() => Err(Skip::NoAttestation),
+        LlamaCppDevice::Cpu if !standard && !owned_cpu => Err(Skip::NoAttestation),
         LlamaCppDevice::Cpu => Ok(RouteClass::Cpu),
         LlamaCppDevice::Gpu => Ok(RouteClass::Gpu),
     };
@@ -154,11 +155,59 @@ fn embedding_class(model: &SelectedModel) -> Option<RouteClass> {
 }
 
 impl ModelSelector<'_> {
+    /// Preflight only. Use the same per-registration identity contract as
+    /// activation, without adding missing weights to the downloaded picker.
+    /// Generic CPU models still need live process attestation after download.
+    pub fn supports_embedding_registration(
+        &self,
+        row: &crate::lemonade::CatalogModel,
+        backend: &str,
+        target: EmbeddingTarget,
+    ) -> bool {
+        let hq = self.config.high_quality_embedding_models.contains(&row.id);
+        if hq != (target == EmbeddingTarget::HighQuality) {
+            return false;
+        }
+        let tier = if hq {
+            QualityTier::High
+        } else {
+            QualityTier::Standard
+        };
+        let model = self.materialize(
+            row,
+            (row.recipe == "llamacpp").then(|| backend.to_owned()),
+            tier,
+            vec![],
+        );
+        model.registered_space().is_some()
+            || (cfg!(target_os = "linux")
+                && row.recipe == "llamacpp"
+                && backend == "cpu"
+                && self.catalog.topology().ownership() == Some(LemonadeOwnership::Embedded))
+    }
+
     fn embedding_probe(
         &self,
         mode: ManualRoutingPreference,
         graph: &KnowledgeGraph,
         target: EmbeddingTarget,
+    ) -> Result<SelectedModel, Skip> {
+        self.embedding_candidate(mode, target, Some(graph))
+    }
+
+    /// Queue activation must apply the same policy before device deduplication.
+    pub(crate) fn hq_candidate(
+        &self,
+        mode: ManualRoutingPreference,
+    ) -> Result<SelectedModel, Skip> {
+        self.embedding_candidate(mode, EmbeddingTarget::HighQuality, None)
+    }
+
+    fn embedding_candidate(
+        &self,
+        mode: ManualRoutingPreference,
+        target: EmbeddingTarget,
+        graph: Option<&KnowledgeGraph>,
     ) -> Result<SelectedModel, Skip> {
         let (lane, tier) = match target {
             EmbeddingTarget::Standard => (&self.embedding.standard, QualityTier::Standard),
@@ -169,7 +218,10 @@ impl ModelSelector<'_> {
         if !eligible.npu {
             eligible.llamacpp?;
         }
-        let stored = stored_space(graph, target)?;
+        let stored = match graph {
+            Some(graph) => stored_space(graph, target)?,
+            None => None,
+        };
         // Keep catalog preferences within each eligible class, then let
         // ordinary policy rank the actual candidates across classes.
         let mut candidates = Vec::new();
@@ -183,9 +235,10 @@ impl ModelSelector<'_> {
             if candidates.iter().any(|(seen, _)| *seen == class) {
                 continue;
             }
-            if model.standard_gemma() {
+            if let Some(expected) = model.registered_space() {
                 if stored.as_ref().is_some_and(|space| {
-                    space != &EmbeddingSpace::standard_gemma() && !space.legacy_cpu_gemma()
+                    space != &expected
+                        && !(target == EmbeddingTarget::Standard && space.legacy_cpu_gemma())
                 }) {
                     continue;
                 }
