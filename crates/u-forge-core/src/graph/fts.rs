@@ -11,8 +11,37 @@ use super::vector_space::{EmbeddingLaneAccess, RechunkAccess};
 use crate::queue::CancellationToken;
 use crate::{ChunkId, EmbeddingSpace, EmbeddingTarget, ObjectId};
 
-pub(crate) struct StandardRebuild {
-    previous: EmbeddingLaneAccess,
+/// Raw metadata is a compare-and-swap fence, never evidence of compatibility.
+/// An unknown legacy identity may be replaced only by explicit repair.
+#[derive(PartialEq, Eq)]
+struct LaneStamp {
+    width: usize,
+    space: Option<String>,
+    legacy: Option<String>,
+    generation: Option<String>,
+}
+
+impl VectorLaneDescriptor {
+    fn stamp(mut self, tx: &Transaction<'_>) -> Result<LaneStamp> {
+        self.read_width(tx)?;
+        Ok(LaneStamp {
+            width: self.stored_dimensions,
+            space: self.metadata(tx, self.space_key)?,
+            legacy: self.metadata(tx, self.legacy_key)?,
+            generation: self.metadata(tx, self.generation_key)?,
+        })
+    }
+}
+
+pub(crate) struct RepairGuard {
+    target: EmbeddingTarget,
+    replacement: EmbeddingSpace,
+    previous: LaneStamp,
+    standard: Option<EmbeddingLaneAccess>,
+}
+
+pub(crate) struct Rebuild {
+    guard: RepairGuard,
     pub(crate) inputs: Vec<(ChunkId, String)>,
 }
 
@@ -27,25 +56,68 @@ fn rebuild_inputs(conn: &rusqlite::Connection) -> Result<Vec<(ChunkId, String)>>
 }
 
 impl KnowledgeGraphStorage {
-    pub(crate) fn prepare_standard_rebuild(&self) -> Result<StandardRebuild> {
+    pub(crate) fn repair_guard(
+        &self,
+        target: EmbeddingTarget,
+        replacement: &EmbeddingSpace,
+        standard: &EmbeddingSpace,
+    ) -> Result<RepairGuard> {
         let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
-        let old = self
-            .vector_lane(VectorLane::Standard)
-            .stored_space(&tx)?
-            .filter(EmbeddingSpace::legacy_cpu_gemma)
-            .context("standard lane is no longer eligible for replacement")?;
-        Ok(StandardRebuild {
-            previous: self.embedding_access(&tx, VectorLane::Standard, &old)?,
+        let descriptor = self.vector_lane(target.into());
+        descriptor.check_target(replacement)?;
+        let standard = (target == EmbeddingTarget::HighQuality)
+            .then(|| self.embedding_access(&tx, VectorLane::Standard, standard))
+            .transpose()?;
+        Ok(RepairGuard {
+            target,
+            replacement: replacement.clone(),
+            previous: descriptor.stamp(&tx)?,
+            standard,
+        })
+    }
+
+    fn validate_repair(&self, tx: &Transaction<'_>, guard: &RepairGuard) -> Result<()> {
+        anyhow::ensure!(
+            self.vector_lane(guard.target.into()).stamp(tx)? == guard.previous,
+            "embedding lane changed; confirm repair again"
+        );
+        if let Some(access) = &guard.standard {
+            anyhow::ensure!(
+                self.validate_embedding_access(tx, access)?,
+                "Standard index required"
+            );
+            self.require_complete_standard_coverage(tx)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn prepare_rebuild(&self, guard: RepairGuard) -> Result<Rebuild> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        self.validate_repair(&tx, &guard)?;
+        Ok(Rebuild {
+            guard,
             inputs: rebuild_inputs(&tx)?,
         })
     }
 
+    // The sole previously approved automatic transition. Never generalize
+    // eligibility from this exact typed identity to unknown fingerprints.
+    pub(crate) fn prepare_standard_rebuild(&self) -> Result<Rebuild> {
+        let replacement = EmbeddingSpace::standard_gemma();
+        let guard = self.repair_guard(EmbeddingTarget::Standard, &replacement, &replacement)?;
+        self.stored_embedding_space(EmbeddingTarget::Standard)?
+            .filter(EmbeddingSpace::legacy_cpu_gemma)
+            .context("standard lane is no longer eligible for replacement")?;
+        self.prepare_rebuild(guard)
+    }
+
     /// No persisted change until every vector is available. Recheck generation
     /// and the entire input snapshot under the same write lock as the swap.
-    pub(crate) fn publish_standard_rebuild(
+    pub(crate) fn publish_rebuild(
         &self,
-        snapshot: StandardRebuild,
+        snapshot: Rebuild,
         vectors: Vec<Vec<f32>>,
         cancellation: &CancellationToken,
     ) -> Result<()> {
@@ -57,20 +129,20 @@ impl KnowledgeGraphStorage {
         let mut conn = self.conn.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         cancellation.check_cancelled()?;
+        self.validate_repair(&tx, &snapshot.guard)?;
         anyhow::ensure!(
-            self.validate_embedding_access(&tx, &snapshot.previous)?
-                && !tx
-                    .prepare(
-                        "SELECT 1 FROM pending_import_index p JOIN chunks c
+            !tx.prepare(
+                "SELECT 1 FROM pending_import_index p JOIN chunks c
                     ON c.object_id=p.object_id WHERE c.projection_slot IS NOT NULL"
-                    )?
-                    .exists([])?
+            )?
+            .exists([])?
                 && rebuild_inputs(&tx)? == snapshot.inputs,
-            "standard rebuild superseded"
+            "embedding rebuild superseded"
         );
-        let space = EmbeddingSpace::standard_gemma();
-        self.reset_lane_on(&tx, EmbeddingTarget::Standard, &space)?;
-        let access = self.embedding_access(&tx, VectorLane::Standard, &space)?;
+        let target = snapshot.guard.target;
+        let space = &snapshot.guard.replacement;
+        self.reset_lane_on(&tx, target, space)?;
+        let access = self.embedding_access(&tx, target.into(), space)?;
         self.write_embedding_rows(
             &tx,
             &access,
@@ -206,12 +278,8 @@ impl KnowledgeGraphStorage {
         // Batch results may arrive after a public in-place edit (same UUID)
         // or a graph commit whose old generated slot still awaits projection.
         if !inputs.is_empty() {
-            let mut current = tx.prepare_cached(
-                "SELECT 1 FROM chunks c WHERE c.id = ?1 AND c.content = ?2
-                 AND (c.projection_slot IS NULL OR NOT EXISTS (
-                    SELECT 1 FROM pending_import_index WHERE object_id = c.object_id
-                 ))",
-            )?;
+            let mut current =
+                tx.prepare_cached("SELECT 1 FROM chunks WHERE id = ?1 AND content = ?2")?;
             for input in inputs {
                 if let Some(token) = cancellation {
                     token.check_cancelled()?;
@@ -313,6 +381,14 @@ impl KnowledgeGraphStorage {
                 );
             }
         }
+        // Every vector producer (including standard rebuild and direct puts)
+        // shares the same final fence. Authored rows are revision-independent.
+        let mut revision_checked = false;
+        let mut target = tx.prepare_cached(
+            "SELECT c.rowid, c.projection_slot IS NOT NULL, p.object_id IS NOT NULL
+             FROM chunks c LEFT JOIN pending_import_index p ON p.object_id = c.object_id
+             WHERE c.id = ?1",
+        )?;
         for (chunk_id, embedding) in rows {
             if let Some(token) = cancellation {
                 token.check_cancelled()?;
@@ -325,18 +401,26 @@ impl KnowledgeGraphStorage {
                     embedding.len()
                 ));
             }
-            let rowid: i64 = tx
-                .query_row(
-                    "SELECT rowid FROM chunks WHERE id = ?1",
-                    [chunk_id.hyphenated().to_string()],
-                    |row| row.get(0),
-                )
+            let (rowid, generated, pending): (i64, bool, bool) = target
+                .query_row([chunk_id.hyphenated().to_string()], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })
                 .with_context(|| {
                     format!(
                         "{}: chunk '{chunk_id}' not found in chunks table",
                         lane.upsert_operation()
                     )
                 })?;
+            if generated {
+                anyhow::ensure!(!pending, "Embedding input superseded");
+                if !revision_checked {
+                    anyhow::ensure!(
+                        !super::projection::needs_upgrade(tx)?,
+                        "Refresh offline search before embedding legacy projections"
+                    );
+                    revision_checked = true;
+                }
+            }
             if lane == VectorLane::HighQuality
                 && tx
                     .query_row(
@@ -392,55 +476,71 @@ impl KnowledgeGraphStorage {
         }
         // A standard reset preserves HQ rows, but they are not independent
         // evidence until their own standard rows are present again.
-        let baseline = match lane {
-            VectorLane::Standard => "",
-            VectorLane::HighQuality => "JOIN chunks_vec s ON s.rowid = c.rowid",
+        let eligible = match lane {
+            VectorLane::Standard => "1",
+            VectorLane::HighQuality => {
+                "EXISTS (SELECT 1 FROM chunks_vec s WHERE s.rowid = c.rowid)"
+            }
         };
         let bytes = vector_bytes(query_embedding);
-        let mut stmt = conn.prepare(&format!(
-            "SELECT c.id, c.object_id, c.content, v.distance
+        let mut constraint = "";
+        loop {
+            let mut missing = false;
+            let mut stmt = conn.prepare(&format!(
+                "SELECT c.id, c.object_id, c.content, v.distance, {eligible}
              FROM chunks c
              INNER JOIN (
                  SELECT rowid, distance
                  FROM   {}
-                 WHERE  embedding MATCH ?1
+                 WHERE  embedding MATCH ?1 {constraint}
                  ORDER  BY distance
                  LIMIT  ?2
              ) v ON c.rowid = v.rowid
-             {baseline}
              ORDER BY v.distance",
-            descriptor.table
-        ))?;
-        let rows = stmt.query_map(params![bytes, limit as i64], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, f64>(3)? as f32,
-            ))
-        })?;
+                descriptor.table
+            ))?;
+            let rows = stmt.query_map(params![bytes, limit as i64], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, f64>(3)? as f32,
+                    row.get::<_, bool>(4)?,
+                ))
+            })?;
 
-        let mut results = Vec::new();
-        for row in rows {
-            let (chunk_id, object_id, content, distance) = row?;
-            results.push((
-                ChunkId::parse_str(&chunk_id).with_context(|| {
-                    format!(
-                        "Invalid chunk UUID in {} result: '{chunk_id}'",
-                        lane.result_context()
-                    )
-                })?,
-                ObjectId::parse_str(&object_id).with_context(|| {
-                    format!(
-                        "Invalid object UUID in {} result: '{object_id}'",
-                        lane.result_context()
-                    )
-                })?,
-                content,
-                distance,
-            ));
+            let mut results = Vec::new();
+            for row in rows {
+                let (chunk_id, object_id, content, distance, eligible) = row?;
+                if !eligible {
+                    missing = true;
+                    break;
+                }
+                results.push((
+                    ChunkId::parse_str(&chunk_id).with_context(|| {
+                        format!(
+                            "Invalid chunk UUID in {} result: '{chunk_id}'",
+                            lane.result_context()
+                        )
+                    })?,
+                    ObjectId::parse_str(&object_id).with_context(|| {
+                        format!(
+                            "Invalid object UUID in {} result: '{object_id}'",
+                            lane.result_context()
+                        )
+                    })?,
+                    content,
+                    distance,
+                ));
+            }
+            if !missing {
+                return Ok(results);
+            }
+            // Retry only when an HQ-only hit crowded out an eligible candidate.
+            // vec0 applies its rowid IN constraint before top-k in this snapshot.
+            anyhow::ensure!(constraint.is_empty(), "ineligible filtered HQ result");
+            constraint = "AND rowid IN (SELECT rowid FROM chunks_vec)";
         }
-        Ok(results)
     }
 }
 

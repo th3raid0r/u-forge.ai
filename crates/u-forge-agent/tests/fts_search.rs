@@ -16,7 +16,7 @@ async fn keyword_tool_returns_the_best_node_and_its_best_chunk_first() {
         .add_to_graph(&graph)
         .unwrap();
     // Put the best chunk beyond the tool's four candidates for a one-node request.
-    for (node, text) in [
+    let [city_best, _, _, _, archive_best] = [
         (city, "The Vault stands by the river"),
         (city, "A long walk to the Vault from the old gate"),
         (
@@ -25,11 +25,14 @@ async fn keyword_tool_returns_the_best_node_and_its_best_chunk_first() {
         ),
         (city, "There are many paths through the city to the Vault"),
         (archive, "Vault Vault Vault"),
-    ] {
-        graph
+    ]
+    .map(|(node, text)| {
+        let ids = graph
             .add_text_chunk(node, text.into(), ChunkType::UserNote)
             .unwrap();
-    }
+        assert_eq!(ids.len(), 1);
+        ids[0]
+    });
 
     let tool = FtsSearchTool::new(graph);
     for limit in [1, 2] {
@@ -41,13 +44,13 @@ async fn keyword_tool_returns_the_best_node_and_its_best_chunk_first() {
             .await
             .unwrap();
         let best = format!(
-            "[1] Archive (location) [id: {archive}]\n  Matched content: Vault Vault Vault\n"
+            "[1] Archive (location) [id: {archive}]\n  Chunk: {archive_best}\n  Matched content: Vault Vault Vault\n"
         );
         assert!(output.contains(&best), "{output}");
         assert_eq!(output.matches("Matched content:").count(), limit);
         if limit == 2 {
             let next = format!(
-                "[2] City (location) [id: {city}]\n  Matched content: The Vault stands by the river\n"
+                "[2] City (location) [id: {city}]\n  Chunk: {city_best}\n  Matched content: The Vault stands by the river\n"
             );
             assert!(output.contains(&next), "{output}");
         }

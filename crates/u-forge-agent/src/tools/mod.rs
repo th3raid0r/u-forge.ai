@@ -11,7 +11,7 @@ pub use search::{
 #[cfg(test)]
 pub(crate) use mutation::{preflight_edge_contract, preflight_node_properties, resolve_node};
 #[cfg(test)]
-pub(crate) use search::first_matched_search_content;
+pub(crate) use search::append_evidence;
 #[cfg(any(test, target_os = "linux"))]
 pub(crate) use search::format_search_response;
 

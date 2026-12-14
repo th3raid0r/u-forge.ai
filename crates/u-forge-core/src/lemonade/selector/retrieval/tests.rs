@@ -446,6 +446,26 @@ fn keep_bound_cpu_ahead_of_unverified_npu_and_newer_model_without_reindex() {
     catalog.models.retain(|model| model.id != "standard");
     let missing = RetrievalPlan::for_startup(&catalog, &config, &graph).unwrap();
     assert_eq!(missing.standard.unwrap_err(), Skip::Incompatible);
+    let repair = RetrievalPlan::for_repair(&catalog, &config, &graph, standard).unwrap();
+    let replacement = EmbeddingSpace::fixture("new", 768);
+    assert_eq!(repair.standard.as_ref().unwrap().model_id, "new");
+    assert!(repair.confirm_repair_target(standard, None).is_err());
+    assert!(
+        repair
+            .confirm_repair_target(standard, Some(&original))
+            .is_err()
+    );
+    repair
+        .confirm_repair_target(standard, Some(&replacement))
+        .unwrap();
+    assert_eq!(
+        repair.confirm_embedding(&graph, standard, Some(&replacement)),
+        Err(Skip::Incompatible)
+    );
+    config.embedding.standard.npu_enabled = false;
+    config.embedding.standard.llamacpp_device = LlamaCppDevice::Disabled;
+    let disabled = RetrievalPlan::for_repair(&catalog, &config, &graph, standard).unwrap();
+    assert_eq!(disabled.standard.unwrap_err(), Skip::Disabled);
     graph.check_embedding_space(standard, &original).unwrap();
     graph.check_embedding_space(hq, &extra).unwrap();
 }

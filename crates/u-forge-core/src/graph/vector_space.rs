@@ -20,6 +20,8 @@ pub(crate) struct EmbeddingLaneAccess {
     pub(super) lane: VectorLane,
     pub(super) space: EmbeddingSpace,
     generation: Option<String>,
+    // HQ work relies on the baseline even when repair preserves its own rows.
+    standard_generation: Option<String>,
 }
 
 /// Missing rows are lane-specific. A repeat must not submit or overwrite a
@@ -81,7 +83,7 @@ impl RechunkAccess {
 }
 
 impl VectorLaneDescriptor {
-    fn metadata(self, conn: &Connection, key: &str) -> Result<Option<String>> {
+    pub(super) fn metadata(self, conn: &Connection, key: &str) -> Result<Option<String>> {
         Ok(conn
             .query_row(
                 "SELECT value FROM schema_metadata WHERE key = ?1",
@@ -109,8 +111,7 @@ impl VectorLaneDescriptor {
         Ok(())
     }
 
-    pub(super) fn check_width(self, space: &EmbeddingSpace) -> Result<()> {
-        self.check_configuration()?;
+    pub(super) fn check_target(self, space: &EmbeddingSpace) -> Result<()> {
         if !space.is_valid() {
             return Err(self.unidentified().into());
         }
@@ -129,7 +130,9 @@ impl VectorLaneDescriptor {
     /// width fingerprints do not prove an immutable checkpoint or execution
     /// variant, including a single-provider fingerprint. No legacy mapping is
     /// approved. A dual-marked populated lane is ambiguous (e.g. after downgrade).
-    pub(super) fn stored_space(self, conn: &Connection) -> Result<Option<EmbeddingSpace>> {
+    pub(super) fn stored_space(mut self, conn: &Connection) -> Result<Option<EmbeddingSpace>> {
+        // Another open handle may have atomically replaced this table.
+        self.read_width(conn)?;
         self.check_configuration()?;
         let stored = self.metadata(conn, self.space_key)?;
         let legacy = self.metadata(conn, self.legacy_key)?;
@@ -159,8 +162,9 @@ impl VectorLaneDescriptor {
     }
 
     pub(super) fn check_space(self, conn: &Connection, space: &EmbeddingSpace) -> Result<bool> {
-        self.check_width(space)?;
-        match self.stored_space(conn)? {
+        let stored = self.stored_space(conn)?;
+        self.check_target(space)?;
+        match stored {
             Some(stored) if stored == *space => Ok(true),
             Some(stored) => Err(EmbeddingSpaceMismatch {
                 lane: self.diagnostic_label.to_owned(),
@@ -190,8 +194,9 @@ impl KnowledgeGraphStorage {
         &self,
         target: EmbeddingTarget,
     ) -> Result<Option<EmbeddingSpace>> {
-        self.vector_lane(target.into())
-            .stored_space(&self.conn.lock())
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        self.vector_lane(target.into()).stored_space(&tx)
     }
 
     /// Read-only feasibility check. An empty lane can accept the proposed
@@ -227,7 +232,20 @@ impl KnowledgeGraphStorage {
             lane,
             space: space.clone(),
             generation,
+            standard_generation: self.standard_generation_for(conn, lane)?,
         })
+    }
+
+    fn standard_generation_for(
+        &self,
+        conn: &Connection,
+        lane: VectorLane,
+    ) -> Result<Option<String>> {
+        if lane == VectorLane::Standard {
+            return Ok(None);
+        }
+        let standard = self.vector_lane(VectorLane::Standard);
+        standard.metadata(conn, standard.generation_key)
     }
 
     /// An HQ identity cannot make an incompatible standard lane eligible.
@@ -348,6 +366,7 @@ impl KnowledgeGraphStorage {
             lane,
             space,
             generation,
+            standard_generation: None,
         })
     }
 
@@ -371,7 +390,9 @@ impl KnowledgeGraphStorage {
         access: &EmbeddingLaneAccess,
     ) -> Result<bool> {
         let descriptor = self.vector_lane(access.lane);
-        if descriptor.metadata(conn, descriptor.generation_key)? != access.generation {
+        if descriptor.metadata(conn, descriptor.generation_key)? != access.generation
+            || self.standard_generation_for(conn, access.lane)? != access.standard_generation
+        {
             return Err(EmbeddingLaneChanged {
                 lane: descriptor.diagnostic_label,
             }
@@ -380,9 +401,9 @@ impl KnowledgeGraphStorage {
         self.check_lane_space(conn, access.lane, &access.space)
     }
 
-    /// The existing explicit same-width reset flow. Reserve the replacement
-    /// identity and fence off in-flight work, including work for the same space.
-    /// This does not rebuild the index or change its width.
+    /// Construct historical partial-reset fixtures without exposing a
+    /// production clear-before-inference path.
+    #[cfg(test)]
     pub fn reset_embedding_space(
         &self,
         target: EmbeddingTarget,
@@ -390,6 +411,9 @@ impl KnowledgeGraphStorage {
     ) -> Result<()> {
         let mut conn = self.conn.lock();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut descriptor = self.vector_lane(target.into());
+        descriptor.read_width(&tx)?;
+        descriptor.check_configuration()?;
         self.reset_lane_on(&tx, target, replacement)?;
         tx.commit()?;
         Ok(())
@@ -397,13 +421,18 @@ impl KnowledgeGraphStorage {
 
     pub(super) fn reset_lane_on(
         &self,
-        tx: &Connection,
+        tx: &rusqlite::Transaction<'_>,
         target: EmbeddingTarget,
         replacement: &EmbeddingSpace,
     ) -> Result<()> {
-        let descriptor = self.vector_lane(target.into());
-        descriptor.check_width(replacement)?;
-        tx.execute(&format!("DELETE FROM {}", descriptor.table), [])?;
+        let mut descriptor = self.vector_lane(target.into());
+        descriptor.check_target(replacement)?;
+        descriptor.read_width(tx)?;
+        if descriptor.stored_dimensions != descriptor.expected_dimensions {
+            descriptor.replace_table(tx)?;
+        } else {
+            tx.execute(&format!("DELETE FROM {}", descriptor.table), [])?;
+        }
         tx.execute(
             "DELETE FROM schema_metadata WHERE key = ?1",
             [descriptor.space_key],
@@ -442,6 +471,31 @@ mod tests {
         storage.upsert_node(node).unwrap();
         storage.upsert_chunk(chunk).unwrap();
         id
+    }
+
+    #[test]
+    fn partial_standard_recovery_filters_before_hq_limit() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let storage = open(dir.path());
+        let standard = EmbeddingSpace::fixture("baseline", 2);
+        let hq = EmbeddingSpace::fixture("extra", 2);
+        let near = insert_chunk(&storage);
+        let far = insert_chunk(&storage);
+        for (id, vector) in [(near, VECTOR), (far, OTHER_VECTOR)] {
+            storage.upsert_chunk_embedding(&standard, id, vector)?;
+            storage.upsert_chunk_embedding_hq(&hq, id, vector)?;
+        }
+        storage.reset_embedding_space(TARGET, &standard)?;
+        storage.upsert_chunk_embedding(&standard, far, OTHER_VECTOR)?;
+        let hits = storage.search_chunks_semantic_hq(&hq, VECTOR, 1)?;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0, far);
+        storage.upsert_chunk_embedding(&standard, near, VECTOR)?;
+        assert_eq!(
+            storage.search_chunks_semantic_hq(&hq, VECTOR, 1)?[0].0,
+            near
+        );
+        Ok(())
     }
 
     #[test]
@@ -569,6 +623,125 @@ mod tests {
     }
 
     #[test]
+    fn repair_swap_survives_rollback_reopen_and_old_connections() -> Result<()> {
+        for target in [TARGET, EmbeddingTarget::HighQuality] {
+            for width in [2, 3] {
+                let dir = tempfile::tempdir()?;
+                let original = open(dir.path());
+                let id = insert_chunk(&original);
+                let old = EmbeddingSpace::fixture("original", 2);
+                original.upsert_chunk_embedding(&old, id, VECTOR)?;
+                original.upsert_chunk_embedding_hq(&old, id, OTHER_VECTOR)?;
+                let stale = original.prepare_embedding_lane(target, &old)?;
+                let replacement = EmbeddingSpace::fixture("replacement", width);
+                let vector = vec![0.5; width];
+                let reopen = || {
+                    KnowledgeGraphStorage::new_with_embedding_dimensions(
+                        dir.path(),
+                        if target == TARGET { width } else { 2 },
+                        if target == TARGET { 2 } else { width },
+                    )
+                };
+                let prepare = |storage: &KnowledgeGraphStorage| {
+                    storage.prepare_rebuild(storage.repair_guard(target, &replacement, &old)?)
+                };
+                let token = CancellationToken::new();
+                {
+                    let repair = reopen()?;
+                    // Interrupt after the tentative swap, during row insertion.
+                    assert!(
+                        repair
+                            .publish_rebuild(prepare(&repair)?, vec![vec![1.]], &token)
+                            .is_err()
+                    );
+                }
+                let resumed = reopen()?;
+                assert_eq!(original.search_chunks_semantic(&old, VECTOR, 1)?[0].0, id);
+                assert_eq!(
+                    original.search_chunks_semantic_hq(&old, OTHER_VECTOR, 1)?[0].0,
+                    id
+                );
+                assert!(resumed.check_embedding_space(target, &replacement).is_err());
+                let competing = reopen()?;
+                let lost = prepare(&competing)?;
+                resumed.publish_rebuild(prepare(&resumed)?, vec![vector.clone()], &token)?;
+                assert!(
+                    competing
+                        .publish_rebuild(lost, vec![vector.clone()], &token)
+                        .is_err()
+                );
+                assert!(
+                    original
+                        .write_embeddings(&stale, [(id, VECTOR)], None)
+                        .is_err()
+                );
+                assert!(original.search_embedding_lane(&stale, VECTOR, 1).is_err());
+                assert!(original.check_embedding_space(target, &old).is_err());
+                if width != 2 {
+                    assert!(original.reset_embedding_space(target, &old).is_err());
+                }
+                for graph in [&resumed, &competing, &reopen()?] {
+                    let access = graph.prepare_embedding_lane(target, &replacement)?;
+                    assert_eq!(graph.search_embedding_lane(&access, &vector, 1)?[0].0, id);
+                    let distance = if target == TARGET {
+                        graph.search_chunks_semantic_hq(&old, OTHER_VECTOR, 1)?[0].3
+                    } else {
+                        graph.search_chunks_semantic(&old, VECTOR, 1)?[0].3
+                    };
+                    assert!(distance < 1e-6);
+                }
+                let lexical = original.search_chunks_fts("reef", 1)?;
+                assert_eq!(lexical[0].0, id);
+                original.delete_node(lexical[0].1)?;
+                let stats = resumed.get_stats()?;
+                assert_eq!(
+                    (
+                        stats.chunk_count,
+                        stats.embedded_count,
+                        stats.embedded_hq_count
+                    ),
+                    (0, 0, 0)
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn hq_repair_and_inflight_reads_depend_on_current_complete_standard() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let storage = open(dir.path());
+        let peer = open(dir.path());
+        let chunk = insert_chunk(&storage);
+        let target = EmbeddingTarget::HighQuality;
+        let old = EmbeddingSpace::fixture("old", 2);
+        let new = EmbeddingSpace::fixture("new", 2);
+        let prepare = || storage.prepare_rebuild(storage.repair_guard(target, &new, &old)?);
+        assert!(prepare().is_err());
+        storage.upsert_chunk_embedding(&old, chunk, VECTOR)?;
+        storage.upsert_chunk_embedding_hq(&old, chunk, VECTOR)?;
+        let read = storage.prepare_embedding_lane(target, &old)?;
+        let stale = prepare()?;
+        // Same identity and complete coverage after the swap, but a newer generation.
+        let baseline = peer.prepare_rebuild(peer.repair_guard(TARGET, &old, &old)?)?;
+        let token = CancellationToken::new();
+        peer.publish_rebuild(baseline, vec![OTHER_VECTOR.to_vec()], &token)?;
+        assert!(storage.search_embedding_lane(&read, VECTOR, 1).is_err());
+        assert!(
+            storage
+                .publish_rebuild(stale, vec![OTHER_VECTOR.to_vec()], &token)
+                .is_err()
+        );
+        assert!(storage.search_chunks_semantic_hq(&old, VECTOR, 1)?[0].3 < 1e-6);
+        let missing = insert_chunk(&peer);
+        assert!(prepare().is_err());
+        peer.upsert_chunk_embedding(&old, missing, VECTOR)?;
+        storage.publish_rebuild(prepare()?, vec![OTHER_VECTOR.to_vec(); 2], &token)?;
+        assert_eq!(peer.search_chunks_semantic_hq(&new, VECTOR, 2)?.len(), 2);
+        Ok(())
+    }
+
+    #[test]
     fn standard_gemma_rebuild_is_atomic_and_fenced() {
         let dir = tempfile::tempdir().unwrap();
         let storage =
@@ -590,13 +763,13 @@ mod tests {
         cancelled.cancel();
         assert!(
             storage
-                .publish_standard_rebuild(prepare(), vec![vector.clone()], &cancelled)
+                .publish_rebuild(prepare(), vec![vector.clone()], &cancelled)
                 .is_err()
         );
         // Fail during insertion, after the tentative delete and generation bump.
         assert!(
             storage
-                .publish_standard_rebuild(prepare(), vec![vec![1.0]], &token)
+                .publish_rebuild(prepare(), vec![vec![1.0]], &token)
                 .is_err()
         );
         assert_eq!(
@@ -607,7 +780,7 @@ mod tests {
         insert_chunk(&storage);
         assert!(
             storage
-                .publish_standard_rebuild(obsolete, vec![vector.clone()], &token)
+                .publish_rebuild(obsolete, vec![vector.clone()], &token)
                 .is_err()
         );
         let stale = prepare();
@@ -617,12 +790,12 @@ mod tests {
             .unwrap();
         assert!(
             storage
-                .publish_standard_rebuild(stale, vec![vector.clone(); 2], &token)
+                .publish_rebuild(stale, vec![vector.clone(); 2], &token)
                 .is_err()
         );
         let old_access = storage.prepare_embedding_lane(TARGET, &old).unwrap();
         storage
-            .publish_standard_rebuild(prepare(), vec![vector.clone(); 2], &token)
+            .publish_rebuild(prepare(), vec![vector.clone(); 2], &token)
             .unwrap();
         assert!(
             storage
@@ -915,6 +1088,23 @@ mod tests {
                 descriptor.metadata(&conn, descriptor.space_key).unwrap(),
                 expected
             );
+            drop(conn);
+            assert!(storage.prepare_standard_rebuild().is_err());
+            let guard = storage.repair_guard(TARGET, &space, &space).unwrap();
+            let snapshot = storage.prepare_rebuild(guard).unwrap();
+            storage
+                .publish_rebuild(
+                    snapshot,
+                    vec![OTHER_VECTOR.to_vec()],
+                    &CancellationToken::new(),
+                )
+                .unwrap();
+            let repaired = open(dir.path());
+            let hits = repaired
+                .search_chunks_semantic(&space, OTHER_VECTOR, 1)
+                .unwrap();
+            assert_eq!(hits[0].0, chunk);
+            assert!(hits[0].3 < 1e-6);
         }
     }
 }

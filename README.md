@@ -172,6 +172,15 @@ hardware settings or permission to use remote chat.
   engine explicitly, or change Auto chat. This is not a global offline mode:
   explicit choices and other jobs such as indexing may still need downloads.
   Auto preview predicts a route, not whether a model is loaded or serving.
+- **Auto lineup** saves up to six exact local chat model IDs per power
+  profile. Enter an ID and choose **Add**, even offline. Use **Up**, **Down**
+  and **Remove** to edit the order, or **Clear lineup** to restore normal
+  Auto. Save to apply. For unpinned Auto, the first runnable favorite on
+  each device precedes its usual model order. Device priority still wins:
+  a CPU favorite cannot displace a preferred GPU route. Unavailable entries
+  stay saved for later refreshes and never request an install or pull.
+  Recommended may still acquire its usual target. Explicit choices, remote
+  chat and the existing model preference lists are unchanged.
 - **Background indexing** defaults to **Throughput** (up to 32 texts per
   request). **Balanced** uses up to 16 and **Responsive** up to 8. Smaller
   batches give chat more chances to take over between requests. This applies

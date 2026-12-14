@@ -284,8 +284,20 @@ fn presets_honor_per_device_pins_and_combined_requirements() {
     config.chat.gpu.model = None;
     let mut no_xdna = fixture(true, true, false);
     no_xdna.models = catalog.models;
+    config.models.chat_lineup =
+        crate::config::ChatLineup::try_from(vec![super::super::GUFO.into(), "A".into()]).unwrap();
     let profiles = ChatProfiles::from_catalog(&no_xdna, &config);
     assert!(!profiles.choices().iter().any(|p| p.recipe == "gufo"));
+    assert_eq!(
+        profiles
+            .resolve(Performance, &config.chat)
+            .profile
+            .unwrap()
+            .model,
+        "A"
+    );
+    config.models.chat_lineup = Default::default();
+    let profiles = ChatProfiles::from_catalog(&no_xdna, &config);
     assert_eq!(
         profiles.recommend(Performance, &config.chat).unwrap().model,
         super::super::LOOM
@@ -480,6 +492,71 @@ fn ready_only_never_promotes_provisionable_choices_but_preserves_overrides() {
     let preview = profiles.preview(&config.chat);
     assert!(preview.profile.is_none());
     assert!(preview.reason.contains("Download") && preview.reason.contains("Auto chat"));
+}
+
+#[test]
+fn lineup_ranks_only_ready_routes_inside_the_winning_device() {
+    let mut catalog = fixture(true, true, true);
+    catalog.topology_observation = catalog
+        .topology_observation
+        .with_context(LemonadeOwnership::Embedded, Instant::now());
+    for m in &mut catalog.models {
+        m.checkpoint = m.id.clone();
+    }
+    let mut config = AppConfig::default();
+    config.models.llm_model_preferences = vec!["A".into(), "B".into()];
+    let check = |catalog: &LemonadeServerCatalog, config: &AppConfig, id: &str, class| {
+        let profiles = ChatProfiles::from_catalog(catalog, config);
+        let selected = profiles
+            .resolve(config.chat.mode(), &config.chat)
+            .profile
+            .unwrap();
+        assert_eq!((selected.model.as_str(), selected.class), (id, class));
+        assert_eq!(profiles.configured_target(), Some(selected));
+        assert_eq!(profiles.preview(&config.chat).profile, Some(selected));
+    };
+    let order = |ids: &[&str]| {
+        crate::config::ChatLineup::try_from(ids.iter().map(|id| id.to_string()).collect::<Vec<_>>())
+            .unwrap()
+    };
+    config.models.chat_lineup = order(&["missing", "C", "B", "A"]);
+    for policy in [
+        AutoChat::Recommended,
+        AutoChat::PreferReady,
+        AutoChat::ReadyOnly,
+    ] {
+        config.workload.auto_chat = policy;
+        check(&catalog, &config, "B", RouteClass::Gpu);
+        config.chat.routing_preference = Some(PowerSaver);
+        check(&catalog, &config, "C", RouteClass::Npu);
+        config.chat.routing_preference = Some(Performance);
+    }
+    config.workload.auto_chat = AutoChat::Recommended;
+    config.chat.gpu.model = Some("A".into());
+    check(&catalog, &config, "A", RouteClass::Gpu);
+    config.chat.gpu.model = None;
+    config.chat.preferred_device = ChatDevice::Gpu;
+    check(&catalog, &config, "A", RouteClass::Gpu);
+    config.chat.preferred_device = ChatDevice::Auto;
+    config.models.chat_lineup = order(&["A", "B"]);
+    check(&catalog, &config, "A", RouteClass::Gpu);
+    config.models.chat_lineup = order(&["B"]);
+    catalog.models[1].downloaded = false;
+    check(&catalog, &config, "A", RouteClass::Gpu);
+    catalog.models[1].downloaded = true;
+    check(&catalog, &config, "B", RouteClass::Gpu);
+    catalog.backends[1].state = "installable".into();
+    // Ready CPU evidence for B cannot promote an installable GPU route.
+    assert_eq!(
+        ChatProfiles::acquisition_target(&catalog, &config)
+            .unwrap()
+            .model,
+        "A"
+    );
+    config.workload.auto_chat = AutoChat::ReadyOnly;
+    config.chat.routing_preference = Some(PowerSaver);
+    catalog.models[2].downloaded = false;
+    check(&catalog, &config, "B", RouteClass::Cpu);
 }
 
 #[test]

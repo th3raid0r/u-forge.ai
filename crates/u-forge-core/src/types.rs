@@ -233,48 +233,131 @@ impl ObjectMetadata {
         self.updated_at = chrono::Utc::now();
     }
 
-    /// Flatten all node metadata into a single string for embedding and reranking.
-    ///
-    /// Produces a structured key-value representation that includes the name,
-    /// type, all properties (including description and tags), and any
-    /// pre-formatted edge lines. Pass `edge_lines` as `&[]` when edges are
-    /// not available.
-    ///
-    /// Internal properties whose keys begin with `_` (e.g. `_source_id`) are
-    /// excluded — they are system bookkeeping fields with no semantic meaning.
-    pub fn flatten_for_embedding(&self, edge_lines: &[String]) -> String {
-        let mut parts: Vec<String> = Vec::new();
+    /// Render each public leaf with a JSON Pointer. Object order is stable
+    /// even when another workspace crate enables serde_json/preserve_order.
+    pub(crate) fn search_document(&self, edges: Vec<EvidenceField>) -> SearchDocument {
+        self.bounded_search_document(edges, usize::MAX)
+            .expect("unlimited document budget")
+    }
 
-        parts.push(format!("Name: {}", self.name));
-        parts.push(format!("Type: {}", self.object_type));
+    pub(crate) fn bounded_search_document(
+        &self,
+        mut edges: Vec<EvidenceField>,
+        limit: usize,
+    ) -> Option<SearchDocument> {
+        let mut doc = SearchDocument::default();
+        doc.push("Name", &self.name, limit)?;
+        doc.push("Type", &self.object_type, limit)?;
+        append_properties(&mut doc, "/properties", &self.properties, limit)?;
+        edges.sort_unstable();
+        for (path, value) in edges {
+            doc.push(&path, &value, limit)?;
+        }
+        Some(doc)
+    }
+}
 
-        if let Some(props) = self.properties.as_object() {
-            for (key, val) in props {
-                if key.starts_with('_') {
-                    continue;
-                }
-                let val_str = match val {
-                    serde_json::Value::String(s) if !s.is_empty() => s.clone(),
-                    serde_json::Value::Number(n) => n.to_string(),
-                    serde_json::Value::Bool(b) => b.to_string(),
-                    serde_json::Value::Array(arr) => {
-                        let items: Vec<&str> = arr.iter().filter_map(|v| v.as_str()).collect();
-                        if items.is_empty() {
-                            continue;
-                        }
-                        items.join(", ")
-                    }
-                    _ => continue,
-                };
-                parts.push(format!("{}: {}", key, val_str));
+pub(crate) type EvidenceField = (String, String);
+
+/// Keep paths separate from free-form lore: never parse prose for a path.
+/// The byte offsets are transient and refer to the exact UTF-8 render.
+#[derive(Default, PartialEq, Eq)]
+pub(crate) struct SearchDocument {
+    pub(crate) text: String,
+    paths: Vec<std::ops::Range<usize>>,
+}
+
+impl SearchDocument {
+    fn push(&mut self, path: &str, value: &str, limit: usize) -> Option<()> {
+        let bytes = usize::from(!self.text.is_empty()) + path.len() + 2 + value.len();
+        if self.text.len() + bytes > limit {
+            return None;
+        }
+        if !self.text.is_empty() {
+            self.text.push('\n');
+        }
+        let start = self.text.len();
+        self.text.push_str(path);
+        self.paths.push(start..self.text.len());
+        self.text.push_str(": ");
+        self.text.push_str(value);
+        Some(())
+    }
+
+    pub(crate) fn continuation(&self, offset: usize) -> &str {
+        let index = self.paths.partition_point(|p| p.start <= offset);
+        let path = &self.paths[index - 1];
+        if offset == path.start
+            || self.text[offset..].starts_with('\n')
+                && self
+                    .paths
+                    .get(index)
+                    .is_some_and(|next| next.start == offset + 1)
+        {
+            ""
+        } else {
+            &self.text[path.clone()]
+        }
+    }
+}
+
+fn pointer_key(key: &str) -> String {
+    key.replace('~', "~0").replace('/', "~1")
+}
+
+fn append_properties(
+    lines: &mut SearchDocument,
+    path: &str,
+    value: &serde_json::Value,
+    limit: usize,
+) -> Option<()> {
+    use serde_json::Value;
+    match value {
+        Value::Object(map) => {
+            let mut fields: Vec<_> = map.iter().filter(|(k, _)| !k.starts_with('_')).collect();
+            fields.sort_unstable_by_key(|(key, _)| *key);
+            for (key, value) in fields {
+                append_properties(lines, &format!("{path}/{}", pointer_key(key)), value, limit)?;
             }
         }
-
-        if !edge_lines.is_empty() {
-            parts.push(format!("Relationships:\n{}", edge_lines.join("\n")));
+        Value::Array(items) => {
+            for (index, value) in items.iter().enumerate() {
+                append_properties(lines, &format!("{path}/{index}"), value, limit)?;
+            }
         }
+        Value::Null => {}
+        Value::String(s) if s.is_empty() => {}
+        Value::String(s) => lines.push(path, s, limit)?,
+        Value::Number(_) | Value::Bool(_) => lines.push(path, &value.to_string(), limit)?,
+    }
+    Some(())
+}
 
-        parts.join("\n")
+impl Edge {
+    /// Directed primary key distinguishes endpoints with identical labels.
+    pub(crate) fn evidence(
+        &self,
+        from: &str,
+        to: &str,
+    ) -> impl Iterator<Item = EvidenceField> + use<'_> {
+        let path = format!(
+            "/relationships/{}/{}/{}",
+            pointer_key(self.edge_type.as_str()),
+            self.from,
+            self.to
+        );
+        let label = format!("{from} {} {to}", self.edge_type.as_str());
+        std::iter::once((path.clone(), label)).chain(
+            self.metadata
+                .iter()
+                .filter(|(key, _)| !key.starts_with('_'))
+                .map(move |(key, value)| {
+                    (
+                        format!("{path}/metadata/{}", pointer_key(key)),
+                        value.clone(),
+                    )
+                }),
+        )
     }
 }
 

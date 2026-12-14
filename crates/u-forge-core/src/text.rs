@@ -12,7 +12,7 @@ use crate::graph::MAX_CHUNK_TOKENS;
 ///
 /// `o200k_harmony()` parses a ~200 k-entry vocabulary on every call; caching
 /// it here turns repeated `count_tokens` invocations (e.g. inside
-/// [`split_text`]'s per-word loop) from O(N × vocab_parse) into O(N × encode).
+/// the splitter's sizing probes) from O(N × vocab_parse) into O(N × encode).
 static O200K_BPE: LazyLock<CoreBPE> = LazyLock::new(|| {
     let start = Instant::now();
     let bpe = tiktoken_rs::o200k_harmony().expect("o200k_harmony is always available");
@@ -29,39 +29,10 @@ static O200K_BPE: LazyLock<CoreBPE> = LazyLock::new(|| {
 /// avoids rebuilding allowed-special handling and scanning for special tokens on
 /// every import-time count.
 pub(crate) fn count_tokens(text: &str) -> usize {
-    O200K_BPE.encode_ordinary(text).len()
+    O200K_BPE.count_ordinary(text)
 }
 
-/// Bisect `word` at character midpoints until every piece fits within
-/// [`MAX_CHUNK_TOKENS`]. Used for words (or runs of text without whitespace,
-/// such as CJK prose or base64 blobs) that cannot be split at spaces.
-///
-/// Logs at `info` level when a hard-split fires — useful signal during
-/// ingestion of non-Latin corpora.
-fn split_oversized_word(word: &str) -> Vec<String> {
-    if count_tokens(word) <= MAX_CHUNK_TOKENS {
-        return vec![word.to_string()];
-    }
-    info!(
-        len_chars = word.chars().count(),
-        "hard-splitting oversized token-dense word at character midpoint"
-    );
-    let chars: Vec<char> = word.chars().collect();
-    let mid = chars.len() / 2;
-    let left: String = chars[..mid].iter().collect();
-    let right: String = chars[mid..].iter().collect();
-    let mut result = split_oversized_word(&left);
-    result.extend(split_oversized_word(&right));
-    result
-}
-
-/// Split `text` into pieces of at most [`MAX_CHUNK_TOKENS`] tokens, breaking
-/// at whitespace boundaries where possible and bisecting at character midpoints
-/// for runs without whitespace (CJK prose, base64 blobs, long URLs).
-///
-/// Token counts are measured with the o200k_harmony BPE tokenizer so that the
-/// budget is exact and consistent with what is stored in
-/// [`TextChunk::token_count`].
+/// Convenience adapter for splitting fixtures.
 #[cfg(test)]
 pub(crate) fn split_text(text: &str) -> Vec<String> {
     split_text_with_counts(text)
@@ -86,42 +57,62 @@ pub(crate) fn split_text_with_counts(text: &str) -> Vec<(String, usize)> {
         return vec![(text.to_string(), token_count.max(1))];
     }
 
-    let mut pieces: Vec<String> = Vec::new();
-    let mut current_words: Vec<&str> = Vec::new();
-
-    for word in text.split_whitespace() {
-        current_words.push(word);
-        let candidate = current_words.join(" ");
-        if count_tokens(&candidate) > MAX_CHUNK_TOKENS {
-            if current_words.len() == 1 {
-                // Single token-dense word (CJK, base64, etc.) — bisect it.
-                pieces.extend(split_oversized_word(&candidate));
-                current_words.clear();
-            } else {
-                // Flush everything except the word that pushed us over.
-                current_words.pop();
-                pieces.push(current_words.join(" "));
-                current_words.clear();
-                current_words.push(word);
-            }
-        }
-    }
-
-    if !current_words.is_empty() {
-        pieces.push(current_words.join(" "));
-    }
-
-    pieces
-        .into_iter()
-        .map(|piece| {
-            let token_count = count_tokens(&piece).max(1);
-            (piece, token_count)
-        })
+    splitter(MAX_CHUNK_TOKENS)
+        .chunk_indices(text)
+        .map(|(_, piece)| (piece.to_owned(), count_tokens(piece)))
         .collect()
+}
+
+// text-splitter 0.33.6 implements ChunkSizer for CoreBPE using count_ordinary.
+pub(crate) fn splitter(capacity: usize) -> text_splitter::TextSplitter<&'static CoreBPE> {
+    text_splitter::TextSplitter::new(
+        text_splitter::ChunkConfig::new(capacity)
+            .with_sizer(&*O200K_BPE)
+            .with_trim(false),
+    )
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ordinary_splitter_preserves_source_ranges() {
+        count_tokens("warmup");
+        // Projection revision fixture. Review boundary changes explicitly.
+        let fixtures: [(String, &[usize]); 4] = [
+            (
+                "  Night watch.\r\n\t\n  Oath at dawn.  ".repeat(220),
+                &[1017, 1023, 381],
+            ),
+            ("誓約の条件字".repeat(550), &[1024, 1022, 1024, 230]),
+            (
+                format!("prefix {}", "xB3q".repeat(1300)),
+                &[2, 1024, 1024, 1024, 829],
+            ),
+            (
+                "<|endoftext|> <|start|>".repeat(400),
+                &[1024, 1024, 1023, 1023, 307],
+            ),
+        ];
+        for (source, expected) in fixtures {
+            let start = Instant::now();
+            let mut end = 0;
+            let mut counts = Vec::new();
+            for (offset, piece) in splitter(MAX_CHUNK_TOKENS).chunk_indices(&source) {
+                assert_eq!(offset, end);
+                end += piece.len();
+                assert_eq!(piece, &source[offset..end]);
+                let count = count_tokens(piece);
+                assert_eq!(count, O200K_BPE.encode_ordinary(piece).len());
+                assert!((1..=MAX_CHUNK_TOKENS).contains(&count));
+                counts.push(count);
+            }
+            assert_eq!(end, source.len());
+            assert!(counts.len() > 1);
+            eprintln!("{} bytes: {counts:?} {:?}", source.len(), start.elapsed());
+            assert_eq!(counts, expected);
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -186,8 +177,7 @@ mod tests {
 
     #[test]
     fn test_split_text_hard_cut_when_no_whitespace() {
-        // A single token-dense word that exceeds MAX_CHUNK_TOKENS is bisected
-        // at character midpoints until every piece fits the budget.
+        // Even a long unbroken word must fit the budget after splitting.
         let content = "x".repeat(MAX_CHUNK_TOKENS * 6);
         let pieces = split_text(&content);
         assert!(!pieces.is_empty());
@@ -195,7 +185,7 @@ mod tests {
             assert!(!piece.is_empty());
             assert!(
                 count_tokens(piece) <= MAX_CHUNK_TOKENS,
-                "bisected piece still exceeds token budget: {} tokens",
+                "piece still exceeds token budget: {} tokens",
                 count_tokens(piece)
             );
         }
@@ -203,7 +193,7 @@ mod tests {
 
     #[test]
     fn test_split_text_cjk_stays_within_budget() {
-        // CJK text has no whitespace — split_text must bisect it rather than
+        // CJK text has no whitespace — split_text must split it rather than
         // emitting a single oversized chunk.
         let cjk_char = '字';
         // Each CJK character is roughly 1 token, so repeat well past budget.

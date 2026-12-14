@@ -75,11 +75,50 @@ impl RetrievalPlan {
         })
     }
 
+    /// Explicit Settings probe only. Prefer the ordinary selection, but when
+    /// storage alone blocked it, apply the same route/device policy without
+    /// filtering candidates by the identity the user intends to replace.
+    pub fn for_repair(
+        catalog: &LemonadeServerCatalog,
+        config: &AppConfig,
+        graph: &KnowledgeGraph,
+        target: EmbeddingTarget,
+    ) -> Option<Self> {
+        let mut plan = Self::for_startup(catalog, config, graph)?;
+        let selected = match target {
+            EmbeddingTarget::Standard => &mut plan.standard,
+            EmbeddingTarget::HighQuality => &mut plan.hq,
+        };
+        if matches!(selected, Err(Skip::Incompatible)) {
+            *selected = ModelSelector::new(catalog, &config.models, &config.embedding)
+                .embedding_candidate(config, target, None);
+        }
+        Some(plan)
+    }
+
     /// Only a fully verified space can participate. Existing transactional
     /// checks still guard each ANN read and vector publication after startup.
     pub fn confirm_embedding(
         &self,
         graph: &KnowledgeGraph,
+        target: EmbeddingTarget,
+        live: Option<&EmbeddingSpace>,
+    ) -> Result<(), Skip> {
+        self.confirm_repair_target(target, live)?;
+        let space = live.ok_or(Skip::NoAttestation)?;
+        if graph.check_embedding_space(target, space).is_err()
+            && !(target == EmbeddingTarget::Standard
+                && graph.needs_standard_rebuild(space).unwrap_or(false))
+        {
+            return Err(Skip::Incompatible);
+        }
+        Ok(())
+    }
+
+    /// Proves provider and routing eligibility only. This never authorizes
+    /// querying or appending to the old lane, or publishing a queue for search.
+    pub fn confirm_repair_target(
+        &self,
         target: EmbeddingTarget,
         live: Option<&EmbeddingSpace>,
     ) -> Result<(), Skip> {
@@ -99,11 +138,7 @@ impl RetrievalPlan {
         } else {
             space.model == model.model_id
         };
-        if !matches
-            || (graph.check_embedding_space(target, space).is_err()
-                && !(target == EmbeddingTarget::Standard
-                    && graph.needs_standard_rebuild(space).unwrap_or(false)))
-        {
+        if !matches || !space.is_valid() {
             return Err(Skip::Incompatible);
         }
         for &role in roles {

@@ -15,8 +15,8 @@ pub mod pipeline;
 
 pub use data::{DataIngestion, IngestionStats, JsonEntry, export_json_data};
 pub use embedding::{
-    EmbeddingOutcome, EmbeddingPlan, EmbeddingProgress, EmbeddingResult, EmbeddingTarget,
-    build_hq_embed_queue, build_hq_embed_queue_with_connection, embed_all_chunks,
+    EmbeddingOutcome, EmbeddingPlan, EmbeddingProgress, EmbeddingRepair, EmbeddingResult,
+    EmbeddingTarget, build_hq_embed_queue, build_hq_embed_queue_with_connection, embed_all_chunks,
     embed_all_chunks_with_cancellation, rechunk_and_embed, rechunk_and_embed_with_cancellation,
 };
 pub use pipeline::{

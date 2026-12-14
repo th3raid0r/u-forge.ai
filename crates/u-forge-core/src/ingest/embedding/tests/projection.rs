@@ -19,7 +19,7 @@ async fn legacy_rechunk_reuses_offline_slots_and_never_claims_even_exact_matches
         "INSERT INTO nodes VALUES (?1,'location',NULL,?2,'{}',?3,?3)",
         params![key, node.name, date],
     )?;
-    let exact = node.flatten_for_embedding(&[]);
+    let exact = node.search_document(vec![]).text;
     let legacy = [
         (ChunkId::new_v4(), "description", exact.as_str()),
         (ChunkId::new_v4(), "imported", "Legacyprose"),
