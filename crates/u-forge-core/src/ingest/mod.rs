@@ -6,14 +6,14 @@
 //! 3. Optionally call [`build_hq_embed_queue`] for high-quality embeddings
 //!
 //! # Modules
-//! * [`data`] — low-level JSON import via [`DataIngestion`]
+//! * [`data`] — JSONL exchange via [`DataIngestion`] and [`export_json_data`]
 //! * [`pipeline`] — high-level orchestration: [`setup_and_index`]
 //! * [`embedding`] — batch embedding: [`embed_all_chunks`], [`build_hq_embed_queue`]
 pub mod data;
 pub mod embedding;
 pub mod pipeline;
 
-pub use data::{DataIngestion, IngestionStats, JsonEntry};
+pub use data::{DataIngestion, IngestionStats, JsonEntry, export_json_data};
 pub use embedding::{
     EmbeddingOutcome, EmbeddingPlan, EmbeddingProgress, EmbeddingResult, EmbeddingTarget,
     build_hq_embed_queue, build_hq_embed_queue_with_connection, embed_all_chunks,

@@ -127,6 +127,12 @@ Use **File → Import Schema…** and **File → Import Data…** for later impo
 Select an item in World or on the canvas, edit it in Details, and save the
 change when it is ready.
 
+**File → Export Data…** writes JSONL for data exchange, not a backup. Edges
+refer to node UUIDs in the file, but import still matches nodes by type and
+name. Two items with the same type and name can become one. Schemas, edge
+weights and edge metadata are not included. For recovery, use the
+[graph checkpoint procedure](BUILD.md#offline-graph-checkpoint-and-recovery-drill).
+
 ### Choose a chat model
 
 Open **File → Backend Settings…** or click the Assistant’s model name for
