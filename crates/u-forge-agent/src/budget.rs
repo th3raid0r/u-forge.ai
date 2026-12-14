@@ -213,27 +213,47 @@ pub fn bounded_schema_summary(
     }
 
     for name in ontology.edge_names() {
-        let edge = ontology.edge(name).expect("indexed edge").definition;
+        let selected = ontology.edge(name).expect("indexed edge");
+        let edge = selected.definition;
         #[cfg(test)]
         record_work(|work| work.schema_records += 1);
-        let mut sources = edge.allowed_source_types.clone();
-        let mut targets = edge.allowed_target_types.clone();
-        sources.sort();
-        targets.sort();
-        let sources = if sources.is_empty() {
-            "any".to_string()
+        let text = if !selected.pairs.is_empty() {
+            let pairs = selected
+                .pairs
+                .iter()
+                .map(|p| {
+                    format!(
+                        "{}.{} → {} ({}; inverse: {})",
+                        p.source,
+                        p.field,
+                        p.target,
+                        if p.single { "one" } else { "many" },
+                        p.inverse
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("; ");
+            format!("- edge `{name}`: ID fields via upsert_edge only: {pairs}\n")
         } else {
-            sources.join(", ")
+            let mut sources = edge.allowed_source_types.clone();
+            let mut targets = edge.allowed_target_types.clone();
+            sources.sort();
+            targets.sort();
+            let sources = if sources.is_empty() {
+                "any".to_string()
+            } else {
+                sources.join(", ")
+            };
+            let targets = if targets.is_empty() {
+                "any".to_string()
+            } else {
+                targets.join(", ")
+            };
+            format!(
+                "- edge `{name}`: {}; sources: [{sources}]; targets: [{targets}]; bidirectional: {}\n",
+                edge.description, edge.bidirectional
+            )
         };
-        let targets = if targets.is_empty() {
-            "any".to_string()
-        } else {
-            targets.join(", ")
-        };
-        let text = format!(
-            "- edge `{name}`: {}; sources: [{sources}]; targets: [{targets}]; bidirectional: {}\n",
-            edge.description, edge.bidirectional
-        );
         records.push(SchemaRecord {
             kind: SchemaRecordKind::Edge,
             name: name.to_owned(),
@@ -317,6 +337,17 @@ fn append_object(text: &mut String, name: &str, qualifier: &str, object: &Object
     properties.sort_by_key(|(name, _)| name.as_str());
     for (index, (key, property)) in properties.into_iter().enumerate() {
         text.push_str(if index == 0 { "  properties: " } else { "; " });
+        if let Some(rel) = property
+            .relationship
+            .as_ref()
+            .filter(|r| r.inverse_label.is_some())
+        {
+            text.push_str(&format!(
+                "`{key}` (unresolved text, read only; use edge `{}` for facts)",
+                rel.edge_type
+            ));
+            continue;
+        }
         let required = if object.required_properties.contains(key) {
             ", required"
         } else {

@@ -100,7 +100,7 @@ and vary the edge or the available candidates in disposable worlds. In **all**
 cases, after reopening, the string is still `Terminus`, the role is still
 `Mayor of Terminus`, and the description is unchanged.
 
-| Evidence | Legacy result | What a future preview must distinguish |
+| Evidence | Legacy result | What ID field review distinguishes |
 | --- | --- | --- |
 | Matching (as shipped) | One explicit edge to Terminus | Two agreeing sources, not consent to convert |
 | Text only (omit line 221) | No edge, even with one Terminus | Text and a possible target, not a selected ID |
@@ -110,23 +110,56 @@ cases, after reopening, the string is still `Terminus`, the role is still
 Run `make test-ci` for these offline checks. The tests use copies of the
 example, not a user's campaign, and write diagnostics only in temporary directories.
 
-## Before any change
+## Opt in through a candidate revision
 
-A possible **future** opt-in is a new candidate schema revision in which the
-author explicitly identifies an ID-backed field, lists the exact directed
-type pairs for its label and supplies cardinality and an inverse display label.
-Only the two declared pairs above would pass that proposed rule. This is not
-supported syntax. Keep loading existing string annotations and stored endpoint
-lists as-is; neither a label nor matching text opts a field in. Do not infer
-missing pairs, rewrite a definition on open, or convert existing values.
+The following is a **properties fragment**, not a change to the shipped samples:
 
-Before activation or repair, show the GM the current and proposed rules, the
-affected objects and edges (names, types, IDs and direction), and exactly which
-facts would become invalid or exceed cardinality. For each field show original
-text, explicit edge evidence, source records, candidate targets and diagnostics
-side by side. Show what would change and what would remain unresolved. Require
-an explicit choice of target for a conflict, allow deferral or cancellation
-without loss, and preserve unrelated prose and the original evidence. Even a
-unique match is not consent. The representation, activation and repair policy
-remain maintainer decisions; this describes a preview requirement, not a
-migration or an available UI.
+```json
+{
+  "currentLocation": {
+    "type": "string",
+    "relationship": {
+      "edgeType": "located_in",
+      "targetType": "location",
+      "idField": {
+        "cardinality": "one",
+        "inverseLabel": "hosts",
+        "evidenceField": "originalLocationEvidence"
+      }
+    }
+  },
+  "originalLocationEvidence": { "type": "string" }
+}
+```
+
+Use an optional string for the input. The declaring object type and
+`targetType` form **one directed pair**. Opt in every declaration of that label
+in the namespace, including `location.locatedIn` for the example above.
+Do not mix legacy and paired declarations or assign the same outgoing label
+to two fields of one type. Each source type chooses `one` (zero or one target)
+or `many` (zero or more). The inverse label displays the source at the
+destination; it is not a second edge.
+
+Preview the candidate before activation. Incompatible pairs and excess
+targets block activation; adjust the candidate or the facts explicitly.
+Neither activation nor reopening converts any text. Review literal candidate
+IDs alongside the original text and outgoing edges. JSONL still resolves
+references using its own aliases and diagnostics. For multiple different
+legal targets in a single-valued import group, inspect each
+`single_target_conflict` in the diagnostics sidecar; none is picked by order.
+Keep the source file and sidecar for skipped records.
+
+In Details, **Choose … by ID** opens the Edges picker. Return to Properties
+and confirm the specific ID before saving if there is original text, even
+when it matches. To defer, leave that field and edge untouched. Resolving text
+requires an unused, separate optional string named by `evidenceField`. Save
+archives a JSON record with `text` and `originalEdges` in that property, removes
+the unresolved input and commits the directed edge edit together. The archive
+is read-only history, not a live link or a second display name. Name changes,
+deletions and exact-word search follow canonical edges. A title, description
+or historical evidence can still mention a former destination. For a current
+fact use the cited `/relationships/<label>/<source ID>/<target ID>` path.
+
+See [offline cases](../crates/u-forge-core/tests/id_fields.rs) and the
+[disposable candidate](../crates/u-forge-core/tests/support/foundation.rs).
+Returning to a previous revision always requires another compatible preview.

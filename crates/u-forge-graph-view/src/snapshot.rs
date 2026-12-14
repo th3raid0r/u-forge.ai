@@ -94,13 +94,20 @@ impl GraphSnapshot {
             .collect()
     }
 
-    /// Rebuild the R-tree spatial index from the current node positions.
-    ///
-    /// Call this after mutating any `NodeView::position` values (e.g. after a
-    /// drag operation) so that subsequent viewport culling and hit-testing
-    /// reflect the new positions.
-    pub fn rebuild_spatial_index(&mut self) {
-        self.spatial_index = build_spatial_index(&self.nodes);
+    /// Move one node without invalidating hit tests or bulk-loading the tree.
+    pub fn move_node(&mut self, index: usize, position: Vec2) {
+        let node = &mut self.nodes[index];
+        if !position.is_finite() || node.position == position {
+            return;
+        }
+        let mut entry = NodeEntry {
+            id: node.id,
+            position: node.position.to_array(),
+        };
+        self.spatial_index.remove(&entry);
+        node.position = position;
+        entry.position = position.to_array();
+        self.spatial_index.insert(entry);
     }
 
     /// Return the index of the node closest to `world_pos` within `max_dist` world units,
@@ -186,20 +193,13 @@ fn build_spatial_index(nodes: &[NodeView]) -> RTree<NodeEntry> {
 /// 6. Builds the R-tree spatial index
 pub fn build_snapshot(graph: &KnowledgeGraph) -> Result<GraphSnapshot> {
     let total_start = std::time::Instant::now();
-    let object_start = std::time::Instant::now();
-    tracing::trace!(name: "graph_snapshot_full_read", table = "nodes", "Read all nodes");
-    let objects = graph.get_all_objects()?;
-    let object_duration_us = object_start.elapsed().as_micros() as u64;
-    let edge_start = std::time::Instant::now();
-    tracing::trace!(name: "graph_snapshot_full_read", table = "edges", "Read all edges");
-    let raw_edges = graph.get_all_edges()?;
-    let edge_duration_us = edge_start.elapsed().as_micros() as u64;
-
-    // Load any previously saved UI positions (empty map on first run)
-    let position_start = std::time::Instant::now();
-    tracing::trace!(name: "graph_snapshot_full_read", table = "node_positions", "Read all saved positions");
-    let saved_positions = graph.load_layout().unwrap_or_default();
-    let position_duration_us = position_start.elapsed().as_micros() as u64;
+    let read_start = std::time::Instant::now();
+    let u_forge_core::CanvasRows {
+        objects,
+        edges: raw_edges,
+        positions: saved_positions,
+    } = graph.canvas_rows()?;
+    let read_duration_us = read_start.elapsed().as_micros() as u64;
 
     // Build ObjectId → usize index map
     let id_to_idx: HashMap<ObjectId, usize> = objects
@@ -254,9 +254,7 @@ pub fn build_snapshot(graph: &KnowledgeGraph) -> Result<GraphSnapshot> {
         nodes = nodes.len(),
         edges = edges.len(),
         saved_positions = saved_positions.len(),
-        object_duration_us,
-        edge_duration_us,
-        position_duration_us,
+        read_duration_us,
         layout_duration_us,
         index_duration_us,
         legend_duration_us,
@@ -274,130 +272,14 @@ pub fn build_snapshot(graph: &KnowledgeGraph) -> Result<GraphSnapshot> {
     })
 }
 
-/// Rebuild a snapshot incrementally from `prev`, applying only what changed.
-///
-/// This still fetches all objects/edges from the DB (same I/O as a full
-/// rebuild). For known metadata-only changes, prefer
-/// [`GraphSnapshot::refresh_node_metadata`].
-///
-/// - `legend_types` and `type_counts` are updated in O(delta) when no new
-///   object types are introduced or removed entirely; otherwise they are
-///   recomputed in O(N).
-///
-/// The R-tree is always bulk-loaded from committed snapshot positions. The
-/// graph fetch is already O(N), and rebuilding avoids stale-entry corner cases
-/// after delete/refresh sequences.
+/// Compatibility entry point for callers without an identified metadata delta.
+/// Always derive counts and legend from the same rows as the spatial index:
+/// an ID-only diff cannot detect type changes or removal of a whole group.
 pub fn build_snapshot_incremental(
     graph: &KnowledgeGraph,
-    prev: &GraphSnapshot,
+    _prev: &GraphSnapshot,
 ) -> Result<GraphSnapshot> {
-    let objects = graph.get_all_objects()?;
-    let raw_edges = graph.get_all_edges()?;
-
-    // Load any previously saved UI positions
-    let saved_positions = graph.load_layout().unwrap_or_default();
-
-    // Build new ObjectId → index map
-    let id_to_idx: HashMap<ObjectId, usize> = objects
-        .iter()
-        .enumerate()
-        .map(|(i, obj)| (obj.id, i))
-        .collect();
-
-    // Convert to NodeViews
-    let mut nodes: Vec<NodeView> = objects
-        .into_iter()
-        .map(|obj| NodeView {
-            id: obj.id,
-            name: obj.name,
-            object_type: obj.object_type,
-            position: Vec2::ZERO,
-            properties: obj.properties,
-        })
-        .collect();
-
-    // Convert edges
-    let edges: Vec<EdgeView> = raw_edges
-        .into_iter()
-        .filter_map(|e| {
-            let src = *id_to_idx.get(&e.from)?;
-            let tgt = *id_to_idx.get(&e.to)?;
-            Some(EdgeView {
-                source_idx: src,
-                target_idx: tgt,
-                edge_type: e.edge_type.into_inner(),
-                weight: e.weight,
-            })
-        })
-        .collect();
-
-    let all_saved = nodes.iter().all(|n| saved_positions.contains_key(&n.id));
-    apply_saved_and_layout_new_nodes(&mut nodes, &edges, &saved_positions);
-    ensure_finite_positions(&nodes)?;
-
-    // Compute the delta: which nodes were added and which were removed.
-    let new_ids: HashSet<ObjectId> = nodes.iter().map(|n| n.id).collect();
-    let prev_ids: HashSet<ObjectId> = prev.nodes.iter().map(|n| n.id).collect();
-    let removed: Vec<ObjectId> = prev_ids.difference(&new_ids).copied().collect();
-    let added: Vec<ObjectId> = new_ids.difference(&prev_ids).copied().collect();
-
-    let spatial_index = build_spatial_index(&nodes);
-
-    // Legend: check whether any type was added or fully removed.
-    //
-    // A type is "fully removed" if the last node of that type was deleted
-    // (count was 1 in prev). A type is "added" if the new node's type did not
-    // exist in prev.type_counts. When neither condition holds, clone the prev
-    // legend and update counts in O(delta) without a sort.
-    let type_removed = removed.iter().any(|id| {
-        prev.nodes
-            .iter()
-            .find(|n| n.id == *id)
-            .map(|n| prev.type_counts.get(&n.object_type).copied().unwrap_or(0) == 1)
-            .unwrap_or(false)
-    });
-    let type_added = added.iter().any(|id| {
-        nodes
-            .iter()
-            .find(|n| n.id == *id)
-            .map(|n| !prev.type_counts.contains_key(&n.object_type))
-            .unwrap_or(false)
-    });
-
-    let (legend_types, type_counts) = if type_removed || type_added || !all_saved {
-        // Recompute from scratch — O(N) but unavoidable when the type set changed.
-        build_legend(&nodes)
-    } else {
-        // No type added or fully removed: clone prev legend (same sorted list)
-        // and adjust counts for the delta in O(delta).
-        let mut tc = prev.type_counts.clone();
-        for id in &removed {
-            if let Some(old) = prev.nodes.iter().find(|n| n.id == *id)
-                && let Some(c) = tc.get_mut(&old.object_type)
-            {
-                if *c <= 1 {
-                    tc.remove(&old.object_type);
-                } else {
-                    *c -= 1;
-                }
-            }
-        }
-        for id in &added {
-            if let Some(new_node) = nodes.iter().find(|n| n.id == *id) {
-                *tc.entry(new_node.object_type.clone()).or_insert(0) += 1;
-            }
-        }
-        (prev.legend_types.clone(), tc)
-    };
-
-    Ok(GraphSnapshot {
-        nodes,
-        edges,
-        spatial_index,
-        legend_types,
-        id_to_idx,
-        type_counts,
-    })
+    build_snapshot(graph)
 }
 
 fn ensure_finite_positions(nodes: &[NodeView]) -> Result<()> {
@@ -710,7 +592,28 @@ mod tests {
     }
 
     #[test]
-    fn incremental_snapshot_legend_reused_when_types_unchanged() {
+    fn saved_node_type_change_updates_legend_and_revision() {
+        let (_dir, graph) = test_graph();
+        let id = ObjectBuilder::character("Alice".to_string())
+            .add_to_graph(&graph)
+            .unwrap();
+        let before = graph.canvas_revision();
+        graph.save_layout(&[(id, 11.0, 22.0)]).unwrap();
+        let saved = graph.canvas_revision();
+        assert_ne!(before, saved);
+        let original = build_snapshot(&graph).unwrap();
+        let mut node = graph.get_object(id).unwrap().unwrap();
+        node.object_type = "location".into();
+        graph.update_object(node).unwrap();
+        assert_ne!(saved, graph.canvas_revision());
+        let updated = build_snapshot_incremental(&graph, &original).unwrap();
+        assert_eq!(updated.legend_types, ["location"]);
+        assert_eq!(updated.type_counts, HashMap::from([("location".into(), 1)]));
+        assert_eq!(updated.nodes[0].position, Vec2::new(11.0, 22.0));
+    }
+
+    #[test]
+    fn incremental_snapshot_legend_unchanged_when_types_unchanged() {
         let (_dir, graph) = test_graph();
 
         let id_a = ObjectBuilder::character("Alice".to_string())

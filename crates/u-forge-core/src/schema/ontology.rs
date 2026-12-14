@@ -1,5 +1,6 @@
 //! Immutable selection over one active set of schema definitions. No validation policy here.
 use super::compiled::compile;
+use super::relationship::{IdField, compile_pairs};
 use super::{EdgeTypeSchema, ObjectTypeSchema, SchemaDefinition};
 use anyhow::{Context, Result};
 use jsonschema::Validator;
@@ -13,6 +14,7 @@ use std::sync::Arc;
 pub struct Selected<'a, T> {
     pub schema: &'a SchemaDefinition,
     pub definition: &'a T,
+    pub pairs: &'a [IdField],
     pub(crate) validator: &'a Validator,
 }
 
@@ -23,12 +25,14 @@ struct Revision {
     schema: Arc<SchemaDefinition>,
     objects: HashMap<String, Validator>,
     edges: HashMap<String, Validator>,
+    pairs: HashMap<String, Vec<IdField>>,
 }
 
 impl Revision {
     fn compile(schema: Arc<SchemaDefinition>) -> Result<Arc<Self>> {
         let mut objects = HashMap::new();
         let mut edges = HashMap::new();
+        let mut pairs = HashMap::new();
         for (label, object) in &schema.object_types {
             let validator = compile(&object.properties, &object.required_properties)
                 .with_context(|| format!("Invalid object {}/{label}", schema.name))?;
@@ -37,10 +41,12 @@ impl Revision {
         for (label, edge) in &schema.edge_types {
             let validator = compile(&edge.properties, &[])
                 .with_context(|| format!("Invalid edge {}/{label}", schema.name))?;
+            pairs.insert(label.clone(), compile_pairs(&schema, label)?);
             edges.insert(label.clone(), validator);
         }
         Ok(Arc::new(Self {
             schema,
+            pairs,
             objects,
             edges,
         }))
@@ -149,6 +155,7 @@ impl EffectiveOntology {
         Some(Selected {
             schema: &schema.schema,
             definition: schema.schema.object_types.get(label)?,
+            pairs: &[],
             validator: &schema.objects[label],
         })
     }
@@ -167,6 +174,7 @@ impl EffectiveOntology {
         Some(Selected {
             schema: &schema.schema,
             definition: schema.schema.edge_types.get(label)?,
+            pairs: &schema.pairs[label],
             validator: &schema.edges[label],
         })
     }
@@ -193,6 +201,7 @@ impl EffectiveOntology {
             .map(move |schema| Selected {
                 schema: &schema.schema,
                 definition: &schema.schema.object_types[label],
+                pairs: &[],
                 validator: &schema.objects[label],
             })
     }

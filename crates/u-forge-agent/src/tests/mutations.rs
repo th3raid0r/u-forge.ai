@@ -2,6 +2,27 @@ use super::*;
 use crate::{MutationDelivery, UpsertEdgeTool, UpsertNodeTool};
 
 #[tokio::test]
+async fn assistant_cannot_resolve_imported_text_or_record_a_success_for_it() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let graph = Arc::new(foundation::world(dir.path(), Some("Terminus"), None).await?);
+    let source = graph.find_by_name("npc", foundation::HARDIN)?.remove(0);
+    let target = graph.find_by_name("location", foundation::VAULT)?[0].id;
+    let args = json!({"source":source.id,"target":target,"edge_type":"located_in"});
+    let run = graph.begin_mutation_run(Some(source.id), true)?;
+    let request = run.request(0, UpsertEdgeTool::NAME, &args)?;
+    let mut ctx = ToolContext::new();
+    ctx.insert(MutationDelivery { run, slot: 0 });
+    let queue = Arc::new(InferenceQueueBuilder::new().build());
+    let tool = UpsertEdgeTool::new(graph.clone(), queue, None);
+    let err = tool.call(&mut ctx, args).await.unwrap_err();
+    assert!(err.to_string().contains("Confirm the target ID"), "{err}");
+    assert_eq!(graph.get_object(source.id)?.unwrap(), source);
+    assert!(graph.get_relationships(source.id)?.is_empty());
+    assert!(graph.lookup_mutation(&request)?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
 async fn explicit_targets_survive_selection_changes_but_not_deletion_or_revocation() {
     let (graph, _dir, selected, other, _) = graph_with_edge_contract();
     let run = graph.begin_mutation_run(Some(selected), true).unwrap();
