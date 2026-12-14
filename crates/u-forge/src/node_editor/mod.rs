@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod dirty_tests;
 pub(crate) mod field_spec;
+mod relationships;
 mod render;
 
 use std::collections::HashMap;
@@ -575,21 +576,9 @@ impl NodeEditorPanel {
                     Some(dd) => (dd.filter_text.to_lowercase(), dd.highlighted_idx),
                     None => return,
                 };
-                let snap = this.snapshot.read();
-                let mut candidates: Vec<(u_forge_core::ObjectId, String)> = snap
-                    .nodes
-                    .iter()
-                    .filter(|n| {
-                        filter_lower.is_empty()
-                            || n.name.to_lowercase().contains(&filter_lower)
-                            || n.object_type.to_lowercase().contains(&filter_lower)
-                    })
-                    .map(|n| (n.id, n.name.clone()))
-                    .collect();
-                drop(snap);
-                candidates.sort_by_key(|a| a.1.to_lowercase());
+                let candidates = this.edge_candidates(&filter_lower);
                 let target = highlighted.min(candidates.len().saturating_sub(1));
-                if let Some((id, name)) = candidates.into_iter().nth(target) {
+                if let Some((id, name, _)) = candidates.into_iter().nth(target) {
                     this.select_edge_node(id, name, cx);
                 }
             }
@@ -601,18 +590,7 @@ impl NodeEditorPanel {
                     Some(dd) => dd.filter_text.to_lowercase(),
                     None => return,
                 };
-                let snap = this.snapshot.read();
-                let count = snap
-                    .nodes
-                    .iter()
-                    .filter(|n| {
-                        filter_lower.is_empty()
-                            || n.name.to_lowercase().contains(&filter_lower)
-                            || n.object_type.to_lowercase().contains(&filter_lower)
-                    })
-                    .count()
-                    .min(10);
-                drop(snap);
+                let count = this.edge_candidates(&filter_lower).len();
                 if let Some(dd) = &mut this.edge_node_dropdown {
                     if event.0 {
                         // Down

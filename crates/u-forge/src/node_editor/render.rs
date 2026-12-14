@@ -333,6 +333,7 @@ impl Render for NodeEditorPanel {
 
             let props_btn = div()
                 .id("subtab-properties")
+                .debug_selector(|| "subtab-properties".into())
                 .flex()
                 .items_center()
                 .px(px(10.0))
@@ -870,7 +871,9 @@ impl Render for NodeEditorPanel {
             form_area.style().flex_shrink = Some(1.0);
             form_area.style().flex_basis = Some(relative(0.).into());
 
-            form_area = form_area.child(columns_div);
+            form_area = form_area
+                .children(self.relationship_fields(active_idx, cx))
+                .child(columns_div);
 
             if has_prev {
                 form_area = form_area.child(
@@ -1282,21 +1285,7 @@ impl NodeEditorPanel {
             let anchor_y =
                 EDGE_SECTION_HEADER_H + 4.0 + ei as f32 * (edge_row_height + 4.0) + edge_row_height;
 
-            // Build filtered node list from snapshot.
-            let snap = self.snapshot.read();
-            let mut candidates: Vec<(u_forge_core::ObjectId, String, String)> = snap
-                .nodes
-                .iter()
-                .filter(|n| {
-                    filter_lower.is_empty()
-                        || n.name.to_lowercase().contains(&filter_lower)
-                        || n.object_type.to_lowercase().contains(&filter_lower)
-                })
-                .map(|n| (n.id, n.name.clone(), n.object_type.clone()))
-                .collect();
-            drop(snap);
-            candidates.sort_by_key(|a| a.1.to_lowercase());
-            candidates.truncate(10);
+            let candidates = self.edge_candidates(&filter_lower);
 
             let mut dropdown_div = div()
                 .id(SharedString::from(format!("edge-dd-overlay-{}", ei)))
@@ -1363,9 +1352,11 @@ impl NodeEditorPanel {
                     }
                     .into();
 
-                    let type_badge: SharedString = cand_type.clone().into();
+                    let type_badge: SharedString =
+                        format!("{cand_type} · {:.8}", cand_id.to_string()).into();
 
                     let mut row_div = div()
+                        .debug_selector(|| format!("candidate-{ci}"))
                         .id(SharedString::from(format!(
                             "edge-dd-opt-overlay-{}-{}",
                             ei, ci
@@ -1386,6 +1377,7 @@ impl NodeEditorPanel {
                                 this.select_edge_node(cand_id, cand_name_for_select.clone(), cx);
                             }),
                         )
+                        .tooltip(Tooltip::text(format!("{cand_name} [{cand_id}]")))
                         .child(display_name)
                         .child(
                             div()

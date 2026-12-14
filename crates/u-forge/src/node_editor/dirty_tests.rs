@@ -5,6 +5,130 @@ use serde_json::json;
 use tempfile::TempDir;
 use u_forge_core::{ObjectTypeSchema, PropertySchema, SchemaDefinition};
 
+#[path = "../../../u-forge-core/tests/support/foundation.rs"]
+mod foundation;
+#[path = "../../../u-forge-core/tests/support/pairs.rs"]
+mod pairs;
+
+fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    let bounds = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("missing {selector}"));
+    cx.simulate_click(bounds.center(), Modifiers::none());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn hardin_id_field_moves_in_one_save_and_reopens_offline(cx: &mut TestAppContext) {
+    use foundation::{HARDIN, VAULT};
+    let temp = TempDir::new().unwrap();
+    let graph = Arc::new(
+        futures::executor::block_on(foundation::world(
+            temp.path(),
+            Some("Terminus"),
+            Some("Terminus"),
+        ))
+        .unwrap(),
+    );
+    let before = graph.find_by_name("npc", HARDIN).unwrap().remove(0);
+    let id = before.id;
+    let mut vault = graph.find_by_name("location", VAULT).unwrap().remove(0);
+    let old = graph.get_relationships(id).unwrap();
+    let (panel, cx) = open_panel(graph.clone(), id, cx);
+    panel.read_with(cx, |panel, _| {
+        let tab = &panel.tabs[0];
+        assert!(!tab.field_entities.contains_key("currentLocation"));
+        assert!(!tab.field_entities.contains_key("originalLocationEvidence"));
+    });
+    click(cx, "choose-located_in");
+    assert!(cx.debug_bounds("candidate-2").is_none());
+    click(cx, "candidate-0");
+    click(cx, "subtab-properties");
+    click(cx, "resolve-located_in");
+    panel.update(cx, |panel, cx| {
+        assert_eq!(panel.tabs[0].edited_edges[0].to, Some(vault.id));
+        assert_eq!(
+            panel.tabs[0].baseline.confirmations()["located_in"],
+            vault.id
+        );
+        assert_eq!(graph.get_relationships(id).unwrap(), old);
+        let result = panel.save_active_tab(cx);
+        assert_eq!(result.saved_ids, [id], "{result:?}");
+        panel.open_or_focus_tab(vault.id, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("inverse-hosts").is_some());
+    vault.name = "Chroniclevault".into();
+    graph.update_object(vault.clone()).unwrap();
+    let reopened = KnowledgeGraph::new(temp.path()).unwrap();
+    reopened.refresh_search(&CancellationToken::new()).unwrap();
+    let saved = reopened.get_object(id).unwrap().unwrap();
+    assert_eq!(saved.properties["role"], "Mayor of Terminus");
+    assert_eq!(
+        saved.properties["description"],
+        before.properties["description"]
+    );
+    assert!(saved.properties.get("currentLocation").is_none());
+    let evidence: serde_json::Value = serde_json::from_str(
+        saved.properties["originalLocationEvidence"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(evidence, json!({"text":"Terminus","originalEdges":old}));
+    let hits = reopened.search_chunks_fts("Chroniclevault", 10).unwrap();
+    assert!(hits.iter().any(|h| {
+        h.1 == id
+            && h.2
+                .contains("Mayor Salvor Hardin located_in Chroniclevault")
+            && h.2
+                .contains(&format!("/relationships/located_in/{id}/{}", vault.id))
+    }));
+    let snapshot = u_forge_graph_view::build_snapshot(&reopened).unwrap();
+    assert_eq!(snapshot.edges.len(), 1);
+    let edge = &snapshot.edges[0];
+    assert_eq!(snapshot.nodes[edge.source_idx].id, id);
+    assert_eq!(snapshot.nodes[edge.target_idx].id, vault.id);
+    assert_eq!(snapshot.nodes[edge.target_idx].name, "Chroniclevault");
+}
+
+#[gpui::test]
+fn oath_id_picker_and_atomic_rejected_replacement_keep_draft(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(temp.path()).unwrap());
+    graph
+        .get_schema_manager()
+        .save_schema(&pairs::rules(temp.path(), "Bell", "one").unwrap())
+        .unwrap();
+    let add = |kind: &str| {
+        graph
+            .add_object(ObjectMetadata::new(kind.into(), kind.into()))
+            .unwrap()
+    };
+    let oath = add("Oath");
+    let bell = add("Bell");
+    let door = add("Door");
+    let (panel, cx) = open_panel(graph.clone(), oath, cx);
+    click(cx, "choose-binds");
+    assert!(cx.debug_bounds("candidate-1").is_none());
+    click(cx, "candidate-0");
+    panel.update(cx, |panel, cx| {
+        assert_eq!(panel.save_active_tab(cx).saved_ids, [oath]);
+        let tab = &mut panel.tabs[0];
+        tab.edited_edges[0].to = Some(door);
+        tab.edited_values
+            .insert("name".into(), json!("Uncommitted"));
+        tab.recompute_dirty();
+        assert!(panel.save_active_tab(cx).has_failures());
+        assert!(panel.tabs[0].dirty);
+        assert_eq!(panel.tabs[0].edited_edges[0].to, Some(door));
+        assert_eq!(graph.get_relationships(oath).unwrap()[0].to, bell);
+        assert_eq!(graph.get_object(oath).unwrap().unwrap().name, "Oath");
+        panel.tabs[0].edited_edges[0].to = Some(bell);
+        assert_eq!(panel.save_active_tab(cx).saved_ids, [oath]);
+    });
+}
+
 fn open_bound_service(
     cx: &mut TestAppContext,
 ) -> (TempDir, Entity<NodeEditorPanel>, &mut VisualTestContext) {
