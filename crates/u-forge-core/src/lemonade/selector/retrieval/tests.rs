@@ -66,6 +66,74 @@ fn fixture() -> (LemonadeServerCatalog, AppConfig) {
     (catalog, config)
 }
 
+/// Explicit, disposable two-slot fixture only. Never resolve the default host,
+/// provision missing weights, or modify the server limit.
+#[tokio::test]
+#[ignore = "requires an isolated cached CPU EmbedGemma + Vulkan Qwen loopback fixture"]
+async fn cached_qwen_hq_typed_smoke() -> anyhow::Result<()> {
+    use crate::{
+        ChunkType, ObjectBuilder, build_hq_embed_queue_with_connection, embed_all_chunks,
+        lemonade::{LemonadeConnection, ProviderFactory},
+        queue::InferenceQueueBuilder,
+    };
+    use std::sync::Arc;
+
+    let port: u16 = std::env::var("UFORGE_HQ_FIXTURE_PORT")?.parse()?;
+    let connection = Arc::new(LemonadeConnection::with_credentials(
+        &format!("http://127.0.0.1:{port}/v1"),
+        LemonadeOwnership::External,
+        None,
+        None,
+        Default::default(),
+    )?);
+    let catalog = LemonadeServerCatalog::discover_with_connection(connection.clone()).await?;
+    assert!(catalog.capacity_for("embedding") >= 2);
+    let mut config: AppConfig = toml::from_str(include_str!(
+        "../../../../../../defaults/config/u-forge.toml"
+    ))?;
+    config.embedding.high_quality_embedding = true;
+    config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Gpu;
+    config.models.default_gpu_runtime = GpuRuntimePreference::Vulkan;
+    let tmp = tempfile::tempdir()?;
+    let graph = KnowledgeGraph::new(tmp.path())?;
+    let node = ObjectBuilder::character("Hardin".into()).add_to_graph(&graph)?;
+    graph.add_text_chunk(node, "Seldon Vault".into(), ChunkType::UserNote)?;
+    let plan = RetrievalPlan::for_startup(&catalog, &config, &graph).unwrap();
+    let standard = plan.standard.as_ref().unwrap();
+    assert_eq!(standard.backend.as_deref(), Some("cpu"));
+    assert_eq!(plan.hq.as_ref().unwrap().backend.as_deref(), Some("vulkan"));
+    let built = ProviderFactory::build_with_connection(
+        standard,
+        Capability::Embedding,
+        connection.clone(),
+        1,
+        &[],
+    )
+    .await?;
+    let standard = InferenceQueueBuilder::new().with_provider(built).build();
+    let hq = build_hq_embed_queue_with_connection(&catalog, &config, connection)
+        .await
+        .unwrap();
+    for (target, queue, width) in [
+        (EmbeddingTarget::Standard, &standard, 768),
+        (EmbeddingTarget::HighQuality, &hq, 4096),
+    ] {
+        plan.confirm_embedding(&graph, target, queue.embedding_space())
+            .unwrap();
+        assert_eq!(embed_all_chunks(&graph, queue, target).await?.stored, 1);
+        assert_eq!(embed_all_chunks(&graph, queue, target).await?.total, 0);
+        let vector = queue.embed("where?").await?;
+        assert_eq!(vector.len(), width);
+        let space = queue.embedding_space().unwrap();
+        let hits = match target {
+            EmbeddingTarget::Standard => graph.search_chunks_semantic(space, &vector, 1)?,
+            EmbeddingTarget::HighQuality => graph.search_chunks_semantic_hq(space, &vector, 1)?,
+        };
+        assert_eq!(hits[0].2, "Seldon Vault");
+    }
+    Ok(())
+}
+
 #[test]
 fn gpu_hq_requires_exact_qwen_registration_and_space() {
     let tmp = tempfile::tempdir().unwrap();
