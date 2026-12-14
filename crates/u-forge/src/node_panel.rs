@@ -26,7 +26,7 @@ pub(crate) struct CreateNodeRequest(pub String);
 pub(crate) struct DeleteNodeRequest(pub ObjectId);
 
 #[derive(Clone)]
-struct TypeGroup {
+pub(crate) struct TypeGroup {
     type_name: String,
     entries: Vec<(String, ObjectId)>,
 }
@@ -93,15 +93,74 @@ impl NodePanel {
         }
     }
 
-    pub(crate) fn refresh_groups(&mut self, cx: &mut Context<Self>) {
-        self.groups = Self::build_groups(&self.snapshot.read());
+    /// A rename can reorder one group but cannot change its membership.
+    /// Preserve the list's scroll state and avoid rebuilding unrelated rows.
+    pub(crate) fn refresh_metadata(&mut self, ids: &HashSet<ObjectId>, cx: &mut Context<Self>) {
+        let snapshot = self.snapshot.read();
+        let cursor = self
+            .cursor_index
+            .and_then(|i| match self.visible_rows.get(i)? {
+                WorldRow::Item { node_id, .. } => Some(*node_id),
+                _ => None,
+            });
+        for &id in ids {
+            let index = snapshot.id_to_idx[&id];
+            let node = &snapshot.nodes[index];
+            let mut row = 0;
+            for group in &mut self.groups {
+                row += 1; // group header
+                let visible = !self.collapsed.contains(&group.type_name);
+                if group.type_name != node.object_type {
+                    if visible {
+                        row += group.entries.len();
+                    }
+                    continue;
+                }
+                let entries = &mut group.entries;
+                let Some(old) = entries.iter().position(|entry| entry.1 == id) else {
+                    break;
+                };
+                if entries[old].0 == node.name {
+                    break;
+                }
+                // Match build_groups' stable ordering even for equal names.
+                entries.remove(old);
+                let key = (node.name.to_lowercase(), index);
+                let new = entries.partition_point(|(name, other)| {
+                    (name.to_lowercase(), snapshot.id_to_idx[other]) < key
+                });
+                entries.insert(new, (node.name.clone(), id));
+                if visible {
+                    self.visible_rows.remove(row + old);
+                    self.visible_rows.insert(
+                        row + new,
+                        WorldRow::Item {
+                            name: node.name.clone(),
+                            node_id: id,
+                        },
+                    );
+                }
+                break;
+            }
+        }
+        if let Some(id) = cursor {
+            self.cursor_index = self
+                .visible_rows
+                .iter()
+                .position(|item| matches!(item, WorldRow::Item { node_id, .. } if *node_id == id));
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn refresh_groups(&mut self, groups: Vec<TypeGroup>, cx: &mut Context<Self>) {
+        self.groups = groups;
         self.collapsed
             .retain(|name| self.groups.iter().any(|group| group.type_name == *name));
         self.rebuild_visible_rows();
         cx.notify();
     }
 
-    fn build_groups(snapshot: &GraphSnapshot) -> Vec<TypeGroup> {
+    pub(crate) fn build_groups(snapshot: &GraphSnapshot) -> Vec<TypeGroup> {
         let mut by_type: BTreeMap<String, Vec<(String, ObjectId)>> = BTreeMap::new();
         for node in &snapshot.nodes {
             by_type
@@ -636,6 +695,45 @@ impl Render for NodePanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn rename_moves_only_the_item_and_preserves_cursor_and_collapsed_groups(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let graph = u_forge_core::KnowledgeGraph::new(dir.path()).unwrap();
+        let mut first = u_forge_core::ObjectMetadata::new("NPC".into(), "Alice".into());
+        let mut hidden = u_forge_core::ObjectMetadata::new("Location".into(), "Port".into());
+        graph.add_object(first.clone()).unwrap();
+        graph.add_object(hidden.clone()).unwrap();
+        graph
+            .add_object(u_forge_core::ObjectMetadata::new(
+                "NPC".into(),
+                "Bob".into(),
+            ))
+            .unwrap();
+        let snapshot = Arc::new(RwLock::new(
+            u_forge_graph_view::build_snapshot(&graph).unwrap(),
+        ));
+        let selection = cx.new(|_| SelectionModel::new(snapshot.clone()));
+        let panel = cx.new(|cx| NodePanel::new(snapshot.clone(), selection, cx));
+        panel.update(cx, |panel, cx| {
+            panel.toggle_group("Location");
+            panel.cursor_index = Some(2);
+            first.name = "Zoe".into();
+            hidden.name = "Harbor".into();
+            let ids = HashSet::from([first.id, hidden.id]);
+            graph.update_object(first.clone()).unwrap();
+            graph.update_object(hidden).unwrap();
+            assert!(snapshot.write().refresh_node_metadata(&graph, &ids).unwrap());
+            panel.refresh_metadata(&ids, cx);
+            assert_eq!(panel.cursor_index, Some(3));
+            assert!(matches!(&panel.visible_rows[3], WorldRow::Item { name, node_id } if name == "Zoe" && *node_id == first.id));
+            assert_eq!(panel.visible_rows.len(), 4);
+            panel.toggle_group("Location");
+            assert!(matches!(&panel.visible_rows[1], WorldRow::Item { name, .. } if name == "Harbor"));
+        });
+    }
 
     #[test]
     fn flattened_rows_preserve_group_and_item_order() {

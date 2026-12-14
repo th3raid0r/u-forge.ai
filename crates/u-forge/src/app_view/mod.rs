@@ -4,6 +4,7 @@ mod lemonade;
 pub(crate) use lemonade::enable_hq_device;
 mod render;
 mod schemas;
+mod snapshot;
 mod state;
 
 #[cfg(test)]
@@ -266,6 +267,7 @@ pub struct AppView {
     lemonade_signal: Option<tokio::task::AbortHandle>,
     /// Coalesces core mutation events into incremental graph refreshes.
     _graph_change_task: Option<gpui::Task<()>>,
+    snapshot_refresh: snapshot::SnapshotRefresh,
     /// Delivers Lemonade backend/model SSE progress independently of setup UI.
     _management_event_task: Option<gpui::Task<()>>,
     /// Targets with an active client-owned transfer, used by the exit guard.
@@ -1449,6 +1451,7 @@ impl AppView {
             _app_quit_sub: app_quit_sub,
             lemonade_signal: None,
             _graph_change_task: None,
+            snapshot_refresh: Default::default(),
             _management_event_task: None,
             active_management_operations: HashSet::new(),
             perf_enabled: false,
@@ -1511,16 +1514,7 @@ impl AppView {
                                 "Graph change receiver lagged"
                             );
                         }
-                        let recovered = view.refresh_graph_changes(batch, cx);
-                        if lagged_messages > 0 && recovered {
-                            view.state.graph_lag_recoveries =
-                                view.state.graph_lag_recoveries.saturating_add(1);
-                            tracing::info!(
-                                lagged_messages,
-                                recoveries = view.state.graph_lag_recoveries,
-                                "Graph event lag recovered by full snapshot refresh"
-                            );
-                        }
+                        view.refresh_graph_changes(batch, cx);
                     })
                     .is_err()
                 {
@@ -1579,74 +1573,6 @@ impl AppView {
         view
     }
 
-    fn refresh_graph_changes(&mut self, batch: GraphChangeBatch, cx: &mut Context<Self>) -> bool {
-        if let Some(ids) = batch.metadata_ids
-            && !self.state.snapshot_needs_rebuild
-        {
-            let result = self
-                .state
-                .snapshot
-                .write()
-                .refresh_node_metadata(&self.state.graph, &ids);
-            match result {
-                Ok(true) => {
-                    self.notify_snapshot_changed(cx);
-                    return true;
-                }
-                Ok(false) => {}
-                Err(error) => {
-                    tracing::warn!(%error, "Metadata refresh failed; rebuilding snapshot")
-                }
-            }
-        }
-        self.refresh_snapshot(cx)
-    }
-
-    /// Rebuild from storage without relying on a potentially stale snapshot.
-    pub(crate) fn refresh_snapshot(&mut self, cx: &mut Context<Self>) -> bool {
-        let snapshot_start = std::time::Instant::now();
-        match u_forge_graph_view::build_snapshot(&self.state.graph) {
-            Ok(mut snap) => {
-                let duration_ms = snapshot_start.elapsed().as_millis() as u64;
-                tracing::info!(
-                    nodes = snap.nodes.len(),
-                    edges = snap.edges.len(),
-                    duration_ms,
-                    "Graph snapshot refreshed"
-                );
-                let selected_still_exists = self
-                    .selection
-                    .read(cx)
-                    .selected_node_id
-                    .is_none_or(|selected| snap.nodes.iter().any(|node| node.id == selected));
-                self.graph_canvas.update(cx, |canvas, _cx| {
-                    canvas.reconcile_snapshot_refresh(&mut snap)
-                });
-                *self.state.snapshot.write() = snap;
-                self.state.snapshot_needs_rebuild = false;
-                if !selected_still_exists {
-                    self.selection
-                        .update(cx, |selection, cx| selection.clear(cx));
-                }
-                self.notify_snapshot_changed(cx);
-                true
-            }
-            Err(e) => {
-                // A later metadata-only batch cannot recover from a missed
-                // structural change if this rebuild failed.
-                self.state.snapshot_needs_rebuild = true;
-                eprintln!("Failed to rebuild snapshot: {e}");
-                false
-            }
-        }
-    }
-
-    fn notify_snapshot_changed(&mut self, cx: &mut Context<Self>) {
-        self.node_panel
-            .update(cx, |panel, cx| panel.refresh_groups(cx));
-        cx.notify();
-    }
-
     pub(crate) fn do_clear_data(&mut self, cx: &mut Context<Self>) {
         match self.state.graph.clear_data() {
             Ok(()) => {
@@ -1655,7 +1581,7 @@ impl AppView {
                 }
                 self.keyword_status = None;
                 self.state.data_status = Some("Data cleared.".to_string());
-                self.refresh_snapshot(cx);
+                cx.notify();
             }
             Err(e) => {
                 self.state.data_status = Some(format!("Clear failed: {e}"));
@@ -1922,14 +1848,8 @@ impl AppView {
                             skipped_edges,
                             diagnostics
                         ));
-                        let snapshot_start = std::time::Instant::now();
-                        view.refresh_snapshot(cx);
-                        tracing::info!(
-                            ui_action = "import_data",
-                            phase = "snapshot_finished",
-                            duration_ms = snapshot_start.elapsed().as_millis() as u64,
-                            "UI action phase finished"
-                        );
+                        // Committed import mutations flow through the graph subscriber.
+                        cx.notify();
                         // Trigger embedding after successful import.
                         view.run_embedding_plan(true, cx);
                     }
@@ -2084,7 +2004,6 @@ impl AppView {
                             .update(cx, |panel, _cx| panel.set_schema_loaded(true));
                         view.world_setup = None;
                         view._world_setup_subs.clear();
-                        view.refresh_snapshot(cx);
                         view.state.data_status = Some(match stats {
                             Ok(Some(stats)) => format!(
                                 "World created: {} items, {} relationships",
@@ -2367,7 +2286,6 @@ impl AppView {
                     self.selection
                         .update(cx, |selection, cx| selection.clear(cx));
                 }
-                self.refresh_snapshot(cx);
                 self.publish_saved_search(cx);
             }
             Err(e) => {
