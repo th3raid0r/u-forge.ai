@@ -430,6 +430,12 @@ async fn superseded_unload_drains_without_loading_or_unloading_twice() {
 #[tokio::test]
 async fn stopped_backpressured_direct_stream_discards_until_terminal() {
     let _serial = SHARED_OWNER_TEST.lock().await;
+    for superseded in [false, true] {
+        interrupt_backpressured_stream(superseded).await;
+    }
+}
+
+async fn interrupt_backpressured_stream(superseded: bool) {
     timeout(WAIT, async {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let chat = provider(&listener);
@@ -445,11 +451,19 @@ async fn stopped_backpressured_direct_stream_discards_until_terminal() {
         while run.events.len() < 64 {
             tokio::task::yield_now().await;
         }
-        run.cancellation.cancel();
-        assert!(matches!(
-            run.completion.await,
-            Err(ChatRunError::Interrupted(InferenceError::Cancelled))
-        ));
+        if superseded {
+            run.cancellation.supersede();
+            assert!(matches!(
+                run.completion.await,
+                Err(ChatRunError::Interrupted(InferenceError::Superseded))
+            ));
+        } else {
+            run.cancellation.cancel();
+            assert!(matches!(
+                run.completion.await,
+                Err(ChatRunError::Interrupted(InferenceError::Cancelled))
+            ));
+        }
         let token = CancellationToken::new();
         let waiter = serving.owner().admit_exclusive(serving.claim(), &token);
         tokio::pin!(waiter);
@@ -540,6 +554,10 @@ async fn ordinary_terminal_accepts_one_split_proxy_duplicate_but_no_late_tool_da
     const FIRST: &[u8] = b"data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\ndata: [DO";
     for (tail, valid) in [
         ("NE]\n\ndata: [DONE]\n\n", true),
+        ("NE]\n\ndata: [DONE]\n", false),
+        ("NE]\n\ndata: [DONE]\r\n\r\n", false),
+        ("NE]\n\n: keepalive\n\n", false),
+        ("NE]\n\ndata: [DONE]\n\ndata: partial", false),
         ("NE]\n\ndata: [DONE]\n\ndata: [DONE]\n\n", false),
         (
             "NE]\n\ndata: {\"choices\":[{\"delta\":{\"tool_calls\":[]}}]}\n\n",

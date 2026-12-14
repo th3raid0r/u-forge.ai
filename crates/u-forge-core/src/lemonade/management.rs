@@ -5,14 +5,14 @@ mod route_contract;
 
 use std::sync::Arc;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use futures::StreamExt;
 use serde::Serialize;
 use tokio::sync::mpsc;
 
 use super::{
     BackendState, CatalogModel, InstalledBackend, LemonadeConnection, LemonadeHttpClient,
-    LemonadeOwnership, LemonadeServerCatalog,
+    LemonadeOwnership, LemonadeServerCatalog, sse,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -542,80 +542,62 @@ fn management_event_stream(
         message: Some("Starting…".to_string()),
     }));
     tokio::spawn(async move {
-        let mut bytes = response.bytes_stream();
-        let mut buffer = Vec::new();
-        let mut terminal = false;
-        while let Some(chunk) = bytes.next().await {
-            let chunk = match chunk {
-                Ok(chunk) => chunk,
-                Err(error) => {
-                    let _ = tx.send(Err(anyhow!("management SSE transport failed: {error}")));
-                    return;
-                }
-            };
-            buffer.extend_from_slice(&chunk);
-            while let Some(end) = find_sse_boundary(&buffer) {
-                let frame = buffer.drain(..end).collect::<Vec<_>>();
-                let boundary_len = if buffer.starts_with(b"\r\n\r\n") {
-                    4
-                } else {
-                    2
-                };
-                buffer.drain(..boundary_len);
-                match decode_management_event(&frame, operation, &target) {
-                    Ok(Some(event)) => {
-                        terminal |= event.is_terminal();
-                        if tx.send(Ok(event)).is_err() || terminal {
-                            return;
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(error) => {
-                        let _ = tx.send(Err(error));
-                        return;
-                    }
-                }
-            }
-        }
-        if !terminal {
-            let _ = tx.send(Err(anyhow!("management SSE ended before a terminal event")));
+        if let Err(error) = read_progress(response.bytes_stream(), operation, &target, &tx).await {
+            let _ = tx.send(Err(error));
         }
     });
     rx
 }
 
-fn find_sse_boundary(bytes: &[u8]) -> Option<usize> {
-    bytes
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .or_else(|| bytes.windows(2).position(|window| window == b"\n\n"))
+async fn read_progress<B: AsRef<[u8]>>(
+    mut bytes: impl futures::Stream<Item = Result<B, reqwest::Error>> + Unpin,
+    operation: ManagementOperationKind,
+    target: &str,
+    tx: &mpsc::UnboundedSender<Result<ManagementProgressEvent>>,
+) -> Result<()> {
+    let mut blocks = sse::Blocks::default();
+    loop {
+        let chunk = tokio::select! {
+            _ = tx.closed() => return Ok(()),
+            chunk = bytes.next() => chunk,
+        };
+        let Some(chunk) = chunk else {
+            blocks.finish()?;
+            return Err(anyhow!("management SSE ended before a terminal event"));
+        };
+        let chunk = chunk.context("management SSE transport failed")?;
+        let mut input = chunk.as_ref();
+        while let Some(block) = blocks.next(&mut input)? {
+            if let Some(event) = decode_management_event(&block, operation, target).await? {
+                let terminal = event.is_terminal();
+                if tx.send(Ok(event)).is_err() || terminal {
+                    return Ok(());
+                }
+            }
+        }
+    }
 }
 
-fn decode_management_event(
-    frame: &[u8],
+async fn decode_management_event(
+    block: &[u8],
     operation: ManagementOperationKind,
     target: &str,
 ) -> Result<Option<ManagementProgressEvent>> {
-    let text = std::str::from_utf8(frame)?;
-    let mut event_name = None;
-    let mut data = Vec::new();
-    for line in text.lines() {
-        let line = line.trim_end_matches('\r');
-        if line.starts_with(':') || line.is_empty() {
-            continue;
-        }
-        if let Some(value) = line.strip_prefix("event:") {
-            event_name = Some(value.trim());
-        } else if let Some(value) = line.strip_prefix("data:") {
-            data.push(value.trim_start());
-        }
-    }
-    if data.is_empty() {
+    // SSE allows a bare field name as an empty value. It must not turn a
+    // missing management payload into a successful terminal.
+    let Some(event) = sse::decode(block, |line| {
+        !matches!(line.trim_start_matches('\u{feff}'), "data" | "event")
+    })
+    .await?
+    else {
         return Ok(None);
-    }
-    let payload_text = data.join("\n");
+    };
+    let Some(payload_text) = event.data else {
+        return Ok(None);
+    };
+    let event_name = event.event.as_deref().map(str::trim);
     let payload = serde_json::from_str::<serde_json::Value>(&payload_text)
-        .unwrap_or_else(|_| serde_json::Value::String(payload_text.clone()));
+        .unwrap_or(serde_json::Value::String(payload_text));
     let normalized_name = event_name.unwrap_or("progress").to_ascii_lowercase();
     let failed = |s| {
         matches!(
@@ -1036,13 +1018,13 @@ mod tests {
         );
     }
 
-    #[test]
-    fn management_sse_normalizes_progress_and_terminal_events() {
+    #[tokio::test]
+    async fn management_sse_normalizes_progress_and_terminal_events() {
         let progress = decode_management_event(
-            b"event: progress\ndata: {\"downloaded_bytes\":25,\"total_bytes\":100,\"message\":\"pulling\"}",
+            b"event: progress\ndata: {\"downloaded_bytes\":25,\"total_bytes\":100,\"message\":\"pulling\"}\n\n",
             ManagementOperationKind::ModelPull,
             "test-model",
-        )
+        ).await
         .unwrap()
         .unwrap();
         assert_eq!(progress.kind, ManagementEventKind::Progress);
@@ -1051,10 +1033,11 @@ mod tests {
         assert!(!progress.is_terminal());
 
         let complete = decode_management_event(
-            b"event: complete\r\ndata: {\"status\":\"ready\"}",
+            b"event: complete\r\ndata: {\"status\":\"ready\"}\r\n\r\n",
             ManagementOperationKind::BackendInstall,
             "llamacpp:cpu",
         )
+        .await
         .unwrap()
         .unwrap();
         assert_eq!(complete.kind, ManagementEventKind::Complete);
@@ -1062,22 +1045,65 @@ mod tests {
         assert!(complete.is_terminal());
     }
 
-    #[test]
-    fn management_sse_accepts_multiline_data_and_keepalives() {
+    #[tokio::test]
+    async fn management_sse_accepts_multiline_data_and_keepalives() {
         assert!(
-            decode_management_event(b": keepalive", ManagementOperationKind::ModelPull, "model",)
-                .unwrap()
-                .is_none()
+            decode_management_event(
+                b": keepalive\n\n",
+                ManagementOperationKind::ModelPull,
+                "model",
+            )
+            .await
+            .unwrap()
+            .is_none()
         );
         let failed = decode_management_event(
-            b"event: error\ndata: download\ndata: interrupted",
+            b"event: error\ndata: download\ndata: interrupted\n\n",
             ManagementOperationKind::ModelPull,
             "model",
         )
+        .await
         .unwrap()
         .unwrap();
         assert_eq!(failed.kind, ManagementEventKind::Failed);
         assert_eq!(failed.message.as_deref(), Some("download\ninterrupted"));
+    }
+
+    #[tokio::test]
+    async fn closing_progress_drops_a_stalled_observation() {
+        let (tx, rx) = mpsc::unbounded_channel();
+        drop(rx);
+        let bytes = futures::stream::pending::<Result<&[u8], reqwest::Error>>();
+        let observe = read_progress(bytes, ManagementOperationKind::ModelPull, "model", &tx);
+        assert!(matches!(
+            futures::poll!(Box::pin(observe)),
+            std::task::Poll::Ready(Ok(()))
+        ));
+    }
+
+    #[tokio::test]
+    async fn management_progress_requires_an_explicit_complete_block() {
+        for (tail, valid) in [
+            ("", false),
+            ("event: complete\ndata: {}\n", false),
+            ("event: complete\ndata\n\n", false),
+            ("event: complete\r\ndata: {}\r\n\r\n", true),
+        ] {
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let wire = format!("data: {{\"status\":\"ready\",\"percent\":100}}\n\n{tail}");
+            let bytes = futures::stream::iter([Ok(wire.as_bytes())]);
+            let result =
+                read_progress(bytes, ManagementOperationKind::ModelPull, "model", &tx).await;
+            assert_eq!(result.is_ok(), valid);
+            assert!(!rx.try_recv().unwrap().unwrap().is_terminal());
+            if valid {
+                assert_eq!(
+                    rx.try_recv().unwrap().unwrap().kind,
+                    ManagementEventKind::Complete
+                );
+            }
+            assert!(rx.try_recv().is_err());
+        }
     }
 
     #[tokio::test]

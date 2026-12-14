@@ -161,50 +161,26 @@ impl GraphAgent {
     /// `frequency_penalty`, `top_p`, `seed`, etc. end up as top-level fields
     /// in the OpenAI-compatible `/chat/completions` request.
     pub(crate) fn build_additional_params(params: &AgentParams) -> Option<serde_json::Value> {
-        let mut map = serde_json::Map::new();
-        if let Some(v) = params.top_p {
-            map.insert("top_p".into(), serde_json::json!(v));
-        }
-        if let Some(v) = params.top_k {
-            map.insert("top_k".into(), serde_json::json!(v));
-        }
-        if let Some(v) = params.min_p {
-            map.insert("min_p".into(), serde_json::json!(v));
-        }
-        if let Some(v) = params.frequency_penalty {
-            map.insert("frequency_penalty".into(), serde_json::json!(v));
-        }
-        if let Some(v) = params.presence_penalty {
-            map.insert("presence_penalty".into(), serde_json::json!(v));
-        }
-        if let Some(v) = params.repetition_penalty {
-            map.insert("repeat_penalty".into(), serde_json::json!(v));
-        }
-        if let Some(v) = params.seed {
-            map.insert("seed".into(), serde_json::json!(v));
-        }
-        if let Some(ref v) = params.stop {
-            map.insert("stop".into(), serde_json::json!(v));
-        }
-        if map.is_empty() {
-            None
-        } else {
-            Some(serde_json::Value::Object(map))
-        }
+        let value =
+            Self::build_request_additional_params(params, u_forge_core::ReasoningPolicy::Default);
+        (value != serde_json::json!({})).then_some(value)
     }
 
     pub(crate) fn build_request_additional_params(
         params: &AgentParams,
         reasoning: u_forge_core::ReasoningPolicy,
     ) -> serde_json::Value {
-        let mut value = Self::build_additional_params(params)
-            .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
-        if let (serde_json::Value::Object(values), Some(enabled)) =
-            (&mut value, reasoning.request_hint())
-        {
-            values.insert("enable_thinking".into(), serde_json::json!(enabled));
-        }
-        value
+        serde_json::json!(u_forge_core::lemonade::chat::ChatSampling {
+            top_p: params.top_p,
+            top_k: params.top_k,
+            min_p: params.min_p,
+            frequency_penalty: params.frequency_penalty,
+            presence_penalty: params.presence_penalty,
+            repetition_penalty: params.repetition_penalty,
+            seed: params.seed,
+            stop: params.stop.as_deref(),
+            enable_thinking: reasoning.request_hint(),
+        })
     }
 
     pub(crate) fn prepare_budget(
