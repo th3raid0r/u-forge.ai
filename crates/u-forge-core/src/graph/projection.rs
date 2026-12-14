@@ -152,6 +152,11 @@ impl crate::KnowledgeGraph {
         self.storage.project_pending_chunks(token)
     }
 
+    /// Whether a committed edit still needs offline lexical publication.
+    pub fn search_pending(&self) -> Result<bool> {
+        Ok(!self.storage.pending_page("", 1)?.is_empty())
+    }
+
     /// After Save, publish small edits inline. Some contains the refreshed
     /// objects as optional semantic priority hints. None means committed but
     /// pending: run refresh_search off the foreground thread. An error here

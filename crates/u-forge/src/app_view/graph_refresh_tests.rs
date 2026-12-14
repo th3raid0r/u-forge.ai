@@ -231,6 +231,11 @@ fn editor_save_refreshes_metadata_once_through_the_subscriber(cx: &mut TestAppCo
                 tab.dirty = true;
             });
             view.do_save_editor(false, cx);
+            // Before the debounced subscriber runs and without a provider.
+            let hits = fixture.graph.search_chunks_fts("Renamed", 5).unwrap();
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].1, node.id);
+            assert_eq!(view.keyword_status, Some("Saved · keyword search current"));
         });
         flush_debounce(cx);
     });
@@ -343,4 +348,54 @@ fn graph_refresh_rebuilds_for_unknown_ids_and_type_changes(cx: &mut TestAppConte
         }
     );
     cx.read(|cx| assert_matches_fresh(&view.read(cx).state.snapshot.read(), &fixture.graph));
+}
+
+#[gpui::test]
+fn details_fanout_is_committed_but_pending_before_background_projection(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let hub = fixture.add_node(1);
+    for i in 1..=16 {
+        let from = fixture.add_node(i * 2);
+        fixture
+            .graph
+            .connect_objects_str(from.id, hub.id, "guards")
+            .unwrap();
+    }
+    fixture
+        .graph
+        .refresh_search(&CancellationToken::new())
+        .unwrap();
+    let view = fixture.start(build_snapshot(&fixture.graph).unwrap(), cx);
+    view.update(cx, |view, cx| {
+        view.node_editor.update(cx, |editor, cx| {
+            editor.open_or_focus_tab(hub.id, cx);
+            let tab = &mut editor.tabs[editor.active_tab.unwrap()];
+            tab.edited_values.insert("name".into(), json!("Summergate"));
+            tab.dirty = true;
+        });
+        view.do_save_editor(false, cx);
+        assert_eq!(
+            fixture.graph.get_object(hub.id).unwrap().unwrap().name,
+            "Summergate"
+        );
+        assert_eq!(
+            view.keyword_status,
+            Some("Saved · keyword indexing pending")
+        );
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        fixture
+            .graph
+            .search_chunks_fts("Summergate", 20)
+            .unwrap()
+            .len(),
+        17
+    );
+    cx.read(|cx| {
+        assert_eq!(
+            view.read(cx).keyword_status,
+            Some("Saved · keyword search current")
+        )
+    });
 }

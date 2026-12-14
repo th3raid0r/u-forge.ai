@@ -293,6 +293,12 @@ pub fn prepare_app(config: &AppConfig, timeline: &StartupTimeline) -> Result<Pre
         let _phase = timeline.phase("knowledge_graph_open");
         Arc::new(KnowledgeGraph::with_storage_config(&config.storage)?)
     };
+    // Opening a checkpoint for inspection must not acknowledge tickets.
+    // Replay only at workspace startup, after schema validation and before
+    // any optional model discovery. A failed projection is safe to retry.
+    if let Err(error) = graph.refresh_search(&u_forge_core::queue::CancellationToken::new()) {
+        tracing::warn!(%error, "Keyword indexing pending at startup");
+    }
     let snapshot = {
         let _phase = timeline.phase("graph_snapshot_build");
         build_snapshot(&graph)?
