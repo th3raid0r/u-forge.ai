@@ -1,0 +1,165 @@
+//! Pre-dispatch inventory gate. Only an unsent turn, unsubmitted query or
+//! pending indexing intent can wait here; never retry a provider call.
+use super::*;
+
+type Registration = (String, String, String, Option<String>);
+
+#[derive(Clone, PartialEq)]
+pub(in crate::app_view) struct Routes {
+    chat: Option<ChatProfile>,
+    retrieval: [Option<Registration>; 3],
+}
+
+impl Routes {
+    pub(super) fn chat_changed(&self, chat: &LemonadeChatActivation) -> bool {
+        self.chat.is_some() && self.chat != chat.profile
+    }
+
+    pub(super) fn retain_active(&mut self, standard: bool, hq: bool, rerank: bool) {
+        for (route, active) in self.retrieval.iter_mut().zip([standard, hq, rerank]) {
+            if !active {
+                *route = None;
+            }
+        }
+    }
+
+    pub(super) fn new(chat: &LemonadeChatActivation, plan: &RetrievalPlan) -> Self {
+        Self {
+            chat: chat.profile.clone(),
+            retrieval: [&plan.standard, &plan.hq, &plan.rerank].map(|route| {
+                route.as_ref().ok().map(|m| {
+                    (
+                        m.model_id.clone(),
+                        m.recipe.clone(),
+                        m.checkpoint.clone(),
+                        m.backend.clone(),
+                    )
+                })
+            }),
+        }
+    }
+}
+
+impl AppView {
+    pub(in crate::app_view) fn check_demand(
+        &mut self,
+        sweep: Option<bool>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(connection) = self
+            .state
+            .lemonade_connection
+            .clone()
+            .filter(|c| c.ownership() == LemonadeOwnership::Embedded)
+        else {
+            return false;
+        };
+        if self.uses_cpu_routing() || self.profile_pending {
+            return false;
+        }
+        if let Some(sweep) = sweep {
+            self.pending_sweep = Some(self.pending_sweep.unwrap_or(false) || sweep);
+        }
+        if matches!(
+            self.lemonade_init_state,
+            LemonadeInitState::Discovering | LemonadeInitState::CapabilitiesLoading
+        ) {
+            return true;
+        }
+        self.lemonade_init_state = LemonadeInitState::CapabilitiesLoading;
+        let demand = self.demand(connection.clone());
+        let token = demand.cancellation.clone();
+        let previous = self.active_routes.clone();
+        let config = self.state.app_config.clone();
+        let rt = self.state.tokio_rt.clone();
+        let graph = self.state.graph.clone();
+        let startup = self.startup.clone();
+        cx.spawn(async move |this, cx| {
+            let guard = token.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    rt.block_on(async move {
+                        let inventory = demand.reconcile(&config).await?;
+                        let chat = prepare_lemonade_chat(connection, &inventory.catalog, &config);
+                        let plan = RetrievalPlan::for_startup(&inventory.catalog, &config, &graph);
+                        let routes = plan.as_ref().map(|plan| Routes::new(&chat, plan));
+                        let activation = if guard.is_cancelled()
+                            || (!inventory.changed && routes == previous && previous.is_some())
+                        {
+                            None
+                        } else {
+                            Some(
+                                activate_lemonade_capabilities(
+                                    chat,
+                                    inventory.catalog.clone(),
+                                    config,
+                                    &graph,
+                                    startup,
+                                )
+                                .await?,
+                            )
+                        };
+                        Ok::<_, anyhow::Error>((inventory, activation))
+                    })
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                if token.is_cancelled() || view.profile_pending {
+                    view.lemonade_init_state = LemonadeInitState::Offline;
+                    view.advance_live_profile(cx);
+                    return;
+                }
+                view.lemonade_init_state = LemonadeInitState::Ready;
+                match result {
+                    Ok((inventory, activation)) => {
+                        let observed = inventory.catalog.topology().snapshot_started_at();
+                        let current = view.publish_inventory(inventory, cx);
+                        if observed != current.topology().snapshot_started_at() {
+                            view.fail_demand(
+                                "Inventory changed. Check Backend Settings and retry.",
+                                cx,
+                            );
+                        } else if let Some(activation) = activation {
+                            view.apply_lemonade_activation(activation, cx);
+                        } else {
+                            view.resume_demand(cx);
+                        }
+                    }
+                    Err(_) => view
+                        .fail_demand("Model check failed. Check Backend Settings and retry.", cx),
+                }
+            })
+            .ok();
+        })
+        .detach();
+        true
+    }
+
+    fn fail_demand(&mut self, reason: &str, cx: &mut Context<Self>) {
+        self.lemonade_init_state = LemonadeInitState::Degraded;
+        self.active_routes = None;
+        self.pending_sweep = None;
+        self.state.embedding_status = Some(reason.into());
+        self.chat_panel.update(cx, |panel, cx| {
+            panel.cancel_pending_demand(cx);
+            panel.set_connect_failed(reason);
+            cx.notify();
+        });
+        self.search_panel.update(cx, |panel, cx| {
+            panel.set_queues(None, None);
+            panel.resume_pending_search(cx);
+        });
+        cx.notify();
+    }
+
+    pub(super) fn resume_demand(&mut self, cx: &mut Context<Self>) {
+        self.chat_panel
+            .update(cx, |panel, cx| panel.finish_capability_initialization(cx));
+        self.search_panel
+            .update(cx, |panel, cx| panel.resume_pending_search(cx));
+        if let Some(sweep) = self.pending_sweep.take() {
+            self.dispatch_embedding_plan(sweep, cx);
+        }
+    }
+}

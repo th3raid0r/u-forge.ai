@@ -135,10 +135,12 @@ chat and tools, indexing, search and reranking:
 Choose a model directly to pin it to its displayed device. **Auto** clears
 the GPU pin but keeps CPU and NPU pins. Changing mode does not clear pins.
 Compare the current session with the saved choice and selection preview.
-**Refresh choices** checks the catalog without installing or switching models.
+**Refresh** checks chat choices without installing or switching models.
 
-Open **Service, engines & downloads…** to recheck prerequisites and explicitly
-install or download missing components. External changes require confirmation.
+Use the download arrow beside a muted model to cache it without selecting,
+saving or activating it. A check means downloaded, not necessarily runnable.
+**Recheck** refreshes service inventory and jobs. Install missing engines
+inline under **Engines**. External changes require confirmation.
 Under **Show expert settings**, choose Vendor or Vulkan, device limits and
 other advanced constraints. The separate **Settings** tab manages appearance,
 paths, search results and Assistant behavior. Each tab saves its own edits.

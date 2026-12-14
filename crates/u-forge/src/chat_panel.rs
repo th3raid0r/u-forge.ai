@@ -38,6 +38,9 @@ use run::{ChatRunEvent, ChatRunReducer, ChatRunTerminal};
 // ── Events ────────────────────────────────────────────────────────────────────
 
 pub(crate) struct ConnectRequested;
+
+pub(crate) struct ChatDemand;
+impl EventEmitter<ChatDemand> for ChatPanel {}
 impl EventEmitter<ConnectRequested> for ChatPanel {}
 pub(crate) struct ToggleAssistantZoomRequested;
 impl EventEmitter<ToggleAssistantZoomRequested> for ChatPanel {}
@@ -150,6 +153,7 @@ pub(crate) struct ChatPanel {
     /// True while a do_init_lemonade call is in flight (after ConnectRequested emitted).
     connecting: bool,
     profile_pending: bool,
+    pub(crate) managed_demand: bool,
     /// Brief error string shown under the button when the last connect attempt failed.
     connect_error: Option<String>,
     /// Rig agent with graph search tools (None until Lemonade + graph are wired up).
@@ -398,6 +402,7 @@ impl ChatPanel {
             profile_reload_task: None,
             connecting: false,
             profile_pending: false,
+            managed_demand: false,
             connect_error: None,
             agent: None,
             capabilities_loading: false,
@@ -658,6 +663,12 @@ impl ChatPanel {
         }
     }
 
+    pub(crate) fn cancel_pending_demand(&mut self, cx: &mut Context<Self>) {
+        if self.managed_demand && self.queued_send.is_some() {
+            self.stop_stream(cx);
+        }
+    }
+
     pub(crate) fn begin_capability_initialization(&mut self) {
         self.capabilities_loading = !self.cpu_only;
     }
@@ -857,7 +868,7 @@ impl ChatPanel {
         {
             return;
         }
-        if !self.has_provider() {
+        if !self.has_provider() && !self.managed_demand {
             if !self.cpu_only {
                 cx.emit(ConnectRequested);
             }
@@ -918,7 +929,10 @@ impl ChatPanel {
         self.streaming = true;
         cx.notify();
 
-        if self.capabilities_loading {
+        if self.capabilities_loading || self.managed_demand {
+            if self.managed_demand && !self.capabilities_loading {
+                cx.emit(ChatDemand);
+            }
             self.queued_send = Some(QueuedSend {
                 text,
                 history,
@@ -1109,6 +1123,10 @@ mod tests {
     use super::*;
 
     impl ChatPanel {
+        pub(crate) fn test_completion(&self) -> Option<ChatRunCompletion> {
+            self.stream_completion.clone()
+        }
+
         pub(crate) fn queue_startup_turn(&mut self, cx: &mut Context<Self>) {
             self.input_field
                 .update(cx, |field, cx| field.set_content("Hello", cx));

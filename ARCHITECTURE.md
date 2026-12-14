@@ -203,8 +203,11 @@ and stored identity before choosing at most one standard probe. Only a
 compatible attested standard queue can be followed by HQ. The ordinary
 desktop uses these queues for indexing, search and Assistant tools. Setup
 does not require downloads for deferred routes. The Backend Settings tab
-owns profile and service controls; its Setup page projects the backend draft
-and emits edits and explicit management intents. Application Settings shares
+owns profile and service controls. Its model rows separate draft selection
+from cache management: only the selection target edits a profile. The sibling
+download control requests an exact registration via the root management
+session, without saving or activating a profile. A check represents refreshed
+disk inventory, not serving readiness. Application Settings shares
 the editor with separate dirty state. Each Save rebases just that tab on the
 latest saved configuration. Ordinary profile changes close new send and
 bulk admission, retire cloned searches, then await the accepted turn, plan
@@ -247,8 +250,12 @@ startup prefer `Qwen4-35B-A3B-Gufo`, which needs both a supported AMD GPU
 and an XDNA NPU (not FLM), then `gemma-4-E4B-it-Loom` on eligible AMD GPUs. Both consult device
 availability/family, the exact backend state and the chat catalog. Setup may
 offer an installable choice; startup only activates an installed engine with
-downloaded weights. Setup provisions the displayed choice only on request;
-accepting an automatic choice does not pin it. Only choosing a model in the
+downloaded weights. On the app-owned runtime, startup, live profile changes
+and demand reconcile missing configured weights through the same serialized
+management session as explicit downloads. Discovery after a pull, not a
+successful progress event, determines whether activation can proceed. External
+servers still require explicit confirmation. Automatic acquisition never pins
+a model or downloads the entire candidate list. Only choosing a model in the
 picker sets a pin. If a saved pin disappears, Setup waits for rediscovery or
 explicit replacement rather than provisioning a substitute. CPU and NPU
 Setup profiles cannot select chat recipes that require a GPU. If an existing pin conflicts
