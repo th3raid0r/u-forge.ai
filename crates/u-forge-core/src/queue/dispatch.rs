@@ -1906,43 +1906,16 @@ mod tests {
     async fn test_queue_embed_via_provider_factory() {
         let url = require_integration_url!();
 
-        let catalog = crate::lemonade::LemonadeServerCatalog::discover(&url)
-            .await
-            .unwrap();
-        let cfg = crate::config::AppConfig::default();
-        let selector = crate::lemonade::ModelSelector::new(&catalog, &cfg.models, &cfg.embedding);
-        let embed_sel = selector
-            .select_embedding_models()
-            .into_iter()
-            .next()
-            .expect("No embedding model found in catalog");
-        let already_loaded: Vec<String> = catalog
-            .loaded
-            .iter()
-            .map(|m| m.model_name.clone())
-            .collect();
-        let built = crate::lemonade::ProviderFactory::build(
-            &embed_sel,
-            crate::lemonade::Capability::Embedding,
-            &url,
-            100,
-            &already_loaded,
-        )
-        .await
-        .expect("Failed to build embedding provider");
-
-        let queue = InferenceQueueBuilder::new().with_provider(built).build();
-
-        let vec = queue
-            .embed("The foundation stood for a thousand years")
-            .await;
-        assert!(vec.is_ok(), "embed() failed: {:?}", vec.err());
-        let vec = vec.unwrap();
-        assert!(!vec.is_empty(), "Expected non-empty embedding");
-        assert!(
-            vec.iter().all(|&x: &f32| x.is_finite()),
-            "Embedding contains non-finite values"
-        );
+        let connection = Arc::new(crate::lemonade::LemonadeConnection::external(&url).unwrap());
+        let catalog =
+            crate::lemonade::LemonadeServerCatalog::discover_with_connection(connection.clone())
+                .await
+                .unwrap();
+        let Some(selected) = crate::test_helpers::queue_embedding_model(&catalog) else {
+            eprintln!("SKIP: no downloaded embedding model enabled by default");
+            return;
+        };
+        crate::test_helpers::exercise_embedding_queue(connection, &selected).await;
     }
 
     async fn build_live_speech_queue(
