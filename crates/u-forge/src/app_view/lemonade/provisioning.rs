@@ -54,20 +54,8 @@ impl SetupSession {
     // a matching, stopped job; Remove against a running job would cancel it.
     async fn prepare_job(&self, id: &str, retry: bool) -> Result<()> {
         let jobs = self.manager.downloads().await?;
-        let entries = jobs
-            .as_array()
-            .or_else(|| jobs["downloads"].as_array())
-            .or_else(|| jobs["jobs"].as_array())
-            .ok_or_else(|| {
-                anyhow!("Unrecognized Lemonade downloads response; recheck before starting {id}")
-            })?;
-        let job = entries.iter().find(|job| {
-            job["id"]
-                .as_str()
-                .or(job["job_id"].as_str())
-                .or(job["download_id"].as_str())
-                == Some(id)
-        });
+        let jobs = crate::setup_panel::parse_download_jobs(&jobs)?;
+        let job = jobs.iter().find(|job| job.id == id);
         let Some(job) = job else {
             ensure!(
                 !retry,
@@ -80,11 +68,7 @@ impl SetupSession {
             "Job {id} already exists; recheck its status or retry it from Downloads"
         );
         ensure!(
-            job["running"].as_bool() == Some(false)
-                && matches!(
-                    job["status"].as_str(),
-                    Some("error" | "failed" | "paused" | "cancelled")
-                ),
+            job.retryable(),
             "Job {id} is not stopped and retryable; recheck Downloads"
         );
         let removed = self

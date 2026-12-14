@@ -272,8 +272,9 @@ impl ChatChoice {
 }
 
 #[derive(Debug, Clone)]
-struct DownloadJob {
-    id: String,
+pub(crate) struct DownloadJob {
+    pub(crate) id: String,
+    running: Option<bool>,
     label: String,
     status: String,
     progress: Option<f64>,
@@ -653,7 +654,10 @@ impl SetupPanel {
     }
 
     pub(crate) fn set_downloads(&mut self, value: &serde_json::Value) {
-        self.downloads = parse_download_jobs(value);
+        self.downloads = parse_download_jobs(value).unwrap_or_else(|error| {
+            self.status = error.to_string();
+            Vec::new()
+        });
     }
 
     pub(crate) fn set_busy(&mut self, busy: bool, status: impl Into<String>) {
@@ -1052,19 +1056,33 @@ fn component_rows(
         .collect()
 }
 
-fn parse_download_jobs(value: &serde_json::Value) -> Vec<DownloadJob> {
+impl DownloadJob {
+    pub(crate) fn retryable(&self) -> bool {
+        self.running == Some(false)
+            && matches!(
+                self.status.as_str(),
+                "error" | "failed" | "paused" | "cancelled"
+            )
+    }
+}
+
+pub(crate) fn parse_download_jobs(value: &serde_json::Value) -> anyhow::Result<Vec<DownloadJob>> {
+    let mut seen = std::collections::HashSet::new();
     let entries = value
         .as_array()
         .or_else(|| value.get("downloads").and_then(serde_json::Value::as_array))
         .or_else(|| value.get("jobs").and_then(serde_json::Value::as_array));
     entries
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| {
-            let id = ["job_id", "id", "download_id"]
+        .ok_or_else(|| anyhow::anyhow!("Unrecognized Lemonade downloads response"))?
+        .iter()
+        .map(|entry| {
+            let id = ["id", "job_id", "download_id"]
                 .iter()
-                .find_map(|key| entry.get(*key).and_then(serde_json::Value::as_str))?
-                .to_string();
+                .find_map(|key| entry.get(*key).and_then(serde_json::Value::as_str))
+                .filter(|id| !id.trim().is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Missing download ID; recheck Downloads"))?;
+            anyhow::ensure!(seen.insert(id), "Duplicate download ID; recheck Downloads");
+            let id = id.to_string();
             let label = ["model_name", "model", "name", "file"]
                 .iter()
                 .find_map(|key| entry.get(*key).and_then(serde_json::Value::as_str))
@@ -1092,8 +1110,9 @@ fn parse_download_jobs(value: &serde_json::Value) -> Vec<DownloadJob> {
                 .get("error")
                 .and_then(serde_json::Value::as_str)
                 .map(ToString::to_string);
-            Some(DownloadJob {
+            Ok(DownloadJob {
                 id,
+                running: entry["running"].as_bool(),
                 label,
                 status,
                 progress,
@@ -2474,6 +2493,21 @@ mod tests {
     }
 
     #[test]
+    fn downloads_require_unique_ids_and_worker_release() {
+        use serde_json::json;
+        for running in [Some(true), None, Some(false)] {
+            let jobs = parse_download_jobs(&json!([{
+                "id":"model:a", "job_id":"legacy", "status":"error", "running":running
+            }]))
+            .unwrap();
+            assert_eq!(jobs[0].id, "model:a");
+            assert_eq!(jobs[0].retryable(), running == Some(false));
+        }
+        assert!(parse_download_jobs(&json!([{"id":"a"},{"download_id":"a"}])).is_err());
+        assert!(parse_download_jobs(&json!([{"model_name":"a"}])).is_err());
+    }
+
+    #[test]
     fn parses_current_and_legacy_download_collections() {
         let jobs = parse_download_jobs(&serde_json::json!({
             "downloads": [{
@@ -2482,7 +2516,8 @@ mod tests {
                 "status": "downloading",
                 "percent": 25.0
             }]
-        }));
+        }))
+        .unwrap();
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].id, "job-1");
         assert_eq!(jobs[0].progress, Some(25.0));
