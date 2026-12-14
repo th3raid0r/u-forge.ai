@@ -26,6 +26,7 @@ tokio-util = { version = "0.7.18", features = ["rt"] }
 
 # Stream combinators (used to drive reqwest byte streams for SSE parsing)
 futures = "0.3.33"
+sse-stream = "=0.3.0"
 
 # Identifiers
 uuid = { version = "1.24.0", features = ["v4", "serde"] }

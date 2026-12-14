@@ -1,13 +1,6 @@
-//! Chat / LLM provider via Lemonade Server.
-//!
-//! Lemonade's `/chat/completions` endpoint is *almost* OpenAI-compatible, but
-//! deviates at the thinking/reasoning parameter: OpenAI uses a `reasoning` object
-//! or `reasoning_effort` string, while Lemonade uses a flat `enable_thinking: bool`
-//! field in the request body.  Because `async-openai`'s typed builder cannot inject
-//! arbitrary fields, this module hand-rolls both the request struct and the SSE
-//! stream parser using `reqwest` directly (via [`LemonadeHttpClient::post_stream`]).
-//!
-//! All other Lemonade endpoints (embeddings, TTS, STT) remain on `async-openai`.
+//! Direct and Rig chat share Lemonade's flat sampling extensions. Keep raw
+//! HTTP ownership for stream settlement, and omit authorization on keyless
+//! direct requests (the SDK configuration always supplies a bearer token).
 
 use std::sync::Arc;
 
@@ -23,6 +16,7 @@ use super::serving_admission::{
     ServingAdmission,
     transport::{OnWire, ServiceSession},
 };
+use super::sse;
 use crate::queue::CancellationToken;
 
 // This adapter cannot be enabled alongside other live paths that bypass fabric admission.
@@ -697,7 +691,7 @@ async fn stream_response(
             && content_type.is_some_and(|mime| mime.essence_str() == "text/event-stream"),
         "Unexpected Lemonade chat response status or content type"
     );
-    let mut decoder = SseDecoder::default();
+    let mut blocks = sse::Blocks::default();
     let mut bytes = response.bytes_stream();
     let mut semantic_seen = false;
     let mut finished = false;
@@ -709,7 +703,8 @@ async fn stream_response(
     while let Some(chunk) =
         read_stream_chunk(&mut bytes, &timeouts, first_token_deadline, semantic_seen).await?
     {
-        for event in decoder.push(&chunk) {
+        let mut input = chunk.as_ref();
+        while let Some(event) = blocks.next(&mut input)? {
             const CANONICAL_DONE: &[u8] = b"data: [DONE]\n\n";
             if done {
                 // The pinned proxy can append a second canonical marker if
@@ -722,7 +717,7 @@ async fn stream_response(
                 allow_duplicate = false;
                 continue;
             }
-            match decode_sse_event(&event)? {
+            match decode_chat_block(&event).await? {
                 SseEvent::Done => {
                     anyhow::ensure!(finished, "Unexpected chat stream terminator");
                     done = true;
@@ -771,35 +766,17 @@ async fn stream_response(
             }
         }
     }
+    blocks.finish()?;
     anyhow::ensure!(
-        done && !decoder.has_unfinished_event(),
+        done,
         "Lemonade SSE stream ended without a complete terminal"
     );
     Ok(())
 }
 
-#[derive(Default)]
-struct SseDecoder {
-    buffer: Vec<u8>,
-}
-
-impl SseDecoder {
-    fn push(&mut self, bytes: &[u8]) -> Vec<Vec<u8>> {
-        self.buffer.extend_from_slice(bytes);
-        let mut events = Vec::new();
-        while let Some((start, length)) = event_boundary(&self.buffer) {
-            // Preserve original framing for Rig and the proxy's exact
-            // duplicate-marker exception.
-            events.push(self.buffer.drain(..start + length).collect());
-        }
-        events
-    }
-
-    fn has_unfinished_event(&self) -> bool {
-        self.buffer.iter().any(|byte| !byte.is_ascii_whitespace())
-    }
-}
-
+// Only the qualified native transports use these exact delimiters. Their
+// byte-level proofs are independent of ordinary SSE decoding.
+#[cfg(target_os = "linux")]
 fn event_boundary(bytes: &[u8]) -> Option<(usize, usize)> {
     let lf = bytes
         .windows(2)
@@ -824,6 +801,30 @@ enum SseEvent {
     },
 }
 
+async fn decode_chat_block(block: &[u8]) -> Result<SseEvent> {
+    // Do not silently discard unsupported fields before forwarding to Rig.
+    let text = std::str::from_utf8(block)?;
+    anyhow::ensure!(
+        text.lines().all(|line| line.is_empty()
+            || line.starts_with(':')
+            || line.starts_with("data:")
+            || line.starts_with("event:")
+            || line.starts_with("id:")),
+        "Malformed Lemonade SSE field"
+    );
+    let event = sse::decode(block).await?;
+    decode_chat_data(
+        event
+            .as_ref()
+            .and_then(|e| e.event.as_deref())
+            .map(str::trim),
+        event.as_ref().and_then(|e| e.data.as_deref()),
+    )
+}
+
+// Qualified native direct admission validates the original fields, not a
+// normalized SSE event. Keep its acceptance rules independent of the SDK.
+#[cfg(target_os = "linux")]
 fn decode_sse_event(event: &[u8]) -> Result<SseEvent> {
     let event = std::str::from_utf8(event).context("Lemonade SSE event was not valid UTF-8")?;
     let mut data = Vec::new();
@@ -843,20 +844,24 @@ fn decode_sse_event(event: &[u8]) -> Result<SseEvent> {
             return Err(anyhow!("Malformed Lemonade SSE field: {line}"));
         }
     }
-    if data.is_empty() {
+    let joined = (!data.is_empty()).then(|| data.join("\n"));
+    decode_chat_data(event_name, joined.as_deref())
+}
+
+fn decode_chat_data(event_name: Option<&str>, data: Option<&str>) -> Result<SseEvent> {
+    let Some(data) = data else {
         return Ok(SseEvent::Tokens {
             tokens: Vec::new(),
             tool_output: false,
         });
-    }
-    let data = data.join("\n");
+    };
     if event_name == Some("error") {
         return Err(anyhow!("Lemonade SSE error event: {data}"));
     }
     if data == "[DONE]" {
         return Ok(SseEvent::Done);
     }
-    let chunk: StreamChunk = serde_json::from_str(&data)
+    let chunk: StreamChunk = serde_json::from_str(data)
         .with_context(|| format!("Malformed Lemonade SSE JSON: {data}"))?;
     if let Some(error) = chunk.error {
         return Err(anyhow!("Lemonade streaming error: {error}"));
@@ -962,8 +967,8 @@ mod tests {
             .find(|model| model.downloaded && model.id == GPU_CPU_TEST_LLM_MODEL)
     }
 
-    fn tokens(event: &[u8]) -> Vec<StreamToken> {
-        match decode_sse_event(event).unwrap() {
+    async fn tokens(event: &[u8]) -> Vec<StreamToken> {
+        match decode_chat_block(event).await.unwrap() {
             SseEvent::Tokens { tokens, .. } => tokens,
             SseEvent::Done => panic!("expected tokens"),
         }
@@ -1029,8 +1034,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn sse_decoder_handles_arbitrary_fragmentation_and_multiple_events() {
+    #[tokio::test]
+    async fn sse_decoder_handles_arbitrary_fragmentation_and_multiple_events() {
         let wire = concat!(
             "data: {\"choices\":[{\"delta\":{\"content\":\"one\"}}]}\n\n",
             "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"why\"}}]}\r\n\r\n",
@@ -1038,25 +1043,35 @@ mod tests {
         )
         .as_bytes();
         for split in 0..=wire.len() {
-            let mut decoder = SseDecoder::default();
-            let mut events = decoder.push(&wire[..split]);
-            events.extend(decoder.push(&wire[split..]));
+            let mut blocks = sse::Blocks::default();
+            let mut events = Vec::new();
+            for mut chunk in [&wire[..split], &wire[split..]] {
+                while let Some(event) = blocks.next(&mut chunk).unwrap() {
+                    events.push(event);
+                }
+            }
             assert_eq!(events.len(), 3, "split at {split}");
-            assert_eq!(tokens(&events[0]), vec![StreamToken::Content("one".into())]);
             assert_eq!(
-                tokens(&events[1]),
+                tokens(&events[0]).await,
+                vec![StreamToken::Content("one".into())]
+            );
+            assert_eq!(
+                tokens(&events[1]).await,
                 vec![StreamToken::Thinking("why".into())]
             );
-            assert!(matches!(decode_sse_event(&events[2]), Ok(SseEvent::Done)));
-            assert!(!decoder.has_unfinished_event());
+            assert!(matches!(
+                decode_chat_block(&events[2]).await,
+                Ok(SseEvent::Done)
+            ));
+            blocks.finish().unwrap();
         }
     }
 
-    #[test]
-    fn sse_surfaces_finish_reason_and_usage() {
+    #[tokio::test]
+    async fn sse_surfaces_finish_reason_and_usage() {
         let event = br#"data: {"choices":[{"delta":{},"finish_reason":"length"}],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}"#;
         assert_eq!(
-            tokens(event),
+            tokens(&[&event[..], b"\n\n"].concat()).await,
             vec![
                 StreamToken::FinishReason("length".into()),
                 StreamToken::Usage(ChatUsage {
@@ -1107,10 +1122,13 @@ mod tests {
         server.await.unwrap();
     }
 
-    #[test]
-    fn sse_accepts_multiline_data_with_crlf_framing() {
-        let event = b"event: message\r\ndata: {\"choices\":[{\"delta\":\r\ndata: {\"content\":\"joined\"}}]}\r\n";
-        assert_eq!(tokens(event), vec![StreamToken::Content("joined".into())]);
+    #[tokio::test]
+    async fn sse_accepts_multiline_data_with_crlf_framing() {
+        let event = b"event: message\r\ndata: {\"choices\":[{\"delta\":\r\ndata: {\"content\":\"joined\"}}]}\r\n\r\n";
+        assert_eq!(
+            tokens(event).await,
+            vec![StreamToken::Content("joined".into())]
+        );
     }
 
     #[tokio::test]
@@ -1254,13 +1272,18 @@ mod tests {
         server.abort();
     }
 
-    #[test]
-    fn sse_rejects_malformed_json_protocol_and_server_errors() {
-        assert!(decode_sse_event(b"data: {not-json}").is_err());
-        assert!(decode_sse_event(b"unexpected: value").is_err());
-        assert!(decode_sse_event(b"data: \xff").is_err());
-        assert!(decode_sse_event(b"event: error\ndata: failed").is_err());
-        let error = decode_sse_event(br#"data: {"error":{"message":"boom"}}"#)
+    #[tokio::test]
+    async fn sse_rejects_malformed_json_protocol_and_server_errors() {
+        for block in [
+            &b"data: {not-json}\n\n"[..],
+            b"unexpected: value\n\n",
+            b"data: \xff\n\n",
+            b"event: error\ndata: failed\n\n",
+        ] {
+            assert!(decode_chat_block(block).await.is_err());
+        }
+        let error = decode_chat_block(b"data: {\"error\":{\"message\":\"boom\"}}\n\n")
+            .await
             .err()
             .expect("server error must be surfaced");
         assert!(error.to_string().contains("boom"));
