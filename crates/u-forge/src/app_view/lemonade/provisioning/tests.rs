@@ -996,6 +996,16 @@ async fn prefer_ready_matches_cold_picker_and_managed_demand_without_install_or_
     assert_eq!(cold.acquiring.unwrap().model, CPU_CHAT);
     assert!(cold.provider.is_none());
 
+    // The favorite is ready only on CPU. It cannot promote a Vulkan
+    // install, and losing it must restore the ordinary acquisition plan.
+    config.models.chat_lineup =
+        u_forge_core::config::ChatLineup::try_from(vec!["Ready-GGUF".into()]).unwrap();
+    assert_eq!(
+        ChatProfiles::acquisition_target(&catalog, &config)
+            .unwrap()
+            .model,
+        CPU_CHAT
+    );
     config.workload.auto_chat = AutoChat::PreferReady;
     let preview = ChatProfiles::from_catalog(&catalog, &config);
     let ready = preview.preview(&config.chat).profile.unwrap();

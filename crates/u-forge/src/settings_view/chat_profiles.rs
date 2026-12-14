@@ -2,6 +2,7 @@
 
 use super::*;
 mod inventory;
+mod lineup;
 use crate::setup_panel::SetupChatTarget;
 use u_forge_core::config::BackendProfiles;
 use u_forge_core::{
@@ -27,6 +28,7 @@ pub(super) struct Chooser {
     live_pending: bool,
     pub(super) catalog: Option<LemonadeServerCatalog>,
     profiles: ChatProfiles,
+    lineup_input: gpui::Entity<TextFieldView>,
     refreshing: bool,
     baseline: BackendProfiles,
     rows: Vec<inventory::Row>,
@@ -46,6 +48,11 @@ impl Chooser {
             live_pending: false,
             catalog: None,
             profiles: ChatProfiles::default(),
+            lineup_input: cx.new(|cx| {
+                let mut field = TextFieldView::new(false, "Exact local chat model ID", cx);
+                field.focus = field.focus.tab_stop(true);
+                field
+            }),
             refreshing: false,
             applied: Vec::new(),
             remote_applied: vec![],
@@ -425,6 +432,7 @@ impl SettingsView {
                         ),
                     ),
             );
+        section = section.child(self.lineup_controls(cx));
         if !chat.local_models_only {
             section = section.child(div().text_color(theme.colors.warning).child(
                 "Remote chat via Lemonade (cloud or another Lemonade): messages and tool results may leave this server. Auto stays local.",
