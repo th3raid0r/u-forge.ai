@@ -31,7 +31,9 @@ pub(super) fn providers(info: &Value) -> HashSet<String> {
         };
         if !seen.insert(name) {
             eligible.remove(name);
-        } else if row["wire_format"] == "openai" && row["runtime_key_set"] == true {
+        } else if row["wire_format"] == "openai"
+            && (row["env_var_set"] == true || row["runtime_key_set"] == true)
+        {
             eligible.insert(name.to_owned());
         }
     }

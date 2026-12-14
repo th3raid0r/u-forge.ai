@@ -42,7 +42,9 @@ remote work; already transmitted data cannot be recalled.
 Remote chat takes the same generation grant without a local lease, load or
 download. Before each POST, including Rig continuations, the adapter rechecks
 the exact registration, checkpoint, provider, chat/tool capabilities, OpenAI
-wire and runtime key presence. Alias metadata must prove this is not an alias.
+wire and a configured key. Lemonade reports environment and runtime keys
+separately; either `env_var_set` or `runtime_key_set` must be true.
+Alias metadata must prove this is not an alias.
 Routing collections are not direct leaves. No provider URL or secret is needed
 by the client. These observations cannot bind a subsequent request atomically
 or establish the ultimate destination behind a provider name.

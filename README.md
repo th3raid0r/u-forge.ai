@@ -48,8 +48,13 @@ and full-text search keep working without an AI server.
 Optional AI runs through
 [Lemonade Server](https://github.com/lemonade-sdk/lemonade). On Linux x86_64,
 u-forge can provision and manage a private Lemonade runtime; it can also use a
-separately managed server. Your world data stays on your machine unless you
-explicitly connect u-forge to a non-local endpoint.
+separately managed server. A non-local server receives the content you send it.
+Even a server on your machine can forward chat to a cloud provider or another
+Lemonade if you turn off **Local models only** in Backend Settings, select a
+Remote chat model and save. This can include history, system instructions and
+tool results containing world data. The option defaults to On per profile;
+Auto and non-chat inference still select local models. See
+[remote chat and its limits](docs/ordinary-generation-admission.md#local-models-only).
 
 World, Search, Details, Assistant, and the permanent World Canvas stay together
 in one native workspace. Explore the included Foundation setting to see it in

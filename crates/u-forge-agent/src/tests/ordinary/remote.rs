@@ -15,6 +15,7 @@ async fn remote_chat_dispatches_only_verified_leaves_including_tool_continuation
     for case in [
         "proxy",
         "tools",
+        "auth_removed",
         "wire",
         "provider",
         "alias",
@@ -32,7 +33,7 @@ async fn run_case(case: &str) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
     let connection = Arc::new(LemonadeConnection::external(&url).unwrap());
-    let tools = matches!(case, "tools" | "wire");
+    let tools = matches!(case, "tools" | "wire" | "auth_removed");
     let (id, name, checkpoint) = if tools {
         ("openai.gpt-4o", "openai", "gpt-4o")
     } else {
@@ -42,7 +43,8 @@ async fn run_case(case: &str) {
     if tools {
         row["labels"] = json!(["cloud", "chat", "vision", "tool-calling"]);
     }
-    let info = json!({"cloud":{"providers":[{"name":name,"wire_format":"openai","runtime_key_set":true}]}});
+    let env_only = matches!(case, "proxy" | "auth_removed");
+    let info = json!({"cloud":{"providers":[{"name":name,"wire_format":"openai","env_var_set":env_only,"runtime_key_set":!env_only}]}});
     let catalog = tokio::select! {
         c=LemonadeServerCatalog::discover_with_connection(connection.clone())=>c.unwrap(),
         _=model_fixture::accept(&listener,|path|Some(match path{
@@ -102,6 +104,9 @@ async fn run_case(case: &str) {
         if turn == 1 && case == "wire" {
             system["cloud"]["providers"][0]["wire_format"] = json!("anthropic");
         }
+        if turn == 1 && case == "auth_removed" {
+            system["cloud"]["providers"][0]["env_var_set"] = json!(false);
+        }
         metadata(
             &listener,
             &format!("/v1/models/{id}").to_lowercase(),
@@ -110,7 +115,7 @@ async fn run_case(case: &str) {
         .await;
         metadata(&listener, "/v1/system-info", system).await;
         if matches!(case, "provider" | "router" | "missing" | "checkpoint")
-            || (case == "wire" && turn == 1)
+            || (matches!(case, "wire" | "auth_removed") && turn == 1)
         {
             break;
         }
