@@ -229,14 +229,27 @@ impl SettingsView {
             && (profile.chat.legacy_auto_pin().is_some()
                 || profile.chat.preferred_device != ChatDevice::Auto);
         let auto = choice.is_none() && !legacy;
-        let mut section = div().flex_none().flex().flex_col().gap_1().child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child("Auto")
-                .child(self.select_button(format!("{id}-auto"), role, None, auto, cx)),
-        );
+        let mut section = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .border_1()
+            .border_color(theme.colors.border)
+            .rounded_md()
+            .bg(theme.colors.panel_surface)
+            .p(px(theme.metrics.space_2))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .rounded_sm()
+                    .px_1()
+                    .when(auto, |row| row.bg(theme.colors.selected))
+                    .child("Auto")
+                    .child(self.select_button(format!("{id}-auto"), role, None, auto, cx)),
+            );
         if legacy {
             let current = profile.chat.legacy_auto_pin().map_or_else(
                 || format!("{:?} only", profile.chat.preferred_device),
@@ -330,8 +343,12 @@ impl SettingsView {
                     .read(cx)
                     .cache_control(service, cache_id, target, row.downloaded, theme)
             });
+            let active = choice.as_ref() == Some(&row.choice);
             list = list.child(
                 div()
+                    .rounded_sm()
+                    .px_1()
+                    .when(active, |row| row.bg(theme.colors.selected))
                     .flex_none()
                     .flex()
                     .items_center()
@@ -341,13 +358,7 @@ impl SettingsView {
                     } else {
                         row.label()
                     }))
-                    .child(self.select_button(
-                        select_id,
-                        role,
-                        Some(row),
-                        choice.as_ref() == Some(&row.choice),
-                        cx,
-                    ))
+                    .child(self.select_button(select_id, role, Some(row), active, cx))
                     .children(cache),
             );
         }
