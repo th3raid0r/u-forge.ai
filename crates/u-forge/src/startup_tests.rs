@@ -605,6 +605,24 @@ fn desktop_reopen_rejects_the_same_write_as_core_without_changing_schemas() {
 }
 
 #[test]
+fn desktop_reopen_recovers_committed_search_without_edit_replay() {
+    let temp = TempDir::new().unwrap();
+    let timeline = StartupTimeline::default();
+    let config = load_test_config(temp.path(), false, &timeline);
+    let graph = KnowledgeGraph::with_storage_config(&config.storage).unwrap();
+    let id = ObjectBuilder::location("Westhaven".into())
+        .add_to_graph(&graph)
+        .unwrap();
+    assert!(graph.search_chunks_fts("Westhaven", 2).unwrap().is_empty());
+    drop(graph);
+    let prepared = prepare_app(&config, &timeline).unwrap();
+    let hits = prepared.graph.search_chunks_fts("Westhaven", 2).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].1, id);
+    assert_eq!(prepared.graph.get_stats().unwrap().node_count, 1);
+}
+
+#[test]
 fn desktop_reopen_preserves_schema_less_world() {
     let temp = TempDir::new().unwrap();
     let timeline = StartupTimeline::default();

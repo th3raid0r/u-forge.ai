@@ -214,6 +214,8 @@ fn graph_with_edge_contract() -> (Arc<KnowledgeGraph>, TempDir, ObjectId, Object
             "Intruder".to_string(),
         ))
         .unwrap();
+    // Start each tool test with the existing world already searchable.
+    graph.refresh_search(&CancellationToken::new()).unwrap();
     (graph, temp, guardian, sanctum, intruder)
 }
 
@@ -491,6 +493,36 @@ fn upsert_edge_preflight_reports_invalid_endpoint_pair() {
         "{error}"
     );
     assert!(graph.get_relationships(guardian).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn offline_tool_rename_refreshes_destination_and_relationship_before_return() {
+    let (graph, _temp, guardian, sanctum, _) = graph_with_edge_contract();
+    graph
+        .connect_objects_str(guardian, sanctum, "protects")
+        .unwrap();
+    graph.refresh_search(&CancellationToken::new()).unwrap();
+    assert_eq!(graph.search_chunks_fts("Sanctum", 5).unwrap().len(), 2);
+    let queue = Arc::new(InferenceQueueBuilder::new().build());
+    let tool = super::UpsertNodeTool::new(graph.clone(), queue, None);
+    let output = tool
+        .call(
+            &mut ToolContext::new(),
+            json!({
+                "node_id": sanctum.to_string(), "object_type":"location", "name":"Westhaven"
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(output.contains("Keyword search current"), "{output}");
+    assert!(output.contains("Semantic indexing pending"), "{output}");
+    assert!(graph.search_chunks_fts("Sanctum", 5).unwrap().is_empty());
+    let hits = graph.search_chunks_fts("Westhaven", 5).unwrap();
+    assert_eq!(hits.len(), 2);
+    assert!(
+        hits.iter()
+            .any(|h| h.1 == guardian && h.2.contains("Guardian protects Westhaven"))
+    );
 }
 
 #[tokio::test]

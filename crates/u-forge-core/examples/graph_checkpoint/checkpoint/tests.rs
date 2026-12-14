@@ -40,10 +40,12 @@ fn committed_wal_edit_restores_with_identity_and_offline_fts() -> Result<()> {
     let db = world.join(GRAPH);
     let wal = world.join("knowledge.db-wal");
     let observer = Connection::open(&db)?;
-    observer.execute(
-        "INSERT INTO pending_import_index(object_id, ticket) VALUES (?1, ?2)",
-        rusqlite::params![a.id.to_string(), &[7u8; 16]],
+    let original_ticket: Vec<u8> = observer.query_row(
+        "SELECT ticket FROM pending_import_index WHERE object_id = ?1",
+        [a.id.to_string()],
+        |row| row.get(0),
     )?;
+    assert_eq!(original_ticket.len(), 16);
     observer.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
     assert_eq!(fs::metadata(&wal)?.len(), 0);
     let main_before = fs::read(&db)?;
@@ -76,7 +78,7 @@ fn committed_wal_edit_restores_with_identity_and_offline_fts() -> Result<()> {
         [a.id.to_string()],
         |row| row.get(0),
     )?;
-    assert_eq!(ticket, [7u8; 16]);
+    assert_eq!(ticket, original_ticket);
     assert_eq!(graph.find_by_name_only("Echo")?.len(), 2);
     for node in [&a, &b] {
         assert_eq!(json!(graph.get_object(node.id)?), json!(node));

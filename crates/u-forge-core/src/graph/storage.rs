@@ -185,13 +185,6 @@ pub struct GraphStats {
 
 // ─── Helper functions (pub(super) for sibling modules) ────────────────────────
 
-pub(super) fn mark_import_index(tx: &rusqlite::Transaction<'_>, id: ObjectId) -> Result<()> {
-    tx.prepare_cached(
-        "INSERT OR REPLACE INTO pending_import_index(object_id, ticket) VALUES (?1, randomblob(16))",
-    )?.execute([id.to_string()])?;
-    Ok(())
-}
-
 /// Serialise a `ChunkType` to its snake_case storage string.
 pub(super) fn chunk_type_to_str(ct: &ChunkType) -> &'static str {
     match ct {
@@ -461,6 +454,7 @@ impl KnowledgeGraphStorage {
             high_quality_embedding_dimensions,
         )?;
         conn.execute_batch("PRAGMA journal_mode=WAL")?;
+        conn.execute_batch(include_str!("projection/writers.sql"))?;
         let schema_duration_us = schema_start.elapsed().as_micros() as u64;
         tracing::info!(
             db_path = %db_file.display(),
@@ -1098,6 +1092,13 @@ mod tests {
 
         {
             let conn = storage.conn.lock();
+            // The graph never mutates a primary key. Remove its dependent
+            // fixture ticket before deliberately corrupting the UUID.
+            assert_eq!(
+                conn.execute("DELETE FROM pending_import_index", [])
+                    .unwrap(),
+                1
+            );
             conn.execute(
                 "UPDATE nodes SET id = 'broken-node-id' WHERE id = ?1",
                 params![node_id.hyphenated().to_string()],
@@ -1109,6 +1110,11 @@ mod tests {
 
         {
             let conn = storage.conn.lock();
+            assert_eq!(
+                conn.execute("DELETE FROM pending_import_index", [])
+                    .unwrap(),
+                1
+            );
             conn.execute(
                 "UPDATE nodes SET id = ?1, created_at = 'broken-created-at' \
                  WHERE id = 'broken-node-id'",

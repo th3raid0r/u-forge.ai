@@ -101,7 +101,7 @@ async fn import_loaded_data<P: AsRef<Path>>(
     let data_file = data_file.as_ref();
     info!(data_file = %data_file.display(), "Importing data");
     let import_start = Instant::now();
-    let mut ingestion = DataIngestion::for_indexed_import(graph);
+    let mut ingestion = DataIngestion::new(graph);
     ingestion
         .import_json_data_with_cancellation(data_file, cancellation)
         .await?;

@@ -241,6 +241,8 @@ pub struct AppView {
     /// Owns the user-initiated import so replacement and shutdown are explicit.
     import_cancellation: Option<CancellationToken>,
     import_task: Option<gpui::Task<()>>,
+    projection_task: Option<(CancellationToken, gpui::Task<()>)>,
+    keyword_status: Option<&'static str>,
     import_generation: u64,
     // ── Path picker modal ─────────────────────────────────────────────────────
     /// Active path-picker dialog and which field it's editing, or None.
@@ -1120,6 +1122,9 @@ impl AppView {
     fn shutdown_for_exit(&mut self) {
         self.demand_token.cancel();
         self.state.embedding_plan.cancel();
+        if let Some((token, _task)) = self.projection_task.take() {
+            token.cancel();
+        }
         if let Some(cancellation) = self.import_cancellation.take() {
             cancellation.cancel();
         }
@@ -1492,6 +1497,8 @@ impl AppView {
             workspace_persist_task: None,
             import_cancellation: None,
             import_task: None,
+            projection_task: None,
+            keyword_status: None,
             import_generation: 0,
             path_picker: None,
             _path_picker_subs: vec![],
@@ -1526,6 +1533,9 @@ impl AppView {
         };
 
         let mut graph_changes = view.state.graph.subscribe_changes();
+        if view.state.graph.search_pending().unwrap_or(true) {
+            view.keyword_status = Some("Keyword indexing pending — retry on Save or reopen");
+        }
         view._graph_change_task = Some(cx.spawn(async move |this, cx| {
             loop {
                 let (receiver, event) = cx
@@ -1716,6 +1726,10 @@ impl AppView {
     pub(crate) fn do_clear_data(&mut self, cx: &mut Context<Self>) {
         match self.state.graph.clear_data() {
             Ok(()) => {
+                if let Some((token, _task)) = self.projection_task.take() {
+                    token.cancel();
+                }
+                self.keyword_status = None;
                 self.state.data_status = Some("Data cleared.".to_string());
                 self.refresh_snapshot(cx);
             }
@@ -2467,17 +2481,61 @@ impl AppView {
             );
         }
 
-        if result.saved > 0 {
-            eprintln!("Saved {} node(s).", result.saved);
-
-            // Re-chunk and embed every saved node so semantic search stays current.
-            if !result.saved_ids.is_empty() {
-                self.state.embedding_plan.enqueue_rechunks(result.saved_ids);
-                self.run_embedding_plan(false, cx);
-            }
+        // A clean-tab Save also retries a previous indexing failure. Never
+        // reapply the edit just to make it searchable.
+        if result.saved > 0
+            || (!result.has_failures() && self.state.graph.search_pending().unwrap_or(false))
+        {
+            self.publish_saved_search(cx);
         }
 
         cx.notify();
+    }
+
+    /// The graph, not the set of open tabs, knows which documents changed.
+    /// Never propagate an indexing failure as an edit failure.
+    fn publish_saved_search(&mut self, cx: &mut Context<Self>) {
+        if let Some((token, _task)) = self.projection_task.take() {
+            token.supersede();
+        }
+        match self.state.graph.refresh_search_after_save() {
+            Ok(Some(ids)) => {
+                self.keyword_status = Some("Saved · keyword search current");
+                self.state.embedding_plan.enqueue_rechunks(ids);
+                self.run_embedding_plan(true, cx);
+                return;
+            }
+            Ok(None) => {}
+            Err(error) => tracing::warn!(%error, "Retrying keyword indexing after commit"),
+        }
+        self.keyword_status = Some("Saved · keyword indexing pending");
+        let graph = self.state.graph.clone();
+        let token = CancellationToken::new();
+        let worker = token.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    graph.refresh_search(&worker)?;
+                    graph.search_pending()
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                if matches!(result, Ok(false)) {
+                    view.keyword_status = Some("Saved · keyword search current");
+                    view.run_embedding_plan(true, cx);
+                } else {
+                    if let Err(error) = result {
+                        tracing::warn!(%error, "Keyword indexing remains pending");
+                    }
+                    view.keyword_status =
+                        Some("Saved · keyword indexing pending — retry on Save or reopen");
+                }
+                cx.notify();
+            })
+            .ok();
+        });
+        self.projection_task = Some((token, task));
     }
 
     // ── Node create / delete (driven by node panel events) ────────────────
@@ -2512,6 +2570,7 @@ impl AppView {
                         .update(cx, |selection, cx| selection.clear(cx));
                 }
                 self.refresh_snapshot(cx);
+                self.publish_saved_search(cx);
             }
             Err(e) => {
                 self.state.data_status = Some(format!("Delete failed: {e}"));

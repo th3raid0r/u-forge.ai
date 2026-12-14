@@ -583,14 +583,35 @@ Public upserts clear ownership. All legacy chunks, including `Imported` and
 `Description`, remain independent text even if they look generated. This can
 retain stale legacy terms; guessing which prose to delete would risk data loss.
 
-Indexed imports record fresh random tickets in `pending_import_index` within
-the node/edge transaction. On import or populated setup, the offline projector
-replays pending work without a provider. Both replay and per-node enrichment
-snapshot the existing flattened text, chunks, ownership and ticket. Publication
-rechecks that snapshot, retires only changed/removed owned slots, and consumes
-only the matching ticket in one transaction. FTS and vector cleanup run via
-the existing triggers. Unchanged slots retain their UUID, rowid and vectors.
-No other mutations start journaling work here.
+Graph commits record fresh random tickets in `pending_import_index` (the
+historical name). Every graph connection installs the TEMP triggers in
+`graph/projection/writers.sql` after catalog validation. This covers regular
+edits, property writes and both import phases without a persisted layout change.
+An edge put or removal dirties both endpoints; cascading deletes dirty only
+survivors. Name changes also dirty incident neighbors because their rendered
+edge lines contain that name. Other properties do not propagate. External SQL
+writers bypass this policy and are not supported.
+
+Details calls `refresh_search_after_save` **after** commit and before optional
+model dispatch. Small edits return with current keyword results. More than
+eight tickets, a document with more than 32 incident edges, or more than
+16 KiB of properties goes to a cancellable background task; the status bar
+distinguishes saved-but-pending from searchable. A failure is retryable,
+never a failed Save. `refresh_search` is the model-free retry entry point.
+Desktop startup calls it before building the workspace snapshot. Bare graph
+open deliberately leaves tickets alone for checkpoint inspection. Import
+projects only after its phased writes and diagnostics.
+
+Replay traverses tickets by key, at most 32 documents per write transaction.
+This bounds plans and fan-out per page, not bytes or time for one document.
+A superseded ticket can remain for the next pass. Replay and per-node
+enrichment snapshot the flattened text, chunks, ownership and ticket.
+Publication rechecks the snapshot, retires only changed/removed owned slots
+and consumes only the matching ticket in one transaction. Unchanged slots
+retain UUID, rowid and vectors. A public chunk edit that changes text in
+place invalidates both vector rows. Backfill rechecks input text and rejects
+pending generated evidence before publishing, in addition to the existing
+embedding-space, generation and parent cancellation checks.
 
 **Per-node enrichment** (`embedding.rs`): `rechunk_and_embed` uses the same
 projection and stages only missing standard and eligible HQ vectors outside
@@ -600,16 +621,16 @@ writes and desktop saves share this fence even with independent cancellation.
 `EmbeddingPlan` is the declarative UI entry point:
 `EmbeddingPlan::rechunk(ids)` performs per-node re-chunk + embed and
 `EmbeddingPlan::embed_all()` performs the bulk missing-embedding sweep. The
-queue sends bounded provider batches for backfills only; interactive and
-per-node embedding still submit single texts. Queue telemetry counts each
-batch as one job, while sweep outcomes count chunks. A lane writes only after
+queue sends bounded provider batches for missing vectors. Queue telemetry
+counts each batch as one job, while sweep outcomes count chunks. A lane writes only after
 all its batches succeed, and HQ still requires a complete standard lane.
 `AppView::run_embedding_plan(plan, cx)` owns status formatting, the GPUI task,
 one parent cancellation token, and stale-presentation guards. Superseded work
 is cancelled through the token and observed through termination; child
-embedding jobs and publication share that token. Uncommitted editor rechunk
-IDs carry forward in memory independently of the missing-vector sweep. A
-node is acknowledged only after its rechunk transaction succeeds. Inference
+embedding jobs and publication share that token. Desktop and agent per-node lists are semantic
+priority hints from the projector, never the source of dirty documents.
+Deferred tool work runs after chat releases admission. A missing-vector
+sweep can recover after restart without those hints. Inference
 settings changes retire the active desktop plan before admitting work on
 replacement queues, even if activation finds no compatible writer. The spawned
 future is instrumented with `info_span!("embedding_plan", plan_kind)`.

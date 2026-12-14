@@ -1051,6 +1051,17 @@ impl Render for AppView {
                             .tone(StatusTone::Muted)
                             .tooltip("World Canvas item and relationship counts"),
                         );
+                        if let Some(msg) = self.keyword_status {
+                            center = center.child(
+                                StatusItem::new("status-keywords", msg)
+                                    .tone(if msg.contains("pending") {
+                                        StatusTone::Warning
+                                    } else {
+                                        StatusTone::Normal
+                                    })
+                                    .tooltip(msg),
+                            );
+                        }
                         if let Some(msg) = data_status {
                             center = center.child(
                                 StatusItem::new("status-data", msg.clone())

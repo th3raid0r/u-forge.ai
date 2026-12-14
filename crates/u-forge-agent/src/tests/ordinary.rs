@@ -137,7 +137,9 @@ async fn rig_retains_the_slot_across_tools_and_revalidates_before_resuming() {
         assert_eq!(first["enable_thinking"], true);
         let text = delta(json!({"role":"assistant","content":"checking"}), Value::Null);
         let tools = delta(json!({"tool_calls":[
-            call(0,"search_hybrid",json!({"query":"Guardian"})),
+            // Name alone may rank the generated document ahead of the
+            // authored evidence, especially during the concurrent edge put.
+            call(0,"search_hybrid",json!({"query":"Guardian bell"})),
             call(1,"search_semantic",json!({"query":"Sanctum"})),
             call(2,"upsert_edge",json!({"source":guardian.to_string(),"target":sanctum.to_string(),"edge_type":"protects"})),
         ]}), Value::Null) + &delta(json!({}),json!("tool_calls")) + "data: [DONE]\n\n";
@@ -162,6 +164,7 @@ async fn rig_retains_the_slot_across_tools_and_revalidates_before_resuming() {
         assert!(results.iter().any(|s| s.contains("Indexing deferred")));
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         assert_eq!(graph.get_relationships(guardian).unwrap().len(), 1);
+        assert_eq!(graph.search_chunks_fts("protects", 5).unwrap().len(), 2);
 
         // No parent release or self-acquire while waiting for live health.
         let stt = LemonadeSttProvider::new(&url, "whisper");

@@ -65,9 +65,9 @@ pub(crate) struct AppState {
     pub(crate) graph_lag_recoveries: u64,
 }
 
-/// Rechunk requests are not inferred from vector counts: an uncommitted edit
-/// may leave an old, complete set of vectors. Each plan acknowledges only its
-/// own successful publications, never a later save of the same node.
+/// Optional semantic priority hints from successful inline projection.
+/// SQLite tickets, never this list, own lexical recovery. A plan acknowledges
+/// only its own successful vector writes, never a later save of the same node.
 #[derive(Debug, Clone)]
 struct RechunkWork(Arc<Mutex<HashSet<ObjectId>>>);
 
@@ -352,22 +352,25 @@ mod tests {
     #[async_trait::async_trait]
     impl EmbeddingProvider for PausedEmbedding {
         async fn embed(&self, text: &str) -> anyhow::Result<Vec<f32>> {
-            if text.contains("Newbeacon") {
-                let pause = {
-                    let mut gate = self.pause_once.lock();
-                    // A closed gate must also reject queue retries.
-                    anyhow::ensure!(
-                        !gate
-                            .as_ref()
-                            .is_some_and(|(_, release)| release.is_closed()),
-                        "fixture provider unavailable"
-                    );
+            let pause = {
+                let mut gate = self.pause_once.lock();
+                // A closed provider rejects even a replacement that correctly
+                // avoids the retired "Newbeacon" input, including retries.
+                anyhow::ensure!(
+                    !gate
+                        .as_ref()
+                        .is_some_and(|(_, release)| release.is_closed()),
+                    "fixture provider unavailable"
+                );
+                if text.contains("Newbeacon") {
                     gate.take()
-                };
-                if let Some((started, release)) = pause {
-                    started.add_permits(1);
-                    release.acquire().await?.forget();
+                } else {
+                    None
                 }
+            };
+            if let Some((started, release)) = pause {
+                started.add_permits(1);
+                release.acquire().await?.forget();
             }
             let value = if text.contains("Newharborlight") {
                 -1.0
@@ -478,6 +481,7 @@ mod tests {
         assert_eq!(initial.stored, 1);
         save_name(&graph, id, "Newharborlight");
         graph.delete_object(deleted)?;
+        assert_eq!(graph.refresh_search_after_save()?, Some(vec![id]));
 
         // Fail the replacement batch at the provider, before publication.
         let closed = Arc::new(Semaphore::new(0));
@@ -495,7 +499,8 @@ mod tests {
         assert!(authority.finish(generation));
         assert_eq!(authority.waiting_rechunks, HashSet::from([id]));
         assert!(graph.needs_standard_rebuild(&standard)?);
-        assert_eq!(graph.search_chunks_fts("newbeacon", 1)?.len(), 1);
+        assert!(graph.search_chunks_fts("newbeacon", 1)?.is_empty());
+        assert_eq!(graph.search_chunks_fts("newharborlight", 1)?.len(), 1);
         Ok(())
     }
 
@@ -529,15 +534,21 @@ mod tests {
             let mut edit = graph.begin_patch(id)?;
             edit.node = edit.node.with_description("Newharborlight".into());
             let receipt = graph.commit_edit(&edit, &CancellationToken::new())?;
-            authority.enqueue_rechunks(receipt.affected_ids.into_iter().collect());
+            let projected = graph.refresh_search_after_save()?.unwrap();
+            assert_eq!(receipt.affected_ids, projected.iter().copied().collect());
+            authority.enqueue_rechunks(projected);
             let successor = authority.start();
             let generation = successor.generation;
             assert!(successor.superseded);
             assert_eq!(successor.rechunks.ids(), [id]);
-            assert_eq!(graph.search_chunks_fts("newbeacon", 1)?[0].0, stale);
+            assert!(graph.search_chunks_fts("newbeacon", 1)?.is_empty());
+            let lexical = graph.search_chunks_fts("newharborlight", 1)?[0].0;
+            assert_ne!(lexical, stale);
             release.add_permits(1);
             let result = successor.execute(&graph, &queue, None, true, |_| {}).await;
-            assert_eq!((result.stored, result.skipped), (3, 0));
+            // The successor embeds the two current chunks once, never the stale one.
+            assert_eq!((result.stored, result.skipped), (2, 0));
+            assert_eq!(graph.search_chunks_fts("newharborlight", 1)?[0].0, lexical);
             assert!(authority.finish(generation));
             anyhow::Ok(())
         };

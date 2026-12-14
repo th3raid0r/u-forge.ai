@@ -59,6 +59,12 @@ impl KnowledgeGraphStorage {
         cancellation.check_cancelled()?;
         anyhow::ensure!(
             self.validate_embedding_access(&tx, &snapshot.previous)?
+                && !tx
+                    .prepare(
+                        "SELECT 1 FROM pending_import_index p JOIN chunks c
+                    ON c.object_id=p.object_id WHERE c.projection_slot IS NOT NULL"
+                    )?
+                    .exists([])?
                 && rebuild_inputs(&tx)? == snapshot.inputs,
             "standard rebuild superseded"
         );
@@ -174,7 +180,7 @@ impl KnowledgeGraphStorage {
         embeddings: impl IntoIterator<Item = (ChunkId, &'a [f32])>,
         cancellation: Option<&CancellationToken>,
     ) -> Result<()> {
-        self.publish_backfill_embeddings(access, embeddings, cancellation, None)
+        self.publish_backfill_embeddings(access, embeddings, cancellation, None, &[])
     }
 
     pub(crate) fn publish_backfill_embeddings<'a>(
@@ -183,6 +189,7 @@ impl KnowledgeGraphStorage {
         embeddings: impl IntoIterator<Item = (ChunkId, &'a [f32])>,
         cancellation: Option<&CancellationToken>,
         complete_standard: Option<&EmbeddingLaneAccess>,
+        inputs: &[crate::TextChunk],
     ) -> Result<()> {
         let mut conn = self.conn.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -195,6 +202,25 @@ impl KnowledgeGraphStorage {
                 "The standard embedding binding is no longer available"
             );
             self.require_complete_standard_coverage(&tx)?;
+        }
+        // Batch results may arrive after a public in-place edit (same UUID)
+        // or a graph commit whose old generated slot still awaits projection.
+        if !inputs.is_empty() {
+            let mut current = tx.prepare_cached(
+                "SELECT 1 FROM chunks c WHERE c.id = ?1 AND c.content = ?2
+                 AND (c.projection_slot IS NULL OR NOT EXISTS (
+                    SELECT 1 FROM pending_import_index WHERE object_id = c.object_id
+                 ))",
+            )?;
+            for input in inputs {
+                if let Some(token) = cancellation {
+                    token.check_cancelled()?;
+                }
+                anyhow::ensure!(
+                    current.exists(params![input.id.to_string(), input.content])?,
+                    "Embedding input superseded"
+                );
+            }
         }
         self.write_embedding_rows(&tx, access, embeddings, cancellation)?;
         let _permit = cancellation

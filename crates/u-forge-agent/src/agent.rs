@@ -226,22 +226,21 @@ impl GraphAgent {
     }
 
     pub(crate) async fn finish_indexing(&self, tools: &AgentTools) {
-        for id in tools.take_pending() {
-            if tools.cancellation.is_cancelled() {
-                break;
-            }
-            if let Err(error) = u_forge_core::ingest::rechunk_and_embed_with_cancellation(
-                &self.graph,
-                &self.queue,
-                self.hq_queue.as_deref(),
-                id,
-                tools.cancellation.clone(),
-            )
-            .await
-            {
-                tracing::warn!(%error, "Deferred agent indexing did not complete");
-            }
+        let Some(plan) = tools.take_pending() else {
+            return;
+        };
+        if let Err(error) = self.graph.refresh_search(&tools.cancellation) {
+            tracing::warn!(%error, "Deferred keyword indexing did not complete");
+            return;
         }
+        plan.execute_with_cancellation(
+            &self.graph,
+            &self.queue,
+            self.hq_queue.as_deref(),
+            tools.cancellation.clone(),
+            |_| {},
+        )
+        .await;
     }
 
     pub(crate) fn build_agent_with_params(
