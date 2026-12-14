@@ -199,11 +199,22 @@ fn prepare_lemonade_chat(
     let mode = app_config.chat.mode();
     let profiles = ChatProfiles::from_catalog(catalog, app_config);
     let selection = profiles.resolve(mode, &app_config.chat);
-    let profile = selection.profile.cloned();
+    // Do not bind a queued cold turn to a downloaded fallback when its
+    // preferred registration is eligible and about to be pulled.
+    let acquiring = connection.ownership() == LemonadeOwnership::Embedded
+        && ChatProfiles::acquisition_target(catalog, app_config).is_some_and(|target| {
+            catalog
+                .models
+                .iter()
+                .any(|m| m.id == target.model && !m.downloaded)
+        });
+    let profile = selection.profile.filter(|_| !acquiring).cloned();
     let selected = profile
         .as_ref()
         .and_then(|profile| profile.selected_model(&selector));
-    let diagnostic = if profile.is_some() && selected.is_none() {
+    let diagnostic = if acquiring {
+        "Configured chat weights unavailable. Check Downloads or send to retry."
+    } else if profile.is_some() && selected.is_none() {
         "Chat profile changed. Reconnect to refresh the catalog."
     } else {
         selection.reason
@@ -1037,9 +1048,12 @@ impl AppView {
 
             let mut chat = chat;
             if metadata.connection.ownership() == LemonadeOwnership::Embedded {
-                let Ok(demand) =
-                    this.update(cx, |view, _| view.demand(metadata.connection.clone()))
-                else {
+                let Ok(Some(demand)) = this.update(cx, |view, cx| {
+                    if view.retire_startup_for_save(cx) {
+                        return None;
+                    }
+                    Some(view.demand(metadata.connection.clone()))
+                }) else {
                     return;
                 };
                 let config = effective_config.clone();
@@ -1052,11 +1066,7 @@ impl AppView {
                     if view.lemonade_init_generation != generation {
                         return None;
                     }
-                    if view.profile_pending {
-                        view.lemonade_init_state = LemonadeInitState::Offline;
-                        view.chat_panel
-                            .update(cx, |panel, cx| panel.finish_capability_initialization(cx));
-                        view.advance_live_profile(cx);
+                    if view.retire_startup_for_save(cx) {
                         return None;
                     }
                     match result {
@@ -1111,11 +1121,7 @@ impl AppView {
                 if view.lemonade_init_generation != generation {
                     return;
                 }
-                if view.profile_pending && !view.chat_panel.read(cx).has_active_run() {
-                    view.lemonade_init_state = LemonadeInitState::Offline;
-                    view.chat_panel
-                        .update(cx, |panel, cx| panel.finish_capability_initialization(cx));
-                    view.advance_live_profile(cx);
+                if !view.chat_panel.read(cx).has_active_run() && view.retire_startup_for_save(cx) {
                     return;
                 }
                 match activation_result {
@@ -1129,9 +1135,7 @@ impl AppView {
                         view.state.embedding_status = Some(format!(
                             "Assistant connected; retrieval AI is unavailable: {error}"
                         ));
-                        view.chat_panel.update(cx, |panel, cx| {
-                            panel.finish_capability_initialization(cx);
-                        });
+                        view.resume_demand(cx);
                         cx.notify();
                     }
                 }
@@ -1139,6 +1143,17 @@ impl AppView {
             .ok();
         })
         .detach();
+    }
+
+    fn retire_startup_for_save(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.profile_pending {
+            return false;
+        }
+        self.lemonade_init_state = LemonadeInitState::Offline;
+        self.chat_panel
+            .update(cx, |panel, cx| panel.finish_capability_initialization(cx));
+        self.advance_live_profile(cx);
+        true
     }
 
     fn demand(&self, connection: Arc<LemonadeConnection>) -> Demand {

@@ -281,6 +281,41 @@ fn unavailable(capability: &'static str) -> InferenceError {
     InferenceError::CapabilityUnavailable { capability }
 }
 
+// Catalog checks can deny acquisition before weights exist. Serving still
+// requires a fresh, downloaded, unambiguous per-registration lookup.
+pub(super) fn direct_local(
+    has_components: bool,
+    extra: &std::collections::HashMap<String, serde_json::Value>,
+    source: Option<&str>,
+    has: impl Fn(&str) -> bool,
+) -> bool {
+    !(has_components
+        || [
+            "cloud_provider",
+            "cloud",
+            "router",
+            "alias",
+            "provider",
+            "routing",
+            "collection",
+            "classifier",
+            "fallback",
+            "models",
+        ]
+        .iter()
+        .any(|field| extra.contains_key(*field))
+        || has("cloud")
+        || has("router")
+        || has("classifier")
+        || has("collection")
+        || source.is_some_and(|source| {
+            !matches!(
+                source,
+                "huggingface" | "modelscope" | "extra_models_dir" | "local_upload" | "local_path"
+            )
+        }))
+}
+
 impl Registration {
     fn check(&self, operation: super::Capability) -> InferenceResult<()> {
         use super::Capability::*;
@@ -289,36 +324,12 @@ impl Registration {
         if !self.downloaded || self.checkpoint.trim().is_empty() {
             return Err(unavailable("downloaded Lemonade model"));
         }
-        if !self.components.is_empty()
-            || [
-                "cloud_provider",
-                "cloud",
-                "router",
-                "alias",
-                "provider",
-                "routing",
-                "collection",
-                "classifier",
-                "fallback",
-                "models",
-            ]
-            .iter()
-            .any(|field| self.extra.contains_key(*field))
-            || has("cloud")
-            || has("router")
-            || has("classifier")
-            || has("collection")
-            || self.source.as_deref().is_some_and(|source| {
-                !matches!(
-                    source,
-                    "huggingface"
-                        | "modelscope"
-                        | "extra_models_dir"
-                        | "local_upload"
-                        | "local_path"
-                )
-            })
-        {
+        if !direct_local(
+            !self.components.is_empty(),
+            &self.extra,
+            self.source.as_deref(),
+            has,
+        ) {
             return Err(unavailable(
                 "direct local Lemonade model (no cloud or routing)",
             ));

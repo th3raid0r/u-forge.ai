@@ -21,6 +21,7 @@ struct Retrieval {
     cached: Vec<String>,
     fail: bool,
     gpu: bool,
+    routed: bool,
 }
 
 impl Retrieval {
@@ -37,7 +38,11 @@ impl Retrieval {
         } else {
             "embeddings"
         };
-        json!({"id":id,"recipe":"llamacpp","labels":[label],"checkpoint":checkpoint,"downloaded": self.cached.iter().any(|v| v == id)})
+        let mut model = json!({"id":id,"recipe":"llamacpp","labels":[label],"checkpoint":checkpoint,"downloaded": self.cached.iter().any(|v| v == id)});
+        if self.routed {
+            model["cloud_provider"] = "remote".into();
+        }
+        model
     }
 
     fn response(&mut self, path: &str, body: Option<Value>) -> String {
@@ -559,6 +564,99 @@ async fn owned_failures_supersession_and_external_are_not_retried() {
         }
         assert!(!inventory.changed);
     }
+}
+
+#[tokio::test]
+async fn automatic_and_explicit_cpu_chat_share_a_single_pull_without_saving_a_pin() {
+    use u_forge_core::ChatDevice;
+    let f = Fixture::new(LemonadeOwnership::Embedded).await;
+    {
+        let mut state = f.state.lock();
+        state.backend = "installed";
+        state.gguf = Some(GgufSetup {
+            bge_cached: true,
+            vulkan: None,
+        });
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = chat_only_config(dir.path());
+    config.chat.gpu.model = None;
+    config.chat.preferred_device = ChatDevice::Auto;
+    let before = SetupSession::discover(&f.connection).await.unwrap();
+    assert!(
+        prepare_lemonade_chat(f.connection.clone(), &before, &config)
+            .provider
+            .is_none()
+    );
+    let manual = async {
+        let mut exact = config.clone();
+        exact.chat.preferred_device = ChatDevice::Cpu;
+        exact.chat.cpu.model = Some(CPU_CHAT.into());
+        f.session()
+            .await
+            .unwrap()
+            .prepare_chat(
+                &SetupChatTarget {
+                    id: CPU_CHAT.into(),
+                    recipe: "llamacpp".into(),
+                    checkpoint: "gemma:Q4_K_M".into(),
+                },
+                &ChatDevice::Cpu,
+                &exact,
+            )
+            .await
+            .unwrap()
+    };
+    let (a, b, manual) =
+        tokio::join!(biased; f.demand().reconcile(&config),f.demand().reconcile(&config),manual);
+    let inventory = a.unwrap();
+    assert!(inventory.changed, "{:?}", inventory.issues);
+    assert!(!b.unwrap().changed && !manual);
+    assert_eq!(f.paths(), ["/v1/pull"]);
+    assert_eq!(
+        prepare_lemonade_chat(f.connection.clone(), &inventory.catalog, &config)
+            .provider
+            .unwrap()
+            .model,
+        CPU_CHAT
+    );
+    assert!(config.chat.cpu.model.is_none());
+    f.state.lock().downloaded = false;
+    config.chat.cpu.model = Some("unknown-pin".into());
+    config.chat.preferred_device = ChatDevice::Cpu;
+    let missing = f.demand().reconcile(&config).await.unwrap();
+    assert!(!missing.issues.is_empty());
+    assert_eq!(
+        f.paths(),
+        ["/v1/pull"],
+        "an unavailable pin must not pull a substitute"
+    );
+}
+
+#[tokio::test]
+async fn cloud_metadata_and_supersession_under_lock_prevent_mutation() {
+    let f = Fixture::new(LemonadeOwnership::Embedded).await;
+    f.state.lock().retrieval = Some(Retrieval {
+        routed: true,
+        ..Default::default()
+    });
+    let mut config = AppConfig::default();
+    config.embedding.standard.llamacpp_device = u_forge_core::LlamaCppDevice::Cpu;
+    config.embedding.standard.npu_enabled = false;
+    let result = f.demand().reconcile(&config).await.unwrap();
+    assert!(!result.issues.is_empty());
+    assert!(f.paths().is_empty());
+    f.state.lock().retrieval = Some(Retrieval::default());
+    let lock = f.lock.lock().await;
+    let demand = f.demand();
+    let token = demand.cancellation.clone();
+    let switch = async {
+        token.supersede();
+        drop(lock);
+    };
+    let (result, ()) = tokio::join!(biased; demand.reconcile(&config),switch);
+    assert!(result.is_err());
+    assert!(f.paths().is_empty());
 }
 
 #[tokio::test]

@@ -195,9 +195,11 @@ impl SetupSession {
             ensure!(
                 model.recipe == choice.recipe
                     && !model.checkpoint.trim().is_empty()
-                    && !["cloud", "router", "classifier", "collection"]
-                        .iter()
-                        .any(|l| model.labels.contains(*l)),
+                    && !self
+                        .catalog
+                        .diagnostics
+                        .blocked_acquisitions
+                        .contains(&model.id),
                 "Unsupported local registration for {id}"
             );
             ensure!(

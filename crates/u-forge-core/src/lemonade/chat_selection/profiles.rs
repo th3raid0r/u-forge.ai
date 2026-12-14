@@ -238,9 +238,7 @@ impl ChatProfiles {
                 || model.id.trim().is_empty()
                 || model.checkpoint.trim().is_empty()
                 || catalog.models.iter().filter(|m| m.id == model.id).count() != 1
-                || ["cloud", "router", "classifier", "collection"]
-                    .iter()
-                    .any(|l| model.labels.contains(*l))
+                || catalog.diagnostics.blocked_acquisitions.contains(&model.id)
             {
                 continue;
             }

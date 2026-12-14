@@ -69,7 +69,10 @@ impl SetupSession {
     // Join a running job by observing its durable record, never POST twice.
     // Return false when the caller must verify a recovered result instead.
     async fn prepare_job(&mut self, id: &str, retry: bool) -> Result<bool> {
-        let mut joined = false;
+        self.observe_job(id, retry, false).await
+    }
+
+    async fn observe_job(&mut self, id: &str, retry: bool, mut joined: bool) -> Result<bool> {
         for _ in 0..3600 {
             self.check_current()?;
             let jobs = crate::setup_panel::parse_download_jobs(&self.manager.downloads().await?)?;
@@ -110,6 +113,32 @@ impl SetupSession {
             return Ok(true);
         }
         bail!("Job {id} still running; recheck Downloads")
+    }
+
+    async fn finish_job(
+        &mut self,
+        id: &str,
+        stream: u_forge_core::lemonade::ManagementProgressReceiver,
+    ) -> Result<()> {
+        if let Err(error) = forward_management_events(stream, &self.events).await {
+            // A dropped subscription need not mean that the server stopped.
+            // Only join a matching live/completed job; never resend on error.
+            if self.connection.ownership() != LemonadeOwnership::Embedded
+                || !crate::setup_panel::parse_download_jobs(&self.manager.downloads().await?)?
+                    .iter()
+                    .any(|job| {
+                        job.id == id
+                            && (job.allows(DownloadAction::Pause)
+                                || job.allows(DownloadAction::Remove))
+                    })
+            {
+                return Err(error);
+            }
+            self.observe_job(id, false, true).await?;
+        } else {
+            self.catalog = Self::discover(&self.connection).await?;
+        }
+        Ok(())
     }
 
     pub(super) async fn ensure_backend(
@@ -163,8 +192,8 @@ impl SetupSession {
             .manager
             .install_backend_stream(recipe, &choice.backend, self.confirmed)
             .await?;
-        forward_management_events(stream, &self.events).await?;
-        self.catalog = Self::discover(&self.connection).await?;
+        self.finish_job(&format!("backend:{recipe}:{}", choice.backend), stream)
+            .await?;
         ensure!(
             self.catalog.has_ready_backend(recipe, &choice.backend),
             "Install finished but {recipe}:{} is not ready; Recheck before continuing",
@@ -222,13 +251,16 @@ impl SetupSession {
         embedding: Option<bool>,
     ) -> Result<()> {
         self.check_current()?;
+        let blocked = &self.catalog.diagnostics.blocked_acquisitions;
+        ensure!(
+            !blocked.contains(model) && !blocked.contains(model.trim_start_matches("user.")),
+            "Indirect or cloud registration; select a local model"
+        );
         let stream = self
             .manager
             .pull_stream(model, checkpoint, recipe, embedding, self.confirmed)
             .await?;
-        forward_management_events(stream, &self.events).await?;
-        self.catalog = Self::discover(&self.connection).await?;
-        Ok(())
+        self.finish_job(&format!("model:{model}"), stream).await
     }
 
     pub(super) fn chat_backend(

@@ -29,6 +29,8 @@ struct RawModelsResponse {
 #[derive(Debug, serde::Deserialize)]
 struct RawModelEntry {
     id: String,
+    #[serde(flatten)]
+    extra: HashMap<String, serde_json::Value>,
     #[serde(default)]
     recipe: String,
     #[serde(default)]
@@ -211,6 +213,8 @@ pub use super::health::LoadedModelEntry as LoadedModel;
 /// Optional discovery failures retained for degraded-mode UI diagnostics.
 #[derive(Debug, Clone, Default)]
 pub struct CatalogDiagnostics {
+    /// Registration ids carrying non-local or indirect routing metadata.
+    pub blocked_acquisitions: HashSet<String>,
     pub health: Option<String>,
     pub system_info: Option<String>,
 }
@@ -318,6 +322,24 @@ impl LemonadeServerCatalog {
         );
         let models_resp = models_result?;
 
+        let blocked_acquisitions = models_resp
+            .data
+            .iter()
+            .filter(|m| {
+                let source = m.extra.get("source").filter(|v| !v.is_null());
+                let components = m
+                    .extra
+                    .get("components")
+                    .is_some_and(|v| !v.is_null() && v.as_array().is_none_or(|a| !a.is_empty()));
+                !super::load::direct_local(
+                    components,
+                    &m.extra,
+                    source.map(|v| v.as_str().unwrap_or("")),
+                    |name| m.labels.iter().any(|label| label == name),
+                )
+            })
+            .map(|m| m.id.clone())
+            .collect();
         let models: Vec<CatalogModel> = models_resp
             .data
             .into_iter()
@@ -371,6 +393,7 @@ impl LemonadeServerCatalog {
             health_status,
             max_models,
             diagnostics: CatalogDiagnostics {
+                blocked_acquisitions,
                 health: health_error,
                 system_info: system_info_error,
             },
