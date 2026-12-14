@@ -33,12 +33,18 @@ impl EventEmitter<ShowBackendSetup> for SettingsView {}
 // Both tabs edit one draft. Publish only the current tab, rebased on the
 // latest save (including changes made by the provisioning workflow).
 pub(crate) fn copy_application(to: &mut AppConfig, from: &AppConfig) {
-    to.ui = from.ui.clone();
-    to.data = from.data.clone();
+    copy_live_application(to, from);
     to.storage.db_path = from.storage.db_path.clone();
     to.chat.system_prompt.clone_from(&from.chat.system_prompt);
     to.chat.max_tool_turns = from.chat.max_tool_turns;
     to.chat.agent.repeated_call_limit = from.chat.agent.repeated_call_limit;
+}
+
+// The direct panel and GraphAgent retain their launch prompt and budgets,
+// and the open graph retains its own storage configuration.
+pub(crate) fn copy_live_application(to: &mut AppConfig, from: &AppConfig) {
+    to.ui = from.ui.clone();
+    to.data = from.data.clone();
     to.chat.fts_limit = from.chat.fts_limit;
     to.chat.semantic_limit = from.chat.semantic_limit;
     to.chat.search_limit = from.chat.search_limit;

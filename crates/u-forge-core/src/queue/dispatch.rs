@@ -284,6 +284,7 @@ impl InferenceQueue {
         while texts.peek().is_some() {
             let demand =
                 acquire_bulk_embedding_demand(&self.embed_dispatcher, &cancellation).await?;
+            cancellation.admit_bulk_batch()?;
             let texts = texts.by_ref().take(BULK_BATCH_SIZE).collect();
             let batch = submit_one_shot(
                 self.has_embedding(),
@@ -703,33 +704,8 @@ mod tests {
     use super::super::workers::{EmbeddingWorker, run_transcribe_worker, spawn_embed_worker};
     use super::*;
 
-    /// Build a minimal valid mono 16-bit 16 kHz PCM WAV file of silence.
-    fn make_test_silence_wav(duration_secs: f32) -> Vec<u8> {
-        let sample_rate: u32 = 16_000;
-        let num_channels: u16 = 1;
-        let bits_per_sample: u16 = 16;
-        let num_samples = (sample_rate as f32 * duration_secs) as u32;
-        let data_size = num_samples * (bits_per_sample as u32 / 8) * num_channels as u32;
-        let riff_size: u32 = 4 + 8 + 16 + 8 + data_size;
-        let mut buf: Vec<u8> = Vec::with_capacity((8 + riff_size) as usize);
-        buf.extend_from_slice(b"RIFF");
-        buf.extend_from_slice(&riff_size.to_le_bytes());
-        buf.extend_from_slice(b"WAVE");
-        buf.extend_from_slice(b"fmt ");
-        buf.extend_from_slice(&16u32.to_le_bytes());
-        buf.extend_from_slice(&1u16.to_le_bytes()); // PCM
-        buf.extend_from_slice(&num_channels.to_le_bytes());
-        buf.extend_from_slice(&sample_rate.to_le_bytes());
-        let byte_rate: u32 = sample_rate * num_channels as u32 * bits_per_sample as u32 / 8;
-        buf.extend_from_slice(&byte_rate.to_le_bytes());
-        let block_align: u16 = num_channels * bits_per_sample / 8;
-        buf.extend_from_slice(&block_align.to_le_bytes());
-        buf.extend_from_slice(&bits_per_sample.to_le_bytes());
-        buf.extend_from_slice(b"data");
-        buf.extend_from_slice(&data_size.to_le_bytes());
-        buf.extend(std::iter::repeat_n(0u8, data_size as usize));
-        buf
-    }
+    use crate::ai::transcription::tests::make_silence_wav;
+    use crate::test_helpers::{live_speech::has_speech_samples, speech::Speech};
 
     // ── Mock embedding provider ───────────────────────────────────────────────
 
@@ -1185,6 +1161,35 @@ mod tests {
         tokio::task::yield_now().await;
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(queue.stats().counters.cancelled_active, 1);
+    }
+
+    #[tokio::test]
+    async fn drain_finishes_the_admitted_batch_but_never_submits_the_tail() {
+        let started = Arc::new(Semaphore::new(0));
+        let release = Arc::new(Semaphore::new(0));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let queue = build_embedding_queue(Arc::new(BlockingEmbeddingProvider {
+            calls: calls.clone(),
+            started: started.clone(),
+            release: release.clone(),
+        }));
+        let token = CancellationToken::new();
+        let work = queue.embed_bulk_with_cancellation(
+            std::iter::repeat_n("fixture".to_owned(), BULK_BATCH_SIZE + 1),
+            token.clone(),
+        );
+        tokio::pin!(work);
+        tokio::select! {
+            permit = started.acquire() => permit.unwrap().forget(),
+            _ = &mut work => panic!("batch did not block"),
+        }
+        token.drain_bulk();
+        assert!(futures::poll!(&mut work).is_pending());
+        assert!(!token.is_cancelled());
+        release.add_permits(2);
+        assert!(matches!(work.await, Err(InferenceError::Superseded)));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(queue.stats().counters.submitted, 1);
     }
 
     #[tokio::test]
@@ -1923,23 +1928,17 @@ mod tests {
         );
     }
 
-    async fn build_live_transcription_queue_for_recipe(
+    async fn build_live_speech_queue(
         url: &str,
-        recipe: &str,
+        fixture: Speech,
         workers: usize,
     ) -> Option<InferenceQueue> {
-        let catalog = crate::lemonade::LemonadeServerCatalog::discover(&url)
-            .await
-            .unwrap();
-        let cfg = crate::config::AppConfig::default();
-        let selector = crate::lemonade::ModelSelector::new(&catalog, &cfg.models, &cfg.embedding);
-        let Some(selected) = selector
-            .select_stt_models()
-            .into_iter()
-            .find(|model| model.recipe == recipe)
-        else {
-            eprintln!("SKIP: No {recipe} transcription model available in catalog");
-            return None;
+        use crate::lemonade::Capability;
+        let (catalog, selected) = fixture.live(url).await?;
+        let capability = if fixture == Speech::Kokoro {
+            Capability::TextToSpeech
+        } else {
+            Capability::Transcription
         };
         let already_loaded: Vec<String> = catalog
             .loaded
@@ -1951,7 +1950,7 @@ mod tests {
         for index in 0..workers {
             let built = crate::lemonade::ProviderFactory::build(
                 &selected,
-                crate::lemonade::Capability::Transcription,
+                capability,
                 url,
                 100,
                 &already_loaded,
@@ -1959,7 +1958,7 @@ mod tests {
             .await
             .unwrap_or_else(|err| {
                 panic!(
-                    "Failed to build {recipe} transcription provider {index} for '{}': {err}",
+                    "Failed to build speech provider {index} for '{}': {err}",
                     selected.model_id
                 )
             });
@@ -1972,40 +1971,68 @@ mod tests {
     #[tokio::test]
     async fn test_queue_transcribe_via_provider_factory_flm() {
         let url = require_integration_url!();
-        let Some(queue) = build_live_transcription_queue_for_recipe(&url, "flm", 1).await else {
+        let Some(queue) = build_live_speech_queue(&url, Speech::Flm, 1).await else {
             return;
         };
 
-        let wav = make_test_silence_wav(1.0);
+        let wav = make_silence_wav(1.0);
         let result = queue.transcribe(wav, "silence.wav").await;
         assert!(
             result.is_ok(),
             "FLM transcribe() failed: {:?}",
             result.err()
         );
+        eprintln!("FLM speech: 1 worker, 1/1 synthetic requests succeeded");
+    }
+
+    #[test]
+    fn reject_llamacpp_chat_as_standalone_transcription() {
+        let model = crate::lemonade::CatalogModel {
+            recipe: "llamacpp".into(),
+            labels: ["chat", "audio", "chat-transcription", "transcription"]
+                .map(String::from)
+                .into(),
+            downloaded: true,
+            ..Default::default()
+        };
+        assert!(!model.supports_transcription());
     }
 
     #[tokio::test]
-    async fn test_queue_transcribe_via_provider_factory_llamacpp() {
+    async fn test_queue_synthesize_via_provider_factory() {
         let url = require_integration_url!();
-        let Some(queue) = build_live_transcription_queue_for_recipe(&url, "llamacpp", 1).await
-        else {
+        let Some(queue) = build_live_speech_queue(&url, Speech::Kokoro, 1).await else {
+            return;
+        };
+        let audio = queue
+            .synthesize("Hello, adventurer!", None)
+            .await
+            .expect("Kokoro synthesis failed");
+        assert!(
+            has_speech_samples(&audio),
+            "Kokoro returned no decodable speech samples"
+        );
+        eprintln!("kokoro-v1: factory synthesis decoded");
+    }
+
+    #[tokio::test]
+    async fn test_queue_transcribe_via_provider_factory_whispercpp() {
+        let url = require_integration_url!();
+        let Some(queue) = build_live_speech_queue(&url, Speech::Tiny, 1).await else {
             return;
         };
 
-        let wav = make_test_silence_wav(1.0);
-        let result = queue.transcribe(wav, "silence.wav").await;
-        assert!(
-            result.is_ok(),
-            "llamacpp transcribe() failed: {:?}",
-            result.err()
-        );
+        queue
+            .transcribe(make_silence_wav(1.0), "silence.wav")
+            .await
+            .expect("whispercpp transcribe() failed");
+        eprintln!("Whisper-Tiny: factory transcription succeeded");
     }
 
     #[tokio::test]
     async fn test_queue_two_transcription_workers_compete() {
         let url = require_integration_url!();
-        let Some(queue) = build_live_transcription_queue_for_recipe(&url, "flm", 2).await else {
+        let Some(queue) = build_live_speech_queue(&url, Speech::Flm, 2).await else {
             return;
         };
 
@@ -2015,7 +2042,7 @@ mod tests {
             "Expected 2 transcription workers"
         );
 
-        let wav = make_test_silence_wav(0.5);
+        let wav = make_silence_wav(0.5);
 
         let (r1, r2) = tokio::join!(
             queue.transcribe(wav.clone(), "a.wav"),
@@ -2023,5 +2050,6 @@ mod tests {
         );
         assert!(r1.is_ok(), "Job 1 failed: {:?}", r1.err());
         assert!(r2.is_ok(), "Job 2 failed: {:?}", r2.err());
+        eprintln!("FLM speech: 2 workers, 2/2 synthetic requests succeeded");
     }
 }

@@ -149,6 +149,7 @@ pub(crate) struct ChatPanel {
     profile_reload_task: Option<ProfileReload>,
     /// True while a do_init_lemonade call is in flight (after ConnectRequested emitted).
     connecting: bool,
+    profile_pending: bool,
     /// Brief error string shown under the button when the last connect attempt failed.
     connect_error: Option<String>,
     /// Rig agent with graph search tools (None until Lemonade + graph are wired up).
@@ -396,6 +397,7 @@ impl ChatPanel {
             profile_reload_state: ProfileReloadState::Ready,
             profile_reload_task: None,
             connecting: false,
+            profile_pending: false,
             connect_error: None,
             agent: None,
             capabilities_loading: false,
@@ -557,11 +559,28 @@ impl ChatPanel {
     }
 
     pub(crate) fn has_active_run(&self) -> bool {
-        self.streaming || self.retired_runs.iter().any(|run| run.peek().is_none())
+        self.streaming
+            || self
+                .stream_completion
+                .iter()
+                .chain(&self.retired_runs)
+                .any(|run| run.peek().is_none())
+    }
+
+    pub(crate) fn set_profile_pending(&mut self, pending: bool) {
+        self.profile_pending = pending;
+        if pending {
+            self.supersede_profile_reload();
+        }
     }
 
     fn controls_locked(&self) -> bool {
-        assistant_controls_locked(self.streaming, self.connecting, &self.profile_reload_state)
+        self.profile_pending
+            || assistant_controls_locked(
+                self.streaming,
+                self.connecting,
+                &self.profile_reload_state,
+            )
     }
 
     fn supersede_profile_reload(&mut self) {
@@ -573,7 +592,6 @@ impl ChatPanel {
     }
 
     /// Reload this session’s profile (for example, to change reasoning).
-    /// Backend Settings changes take effect only on a fresh launch.
     fn reload_selected_profile(&mut self, cx: &mut Context<Self>) {
         if self.cpu_only || self.controls_locked() {
             return;
@@ -832,7 +850,11 @@ impl ChatPanel {
     /// Send the current input. Routes to the agent loop when an agent is
     /// available, otherwise falls back to direct LLM streaming.
     fn do_send(&mut self, cx: &mut Context<Self>) {
-        if self.connecting || self.profile_reload_state.is_reloading() || self.streaming {
+        if self.profile_pending
+            || self.connecting
+            || self.profile_reload_state.is_reloading()
+            || self.streaming
+        {
             return;
         }
         if !self.has_provider() {
@@ -1045,6 +1067,10 @@ impl ChatPanel {
             );
             this.update(cx, |view, cx| {
                 view.apply_generation_event(generation, ChatRunEvent::Terminal(terminal), cx);
+                // A detached, superseded observer can be the last producer to join.
+                if view.profile_pending {
+                    cx.notify();
+                }
             })
             .ok();
         }));
@@ -1098,6 +1124,18 @@ mod tests {
             // Join before GPUI polls the observer: a Tokio wake on a different
             // thread would violate the deterministic test scheduler.
             self.shutdown_run(cx);
+        }
+
+        pub(crate) fn assert_profile_drain(&mut self, stop: bool, cx: &mut Context<Self>) {
+            assert!(self.profile_pending);
+            assert!(!self.can_retry());
+            self.input_field
+                .update(cx, |field, cx| field.set_content("unsent", cx));
+            self.do_send(cx);
+            assert_eq!(self.input_field.read(cx).content, "unsent");
+            if stop {
+                self.stop_stream(cx);
+            }
         }
 
         pub(crate) fn assert_send_and_retry_blocked(

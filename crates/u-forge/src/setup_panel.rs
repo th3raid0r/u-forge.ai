@@ -1487,7 +1487,7 @@ impl Render for SetupPanel {
         } else if self.pending_confirmation == Some(ExternalAction::Provision) {
             "Confirm external provisioning"
         } else {
-            "Save & provision for restart"
+            "Save & provision"
         };
 
         let backend_content = div()
@@ -1982,7 +1982,7 @@ mod tests {
                     );
                     assert_eq!(
                         view.state.management_status.as_deref(),
-                        Some("Provisioning complete. Restart to apply settings.")
+                        Some("Provisioning complete. Setup does not switch profiles. Restart or save a profile change in Backend Settings to apply the full saved profile.")
                     );
                 });
             }

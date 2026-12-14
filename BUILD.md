@@ -73,6 +73,35 @@ either network access or a cached copy of the pinned runtime. Keep the default
 serial execution for the shared runtime; a focused Cargo test does not replace
 this full gate after substantial code changes.
 
+### Owned speech tests
+
+Only the owned suite prepares speech models. Before running the selected tests,
+it checks each needed registration once and downloads missing weights through
+Lemonade into the app's XDG cache. It never installs a backend or uses an
+external server for preparation.
+
+| Fixture | Required ready backend | Behavioral check |
+| --- | --- | --- |
+| `whisper-v3-turbo-FLM` | FLM NPU | Direct, one-worker and two-worker transcription |
+| `Whisper-Tiny` | whispercpp | Direct and factory transcription |
+| `kokoro-v1` | Kokoro CPU | Direct and factory synthesis |
+
+A missing compatible backend is reported as unsupported. On a ready backend,
+missing registrations, offline cold caches, existing jobs for the model,
+pull failures or unconfirmed downloads fail preparation. Check Lemonade
+Downloads before retrying. Each fixture has a 15-minute preparation limit;
+fresh inventory must confirm downloaded weights, not model residency.
+Silence may return an empty JSON text string. Buffered Kokoro tests require
+`ffmpeg` on PATH to decode MP3 or WAV and check for non-silent samples.
+
+Run `RUST_TEST_NOCAPTURE=1 make test V=1` to see service successes and
+skips separately. For focused work, `make test TEST_FILTER=whispercpp`
+passes one literal substring to libtest and prepares only matching speech
+fixtures. Repeat with the same XDG cache to check warm reuse. A filtered run
+does not replace the full gate. Direct Cargo tests remain cached-only, even
+in require mode. Neither desktop startup nor graph-only CI invokes preparation.
+`make test-flm-preparation` checks all three fixtures offline without a server.
+
 CI uses the graph-only path:
 
 ```bash

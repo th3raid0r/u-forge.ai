@@ -31,7 +31,16 @@ use crate::{
 mod ctrl_c;
 
 // Missing key: default fixture. None: fail the request with a 503.
-type Responses = Mutex<HashMap<&'static str, Option<String>>>;
+#[derive(Default)]
+struct Responses {
+    bodies: Mutex<HashMap<&'static str, Option<String>>>,
+    turns: Mutex<Option<std::sync::mpsc::Sender<HeldTurn>>>,
+}
+
+pub(crate) struct HeldTurn {
+    pub(crate) request: serde_json::Value,
+    pub(crate) reply: std::sync::mpsc::Sender<String>,
+}
 
 pub(crate) struct FakeLemonade {
     base_url: String,
@@ -104,14 +113,21 @@ impl FakeLemonade {
         if fail {
             self.respond("/v1/models", None);
         } else {
-            self.responses.lock().remove("/v1/models");
+            self.responses.bodies.lock().remove("/v1/models");
         }
     }
 
     pub(crate) fn respond(&self, path: &'static str, body: Option<serde_json::Value>) {
         self.responses
+            .bodies
             .lock()
             .insert(path, body.map(|v| v.to_string()));
+    }
+
+    pub(crate) fn hold_turns(&self) -> std::sync::mpsc::Receiver<HeldTurn> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        *self.responses.turns.lock() = Some(tx);
+        rx
     }
 
     pub(crate) fn connection(&self) -> Arc<LemonadeConnection> {
@@ -228,14 +244,55 @@ fn serve_request(
     max_in_flight.fetch_max(active, Ordering::AcqRel);
     thread::sleep(Duration::from_millis(15));
     let endpoint = path.split('?').next().unwrap();
-    let override_response = responses.lock().get(endpoint).cloned();
+    let turns = responses.turns.lock().clone();
+    if endpoint == "/v1/chat/completions"
+        && let Some(turns) = &turns
+    {
+        let (reply, rx) = std::sync::mpsc::channel();
+        let request = serde_json::from_slice(&payload).unwrap();
+        turns.send(HeldTurn { request, reply }).unwrap();
+        let body = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        in_flight.fetch_sub(1, Ordering::AcqRel);
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        return;
+    }
+    let override_response = responses.bodies.lock().get(endpoint).cloned();
     let (status, body) = if let Some(response) = override_response {
         match response {
             Some(body) => ("200 OK", body),
             None => ("503 Service Unavailable", "fixture discovery failed".into()),
         }
+    } else if turns.is_some() && endpoint == "/v1/unload" {
+        let request: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+        responses.bodies.lock().remove("/v1/health");
+        (
+            "200 OK",
+            serde_json::json!({"status":"success","model_name":request["model_name"]}).to_string(),
+        )
     } else if (method == "POST" && endpoint == "/v1/load") || endpoint.starts_with("/v1/models/") {
+        if turns.is_some() && endpoint == "/v1/load" {
+            // Reflect the actual requested options for live runtime revalidation.
+            let options: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+            let name = &options["model_name"];
+            responses.bodies.lock().insert(
+                "/v1/health",
+                Some(
+                    serde_json::json!({
+                        "status":"ok", "all_models_loaded":[{
+                            "model_name":name, "checkpoint":name, "recipe":"llamacpp",
+                            "type":"llm", "device":"cpu", "recipe_options":options
+                        }]
+                    })
+                    .to_string(),
+                ),
+            );
+        }
         let catalog = responses
+            .bodies
             .lock()
             .get("/v1/models")
             .cloned()
@@ -428,7 +485,8 @@ fn load_test_config(root: &Path, configured: bool, timeline: &StartupTimeline) -
         std::fs::write(
             &source_path,
             format!(
-                "[storage]\ndb_path = {:?}\n\n[embedding]\nnpu_enabled = false\nhigh_quality_embedding = false\n",
+                // Match the CPU-only catalog. Legacy embedding flags default to a GPU lane.
+                "[storage]\ndb_path = {:?}\n\n[embedding.standard]\nnpu_enabled = false\nllamacpp_device = 'cpu'\n",
                 root.join("db")
             ),
         )
@@ -630,6 +688,18 @@ fn configured_start_measures_metadata_before_activation(cx: &mut TestAppContext)
     cx.read(|app| {
         let view = view.read(app);
         assert!(!view.setup_open);
+        // Setup is complete, but the fake probe names a different model.
+        // Activation must keep keyword search rather than trust that response.
+        assert_eq!(server.request_count("/v1/embeddings"), 1);
+        let queue = view.state.inference_queue.as_ref().unwrap();
+        assert!(!queue.has_embedding());
+        assert!(
+            view.state
+                .retrieval_status
+                .as_deref()
+                .unwrap()
+                .contains("Keyword search")
+        );
         let staged = view.start_staged_cpu_search(
             "Find a harbor".into(),
             u_forge_core::queue::CancellationToken::new(),

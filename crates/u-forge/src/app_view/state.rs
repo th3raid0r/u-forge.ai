@@ -196,6 +196,12 @@ impl EmbeddingPlanAuthority {
         !self.waiting_rechunks.is_empty()
     }
 
+    pub(crate) fn drain(&self) {
+        if let Some(active) = &self.active {
+            active.cancellation.drain_bulk();
+        }
+    }
+
     pub(crate) fn is_active(&self) -> bool {
         self.active.is_some()
     }
@@ -551,6 +557,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn live_drain_retains_compatible_vectors_and_projects_edits_once() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let graph = KnowledgeGraph::new(tmp.path())?;
+        let stable = ObjectBuilder::location("Stable".into()).add_to_graph(&graph)?;
+        let edited = ObjectBuilder::location("Oldbeacon".into()).add_to_graph(&graph)?;
+        let successor = fixture_queue(None);
+        let initial = EmbeddingPlan::rechunk(vec![stable, edited])
+            .execute(&graph, &successor, None, |_| {})
+            .await;
+        assert_eq!(initial.stored, 2);
+        let retained = graph.get_text_chunks(stable)?[0].id;
+        for n in 0..33 {
+            graph.add_text_chunk(
+                stable,
+                format!("Newbeacon {n}"),
+                u_forge_core::ChunkType::UserNote,
+            )?;
+        }
+        let mut authority = EmbeddingPlanAuthority::default();
+        let old = authority.start();
+        let generation = old.generation;
+        let token = old.cancellation.clone();
+        let started = Arc::new(Semaphore::new(0));
+        let release = Arc::new(Semaphore::new(0));
+        let paused = fixture_queue(Some((started.clone(), release.clone())));
+        let switch = async {
+            tokio::time::timeout(std::time::Duration::from_secs(2), started.acquire())
+                .await
+                .unwrap()
+                .unwrap()
+                .forget();
+            authority.drain();
+            save_name(&graph, edited, "Newharborlight");
+            authority.enqueue_rechunks(vec![edited, edited]);
+            assert!(authority.is_active());
+            assert!(!token.is_cancelled());
+            release.add_permits(1);
+        };
+        let (outcome, ()) = tokio::join!(old.execute(&graph, &paused, None, true, |_| {}), switch);
+        assert_eq!(paused.stats().counters.submitted, 1);
+        assert_eq!(outcome.stored, 0); // no partial lane publication
+        assert!(authority.finish(generation));
+        assert_eq!(graph.get_stats()?.embedded_count, 2);
+        let next = authority.start();
+        assert_eq!(next.rechunks.ids(), [edited]);
+        let generation = next.generation;
+        let result = next.execute(&graph, &successor, None, true, |_| {}).await;
+        assert_eq!(result.stored, 34);
+        assert!(authority.finish(generation));
+        assert!(!authority.has_waiting_rechunks());
+        assert!(
+            graph
+                .get_text_chunks(stable)?
+                .iter()
+                .any(|chunk| chunk.id == retained)
+        );
+        assert_eq!(graph.search_chunks_fts("Newharborlight", 5)?.len(), 1);
+        assert_eq!(graph.get_stats()?.embedded_count, 35);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn saving_a_different_node_carries_forward_only_uncommitted_rechunks() {
         let tmp = tempfile::tempdir().unwrap();
         let graph = KnowledgeGraph::new(tmp.path()).unwrap();
@@ -730,7 +798,7 @@ mod tests {
             );
             assert!(view.state.embedding_plan.is_current(old_generation));
             assert!(
-                view.saved_for_restart
+                view.saved_config
                     .as_ref()
                     .unwrap()
                     .embedding

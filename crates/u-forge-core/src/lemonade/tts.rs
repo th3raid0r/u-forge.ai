@@ -173,23 +173,32 @@ mod tests {
         assert_eq!(KokoroVoice::default(), KokoroVoice::AfSky);
     }
 
+    use crate::test_helpers::{live_speech::has_speech_samples, speech::Speech};
+
+    #[test]
+    fn buffered_audio_requires_decoded_samples() {
+        let mut wav = crate::ai::transcription::tests::make_silence_wav(0.25);
+        assert!(!has_speech_samples(br#"{"error":"not audio"}"#));
+        assert!(!has_speech_samples(&wav));
+        *wav.last_mut().unwrap() = 64;
+        assert!(has_speech_samples(&wav));
+    }
+
     // ── Integration: TTS (requires Lemonade Server) ────────────────────────────
 
     #[tokio::test]
     async fn test_tts_returns_audio_bytes() {
         let url = require_integration_url!();
-        let catalog = crate::lemonade::LemonadeServerCatalog::discover(&url)
-            .await
-            .unwrap();
-        let cfg = crate::config::AppConfig::default();
-        let selector = crate::lemonade::ModelSelector::new(&catalog, &cfg.models, &cfg.embedding);
-        let Some(tts_sel) = selector.select_tts() else {
-            eprintln!("SKIP: no TTS model is present in the XDG model cache");
+        let Some((_, tts_sel)) = Speech::Kokoro.live(&url).await else {
             return;
         };
         let tts = LemonadeTtsProvider::new(&url, &tts_sel.model_id);
 
         let audio = tts.synthesize_default("Hello, adventurer!").await.unwrap();
-        assert!(!audio.is_empty(), "TTS should return non-empty audio bytes");
+        assert!(
+            has_speech_samples(&audio),
+            "Kokoro returned no decodable speech samples"
+        );
+        eprintln!("kokoro-v1: direct synthesis decoded");
     }
 }

@@ -3,6 +3,9 @@
 //! The root Makefile uses this process boundary to keep the server alive across
 //! every Cargo test binary while still guaranteeing an awaited shutdown.
 
+#[path = "with_embedded_lemonade/speech.rs"]
+mod speech;
+
 use std::{env, ffi::OsString, process::ExitStatus, time::Duration};
 
 use anyhow::{Context, Result, anyhow};
@@ -21,7 +24,8 @@ async fn main() {
 }
 
 async fn run() -> Result<i32> {
-    let mut arguments = env::args_os().skip(1);
+    let mut arguments = env::args_os().skip(1).peekable();
+    let prepare_speech = arguments.next_if(|arg| arg == "--prepare-speech").is_some();
     let program = arguments
         .next()
         .ok_or_else(|| anyhow!("usage: with_embedded_lemonade <command> [arguments...]"))?;
@@ -37,6 +41,33 @@ async fn run() -> Result<i32> {
     );
 
     let mut command = tokio::process::Command::new(&program);
+    let filter = env::var("UFORGE_SPEECH_TEST_FILTER").unwrap_or_default();
+    for fixture in speech::FIXTURES {
+        command.env_remove(fixture.policy_key());
+        if !prepare_speech {
+            continue;
+        }
+        if !fixture.selected(&filter) {
+            command.env(fixture.policy_key(), "filtered");
+            continue;
+        }
+        let preparation = tokio::select! {
+            result = speech::prepare(&embedded, fixture) => result,
+            signal = shutdown_signal() => {
+                embedded.shutdown().await;
+                return signal;
+            }
+        };
+        match preparation {
+            Ok(policy) => {
+                command.env(fixture.policy_key(), policy);
+            }
+            Err(error) => {
+                embedded.shutdown().await;
+                return Err(error);
+            }
+        }
+    }
     command
         .args(arguments)
         .env("LEMONADE_URL", connection.api_base())

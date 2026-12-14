@@ -20,6 +20,7 @@ pub(super) struct Chooser {
 
     session_route: Option<String>,
     restart_pending: bool,
+    live_pending: bool,
     catalog: Option<LemonadeServerCatalog>,
     profiles: ChatProfiles,
     refreshing: bool,
@@ -37,6 +38,7 @@ impl Chooser {
 
             session_route: None,
             restart_pending: false,
+            live_pending: false,
             catalog: None,
             profiles: ChatProfiles::default(),
             refreshing: false,
@@ -111,6 +113,17 @@ impl SettingsView {
                     cx.notify();
                 }
             }));
+    }
+
+    pub(crate) fn show_live_profile(
+        &mut self,
+        effective: &ChatConfig,
+        pending: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.chooser.session_mode = effective.routing_preference;
+        self.chooser.live_pending = pending;
+        cx.notify();
     }
 
     pub(crate) fn set_restart_pending(&mut self, pending: bool, cx: &mut Context<Self>) {
@@ -413,8 +426,10 @@ impl SettingsView {
             ))
             .child(format!(
                 "Saved{}: {}",
-                if self.chooser.restart_pending {
-                    " for restart"
+                if self.chooser.live_pending {
+                    " (pending)"
+                } else if self.chooser.restart_pending {
+                    " (staged by Setup)"
                 } else {
                     ""
                 },
@@ -447,7 +462,7 @@ impl SettingsView {
             .child(
                 div()
                     .text_color(theme.colors.text_muted)
-                    .child("Save and restart to switch. Model loading is checked on send."),
+                    .child("Save to switch after the current turn and batch. Model loading is checked on send."),
             );
         let mode = chat.mode();
         {
@@ -456,7 +471,7 @@ impl SettingsView {
                 || "Unavailable".to_owned(),
                 |p| format!("{} · {}", routing::route_label(p.class), p.model),
             );
-            section = section.child(format!("Next launch: {route}. {}", selection.reason));
+            section = section.child(format!("Preview: {route}. {}", selection.reason));
         }
         if profiles.choices().is_empty() {
             section =

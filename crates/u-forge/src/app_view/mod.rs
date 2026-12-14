@@ -192,9 +192,11 @@ pub struct AppView {
     /// Rejects late UI writes from superseded discovery attempts.
     lemonade_init_generation: u64,
     lemonade_init_started: std::time::Instant,
-    /// Last committed draft while inference stays on the launch configuration.
-    /// Never feed this to provider activation (including reconnect and Setup).
-    saved_for_restart: Option<AppConfig>,
+    /// Locked-write baseline, including fields deliberately not applied live.
+    saved_config: Option<AppConfig>,
+    setup_staged: bool,
+    profile_revision: u64,
+    profile_pending: bool,
     cpu_launch: Option<cpu_routing::CpuLaunch>,
     cpu_chat: Option<Arc<u_forge_core::lemonade::cpu_chat::CpuChat>>,
     cpu_status: String,
@@ -547,9 +549,7 @@ impl AppView {
     }
 
     fn saved_settings(&self) -> &AppConfig {
-        self.saved_for_restart
-            .as_ref()
-            .unwrap_or(&self.state.app_config)
+        self.saved_config.as_ref().unwrap_or(&self.state.app_config)
     }
 
     pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -588,7 +588,12 @@ impl AppView {
                     settings.track_chat_session(
                         &self.chat_panel,
                         &self.state.app_config.chat,
-                        self.saved_for_restart.is_some(),
+                        self.setup_staged,
+                        cx,
+                    );
+                    settings.show_live_profile(
+                        &self.state.app_config.chat,
+                        self.profile_pending,
                         cx,
                     );
                     settings.set_chat_catalog(self.chat_catalog().cloned(), cx);
@@ -809,9 +814,7 @@ impl AppView {
             return;
         };
         let backend = settings.read(cx).backend;
-        let validation = if self.chat_panel.read(cx).has_active_run() {
-            Err("Wait for the active chat to finish before saving Settings.")
-        } else if !backend {
+        let validation = if !backend {
             Ok(())
         } else {
             settings
@@ -842,20 +845,19 @@ impl AppView {
                     .app_config
                     .storage
                     .high_quality_embedding_dimensions;
-        let external_lemonade_limit_changed = next_config.lemonade.max_loaded_models
-            != self.state.app_config.lemonade.max_loaded_models
+        let limit_changed = next_config.lemonade.max_loaded_models
+            != self.state.app_config.lemonade.max_loaded_models;
+        let external_limit = limit_changed
             && self
                 .state
                 .lemonade_connection
                 .as_ref()
                 .is_some_and(|connection| connection.ownership() == LemonadeOwnership::External);
-        // A new policy must never be paired with a running queue or stream.
         let running = &self.state.app_config.chat;
         let agent_changed = next_config.chat.system_prompt != running.system_prompt
             || next_config.chat.max_tool_turns != running.max_tool_turns
             || next_config.chat.agent.repeated_call_limit != running.agent.repeated_call_limit;
-        let defer_inference =
-            backend || self.saved_for_restart.is_some() || restart_required || agent_changed;
+        let switch = backend && lemonade::profile_changed(self.saved_settings(), &next_config);
         match self.saved_settings().persist_settings(&next_config) {
             Ok(path) => {
                 self.ui_font_size = next_config.ui.font_size.clamp(10.0, 28.0);
@@ -872,42 +874,37 @@ impl AppView {
                 self.window_controls_left = next_config.ui.window_controls_left;
                 self.state.data_file = next_config.data.import_file.clone();
                 self.state.schema_dir = next_config.data.schema_dir.clone();
-                if defer_inference {
-                    self.saved_for_restart = Some(next_config.clone());
+                if backend || self.saved_config.is_some() || restart_required || agent_changed {
+                    self.saved_config = Some(next_config.clone());
                 }
                 let active = Arc::make_mut(&mut self.state.app_config);
-                let db = active.storage.db_path.clone();
-                crate::settings_view::copy_application(active, &next_config);
-                active.storage.db_path = db;
+                crate::settings_view::copy_live_application(active, &next_config);
                 self.search_panel.update(cx, |panel, _| {
                     panel.set_app_config(self.state.app_config.clone())
                 });
                 self.refresh_native_menus(cx);
-                let mut message = if external_lemonade_limit_changed {
-                    format!(
-                        "Settings saved to {}. The external Lemonade server was not changed; manage its max_loaded_models setting on that server.",
-                        path.display()
-                    )
-                } else if restart_required {
-                    format!(
-                        "Settings saved to {}. Restart and rebuild the semantic index to apply storage changes.",
-                        path.display()
-                    )
-                } else {
-                    format!("Settings saved to {}", path.display())
-                };
-                if defer_inference {
-                    if !message.ends_with('.') {
-                        message.push('.');
-                    }
+                let mut message = format!("Settings saved to {}.", path.display());
+                if restart_required {
                     message.push_str(
-                        " Restart to apply inference settings. This session is unchanged.",
+                        " Restart and rebuild the semantic index to apply storage changes.",
                     );
+                }
+                if agent_changed {
+                    message.push_str(" Restart to apply Assistant prompt or budget changes.");
+                }
+                if external_limit {
+                    message.push_str(" The external Lemonade server was not changed; manage its max_loaded_models setting on that server.");
+                } else if limit_changed {
+                    message.push_str(" Restart to apply the managed server limit.");
+                }
+                if switch {
+                    self.setup_staged = false;
+                    self.request_live_profile(cx);
                 }
                 self.state.data_status = Some(message.clone());
                 settings.update(cx, |settings, cx| {
                     settings.mark_saved(next_config, message, cx);
-                    settings.set_restart_pending(defer_inference, cx);
+                    settings.set_restart_pending(self.setup_staged, cx);
                 });
                 if close_after_save {
                     self.close_settings_now(cx);
@@ -956,6 +953,11 @@ impl AppView {
             move |this, _modal, _event: &ConfirmationAccepted, cx| {
                 this.confirmation = None;
                 this._confirmation_subs.clear();
+                if this.profile_pending {
+                    this.state.embedding_status = Some("Wait for the saved profile before rebuilding.".into());
+                    cx.notify();
+                    return;
+                }
                 let queue = match target {
                     u_forge_core::EmbeddingTarget::Standard => this.state.inference_queue.as_ref(),
                     u_forge_core::EmbeddingTarget::HighQuality => this.state.hq_queue.as_ref(),
@@ -1302,6 +1304,9 @@ impl AppView {
                 )
             })
         };
+        let drain_sub = cx.observe(&chat_panel, |this: &mut Self, _, cx| {
+            this.advance_live_profile(cx);
+        });
         let connect_sub = cx.subscribe(
             &chat_panel,
             |this: &mut Self, _panel, _ev: &ConnectRequested, cx| {
@@ -1419,7 +1424,10 @@ impl AppView {
             setup_panel,
             lemonade_init_state: LemonadeInitState::Offline,
             lemonade_init_generation: 0,
-            saved_for_restart: None,
+            saved_config: None,
+            setup_staged: false,
+            profile_revision: 0,
+            profile_pending: false,
             lemonade_init_started: std::time::Instant::now(),
             cpu_launch: None,
             cpu_chat: None,
@@ -1472,6 +1480,7 @@ impl AppView {
                 node_sub_delete,
                 selection_sub,
                 close_dirty_tab_sub,
+                drain_sub,
                 connect_sub,
                 assistant_zoom_sub,
                 setup_requested,
@@ -2058,8 +2067,8 @@ impl AppView {
             self.state.data_file = data_file.clone();
         }
         Arc::make_mut(&mut self.state.app_config).data = next_config.data.clone();
-        if self.saved_for_restart.is_some() {
-            self.saved_for_restart = Some(next_config);
+        if self.saved_config.is_some() {
+            self.saved_config = Some(next_config);
         }
 
         if let Some(previous) = self.import_cancellation.take() {
@@ -2511,6 +2520,9 @@ impl AppView {
     /// Run pending rechunks and, if requested, a bulk backfill. Supersession
     /// fences old writes but keeps uncommitted rechunk IDs for the successor.
     fn run_embedding_plan(&mut self, sweep_requested: bool, cx: &mut Context<Self>) {
+        if self.profile_pending {
+            return; // Edits stay in the authority for the successor.
+        }
         let queue = match self.state.inference_queue.clone() {
             Some(q) => q,
             None => {
@@ -2676,7 +2688,12 @@ impl AppView {
                 if !view.state.embedding_plan.finish(generation) {
                     return;
                 }
-                view.state.embedding_status = Self::format_embedding_outcome(&outcome);
+                if view.profile_pending {
+                    view.state.embedding_status = None;
+                    view.advance_live_profile(cx);
+                } else {
+                    view.state.embedding_status = Self::format_embedding_outcome(&outcome);
+                }
                 cx.notify();
             })
             .ok();

@@ -4,7 +4,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{
     Arc,
-    atomic::{AtomicU8, Ordering},
+    atomic::{AtomicBool, AtomicU8, Ordering},
 };
 use std::task::{Context, Poll};
 use std::time::Instant;
@@ -133,6 +133,7 @@ impl CancellationReason {
 struct CancellationState {
     token: tokio_util::sync::CancellationToken,
     reason: AtomicU8,
+    drain_bulk: AtomicBool,
     publication: parking_lot::Mutex<()>,
 }
 
@@ -151,6 +152,7 @@ impl CancellationToken {
             state: Arc::new(CancellationState {
                 token: tokio_util::sync::CancellationToken::new(),
                 reason: AtomicU8::new(0),
+                drain_bulk: AtomicBool::new(false),
                 publication: parking_lot::Mutex::new(()),
             }),
         }
@@ -158,6 +160,19 @@ impl CancellationToken {
 
     pub fn cancel(&self) {
         self.cancel_with(CancellationReason::Cancelled);
+    }
+
+    /// Close admission for subsequent bulk batches without interrupting the
+    /// admitted batch. The owner must still await the whole plan before swap.
+    pub fn drain_bulk(&self) {
+        self.state.drain_bulk.store(true, Ordering::Release);
+    }
+
+    pub(super) fn admit_bulk_batch(&self) -> InferenceResult<()> {
+        if self.state.drain_bulk.load(Ordering::Acquire) {
+            self.supersede();
+        }
+        self.check_cancelled()
     }
 
     pub fn supersede(&self) {

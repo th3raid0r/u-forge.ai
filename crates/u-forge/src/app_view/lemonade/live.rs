@@ -1,0 +1,199 @@
+//! Ordinary Backend Save. Admission closes at durable Save, not when the
+//! background task eventually gets CPU. Startup owns any already queued send.
+use super::*;
+
+pub(in crate::app_view) fn profile_changed(old: &AppConfig, new: &AppConfig) -> bool {
+    old.chat.routing_preference != new.chat.routing_preference
+        || old.chat.preferred_device != new.chat.preferred_device
+        || old.chat.reasoning_control != new.chat.reasoning_control
+        || old.chat.cpu != new.chat.cpu
+        || old.chat.npu != new.chat.npu
+        || old.chat.gpu != new.chat.gpu
+        || old.chat.rerank != new.chat.rerank
+        || old.models.default_gpu_runtime != new.models.default_gpu_runtime
+        || old.embedding.standard != new.embedding.standard
+        || old.embedding.high_quality != new.embedding.high_quality
+        || old.embedding.high_quality_embedding != new.embedding.high_quality_embedding
+        || old.reranking != new.reranking
+}
+
+impl AppView {
+    /// Rebase at publication too: paths and Application may have been saved
+    /// while a provider was loading. Never copy staged storage/agent/server
+    /// fields into the session or write the activation snapshot back to disk.
+    fn live_config(&self) -> Arc<AppConfig> {
+        let mut next = self.saved_settings().clone();
+        let active = &self.state.app_config;
+        crate::settings_view::copy_application(&mut next, active);
+        next.storage = active.storage.clone();
+        next.lemonade = active.lemonade.clone();
+        Arc::new(next)
+    }
+
+    pub(in crate::app_view) fn request_live_profile(&mut self, cx: &mut Context<Self>) {
+        self.profile_revision = self.profile_revision.wrapping_add(1);
+        if self.profile_pending {
+            return;
+        }
+        self.profile_pending = true;
+        self.state.embedding_plan.drain();
+        self.search_panel.update(cx, |panel, cx| {
+            panel.set_queues(None, None);
+            cx.notify();
+        });
+        self.chat_panel.update(cx, |panel, cx| {
+            panel.set_profile_pending(true);
+            cx.notify();
+        });
+        self.state.retrieval_status = Some(
+            "Switch pending: waiting for current work and checking providers. Keyword search remains available.".into(),
+        );
+        self.sync_profile_status(cx);
+    }
+
+    fn sync_profile_status(&self, cx: &mut Context<Self>) {
+        if let Some(settings) = &self.settings_view {
+            settings.update(cx, |view, cx| {
+                view.show_live_profile(&self.state.app_config.chat, self.profile_pending, cx);
+                view.set_retrieval_status(self.state.retrieval_status.clone(), cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// Called on chat join, plan acknowledgment and lifecycle completion.
+    /// The existing discovery state owns single flight, including reconnects.
+    pub(in crate::app_view) fn advance_live_profile(&mut self, cx: &mut Context<Self>) {
+        if !self.profile_pending
+            || self.chat_panel.read(cx).has_active_run()
+            || self.state.embedding_plan.is_active()
+            || matches!(
+                self.lemonade_init_state,
+                LemonadeInitState::Discovering | LemonadeInitState::CapabilitiesLoading
+            )
+        {
+            return;
+        }
+        self.lemonade_init_state = LemonadeInitState::Discovering;
+        self.chat_panel.update(cx, |panel, cx| {
+            panel.begin_rediscovery();
+            cx.notify();
+        });
+        let Some(connection) = self.state.lemonade_connection.clone() else {
+            self.fail_live_profile("No connection. Use Connect to retry.", cx);
+            return;
+        };
+        let revision = self.profile_revision;
+        let runtime = self.state.tokio_rt.clone();
+        let graph = self.state.graph.clone();
+        let startup = self.startup.clone();
+        cx.spawn(async move |this, cx| {
+            let client = connection.clone();
+            let rt = runtime.clone();
+            let discovery = cx
+                .background_executor()
+                .spawn(async move {
+                    rt.block_on(async move {
+                        client.wait_for_serving_drain().await.map_err(
+                            |_| "Serving is fenced: previous request completion is uncertain.",
+                        )?;
+                        LemonadeServerCatalog::discover_with_connection(client)
+                            .await
+                            .map_err(
+                                |_| "Discovery failed. Check Lemonade and use Connect to retry.",
+                            )
+                    })
+                })
+                .await;
+            let Ok(Some((catalog, config))) = this.update(cx, |view, cx| {
+                if view.retry_superseded(revision, cx) {
+                    return None;
+                }
+                let catalog = match discovery {
+                    Ok(catalog) => view.publish_catalog(catalog, cx),
+                    Err(reason) => {
+                        view.fail_live_profile(reason, cx);
+                        return None;
+                    }
+                };
+                view.lemonade_init_state = LemonadeInitState::CapabilitiesLoading;
+                Some((catalog, view.live_config()))
+            }) else {
+                return;
+            };
+            let observed = catalog.topology().snapshot_started_at();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let chat = prepare_lemonade_chat(connection, &catalog, &config);
+                    runtime.block_on(activate_lemonade_capabilities(
+                        chat, catalog, config, &graph, startup,
+                    ))
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.retry_superseded(revision, cx) {
+                    return;
+                }
+                if view
+                    .chat_catalog()
+                    .is_none_or(|current| current.topology().snapshot_started_at() != observed)
+                {
+                    view.lemonade_init_state = LemonadeInitState::Offline;
+                    view.advance_live_profile(cx);
+                    return;
+                }
+                let Ok(activation) = result else {
+                    view.fail_live_profile(
+                        "Capability activation failed. Use Connect to retry.",
+                        cx,
+                    );
+                    return;
+                };
+                view.state.catalog_chat_profile = activation.chat.profile.clone();
+                view.commit_live_config(cx);
+                view.lemonade_init_state = LemonadeInitState::Ready;
+                view.apply_lemonade_activation(activation, cx);
+                view.sync_profile_status(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn retry_superseded(&mut self, revision: u64, cx: &mut Context<Self>) -> bool {
+        if revision == self.profile_revision {
+            return false;
+        }
+        self.lemonade_init_state = LemonadeInitState::Offline;
+        self.advance_live_profile(cx);
+        true
+    }
+
+    fn commit_live_config(&mut self, cx: &mut Context<Self>) {
+        self.profile_pending = false;
+        let config = self.live_config();
+        self.state.apply_inference_config(config);
+        self.search_panel.update(cx, |panel, cx| {
+            panel.set_app_config(self.state.app_config.clone());
+            cx.notify();
+        });
+        self.chat_panel.update(cx, |panel, cx| {
+            panel.set_profile_pending(false);
+            cx.notify();
+        });
+    }
+
+    fn fail_live_profile(&mut self, reason: &str, cx: &mut Context<Self>) {
+        self.commit_live_config(cx);
+        self.lemonade_init_state = LemonadeInitState::Failed;
+        self.lemonade_init_started = std::time::Instant::now();
+        self.sync_chat_catalog(cx);
+        self.chat_panel.update(cx, |panel, cx| {
+            panel.set_connect_failed(reason);
+            cx.notify();
+        });
+        self.state.retrieval_status = Some(format!("{reason} Keyword search remains available."));
+        self.sync_profile_status(cx);
+    }
+}
