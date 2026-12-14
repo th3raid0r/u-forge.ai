@@ -440,13 +440,15 @@ pub(crate) fn manual_setup_backend(
         chat.active_device_config().model.as_deref() == Some(model),
         "Automatic chat choice changed. Recheck before provisioning."
     );
+    if chat.preferred_device != ChatDevice::Auto {
+        let target = ChatProfiles::acquisition_target(catalog, config).ok_or_else(|| {
+            anyhow::anyhow!("Selected model or device unavailable. Recheck Setup.")
+        })?;
+        return Ok(Some(target.backend().to_owned()));
+    }
     if mode == ManualRoutingPreference::PowerSaver {
         // Consent to download a missing pinned GGUF is not consent to
         // install a GPU backend. FLM has its own NPU backend.
-        anyhow::ensure!(
-            chat.preferred_device != ChatDevice::Gpu,
-            "Power saver excludes the requested GPU. Choose Auto, NPU or CPU."
-        );
         let recipe = catalog
             .models
             .iter()
@@ -1420,9 +1422,20 @@ mod tests {
         panel.choose_model(0);
         let request = panel.setup_request().unwrap();
         assert_eq!(request.chat_pin.as_deref(), Some("Gemma-4-E4B-it-GGUF"));
-        panel.cycle_device(); // Explicit GPU is not permission to bypass Saver.
-        assert!(panel.setup_request().unwrap_err().contains("excludes"));
-        assert!(!panel.is_complete());
+        panel.cycle_device(); // The model and GPU together are exact.
+        let request = panel.setup_request().unwrap();
+        assert_eq!(request.preferred_device, ChatDevice::Gpu);
+        assert_eq!(request.chat_pin.as_deref(), Some("Gemma-4-E4B-it-GGUF"));
+        assert_eq!(
+            manual_setup_backend(&panel.config, &catalog, &request.chat_model.id)
+                .unwrap()
+                .as_deref(),
+            Some("cuda")
+        );
+        let mut cpu_only = catalog.clone();
+        cpu_only.backends.retain(|b| b.backend != "cuda");
+        assert!(panel.validate_choice(&cpu_only).is_err());
+        assert!(manual_setup_backend(&panel.config, &cpu_only, &request.chat_model.id).is_err());
     }
 
     #[test]
@@ -1496,7 +1509,7 @@ mod tests {
     }
 
     #[test]
-    fn setup_explains_cpu_fallback_until_flm_chat_weights_are_ready() {
+    fn setup_keeps_exact_flm_unavailable_until_chat_weights_are_ready() {
         use u_forge_core::lemonade::InstalledBackend;
         let mut flm = chat_model("gemma4-it-e4b-FLM", &[], false);
         flm.recipe = "flm".into();
@@ -1525,10 +1538,8 @@ mod tests {
         config.embedding.standard.npu_enabled = false;
         let mut panel = SetupPanel::new(LemonadeOwnership::Embedded, &catalog, &config);
         assert!(!panel.is_complete());
-        assert_eq!(
-            panel.resolved_chat.as_ref().unwrap().device(),
-            ChatDevice::Cpu
-        );
+        assert!(panel.resolved_chat.is_none());
+        assert_eq!(panel.selected_model().unwrap().id, "gemma4-it-e4b-FLM");
         assert!(
             panel
                 .chat_diagnostic

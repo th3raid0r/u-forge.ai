@@ -20,11 +20,12 @@ is a separate isolated CPU pilot and still takes precedence.
 
 - **Mode vs pin.** A mode ranks eligible profiles at startup and on Save, not on
   every turn. Choosing a model sets a specific device and pin, not the mode.
-  Auto uses the GPU pin if present. **Auto** explicitly clears that pin;
-  CPU and NPU pins continue to influence their devices. Vendor/Vulkan is
-  independent of power mode.
-- **Availability vs readiness.** Only downloaded models with confirmed device
-  and backend evidence qualify. Refresh expired inventory before saving a
+  A legacy Auto GPU-slot pin names only a model, not a device. It cannot
+  authorize GPU use in Power saver. A model **and** execution target can.
+  Vendor/Vulkan is independent of power mode.
+- **Availability vs readiness.** A local registration can be selectable
+  before download. Only downloaded models with confirmed device and backend
+  evidence qualify for activation. Refresh expired inventory before saving a
   new selection. With no eligible route, existing manual profiles leave chat
   unavailable, without falling through to an unrestricted picker. Choose a
   compatible model or use the download arrow on its row. Backend Settings distinguishes
@@ -39,7 +40,7 @@ is a separate isolated CPU pilot and still takes precedence.
   Lemonade instance, confirm XDNA in system-info, install or update the FLM
   backend if needed, and download the requested **chat** model. An FLM
   embedding download does not satisfy a chat pin. Refresh choices afterward.
-  A runnable CPU fallback does not mark a missing NPU pin ready.
+  Auto can use an eligible CPU; an exact NPU pin cannot switch to CPU.
 - **Save boundary.** Saving a profile change in Backend Settings blocks new
   sends and retries. An accepted turn (including tools and resume) and the
   current indexing batch finish first. The newest saved profile is checked against fresh
@@ -65,9 +66,9 @@ flags, including `false`, have no effect and disappear on the next Settings
 save. Missing mode means Performance. Device constraints, model pins and
 explicit disables remain in effect. A mode change does not reset vectors.
 
-- **Device restrictions come first.** Standard, HQ and reranking keep their
-  own llama.cpp device settings. No CPU ↔ GPU substitution. Disabled devices
-  stay disabled; a chat pin is not a retrieval pin. Vendor/Vulkan still
+- **Device restrictions come first.** Exact selections override the seeded
+  llama.cpp device for their own lane. No CPU ↔ GPU substitution for a pin.
+  Disabled lanes stay disabled; a chat pin is not a retrieval pin. Vendor/Vulkan still
   selects the GPU runtime. Existing dispatch weights are retained for
   compatibility, not interpreted as user intent. Discovery leaves edited
   hardware tables intact even when first-run initialization was interrupted.
@@ -76,15 +77,15 @@ explicit disables remain in effect. A mode change does not reset vectors.
 - **A model name is not a vector space.** [Standard EmbedGemma](embedding-attestation.md)
   shares a typed service space across eligible FLM/NPU and Q8_0 llama.cpp
   GPU/CPU profiles on managed or user-selected loopback Lemonade. Performance
-  prefers GPU, then NPU; Power saver prefers NPU and defers GPU. The configured
+  Auto prefers GPU, then NPU; Power saver Auto prefers NPU and defers GPU. The configured
   CPU path remains eligible. One standard candidate is probed. A compatible
   switch fills gaps rather than rebuilding. A typed pre-policy CPU profile
   with opaque input limits gets a transactional replacement; unidentified
   vectors and unrelated spaces stay untouched. The staged native protocol
   still requires the owned Linux CPU profile.
-- **HQ and reranking.** Power saver defers GPU-only work for both HQ writes
-  and foreground HQ queries, and skips GPU reranking. Performance may select
-  a confirmed GPU reranker; this does not prove GPU embedding compatibility.
+- **HQ and reranking.** Power saver Auto defers GPU-only work. An eligible
+  exact HQ GPU choice permits both HQ writes and queries. An exact GPU
+  reranker permits only reranking; it does not prove embedding compatibility.
   An enabled HQ lane waits for a verified standard lane, its own supported
   profile and successful activation. Keep HQ enabled to fill only missing
   coverage when a compatible route becomes available. No mode raises the
@@ -119,24 +120,21 @@ of admission, per-device binding, or permission to load a model.
 | CPU, NPU | NPU | NPU |
 | CPU | CPU | CPU |
 
-For explicit device/model choices, the resolver follows chat startup:
-use the pin on the preferred device if eligible; if they conflict, prefer an
-eligible route on the requested device, else keep an eligible pin. With neither
-eligible, rank the remaining eligible candidates and report the fallback. Keep
-saved choices unchanged. Stable target IDs break ties within a rank; typed
-statuses distinguish a missing pin, a device conflict, an ineligible preferred
-device, and an ordinary compatible fallback. CPU-only is a normal compatible
-route. These diagnostics describe selection, not readiness or activation.
+An exact choice constrains **both** the model and device. If either is
+unavailable, keep the saved choice and return no route until it recovers or
+is changed. A device-only restriction is not consent to use GPU in Saver.
+Stable target IDs break ties within an automatic rank; CPU-only is a normal
+compatible route. Selection does not establish readiness or activation.
 
 Unpinned Auto chat in Performance prefers `Qwen4-35B-A3B-Gufo` only when an
 eligible target is classified as combined GPU + XDNA. Both a supported AMD GPU
-and XDNA must be available; FLM is not a prerequisite. Gufo is never an ordinary
-Saver route. The [topology adapter] still owns the placement evidence and
+and XDNA must be available; FLM is not a prerequisite. Gufo in Saver needs
+an exact GPU choice. The [topology adapter] still owns the placement evidence and
 conservative server-exclusive claim. Do not promote the combined class to an
 independent fabric or change the claim based on this preference.
 
-Saver has no ordinary route when all eligible targets use a GPU. An otherwise
-honored explicit pin or device preference pointing only to GPU work also
+Saver Auto has no route when all eligible targets use a GPU. An otherwise
+honored model-only pin or device preference pointing only to GPU work also
 returns a distinct deferred reason, rather than treating a saved preference
 as authorization to wake a GPU or silently changing the pin. HQ background
 writes and foreground query embeddings are distinct roles in the result. A
@@ -296,8 +294,8 @@ with the saved chat preference, or Performance if omitted.
   The transport retains the policy token through all exchanges, including
   drain, and settles the fabric attempt before releasing the policy gate.
 
-GPU-only work stays deferred in Saver pending an explicit decision, including
-an explicit GPU pin. Background HQ deferral is not a failed write. Keep existing
+GPU-only work stays deferred in Saver unless the user chose that exact
+model and GPU target. Background HQ deferral is not a failed write. Keep existing
 vectors, and when HQ writes are allowed again, schedule only missing compatible
 work. Foreground HQ query deferral skips that stage independently; the existence
 of an HQ index does not authorize a GPU query. The ordinary extension above

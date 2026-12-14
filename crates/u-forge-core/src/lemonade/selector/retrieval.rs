@@ -1,9 +1,13 @@
 //! Ordinary desktop retrieval. Discovery can rule out a probe;
 //! it cannot establish embedding identity or reserve runtime capacity.
 
+mod targets;
+pub use targets::{configured_backend, selection_targets};
+
 use super::{LlamaCppDevice, ModelSelector, QualityTier, SelectedModel, is_gpu_backend};
 use crate::{
     AppConfig, EmbeddingLaneConfig, EmbeddingSpace, EmbeddingTarget, KnowledgeGraph,
+    config::{BackendSelections, ExactSelection, ExecutionTarget},
     lemonade::{Capability, LemonadeOwnership, LemonadeServerCatalog},
     routing_policy::{
         EligibleRoute, ManualRoutingPreference, RouteClass, RouteDecision, RoutePreferences,
@@ -39,6 +43,7 @@ pub struct RetrievalPlan {
     pub standard: Result<SelectedModel, Skip>,
     pub hq: Result<SelectedModel, Skip>,
     pub rerank: Result<SelectedModel, Skip>,
+    selections: BackendSelections,
 }
 
 impl RetrievalPlan {
@@ -50,14 +55,14 @@ impl RetrievalPlan {
     ) -> Option<Self> {
         let mode = config.chat.retrieval_preference()?;
         let selector = ModelSelector::new(catalog, &config.models, &config.embedding);
-        let standard = selector.embedding_probe(mode, graph, EmbeddingTarget::Standard);
+        let standard = selector.embedding_candidate(config, EmbeddingTarget::Standard, Some(graph));
         let hq = if config.embedding.high_quality_embedding {
-            selector.embedding_probe(mode, graph, EmbeddingTarget::HighQuality)
+            selector.embedding_candidate(config, EmbeddingTarget::HighQuality, Some(graph))
         } else {
             Err(Skip::Disabled)
         };
         let rerank = if config.chat.rerank {
-            selector.routed_reranker(mode, config.reranking.llamacpp_device)
+            selector.routed_reranker(config)
         } else {
             Err(Skip::Disabled)
         };
@@ -66,6 +71,7 @@ impl RetrievalPlan {
             standard,
             hq,
             rerank,
+            selections: config.selections.clone(),
         })
     }
 
@@ -106,6 +112,7 @@ impl RetrievalPlan {
                 role,
                 model,
                 embedding_class(model).ok_or(Skip::NoProfile)?,
+                self.selections.embedding(target),
             )?;
         }
         Ok(())
@@ -126,13 +133,48 @@ pub fn embedding_eligibility(
     target: EmbeddingTarget,
     ownership: Option<LemonadeOwnership>,
 ) -> EmbeddingEligibility {
+    eligible_devices(mode, lane, target, ownership, None)
+}
+
+/// Exact choices replace a seeded device, not a disabled lane.
+pub fn configured_embedding_eligibility(
+    config: &AppConfig,
+    target: EmbeddingTarget,
+    ownership: Option<LemonadeOwnership>,
+) -> EmbeddingEligibility {
+    let lane = match target {
+        EmbeddingTarget::Standard => &config.embedding.standard,
+        EmbeddingTarget::HighQuality => &config.embedding.high_quality,
+    };
+    eligible_devices(
+        config.chat.mode(),
+        lane,
+        target,
+        ownership,
+        config.selections.embedding(target),
+    )
+}
+
+fn eligible_devices(
+    mode: ManualRoutingPreference,
+    lane: &EmbeddingLaneConfig,
+    target: EmbeddingTarget,
+    ownership: Option<LemonadeOwnership>,
+    exact: Option<&ExactSelection>,
+) -> EmbeddingEligibility {
     let standard = target == EmbeddingTarget::Standard;
+    let device = match (lane.llamacpp_device, exact.map(|s| s.target)) {
+        (LlamaCppDevice::Disabled, _) | (_, Some(ExecutionTarget::Npu)) => LlamaCppDevice::Disabled,
+        (_, Some(ExecutionTarget::Cpu)) => LlamaCppDevice::Cpu,
+        (_, Some(ExecutionTarget::Gpu)) => LlamaCppDevice::Gpu,
+        (device, None) => device,
+    };
     let owned_cpu = cfg!(target_os = "linux")
         && ownership == Some(LemonadeOwnership::Embedded)
-        && lane.llamacpp_device == LlamaCppDevice::Cpu;
-    let llamacpp = match lane.llamacpp_device {
+        && device == LlamaCppDevice::Cpu;
+    let llamacpp = match device {
         LlamaCppDevice::Disabled => Err(Skip::Disabled),
-        LlamaCppDevice::Gpu if mode.defers_gpu() => Err(Skip::DeferredGpu),
+        LlamaCppDevice::Gpu if mode.defers_gpu() && exact.is_none() => Err(Skip::DeferredGpu),
         _ if ownership.is_none() => Err(Skip::NoAttestation),
         LlamaCppDevice::Cpu if !standard && !owned_cpu => Err(Skip::NoAttestation),
         LlamaCppDevice::Cpu => Ok(RouteClass::Cpu),
@@ -140,7 +182,10 @@ pub fn embedding_eligibility(
     };
     EmbeddingEligibility {
         llamacpp,
-        npu: standard && lane.npu_enabled && ownership.is_some(),
+        npu: standard
+            && lane.npu_enabled
+            && ownership.is_some()
+            && exact.is_none_or(|s| s.target == ExecutionTarget::Npu),
         owned_cpu,
     }
 }
@@ -186,35 +231,25 @@ impl ModelSelector<'_> {
                 && self.catalog.topology().ownership() == Some(LemonadeOwnership::Embedded))
     }
 
-    fn embedding_probe(
-        &self,
-        mode: ManualRoutingPreference,
-        graph: &KnowledgeGraph,
-        target: EmbeddingTarget,
-    ) -> Result<SelectedModel, Skip> {
-        self.embedding_candidate(mode, target, Some(graph))
-    }
-
     /// Queue activation must apply the same policy before device deduplication.
-    pub(crate) fn hq_candidate(
-        &self,
-        mode: ManualRoutingPreference,
-    ) -> Result<SelectedModel, Skip> {
-        self.embedding_candidate(mode, EmbeddingTarget::HighQuality, None)
+    pub(crate) fn hq_candidate(&self, config: &AppConfig) -> Result<SelectedModel, Skip> {
+        self.embedding_candidate(config, EmbeddingTarget::HighQuality, None)
     }
 
     fn embedding_candidate(
         &self,
-        mode: ManualRoutingPreference,
+        config: &AppConfig,
         target: EmbeddingTarget,
         graph: Option<&KnowledgeGraph>,
     ) -> Result<SelectedModel, Skip> {
-        let (lane, tier) = match target {
-            EmbeddingTarget::Standard => (&self.embedding.standard, QualityTier::Standard),
-            EmbeddingTarget::HighQuality => (&self.embedding.high_quality, QualityTier::High),
+        let mode = config.chat.mode();
+        let exact = config.selections.embedding(target);
+        let tier = match target {
+            EmbeddingTarget::Standard => QualityTier::Standard,
+            EmbeddingTarget::HighQuality => QualityTier::High,
         };
         let eligible =
-            embedding_eligibility(mode, lane, target, self.catalog.topology().ownership());
+            configured_embedding_eligibility(config, target, self.catalog.topology().ownership());
         if !eligible.npu {
             eligible.llamacpp?;
         }
@@ -225,10 +260,22 @@ impl ModelSelector<'_> {
         // Keep catalog preferences within each eligible class, then let
         // ordinary policy rank the actual candidates across classes.
         let mut candidates = Vec::new();
-        for model in self
-            .embedding_candidates()
-            .filter(|m| m.quality_tier == tier)
-        {
+        let models = if exact.is_some() {
+            vec![self.exact_model(config, Some(target), tier)?]
+        } else {
+            self.embedding_candidates()
+                .filter(|m| m.quality_tier == tier)
+                .collect()
+        };
+        for model in models {
+            if self
+                .catalog
+                .diagnostics
+                .blocked_acquisitions
+                .contains(&model.model_id)
+            {
+                continue;
+            }
             let Some(class) = embedding_class(&model) else {
                 continue;
             };
@@ -287,7 +334,7 @@ impl ModelSelector<'_> {
         match resolve_route(
             Some(mode),
             RoutingRole::Ordinary,
-            RoutePreferences::default(),
+            preferences(exact),
             &routes,
         )
         .decision
@@ -304,11 +351,44 @@ impl ModelSelector<'_> {
         }
     }
 
-    fn routed_reranker(
+    fn exact_model(
         &self,
-        mode: ManualRoutingPreference,
-        device: LlamaCppDevice,
+        config: &AppConfig,
+        lane: Option<EmbeddingTarget>,
+        tier: QualityTier,
     ) -> Result<SelectedModel, Skip> {
+        let backend = configured_backend(self.catalog, config, lane).ok_or(Skip::NoProfile)?;
+        let choice = match lane {
+            Some(target) => config.selections.embedding(target),
+            None => config.selections.reranking.as_ref(),
+        }
+        .ok_or(Skip::NoProfile)?;
+        let row = self
+            .catalog
+            .models
+            .iter()
+            .find(|m| m.id == choice.model && m.downloaded)
+            .ok_or(Skip::NoProfile)?;
+        Ok(self.materialize(
+            row,
+            (row.recipe == "llamacpp").then_some(backend.backend),
+            tier,
+            vec![],
+        ))
+    }
+
+    fn routed_reranker(&self, config: &AppConfig) -> Result<SelectedModel, Skip> {
+        let mode = config.chat.mode();
+        let device = config.reranking.llamacpp_device;
+        if let Some(choice) = &config.selections.reranking {
+            let model = self.exact_model(config, None, QualityTier::NotApplicable)?;
+            let class = embedding_class(&model).ok_or(Skip::NoProfile)?;
+            if !self.confirms_llama(&model, Capability::Reranking, class) {
+                return Err(Skip::NoProfile);
+            }
+            resolve(mode, RoutingRole::Ordinary, &model, class, Some(choice))?;
+            return Ok(model);
+        }
         let class = match device {
             LlamaCppDevice::Disabled => return Err(Skip::Disabled),
             LlamaCppDevice::Gpu => RouteClass::Gpu,
@@ -318,7 +398,7 @@ impl ModelSelector<'_> {
             .reranker_candidates(device)
             .find(|model| self.confirms_llama(model, Capability::Reranking, class))
             .ok_or(Skip::NoProfile)?;
-        resolve(mode, RoutingRole::Ordinary, &model, class)?;
+        resolve(mode, RoutingRole::Ordinary, &model, class, None)?;
         Ok(model)
     }
 
@@ -334,6 +414,11 @@ impl ModelSelector<'_> {
         // Legacy selection can fall back to CPU when a GPU backend is missing.
         // Here the device picker is a restriction, not fallback permission.
         model.recipe == "llamacpp"
+            && !self
+                .catalog
+                .diagnostics
+                .blocked_acquisitions
+                .contains(&model.model_id)
             && !model.model_id.trim().is_empty()
             && self
                 .catalog
@@ -365,18 +450,43 @@ fn stored_space(
         .map_err(|_| Skip::Incompatible)
 }
 
+impl BackendSelections {
+    fn embedding(&self, target: EmbeddingTarget) -> Option<&ExactSelection> {
+        match target {
+            EmbeddingTarget::Standard => self.standard.as_ref(),
+            EmbeddingTarget::HighQuality => self.high_quality.as_ref(),
+        }
+    }
+}
+
+fn preferences(exact: Option<&ExactSelection>) -> RoutePreferences<'_> {
+    use crate::ChatDevice;
+    let Some(choice) = exact else {
+        return RoutePreferences::default();
+    };
+    RoutePreferences {
+        model_pin: Some(&choice.model),
+        device: Some(match choice.target {
+            ExecutionTarget::Cpu => &ChatDevice::Cpu,
+            ExecutionTarget::Gpu => &ChatDevice::Gpu,
+            ExecutionTarget::Npu => &ChatDevice::Npu,
+        }),
+    }
+}
+
 fn resolve(
     mode: ManualRoutingPreference,
     role: RoutingRole,
     model: &SelectedModel,
     class: RouteClass,
+    exact: Option<&ExactSelection>,
 ) -> Result<(), Skip> {
     let route = EligibleRoute {
         target_id: &model.model_id,
         model_id: &model.model_id,
         class,
     };
-    match resolve_route(Some(mode), role, RoutePreferences::default(), &[route]).decision {
+    match resolve_route(Some(mode), role, preferences(exact), &[route]).decision {
         RouteDecision::Selected { .. } => Ok(()),
         RouteDecision::Deferred { .. } => Err(Skip::DeferredGpu),
         _ => Err(Skip::NoProfile),

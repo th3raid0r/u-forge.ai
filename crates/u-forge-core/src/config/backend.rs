@@ -46,6 +46,22 @@ pub struct BackendChat {
     pub rerank: bool,
 }
 
+impl From<&ChatConfig> for BackendChat {
+    fn from(chat: &ChatConfig) -> Self {
+        Self {
+            preferred_device: chat.preferred_device.clone(),
+            reasoning_control: chat.reasoning_control,
+            gpu: chat.gpu.clone(),
+            npu: chat.npu.clone(),
+            cpu: chat.cpu.clone(),
+            max_history_turns: chat.max_history_turns,
+            max_context_tokens: chat.max_context_tokens,
+            response_reserve: chat.response_reserve,
+            rerank: chat.rerank,
+        }
+    }
+}
+
 impl BackendChat {
     /// An old model-only pin is not evidence of a GPU override.
     pub fn legacy_auto_pin(&self) -> Option<&str> {
@@ -113,17 +129,7 @@ impl BackendProfile {
         let mut models = config.models.clone();
         models.llamacpp_backend_preference = default_llamacpp_backend_preference();
         Self {
-            chat: BackendChat {
-                preferred_device: chat.preferred_device.clone(),
-                reasoning_control: chat.reasoning_control,
-                gpu: chat.gpu.clone(),
-                npu: chat.npu.clone(),
-                cpu: chat.cpu.clone(),
-                max_history_turns: chat.max_history_turns,
-                max_context_tokens: chat.max_context_tokens,
-                response_reserve: chat.response_reserve,
-                rerank: chat.rerank,
-            },
+            chat: BackendChat::from(chat),
             embedding,
             reranking: config.reranking.clone(),
             models,

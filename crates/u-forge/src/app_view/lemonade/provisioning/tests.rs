@@ -22,6 +22,7 @@ struct Retrieval {
     fail: bool,
     gpu: bool,
     routed: bool,
+    replace_rank_on_pull: bool,
 }
 
 impl Retrieval {
@@ -30,6 +31,8 @@ impl Retrieval {
             "ggml-org/embeddinggemma-300M-GGUF:Q8_0"
         } else if id == HQ {
             "Qwen/Qwen3-Embedding-8B-GGUF:Qwen3-Embedding-8B-Q8_0.gguf"
+        } else if self.replace_rank_on_pull && self.cached.iter().any(|name| name == RERANK) {
+            "replacement"
         } else {
             "bge:Q8_0"
         };
@@ -68,6 +71,7 @@ impl Retrieval {
                 assert_eq!(row["downloaded"],true);
                 json!({"status":"success","model_name":id,"recipe":"llamacpp","checkpoint":row["checkpoint"]})
             }
+            "/v1/rerank" => json!({"results":[{"index":0,"relevance_score":0.9}]}),
             "/v1/embeddings" => {
                 let width = if body["model"] == HQ {4096} else {768};
                 let data = (0..body["input"].as_array().map_or(1,Vec::len)).map(|i| json!({"object":"embedding","index":i,"embedding":vec![0.1; width]})).collect::<Vec<_>>();
@@ -365,9 +369,21 @@ fn cold_queued_turn_requires_the_original_registration(cx: &mut gpui::TestAppCon
             .build()
             .unwrap(),
     );
-    for (startup, replace) in [(true, false), (false, false), (true, true), (false, true)] {
+    for (startup, replace, exact_saver) in [
+        (true, false, false),
+        (false, false, false),
+        (true, true, false),
+        (false, true, false),
+        (true, false, true),
+        (false, true, true),
+    ] {
         let tmp = tempfile::tempdir().unwrap();
         let mut config = chat_only_config(tmp.path());
+        if exact_saver {
+            config.chat.routing_preference =
+                Some(u_forge_core::routing_policy::ManualRoutingPreference::PowerSaver);
+            config.chat.preferred_device = u_forge_core::ChatDevice::Gpu;
+        }
         config.storage.db_path = tmp.path().join("world.db");
         let graph = Arc::new(KnowledgeGraph::with_storage_config(&config.storage).unwrap());
         let f = rt.block_on(Fixture::new(LemonadeOwnership::Embedded));
@@ -590,6 +606,221 @@ async fn unsupported_hq_context_is_not_downloaded() {
             .any(|message| message.contains("Unsupported embedding registration"))
     );
     assert!(f.paths().is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn exact_saver_standard_unlocks_auto_cpu_hq_only_when_enabled() {
+    use u_forge_core::{
+        LlamaCppDevice,
+        config::{ExactSelection, ExecutionTarget},
+        routing_policy::ManualRoutingPreference::PowerSaver,
+    };
+    let f = Fixture::new(LemonadeOwnership::Embedded).await;
+    f.state.lock().retrieval = Some(Retrieval {
+        gpu: true,
+        cached: vec![STANDARD.into()],
+        ..Default::default()
+    });
+    let mut config = AppConfig::default();
+    config.chat.routing_preference = Some(PowerSaver);
+    config.chat.rerank = false;
+    config.embedding.standard.npu_enabled = false;
+    config.embedding.standard.llamacpp_device = LlamaCppDevice::Gpu;
+    config.embedding.high_quality_embedding = true;
+    config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Cpu;
+
+    // A seeded GPU is not consent, and an exact choice cannot enable a disabled lane.
+    f.demand().reconcile(&config).await.unwrap();
+    assert!(f.paths().is_empty());
+    config.selections.standard = Some(ExactSelection {
+        model: STANDARD.into(),
+        target: ExecutionTarget::Gpu,
+    });
+    config.embedding.standard.llamacpp_device = LlamaCppDevice::Disabled;
+    f.demand().reconcile(&config).await.unwrap();
+    assert!(f.paths().is_empty());
+
+    config.embedding.standard.llamacpp_device = LlamaCppDevice::Gpu;
+    config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Gpu;
+    f.demand().reconcile(&config).await.unwrap();
+    assert!(f.paths().is_empty(), "Auto HQ cannot inherit GPU consent");
+
+    config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Cpu;
+    let ready = f.demand().reconcile(&config).await.unwrap();
+    assert!(ready.issues.is_empty(), "{:?}", ready.issues);
+    assert_eq!(f.paths(), ["/v1/pull"]);
+    assert_eq!(f.state.lock().posts[0].1["model_name"], HQ);
+    let tmp = tempfile::tempdir().unwrap();
+    let graph = KnowledgeGraph::new(tmp.path()).unwrap();
+    let chat = prepare_lemonade_chat(f.connection.clone(), &ready.catalog, &config);
+    let activation = activate_lemonade_capabilities(
+        chat,
+        ready.catalog,
+        Arc::new(config),
+        &graph,
+        StartupTimeline::default(),
+    )
+    .await
+    .unwrap();
+    assert!(activation.queue.has_embedding());
+    // The HTTP fixture can exercise CPU activation through the probe, but
+    // cannot attest a native CPU router. Width alone must not publish HQ.
+    assert!(activation.hq_queue.is_none());
+    let state = f.state.lock();
+    assert!(
+        state
+            .posts
+            .iter()
+            .any(|(path, body)| path == "/v1/embeddings"
+                && body["model"] == HQ
+                && body["input"] == json!(["dimension probe"]))
+    );
+    for (model, backend) in [(STANDARD, "vulkan"), (HQ, "cpu")] {
+        assert!(
+            state.posts.iter().any(|(path, body)| path == "/v1/load"
+                && body["model_name"] == model
+                && body["llamacpp_backend"] == backend),
+            "{:?}",
+            state.posts
+        );
+    }
+}
+
+#[tokio::test]
+async fn exact_saver_retrieval_pulls_only_selected_ids_and_dispatches_on_selected_backend() {
+    use u_forge_core::{
+        LlamaCppDevice,
+        config::{ExactSelection, ExecutionTarget},
+        routing_policy::ManualRoutingPreference::PowerSaver,
+    };
+    let f = Fixture::new(LemonadeOwnership::Embedded).await;
+    f.state.lock().retrieval = Some(Retrieval {
+        gpu: true,
+        ..Default::default()
+    });
+    let tmp = tempfile::tempdir().unwrap();
+    let graph = KnowledgeGraph::new(tmp.path()).unwrap();
+    let mut config = AppConfig::default();
+    config.chat.routing_preference = Some(PowerSaver);
+    config.embedding.standard.llamacpp_device = LlamaCppDevice::Cpu;
+    config.embedding.high_quality_embedding = true;
+    config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Gpu;
+    config.chat.rerank = true;
+    config.reranking.llamacpp_device = LlamaCppDevice::Cpu;
+    let gpu = |model: &str| {
+        Some(ExactSelection {
+            model: model.into(),
+            target: ExecutionTarget::Gpu,
+        })
+    };
+    config.selections.standard = gpu("missing");
+    config.selections.high_quality = gpu("missing-hq");
+    config.selections.reranking = gpu("missing-rank");
+    let missing = f.demand().reconcile(&config).await.unwrap();
+    assert!(!missing.issues.is_empty());
+    assert!(f.paths().is_empty());
+    config.selections.standard = gpu(STANDARD);
+    config.selections.high_quality = gpu(HQ);
+    config.selections.reranking = gpu(RERANK);
+    let ready = f.demand().reconcile(&config).await.unwrap();
+    assert!(ready.issues.is_empty(), "{:?}", ready.issues);
+    assert_eq!(f.paths(), vec!["/v1/pull"; 3]);
+    let chat = prepare_lemonade_chat(f.connection.clone(), &ready.catalog, &config);
+    let activation = activate_lemonade_capabilities(
+        chat,
+        ready.catalog,
+        Arc::new(config.clone()),
+        &graph,
+        StartupTimeline::default(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        activation.queue.has_embedding() && activation.hq_queue.is_some(),
+        "{:?}",
+        activation.retrieval_status
+    );
+    let hits = activation
+        .queue
+        .rerank("Mayor", vec!["Vault".into()], None)
+        .await
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert!(!f.demand().reconcile(&config).await.unwrap().changed);
+    let state = f.state.lock();
+    for model in [STANDARD, HQ, RERANK] {
+        assert_eq!(
+            state
+                .posts
+                .iter()
+                .filter(|(path, body)| path == "/v1/pull" && body["model_name"] == model)
+                .count(),
+            1
+        );
+        assert!(
+            state.posts.iter().any(|(path, body)| path == "/v1/load"
+                && body["model_name"] == model
+                && body["llamacpp_backend"] == "vulkan"),
+            "{:?}",
+            state.posts
+        );
+    }
+}
+
+#[tokio::test]
+async fn exact_retrieval_refuses_to_publish_a_replaced_registration() {
+    use u_forge_core::{
+        LlamaCppDevice,
+        config::{ExactSelection, ExecutionTarget},
+    };
+    let f = Fixture::new(LemonadeOwnership::Embedded).await;
+    f.state.lock().retrieval = Some(Retrieval {
+        replace_rank_on_pull: true,
+        ..Default::default()
+    });
+    let mut config = AppConfig::default();
+    config.embedding.standard.llamacpp_device = LlamaCppDevice::Disabled;
+    config.embedding.standard.npu_enabled = false;
+    config.embedding.high_quality_embedding = false;
+    config.chat.rerank = true;
+    config.reranking.llamacpp_device = LlamaCppDevice::Cpu;
+    config.selections.reranking = Some(ExactSelection {
+        model: RERANK.into(),
+        target: ExecutionTarget::Cpu,
+    });
+    let error = f.demand().reconcile(&config).await.err().unwrap();
+    assert!(error.to_string().contains("Registration changed"));
+    assert_eq!(f.paths(), ["/v1/pull"]);
+}
+
+#[tokio::test]
+async fn saver_gufo_needs_explicit_target_and_xdna_before_pull_or_activation() {
+    use u_forge_core::{ChatDevice, routing_policy::ManualRoutingPreference::PowerSaver};
+    let f = Fixture::new(LemonadeOwnership::Embedded).await;
+    f.state.lock().backend = "installable";
+    let tmp = tempfile::tempdir().unwrap();
+    let mut config = chat_only_config(tmp.path());
+    config.chat.routing_preference = Some(PowerSaver);
+    for (device, xdna) in [(ChatDevice::Auto, true), (ChatDevice::Gpu, false)] {
+        config.chat.preferred_device = device;
+        f.state.lock().xdna_available = xdna;
+        let inventory = f.demand().reconcile(&config).await.unwrap();
+        assert!(f.paths().is_empty());
+        assert!(
+            prepare_lemonade_chat(f.connection.clone(), &inventory.catalog, &config)
+                .provider
+                .is_none()
+        );
+    }
+    f.state.lock().xdna_available = true;
+    let ready = f.demand().reconcile(&config).await.unwrap();
+    assert!(ready.issues.is_empty(), "{:?}", ready.issues);
+    assert_eq!(f.paths(), ["/v1/install", "/v1/pull"]);
+    let chat = prepare_lemonade_chat(f.connection.clone(), &ready.catalog, &config);
+    assert_eq!(chat.provider.unwrap().model, MODEL);
+    assert_eq!(chat.models[0].recipe, "gufo");
+    assert_eq!(chat.profile.unwrap().backend(), "rocm");
 }
 
 #[tokio::test]
