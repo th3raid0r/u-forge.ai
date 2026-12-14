@@ -32,6 +32,8 @@ fn reject_unknown_or_incomplete_worlds_without_adopting_them() -> Result<()> {
         "ALTER TABLE pending_import_index ADD COLUMN unknown TEXT",
         "DELETE FROM schema_metadata WHERE key='chunks_vec_dims'",
         "UPDATE schema_metadata SET value='12' WHERE key='chunks_vec_hq_dims'",
+        "UPDATE schema_metadata SET value='0' WHERE key='chunks_vec_dims'",
+        "UPDATE schema_metadata SET value='broken' WHERE key='chunks_vec_hq_dims'",
     ] {
         reject(&development(), change)?;
     }
@@ -129,6 +131,10 @@ fn check_rollback_and_retry(schema: &str, has_ticket: bool) -> Result<()> {
         );
     }
     drop(conn);
+    // A different active profile must not change either legacy catalog on upgrade.
+    let storage = KnowledgeGraphStorage::new_with_embedding_dimensions(root.path(), 16, 32)?;
+    assert_eq!(storage.get_stats()?.chunk_count, 1);
+    drop(storage);
     let open = || KnowledgeGraphStorage::new_with_embedding_dimensions(root.path(), 4, 8);
     let storage = open()?;
     let conn = storage.conn.lock();

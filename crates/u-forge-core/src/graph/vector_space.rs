@@ -97,7 +97,20 @@ impl VectorLaneDescriptor {
         }
     }
 
+    pub(super) fn check_configuration(self) -> Result<()> {
+        if self.stored_dimensions != self.expected_dimensions {
+            return Err(EmbeddingDimensionMismatch {
+                table: self.table.to_owned(),
+                stored: self.stored_dimensions,
+                expected: self.expected_dimensions,
+            }
+            .into());
+        }
+        Ok(())
+    }
+
     pub(super) fn check_width(self, space: &EmbeddingSpace) -> Result<()> {
+        self.check_configuration()?;
         if !space.is_valid() {
             return Err(self.unidentified().into());
         }
@@ -117,6 +130,7 @@ impl VectorLaneDescriptor {
     /// variant, including a single-provider fingerprint. No legacy mapping is
     /// approved. A dual-marked populated lane is ambiguous (e.g. after downgrade).
     pub(super) fn stored_space(self, conn: &Connection) -> Result<Option<EmbeddingSpace>> {
+        self.check_configuration()?;
         let stored = self.metadata(conn, self.space_key)?;
         let legacy = self.metadata(conn, self.legacy_key)?;
         if stored.is_some() && legacy.is_some() {
@@ -207,13 +221,29 @@ impl KnowledgeGraphStorage {
         space: &EmbeddingSpace,
     ) -> Result<EmbeddingLaneAccess> {
         let descriptor = self.vector_lane(lane);
-        descriptor.check_space(conn, space)?;
+        self.check_lane_space(conn, lane, space)?;
         let generation = descriptor.metadata(conn, descriptor.generation_key)?;
         Ok(EmbeddingLaneAccess {
             lane,
             space: space.clone(),
             generation,
         })
+    }
+
+    /// An HQ identity cannot make an incompatible standard lane eligible.
+    /// An empty standard lane is allowed here for staged two-lane publication;
+    /// the write transaction requires a standard row for each HQ vector.
+    fn check_lane_space(
+        &self,
+        conn: &Connection,
+        lane: VectorLane,
+        space: &EmbeddingSpace,
+    ) -> Result<bool> {
+        let bound = self.vector_lane(lane).check_space(conn, space)?;
+        if lane == VectorLane::HighQuality {
+            self.vector_lane(VectorLane::Standard).stored_space(conn)?;
+        }
+        Ok(bound)
     }
 
     pub(crate) fn prepare_rechunk(
@@ -347,7 +377,7 @@ impl KnowledgeGraphStorage {
             }
             .into());
         }
-        descriptor.check_space(conn, &access.space)
+        self.check_lane_space(conn, access.lane, &access.space)
     }
 
     /// The existing explicit same-width reset flow. Reserve the replacement
@@ -448,6 +478,94 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].0, chunk);
         assert!(hits[0].3 < 1e-6);
+    }
+
+    #[test]
+    fn changed_width_blocks_even_original_credentials_but_not_graph_or_fts() -> Result<()> {
+        let hq = EmbeddingTarget::HighQuality;
+        let space = EmbeddingSpace::fixture("original", 2);
+        let changed = EmbeddingSpace::fixture("changed", 3);
+        for (std_width, hq_width, table) in [(3, 2, "chunks_vec"), (2, 3, "chunks_vec_hq")] {
+            let dir = tempfile::tempdir()?;
+            let initial = open(dir.path());
+            let id = insert_chunk(&initial);
+            initial.upsert_chunk_embedding(&space, id, VECTOR)?;
+            initial.upsert_chunk_embedding_hq(&space, id, VECTOR)?;
+            drop(initial);
+
+            let drift = KnowledgeGraphStorage::new_with_embedding_dimensions(
+                dir.path(),
+                std_width,
+                hq_width,
+            )?;
+            let target = if std_width == 3 { TARGET } else { hq };
+            for proposed in [&space, &changed] {
+                for error in [
+                    drift.check_embedding_space(target, proposed).unwrap_err(),
+                    drift.reset_embedding_space(target, proposed).unwrap_err(),
+                ] {
+                    let mismatch = error.downcast::<EmbeddingDimensionMismatch>()?;
+                    assert_eq!(mismatch.table, table);
+                    assert_eq!((mismatch.stored, mismatch.expected), (2, 3));
+                }
+            }
+            assert!(drift.search_chunks_semantic_hq(&space, VECTOR, 1).is_err());
+            assert!(
+                drift
+                    .upsert_chunk_embedding_hq(&space, id, OTHER_VECTOR)
+                    .is_err()
+            );
+            if std_width == 3 {
+                assert!(drift.search_chunks_semantic(&space, VECTOR, 1).is_err());
+                assert!(
+                    drift
+                        .upsert_chunk_embedding(&space, id, OTHER_VECTOR)
+                        .is_err()
+                );
+                assert!(drift.prepare_standard_backfill_dependency().is_err());
+            } else {
+                assert_eq!(drift.search_chunks_semantic(&space, VECTOR, 1)?[0].0, id);
+            }
+            let added = insert_chunk(&drift);
+            drop(drift);
+
+            let reopened = open(dir.path());
+            let hits = reopened.search_chunks_fts("reef", 5)?;
+            let node = hits.iter().find(|hit| hit.0 == added).unwrap().1;
+            assert_eq!(reopened.get_node(node)?.unwrap().name, "Harbor");
+            assert!(reopened.search_chunks_semantic(&space, VECTOR, 1)?[0].3 < 1e-6);
+            assert!(reopened.search_chunks_semantic_hq(&space, VECTOR, 1)?[0].3 < 1e-6);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn quarantined_vectors_still_follow_chunk_edits_and_cascades() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let initial = open(dir.path());
+        let space = EmbeddingSpace::fixture("original", 2);
+        for _ in 0..2 {
+            let id = insert_chunk(&initial);
+            initial.upsert_chunk_embedding(&space, id, VECTOR)?;
+            initial.upsert_chunk_embedding_hq(&space, id, VECTOR)?;
+        }
+        drop(initial);
+
+        let drift = KnowledgeGraphStorage::new_with_embedding_dimensions(dir.path(), 3, 4)?;
+        let hits = drift.search_chunks_fts("reef", 5)?;
+        let mut chunk = drift.get_chunks_for_node(hits[0].1)?.remove(0);
+        chunk.content = "Coral lagoon".into();
+        drift.upsert_chunk(chunk)?;
+        drift.delete_node(hits[1].1)?;
+        drop(drift);
+
+        let reopened = open(dir.path());
+        assert!(reopened.search_chunks_fts("reef", 5)?.is_empty());
+        assert_eq!(reopened.search_chunks_fts("lagoon", 5)?[0].0, hits[0].0);
+        let stats = reopened.get_stats()?;
+        assert_eq!(stats.embedded_count, 0);
+        assert_eq!(stats.embedded_hq_count, 0);
+        Ok(())
     }
 
     #[test]
