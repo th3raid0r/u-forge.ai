@@ -320,6 +320,9 @@ impl SettingsView {
         let choice = row.map(|r| r.choice.clone());
         let baseline = self.chooser.baseline.get(mode);
         select(pair.get_mut(mode), baseline, role, choice.clone());
+        if role == SetupRole::Chat {
+            self.chooser.remote_applied.retain(|(m, _)| *m != mode);
+        }
         self.chooser
             .applied
             .retain(|(m, r)| *m != mode || r.role != role);
@@ -335,6 +338,43 @@ impl SettingsView {
             self.rebuild_chat_choices();
             self.mark_dirty(cx);
         }
+    }
+
+    fn choose_remote(
+        &mut self,
+        mode: ManualRoutingPreference,
+        route: &RemoteRoute,
+        cx: &mut Context<Self>,
+    ) {
+        if self.draft.chat.mode() != mode
+            || self.draft.chat.local_models_only
+            || self.chooser.refreshing
+            || !self
+                .chooser
+                .catalog
+                .as_ref()
+                .is_some_and(|c| c.remote_chats.contains(route))
+        {
+            self.set_error(
+                "Choices changed. Refresh and review before applying.".into(),
+                cx,
+            );
+            return;
+        }
+        let mut pair = self.draft.backend_profiles();
+        let baseline = self.chooser.baseline.get(mode);
+        select(pair.get_mut(mode), baseline, SetupRole::Chat, None);
+        pair.get_mut(mode).chat.remote_chat = Some(route.pin().clone());
+        self.chooser
+            .applied
+            .retain(|(m, r)| *m != mode || r.role != SetupRole::Chat);
+        self.chooser.remote_applied.retain(|(m, _)| *m != mode);
+        if baseline.chat.remote_chat.as_ref() != Some(route.pin()) {
+            self.chooser.remote_applied.push((mode, route.clone()));
+        }
+        self.draft = pair.project(&self.draft);
+        self.rebuild_chat_choices();
+        self.mark_dirty(cx);
     }
 
     fn select_button(
@@ -386,7 +426,7 @@ impl SettingsView {
             && choice.is_none()
             && (profile.chat.legacy_auto_pin().is_some()
                 || profile.chat.preferred_device != ChatDevice::Auto);
-        let auto = choice.is_none() && !legacy;
+        let auto = choice.is_none() && !legacy && !(chat && profile.chat.remote_chat.is_some());
         let mut section = div()
             .flex_none()
             .flex()
@@ -558,6 +598,52 @@ impl SettingsView {
                 list = list.child(item);
             } else {
                 section = section.child(item);
+            }
+        }
+        if chat
+            && !profile.chat.local_models_only
+            && let Some(catalog) = &self.chooser.catalog
+        {
+            for route in &catalog.remote_chats {
+                let pin = route.pin();
+                let active = profile.chat.remote_chat.as_ref() == Some(pin);
+                let label = format!("Remote · {} · {}", pin.provider, pin.model);
+                let matched = matches(&label, "cloud", &pin.provider);
+                if !matched && !active {
+                    continue;
+                }
+                any_matches |= matched;
+                let mode = self.draft.chat.mode();
+                let route = route.clone();
+                let id = format!("remote-chat-{}", pin.model);
+                let item = div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_1()
+                    .when(active, |row| row.bg(theme.colors.selected))
+                    .child(div().min_w_0().flex_1().truncate().child(label.clone()))
+                    .child(
+                        div()
+                            .debug_selector({
+                                let id = id.clone();
+                                move || id.clone()
+                            })
+                            .child(
+                                Button::new(id, if active { "Selected" } else { "Select" })
+                                    .selected(active)
+                                    .tooltip(label)
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        view.choose_remote(mode, &route, cx)
+                                    })),
+                            ),
+                    );
+                if matched {
+                    list = list.child(item);
+                } else {
+                    section = section.child(item);
+                }
             }
         }
         // Built-ins can be registered explicitly even when no eligible target

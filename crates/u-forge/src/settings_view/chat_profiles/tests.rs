@@ -984,6 +984,90 @@ fn policy_save_coalesces_across_cancel_second_save_and_reopen(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn remote_chat_requires_a_saved_opt_out_and_revokes_the_live_provider(cx: &mut TestAppContext) {
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = FakeLemonade::configured();
+    let turns = server.hold_turns();
+    let row = json!({"id":"lab.Qwen3-GGUF","checkpoint":"Qwen3-GGUF","recipe":"cloud","labels":["cloud","chat"],"cloud_provider":"lab","downloaded":true});
+    server.respond("/v1/models", Some(json!({"data":[row]})));
+    server.respond("/v1/models/lab.Qwen3-GGUF", Some(row));
+    server.respond("/v1/system-info",Some(json!({"cloud":{"providers":[{"name":"lab","wire_format":"openai","runtime_key_set":true}]}})));
+    server.respond("/internal/aliases", Some(json!({"aliases":[]})));
+    let (app, settings, cx) = open(cx, &server, &path);
+    let (panel, rt) = app.read_with(cx, |a, _| (a.chat_panel.clone(), a.state.tokio_rt.clone()));
+    let route = |cx: &mut VisualTestContext| panel.read_with(cx, |p, _| p.selected_chat_route());
+    const ID: &str = "remote-chat-lab.Qwen3-GGUF";
+    assert!(cx.debug_bounds(ID).is_none());
+    click(cx, "local-models-only");
+    settings.read_with(cx, |s, _| {
+        assert!(!s.draft.chat.local_models_only);
+        assert_eq!(s.chooser.catalog.as_ref().unwrap().remote_chats.len(), 1);
+    });
+    click(cx, ID);
+    assert!(AppConfig::load(&path).unwrap().chat.local_models_only);
+    assert_eq!(route(cx), None);
+    settings.update(cx, |s, cx| {
+        assert!(s.draft.chat.remote_chat.is_some());
+        s.discard(&AppConfig::load(&path).unwrap(), cx);
+    });
+    cx.run_until_parked();
+    settings.read_with(cx, |s, _| {
+        assert!(s.draft.chat.local_models_only);
+        assert!(s.draft.chat.remote_chat.is_none());
+    });
+    assert!(cx.debug_bounds(ID).is_none());
+    click(cx, "local-models-only");
+    settings.read_with(cx, |s, _| {
+        assert!(!s.draft.chat.local_models_only);
+        assert_eq!(s.chooser.catalog.as_ref().unwrap().remote_chats.len(), 1);
+    });
+    click(cx, ID);
+    settings.read_with(cx, |s, _| {
+        let mut changed = s.chooser.catalog.clone().unwrap();
+        changed.remote_chats.clear();
+        assert!(
+            s.validate_chat_profiles(&AppConfig::load(&path).unwrap(), Some(&changed))
+                .is_err()
+        );
+    });
+    click(cx, "settings-save");
+    assert_eq!(route(cx).as_deref(), Some("Remote · lab.Qwen3-GGUF"));
+    let saved = AppConfig::load(&path).unwrap();
+    assert!(!saved.chat.local_models_only);
+    assert!(saved.backend_profiles().power_saver.chat.local_models_only);
+    let run = panel.update(cx, |p, cx| p.send_cpu_test_message("fixture", cx));
+    let held = turns
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .unwrap();
+    assert_eq!(held.request["model"], "lab.Qwen3-GGUF");
+    assert!(held.request.get("tools").is_none());
+    settings.update(cx, |s, cx| {
+        s.draft.chat.local_models_only = true;
+        s.mark_dirty(cx);
+        cx.emit(SettingsSaveRequested);
+    });
+    held.reply.send(done("Qwen3-GGUF")).unwrap();
+    assert!(rt.block_on(run).is_err());
+    cx.run_until_parked();
+    let restored = AppConfig::load(&path).unwrap();
+    assert_eq!(restored.chat.remote_chat, saved.chat.remote_chat);
+    assert!(restored.chat.local_models_only);
+    assert_eq!(route(cx), None);
+    assert_eq!(server.request_count("/v1/chat/completions"), 1);
+    for path in [
+        "/v1/pull",
+        "/v1/load",
+        "/v1/unload",
+        "/v1/install",
+        "/internal/settings",
+    ] {
+        assert_eq!(server.request_count(path), 0, "{path}");
+    }
+}
+
+#[gpui::test]
 fn saver_applies_its_own_choice_after_the_active_turn(cx: &mut TestAppContext) {
     use serde_json::json;
     let temp = tempfile::tempdir().unwrap();

@@ -88,6 +88,7 @@ struct ProfileReload {
 
 struct QueuedSend {
     expected: Option<ChatProfile>,
+    remote: Option<u_forge_core::lemonade::catalog::RemoteRoute>,
     text: String,
     history: Vec<HistoryMessage>,
     cancellation: CancellationToken,
@@ -289,6 +290,9 @@ impl AvailableModel {
     }
 
     fn device_label(&self) -> &'static str {
+        if self.recipe == "cloud" {
+            return "Remote";
+        }
         match self.device_slot() {
             Some("gpu") => "GPU",
             Some("npu") => "NPU",
@@ -537,6 +541,9 @@ impl ChatPanel {
 
     fn selected_runtime_profile(&self) -> Option<LemonadeRuntimeProfile> {
         let model = self.available_models.get(self.selected_model_idx)?;
+        if model.recipe == "cloud" {
+            return None;
+        }
         let reasoning_enabled = self.reasoning_enabled && model.reasoning_capable;
         let device = model.device_slot().map(str::to_owned);
         Some(
@@ -668,7 +675,15 @@ impl ChatPanel {
     }
 
     pub(crate) fn cancel_pending_demand(&mut self, cx: &mut Context<Self>) {
-        if self.managed_demand && self.queued_send.is_some() {
+        // A profile Save must revoke even an in-flight remote tool loop.
+        if (self.managed_demand && self.queued_send.is_some())
+            || (self.streaming
+                && self
+                    .chat_provider
+                    .as_ref()
+                    .and_then(|p| p.remote_route())
+                    .is_some())
+        {
             self.stop_stream(cx);
         }
     }
@@ -688,7 +703,9 @@ impl ChatPanel {
         }
         // Check at release, not just at discovery: another send can be queued
         // while retrieval is activating, and a cold picker has no provider.
-        if self.managed_demand && queued.expected != self.demand_target {
+        if (self.managed_demand && queued.expected != self.demand_target)
+            || queued.remote.as_ref() != self.chat_provider.as_ref().and_then(|p| p.remote_route())
+        {
             queued.cancellation.cancel();
             self.apply_run_event(
                 ChatRunEvent::Terminal(ChatRunTerminal::ProviderFailure(
@@ -952,6 +969,11 @@ impl ChatPanel {
             }
             self.queued_send = Some(QueuedSend {
                 expected: self.demand_target.clone(),
+                remote: self
+                    .chat_provider
+                    .as_ref()
+                    .and_then(|p| p.remote_route())
+                    .cloned(),
                 text,
                 history,
                 cancellation,
@@ -997,18 +1019,21 @@ impl ChatPanel {
         let handle = if let (Some(agent), Some(model)) =
             (&self.agent, selected.filter(|m| m.tool_capable))
         {
-            agent.clone().start_run(AgentRunRequest {
-                model_id: model.model_id.clone(),
-                prompt: text,
-                history,
-                reasoning: if self.selected_reasoning_enabled() {
-                    ReasoningPolicy::Enabled
-                } else {
-                    ReasoningPolicy::Disabled
+            agent.clone().start_with_provider(
+                AgentRunRequest {
+                    model_id: model.model_id.clone(),
+                    prompt: text,
+                    history,
+                    reasoning: if self.selected_reasoning_enabled() {
+                        ReasoningPolicy::Enabled
+                    } else {
+                        ReasoningPolicy::Disabled
+                    },
+                    params: model.agent_params(),
+                    context,
                 },
-                params: model.agent_params(),
-                context,
-            })
+                self.chat_provider.clone(),
+            )
         } else if let Some(provider) = &self.chat_provider {
             provider.start_run(self.direct_request(text, history), context)
         } else {

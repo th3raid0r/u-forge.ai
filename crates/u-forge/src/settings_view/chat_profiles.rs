@@ -8,6 +8,7 @@ use u_forge_core::{
     ChatConfig,
     lemonade::{
         LemonadeServerCatalog,
+        catalog::RemoteRoute,
         chat_selection::{ChatProfile, ChatProfiles},
         topology::InventoryStatus,
     },
@@ -31,6 +32,7 @@ pub(super) struct Chooser {
     rows: Vec<inventory::Row>,
     inventories: [inventory::Inventory; 4],
     applied: Vec<(ManualRoutingPreference, inventory::Row)>,
+    remote_applied: Vec<(ManualRoutingPreference, RemoteRoute)>,
 }
 
 impl Chooser {
@@ -46,6 +48,7 @@ impl Chooser {
             profiles: ChatProfiles::default(),
             refreshing: false,
             applied: Vec::new(),
+            remote_applied: vec![],
             rows: Vec::new(),
             inventories: [
                 SetupRole::Chat,
@@ -62,10 +65,13 @@ impl Chooser {
         self.saved = config.chat.clone();
         self.baseline = config.backend_profiles();
         self.applied.clear();
+        self.remote_applied.clear();
     }
 
     fn matches_saved(&self, chat: &ChatConfig) -> bool {
-        self.saved.routing_preference == chat.routing_preference
+        self.saved.local_models_only == chat.local_models_only
+            && self.saved.remote_chat == chat.remote_chat
+            && self.saved.routing_preference == chat.routing_preference
             && self.saved.preferred_device == chat.preferred_device
             && self.saved.gpu.model == chat.gpu.model
             && self.saved.npu.model == chat.npu.model
@@ -220,7 +226,7 @@ impl SettingsView {
         let preview = !provisioning
             && pair.active != current.chat.mode()
             && (self.chooser.catalog.is_some() || self.chooser.refreshing);
-        if preview || !self.chooser.applied.is_empty() {
+        if preview || !self.chooser.applied.is_empty() || !self.chooser.remote_applied.is_empty() {
             let catalog = catalog.ok_or(stale)?;
             if self.chooser.refreshing
                 || catalog.topology().inventory_status() == InventoryStatus::Stale
@@ -229,6 +235,24 @@ impl SettingsView {
                     .catalog
                     .as_ref()
                     .is_some_and(|c| c.base_url == catalog.base_url)
+            {
+                return Err(stale);
+            }
+            if self
+                .chooser
+                .remote_applied
+                .iter()
+                .any(|(_, r)| !catalog.remote_chats.contains(r))
+            {
+                return Err(stale);
+            }
+            if preview
+                && self
+                    .chooser
+                    .catalog
+                    .as_ref()
+                    .and_then(|c| c.remote_route(&self.draft.chat))
+                    != catalog.remote_route(&self.draft.chat)
             {
                 return Err(stale);
             }
@@ -358,9 +382,47 @@ impl SettingsView {
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .children(policy_buttons),
+                    .children(policy_buttons)
+                    .child(
+                        div().debug_selector(|| "local-models-only".into()).child(
+                            Button::new(
+                                "local-models-only",
+                                if chat.local_models_only {
+                                    "Local models only: On"
+                                } else {
+                                    "Local models only: Off"
+                                },
+                            )
+                            .selected(chat.local_models_only)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.draft.chat.local_models_only =
+                                    !view.draft.chat.local_models_only;
+                                view.rebuild_chat_choices();
+                                view.mark_dirty(cx);
+                            })),
+                        ),
+                    ),
             );
-        if chat.preferred_device == ChatDevice::Auto || chat.active_device_config().model.is_none()
+        if !chat.local_models_only {
+            section=section.child(div().text_color(theme.colors.warning).child("Remote chat via Lemonade (cloud or another Lemonade): messages and tool results may leave this server. Auto stays local."));
+        }
+        if let Some(pin) = &chat.remote_chat {
+            let state = if chat.local_models_only {
+                "Disabled by Local models only"
+            } else if self
+                .chooser
+                .catalog
+                .as_ref()
+                .and_then(|c| c.remote_route(chat))
+                .is_none()
+            {
+                "Unavailable — refresh or replace"
+            } else {
+                "Remote"
+            };
+            section = section.child(format!("{state} · {} · {}", pin.provider, pin.model));
+        } else if chat.preferred_device == ChatDevice::Auto
+            || chat.active_device_config().model.is_none()
         {
             let Some(profiles) = self.chat_choices() else {
                 let status = if self.chooser.refreshing {
