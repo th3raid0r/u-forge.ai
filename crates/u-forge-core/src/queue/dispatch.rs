@@ -1933,14 +1933,39 @@ mod tests {
             .unwrap();
         let cfg = crate::config::AppConfig::default();
         let selector = crate::lemonade::ModelSelector::new(&catalog, &cfg.models, &cfg.embedding);
-        let Some(selected) = selector
+        let selected = selector
             .select_stt_models()
             .into_iter()
-            .find(|model| model.recipe == recipe)
-        else {
-            eprintln!("SKIP: No {recipe} transcription model available in catalog");
+            .find(|model| model.recipe == recipe);
+        let backend_ready = catalog
+            .backends
+            .iter()
+            .any(|backend| backend.recipe == recipe && backend.lifecycle_state().is_ready());
+        if recipe == "flm" {
+            // Don't let a selector regression turn staged Whisper coverage into a skip.
+            let id = "whisper-v3-turbo-FLM";
+            let whisper = catalog
+                .models
+                .iter()
+                .find(|m| m.recipe == recipe && m.id == id);
+            eprintln!(
+                "FLM speech: backend_ready={backend_ready}, Whisper registered={}, downloaded={}, loaded={}",
+                whisper.is_some(),
+                whisper.is_some_and(|m| m.downloaded),
+                catalog.is_model_loaded(id),
+            );
+            if whisper.is_some_and(|m| m.downloaded) {
+                assert_eq!(selected.as_ref().map(|m| m.model_id.as_str()), Some(id));
+            }
+        }
+        let Some(selected) = selected else {
+            eprintln!("SKIP: No downloaded standalone {recipe} transcription model");
             return None;
         };
+        assert!(
+            backend_ready,
+            "Stage a ready {recipe} backend for the cached speech model"
+        );
         let already_loaded: Vec<String> = catalog
             .loaded
             .iter()
@@ -2000,6 +2025,20 @@ mod tests {
             "llamacpp transcribe() failed: {:?}",
             result.err()
         );
+    }
+
+    #[tokio::test]
+    async fn test_queue_transcribe_via_provider_factory_whispercpp() {
+        let url = require_integration_url!();
+        let Some(queue) = build_live_transcription_queue_for_recipe(&url, "whispercpp", 1).await
+        else {
+            return;
+        };
+
+        queue
+            .transcribe(make_test_silence_wav(1.0), "silence.wav")
+            .await
+            .expect("whispercpp transcribe() failed");
     }
 
     #[tokio::test]

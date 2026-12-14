@@ -69,6 +69,40 @@ fn memory(target: &ExecutionTarget<'_>) -> BTreeSet<MemoryFabric> {
 }
 
 #[test]
+fn installed_flm_engine_does_not_imply_standalone_speech_or_cached_weights() {
+    let mut catalog = fixture(json!({"amd_npu":{"available":true,"family":"XDNA2"}}));
+    catalog.backends.push(InstalledBackend {
+        recipe: "flm".into(),
+        backend: "npu".into(),
+        devices: vec!["amd_npu".into()],
+        state: "installed".into(),
+        ..Default::default()
+    });
+    catalog.models.push(CatalogModel {
+        id: "speech".into(),
+        recipe: "flm".into(),
+        labels: ["audio".into(), "chat".into(), "chat-transcription".into()].into(),
+        downloaded: true,
+        ..Default::default()
+    });
+    let assess = |catalog: &LemonadeServerCatalog| {
+        catalog
+            .topology()
+            .assess("speech", Capability::Transcription, "npu")
+            .reasons
+    };
+    assert_eq!(assess(&catalog), [Ineligibility::CapabilityNotAdvertised]);
+
+    let speech = catalog.models.last_mut().unwrap();
+    speech.labels = ["transcription".into()].into();
+    speech.downloaded = false;
+    assert_eq!(assess(&catalog), [Ineligibility::WeightsNotDownloaded]);
+
+    catalog.models.last_mut().unwrap().downloaded = true;
+    assert!(assess(&catalog).is_empty());
+}
+
+#[test]
 fn cpu_only_remains_serially_eligible_and_facts_are_independent() {
     let mut catalog = fixture(json!({"cpu":{"available":true,"family":"x86_64"}}));
     let report = embed(&catalog, "cpu");
