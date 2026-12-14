@@ -9,6 +9,16 @@ use u_forge_core::KnowledgeGraph;
 
 mod inventory;
 
+#[cfg(target_os = "linux")]
+impl SettingsView {
+    pub(crate) fn save_test_profile(&mut self, config: &AppConfig, cx: &mut Context<Self>) {
+        self.draft.embedding = config.embedding.clone();
+        self.draft.chat.response_reserve = config.chat.response_reserve;
+        self.mark_dirty(cx);
+        cx.emit(SettingsSaveRequested);
+    }
+}
+
 fn click(cx: &mut VisualTestContext, id: &'static str) {
     let bounds = cx
         .debug_bounds(id)

@@ -110,18 +110,23 @@ async fn offline_assistant_cites_oath_and_rejects_stale_bell_link() -> anyhow::R
     let search = super::tools::FtsSearchTool::new(graph.clone());
     let edge = format!("/relationships/binds/{oath}/{bell}: Vow binds Nightfall");
     let hits = search.call(&mut ctx, json!({"query":"Nightfall"})).await?;
-    for id in [oath, bell] {
+    let nested = search.call(&mut ctx, json!({"query":"Moondawn"})).await?;
+    for (output, id) in [(&hits, oath), (&hits, bell), (&nested, oath)] {
         let chunk = graph.get_text_chunks(id)?[0].id;
-        assert!(hits.contains(&format!("Chunk: {chunk}")), "{hits}");
+        let block = output
+            .split("\n\n")
+            .find(|block| block.contains(&format!("[id: {id}]")))
+            .unwrap_or_else(|| panic!("no result for {id}: {output}"));
+        assert!(block.contains(&format!("Chunk: {chunk}")), "{block}");
+        assert_eq!(block.matches(&edge).count(), 1, "{block}");
+        if id == oath {
+            assert!(
+                block.contains("/properties/conditions/0/when: Moondawn"),
+                "{block}"
+            );
+        }
     }
     assert_eq!(hits.matches(&edge).count(), 2, "{hits}");
-    let nested = search.call(&mut ctx, json!({"query":"Moondawn"})).await?;
-    assert!(
-        nested.contains(&format!("[id: {oath}]"))
-            && nested.contains("/properties/conditions/0/when: Moondawn")
-            && nested.contains(&edge),
-        "{nested}"
-    );
     assert_eq!(graph.get_all_edges()?.len(), 2);
 
     let run = super::stream::AgentTools::new(

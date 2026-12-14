@@ -396,8 +396,10 @@ fn pair_report(
     treated: &Stream,
     observations: &[Observation],
     count: usize,
-    residents_unchanged: bool,
+    control: &TrialResidency,
+    treatment: &TrialResidency,
 ) -> Value {
+    let residents_unchanged = control.matches(treatment);
     let base_gaps = base.gaps();
     let gaps = treated.gaps();
     let complete = complete_overlap(treated, observations, count);
@@ -559,7 +561,8 @@ pub async fn run(
                 &treated,
                 &observations,
                 count,
-                base_resident.matches(&treated_resident),
+                &base_resident,
+                &treated_resident,
             );
             report["embedding_path"] = json!(path);
             report["rerank_path"] = json!(super::Dispatch::LemonadeService);
@@ -580,27 +583,20 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    #[test]
-    fn individually_stable_trials_must_share_the_same_workers() {
-        let trial = |inode| {
-            let workers = || {
-                [(8001, 10), (8002, inode), (8003, 30)]
-                    .into_iter()
-                    .map(|listener| ResidentModel {
-                        device: "cpu".into(),
-                        listener: Some(listener),
-                    })
-                    .collect::<Vec<_>>()
-            };
-            let before = workers();
-            let report = residency(&before, Ok(workers()));
-            assert!(stable_residency(&report));
-            TrialResidency { before, report }
+    fn stable_trial(inode: u64) -> TrialResidency {
+        let workers = || {
+            [(8001, 10), (8002, inode), (8003, 30)]
+                .into_iter()
+                .map(|listener| ResidentModel {
+                    device: "cpu".into(),
+                    listener: Some(listener),
+                })
+                .collect::<Vec<_>>()
         };
-        let base = trial(20);
-        assert!(base.matches(&trial(20)));
-        // The embedding worker restarted on the same port between trials.
-        assert!(!base.matches(&trial(21)));
+        let before = workers();
+        let report = residency(&before, Ok(workers()));
+        assert!(stable_residency(&report));
+        TrialResidency { before, report }
     }
 
     #[test]
@@ -678,7 +674,9 @@ mod tests {
             retries: 0,
             expected_candidates: 2,
         };
-        let valid = pair_report(&stream, &stream, &[sample()], 1, true);
+        let base = stable_trial(20);
+        let same = stable_trial(20);
+        let valid = pair_report(&stream, &stream, &[sample()], 1, &base, &same);
         assert_eq!(valid["matched_residency"], true);
         assert_eq!(valid["searches"][0]["violated_50_ms"], false);
         assert_eq!(valid["operation_violations"], 0);
@@ -690,7 +688,7 @@ mod tests {
             fingerprints: stream.fingerprints.clone(),
             ..stream
         };
-        let slow = pair_report(&stream, &delayed, &[sample()], 1, true);
+        let slow = pair_report(&stream, &delayed, &[sample()], 1, &base, &same);
         assert_eq!(slow["operation_violations"], 2);
         assert_eq!(slow["search_violations"], 1);
         assert_eq!(slow["total_added_interruption_ms"], 60.0);
@@ -715,18 +713,20 @@ mod tests {
                 }
             }
         };
-        let replaced = pair_report(&stream, &stream, &[sample()], 1, false);
+        // Both trials were stable, but the embedding worker restarted on
+        // the same port during cooldown. No operation in this pair may score.
+        let replaced = pair_report(&stream, &stream, &[sample()], 1, &base, &stable_trial(21));
         assert_eq!(replaced["matched_residency"], false);
         rejected(replaced);
-        rejected(pair_report(&stream, &stream, &[sample()], 2, true));
-        rejected(pair_report(&stream, &stream, &[], 1, true));
+        rejected(pair_report(&stream, &stream, &[sample()], 2, &base, &same));
+        rejected(pair_report(&stream, &stream, &[], 1, &base, &same));
         let mut degraded = sample();
         degraded.semantic = SearchStageStatus::Unavailable;
         degraded.rerank = SearchStageStatus::IntentionallySkipped;
         degraded.calls.clear();
         degraded.embedding_requests.clear();
         degraded.timeouts = 1;
-        let pair = pair_report(&stream, &stream, &[sample(), degraded], 2, true);
+        let pair = pair_report(&stream, &stream, &[sample(), degraded], 2, &base, &same);
         assert_eq!(
             pair["searches"][1]["stages"],
             json!({
@@ -764,13 +764,27 @@ mod tests {
                 ..sample()
             },
         ] {
-            rejected(pair_report(&stream, &stream, &[observation], 1, true));
+            rejected(pair_report(
+                &stream,
+                &stream,
+                &[observation],
+                1,
+                &base,
+                &same,
+            ));
         }
         let mismatched = Stream {
             fingerprints: vec![1, 3],
             delivery: stream.delivery.clone(),
             ..stream
         };
-        rejected(pair_report(&stream, &mismatched, &[sample()], 1, true));
+        rejected(pair_report(
+            &stream,
+            &mismatched,
+            &[sample()],
+            1,
+            &base,
+            &same,
+        ));
     }
 }

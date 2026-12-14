@@ -499,6 +499,11 @@ fn retrieval_desktop(
     config.embedding.high_quality_embedding = false;
     config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Disabled;
     config.chat.rerank = false;
+    let path = dir.join("u-forge.toml");
+    let mut baseline = AppConfig::default();
+    baseline.source_path = Some(path.clone());
+    baseline.persist_settings(&config).unwrap();
+    let config = AppConfig::load(&path).unwrap();
     let graph = Arc::new(KnowledgeGraph::with_storage_config(&config.storage).unwrap());
     let id = ObjectBuilder::character("Mayor".into())
         .add_to_graph(&graph)
@@ -572,31 +577,44 @@ fn live_save_waits_for_backfill_and_retires_the_old_search(cx: &mut gpui::TestAp
     latest.chat.response_reserve += 1;
     let reserve = latest.chat.response_reserve;
 
-    // Both intents share a managed inventory check. Intercept its dispatch
-    // before GPUI can deliver either worker's completion.
-    let _switch = view.update(cx, |_, cx| {
-        let mut saves = Some([obsolete, latest]);
-        cx.observe(&search, move |view, search, cx| {
-            if !view.state.embedding_plan.is_active() {
-                return;
-            }
-            let Some(saves) = saves.take() else { return };
-            assert_eq!(search.read(cx).status(), Some(SearchPanelStatus::Searching));
-            for config in saves {
-                view.saved_config = Some(config);
-                view.request_live_profile(cx);
-                view.advance_live_profile(cx);
-                assert!(view.profile_pending);
-                assert_eq!(view.lemonade_init_state, LemonadeInitState::Ready);
-                assert!(view.state.embedding_plan.is_active());
-                assert_ne!(view.state.app_config.chat.response_reserve, reserve);
-            }
-            assert_eq!(search.read(cx).status(), None);
-            search.update(cx, |panel, cx| panel.submit_test_query("Foundation", cx));
-        })
+    let settings = view.update(cx, |view, cx| {
+        view.select_preferences(true, cx);
+        view.settings_view.clone().unwrap()
     });
+    // Step through the shared inventory check, stopping at dispatch before
+    // GPUI can deliver either completion.
     view.update(cx, |view, cx| view.run_embedding_plan(true, cx));
     search.update(cx, |panel, cx| panel.submit_test_query("Vault", cx));
+    let start = std::time::Instant::now();
+    while !view.read_with(cx, |view, _| view.state.embedding_plan.is_active()) {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5) && cx.background_executor.tick(),
+            "backfill never started"
+        );
+    }
+    assert_eq!(
+        search.read_with(cx, |p, _| p.status()),
+        Some(SearchPanelStatus::Searching)
+    );
+    for config in [obsolete, latest] {
+        settings.update(cx, |settings, cx| settings.save_test_profile(&config, cx));
+        let saved = AppConfig::load(&tmp.path().join("u-forge.toml")).unwrap();
+        assert_eq!(
+            saved.embedding.high_quality_embedding,
+            config.embedding.high_quality_embedding
+        );
+        assert_eq!(saved.chat.response_reserve, config.chat.response_reserve);
+        view.update(cx, |view, cx| {
+            // Even another drain notification cannot skip plan acknowledgment.
+            view.advance_live_profile(cx);
+            assert!(view.profile_pending);
+            assert_eq!(view.lemonade_init_state, LemonadeInitState::Ready);
+            assert!(view.state.embedding_plan.is_active());
+            assert_ne!(view.state.app_config.chat.response_reserve, reserve);
+        });
+    }
+    assert_eq!(search.read_with(cx, |p, _| p.status()), None);
+    search.update(cx, |panel, cx| panel.submit_test_query("Foundation", cx));
     cx.run_until_parked();
 
     view.read_with(cx, |view, _| {
