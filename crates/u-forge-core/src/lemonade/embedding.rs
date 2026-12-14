@@ -23,7 +23,7 @@ use super::{
     ModelLoadOptions,
     client::{LemonadeConnection, LemonadeHttpClient},
     retrieval::{RetrievalProfile, exchange, prepare_inference},
-    serving_admission::transport::OwnedTransport,
+    serving_admission::{ServingAdmission, transport::OwnedTransport},
 };
 use crate::queue::{
     CancellationToken, InferenceError, InferenceResult, TimeoutClass, admission::EmbeddingOrigin,
@@ -371,70 +371,13 @@ impl LemonadeProvider {
                 texts.iter().map(String::len).sum(),
             )
         });
-        let mut provider = self.clone();
         let result = self
-            .client
-            .connection()
-            .serving_admission()
-            .run_embedding_sequence(origin, cancellation, move |session| {
-                Box::pin(async move {
-                    #[cfg(target_os = "linux")]
-                    let verified = provider.identity.is_some();
-                    #[cfg(not(target_os = "linux"))]
-                    let verified = false;
-                    let expected = if !verified && let Some(profile) = &mut provider.profile {
-                        Some(
-                            profile
-                                .activate(
-                                    session,
-                                    &provider.client,
-                                    &provider.model,
-                                    super::Capability::Embedding,
-                                )
-                                .await?,
-                        )
-                    } else {
-                        None
-                    };
-                    let data = provider
-                        .request(session, &texts, true, expected.as_deref())
-                        .await?;
-                    let vectors = if origin != EmbeddingOrigin::Bulk {
-                        vec![single_vector(data).map_err(InferenceError::provider)?]
-                    } else if let Some(vectors) = order_batch_response(data, texts.len()) {
-                        vectors
-                    } else {
-                        // Keep bulk ownership. Each singleton independently wins
-                        // its send permit and revalidates the attested process.
-                        tracing::debug!(
-                            count = texts.len(),
-                            "Malformed batch; sequential bulk fallback"
-                        );
-                        let mut vectors = Vec::with_capacity(texts.len());
-                        for text in &texts {
-                            let data = provider
-                                .request(
-                                    session,
-                                    std::slice::from_ref(text),
-                                    false,
-                                    expected.as_deref(),
-                                )
-                                .await?;
-                            vectors.push(single_vector(data).map_err(InferenceError::provider)?);
-                        }
-                        vectors
-                    };
-                    if vectors
-                        .iter()
-                        .any(|v| v.len() != provider.dimensions || !v.iter().all(|x| x.is_finite()))
-                    {
-                        return Err(InferenceError::provider(
-                            "incorrectly sized or non-finite embedding",
-                        ));
-                    }
-                    Ok(vectors)
-                })
-            })
+            .collect_vectors(
+                &self.client.connection().serving_admission(),
+                texts,
+                origin,
+                cancellation,
+            )
             .await;
         if let Some((trace, start, items, text_bytes)) = measurement {
             let end = Instant::now();
@@ -448,6 +391,94 @@ impl LemonadeProvider {
             });
         }
         result
+    }
+
+    async fn activate_profile<T: Send>(
+        &mut self,
+        session: &mut OwnedTransport<'_, T>,
+    ) -> InferenceResult<Option<String>> {
+        #[cfg(target_os = "linux")]
+        if self.identity.is_some() {
+            // request() checks the attested resident process instead.
+            return Ok(None);
+        }
+        let Some(profile) = &mut self.profile else {
+            return Ok(None);
+        };
+        profile
+            .activate(
+                session,
+                &self.client,
+                &self.model,
+                super::Capability::Embedding,
+            )
+            .await
+            .map(Some)
+    }
+
+    async fn collect_vectors(
+        &self,
+        serving: &ServingAdmission,
+        texts: Vec<String>,
+        origin: EmbeddingOrigin,
+        cancellation: &CancellationToken,
+    ) -> InferenceResult<Vec<Vec<f32>>> {
+        let mut provider = self.clone();
+        let (data, texts, expected) = serving
+            .run_embedding_sequence(origin, cancellation, move |session| {
+                Box::pin(async move {
+                    let expected = provider.activate_profile(session).await?;
+                    let data = provider
+                        .request(session, &texts, true, expected.as_deref())
+                        .await?;
+                    Ok((data, texts, expected))
+                })
+            })
+            .await?;
+
+        let vectors = if origin != EmbeddingOrigin::Bulk {
+            vec![single_vector(data).map_err(InferenceError::provider)?]
+        } else if let Some(vectors) = order_batch_response(data, texts.len()) {
+            vectors
+        } else {
+            tracing::debug!(
+                count = texts.len(),
+                "Malformed batch; sequential bulk fallback"
+            );
+            let mut vectors = Vec::with_capacity(texts.len());
+            for text in texts {
+                // The previous transport has settled and released its claim.
+                // Keep the original registration as a constraint, not proof of reuse.
+                let mut provider = self.clone();
+                let original = expected.clone();
+                let data = serving
+                    .run_embedding_sequence(EmbeddingOrigin::Bulk, cancellation, move |session| {
+                        Box::pin(async move {
+                            let current = provider.activate_profile(session).await?;
+                            if current != original {
+                                return Err(InferenceError::CapabilityUnavailable {
+                                    capability: "unchanged retrieval registration",
+                                });
+                            }
+                            provider
+                                .request(session, &[text], false, current.as_deref())
+                                .await
+                        })
+                    })
+                    .await?;
+                vectors.push(single_vector(data).map_err(InferenceError::provider)?);
+            }
+            vectors
+        };
+        if vectors
+            .iter()
+            .any(|v| v.len() != self.dimensions || !v.iter().all(|x| x.is_finite()))
+        {
+            return Err(InferenceError::provider(
+                "incorrectly sized or non-finite embedding",
+            ));
+        }
+        Ok(vectors)
     }
 }
 
