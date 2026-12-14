@@ -62,7 +62,7 @@ A schema set lives in a directory such as
 
 The internal object type is `npc`. Relationship metadata makes the owning
 object type an allowed source and `targetType` an allowed target; no unrelated
-“common edge” registry is added implicitly. Declarations sharing a label
+“common edge” registry is added implicitly. Legacy declarations sharing a label
 contribute to independent source and target sets, not exact directed pairs.
 See [legacy relationship compatibility](../docs/legacy-relationships.md).
 
@@ -90,7 +90,13 @@ normalizes to `validation.allowed_values`. If both forms are present, they must
 be identical.
 
 `relationship` accepts a required non-empty `edgeType` plus optional
-`targetType` and `description` strings. At the file root, `name` and
+`targetType` and `description` strings. The explicit `idField` object on an
+optional string instead requires a target, outgoing `cardinality` (`one` or
+`many`) and `inverseLabel`. Its optional `evidenceField` must name a separate
+optional string for explicit resolution. All declarations of this label in
+the namespace must opt in together. See the [example and review
+workflow](../docs/legacy-relationships.md#opt-in-through-a-candidate-revision).
+At the file root, `name` and
 `properties` are required; `description` and the legacy boolean
 `additionalProperties` field are accepted. `additionalProperties` does not
 widen the graph contract: undeclared persisted properties remain invalid.

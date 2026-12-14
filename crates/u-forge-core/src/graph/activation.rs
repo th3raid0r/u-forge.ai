@@ -101,7 +101,19 @@ impl SchemaPreview {
                 ));
             }
         }
+        let mut paired = false;
         for name in self.after.edge_names() {
+            for pair in self.after.edge(name).unwrap().pairs {
+                paired = true;
+                self.changes.push(format!(
+                    "ID field {}.{} —{name}→ {} ({}; inverse: {})",
+                    pair.source,
+                    pair.field,
+                    pair.target,
+                    if pair.single { "one" } else { "many" },
+                    pair.inverse
+                ));
+            }
             let mut sources: Vec<_> = self
                 .after
                 .definitions()
@@ -117,9 +129,46 @@ impl SchemaPreview {
                 ));
             }
         }
+        // Index literal evidence once per preview. This is not import lookup.
+        let mut names = HashMap::new();
+        let mut outgoing = HashMap::new();
+        if paired {
+            for node in self.facts.nodes.values() {
+                names
+                    .entry((node.object_type.as_str(), node.name.as_str()))
+                    .or_insert_with(Vec::new)
+                    .push(node.id);
+            }
+            for edge in self.facts.edges.values() {
+                if let Some(to) = self.facts.nodes.get(&edge.to) {
+                    outgoing
+                        .entry((edge.from, edge.edge_type.as_str()))
+                        .or_insert_with(Vec::new)
+                        .push((to.id, to.name.as_str()));
+                }
+            }
+        }
         // Even compatible facts can switch definitions via fallback.
         for node in self.facts.nodes.values() {
             let binding = node.schema_name.as_deref();
+            for (label, field) in self.after.id_fields(&node.object_type, binding) {
+                let text = node.properties.get(&field.field).and_then(|v| v.as_str());
+                let targets = outgoing
+                    .get(&(node.id, label))
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                let candidates = text
+                    .and_then(|t| names.get(&(field.target.as_str(), t)))
+                    .into_iter()
+                    .flatten()
+                    .copied();
+                self.changes.push(format!(
+                    "{} [{}] {label}: {}",
+                    node.name,
+                    node.id,
+                    field.review(text, targets, candidates)
+                ));
+            }
             let old = self
                 .before
                 .object(&node.object_type, binding)
@@ -212,6 +261,21 @@ impl KnowledgeGraph {
                 ));
             }
         }
+        let mut groups = HashMap::new();
+        for edge in facts.edges.values() {
+            if after
+                .edge(edge.edge_type.as_str())
+                .is_some_and(|s| !s.pairs.is_empty())
+            {
+                groups
+                    .entry((edge.from, edge.edge_type.as_str()))
+                    .or_insert_with(Vec::new)
+                    .push(edge);
+            }
+        }
+        for group in groups.values_mut() {
+            group.sort_by_key(|e| e.to.to_string());
+        }
         for edge in facts.edges.values() {
             let source = facts
                 .nodes
@@ -224,6 +288,14 @@ impl KnowledgeGraph {
             if let Err(error) = self
                 .schema_manager
                 .validate_edge_strict(&after, edge, source, target)
+                .and_then(|()| {
+                    let peers = groups
+                        .get(&(edge.from, edge.edge_type.as_str()))
+                        .into_iter()
+                        .flatten()
+                        .copied();
+                    after.check_cardinality(edge, &source.object_type, peers)
+                })
             {
                 conflicts.push(format!(
                     "{} [{}] ({}) —{}→ {} [{}] ({}): {error:#}",

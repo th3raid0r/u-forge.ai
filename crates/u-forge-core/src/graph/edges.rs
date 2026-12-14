@@ -20,10 +20,31 @@ impl KnowledgeGraph {
             let target = endpoint(&tx, edge.to)?;
             self.schema_manager
                 .validate_edge_strict(&ontology, edge, &source, &target)?;
+            check_outgoing(&tx, &ontology, edge, &source.object_type)?;
             KnowledgeGraphStorage::upsert_edge_on(&tx, edge)?;
         }
         tx.commit().context("Failed to commit validated edges")
     }
+}
+
+pub(super) fn check_outgoing(
+    conn: &Connection,
+    ontology: &crate::schema::EffectiveOntology,
+    edge: &Edge,
+    source: &str,
+) -> Result<()> {
+    if ontology
+        .edge(edge.edge_type.as_str())
+        .is_some_and(|s| s.single_target(source))
+    {
+        ontology.check_cardinality(
+            edge,
+            source,
+            KnowledgeGraphStorage::get_edges_on(conn, edge.from, RawEdgeRow::into_edit_edge)?
+                .iter(),
+        )?;
+    }
+    Ok(())
 }
 
 impl KnowledgeGraphStorage {
