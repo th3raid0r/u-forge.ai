@@ -429,7 +429,7 @@ impl SettingsView {
                 if self.chooser.live_pending {
                     " (pending)"
                 } else if self.chooser.restart_pending {
-                    " for restart"
+                    " (staged by Setup)"
                 } else {
                     ""
                 },

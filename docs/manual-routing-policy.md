@@ -40,15 +40,21 @@ is a separate isolated CPU pilot and still takes precedence.
   backend if needed, and download the requested **chat** model. An FLM
   embedding download does not satisfy a chat pin. Refresh choices afterward.
   A runnable CPU fallback does not mark a missing NPU pin ready.
-- **Save boundary.** A validated Backend Save closes new sends and retries.
-  An accepted turn (including tools and resume) and the current indexing
-  batch finish first. The newest saved profile is checked against fresh
+- **Save boundary.** Saving a profile change in Backend Settings blocks new
+  sends and retries. An accepted turn (including tools and resume) and the
+  current indexing batch finish first. The newest saved profile is checked against fresh
   discovery. Keyword search stays available. If the previous request's end
   is uncertain, serving remains fenced; changing profiles cannot clear it.
   Conflicts leave the draft open without affecting running work.
-  Setup provisioning is separate and explicit. Its saved choices, database
-  and dimension changes, managed residency limit and agent prompt/budget
-  changes still require restart. External server settings are not changed.
+- **Setup.** Saving and provisioning do not switch the running profile.
+  Restart to use those choices, or save a profile change in Backend Settings.
+  That Save applies the **full saved profile**, not just the latest edit.
+  For example, if Setup pins B while A is active, changing only the mode
+  and saving can switch to B after current work finishes, provided B is
+  eligible in the new mode.
+  Database and dimension changes, the managed residency limit and agent
+  prompt/budget changes still require restart. External server settings
+  are not changed.
 - **Scope.** One profile applies to direct chat, Rig, indexing, retrieval and
   reranking. Tools require model support. Speech is independent.
 

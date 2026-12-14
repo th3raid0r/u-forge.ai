@@ -76,6 +76,18 @@ fn open_existing<'a>(
     Entity<SettingsView>,
     &'a mut VisualTestContext,
 ) {
+    open_with_connection(cx, server.connection(), path)
+}
+
+fn open_with_connection<'a>(
+    cx: &'a mut TestAppContext,
+    connection: Arc<u_forge_core::lemonade::LemonadeConnection>,
+    path: &std::path::Path,
+) -> (
+    Entity<AppView>,
+    Entity<SettingsView>,
+    &'a mut VisualTestContext,
+) {
     cx.update(UiTheme::init);
     let mut config = AppConfig::load(path).unwrap();
     config.storage.db_path = path.with_extension("db");
@@ -95,7 +107,7 @@ fn open_existing<'a>(
             Arc::new(config),
             Arc::new(runtime),
             StartupTimeline::default(),
-            Some(server.connection()),
+            Some(connection),
             cx,
         )
     });
@@ -839,24 +851,118 @@ fn policy_save_coalesces_across_cancel_second_save_and_reopen(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn mode_only_save_applies_setup_pin_after_the_active_turn(cx: &mut TestAppContext) {
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = FakeLemonade::configured();
+    let turns = server.hold_turns();
+    let models = ["A-GGUF", "B-GGUF"].map(|id| {
+        json!({"id":id, "recipe":"llamacpp", "labels":["chat"], "downloaded":true, "checkpoint":id})
+    });
+    server.respond("/v1/models", Some(json!({"data":models})));
+    std::fs::write(
+        &path,
+        r#"[lemonade]
+hardware_profile_initialized = true
+[chat]
+preferred_device = 'cpu'
+routing_preference = 'performance'
+rerank = false
+[chat.cpu]
+model = 'A-GGUF'
+[embedding.standard]
+npu_enabled = false
+llamacpp_device = 'disabled'
+"#,
+    )
+    .unwrap();
+    let (app, settings, cx) = open_with_connection(cx, server.management_connection(), &path);
+    let (setup, panel, rt) = app.read_with(cx, |a, _| {
+        (
+            a.setup_panel.clone(),
+            a.chat_panel.clone(),
+            a.state.tokio_rt.clone(),
+        )
+    });
+    let route =
+        |cx: &mut VisualTestContext| panel.read_with(cx, |p, _| p.selected_chat_route().unwrap());
+    assert_eq!(route(cx), "CPU · A-GGUF");
+    setup.update(cx, |p, cx| {
+        let (mut config, _) = p.profile();
+        config.chat.cpu.model = Some("B-GGUF".into());
+        p.set_profile(config);
+        cx.emit(crate::setup_panel::SetupEdited);
+        assert!(p.setup_request().is_err()); // Confirm external provisioning.
+        cx.emit(p.setup_request().unwrap());
+    });
+    cx.run_until_parked();
+    app.read_with(cx, |a, _| {
+        let status = a.state.management_status.as_deref().unwrap();
+        assert!(status.starts_with("Provisioning complete."), "{status}");
+    });
+    let staged = AppConfig::load(&path).unwrap();
+    assert_eq!(staged.chat.cpu.model.as_deref(), Some("B-GGUF"));
+    assert_eq!(staged.chat.mode(), Performance);
+    assert!(settings.read_with(cx, |s, _| s.chooser.restart_pending && !s.is_dirty()));
+    assert_eq!(route(cx), "CPU · A-GGUF");
+
+    let turn = panel.update(cx, |p, cx| p.send_cpu_test_message("hello", cx));
+    let held = turns
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .unwrap();
+    assert_eq!(held.request["model"], "A-GGUF");
+    settings.update(cx, |s, cx| {
+        s.draft.chat.routing_preference = Some(PowerSaver);
+        s.rebuild_chat_choices();
+        s.mark_dirty(cx);
+        cx.emit(SettingsSaveRequested);
+    });
+    assert_eq!(AppConfig::load(&path).unwrap().chat.mode(), PowerSaver);
+    assert!(settings.read_with(cx, |s, _| s.chooser.live_pending
+        && !s.chooser.restart_pending));
+    assert_eq!(route(cx), "CPU · A-GGUF");
+    held.reply.send(done("A-GGUF")).unwrap();
+    rt.block_on(turn).unwrap();
+    cx.run_until_parked();
+    assert_eq!(route(cx), "CPU · B-GGUF");
+    assert_eq!(
+        app.read_with(cx, |a, _| a.state.app_config.chat.mode()),
+        PowerSaver
+    );
+    let next = panel.update(cx, |p, cx| p.send_cpu_test_message("again", cx));
+    let current = turns
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .unwrap();
+    assert_eq!(current.request["model"], "B-GGUF");
+    current.reply.send(done("B-GGUF")).unwrap();
+    rt.block_on(next).unwrap();
+    cx.run_until_parked();
+}
+
+fn delta(model: &str, content: serde_json::Value, finish: serde_json::Value) -> String {
+    use serde_json::json;
+    let chunk = json!({
+        "id":"chat","object":"chat.completion.chunk","created":0,"model":model,
+        "choices":[{"index":0,"delta":content,"finish_reason":finish}],
+    });
+    format!("data: {chunk}\n\n")
+}
+
+fn done(model: &str) -> String {
+    use serde_json::json;
+    delta(
+        model,
+        json!({"role":"assistant","content":"ready"}),
+        json!(null),
+    ) + &delta(model, json!({}), json!("stop"))
+        + "data: [DONE]\n\n"
+}
+
+#[gpui::test]
 fn live_save_drains_direct_and_rig_resume_then_uses_the_last_model(cx: &mut TestAppContext) {
     use serde_json::json;
     use std::time::Duration;
-    let delta = |model: &str, content: serde_json::Value, finish: serde_json::Value| {
-        let chunk = json!({
-            "id":"chat","object":"chat.completion.chunk","created":0,"model":model,
-            "choices":[{"index":0,"delta":content,"finish_reason":finish}],
-        });
-        format!("data: {chunk}\n\n")
-    };
-    let done = |model: &str| {
-        delta(
-            model,
-            json!({"role":"assistant","content":"ready"}),
-            json!(null),
-        ) + &delta(model, json!({}), json!("stop"))
-            + "data: [DONE]\n\n"
-    };
     for (rig, stop) in [(false, false), (true, false), (false, true)] {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("u-forge.toml");

@@ -645,6 +645,7 @@ impl AppView {
         request: SetupRequested,
         cx: &mut Context<Self>,
     ) {
+        const SETUP_NOTICE: &str = "Setup does not switch profiles. Restart or save a profile change in Backend Settings to apply the full saved profile.";
         if self.profile_pending {
             self.setup_panel.update(cx, |panel, cx| {
                 panel.set_busy(false, "Wait for the saved profile before provisioning.");
@@ -741,7 +742,7 @@ impl AppView {
             self.setup_staged = true;
             if let Some(settings) = backend_editor {
                 settings.update(cx, |settings, cx| {
-                    settings.mark_saved(next_config.clone(), "Saved for restart.".into(), cx);
+                    settings.mark_saved(next_config.clone(), format!("Saved. {SETUP_NOTICE}"), cx);
                     settings.set_restart_pending(true, cx);
                 });
             }
@@ -790,7 +791,7 @@ impl AppView {
                         Ok((catalog, downloads, message)) => {
                             panel.refresh_catalog(catalog);
                             panel.set_downloads(downloads);
-                            panel.set_busy(false, message.clone());
+                            panel.set_busy(false, format!("{message} {SETUP_NOTICE}"));
                         }
                         Err(error) => {
                             panel.set_busy(false, format!("Provisioning failed: {error}"));
@@ -800,7 +801,7 @@ impl AppView {
                 });
                 if succeeded {
                     view.state.management_status =
-                        Some("Provisioning complete. Restart to apply settings.".into());
+                        Some(format!("Provisioning complete. {SETUP_NOTICE}"));
                 } else if let Err(error) = result {
                     view.state.management_status = Some(format!("Provisioning failed: {error}"));
                 }
