@@ -65,6 +65,11 @@ async fn restored_resolution_replays_without_rewriting_or_claiming_search_is_rea
     let binding = serde_json::from_slice(&saved_turn)?;
     let retry = request(&binding, vault)?;
     let mut changes = graph.subscribe_changes();
+    // A restarted host can retrieve the outcome before reconstructing any edit.
+    let saved = graph.lookup_mutation(&retry)?.expect("restored receipt");
+    assert_eq!(saved.operation_id, operation);
+    assert!(saved.publication.is_none());
+    // Even an in-flight writer carrying the stale patch must see the same outcome.
     let replay = graph.commit_mutation(&retry, &edit, &token)?;
     assert_eq!(replay.operation_id, operation);
     assert_eq!(replay.node, hardin);
@@ -113,5 +118,20 @@ async fn restored_resolution_replays_without_rewriting_or_claiming_search_is_rea
         let saved = chunks.iter().find(|chunk| chunk.id == note.id).unwrap();
         assert_eq!(json!(saved), json!(note));
     }
+
+    // Exchange must point at the same UUIDs, not the archived location text.
+    let export = root.path().join("export.jsonl");
+    assert_eq!(
+        u_forge_core::ingest::export_json_data(&graph, &export)?,
+        (3, 1)
+    );
+    let data = fs::read_to_string(export)?;
+    let relationship: Value = serde_json::from_str(data.lines().last().unwrap())?;
+    assert_eq!(
+        relationship,
+        json!({
+            "entitytype":"edge", "from":hardin, "to":vault, "edgeType":"located_in"
+        })
+    );
     Ok(())
 }
