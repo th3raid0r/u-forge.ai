@@ -77,8 +77,36 @@ fn inline_inventory_scrolls_and_never_selects_on_download(cx: &mut TestAppContex
             "select {select:?}, list {list:?}"
         );
         wheel(cx, select.center(), -96.);
+        assert_eq!(cx.debug_bounds("chat-inventory").unwrap(), list);
         assert!(cx.debug_bounds("select-B").unwrap().top() < select.top());
         wheel(cx, select.center(), 96.);
+        // Line wheel over the model label and pixel deltas over the cache
+        // control must scroll the rows without moving the Settings viewport.
+        let label = point(list.left() + px(30.), select.center().y);
+        cx.simulate_event(ScrollEvent {
+            position: label,
+            delta: ScrollDelta::Lines(point(0., -1.)),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        let after_line = cx.debug_bounds("select-B").unwrap().top();
+        assert!(after_line < select.top());
+        assert_eq!(cx.debug_bounds("chat-inventory").unwrap(), list);
+        let cache = cx.debug_bounds("cache-B").unwrap().center();
+        wheel(cx, cache, -12.);
+        assert!(cx.debug_bounds("select-B").unwrap().top() < after_line);
+        assert_eq!(cx.debug_bounds("chat-inventory").unwrap(), list);
+        wheel(cx, label, -4000.);
+        assert_eq!(cx.debug_bounds("chat-inventory").unwrap(), list);
+        assert!(cx.debug_bounds("select-Z").unwrap().bottom() <= list.bottom());
+        wheel(cx, label, -24.);
+        let shifted = cx.debug_bounds("chat-inventory").unwrap();
+        assert!(shifted.top() < list.top());
+        wheel(cx, shifted.center(), 4000.);
+        assert_eq!(cx.debug_bounds("chat-inventory").unwrap(), shifted);
+        wheel(cx, shifted.center(), 24.);
+        assert_eq!(cx.debug_bounds("chat-inventory").unwrap(), list);
+        assert_eq!(cx.debug_bounds("select-B").unwrap(), select);
         let mut previous = list;
         for id in [
             "standard-heading",
@@ -165,6 +193,96 @@ fn inline_inventory_scrolls_and_never_selects_on_download(cx: &mut TestAppContex
     );
     assert_eq!(server.pulls().len(), 5);
     assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[gpui::test]
+fn filters_keep_drafts_and_cache_actions_independent(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    let before = "[lemonade]\nhardware_profile_initialized=true\n[chat]\npreferred_device='cpu'\n[chat.cpu]\nmodel='Atlas'\n";
+    std::fs::write(&path, before).unwrap();
+    let server = cpu_gpu_server();
+    let mut rows = vec![
+        json!({"id":"Atlas","checkpoint":"atlas","recipe":"llamacpp","labels":["chat"],"downloaded":true}),
+    ];
+    for n in 0..25 {
+        for label in ["chat", "reranking"] {
+            let id = format!("{label}-Nova-{n}");
+            rows.push(json!({"id":id,"checkpoint":id,"recipe":"llamacpp","labels":[label],"downloaded":false}));
+        }
+    }
+    server.respond("/v1/models", Some(json!({"data": rows})));
+    let (app, settings, cx) = open_with_connection(cx, server.management_connection(), &path);
+    let draft =
+        |cx: &mut VisualTestContext| settings.read_with(cx, |s, _| s.draft.backend_profiles());
+    let initial = draft(cx);
+    let route = |cx: &mut VisualTestContext| {
+        app.read_with(cx, |app, cx| app.chat_panel.read(cx).selected_chat_route())
+    };
+    let active = route(cx);
+    for (w, h) in [(1440., 900.), (1024., 640.)] {
+        cx.simulate_resize(size(px(w), px(h)));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let list = expose(cx, "chat-inventory");
+        wheel(cx, list.center(), -400.);
+        press(cx, "chat-filter");
+        let prior = cx.debug_bounds("chat-model-0").unwrap().top();
+        cx.simulate_keystrokes("pagedown");
+        assert!(cx.debug_bounds("chat-model-0").unwrap().top() < prior);
+        cx.simulate_keystrokes("pageup");
+        assert_eq!(cx.debug_bounds("chat-model-0").unwrap().top(), prior);
+        cx.simulate_input("CUDA");
+        expose(cx, "chat-model-0");
+        assert!(cx.debug_bounds("chat-empty").is_none());
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("zzzz");
+        expose(cx, "chat-empty");
+        expose(cx, "chat-auto");
+        assert!(cx.debug_bounds("select-chat-Nova-24").is_none());
+        press(cx, "chat-clear");
+        assert!(cx.debug_bounds("chat-empty").is_none());
+        let top = expose(cx, "chat-inventory");
+        assert!(cx.debug_bounds("chat-model-0").unwrap().top() >= top.top());
+        // Clear returns focus to the field. Match recipe, device and ID.
+        cx.simulate_input("LLamaCpp GPU nova-24");
+        expose(cx, "select-Gpu-chat-Nova-24");
+        assert!(cx.debug_bounds("select-chat-Nova-24").is_none());
+        assert!(cx.debug_bounds("select-Gpu-chat-Nova-23").is_none());
+        press(cx, "Reranking-filter");
+        cx.simulate_input("cpu nova-17");
+        expose(cx, "select-Reranking-Cpu-reranking-Nova-17");
+        assert!(
+            cx.debug_bounds("select-Reranking-Gpu-reranking-Nova-17")
+                .is_none()
+        );
+        assert!(cx.debug_bounds("select-chat-Nova-24").is_none());
+        assert_eq!(draft(cx), initial);
+        assert!(!settings.read_with(cx, |s, _| s.is_dirty()));
+        assert!(server.pulls().is_empty());
+        press(cx, "Reranking-clear");
+        if w > 1024. {
+            press(cx, "chat-clear");
+        }
+    }
+    press(cx, "cache-Gpu-chat-Nova-24");
+    press(cx, "cache-Gpu-chat-Nova-24");
+    assert_eq!(server.pulls(), ["chat-Nova-24"]);
+    assert_eq!(draft(cx), initial);
+    press(cx, "select-Gpu-chat-Nova-24");
+    let edited = draft(cx);
+    let choice = edited.performance.chat.selection().unwrap();
+    assert_eq!(choice.model, "chat-Nova-24");
+    assert_eq!(choice.target, u_forge_core::config::ExecutionTarget::Gpu);
+    press(cx, "chat-clear");
+    cx.simulate_input("absent");
+    press(cx, "service-recheck");
+    expose(cx, "chat-empty");
+    expose(cx, "select-Gpu-chat-Nova-24");
+    assert_eq!(draft(cx), edited);
+    assert_eq!(route(cx), active);
+    assert_eq!(server.pulls(), ["chat-Nova-24"]);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
 }
 
 #[gpui::test]

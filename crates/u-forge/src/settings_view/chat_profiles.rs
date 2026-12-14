@@ -29,11 +29,12 @@ pub(super) struct Chooser {
     refreshing: bool,
     baseline: BackendProfiles,
     rows: Vec<inventory::Row>,
+    inventories: [inventory::Inventory; 4],
     applied: Vec<(ManualRoutingPreference, inventory::Row)>,
 }
 
 impl Chooser {
-    pub(super) fn new(config: &AppConfig) -> Self {
+    pub(super) fn new(config: &AppConfig, cx: &mut Context<SettingsView>) -> Self {
         Self {
             saved: config.chat.clone(),
             session_mode: config.chat.routing_preference,
@@ -46,6 +47,13 @@ impl Chooser {
             refreshing: false,
             applied: Vec::new(),
             rows: Vec::new(),
+            inventories: [
+                SetupRole::Chat,
+                SetupRole::StandardEmbedding,
+                SetupRole::HighQualityEmbedding,
+                SetupRole::Reranking,
+            ]
+            .map(|role| inventory::Inventory::new(role, cx)),
             baseline: config.backend_profiles(),
         }
     }

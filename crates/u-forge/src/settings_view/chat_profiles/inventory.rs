@@ -7,6 +7,155 @@ use u_forge_core::{
     lemonade::{Capability, initial_setup_components, selector::retrieval::selection_targets},
 };
 
+pub(super) struct Inventory {
+    role: SetupRole,
+    filter: gpui::Entity<TextFieldView>,
+    scroll: gpui::ScrollHandle,
+    _changed: Subscription,
+}
+
+impl Inventory {
+    pub(super) fn new(role: SetupRole, cx: &mut Context<SettingsView>) -> Self {
+        let filter = cx.new(|cx| {
+            let mut field = TextFieldView::new(false, "Model, device or backend", cx);
+            field.focus = field.focus.tab_stop(true);
+            field
+        });
+        let scroll = gpui::ScrollHandle::new();
+        let handle = scroll.clone();
+        let changed = cx.subscribe(&filter, move |_, _, _: &TextChanged, cx| {
+            handle.set_offset(Default::default());
+            cx.notify();
+        });
+        Self {
+            role,
+            filter,
+            scroll,
+            _changed: changed,
+        }
+    }
+
+    fn scroll_by(handle: &gpui::ScrollHandle, delta: gpui::Pixels, cx: &mut Context<SettingsView>) {
+        let offset = handle.offset();
+        let next = (offset.y + delta).clamp(-handle.max_offset().y, px(0.));
+        if next != offset.y {
+            handle.set_offset(gpui::point(offset.x, next));
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    fn list(
+        &self,
+        id: &str,
+        theme: &UiTheme,
+        cx: &mut Context<SettingsView>,
+    ) -> impl ParentElement + IntoElement + use<> {
+        let handle = self.scroll.clone();
+        div()
+            .id(format!("{id}-inventory"))
+            .debug_selector({
+                let id = id.to_owned();
+                move || format!("{id}-inventory")
+            })
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap(px(theme.metrics.space_1))
+            .pr(px(theme.metrics.space_2))
+            .max_h(theme.metrics.control_height * 6.)
+            // GPUI's built-in wheel listener also scrolls every ancestor.
+            // Keep its layout and clipping but consume only deltas we can use.
+            .overflow_hidden()
+            .track_scroll(&handle)
+            .on_scroll(
+                cx.listener(move |_, event: &gpui::ScrollEvent, window, cx| {
+                    let delta = event.delta.pixel_delta(window.line_height()).y;
+                    Self::scroll_by(&handle, delta, cx);
+                }),
+            )
+    }
+
+    fn controls(&self, id: &str, cx: &mut Context<SettingsView>) -> impl IntoElement + use<> {
+        let page = self.scroll.clone();
+        let filter = self.filter.clone();
+        let handle = self.scroll.clone();
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .on_key_down(cx.listener(move |_, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.modifiers != gpui::Modifiers::none() {
+                    return;
+                }
+                let height = page.bounds().size.height;
+                match event.keystroke.key.as_str() {
+                    "pageup" => Self::scroll_by(&page, height, cx),
+                    "pagedown" => Self::scroll_by(&page, -height, cx),
+                    _ => (),
+                }
+            }))
+            .child("Filter")
+            .child(
+                div()
+                    .debug_selector({
+                        let id = id.to_owned();
+                        move || format!("{id}-filter")
+                    })
+                    .min_w_0()
+                    .flex_1()
+                    .child(filter.clone()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .debug_selector({
+                        let id = id.to_owned();
+                        move || format!("{id}-clear")
+                    })
+                    .child(
+                        Button::new(format!("{id}-clear"), "Clear")
+                            .disabled(filter.read(cx).content.is_empty())
+                            .on_click(cx.listener(move |_, _, window, cx| {
+                                filter.update(cx, |field, cx| field.set_content("", cx));
+                                window.focus(&filter.focus_handle(cx), cx);
+                                handle.set_offset(Default::default());
+                                cx.notify();
+                            })),
+                    ),
+            )
+    }
+
+    // Read the layout from this frame, including changes due to filtering.
+    fn indicator(&self, theme: &UiTheme) -> impl IntoElement + use<> {
+        let handle = self.scroll.clone();
+        let color = theme.colors.text_muted;
+        let track = theme.colors.border_subtle;
+        gpui::canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                let max = handle.max_offset().y;
+                if max > px(0.) {
+                    let height = bounds.size.height;
+                    let thumb = (height * (height / (height + max)))
+                        .max(bounds.size.width * 2.)
+                        .min(height);
+                    let mut bar = bounds;
+                    bar.origin.y += (height - thumb) * (-handle.offset().y / max);
+                    bar.size.height = thumb;
+                    window.paint_quad(gpui::fill(bounds, track));
+                    window.paint_quad(gpui::fill(bar, color));
+                }
+            },
+        )
+        .absolute()
+        .right_0()
+        .top_0()
+        .h_full()
+        .w(px(theme.metrics.space_1))
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Row {
     role: SetupRole,
@@ -238,14 +387,27 @@ impl SettingsView {
             && (profile.chat.legacy_auto_pin().is_some()
                 || profile.chat.preferred_device != ChatDevice::Auto);
         let auto = choice.is_none() && !legacy;
-        let mut section = div().flex_none().flex().flex_col().gap_1().child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child("Auto")
-                .child(self.select_button(format!("{id}-auto"), role, None, auto, cx)),
-        );
+        let mut section = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .border_1()
+            .border_color(theme.colors.border)
+            .rounded_md()
+            .bg(theme.colors.panel_surface)
+            .p(px(theme.metrics.space_2))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .rounded_sm()
+                    .px_1()
+                    .when(auto, |row| row.bg(theme.colors.selected))
+                    .child("Auto")
+                    .child(self.select_button(format!("{id}-auto"), role, None, auto, cx)),
+            );
         if legacy {
             let current = profile.chat.legacy_auto_pin().map_or_else(
                 || format!("{:?} only", profile.chat.preferred_device),
@@ -286,17 +448,42 @@ impl SettingsView {
                 );
             }
         }
-        let mut list = div()
-            .id(format!("{id}-inventory"))
-            .debug_selector(move || format!("{id}-inventory"))
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap(px(theme.metrics.space_1))
-            .max_h(theme.metrics.control_height * 6.)
-            .overflow_y_scroll();
+        let inventory = self
+            .chooser
+            .inventories
+            .iter()
+            .find(|i| i.role == role)
+            .expect("one inventory per capability");
+        let mut list = inventory.list(&id, theme, cx);
+        section = section.child(inventory.controls(&id, cx));
+        let query = inventory.filter.read(cx).content.to_lowercase();
+        let matches = |label: &str, recipe: &str, backend: &str| {
+            if query.is_empty() {
+                return true;
+            }
+            let text = format!("{label} {recipe} {backend}").to_lowercase();
+            query.split_whitespace().all(|term| text.contains(term))
+        };
+        let mut any_matches = false;
+        let components = initial_setup_components();
         let mut represented = Vec::new();
         for row in rows {
+            let active = choice.as_ref() == Some(&row.choice);
+            let label = row.label();
+            let backend = row.ready_chat.as_ref().map_or("", ChatProfile::backend);
+            let matched = matches(&label, &row.registration.recipe, backend);
+            // A filtered-out built-in must not reappear as a cache-only fallback.
+            let component = components
+                .iter()
+                .find(|c| !chat && c.matches_model_id(&row.choice.model));
+            let first = component.is_some_and(|c| !represented.contains(&c.role));
+            if first && let Some(component) = component {
+                represented.push(component.role);
+            }
+            if !matched && !active {
+                continue;
+            }
+            any_matches |= matched;
             let ready_index = row
                 .ready_chat
                 .as_ref()
@@ -323,15 +510,11 @@ impl SettingsView {
             let cache = self.service.as_ref().map(|service| {
                 let target = if chat {
                     CacheTarget::Chat(row.registration.clone())
-                } else if let Some(component) = initial_setup_components()
-                    .into_iter()
-                    .find(|c| c.matches_model_id(model))
-                {
-                    if !represented.contains(&component.role) {
+                } else if let Some(component) = component {
+                    if first {
                         cache_id = format!("cache-{:?}", component.role);
-                        represented.push(component.role);
                     }
-                    CacheTarget::Component(component, Some(row.registration.clone()))
+                    CacheTarget::Component(component.clone(), Some(row.registration.clone()))
                 } else {
                     CacheTarget::Registration(row.registration.clone(), row.labels.clone())
                 };
@@ -339,26 +522,26 @@ impl SettingsView {
                     .read(cx)
                     .cache_control(service, cache_id, target, row.downloaded, theme)
             });
-            list = list.child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().min_w_0().flex_1().truncate().child(if recommended {
-                        format!("{} · recommended", row.label())
-                    } else {
-                        row.label()
-                    }))
-                    .child(self.select_button(
-                        select_id,
-                        role,
-                        Some(row),
-                        choice.as_ref() == Some(&row.choice),
-                        cx,
-                    ))
-                    .children(cache),
-            );
+            let item = div()
+                .rounded_sm()
+                .px_1()
+                .when(active, |row| row.bg(theme.colors.selected))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().min_w_0().flex_1().truncate().child(if recommended {
+                    format!("{label} · recommended")
+                } else {
+                    label
+                }))
+                .child(self.select_button(select_id, role, Some(row), active, cx))
+                .children(cache);
+            if matched {
+                list = list.child(item);
+            } else {
+                section = section.child(item);
+            }
         }
         // Built-ins can be registered explicitly even when no eligible target
         // is reported. This is a cache action only, never a selectable route.
@@ -367,7 +550,12 @@ impl SettingsView {
                 if candidate == SetupRole::NpuEmbedding && role != SetupRole::StandardEmbedding {
                     continue;
                 }
-                if !represented.contains(&candidate) {
+                if !represented.contains(&candidate)
+                    && components.iter().any(|c| {
+                        c.role == candidate && matches(c.model_id, c.recipe.unwrap_or_default(), "")
+                    })
+                {
+                    any_matches = true;
                     list = list.child(
                         service
                             .read(cx)
@@ -376,6 +564,22 @@ impl SettingsView {
                 }
             }
         }
-        section.child(list).into_any_element()
+        if !any_matches && !query.trim().is_empty() {
+            section = section.child(
+                div()
+                    .debug_selector(move || format!("{id}-empty"))
+                    .text_color(theme.colors.text_muted)
+                    .child("No matches. Clear the filter to see all models."),
+            );
+        }
+        section
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .child(list)
+                    .child(inventory.indicator(theme)),
+            )
+            .into_any_element()
     }
 }
