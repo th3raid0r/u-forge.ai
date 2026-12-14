@@ -1392,7 +1392,77 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn semantic_space_mismatch_disables_only_the_affected_lane() {
+    async fn width_drift_reports_the_unavailable_stage_even_without_a_worker() {
+        let (graph, tmp) = make_graph_with_data();
+        populate_hq_embeddings(&graph);
+        drop(graph);
+        let standard = make_embed_queue();
+        let offline = make_queue_no_workers();
+        let hq = make_named_embed_queue("mock-hq", Arc::new(MockHqEmbeddingProvider("mock-hq")));
+        for unavailable_standard in [true, false] {
+            let mut config = crate::StorageConfig {
+                db_path: tmp.path().to_owned(),
+                ..Default::default()
+            };
+            if unavailable_standard {
+                config.embedding_dimensions += 1;
+            } else {
+                config.high_quality_embedding_dimensions += 1;
+            }
+            let graph = KnowledgeGraph::with_storage_config(&config).unwrap();
+            let response = search_hybrid_response(
+                &graph,
+                if unavailable_standard {
+                    &offline
+                } else {
+                    &standard
+                },
+                Some(&hq),
+                "wizard",
+                &HybridSearchConfig {
+                    alpha: 0.5,
+                    rerank: false,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            let outcomes = response.outcomes;
+            assert_eq!(outcomes.fts.status, SearchStageStatus::Applied);
+            assert_eq!(
+                outcomes.high_quality_semantic.status,
+                SearchStageStatus::Unavailable
+            );
+            let affected = if unavailable_standard {
+                assert!(
+                    outcomes
+                        .high_quality_semantic
+                        .diagnostic
+                        .unwrap()
+                        .contains("standard")
+                );
+                outcomes.standard_semantic
+            } else {
+                assert_eq!(
+                    outcomes.standard_semantic.status,
+                    SearchStageStatus::Applied
+                );
+                outcomes.high_quality_semantic
+            };
+            assert_eq!(affected.status, SearchStageStatus::Unavailable);
+            assert!(affected.diagnostic.unwrap().contains("dimension mismatch"));
+            assert!(!response.results.is_empty());
+            assert!(
+                response
+                    .results
+                    .iter()
+                    .all(|r| r.sources.hq_semantic_distance.is_none())
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn semantic_space_mismatch_requires_standard_eligibility_for_hq() {
         let (graph, _tmp) = make_graph_with_data();
         populate_hq_embeddings(&graph);
 
@@ -1429,18 +1499,36 @@ mod tests {
             .await
             .unwrap();
 
-            let (standard_status, hq_status) = if incompatible_standard {
-                (SearchStageStatus::Unavailable, SearchStageStatus::Applied)
+            assert_eq!(
+                response.outcomes.high_quality_semantic.status,
+                SearchStageStatus::Unavailable
+            );
+            if incompatible_standard {
+                assert_eq!(
+                    response.outcomes.standard_semantic.status,
+                    SearchStageStatus::Unavailable
+                );
+                assert!(
+                    response
+                        .outcomes
+                        .high_quality_semantic
+                        .diagnostic
+                        .unwrap()
+                        .contains("standard")
+                );
+                // Pure semantic mode must not silently substitute HQ or FTS.
+                assert!(response.results.is_empty());
             } else {
-                (SearchStageStatus::Applied, SearchStageStatus::Unavailable)
-            };
-            assert_eq!(response.outcomes.standard_semantic.status, standard_status);
-            assert_eq!(response.outcomes.high_quality_semantic.status, hq_status);
-            assert!(!response.results.is_empty());
-            assert!(response.results.iter().all(|result| {
-                result.sources.semantic_distance.is_some() != incompatible_standard
-                    && result.sources.hq_semantic_distance.is_some() == incompatible_standard
-            }));
+                assert_eq!(
+                    response.outcomes.standard_semantic.status,
+                    SearchStageStatus::Applied
+                );
+                assert!(!response.results.is_empty());
+                assert!(response.results.iter().all(|result| {
+                    result.sources.semantic_distance.is_some()
+                        && result.sources.hq_semantic_distance.is_none()
+                }));
+            }
         }
     }
 

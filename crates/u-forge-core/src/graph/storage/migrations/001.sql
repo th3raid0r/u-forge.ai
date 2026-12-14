@@ -101,9 +101,8 @@ END;
 
 -- ── Embedding schema metadata ─────────────────────────────────────────────────
 -- Records the dimensionality baked into each vec0 virtual table at creation
--- time.  On open, KnowledgeGraphStorage compares these stored values against
--- the configured dimensions and returns EmbeddingDimensionMismatch if they
--- diverge — making a model-change failure loud rather than silently corrupt.
+-- time. Open validates the catalog against these widths. Configuration
+-- drift blocks vector operations, not access to the graph or FTS.
 CREATE TABLE IF NOT EXISTS schema_metadata (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL

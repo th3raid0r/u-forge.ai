@@ -5,17 +5,13 @@
 //! [`AppError`] is a generic application error enum; no HTTP framework or
 //! response conversion is part of the current workspace.
 
-/// Returned by [`crate::graph::KnowledgeGraphStorage::new`] when the
-/// on-disk embedding dimensions differ from the configured dimensions.
-///
-/// This indicates the embedding model was changed without recreating the
-/// database.  The caller should either re-index the database or use the
-/// previous configured dimensions — no auto-migration is performed.
+/// Vector access requires the stored, configured and provider widths to agree.
+/// A profile change does not prevent opening the graph or using FTS.
 #[derive(Debug, thiserror::Error)]
 #[error(
     "embedding dimension mismatch for vec table '{table}': \
-     database has {stored}-dim embeddings but the current model produces {expected}-dim. \
-     Re-index the database or pin the previous embedding model."
+     database width is {stored}, requested width is {expected}. \
+     Restore the original compatible settings and model or use keyword search."
 )]
 pub struct EmbeddingDimensionMismatch {
     /// The `vec0` virtual table whose schema diverges (e.g. `"chunks_vec"`).

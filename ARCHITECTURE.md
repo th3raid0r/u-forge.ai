@@ -140,10 +140,12 @@ Written by `save_layout()` after drag. Read by `build_snapshot()` to restore use
 key TEXT PRIMARY KEY, value TEXT NOT NULL
 ```
 Holds `chunks_vec_dims` and `chunks_vec_hq_dims`. The first open records the
-configured lane widths; subsequent opens return `EmbeddingDimensionMismatch`
-if either configured width differs from the stored value. Keep the original
-widths or rebuild the database to change them. Vector-space identity is separate:
-equal widths alone do not make existing vectors reusable.
+configured lane widths. Later opens validate the SQLite catalog, including
+both vec0 definitions, against the **stored** widths. Missing, invalid or
+inconsistent metadata still prevents opening or migrating the world. Different
+**configured** widths leave the graph, edits and FTS available. They do not
+resize, clear or relabel an index. Ordinary edits and deletes still invalidate
+obsolete vectors.
 
 ### Storage Design Notes
 
@@ -430,7 +432,14 @@ the operation instead of becoming a degraded response. The older
 
 `fts5_sanitize` strips characters illegal in FTS5 query syntax before `MATCH`; the original query is passed verbatim to `embed()` and `rerank()` where punctuation is meaningful. Returns `None` for all-punctuation input (FTS stage cleanly skipped).
 
-The standard and high-quality vector spaces are independently configured and incompatible — do not mix model families within a lane. The standard lane is the required baseline; the optional HQ lane is populated only after standard coverage is complete. Their configured dimensions are recorded in `schema_metadata`; changing either dimension requires rebuilding the database and is rejected at open time (`EmbeddingDimensionMismatch`) rather than silently corrupting the vector index.
+Vector access requires the configured, stored and provider widths to agree
+(`EmbeddingDimensionMismatch`), even if a caller supplies the old model. Equal
+widths alone do not establish identity. Restore the original compatible model
+and settings to reuse the index. Search reports incompatible stages as
+unavailable and retains keyword results when enabled. An incompatible HQ
+lane does not disable standard. An unavailable standard lane prevents HQ
+substitution; a transient failure of an eligible standard query does not.
+HQ results require corresponding standard rows, including after a reset.
 
 Each lane binds an `EmbeddingSpace` on its first committed vector write.
 The versioned record covers the checkpoint and revision (including

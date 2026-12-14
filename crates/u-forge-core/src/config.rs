@@ -1084,15 +1084,14 @@ pub struct StorageConfig {
 
     /// Standard embedding vector width for the SQLite retrieval index.
     ///
-    /// Defaults to 768. Changing this requires rebuilding or re-indexing the
-    /// database because sqlite-vec table dimensions are fixed at creation.
+    /// Defaults to 768. A different stored width disables standard and
+    /// dependent HQ retrieval, not graph access or keyword search.
     #[serde(default = "StorageConfig::default_embedding_dimensions")]
     pub embedding_dimensions: usize,
 
     /// High-quality embedding vector width for the SQLite retrieval index.
     ///
-    /// Defaults to 4096 and has the same rebuild requirement as the standard
-    /// embedding lane.
+    /// Defaults to 4096. A different stored width disables only HQ retrieval.
     #[serde(default = "StorageConfig::default_high_quality_embedding_dimensions")]
     pub high_quality_embedding_dimensions: usize,
 }
