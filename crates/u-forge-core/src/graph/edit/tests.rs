@@ -230,6 +230,8 @@ fn rejected_replacements_roll_back_node_and_explicit_removal() -> anyhow::Result
 fn failure_and_cancellation_after_staging_leave_no_delta_or_event() -> anyhow::Result<()> {
     let (dir, graph) = world()?;
     let old = ownership(&graph)?;
+    graph.refresh_search(&CancellationToken::new())?;
+    assert!(!graph.search_pending()?);
     let mut edit = graph.begin_patch(old.from)?;
     edit.node.name = "After staging".into();
     edit.edges = vec![
@@ -271,10 +273,12 @@ fn failure_and_cancellation_after_staging_leave_no_delta_or_event() -> anyhow::R
         Some(edit.original().unwrap().node())
     );
     assert_eq!(other.get_all_edges()?, [old]);
+    assert!(!other.search_pending()?);
     quiet(&mut events);
     let retry = commit(&graph, &edit)?;
     assert_eq!(retry.operation_id, edit.operation_id);
     assert_eq!(retry.changes.len(), 3);
+    assert!(other.search_pending()?);
     Ok(())
 }
 

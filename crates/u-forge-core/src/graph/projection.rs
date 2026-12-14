@@ -172,7 +172,7 @@ impl crate::KnowledgeGraph {
     ) -> Result<Option<Vec<ObjectId>>> {
         token.check_cancelled()?;
         let ids = self.storage.pending_page("", INLINE + 1)?;
-        if ids.len() > INLINE {
+        if ids.len() > INLINE || self.storage.has_large_document(&ids)? {
             return Ok(None);
         }
         self.storage.project_page(&ids, token)?;
@@ -181,6 +181,24 @@ impl crate::KnowledgeGraph {
 }
 
 impl KnowledgeGraphStorage {
+    // A property-only edit or a single link can still touch a hub. Probe
+    // indexed adjacency with a cutoff rather than loading the entire star.
+    fn has_large_document(&self, ids: &[ObjectId]) -> Result<bool> {
+        let conn = self.conn.lock();
+        let mut large = conn.prepare_cached(
+            "SELECT 1 FROM nodes WHERE id = ?1 AND (
+                length(CAST(properties AS BLOB)) > 16384 OR
+                EXISTS (SELECT 1 FROM edges WHERE source_id = ?1 OR target_id = ?1
+                        LIMIT 1 OFFSET 32))",
+        )?;
+        for id in ids {
+            if large.exists([id.to_string()])? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn pending_page(&self, after: &str, limit: usize) -> Result<Vec<ObjectId>> {
         let conn = self.conn.lock();
         conn.prepare_cached(

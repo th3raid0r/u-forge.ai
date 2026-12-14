@@ -263,3 +263,39 @@ async fn ordinary_visibility_from_commit_to_fts_to_mock_ann() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn bulk_import_visibility_uses_the_same_offline_pages_and_optional_sweep() -> Result<()> {
+    let (graph, tmp) = make_graph();
+    let token = CancellationToken::new();
+    let queue = make_embed_queue();
+    let input = tmp.path().join("bulk.jsonl");
+    let rows = (0..1000).map(|n| format!(
+        r#"{{"entitytype":"node","id":"town{n}","nodetype":"location","properties":{{"name":"Harbor{n}"}}}}"#
+    )).collect::<Vec<_>>();
+    std::fs::write(&input, rows.join("\n"))?;
+    let mut import = crate::DataIngestion::new(&graph);
+    let start = std::time::Instant::now();
+    import.import_json_data(&input).await?;
+    let committed = start.elapsed();
+    assert_eq!(import.get_stats().objects_created, 1000);
+    assert!(graph.refresh_search_after_save()?.is_none());
+    assert_eq!(graph.get_stats()?.chunk_count, 0);
+    assert_eq!(graph.refresh_search(&token)?, 1000);
+    let hits = graph.search_chunks_fts("Harbor997", 5)?;
+    let lexical = start.elapsed();
+    assert_eq!(hits.len(), 1);
+    let result = EmbeddingPlan::embed_all()
+        .execute(&graph, &queue, None, |_| {})
+        .await;
+    assert_eq!(result.stored, 1000);
+    let vectors = graph.search_chunks_semantic(
+        queue.embedding_space().unwrap(),
+        &vec![1.; EMBEDDING_DIMENSIONS],
+        1000,
+    )?;
+    assert!(vectors.iter().any(|v| v.0 == hits[0].0));
+    let semantic = start.elapsed();
+    eprintln!("bulk=1000 through_commit={committed:?} exact_fts={lexical:?} mock_ann={semantic:?}");
+    Ok(())
+}
