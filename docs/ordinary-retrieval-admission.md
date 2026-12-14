@@ -92,8 +92,10 @@ The default (`bounded`) waits up to 250 ms for each serving grant. With
 `immediate`, standard, HQ and rerank each try the same ordered grant once.
 Busy means unavailable, not a provider failure or timeout. A denied semantic
 stage skips subsequent inference. Completed evidence and reciprocal-rank
-scores survive; semantic-only searches never silently enable keyword results.
-Unbound tools keep bounded admission and cannot borrow a retained turn.
+scores survive. The core pipeline honors alpha (no keywords at 1). The
+desktop's separate Best Match retry for empty semantic-only results is
+unchanged; Semantic mode does not retry. Unbound tools keep bounded
+admission and cannot borrow a retained turn.
 
 Neither option interrupts an admitted request, permits overlapping generation
 or bounds total latency. An available grant can still involve model activation
