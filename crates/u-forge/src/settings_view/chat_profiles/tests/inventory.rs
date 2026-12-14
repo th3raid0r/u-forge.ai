@@ -154,3 +154,44 @@ fn inline_inventory_scrolls_and_never_selects_on_download(cx: &mut TestAppContex
     assert_eq!(server.pulls().len(), 5);
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
+
+#[gpui::test]
+fn inline_inventory_rechecks_the_exact_registration_before_showing_a_check(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    std::fs::write(&path, "[lemonade]\nhardware_profile_initialized=true\n").unwrap();
+    let server = FakeLemonade::configured();
+    let inventory = |checkpoint: &str, downloaded: bool| {
+        json!({"data":[
+            {"id":"B", "recipe":"llamacpp", "labels":["chat"], "checkpoint":checkpoint, "downloaded":downloaded}
+        ]})
+    };
+    server.respond("/v1/models", Some(inventory("original", false)));
+    let (_app, settings, cx) = open_with_connection(cx, server.management_connection(), &path);
+    // A swap between painting the row and acquiring the lock is not consent.
+    press(cx, "cache-B");
+    server.respond("/v1/models", Some(inventory("changed", false)));
+    press(cx, "cache-B");
+    assert!(server.pulls().is_empty());
+    // A completed SSE stream without changed inventory must not show a check.
+    server.complete_next_pull(inventory("changed", false));
+    press(cx, "cache-B");
+    press(cx, "cache-B");
+    assert_eq!(server.pulls(), ["B"]);
+    assert!(cx.debug_bounds("cache-chat-model-0").is_none());
+    server.complete_next_pull(inventory("changed", true));
+    press(cx, "cache-B");
+    press(cx, "cache-B");
+    assert_eq!(server.pulls(), ["B", "B"]);
+    assert!(cx.debug_bounds("cache-B").is_none());
+    press(cx, "cache-chat-model-0");
+    assert!(!settings.read_with(cx, |s, _| s.is_dirty()));
+    assert_eq!(server.pulls(), ["B", "B"]);
+    press(cx, "chat-model-0");
+    assert_eq!(
+        settings.read_with(cx, |s, _| s.draft.chat.cpu.model.clone()),
+        Some("B".into())
+    );
+}

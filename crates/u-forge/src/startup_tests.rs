@@ -34,6 +34,7 @@ mod ctrl_c;
 #[derive(Default)]
 struct Responses {
     pulls: Mutex<Vec<String>>,
+    after_pull: Mutex<Option<serde_json::Value>>,
     bodies: Mutex<HashMap<&'static str, Option<String>>>,
     turns: Mutex<Option<std::sync::mpsc::Sender<HeldTurn>>>,
 }
@@ -146,6 +147,10 @@ impl FakeLemonade {
             )
             .unwrap(),
         )
+    }
+
+    pub(crate) fn complete_next_pull(&self, catalog: serde_json::Value) {
+        *self.responses.after_pull.lock() = Some(catalog);
     }
 
     pub(crate) fn pulls(&self) -> Vec<String> {
@@ -326,10 +331,21 @@ fn serve_request(
             .pulls
             .lock()
             .push(request["model_name"].as_str().unwrap().to_owned());
-        (
-            "503 Service Unavailable",
-            "fixture model download failed".into(),
-        )
+        if let Some(catalog) = responses.after_pull.lock().take() {
+            responses
+                .bodies
+                .lock()
+                .insert("/v1/models", Some(catalog.to_string()));
+            (
+                "200 OK",
+                "event: progress\ndata: {\"percent\":37}\n\nevent: complete\ndata: {}\n\n".into(),
+            )
+        } else {
+            (
+                "503 Service Unavailable",
+                "fixture model download failed".into(),
+            )
+        }
     } else {
         ("200 OK", response_body(configured, method, &path))
     };

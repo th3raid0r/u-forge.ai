@@ -161,6 +161,7 @@ impl SetupPanel {
         let job_id = format!("model:{name}");
         let job = self.downloads.iter().find(|j| j.id == job_id);
         let retry = job.is_some_and(DownloadJob::retryable);
+        let show_retry = retry || self.failed_target.as_ref() == Some(&name);
         let active = self.progress.get(&name);
         let pending = self.manual_target.as_ref() == Some(&name);
         let wrapper = div()
@@ -215,18 +216,18 @@ impl SetupPanel {
             == Some(&ExternalAction::Cache(target.clone(), retry));
         let action = if confirm {
             "Confirm"
-        } else if retry {
+        } else if show_retry {
             "Retry"
         } else {
             "Download"
         };
         wrapper
-            .when(confirm || retry, |row| row.child(action))
+            .when(confirm || show_retry, |row| row.child(action))
             .child(
                 hit.child(
                     IconButton::new(
                         id,
-                        if retry {
+                        if show_retry {
                             IconName::Refresh
                         } else {
                             IconName::Download

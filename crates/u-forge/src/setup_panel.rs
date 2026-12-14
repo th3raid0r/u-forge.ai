@@ -481,6 +481,7 @@ pub(crate) struct SetupPanel {
     status: String,
     busy: bool,
     manual_target: Option<String>,
+    failed_target: Option<String>,
     progress: BTreeMap<String, String>,
     has_schema: bool,
     pending_confirmation: Option<ExternalAction>,
@@ -527,6 +528,7 @@ impl SetupPanel {
             status: String::new(),
             busy: false,
             manual_target: None,
+            failed_target: None,
             progress: BTreeMap::new(),
             has_schema: false,
             pending_confirmation: None,
@@ -714,9 +716,7 @@ impl SetupPanel {
             ManagementEventKind::Progress => {
                 format!("Preparing {}{progress}{detail}", event.target)
             }
-            ManagementEventKind::Complete => {
-                format!("{} finished{detail}. Checking inventory…", event.target)
-            }
+            ManagementEventKind::Complete => format!("{} finished{detail}", event.target),
             ManagementEventKind::Failed => format!("{} failed{detail}", event.target),
         };
     }
@@ -800,8 +800,8 @@ impl SetupPanel {
         })
     }
 
-    pub(crate) fn finish_cache(&mut self, status: String) {
-        self.manual_target = None;
+    pub(crate) fn finish_cache(&mut self, failed: bool, status: String) {
+        self.failed_target = self.manual_target.take().filter(|_| failed);
         self.set_busy(false, status);
     }
 
@@ -817,6 +817,7 @@ impl SetupPanel {
             cx.notify();
             return;
         }
+        self.failed_target = None;
         self.manual_target = Some(target.name().to_owned());
         self.set_busy(true, format!("Checking {}…", target.name()));
         cx.emit(CacheRequested {

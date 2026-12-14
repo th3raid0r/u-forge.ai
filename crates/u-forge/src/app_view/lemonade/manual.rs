@@ -86,7 +86,7 @@ impl AppView {
                 .is_some_and(|catalog| catalog.base_url == c.api_base())
         }) else {
             self.setup_panel.update(cx, |panel, cx| {
-                panel.finish_cache("Reconnect and recheck models first.".into());
+                panel.finish_cache(true, "Reconnect and recheck models first.".into());
                 cx.notify();
             });
             return;
@@ -129,10 +129,13 @@ impl AppView {
                     outcome
                 });
                 view.setup_panel.update(cx, |panel, cx| {
-                    panel.finish_cache(match result {
-                        Ok(()) => format!("Downloaded {name}."),
-                        Err(error) => format!("Could not download {name}: {error}"),
-                    });
+                    panel.finish_cache(
+                        result.is_err(),
+                        match result {
+                            Ok(()) => format!("Downloaded {name}."),
+                            Err(error) => format!("Could not download {name}: {error}"),
+                        },
+                    );
                     cx.notify();
                 });
             })
