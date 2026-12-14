@@ -68,6 +68,9 @@ pub struct ChatSelection<'a> {
 pub struct ChatProfiles {
     auto_chat: AutoChat,
     choices: Vec<ChatProfile>,
+    // Full activation identities, never just IDs: a ready CPU registration
+    // must not promote an installable GPU backend for the same weights.
+    lineup: Vec<ChatProfile>,
     // Prediction for the active profile at discovery time. Never insert a
     // provisionable registration into the serving choices.
     configured: Option<ChatProfile>,
@@ -213,6 +216,14 @@ impl ChatProfiles {
         let flm_failure = (!profiles.iter().any(|p| p.class == RouteClass::Npu))
             .then(|| FlmFailure::from_catalog(catalog, &flm_downloads));
         let mut result = Self {
+            lineup: config
+                .models
+                .chat_lineup
+                .ids()
+                .iter()
+                .flat_map(|id| profiles.iter().filter(move |p| &p.model == id))
+                .cloned()
+                .collect(),
             choices: profiles,
             auto_chat: config.workload.auto_chat,
             configured: None,
@@ -270,6 +281,7 @@ impl ChatProfiles {
         }
 
         let mut candidates = Self::provisionable(catalog, config);
+        candidates.lineup.clone_from(&self.lineup);
         if let Some(pin) = intent.legacy_auto_pin() {
             candidates.choices.retain(|p| p.model == pin);
         }
@@ -392,6 +404,12 @@ impl ChatProfiles {
         chat: &ChatConfig,
         preferences: RoutePreferences<'_>,
     ) -> ChatSelection<'_> {
+        let lineup =
+            if preferences.device == Some(&ChatDevice::Auto) && preferences.model_pin.is_none() {
+                self.lineup.as_slice()
+            } else {
+                &[]
+            };
         let mut candidates = Vec::new();
         for (device, key, pin) in [
             (ChatDevice::Gpu, "gpu", &chat.gpu.model),
@@ -406,6 +424,10 @@ impl ChatProfiles {
                     (
                         Some(p.model.as_str()) != preferences.model_pin,
                         Some(&p.model) != pin.as_ref(),
+                        lineup
+                            .iter()
+                            .position(|ready| ready == *p)
+                            .unwrap_or(usize::MAX),
                     )
                 })
             {
@@ -469,6 +491,9 @@ impl ChatProfiles {
             }
             (_, _, SelectionReason::ExplicitPin) => "Pinned model.",
             (_, _, SelectionReason::PreferredDevice) => "Preferred device.",
+            _ if profile.is_some_and(|p| lineup.contains(p)) => {
+                "First runnable lineup choice on this device."
+            }
             (_, _, SelectionReason::CompatibleFallback) => {
                 "Higher-priority devices have no eligible model."
             }
