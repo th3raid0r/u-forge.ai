@@ -28,7 +28,7 @@ use u_forge_core::{
 
 use crate::chat_history::{ChatHistoryStore, ChatSessionSummary, StoredChatMessage};
 use crate::chat_message::{ChatMessageRole, ChatMessageView};
-use crate::text_field::{TextFieldView, TextSubmit};
+use crate::editable::{TextFieldView, TextSubmit};
 use crate::ui::components::Tooltip;
 use crate::ui::icons::{Icon, IconName, IconSize};
 use crate::ui::theme::UiTheme;
@@ -908,7 +908,7 @@ impl ChatPanel {
             }
             return;
         }
-        let text = self.input_field.read(cx).content.trim().to_string();
+        let text = self.input_field.read(cx).value(cx).trim().to_string();
         if text.is_empty() {
             return;
         }
@@ -1205,7 +1205,7 @@ mod tests {
             self.input_field
                 .update(cx, |field, cx| field.set_content("unsent", cx));
             self.do_send(cx);
-            assert_eq!(self.input_field.read(cx).content, "unsent");
+            assert_eq!(self.input_field.read(cx).value(cx), "unsent");
             if stop {
                 self.stop_stream(cx);
             }
@@ -1225,7 +1225,7 @@ mod tests {
             self.input_field
                 .update(cx, |field, cx| field.set_content("unsent", cx));
             self.do_send(cx);
-            assert_eq!(self.input_field.read(cx).content, "unsent");
+            assert_eq!(self.input_field.read(cx).value(cx), "unsent");
             assert!(!self.has_active_run());
         }
     }

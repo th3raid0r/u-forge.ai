@@ -342,12 +342,12 @@ impl Render for ChatPanel {
             this.context_menu = None;
             cx.notify();
         });
-        let ctx_paste_listener = cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
+        let ctx_paste_listener = cx.listener(move |this, _: &MouseDownEvent, window, cx| {
             if let Some(clip) = cx.read_from_clipboard()
                 && let Some(text) = clip.text()
             {
                 input_field_paste.update(cx, |tf, cx| {
-                    tf.insert_at_cursor(&text, cx);
+                    tf.insert_at_cursor(&text, window, cx);
                 });
             }
             this.context_menu = None;
@@ -692,8 +692,7 @@ impl Render for ChatPanel {
                             let text = this
                                 .input_field
                                 .read(cx)
-                                .selected_text()
-                                .unwrap_or_default();
+                                .selected_text(cx);
                             this.context_menu = Some(ContextMenuState {
                                 position: pos,
                                 text,
@@ -729,8 +728,8 @@ impl Render for ChatPanel {
                                         MouseButton::Left,
                                         cx.listener(|this, _: &MouseDownEvent, _window, cx| {
                                             this.enter_to_submit = !this.enter_to_submit;
-                                            this.input_field.update(cx, |field, _cx| {
-                                                field.submit_on_enter = this.enter_to_submit;
+                                            this.input_field.update(cx, |field, cx| {
+                                                field.set_submit_on_enter(this.enter_to_submit,cx);
                                             });
                                             cx.notify();
                                         }),
