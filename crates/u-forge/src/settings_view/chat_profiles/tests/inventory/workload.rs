@@ -1,5 +1,5 @@
 use super::*;
-use u_forge_core::config::{AutoChat, BackgroundIndexing, WorkloadPlan};
+use u_forge_core::config::{AutoChat, BackgroundIndexing, SearchAdmission, WorkloadPlan};
 
 #[gpui::test]
 fn workload_drafts_save_reopen_discard_and_handoff_without_changing_models(
@@ -23,16 +23,19 @@ fn workload_drafts_save_reopen_discard_and_handoff_without_changing_models(
     expected.performance.workload = WorkloadPlan {
         auto_chat: AutoChat::PreferReady,
         indexing: BackgroundIndexing::Balanced,
+        search_admission: SearchAdmission::Immediate,
     };
     expected.power_saver.workload = WorkloadPlan {
         auto_chat: AutoChat::ReadyOnly,
         indexing: BackgroundIndexing::Responsive,
+        search_admission: SearchAdmission::Bounded,
     };
     assert_eq!(activity(cx), "Default");
     press(cx, "chat-prefer-ready");
     assert_eq!(activity(cx), "Custom");
     press(cx, "index-balanced");
     assert_eq!(activity(cx), "Balanced");
+    press(cx, "search-immediate");
     press(cx, "activity-default");
     assert_eq!(activity(cx), "Default");
     press(cx, "activity-balanced");
@@ -70,6 +73,7 @@ fn workload_drafts_save_reopen_discard_and_handoff_without_changing_models(
         reopened.read_with(cx, |s, _| s.draft.backend_profiles()),
         expected
     );
+    press(cx, "search-bounded");
     press(cx, "chat-ready-only");
     assert_eq!(
         reopened.read_with(cx, |s, _| crate::settings_view::workload::activity(
@@ -85,6 +89,10 @@ fn workload_drafts_save_reopen_discard_and_handoff_without_changing_models(
         reopened.read_with(cx, |s, _| s.draft.backend_profiles()),
         expected
     );
+    press(cx, "search-bounded");
+    click(cx, "settings-save");
+    assert_eq!(live(cx).search_admission, SearchAdmission::Bounded);
+    assert_eq!(AppConfig::load(&path).unwrap().workload, live(cx));
     // A batch-size-only edit must rebuild the active queues too.
     press(cx, "index-responsive");
     click(cx, "settings-save");

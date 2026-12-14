@@ -142,6 +142,16 @@ pub struct BackendProfile {
 pub struct WorkloadPlan {
     pub auto_chat: AutoChat,
     pub indexing: BackgroundIndexing,
+    pub search_admission: SearchAdmission,
+}
+
+/// Serving grant policy for independent ordinary hybrid search stages only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchAdmission {
+    #[default]
+    Bounded,
+    Immediate,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

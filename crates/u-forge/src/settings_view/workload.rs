@@ -1,40 +1,32 @@
 //! Profile tuning only. Model overrides and cache actions stay in the picker.
 use super::*;
-use u_forge_core::config::{AutoChat, BackgroundIndexing, WorkloadPlan};
+use u_forge_core::config::{AutoChat, BackgroundIndexing, SearchAdmission, WorkloadPlan};
 
 // Presets are shortcuts for editing a plan, not another setting. Use the
 // same values for button selection and Custom detection after manual edits.
-const ACTIVITIES: [(&str, &str, WorkloadPlan); 3] = [
+type Activity = (AutoChat, BackgroundIndexing);
+const ACTIVITIES: [(&str, &str, Activity); 3] = [
     (
         "activity-default",
         "Default",
-        WorkloadPlan {
-            auto_chat: AutoChat::Recommended,
-            indexing: BackgroundIndexing::Throughput,
-        },
+        (AutoChat::Recommended, BackgroundIndexing::Throughput),
     ),
     (
         "activity-balanced",
         "Balanced",
-        WorkloadPlan {
-            auto_chat: AutoChat::PreferReady,
-            indexing: BackgroundIndexing::Balanced,
-        },
+        (AutoChat::PreferReady, BackgroundIndexing::Balanced),
     ),
     (
         "activity-live",
         "Live session",
-        WorkloadPlan {
-            auto_chat: AutoChat::ReadyOnly,
-            indexing: BackgroundIndexing::Responsive,
-        },
+        (AutoChat::ReadyOnly, BackgroundIndexing::Responsive),
     ),
 ];
 
 pub(super) fn activity(plan: WorkloadPlan) -> &'static str {
     ACTIVITIES
         .iter()
-        .find(|(_, _, preset)| *preset == plan)
+        .find(|(_, _, preset)| *preset == (plan.auto_chat, plan.indexing))
         .map_or("Custom", |(_, label, _)| label)
 }
 
@@ -48,9 +40,9 @@ impl SettingsView {
             .gap_2()
             .child(choice(
                 format!("Activity: {}", activity(plan)),
-                plan,
+                (plan.auto_chat, plan.indexing),
                 ACTIVITIES,
-                |plan, preset| *plan = preset,
+                |plan, preset| (plan.auto_chat, plan.indexing) = preset,
                 cx,
             ))
             .child("Activity changes only Auto chat and indexing for this power profile. Model and device choices still apply.")
@@ -78,16 +70,27 @@ impl SettingsView {
                 cx,
             ))
             .child("Maximum texts per standard or HQ batch. Smaller batches give chat more chances to run.")
+            .child(choice(
+                "Search inference".into(),
+                plan.search_admission,
+                [
+                    ("search-bounded", "Wait up to 250 ms", SearchAdmission::Bounded),
+                    ("search-immediate", "Only if available", SearchAdmission::Immediate),
+                ],
+                |plan, value| plan.search_admission = value,
+                cx,
+            ))
+            .child("If busy, keep available results. This limits waiting for each stage to start, not running inference or Assistant tools.")
     }
 }
 
-fn choice<T: Copy + Eq + 'static>(
+fn choice<T: Copy + Eq + 'static, const N: usize>(
     label: String,
     current: T,
-    options: [(&'static str, &'static str, T); 3],
+    options: [(&'static str, &'static str, T); N],
     apply: fn(&mut WorkloadPlan, T),
     cx: &mut Context<SettingsView>,
-) -> impl IntoElement + use<T> {
+) -> impl IntoElement + use<T, N> {
     div()
         .flex()
         .flex_wrap()

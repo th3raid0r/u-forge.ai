@@ -58,7 +58,7 @@ mod backend_file;
 mod backend_tests;
 pub use backend::{
     AutoChat, BackendChat, BackendProfile, BackendProfiles, BackendSelections, BackgroundIndexing,
-    ExactSelection, ExecutionTarget, RemoteChat, WorkloadPlan,
+    ExactSelection, ExecutionTarget, RemoteChat, SearchAdmission, WorkloadPlan,
 };
 
 const DEFAULTS_REVISION: u32 = 1;
