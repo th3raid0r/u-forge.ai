@@ -1,30 +1,11 @@
 //! Real external definitions, persisted and reopened. No fixture-specific resolver.
 use anyhow::Result;
 use serde_json::json;
-use std::{fs, path::Path};
-use u_forge_core::{
-    KnowledgeGraph, ObjectMetadata, SchemaDefinition, SchemaIngestion, queue::CancellationToken,
-};
-
-fn rules(dir: &Path, target: &str, cardinality: &str) -> Result<SchemaDefinition> {
-    for (kind, to) in [
-        ("Oath", target),
-        ("Seal", "Door"),
-        ("Bell", ""),
-        ("Door", ""),
-    ] {
-        let mut properties = json!({"name":{"type":"string"}});
-        if !to.is_empty() {
-            properties["bound"] = json!({"type":"string","relationship":{"edgeType":"binds", "targetType":to,
-                "idField":{"cardinality":cardinality,"inverseLabel":"bound by"}}});
-        }
-        fs::write(
-            dir.join(format!("{kind}.schema.json")),
-            json!({"name":format!("add_{kind}"),"properties":properties}).to_string(),
-        )?;
-    }
-    SchemaIngestion::load_schemas_from_directory(dir, "imported_schemas", "1")
-}
+use std::fs;
+use u_forge_core::{KnowledgeGraph, ObjectMetadata, queue::CancellationToken};
+#[path = "support/pairs.rs"]
+mod pairs;
+use pairs::rules;
 
 #[tokio::test]
 async fn directed_pairs_import_writes_and_revision_recovery() -> Result<()> {

@@ -1,4 +1,65 @@
 mod ordinary;
+#[path = "../../u-forge-core/tests/support/pairs.rs"]
+mod pairs;
+
+#[tokio::test]
+async fn directed_id_fields_use_real_tools_and_cited_edges() -> anyhow::Result<()> {
+    let temp = TempDir::new()?;
+    let graph = Arc::new(KnowledgeGraph::new(temp.path())?);
+    graph
+        .get_schema_manager()
+        .save_schema(&pairs::rules(temp.path(), "Bell", "one")?)?;
+    let add =
+        |kind: &str, name: &str| graph.add_object(ObjectMetadata::new(kind.into(), name.into()));
+    let oath = add("Oath", "Vow")?;
+    let bell = add("Bell", "Dawn")?;
+    let second = add("Bell", "Noon")?;
+    let seal = add("Seal", "Wax")?;
+    let door = add("Door", "Gate")?;
+    let summary =
+        super::budget::bounded_schema_summary(&graph.ontology(), Default::default(), 4096).text;
+    assert!(
+        summary.contains("Oath.bound → Bell (one; inverse: bound by)")
+            && summary.contains("Seal.bound → Door")
+            && !summary.contains("sources: ["),
+        "{summary}"
+    );
+    let queue = Arc::new(InferenceQueueBuilder::new().build());
+    let tool = super::UpsertEdgeTool::new(graph.clone(), queue.clone(), None);
+    let mut ctx = ToolContext::new();
+    for (from, to, ok) in [
+        (oath, door, false),
+        (seal, bell, false),
+        (oath, bell, true),
+        (seal, door, true),
+        (oath, second, false),
+    ] {
+        let result = tool
+            .call(
+                &mut ctx,
+                json!({"source":from.to_string(),"target":to.to_string(),"edge_type":"binds"}),
+            )
+            .await;
+        assert_eq!(result.is_ok(), ok, "{result:?}");
+    }
+    super::UpsertNodeTool::new(graph.clone(), queue, None)
+        .call(
+            &mut ctx,
+            json!({"node_id":bell.to_string(),"name":"Nightfall","object_type":"Bell"}),
+        )
+        .await?;
+    let hits = super::tools::FtsSearchTool::new(graph.clone())
+        .call(&mut ctx, json!({"query":"Nightfall"}))
+        .await?;
+    assert!(
+        hits.contains("Chunk:")
+            && hits.contains(&format!("/relationships/binds/{oath}/{bell}"))
+            && hits.contains("Vow binds Nightfall"),
+        "{hits}"
+    );
+    assert_eq!(graph.get_all_edges()?.len(), 2);
+    Ok(())
+}
 
 use super::tools::validation::{self, validate_tool_args};
 use super::tools::{
