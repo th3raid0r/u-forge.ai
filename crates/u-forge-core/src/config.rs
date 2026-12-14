@@ -397,8 +397,8 @@ pub struct EmbeddingDeviceConfig {
     #[serde(default = "default_true", skip_serializing)]
     pub gpu_enabled: bool,
 
-    /// Legacy whole-subsystem CPU flag, retained only for config migration.
-    #[serde(default = "default_true", skip_serializing)]
+    /// The native CPU pilot still checks this veto independently of the lane.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub cpu_enabled: bool,
 
     /// Exact model requested for the native CPU routing pilot only. Absent
@@ -1391,7 +1391,10 @@ impl AppConfig {
         &mut self,
         catalog: &crate::lemonade::LemonadeServerCatalog,
     ) -> bool {
-        if self.lemonade.hardware_profile_initialized || catalog.diagnostics.system_info.is_some() {
+        if self.inactive_backend.is_some()
+            || self.lemonade.hardware_profile_initialized
+            || catalog.diagnostics.system_info.is_some()
+        {
             return false;
         }
         // Never reseed an existing custom profile, even if first discovery
@@ -1584,13 +1587,16 @@ impl AppConfig {
         } else {
             text.parse::<DocumentMut>()?
         };
-        if document.get("ui").is_none_or(|item| !item.is_table()) {
+        if !document.contains_key("ui") {
             document["ui"] = Item::Table(Table::new());
         }
-        document["ui"]["font_size"] = value(font_size as f64);
-        document["ui"]["interface_size"] = value(interface_size as f64);
-        document["ui"]["show_advanced_controls"] = value(show_advanced_controls);
-        document["ui"]["window_controls_left"] = value(window_controls_left);
+        let ui = document["ui"]
+            .as_table_like_mut()
+            .context("invalid ui section")?;
+        ui.insert("font_size", value(font_size as f64));
+        ui.insert("interface_size", value(interface_size as f64));
+        ui.insert("show_advanced_controls", value(show_advanced_controls));
+        ui.insert("window_controls_left", value(window_controls_left));
 
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -1696,9 +1702,15 @@ impl AppConfig {
         }
         let serialized = toml::to_string(settings)?;
         let mut desired = serialized.parse::<DocumentMut>()?;
-        if self.inactive_backend.is_some() || settings.inactive_backend.is_some() {
-            if self.inactive_backend.is_some() && self.chat.mode() != settings.chat.mode() {
-                bail!("Switch paired modes with persist_backend_profiles to keep both drafts.");
+        if self.inactive_backend.is_some()
+            || settings.inactive_backend.is_some()
+            || settings.selections != BackendSelections::default()
+        {
+            if self.inactive_backend.is_some()
+                && (self.chat.routing_preference != settings.chat.routing_preference
+                    || self.inactive_backend != settings.inactive_backend)
+            {
+                bail!("Use persist_backend_profiles to change the mode or inactive profile.");
             }
             backend_file::take_backend(&mut desired);
             self.patch_profiles(&mut document, &settings.backend_profiles())?;
@@ -1724,7 +1736,9 @@ impl AppConfig {
         if let Some(embedding) = document.get_mut("embedding").and_then(Item::as_table_mut) {
             embedding.remove("npu_enabled");
             embedding.remove("gpu_enabled");
-            embedding.remove("cpu_enabled");
+            if settings.embedding.cpu_enabled {
+                embedding.remove("cpu_enabled");
+            }
         }
         if let Some(models) = document.get_mut("models").and_then(Item::as_table_mut) {
             models.remove("llamacpp_backend_preference");
@@ -1750,6 +1764,10 @@ impl AppConfig {
 }
 
 // ── Default value helpers ─────────────────────────────────────────────────────
+
+fn is_true(flag: &bool) -> bool {
+    *flag
+}
 
 fn default_true() -> bool {
     true

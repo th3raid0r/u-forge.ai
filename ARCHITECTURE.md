@@ -195,7 +195,8 @@ boundary](docs/fabric-admission.md) separately stages the shared owner for
 physical execution and recovery. Existing workers do not use that owner yet.
 The [manual routing policy](docs/manual-routing-policy.md) ranks eligible
 targets. Ordinary Assistant startup, indexing and retrieval share one
-`[chat].routing_preference` (Performance if absent). An old
+effective mode (legacy `[chat].routing_preference`, Performance if absent;
+`[backend].active` after [profile migration](#backend-profile-file)). An old
 `[chat].route_retrieval` flag does not override the profile. Select one
 eligible chat profile before activation. `RetrievalPlan` checks lane restrictions
 and stored identity before choosing at most one standard probe. Only a
@@ -315,6 +316,39 @@ Other transcription, TTS and generation wait. Stopping publication does not
 release a live transport: settlement or explicit fence recovery is required.
 
 ---
+
+## Backend profile file
+
+`AppConfig::load` reads the same XDG `u-forge.toml` without migrating it on
+open. `backend_profiles()` imports a flat file into its effective mode only,
+after applying legacy device and runtime rules. The other mode gets independent
+Rust defaults, not copied hardware choices or pins. A draft `BackendProfiles`
+owns `performance`, `power_saver` and `active`. Edit `get_mut(mode)` and use
+`project(&application)` for a preview. The flat `AppConfig` is the active
+projection plus only the inactive profile; serializing it is **not** a file save.
+
+`baseline.persist_backend_profiles(&draft)` checks both profiles and mode
+under the existing lock, patches `[backend]` atomically, and returns the new
+projection over current application fields. Only then should the desktop
+request a handoff. Legacy flat saves remain flat until cutover. Afterward
+Setup, retrieval and ordinary same-mode saves preserve the pair; switch modes
+through the pair API. Strict decoding rejects unknown fields, mixed owners or
+incomplete pairs rather than guessing or overwriting them. Back up the flat
+file before cutover if older builds must still read it.
+
+- `[backend.performance]` and `[backend.power_saver]` each own `max_loaded_models`
+  (restart), `models` including load params/runtime, `embedding` including the
+  native CPU veto and legacy weights, `reranking`, and `chat` device slots,
+  sampling, reasoning, history/context/reserve and rerank. Weights are not new
+  controls. `chat.select(Some(ExactSelection { model, target }))` writes the
+  existing slot; `select(None)` clears the override. `legacy_auto_pin()` is a
+  model-only constraint, not GPU consent. Under `selections`, standard,
+  high_quality, reranking, transcription and speech each take an optional
+  model + CPU/GPU/NPU target. Absence means Auto, independent of enablement.
+  These are preferences, not evidence of eligibility or installed weights.
+- UI, paths, both storage widths, prompt, agent/tool limits, search limits,
+  alpha, HQ boost, hardware initialization and the separate native routing
+  opt-in stay shared. The pair does not own a service, inventory or cache.
 
 ## Search Pipeline
 

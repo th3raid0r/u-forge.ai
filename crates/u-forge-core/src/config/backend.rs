@@ -47,11 +47,19 @@ pub struct BackendChat {
 }
 
 impl BackendChat {
-    /// Legacy Auto may still have a model pin in its GPU slot. Preserve the
-    /// original Auto device semantics until the user makes a new choice.
+    /// An old model-only pin is not evidence of a GPU override.
+    pub fn legacy_auto_pin(&self) -> Option<&str> {
+        match self.preferred_device {
+            ChatDevice::Auto => self.gpu.model.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Explicit model + target only. Also check legacy_auto_pin on import.
     pub fn selection(&self) -> Option<ExactSelection> {
         let (slot, target) = match self.preferred_device {
-            ChatDevice::Auto | ChatDevice::Gpu => (&self.gpu, ExecutionTarget::Gpu),
+            ChatDevice::Auto => return None,
+            ChatDevice::Gpu => (&self.gpu, ExecutionTarget::Gpu),
             ChatDevice::Cpu => (&self.cpu, ExecutionTarget::Cpu),
             ChatDevice::Npu => (&self.npu, ExecutionTarget::Npu),
         };
@@ -102,7 +110,6 @@ impl BackendProfile {
         let mut embedding = config.embedding.clone();
         embedding.npu_enabled = true;
         embedding.gpu_enabled = true;
-        embedding.cpu_enabled = true;
         let mut models = config.models.clone();
         models.llamacpp_backend_preference = default_llamacpp_backend_preference();
         Self {
@@ -215,15 +222,17 @@ mod tests {
         let mut pair = app.backend_profiles();
         assert_eq!(pair.active, PowerSaver);
         assert!(pair.performance.chat.selection().is_none());
+        assert!(pair.power_saver.chat.selection().is_none());
         assert_eq!(
-            pair.power_saver.chat.selection().unwrap().model,
-            "my-local-chat"
+            pair.power_saver.chat.legacy_auto_pin(),
+            Some("my-local-chat")
         );
         let choice = ExactSelection {
             model: "same-model".into(),
             target: ExecutionTarget::Cpu,
         };
         pair.get_mut(Performance).chat.select(Some(choice.clone()));
+        assert_eq!(pair.performance.chat.selection(), Some(choice.clone()));
         pair.performance.selections.standard = Some(choice.clone());
         pair.power_saver.chat.select(None);
         pair.power_saver.chat.cpu.temperature = Some(0.75);

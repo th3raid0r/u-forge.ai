@@ -66,6 +66,69 @@ fn migration_keeps_only_one_pair_across_two_saves_and_restart() {
 }
 
 #[test]
+fn native_cpu_veto_survives_even_when_the_ordinary_lane_permits_cpu() {
+    let (_dir, path, app) =
+        load("[embedding]\ncpu_enabled = false\n[embedding.standard]\nllamacpp_device = 'cpu'\n");
+    app.persist_settings(&app).unwrap();
+    let flat = AppConfig::load(&path).unwrap();
+    assert!(!flat.embedding.cpu_enabled);
+    let saved = flat
+        .persist_backend_profiles(&flat.backend_profiles())
+        .unwrap();
+    assert!(!saved.embedding.cpu_enabled);
+    assert_eq!(
+        saved.embedding.standard.llamacpp_device,
+        LlamaCppDevice::Cpu
+    );
+    assert!(saved.backend_profiles().power_saver.embedding.cpu_enabled);
+}
+
+#[test]
+fn explicit_save_before_discovery_prevents_reseeding_or_startup_writes() {
+    let (_dir, path, app) = load(include_str!("../../../../defaults/config/u-forge.toml"));
+    assert!(!app.lemonade.hardware_profile_initialized);
+    let mut pair = app.backend_profiles();
+    pair.power_saver.embedding.standard.llamacpp_device = LlamaCppDevice::Disabled;
+    pair.performance.chat.gpu.temperature = Some(0.375);
+    let saved = app.persist_backend_profiles(&pair).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    let mut reopened = AppConfig::load(&path).unwrap();
+    assert!(!reopened.initialize_hardware_profile(&Default::default()));
+    assert_eq!(reopened.backend_profiles(), pair);
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    saved.persist_backend_profiles(&pair).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+}
+
+#[test]
+fn conflicting_unknown_or_unrepresentable_edits_never_replace_the_file() {
+    let (_dir, path, app) = load(SAVER);
+    let mut pair = app.backend_profiles();
+    let saved = app.persist_backend_profiles(&pair).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    let mut dropped = saved.clone();
+    dropped.inactive_backend = None;
+    assert!(saved.persist_settings(&dropped).is_err());
+    pair.power_saver.chat.gpu.seed = Some(u64::MAX);
+    assert!(saved.persist_backend_profiles(&pair).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    for changed in [
+        text.replace("[chat]", "[chat]\nrerank = true"),
+        format!("future = 42\n{text}"),
+        text.replace("[chat]", "[chat]\ncustom = 42"),
+    ] {
+        assert!(toml::from_str::<toml::Value>(&changed).is_ok());
+        fs::write(&path, &changed).unwrap();
+        assert!(
+            saved
+                .persist_backend_profiles(&saved.backend_profiles())
+                .is_err()
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), changed);
+    }
+}
+
+#[test]
 fn clears_optional_settings_in_both_profiles_and_removes_inline_load_params() {
     let (_dir, path, app) = load(
         "chat = { gpu = { model = 'old', stop = ['end'], seed = 4 }, system_prompt = 'shared' }\nmodels = { load_params = { a = {ctx_size = 32}, b = {batch_size = 64} } }\n",
