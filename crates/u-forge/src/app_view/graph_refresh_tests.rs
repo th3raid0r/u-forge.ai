@@ -279,6 +279,60 @@ fn hidden_world_keeps_drag_selection_and_focused_draft_until_deletion(cx: &mut T
 }
 
 #[gpui::test]
+fn schema_review_requires_consent_and_blocks_used_type_removal(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let graph = &fixture.graph;
+    let node = fixture.add_node(0);
+    let view = fixture.start(build_snapshot(graph).unwrap(), cx);
+    let preview = |allow: bool, cx: &mut TestAppContext| {
+        let mut schema = u_forge_core::SchemaDefinition::new(
+            "imported_schemas".into(),
+            "1".into(),
+            String::new(),
+        );
+        if allow {
+            schema.add_object_type(
+                "character".into(),
+                u_forge_core::ObjectTypeSchema::new("character".into(), String::new()),
+            );
+        }
+        view.update(cx, |view, cx| {
+            view.review_schemas(
+                graph.preview_imported_schemas(schema),
+                "Review",
+                None,
+                cx.focus_handle(),
+                cx,
+            );
+            view.confirmation.clone().unwrap()
+        })
+    };
+    let declined = preview(true, cx);
+    assert!(graph.ontology().is_empty());
+    declined.update(cx, |_, cx| cx.emit(ConfirmationCancelled));
+    cx.run_until_parked();
+    assert!(graph.ontology().is_empty());
+    let accepted = preview(true, cx);
+    accepted.update(cx, |_, cx| cx.emit(ConfirmationAccepted));
+    let work = measure_work(|| flush_debounce(cx));
+    assert_eq!(work.spatial_builds, 1);
+    assert_eq!(work.metadata_reads, 0);
+    let active = graph.ontology();
+    assert!(active.object("character", None).is_some());
+    let blocked = preview(false, cx);
+    // Even a synthetic accept cannot bypass the decline-only dialog.
+    blocked.update(cx, |_, cx| cx.emit(ConfirmationAccepted));
+    cx.run_until_parked();
+    assert!(Arc::ptr_eq(&active, &graph.ontology()));
+    view.update(cx, |view, _| {
+        assert!(view.confirmation.is_some());
+        assert!(view.state.schema_loaded);
+        assert!(view.previous_schemas.is_some());
+    });
+    assert_eq!(graph.get_object(node.id).unwrap(), Some(node));
+}
+
+#[gpui::test]
 fn mixed_save_all_keeps_unnamed_draft_and_retries_only_unsaved_tabs(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let graph = &fixture.graph;

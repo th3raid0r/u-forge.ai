@@ -9,8 +9,21 @@ use crate::types::{ObjectId, ObjectMetadata};
 impl KnowledgeGraphStorage {
     /// Atomically insert or update a batch of nodes.
     pub fn upsert_nodes(&self, metadata: &[ObjectMetadata]) -> Result<()> {
+        self.upsert_nodes_checked(metadata, None)
+    }
+
+    pub(crate) fn upsert_nodes_checked(
+        &self,
+        metadata: &[ObjectMetadata],
+        ontology: Option<&crate::EffectiveOntology>,
+    ) -> Result<()> {
         let mut conn = self.conn.lock();
-        let tx = conn.transaction().context("Failed to begin node batch")?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .context("Failed to begin node batch")?;
+        if let Some(ontology) = ontology {
+            super::edit::check_ontology(&tx, ontology)?;
+        }
         {
             let mut statement = tx.prepare(
                 "INSERT INTO nodes

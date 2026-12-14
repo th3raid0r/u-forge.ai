@@ -214,16 +214,12 @@ async fn load_schemas_into_graph(
     info!(schema_dir = %schema_dir.display(), "Loading schemas");
     match SchemaIngestion::load_schemas_from_directory(schema_dir, "imported_schemas", "1.0.0") {
         Ok(schema_def) => {
-            let mgr = graph.get_schema_manager();
-            // Remove the hardcoded "default" placeholder (character, location...)
-            // before saving the real imported schema set.
-            cancellation.check_cancelled()?;
-            let _ = mgr.delete_schema("default");
-            cancellation.check_cancelled()?;
-            match mgr.save_schema(&schema_def) {
-                Ok(()) => {
-                    info!(count = schema_def.object_types.len(), "Schema types loaded");
-                }
+            let count = schema_def.object_types.len();
+            let result = graph
+                .preview_imported_schemas(schema_def)
+                .and_then(|preview| graph.activate_schemas(&preview, cancellation));
+            match result {
+                Ok(_) => info!(count, "Schema types loaded"),
                 Err(e) if require_success => return Err(e),
                 Err(e) => warn!(%e, "Could not save schemas"),
             }

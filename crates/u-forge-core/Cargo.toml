@@ -61,7 +61,9 @@ jsonschema.workspace = true
 regex = "1.13.1"
 
 # Tokenizer (real token counting for chunk splitting and RAG context assembly)
-tiktoken-rs = "0.12.0"
+# Part of the generated projection contract; review revisions together.
+tiktoken-rs = "=0.12.0"
+text-splitter = { version = "=0.33.6", default-features = false, features = ["tiktoken-rs"] }
 
 # TOML configuration (device config files)
 toml = "1.1.4"

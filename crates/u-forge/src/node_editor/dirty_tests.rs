@@ -364,6 +364,48 @@ fn replacement_is_atomic_through_incomplete_invalid_and_storage_failures(cx: &mu
 }
 
 #[gpui::test]
+fn schema_activation_keeps_stale_details_edits_visible_and_unsaved(cx: &mut TestAppContext) {
+    let (_temp, panel, cx) = open_bound_service(cx);
+    panel.update(cx, |panel, cx| {
+        let tab = &mut panel.tabs[0];
+        tab.edited_values.insert("tags".into(), json!("green"));
+        tab.recompute_dirty();
+        // Explicit archive binding remains valid, but the whole revision changed.
+        let preview = panel
+            .graph
+            .preview_imported_schemas(SchemaDefinition::new(
+                "imported_schemas".into(),
+                "2".into(),
+                String::new(),
+            ))
+            .unwrap();
+        panel
+            .graph
+            .activate_schemas(&preview, &u_forge_core::queue::CancellationToken::new())
+            .unwrap();
+        let result = panel.save_active_tab(cx);
+        assert!(
+            result
+                .user_diagnostic()
+                .unwrap()
+                .contains("ontology changed")
+        );
+        let tab = &panel.tabs[0];
+        assert!(tab.dirty);
+        assert_eq!(tab.edited_values["tags"], "green");
+        assert_eq!(
+            panel
+                .graph
+                .get_object(tab.node_id)
+                .unwrap()
+                .unwrap()
+                .properties["tags"],
+            "blue"
+        );
+    });
+}
+
+#[gpui::test]
 fn stale_tab_cannot_overwrite_a_concurrent_edit(cx: &mut TestAppContext) {
     let (_temp, panel, cx) = open_bound_service(cx);
     panel.update(cx, |panel, cx| {

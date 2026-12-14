@@ -141,6 +141,9 @@ impl Tool for UpsertNodeTool {
                 args.name.clone(),
             ))
         };
+        if let Some(run) = &self.deferred {
+            run.check_revision(&edit).map_err(no_write)?;
+        }
         let meta = &mut edit.node;
 
         // Apply caller-provided fields.
@@ -362,12 +365,15 @@ impl Tool for UpsertEdgeTool {
         let args: UpsertEdgeArgs = validation::decode(Self::NAME, raw).map_err(no_write)?;
         let source_id = resolve_node(&self.graph, &args.source).map_err(no_write)?;
         let target_id = resolve_node(&self.graph, &args.target).map_err(no_write)?;
+        let mut edit = self.graph.begin_patch(source_id).map_err(no_write)?;
+        if let Some(run) = &self.deferred {
+            run.check_revision(&edit).map_err(no_write)?;
+        }
         let (source, target) =
             preflight_edge_contract(&self.graph, source_id, target_id, &args.edge_type)
                 .map_err(no_write)?;
 
         let weight = args.weight.unwrap_or(1.0);
-        let mut edit = self.graph.begin_patch(source_id).map_err(no_write)?;
         edit.edges.push(EdgeEdit::Put(
             Edge::new(source_id, target_id, EdgeType::new(&args.edge_type)).with_weight(weight),
         ));

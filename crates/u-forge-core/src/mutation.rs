@@ -35,6 +35,7 @@ pub enum GraphChange {
         edge_type: String,
     },
     DataCleared,
+    SchemasActivated,
     SchemasCleared,
     AllCleared,
 }

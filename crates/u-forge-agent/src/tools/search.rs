@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use rig::tool::{Tool, ToolContext};
@@ -11,7 +11,7 @@ use u_forge_core::search::{
 use u_forge_core::{
     KnowledgeGraph,
     queue::{CancellationToken, InferenceQueue},
-    types::ObjectId,
+    types::ChunkId,
 };
 
 use super::{ToolError, validation};
@@ -49,33 +49,18 @@ fn format_node_result(result: &NodeSearchResult, index: usize) -> String {
     if !tags.is_empty() {
         s.push_str(&format!("  Tags: {}\n", tags.join(", ")));
     }
-    let content_chunks: Vec<&str> = if result.matched_chunks.is_empty() {
-        result
-            .chunks
-            .iter()
-            .map(|chunk| chunk.content.as_str())
-            .collect()
-    } else {
-        result
-            .matched_chunks
-            .iter()
-            .map(|chunk| chunk.content.as_str())
-            .collect()
-    };
-
-    if let Some(summary) = first_matched_search_content(&content_chunks) {
-        s.push_str(&format!("  Matched content: {summary}\n"));
+    if let Some(chunk) = result.matched_chunks.first() {
+        append_evidence(&mut s, chunk.id, &chunk.content);
+    } else if let Some(chunk) = result.chunks.first() {
+        append_evidence(&mut s, chunk.id, &chunk.content);
     }
     s
 }
 
-/// Return the best complete matching chunk for a search result.
-///
-/// Tool results remain intact after formatting. The request fitter makes room
-/// by evicting older conversation history, so imposing a separate cap here
-/// would discard the very content the search was asked to retrieve.
-pub(crate) fn first_matched_search_content(chunks: &[&str]) -> Option<String> {
-    chunks.first().map(|first| (*first).to_string())
+/// Keep the complete best match. The request fitter evicts older history;
+/// truncating here could drop the very field the tool was asked to retrieve.
+pub(crate) fn append_evidence(output: &mut String, id: ChunkId, content: &str) {
+    output.push_str(&format!("  Chunk: {id}\n  Matched content: {content}\n"));
 }
 
 // ── FtsSearchTool ─────────────────────────────────────────────────────────────
@@ -143,17 +128,15 @@ impl Tool for FtsSearchTool {
             .search_chunks_fts(&sanitized, limit * 4)
             .map_err(|e| ToolError(format!("FTS search failed: {e:#}")))?;
 
-        // Group chunks by node, preserving FTS5 relevance order (first appearance = best rank).
-        let mut node_order: Vec<ObjectId> = Vec::new();
-        let mut node_chunks: HashMap<ObjectId, Vec<String>> = HashMap::new();
-        for (_chunk_id, obj_id, content) in chunks {
-            if !node_chunks.contains_key(&obj_id) {
-                node_order.push(obj_id);
-            }
-            node_chunks.entry(obj_id).or_default().push(content);
-        }
+        // First appearance is the best matching chunk for this node.
+        let mut seen = HashSet::new();
+        let matches: Vec<_> = chunks
+            .into_iter()
+            .filter(|(_, id, _)| seen.insert(*id))
+            .take(limit)
+            .collect();
 
-        if node_order.is_empty() {
+        if matches.is_empty() {
             return Ok(format!(
                 "FTS search found no results for \"{}\". Try different keywords.",
                 args.query
@@ -163,11 +146,10 @@ impl Tool for FtsSearchTool {
         let mut output = format!(
             "FTS search results for \"{}\" ({} nodes):\n\n",
             args.query,
-            node_order.len().min(limit)
+            matches.len()
         );
 
-        for (i, obj_id) in node_order.into_iter().take(limit).enumerate() {
-            let chunks = node_chunks.remove(&obj_id).unwrap_or_default();
+        for (i, (chunk_id, obj_id, content)) in matches.into_iter().enumerate() {
             match self
                 .graph
                 .get_object(obj_id)
@@ -182,10 +164,7 @@ impl Tool for FtsSearchTool {
                         obj_id
                     ));
                     append_binding(&mut output, meta.schema_name.as_deref());
-                    let chunk_refs = chunks.iter().map(String::as_str).collect::<Vec<_>>();
-                    if let Some(summary) = first_matched_search_content(&chunk_refs) {
-                        output.push_str(&format!("  Matched content: {summary}\n"));
-                    }
+                    append_evidence(&mut output, chunk_id, &content);
                     output.push('\n');
                 }
                 None => continue,

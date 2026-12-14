@@ -153,7 +153,7 @@ obsolete vectors.
 - Edge uniqueness `UNIQUE(source_id, target_id, edge_type)` replaces old manual adjacency-list deduplication.
 - `ON CONFLICT DO UPDATE` on `chunks` — preserves the explicit SQLite `rowid` that `chunks_fts` and both vector lanes reference. Do not use `INSERT OR REPLACE` on chunks.
 - `ON CONFLICT(id) DO UPDATE` on `nodes` preserves dependent edges and chunks. Do not use `INSERT OR REPLACE`: SQLite deletes the conflicting row before inserting its replacement, so the delete activates foreign-key cascades even though dependents reference the node by UUID rather than rowid.
-- Chunk size: `add_text_chunk` splits at word boundaries into ≤350-token pieces (`MAX_CHUNK_TOKENS`). Uses `len.div_ceil(3)` heuristic (≈ 1,050 chars per chunk). Guards against the llamacpp 512-token batch limit.
+- `add_text_chunk` and generated documents use `text-splitter` with ordinary `o200k_harmony` counts (≤1,024 tokens). Outer whitespace is trimmed once; interior whitespace and UTF-8 source ranges are preserved.
 - All complex fields (tags, properties, metadata) stored as JSON text. UUIDs as hyphenated `TEXT`. Datetimes as RFC 3339 `TEXT`.
 - FKs enabled at connection time: `PRAGMA foreign_keys = ON`.
 
@@ -522,7 +522,31 @@ open.
 without I/O. `SchemaManager` publishes a new snapshot on schema changes.
 A selected object or edge borrows both its definition and the source schema
 from that snapshot. The snapshot identifies the active set even when a save
-reuses a schema ID and version; this is not a persisted revision protocol.
+reuses a schema ID and version. As for GraphEdit, the persisted revision is
+the complete unordered set of definition values, not a generation counter.
+Restoring identical definitions restores that value. No extra table, migration
+or durable history is involved.
+
+File → Import Schema stages one compiled view, replacing `imported_schemas`
+and removing the built-in `default` placeholder together. Review collisions,
+affected facts and strict validation failures before applying. **Decline** leaves
+the world unchanged. Any incompatible fact (including a legacy violation)
+blocks replacement: correct the schema files or explicitly edit the facts
+under current rules and preview again. No coercion, repair or change to
+endpoint semantics is implied. Clear Schema removes rules, not lore.
+
+Approval binds to the previewed definitions and node/edge values. An immediate
+SQLite transaction checks both, applies the namespace delta and verifies its
+readback. The graph publishes the compiled snapshot after commit, then notifies
+observers. The Assistant captures the prompt snapshot before admission;
+mutation tools check it against their edit baseline before the normal
+transactional guard. Separate graph handles must reopen after a definition
+change; they do not share notifications or automatically refresh caches.
+
+For the latest desktop change, File → Import Schema → Preview previous checks
+the prior definitions against **current** lore before a new approval. This is
+session-only and never undoes intervening edits. Keep prior source files to
+re-import after restart and use the offline checkpoint drill for a full backup.
 
 A bound object requires its exact namespace and type. For an unbound label
 the first defining namespace wins: `imported_schemas`, then `default`, then
@@ -629,6 +653,28 @@ non-null `projection_slot` (the piece ordinal within one object's document).
 Public upserts clear ownership. All legacy chunks, including `Imported` and
 `Description`, remain independent text even if they look generated. This can
 retain stale legacy terms; guessing which prose to delete would risk data loss.
+
+Search and Assistant receive the owning object ID and matched text. The
+renderer uses `/properties/...` JSON Pointers (sorted keys, array indices in
+order), omits `_` keys at every depth and skips nulls and empty strings.
+Relationships use `/relationships/type/source-id/target-id` plus readable
+endpoint labels and sorted public metadata. The reranker uses the same renderer.
+For oversized generated documents, the splitter leaves 128 tokens for a
+continuation citation. UTF-8 byte ranges recorded while rendering locate the
+field without interpreting lore as a path. If the path itself exceeds the
+reserve, the citation gives the rendered byte offset. Citation text counts
+toward the 1,024-token cap. The desktop tooltip includes a matching line and
+node/chunk IDs; Assistant tools retain the complete best matching chunk.
+
+`schema_metadata.search_projection` binds the renderer, splitter, ordinary
+tokenizer and budget. Pins and golden fixtures require review together. The
+first offline refresh of pre-versioned owned output queues its owners and
+records the revision atomically; open and checkpoint do neither. Existing
+tickets survive. Unknown revisions block projection and enrichment rather
+than silently rewriting output. For unchanged documents, contiguous owned
+slots reconstructing the exact text retain their boundaries even if a
+transitive dependency would choose others. Changing the contract requires
+an explicit transition and replay policy, not just a lockfile update.
 
 Graph commits record fresh random tickets in `pending_import_index` (the
 historical name). Every graph connection installs the TEMP triggers in

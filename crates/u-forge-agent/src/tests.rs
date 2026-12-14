@@ -2,8 +2,8 @@ mod ordinary;
 
 use super::tools::validation::{self, validate_tool_args};
 use super::tools::{
-    first_matched_search_content, format_search_response, preflight_edge_contract,
-    preflight_node_properties, resolve_node,
+    append_evidence, format_search_response, preflight_edge_contract, preflight_node_properties,
+    resolve_node,
 };
 use super::{AgentParams, GraphAgent};
 use rig::tool::{Tool, ToolContext};
@@ -82,7 +82,7 @@ async fn tool_catalog_matches_validation_budget_and_rig_registration() {
                 "test-model",
                 u_forge_core::ReasoningPolicy::Default,
                 &params,
-                &Default::default(),
+                &super::stream::AgentTools::new(budget.ontology.clone(), CancellationToken::new()),
                 budget,
                 chat,
             )
@@ -275,9 +275,12 @@ fn semantic_search_failure_explains_unavailable_lanes_and_recovery() {
 fn search_content_is_not_discarded_at_128_tokens() {
     let content = "Z-Rho lore detail ".repeat(180);
     assert!(super::count_tokens(&content) > 128);
+    let id = u_forge_core::ChunkId::new_v4();
+    let mut output = String::new();
+    append_evidence(&mut output, id, &content);
     assert_eq!(
-        first_matched_search_content(&[content.as_str()]),
-        Some(content)
+        output,
+        format!("  Chunk: {id}\n  Matched content: {content}\n")
     );
 }
 
@@ -551,10 +554,70 @@ fn upsert_edge_preflight_reports_invalid_endpoint_pair() {
 }
 
 #[tokio::test]
+async fn stale_run_cannot_write_even_when_new_rules_still_allow_both_tools() {
+    let (graph, _temp, _, _, _) = graph_with_edge_contract();
+    let queue = Arc::new(InferenceQueueBuilder::new().build());
+    let run = super::stream::AgentTools::new(graph.ontology(), CancellationToken::new());
+    graph
+        .get_schema_manager()
+        .save_schema(&SchemaDefinition::new(
+            "archive".into(),
+            "1".into(),
+            String::new(),
+        ))
+        .unwrap();
+    let create = super::UpsertNodeTool::new(graph.clone(), queue.clone(), None)
+        .during_generation(run.clone());
+    let link =
+        super::UpsertEdgeTool::new(graph.clone(), queue, None).during_generation(run.clone());
+    let mut ctx = ToolContext::new();
+    for result in [
+        create
+            .call(
+                &mut ctx,
+                json!({"object_type":"location","name":"Moonhaven"}),
+            )
+            .await,
+        link.call(
+            &mut ctx,
+            json!({"source":"Guardian","target":"Sanctum","edge_type":"protects"}),
+        )
+        .await,
+    ] {
+        assert!(result.unwrap_err().to_string().contains("ontology changed"));
+    }
+    assert!(run.take_pending().is_none());
+    assert_eq!(graph.get_all_objects().unwrap().len(), 3);
+    assert!(graph.get_all_edges().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn offline_assistant_cites_nested_evidence_without_bookkeeping() {
+    let root = TempDir::new().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(root.path()).unwrap());
+    let node = ObjectMetadata::new("Oath".into(), "Promise".into()).with_json_property(
+        "conditions".into(),
+        json!([{"when": "Moondawn", "roll": [17, 42], "_private": "Secretmoon"}]),
+    );
+    let id = graph.add_object(node).unwrap();
+    graph.refresh_search(&CancellationToken::new()).unwrap();
+    let chunk = graph.get_text_chunks(id).unwrap()[0].id;
+    let output = super::tools::FtsSearchTool::new(graph)
+        .call(&mut ToolContext::new(), json!({"query":"Moondawn"}))
+        .await
+        .unwrap();
+    assert!(output.contains(&id.to_string()));
+    assert!(output.contains(&chunk.to_string()));
+    assert!(output.contains("/properties/conditions/0/when: Moondawn"));
+    assert!(output.contains("/properties/conditions/0/roll/1: 42"));
+    assert!(!output.contains("Secretmoon"));
+}
+
+#[tokio::test]
 async fn offline_create_and_link_are_searchable_in_the_same_run() {
     let (graph, _temp, guardian, _, _) = graph_with_edge_contract();
     let queue = Arc::new(InferenceQueueBuilder::new().build());
-    let tools = super::stream::AgentTools::default();
+    let tools = super::stream::AgentTools::new(graph.ontology(), CancellationToken::new());
     let create = super::UpsertNodeTool::new(graph.clone(), queue.clone(), None)
         .during_generation(tools.clone());
     let link = super::UpsertEdgeTool::new(graph.clone(), queue, None).during_generation(tools);
@@ -614,7 +677,11 @@ async fn offline_create_and_link_are_searchable_in_the_same_run() {
         "{linked}"
     );
     assert!(
-        hits.contains(&id) && hits.contains(&guardian.to_string()),
+        hits.contains(&id)
+            && hits.contains(&guardian.to_string())
+            && hits.contains(&format!(
+                "/relationships/protects/{guardian}/{id}: Guardian protects Moonhaven"
+            )),
         "{hits}"
     );
 }
@@ -731,7 +798,7 @@ async fn direct_create_waits_for_slow_embedding_before_same_run_search() {
 async fn rejected_create_has_no_write_or_deferred_work() {
     let (graph, _temp, _, _, _) = graph_with_edge_contract();
     let (queue, _) = counting_embedding_queue();
-    let tools = super::stream::AgentTools::default();
+    let tools = super::stream::AgentTools::new(graph.ontology(), CancellationToken::new());
     let create =
         super::UpsertNodeTool::new(graph.clone(), queue, None).during_generation(tools.clone());
     let error = create
@@ -762,7 +829,7 @@ async fn large_offline_rename_reports_pending_then_refreshes_without_repeating_t
             .unwrap();
     }
     graph.refresh_search(&CancellationToken::new()).unwrap();
-    let tools = super::stream::AgentTools::default();
+    let tools = super::stream::AgentTools::new(graph.ontology(), CancellationToken::new());
     let queue = Arc::new(InferenceQueueBuilder::new().build());
     let rename = super::UpsertNodeTool::new(graph.clone(), queue.clone(), None)
         .during_generation(tools.clone());
