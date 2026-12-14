@@ -445,6 +445,31 @@ mod tests {
     }
 
     #[test]
+    fn partial_standard_recovery_filters_before_hq_limit() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let storage = open(dir.path());
+        let standard = EmbeddingSpace::fixture("baseline", 2);
+        let hq = EmbeddingSpace::fixture("extra", 2);
+        let near = insert_chunk(&storage);
+        let far = insert_chunk(&storage);
+        for (id, vector) in [(near, VECTOR), (far, OTHER_VECTOR)] {
+            storage.upsert_chunk_embedding(&standard, id, vector)?;
+            storage.upsert_chunk_embedding_hq(&hq, id, vector)?;
+        }
+        storage.reset_embedding_space(TARGET, &standard)?;
+        storage.upsert_chunk_embedding(&standard, far, OTHER_VECTOR)?;
+        let hits = storage.search_chunks_semantic_hq(&hq, VECTOR, 1)?;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0, far);
+        storage.upsert_chunk_embedding(&standard, near, VECTOR)?;
+        assert_eq!(
+            storage.search_chunks_semantic_hq(&hq, VECTOR, 1)?[0].0,
+            near
+        );
+        Ok(())
+    }
+
+    #[test]
     fn same_width_drift_preserves_offline_edits_and_original_vectors() {
         let dir = tempfile::tempdir().unwrap();
         let storage = open(dir.path());

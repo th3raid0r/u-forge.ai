@@ -392,55 +392,71 @@ impl KnowledgeGraphStorage {
         }
         // A standard reset preserves HQ rows, but they are not independent
         // evidence until their own standard rows are present again.
-        let baseline = match lane {
-            VectorLane::Standard => "",
-            VectorLane::HighQuality => "JOIN chunks_vec s ON s.rowid = c.rowid",
+        let eligible = match lane {
+            VectorLane::Standard => "1",
+            VectorLane::HighQuality => {
+                "EXISTS (SELECT 1 FROM chunks_vec s WHERE s.rowid = c.rowid)"
+            }
         };
         let bytes = vector_bytes(query_embedding);
-        let mut stmt = conn.prepare(&format!(
-            "SELECT c.id, c.object_id, c.content, v.distance
+        let mut constraint = "";
+        loop {
+            let mut missing = false;
+            let mut stmt = conn.prepare(&format!(
+                "SELECT c.id, c.object_id, c.content, v.distance, {eligible}
              FROM chunks c
              INNER JOIN (
                  SELECT rowid, distance
                  FROM   {}
-                 WHERE  embedding MATCH ?1
+                 WHERE  embedding MATCH ?1 {constraint}
                  ORDER  BY distance
                  LIMIT  ?2
              ) v ON c.rowid = v.rowid
-             {baseline}
              ORDER BY v.distance",
-            descriptor.table
-        ))?;
-        let rows = stmt.query_map(params![bytes, limit as i64], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, f64>(3)? as f32,
-            ))
-        })?;
+                descriptor.table
+            ))?;
+            let rows = stmt.query_map(params![bytes, limit as i64], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, f64>(3)? as f32,
+                    row.get::<_, bool>(4)?,
+                ))
+            })?;
 
-        let mut results = Vec::new();
-        for row in rows {
-            let (chunk_id, object_id, content, distance) = row?;
-            results.push((
-                ChunkId::parse_str(&chunk_id).with_context(|| {
-                    format!(
-                        "Invalid chunk UUID in {} result: '{chunk_id}'",
-                        lane.result_context()
-                    )
-                })?,
-                ObjectId::parse_str(&object_id).with_context(|| {
-                    format!(
-                        "Invalid object UUID in {} result: '{object_id}'",
-                        lane.result_context()
-                    )
-                })?,
-                content,
-                distance,
-            ));
+            let mut results = Vec::new();
+            for row in rows {
+                let (chunk_id, object_id, content, distance, eligible) = row?;
+                if !eligible {
+                    missing = true;
+                    break;
+                }
+                results.push((
+                    ChunkId::parse_str(&chunk_id).with_context(|| {
+                        format!(
+                            "Invalid chunk UUID in {} result: '{chunk_id}'",
+                            lane.result_context()
+                        )
+                    })?,
+                    ObjectId::parse_str(&object_id).with_context(|| {
+                        format!(
+                            "Invalid object UUID in {} result: '{object_id}'",
+                            lane.result_context()
+                        )
+                    })?,
+                    content,
+                    distance,
+                ));
+            }
+            if !missing {
+                return Ok(results);
+            }
+            // Retry only when an HQ-only hit crowded out an eligible candidate.
+            // vec0 applies its rowid IN constraint before top-k in this snapshot.
+            anyhow::ensure!(constraint.is_empty(), "ineligible filtered HQ result");
+            constraint = "AND rowid IN (SELECT rowid FROM chunks_vec)";
         }
-        Ok(results)
     }
 }
 
