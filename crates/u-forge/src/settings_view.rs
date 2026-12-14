@@ -4,7 +4,6 @@
 //! renders serialized configuration text.
 
 use std::path::PathBuf;
-use std::rc::Rc;
 
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, Render, Subscription, Window, div,
@@ -22,9 +21,8 @@ use u_forge_core::routing_activation::{RoutingControl, RoutingPhase};
 
 mod chat_profiles;
 mod routing;
-pub(crate) use chat_profiles::RefreshChatProfiles;
 
-type DeviceMutator = Rc<dyn Fn(&mut SettingsView, LlamaCppDevice)>;
+pub(crate) use chat_profiles::RefreshChatProfiles;
 
 pub(crate) struct SettingsSaveRequested;
 use crate::setup_panel::SetupPanel;
@@ -34,7 +32,7 @@ use u_forge_core::lemonade::SetupRole;
 // latest save (including changes made by the provisioning workflow).
 pub(crate) fn copy_application(to: &mut AppConfig, from: &AppConfig) {
     copy_live_application(to, from);
-    to.storage.db_path = from.storage.db_path.clone();
+    to.storage = from.storage.clone();
     to.chat.system_prompt.clone_from(&from.chat.system_prompt);
     to.chat.max_tool_turns = from.chat.max_tool_turns;
     to.chat.agent.repeated_call_limit = from.chat.agent.repeated_call_limit;
@@ -75,9 +73,6 @@ pub(crate) struct SettingsView {
     import_file: gpui::Entity<TextFieldView>,
     schema_dir: gpui::Entity<TextFieldView>,
     db_path: gpui::Entity<TextFieldView>,
-    gpu_model: gpui::Entity<TextFieldView>,
-    npu_model: gpui::Entity<TextFieldView>,
-    cpu_model: gpui::Entity<TextFieldView>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -112,10 +107,6 @@ impl SettingsView {
         let import_file = field(&config.data.import_file.display().to_string(), false, cx);
         let schema_dir = field(&config.data.schema_dir.display().to_string(), false, cx);
         let db_path = field(&config.storage.db_path.display().to_string(), false, cx);
-        let gpu_model = field(config.chat.gpu.model.as_deref().unwrap_or(""), false, cx);
-        let npu_model = field(config.chat.npu.model.as_deref().unwrap_or(""), false, cx);
-        let cpu_model = field(config.chat.cpu.model.as_deref().unwrap_or(""), false, cx);
-
         let mut subscriptions = Vec::new();
         subscriptions.push(
             cx.subscribe(&system_prompt, |this, _, event: &TextChanged, cx| {
@@ -139,28 +130,6 @@ impl SettingsView {
             this.draft.storage.db_path = PathBuf::from(&event.0);
             this.mark_dirty(cx);
         }));
-        subscriptions.push(
-            cx.subscribe(&gpu_model, |this, _, event: &TextChanged, cx| {
-                this.chooser.untrack(ChatDevice::Gpu);
-                this.draft.chat.gpu.model = non_empty(&event.0);
-                this.mark_dirty(cx);
-            }),
-        );
-        subscriptions.push(
-            cx.subscribe(&npu_model, |this, _, event: &TextChanged, cx| {
-                this.chooser.untrack(ChatDevice::Npu);
-                this.draft.chat.npu.model = non_empty(&event.0);
-                this.mark_dirty(cx);
-            }),
-        );
-        subscriptions.push(
-            cx.subscribe(&cpu_model, |this, _, event: &TextChanged, cx| {
-                this.chooser.untrack(ChatDevice::Cpu);
-                this.draft.chat.cpu.model = non_empty(&event.0);
-                this.mark_dirty(cx);
-            }),
-        );
-
         let routing_updates = routing.as_ref().map(|control| {
             let mut changes = control.changes();
             cx.spawn(async move |this, cx| {
@@ -176,7 +145,7 @@ impl SettingsView {
         Self {
             service: None,
             focus: cx.focus_handle(),
-            chooser: chat_profiles::Chooser::new(&config.chat),
+            chooser: chat_profiles::Chooser::new(&config),
             draft: config,
             dirty: false,
             backend: true,
@@ -192,9 +161,6 @@ impl SettingsView {
             import_file,
             schema_dir,
             db_path,
-            gpu_model,
-            npu_model,
-            cpu_model,
             _subscriptions: subscriptions,
         }
     }
@@ -224,6 +190,20 @@ impl SettingsView {
             })
         });
         cx.notify();
+    }
+
+    fn switch_profile(
+        &mut self,
+        mode: u_forge_core::routing_policy::ManualRoutingPreference,
+        cx: &mut Context<Self>,
+    ) {
+        // AppConfig carries the other draft alongside its editable projection.
+        // Capture before switching so even advanced, unrendered fields round-trip.
+        let mut profiles = self.draft.backend_profiles();
+        profiles.active = mode;
+        self.draft = profiles.project(&self.draft);
+        self.rebuild_chat_choices();
+        self.mark_dirty(cx);
     }
 
     fn mark_dirty(&mut self, cx: &mut Context<Self>) {
@@ -258,9 +238,7 @@ impl SettingsView {
 
     pub(crate) fn candidate(&self, saved: &AppConfig, backend: bool) -> AppConfig {
         if backend {
-            let mut next = self.draft.clone();
-            copy_application(&mut next, saved);
-            next
+            self.draft.backend_profiles().project(saved)
         } else {
             let mut next = saved.clone();
             copy_application(&mut next, &self.draft);
@@ -315,8 +293,7 @@ impl SettingsView {
     pub(crate) fn discard(&mut self, saved: &AppConfig, cx: &mut Context<Self>) {
         if self.backend {
             self.draft = self.candidate(saved, false);
-            self.chooser.mark_saved(&saved.chat);
-            self.sync_pin_fields(cx);
+            self.chooser.mark_saved(saved);
             self.rebuild_chat_choices();
             self.project_profile(cx);
             self.dirty = false;
@@ -366,13 +343,15 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         if self.backend {
-            self.chooser.mark_saved(&config.chat);
+            self.chooser.mark_saved(&config);
             self.draft = if self.application_dirty {
                 self.candidate(&config, false)
             } else {
                 config
             };
             self.dirty = false;
+            self.rebuild_chat_choices();
+            self.project_profile(cx);
         } else {
             copy_application(&mut self.draft, &config);
             self.application_dirty = false;
@@ -400,9 +379,12 @@ impl SettingsView {
     }
 }
 
-fn non_empty(value: &str) -> Option<String> {
-    let value = value.trim();
-    (!value.is_empty()).then(|| value.to_string())
+fn enabled_lane(mode: u_forge_core::routing_policy::ManualRoutingPreference) -> LlamaCppDevice {
+    if mode.defers_gpu() {
+        LlamaCppDevice::Cpu
+    } else {
+        LlamaCppDevice::Gpu
+    }
 }
 
 impl Render for SettingsView {
@@ -469,7 +451,7 @@ impl Render for SettingsView {
                     }),
                 )
                 .child(div().min_w(px(72.0)).text_center().child(value))
-                .child(
+                .child(div().debug_selector(move || format!("{id}-plus")).child(
                     Button::new(format!("{id}-plus"), "+").on_click(move |_, _, cx| {
                         increase
                             .update(cx, |view, cx| {
@@ -478,7 +460,7 @@ impl Render for SettingsView {
                             })
                             .ok();
                     }),
-                )
+                ))
                 .into_any_element()
         };
         let toggle = |id: &'static str,
@@ -502,34 +484,6 @@ impl Render for SettingsView {
                 )
                 .into_any_element()
         };
-        let device_picker = |cpu_id: &'static str,
-                             gpu_id: &'static str,
-                             off_id: &'static str,
-                             selected: LlamaCppDevice,
-                             mutate: DeviceMutator| {
-            let button = |id: &'static str, label: &'static str, device: LlamaCppDevice| {
-                let target = handle.clone();
-                let mutate = mutate.clone();
-                Button::new(id, label)
-                    .selected(selected == device)
-                    .on_click(move |_, _, cx| {
-                        target
-                            .update(cx, |view, cx| {
-                                mutate(view, device);
-                                view.mark_dirty(cx);
-                            })
-                            .ok();
-                    })
-            };
-            div()
-                .flex()
-                .gap(px(theme.metrics.space_1))
-                .child(button(cpu_id, "CPU", LlamaCppDevice::Cpu))
-                .child(button(gpu_id, "GPU", LlamaCppDevice::Gpu))
-                .child(button(off_id, "Off", LlamaCppDevice::Disabled))
-                .into_any_element()
-        };
-
         let appearance = div()
             .flex()
             .flex_col()
@@ -590,11 +544,6 @@ impl Render for SettingsView {
                 ),
             ));
 
-        let models = |role| {
-            self.service
-                .as_ref()
-                .map(|service| service.read(cx).component_control(service, role, &theme))
-        };
         let embedding = div()
             .flex_none()
             .flex()
@@ -624,17 +573,27 @@ impl Render for SettingsView {
                 ),
             ))
             .child(row(
-                "Standard llama.cpp device",
-                device_picker(
-                    "settings-standard-cpu",
-                    "settings-standard-gpu",
-                    "settings-standard-off",
-                    self.draft.embedding.standard.llamacpp_device,
-                    Rc::new(|view, device| view.draft.embedding.standard.llamacpp_device = device),
+                "Standard llama.cpp",
+                toggle(
+                    "settings-standard-llama",
+                    if self.draft.embedding.standard.llamacpp_device == LlamaCppDevice::Disabled {
+                        "Disabled"
+                    } else {
+                        "Enabled"
+                    }
+                    .into(),
+                    self.draft.embedding.standard.llamacpp_device != LlamaCppDevice::Disabled,
+                    Box::new(|view| {
+                        let lane = &mut view.draft.embedding.standard.llamacpp_device;
+                        *lane = if *lane == LlamaCppDevice::Disabled {
+                            enabled_lane(view.draft.chat.mode())
+                        } else {
+                            LlamaCppDevice::Disabled
+                        };
+                    }),
                 ),
             ))
-            .children(models(SetupRole::StandardEmbedding))
-            .children(models(SetupRole::NpuEmbedding))
+            .child(self.inventory(SetupRole::StandardEmbedding, &theme, cx))
             .child(
                 div()
                     .debug_selector(|| "hq-heading".into())
@@ -654,23 +613,17 @@ impl Render for SettingsView {
                     self.draft.embedding.high_quality_embedding,
                     Box::new(|v| {
                         v.draft.embedding.high_quality_embedding =
-                            !v.draft.embedding.high_quality_embedding
+                            !v.draft.embedding.high_quality_embedding;
+                        if v.draft.embedding.high_quality_embedding {
+                            crate::app_view::enable_hq_device(
+                                &mut v.draft,
+                                v.chooser.catalog.as_ref(),
+                            );
+                        }
                     }),
                 ),
             ))
-            .child(row(
-                "HQ llama.cpp device",
-                device_picker(
-                    "settings-hq-cpu",
-                    "settings-hq-gpu",
-                    "settings-hq-off",
-                    self.draft.embedding.high_quality.llamacpp_device,
-                    Rc::new(|view, device| {
-                        view.draft.embedding.high_quality.llamacpp_device = device
-                    }),
-                ),
-            ))
-            .children(models(SetupRole::HighQualityEmbedding))
+            .child(self.inventory(SetupRole::HighQualityEmbedding, &theme, cx))
             .child(
                 div()
                     .debug_selector(|| "rerank-heading".into())
@@ -688,20 +641,17 @@ impl Render for SettingsView {
                     }
                     .to_string(),
                     self.draft.chat.rerank,
-                    Box::new(|v| v.draft.chat.rerank = !v.draft.chat.rerank),
+                    Box::new(|v| {
+                        v.draft.chat.rerank = !v.draft.chat.rerank;
+                        if v.draft.chat.rerank
+                            && v.draft.reranking.llamacpp_device == LlamaCppDevice::Disabled
+                        {
+                            v.draft.reranking.llamacpp_device = enabled_lane(v.draft.chat.mode());
+                        }
+                    }),
                 ),
             ))
-            .child(row(
-                "Reranking llama.cpp device",
-                device_picker(
-                    "settings-rerank-cpu",
-                    "settings-rerank-gpu",
-                    "settings-rerank-off",
-                    self.draft.reranking.llamacpp_device,
-                    Rc::new(|view, device| view.draft.reranking.llamacpp_device = device),
-                ),
-            ))
-            .children(models(SetupRole::Reranking));
+            .child(self.inventory(SetupRole::Reranking, &theme, cx));
         let search = div()
             .flex()
             .flex_col()
@@ -776,7 +726,7 @@ impl Render for SettingsView {
             .gap(px(theme.metrics.space_3))
             .child(div().text_size(theme.typography.body).child("Runtime"))
             .child(row(
-                "Loaded models per type (managed)",
+                "Managed model limit (restart)",
                 stepper(
                     "settings-max-loaded-models",
                     self.draft.lemonade.max_loaded_models.to_string(),
@@ -812,6 +762,7 @@ impl Render for SettingsView {
             .flex_col()
             .gap(px(theme.metrics.space_3))
             .child(div().text_size(theme.typography.body).child("Assistant"))
+            .child("Restart to apply prompt and agent limits.")
             .child(
                 div()
                     .text_color(theme.colors.text_muted)
@@ -948,7 +899,11 @@ impl Render for SettingsView {
                     } else {
                         "Application Settings"
                     })
-                    .child(expert_toggle),
+                    .child(
+                        div()
+                            .debug_selector(|| "settings-expert".into())
+                            .child(expert_toggle),
+                    ),
             )
             .when(!self.backend, |settings| {
                 settings
@@ -962,6 +917,53 @@ impl Render for SettingsView {
                             .child(self.schema_dir.clone())
                             .child("Database directory (restart required)")
                             .child(self.db_path.clone())
+                            .child(div().text_color(theme.colors.warning).child(
+                                "Vector dimension changes require restart and index rebuild.",
+                            ))
+                            .child(row(
+                                "Standard vector dimensions",
+                                stepper(
+                                    "settings-standard-dims",
+                                    self.draft.storage.embedding_dimensions.to_string(),
+                                    Box::new(|v| {
+                                        v.draft.storage.embedding_dimensions = v
+                                            .draft
+                                            .storage
+                                            .embedding_dimensions
+                                            .saturating_sub(128)
+                                            .max(128)
+                                    }),
+                                    Box::new(|v| {
+                                        v.draft.storage.embedding_dimensions =
+                                            v.draft.storage.embedding_dimensions.saturating_add(128)
+                                    }),
+                                ),
+                            ))
+                            .child(row(
+                                "HQ vector dimensions",
+                                stepper(
+                                    "settings-hq-dims",
+                                    self.draft
+                                        .storage
+                                        .high_quality_embedding_dimensions
+                                        .to_string(),
+                                    Box::new(|v| {
+                                        v.draft.storage.high_quality_embedding_dimensions = v
+                                            .draft
+                                            .storage
+                                            .high_quality_embedding_dimensions
+                                            .saturating_sub(512)
+                                            .max(512)
+                                    }),
+                                    Box::new(|v| {
+                                        v.draft.storage.high_quality_embedding_dimensions = v
+                                            .draft
+                                            .storage
+                                            .high_quality_embedding_dimensions
+                                            .saturating_add(512)
+                                    }),
+                                ),
+                            ))
                     })
             })
             .when(self.backend, |settings| {
@@ -997,61 +999,6 @@ impl Render for SettingsView {
                         .flex_none()
                         .child(runtime)
                         .child(reasoning)
-                        .child(
-                            div().text_color(theme.colors.warning).child(
-                                "Vector dimension changes require restart and index rebuild.",
-                            ),
-                        )
-                        .child(row(
-                            "Standard vector dimensions",
-                            stepper(
-                                "settings-standard-dims",
-                                self.draft.storage.embedding_dimensions.to_string(),
-                                Box::new(|v| {
-                                    v.draft.storage.embedding_dimensions = v
-                                        .draft
-                                        .storage
-                                        .embedding_dimensions
-                                        .saturating_sub(128)
-                                        .max(128)
-                                }),
-                                Box::new(|v| {
-                                    v.draft.storage.embedding_dimensions =
-                                        v.draft.storage.embedding_dimensions.saturating_add(128)
-                                }),
-                            ),
-                        ))
-                        .child(row(
-                            "HQ vector dimensions",
-                            stepper(
-                                "settings-hq-dims",
-                                self.draft
-                                    .storage
-                                    .high_quality_embedding_dimensions
-                                    .to_string(),
-                                Box::new(|v| {
-                                    v.draft.storage.high_quality_embedding_dimensions = v
-                                        .draft
-                                        .storage
-                                        .high_quality_embedding_dimensions
-                                        .saturating_sub(512)
-                                        .max(512)
-                                }),
-                                Box::new(|v| {
-                                    v.draft.storage.high_quality_embedding_dimensions = v
-                                        .draft
-                                        .storage
-                                        .high_quality_embedding_dimensions
-                                        .saturating_add(512)
-                                }),
-                            ),
-                        ))
-                        .child(div().child("GPU model (blank = automatic)"))
-                        .child(self.gpu_model.clone())
-                        .child(div().child("NPU model (blank = automatic)"))
-                        .child(self.npu_model.clone())
-                        .child(div().child("CPU model (blank = automatic)"))
-                        .child(self.cpu_model.clone())
                         .child(row(
                             "GPU temperature",
                             stepper(
@@ -1109,11 +1056,13 @@ impl Render for SettingsView {
                                 }),
                             ),
                         ))
-                        .child(
-                            div()
-                                .text_size(theme.typography.body)
-                                .child("Active-device sampling"),
-                        )
+                        .child(div().text_size(theme.typography.body).child(
+                            if self.draft.chat.preferred_device == ChatDevice::Auto {
+                                "GPU slot sampling (Auto does not force GPU)"
+                            } else {
+                                "Selected-device sampling"
+                            },
+                        ))
                         .child(row(
                             "Generation maximum",
                             stepper(

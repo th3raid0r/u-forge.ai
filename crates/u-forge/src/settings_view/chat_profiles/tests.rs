@@ -18,7 +18,9 @@ fn click(cx: &mut VisualTestContext, id: &'static str) {
 }
 
 #[gpui::test]
-fn graph_only_settings_offer_no_model_and_auto_explicitly_clears_only_gpu(cx: &mut TestAppContext) {
+fn graph_only_settings_offer_no_model_and_auto_clears_active_and_legacy_override(
+    cx: &mut TestAppContext,
+) {
     cx.update(UiTheme::init);
     let (settings, cx) = cx.add_window_view(|_, cx| {
         let mut config = AppConfig::default();
@@ -33,12 +35,11 @@ fn graph_only_settings_offer_no_model_and_auto_explicitly_clears_only_gpu(cx: &m
         assert!(cx.debug_bounds(id).is_none());
     }
     click(cx, "chat-auto");
-    settings.read_with(cx, |view, cx| {
+    settings.read_with(cx, |view, _| {
         assert!(view.is_dirty());
         assert_eq!(view.draft.chat.preferred_device, ChatDevice::Auto);
         assert!(view.draft.chat.gpu.model.is_none());
-        assert!(view.gpu_model.read(cx).content.is_empty());
-        assert_eq!(view.draft.chat.cpu.model.as_deref(), Some("keep"));
+        assert!(view.draft.chat.cpu.model.is_none());
         assert_eq!(view.chooser.saved.gpu.model.as_deref(), Some("old"));
     });
 }
@@ -329,10 +330,13 @@ fn preview_apply_and_save_reopen_the_exact_preference(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("chat-exact").is_none());
     assert!(!settings.read_with(cx, |s, _| s.is_dirty()));
     click(cx, "chat-model-0");
-    settings.read_with(cx, |view, cx| {
+    settings.read_with(cx, |view, _| {
         assert!(view.is_dirty());
         assert_eq!(view.draft.chat.preferred_device, ChatDevice::Cpu);
-        assert_eq!(view.cpu_model.read(cx).content, "Gemma-4-E4B-it-GGUF");
+        assert_eq!(
+            view.draft.chat.cpu.model.as_deref(),
+            Some("Gemma-4-E4B-it-GGUF")
+        );
         assert_eq!(view.chooser.saved.cpu.model.as_deref(), Some("previous"));
     });
     assert_eq!(
@@ -410,7 +414,13 @@ fn recovered_inventory_uses_first_startup_policy_for_preview_and_save(cx: &mut T
             GpuRuntimePreference::Vendor
         );
         let mut startup = view.draft.clone();
-        assert!(startup.initialize_hardware_profile(catalog));
+        // #229 never reseeds a projected pair. A fresh flat launch would initialize.
+        assert!(
+            AppConfig::load(&path)
+                .unwrap()
+                .initialize_hardware_profile(catalog)
+        );
+        assert!(!startup.initialize_hardware_profile(catalog));
         assert_eq!(
             startup.models.default_gpu_runtime,
             GpuRuntimePreference::Vendor
@@ -533,9 +543,10 @@ fn workspace_tabs_share_one_draft_without_cross_saving_or_provisioning(cx: &mut 
     assert_eq!(server.request_count("/v1/downloads/control"), 0);
     assert!(cx.debug_bounds("backend-service").is_some());
     assert!(cx.debug_bounds("backend-setup").is_none());
-    click(cx, "chat-device");
+    assert!(cx.debug_bounds("chat-device").is_none());
+    click(cx, "chat-model-0");
     assert!(settings.read_with(cx, |s, _| s.is_dirty()
-        && s.draft.chat.preferred_device == ChatDevice::Gpu));
+        && s.draft.chat.preferred_device == ChatDevice::Cpu));
     cx.update(|window, cx| app.update(cx, |app, cx| app.request_close_settings(window, cx)));
     let modal = app.read_with(cx, |app, _| app.confirmation.clone().unwrap());
     modal.update(cx, |_, cx| {
@@ -777,6 +788,10 @@ fn policy_save_coalesces_across_cancel_second_save_and_reopen(cx: &mut TestAppCo
         .read_with(cx, |panel, _| panel.selected_chat_route())
         .unwrap();
     click(cx, "policy-performance");
+    settings.update(cx, |s, cx| {
+        s.draft.chat.response_reserve += 1;
+        s.mark_dirty(cx);
+    });
     settings.read_with(cx, |view, _| {
         assert!(view.is_dirty());
         assert_eq!(view.draft.chat.routing_preference, Some(Performance));
@@ -793,8 +808,7 @@ fn policy_save_coalesces_across_cancel_second_save_and_reopen(cx: &mut TestAppCo
     assert!(settings.read_with(cx, |s, _| !s.is_dirty() && s.chooser.live_pending));
     let before_discovery = server.request_count("/v1/models?show_all=true");
     settings.update(cx, |s, cx| {
-        s.draft.chat.routing_preference = Some(PowerSaver);
-        s.mark_dirty(cx);
+        s.switch_profile(PowerSaver, cx);
         cx.emit(SettingsSaveRequested);
     });
     assert_eq!(
@@ -808,7 +822,17 @@ fn policy_save_coalesces_across_cancel_second_save_and_reopen(cx: &mut TestAppCo
     let saved = AppConfig::load(&path).unwrap();
     assert_eq!(saved.chat.routing_preference, Some(PowerSaver));
     assert_eq!(saved.chat.preferred_device, ChatDevice::Auto);
-    assert_eq!(saved.chat.gpu.model.as_deref(), Some("old"));
+    assert_eq!(saved.chat.gpu.model, None);
+    assert_eq!(
+        saved
+            .backend_profiles()
+            .performance
+            .chat
+            .gpu
+            .model
+            .as_deref(),
+        Some("old")
+    );
     assert_eq!(saved.manual_routing_preference, None);
     panel.update(cx, |panel, cx| {
         panel.shutdown_run(cx);
@@ -852,7 +876,7 @@ fn policy_save_coalesces_across_cancel_second_save_and_reopen(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn mode_only_save_applies_setup_pin_after_the_active_turn(cx: &mut TestAppContext) {
+fn saver_applies_its_own_choice_after_the_active_turn(cx: &mut TestAppContext) {
     use serde_json::json;
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("u-forge.toml");
@@ -879,6 +903,7 @@ llamacpp_device = 'disabled'
     )
     .unwrap();
     let (app, settings, cx) = open_with_connection(cx, server.management_connection(), &path);
+    app.update(cx, |a, _| a.state.schema_loaded = true); // Keep Setup from opening the world wizard.
     let (setup, panel, rt) = app.read_with(cx, |a, _| {
         (
             a.setup_panel.clone(),
@@ -913,8 +938,15 @@ llamacpp_device = 'disabled'
         .recv_timeout(std::time::Duration::from_secs(3))
         .unwrap();
     assert_eq!(held.request["model"], "A-GGUF");
+    // Do not pump GPUI's test scheduler while the Tokio turn is held.
     settings.update(cx, |s, cx| {
-        s.draft.chat.routing_preference = Some(PowerSaver);
+        s.switch_profile(PowerSaver, cx);
+        assert!(s.draft.chat.cpu.model.is_none());
+        let mut pair = s.draft.backend_profiles();
+        pair.power_saver
+            .chat
+            .select(staged.backend_profiles().performance.chat.selection());
+        s.draft = pair.project(&s.draft);
         s.rebuild_chat_choices();
         s.mark_dirty(cx);
         cx.emit(SettingsSaveRequested);
@@ -1264,6 +1296,15 @@ default_gpu_runtime = "vulkan"
             ("policy-saver", PowerSaver),
         ] {
             click(cx, id);
+            settings.update(cx, |s, cx| {
+                // Exercise two real activations with equivalent retrieval settings.
+                let first = s.draft.backend_profiles().performance;
+                s.draft.embedding = first.embedding;
+                s.draft.reranking = first.reranking;
+                s.draft.models.default_gpu_runtime = GpuRuntimePreference::Vulkan;
+                s.draft.chat.response_reserve += 1;
+                s.mark_dirty(cx);
+            });
             click(cx, "settings-save");
             let saved = AppConfig::load(&path).unwrap();
             assert_eq!(saved.chat.retrieval_preference(), Some(mode));

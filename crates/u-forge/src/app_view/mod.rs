@@ -1,6 +1,7 @@
 mod cpu_routing;
 pub(crate) use cpu_routing::LIMITATIONS as CPU_ROUTING_LIMITATIONS;
 mod lemonade;
+pub(crate) use lemonade::enable_hq_device;
 mod render;
 mod state;
 
@@ -812,17 +813,6 @@ impl AppView {
         }
         let mut next_config = settings.read(cx).candidate(self.saved_settings(), backend);
         next_config.source_path = self.state.app_config.source_path.clone();
-        if backend
-            && !self.saved_settings().embedding.high_quality_embedding
-            && next_config.embedding.high_quality_embedding
-            && self
-                .state
-                .lemonade_connection
-                .as_ref()
-                .is_some_and(|c| c.ownership() == LemonadeOwnership::Embedded)
-        {
-            lemonade::enable_hq_device(&mut next_config, self.chat_catalog());
-        }
         if next_config.lemonade.max_loaded_models == 0 {
             settings.update(cx, |settings, cx| {
                 settings.set_error(
@@ -832,6 +822,28 @@ impl AppView {
             });
             return;
         }
+        let switch = backend && lemonade::profile_changed(self.saved_settings(), &next_config);
+        let result = if backend {
+            self.saved_settings()
+                .persist_backend_profiles(&next_config.backend_profiles())
+        } else {
+            self.saved_settings()
+                .persist_settings(&next_config)
+                .map(|path| {
+                    next_config.source_path = Some(path);
+                    next_config
+                })
+        };
+        let mut next_config = match result {
+            Ok(saved) => saved,
+            Err(error) => {
+                let message = format!("Could not save settings: {error}");
+                self.state.data_status = Some(message.clone());
+                settings.update(cx, |settings, cx| settings.set_error(message, cx));
+                cx.notify();
+                return;
+            }
+        };
         let restart_required = next_config.storage.db_path != self.state.app_config.storage.db_path
             || next_config.storage.embedding_dimensions
                 != self.state.app_config.storage.embedding_dimensions
@@ -853,70 +865,61 @@ impl AppView {
         let agent_changed = next_config.chat.system_prompt != running.system_prompt
             || next_config.chat.max_tool_turns != running.max_tool_turns
             || next_config.chat.agent.repeated_call_limit != running.agent.repeated_call_limit;
-        let switch = backend
-            && (lemonade::profile_changed(self.saved_settings(), &next_config)
-                || self
-                    .state
-                    .lemonade_connection
-                    .as_ref()
-                    .is_some_and(|c| c.ownership() == LemonadeOwnership::Embedded));
-        match self.saved_settings().persist_settings(&next_config) {
-            Ok(path) => {
-                self.ui_font_size = next_config.ui.font_size.clamp(10.0, 28.0);
-                self.ui_interface_size = next_config.ui.interface_size.clamp(14.0, 32.0);
-                next_config.ui.font_size = self.ui_font_size;
-                next_config.ui.interface_size = self.ui_interface_size;
-                UiTheme::set_interface_size(cx, self.ui_interface_size);
-                self.node_panel.update(cx, |_panel, cx| cx.notify());
-                self.search_panel.update(cx, |_panel, cx| cx.notify());
-                self.node_editor.update(cx, |_panel, cx| cx.notify());
-                self.chat_panel.update(cx, |_panel, cx| cx.notify());
-                self.setup_panel.update(cx, |_panel, cx| cx.notify());
-                self.show_advanced_controls = next_config.ui.show_advanced_controls;
-                self.window_controls_left = next_config.ui.window_controls_left;
-                self.state.data_file = next_config.data.import_file.clone();
-                self.state.schema_dir = next_config.data.schema_dir.clone();
-                if backend || self.saved_config.is_some() || restart_required || agent_changed {
-                    self.saved_config = Some(next_config.clone());
-                }
-                let active = Arc::make_mut(&mut self.state.app_config);
-                crate::settings_view::copy_live_application(active, &next_config);
-                self.search_panel.update(cx, |panel, _| {
-                    panel.set_app_config(self.state.app_config.clone())
-                });
-                self.refresh_native_menus(cx);
-                let mut message = format!("Settings saved to {}.", path.display());
-                if restart_required {
-                    message.push_str(
-                        " Restart and rebuild the semantic index to apply storage changes.",
-                    );
-                }
-                if agent_changed {
-                    message.push_str(" Restart to apply Assistant prompt or budget changes.");
-                }
-                if external_limit {
-                    message.push_str(" The external Lemonade server was not changed; manage its max_loaded_models setting on that server.");
-                } else if limit_changed {
-                    message.push_str(" Restart to apply the managed server limit.");
-                }
-                if switch {
-                    self.setup_staged = false;
-                    self.request_live_profile(cx);
-                }
-                self.state.data_status = Some(message.clone());
-                settings.update(cx, |settings, cx| {
-                    settings.mark_saved(next_config, message, cx);
-                    settings.set_restart_pending(self.setup_staged, cx);
-                });
-                if close_after_save {
-                    self.close_settings_now(cx);
-                }
-            }
-            Err(error) => {
-                let message = format!("Could not save settings: {error}");
-                self.state.data_status = Some(message.clone());
-                settings.update(cx, |settings, cx| settings.set_error(message, cx));
-            }
+
+        self.ui_font_size = next_config.ui.font_size.clamp(10.0, 28.0);
+        self.ui_interface_size = next_config.ui.interface_size.clamp(14.0, 32.0);
+        next_config.ui.font_size = self.ui_font_size;
+        next_config.ui.interface_size = self.ui_interface_size;
+        UiTheme::set_interface_size(cx, self.ui_interface_size);
+        self.node_panel.update(cx, |_panel, cx| cx.notify());
+        self.search_panel.update(cx, |_panel, cx| cx.notify());
+        self.node_editor.update(cx, |_panel, cx| cx.notify());
+        self.chat_panel.update(cx, |_panel, cx| cx.notify());
+        self.setup_panel.update(cx, |_panel, cx| cx.notify());
+        self.show_advanced_controls = next_config.ui.show_advanced_controls;
+        self.window_controls_left = next_config.ui.window_controls_left;
+        self.state.data_file = next_config.data.import_file.clone();
+        self.state.schema_dir = next_config.data.schema_dir.clone();
+        if backend || self.saved_config.is_some() || restart_required || agent_changed {
+            self.saved_config = Some(next_config.clone());
+        }
+        let active = Arc::make_mut(&mut self.state.app_config);
+        crate::settings_view::copy_live_application(active, &next_config);
+        if backend && !switch && !self.profile_pending && !self.setup_staged {
+            // A first pair save can have no live delta. Preserve its cutover
+            // marker so late discovery cannot reseed flat hardware defaults.
+            active
+                .inactive_backend
+                .clone_from(&next_config.inactive_backend);
+            active.chat.routing_preference = next_config.chat.routing_preference;
+        }
+        self.search_panel.update(cx, |panel, _| {
+            panel.set_app_config(self.state.app_config.clone())
+        });
+        self.refresh_native_menus(cx);
+        let mut message = String::from("Settings saved.");
+        if restart_required {
+            message.push_str(" Restart and rebuild the semantic index to apply storage changes.");
+        }
+        if agent_changed {
+            message.push_str(" Restart to apply Assistant prompt or budget changes.");
+        }
+        if external_limit {
+            message.push_str(" The external Lemonade server was not changed; manage its max_loaded_models setting on that server.");
+        } else if limit_changed {
+            message.push_str(" Restart to apply the managed server limit.");
+        }
+        if switch {
+            self.setup_staged = false;
+            self.request_live_profile(cx);
+        }
+        self.state.data_status = Some(message.clone());
+        settings.update(cx, |settings, cx| {
+            settings.mark_saved(next_config, message, cx);
+            settings.set_restart_pending(self.setup_staged, cx);
+        });
+        if close_after_save {
+            self.close_settings_now(cx);
         }
         cx.notify();
     }

@@ -3,18 +3,13 @@
 use super::*;
 
 pub(in crate::app_view) fn profile_changed(old: &AppConfig, new: &AppConfig) -> bool {
-    old.chat.routing_preference != new.chat.routing_preference
-        || old.chat.preferred_device != new.chat.preferred_device
-        || old.chat.reasoning_control != new.chat.reasoning_control
-        || old.chat.cpu != new.chat.cpu
-        || old.chat.npu != new.chat.npu
-        || old.chat.gpu != new.chat.gpu
-        || old.chat.rerank != new.chat.rerank
-        || old.models.default_gpu_runtime != new.models.default_gpu_runtime
-        || old.embedding.standard != new.embedding.standard
-        || old.embedding.high_quality != new.embedding.high_quality
-        || old.embedding.high_quality_embedding != new.embedding.high_quality_embedding
-        || old.reranking != new.reranking
+    use u_forge_core::config::BackendProfile;
+
+    // The inactive draft and managed server capacity never enter a live handoff.
+    let mut previous = BackendProfile::capture(old);
+    let requested = BackendProfile::capture(new);
+    previous.max_loaded_models = requested.max_loaded_models;
+    old.chat.mode() != new.chat.mode() || previous != requested
 }
 
 impl AppView {
@@ -207,5 +202,32 @@ impl AppView {
         });
         self.state.retrieval_status = Some(format!("{reason} Keyword search remains available."));
         self.sync_profile_status(cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use u_forge_core::config::{ExactSelection, ExecutionTarget};
+
+    #[test]
+    fn only_effective_live_profile_changes_require_handoff() {
+        let launch = AppConfig::default();
+        let mut pair = launch.backend_profiles();
+        pair.power_saver.chat.max_context_tokens += 1;
+        pair.performance.max_loaded_models += 1;
+        let staged = pair.project(&launch);
+        assert!(!profile_changed(&launch, &staged));
+        pair.performance.chat.response_reserve += 1;
+        assert!(profile_changed(&staged, &pair.project(&launch)));
+        let mut selection = staged.clone();
+        selection.selections.standard = Some(ExactSelection {
+            model: "same".into(),
+            target: ExecutionTarget::Cpu,
+        });
+        assert!(profile_changed(&staged, &selection));
+        let mut gpu = selection.clone();
+        gpu.selections.standard.as_mut().unwrap().target = ExecutionTarget::Gpu;
+        assert!(profile_changed(&selection, &gpu));
     }
 }

@@ -314,29 +314,41 @@ impl SetupSession {
         retry: bool,
         check_backend: impl FnOnce(&Self) -> Result<()>,
     ) -> Result<bool> {
+        self.cache_registration(target, retry, check_backend, |catalog| {
+            target.validate(catalog)?;
+            Ok(chat_component_state(catalog, &target.id))
+        })
+        .await
+    }
+
+    pub(super) async fn cache_registration(
+        &mut self,
+        target: &SetupChatTarget,
+        retry: bool,
+        check_backend: impl FnOnce(&Self) -> Result<()>,
+        state: impl Fn(&LemonadeServerCatalog) -> Result<SetupComponentState>,
+    ) -> Result<bool> {
         let id = &target.id;
-        target.validate(&self.catalog)?;
         ensure!(
             !target.checkpoint.trim().is_empty(),
             "Missing checkpoint. Recheck models."
         );
-        match chat_component_state(&self.catalog, id) {
+        match state(&self.catalog)? {
             SetupComponentState::Ready => Ok(false),
             SetupComponentState::NeedsDownload => {
                 // Built-ins are pulled by name, not re-registered. Recheck
                 // after waiting for jobs and before sending that name.
                 let start = self.prepare_job(&format!("model:{id}"), retry).await?;
                 self.catalog = Self::discover(&self.connection).await?;
-                target.validate(&self.catalog)?;
+                let refreshed = state(&self.catalog)?;
                 check_backend(self)?;
-                if chat_component_state(&self.catalog, id) == SetupComponentState::Ready {
+                if refreshed == SetupComponentState::Ready {
                     return Ok(false);
                 }
                 ensure!(start, "Recovered model is unavailable; recheck Downloads");
                 self.start_pull(id, None, None, None).await?;
-                target.validate(&self.catalog)?;
                 ensure!(
-                    chat_component_state(&self.catalog, id) == SetupComponentState::Ready,
+                    state(&self.catalog)? == SetupComponentState::Ready,
                     "Pull finished but {id} is not ready; Recheck"
                 );
                 Ok(true)

@@ -357,6 +357,21 @@ file before cutover if older builds must still read it.
   alpha, HQ boost, hardware initialization and the separate native routing
   opt-in stay shared. The pair does not own a service, inventory or cache.
 
+The ordinary Settings editor keeps a projected `AppConfig` draft. Switching
+captures both profiles, changes the viewed mode and projects over unsaved
+Application fields. The shared catalog supplies model/target rows; new choices
+retain registration and capability evidence by mode for revalidation on Save.
+Legacy Auto model constraints are displayed separately from exact consent.
+A missing saved row is not a reason to discard it or block offline editing.
+
+Backend Save uses the pair writer and hands off only a changed live projection.
+Capacity, storage, prompt and agent limits stay at launch values. The explicit
+Setup installer stages chat and Auto bootstrap components for restart; it never
+installs a default retrieval registration over an exact choice. Use a row's
+cache button for explicit downloads. Load parameter maps, stop sequences,
+compatibility fields and speech selections remain file-only; the desktop does
+not expose a second model editor.
+
 ## Search Pipeline
 
 ### Hybrid Search (`src/search/`)

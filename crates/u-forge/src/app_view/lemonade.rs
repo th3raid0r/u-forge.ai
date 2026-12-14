@@ -173,7 +173,7 @@ async fn forward_management_events(
     anyhow::bail!("Lemonade management stream closed without completion")
 }
 
-pub(super) fn enable_hq_device(config: &mut AppConfig, catalog: Option<&LemonadeServerCatalog>) {
+pub(crate) fn enable_hq_device(config: &mut AppConfig, catalog: Option<&LemonadeServerCatalog>) {
     use u_forge_core::LlamaCppDevice;
     if config.embedding.high_quality.llamacpp_device != LlamaCppDevice::Disabled {
         return;
@@ -822,7 +822,9 @@ impl AppView {
                         .validate_setup_draft(self.saved_settings(), &catalog)
                         .map_err(anyhow::Error::msg)?;
                 }
-                self.saved_settings().persist_settings(&next_config)?;
+                next_config = self
+                    .saved_settings()
+                    .persist_backend_profiles(&next_config.backend_profiles())?;
             } else {
                 self.saved_settings().persist_lemonade_setup(
                     request.high_quality_embedding,
@@ -1418,7 +1420,9 @@ async fn provision_lemonade(
     let mut jobs_started = 0usize;
     let mut components = initial_setup_components()
         .into_iter()
-        .filter(|component| roles.includes(component.role, request.high_quality_embedding))
+        .filter(|component| {
+            roles.includes_default(&config, component.role, request.high_quality_embedding)
+        })
         .collect::<Vec<_>>();
     components.sort_by_key(|component| match component.role {
         SetupRole::StandardEmbedding => 0,

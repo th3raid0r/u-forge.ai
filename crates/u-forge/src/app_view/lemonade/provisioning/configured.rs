@@ -4,11 +4,7 @@ use super::*;
 use u_forge_core::{
     LlamaCppDevice,
     config::{ExactSelection, ExecutionTarget},
-    lemonade::{
-        CatalogModel,
-        selector::retrieval::{configured_backend, configured_embedding_eligibility},
-        topology::DeviceKind,
-    },
+    lemonade::{CatalogModel, selector::retrieval::configured_backend, topology::DeviceKind},
     routing_policy::RouteClass,
 };
 
@@ -50,19 +46,6 @@ impl Demand {
         let mut changed = false;
         let mut issues = Vec::new();
         let roles = SetupRoles::from_config(config, LemonadeOwnership::Embedded);
-        let auto_enabled = |role| {
-            if role != SetupRole::HighQualityEmbedding {
-                return roles.includes(role, config.embedding.high_quality_embedding);
-            }
-            // Auto HQ depends on the applied standard target, not Setup's
-            // seeded device. Standard's GPU consent never extends to HQ.
-            let ownership = Some(LemonadeOwnership::Embedded);
-            let eligible = |lane| configured_embedding_eligibility(config, lane, ownership);
-            let baseline = eligible(EmbeddingTarget::Standard);
-            config.embedding.high_quality_embedding
-                && (baseline.npu || baseline.llamacpp.is_ok())
-                && eligible(EmbeddingTarget::HighQuality).llamacpp.is_ok()
-        };
         let mut components = initial_setup_components();
         // Performance prefers a configured GPU to NPU, both modes prefer NPU
         // to CPU. Only try the other enabled standard route on failure.
@@ -116,7 +99,7 @@ impl Demand {
                     registrations.push(row.clone());
                 }
                 session.exact_component(config, lane, selection).await
-            } else if auto_enabled(role) {
+            } else if roles.includes(role, config.embedding.high_quality_embedding) {
                 session.configured_component(&component, config).await
             } else {
                 continue;

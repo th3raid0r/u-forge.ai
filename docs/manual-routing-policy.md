@@ -14,18 +14,21 @@ routing_preference = "power_saver" # or "performance"
 preferred_device = "auto"
 ```
 
-To restore Performance, select it and save or remove `chat.routing_preference`
-with the app closed. The **top-level** `manual_routing_preference`
+This example is for a legacy flat file. After the first Backend Save,
+change `[backend].active` instead. Never add a third flat copy of the
+[paired fields](../ARCHITECTURE.md#backend-profile-file).
+The **top-level** `manual_routing_preference`
 is a separate isolated CPU pilot and still takes precedence.
 
 - **Mode vs pin.** A mode ranks eligible profiles at startup and on Save, not on
   every turn. Choosing a model sets a specific device and pin, not the mode.
-  A legacy Auto GPU-slot pin names only a model, not a device. It cannot
-  authorize GPU use in Power saver. A model **and** execution target can.
-  Vendor/Vulkan is independent of power mode.
-- **Availability vs readiness.** A local registration can be selectable
-  before download. Only downloaded models with confirmed device and backend
-  evidence qualify for activation. Refresh expired inventory before saving a
+  An imported Auto pin constrains the model, not the device. Only an exact
+  GPU choice permits GPU use in Power saver. **Auto** clears that override
+  and any legacy Auto pin, restoring the lane's own device preference.
+  Switching modes restores each draft, including Vendor/Vulkan.
+- **Availability vs readiness.** You can select a registration before its
+  weights are cached; only downloaded models with confirmed device and
+  backend evidence qualify for activation. Refresh expired inventory before saving a
   new selection. With no eligible route, existing manual profiles leave chat
   unavailable, without falling through to an unrestricted picker. Choose a
   compatible model or use the download arrow on its row. Backend Settings distinguishes
@@ -47,12 +50,11 @@ is a separate isolated CPU pilot and still takes precedence.
   discovery. Keyword search stays available. If the previous request's end
   is uncertain, serving remains fenced; changing profiles cannot clear it.
   Conflicts leave the draft open without affecting running work.
-- **Save & install profile.** This provisioning action does not switch the running profile.
-  Restart to use those choices, or save a profile change in Backend Settings.
-  That Save applies the **full saved profile**, not just the latest edit.
-  For example, if Setup pins B while A is active, changing only the mode
-  and saving can switch to B after current work finishes, provided B is
-  eligible in the new mode.
+- **Save & install chat + Auto components.** This manual provisioning action
+  stages the pair for restart. It does not switch the running profile or
+  install a default over an explicit retrieval choice. Ordinary **Save**
+  applies the viewed profile after a live change. Edits limited to the
+  other profile or managed capacity do not interrupt running work.
   Database and dimension changes, the managed residency limit and agent
   prompt/budget changes still require restart. External server settings
   are not changed.
