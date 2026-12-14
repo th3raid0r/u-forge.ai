@@ -505,6 +505,23 @@ mod tests {
     use u_forge_core::{KnowledgeGraph, ObjectBuilder};
     use u_forge_graph_view::{build_snapshot, build_snapshot_incremental};
 
+    impl super::GraphCanvas {
+        pub(crate) fn start_test_drag(&mut self, id: super::ObjectId, position: Vec2) {
+            self.dragging_node = Some(id);
+            self.camera = Vec2::new(33., 44.);
+            self.zoom = 1.5;
+            let mut snap = self.snapshot.write();
+            let index = snap.id_to_idx[&id];
+            snap.move_node(index, position);
+        }
+
+        pub(crate) fn assert_test_drag(&self, expected: Option<super::ObjectId>) {
+            assert_eq!(self.dragging_node, expected);
+            assert_eq!(self.camera, Vec2::new(33., 44.));
+            assert_eq!(self.zoom, 1.5);
+        }
+    }
+
     #[test]
     fn snapshot_refresh_preserves_drag_position_and_cancels_deleted_drag() {
         let temp = TempDir::new().unwrap();
