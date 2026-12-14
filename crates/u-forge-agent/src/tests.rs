@@ -530,6 +530,63 @@ fn upsert_edge_preflight_reports_invalid_endpoint_pair() {
 }
 
 #[tokio::test]
+async fn offline_create_and_link_are_searchable_in_the_same_run() {
+    let (graph, _temp, guardian, _, _) = graph_with_edge_contract();
+    let queue = Arc::new(InferenceQueueBuilder::new().build());
+    let tools = super::stream::AgentTools::default();
+    let create = super::UpsertNodeTool::new(graph.clone(), queue.clone(), None)
+        .during_generation(tools.clone());
+    let link = super::UpsertEdgeTool::new(graph.clone(), queue, None).during_generation(tools);
+    let search = super::tools::FtsSearchTool::new(graph.clone());
+    let mut ctx = ToolContext::new();
+    let start = std::time::Instant::now();
+    let saved = create
+        .call(
+            &mut ctx,
+            json!({"object_type":"location","name":"Moonhaven"}),
+        )
+        .await
+        .unwrap();
+    let returned = start.elapsed();
+    let hits = search
+        .call(&mut ctx, json!({"query":"Moonhaven"}))
+        .await
+        .unwrap();
+    eprintln!(
+        "offline create: return {returned:?}, FTS {:?}",
+        start.elapsed()
+    );
+    let id = resolve_node(&graph, "Moonhaven").unwrap().to_string();
+    assert!(
+        saved.contains(&id) && hits.contains(&id),
+        "{saved} / {hits}"
+    );
+
+    let start = std::time::Instant::now();
+    let linked = link
+        .call(
+            &mut ctx,
+            json!({"source":"Guardian","target":"Moonhaven","edge_type":"protects"}),
+        )
+        .await
+        .unwrap();
+    let returned = start.elapsed();
+    let hits = search
+        .call(&mut ctx, json!({"query":"protects"}))
+        .await
+        .unwrap();
+    eprintln!(
+        "offline link: return {returned:?}, FTS {:?}",
+        start.elapsed()
+    );
+    assert!(linked.contains("Keyword search current"), "{linked}");
+    assert!(
+        hits.contains(&id) && hits.contains(&guardian.to_string()),
+        "{hits}"
+    );
+}
+
+#[tokio::test]
 async fn offline_tool_rename_refreshes_destination_and_relationship_before_return() {
     let (graph, _temp, guardian, sanctum, _) = graph_with_edge_contract();
     graph
