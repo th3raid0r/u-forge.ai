@@ -222,7 +222,7 @@ impl LemonadeRerankProvider {
                     } else {
                         None
                     };
-                    let post = session
+                    let (_, post) = session
                         .prepare(prepare_inference(
                             &provider.client,
                             &body,

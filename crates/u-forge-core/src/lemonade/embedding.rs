@@ -22,8 +22,8 @@ use super::embedding_identity::EmbeddingIdentity;
 use super::{
     ModelLoadOptions,
     client::{LemonadeConnection, LemonadeHttpClient},
-    retrieval::{RetrievalProfile, exchange, prepare_inference},
-    serving_admission::transport::OwnedTransport,
+    retrieval::{RetrievalProfile, RetrievalRegistration, exchange, prepare_inference},
+    serving_admission::{ServingAdmission, transport::OwnedTransport},
 };
 use crate::queue::{
     CancellationToken, InferenceError, InferenceResult, TimeoutClass, admission::EmbeddingOrigin,
@@ -188,7 +188,7 @@ impl LemonadeProvider {
             None
         };
         let body = serde_json::json!({"model":model, "input":["dimension probe"]});
-        let post = session
+        let (_, post) = session
             .prepare(prepare_inference(
                 &client,
                 &body,
@@ -252,9 +252,10 @@ impl LemonadeProvider {
         &self,
         session: &mut OwnedTransport<'_, T>,
         texts: &[String],
-        first: bool,
+        original: Option<&RetrievalRegistration>,
         expected: Option<&str>,
-    ) -> InferenceResult<Vec<Embedding>> {
+    ) -> InferenceResult<(Vec<Embedding>, RetrievalRegistration)> {
+        let first = original.is_none();
         // A changed live space is a hard failure. Only absence permits a
         // reload, and the replacement must prove the same space before POST.
         #[cfg(target_os = "linux")]
@@ -292,7 +293,7 @@ impl LemonadeProvider {
             None
         };
         let body = serde_json::json!({"model":self.model,"input":texts});
-        let post = session
+        let (registration, post) = session
             .prepare(prepare_inference(
                 &self.client,
                 &body,
@@ -301,6 +302,13 @@ impl LemonadeProvider {
                 expected,
             ))
             .await?;
+        // No-load providers have no activation expectation. Compare the fresh
+        // lookup with the batch's actual target before arming any singleton.
+        if original.is_some_and(|initial| initial != &registration) {
+            return Err(InferenceError::CapabilityUnavailable {
+                capability: "unchanged retrieval registration",
+            });
+        }
         if let Some(trace) = &self.trace {
             trace.0.lock().request_items.push(texts.len());
         }
@@ -335,7 +343,7 @@ impl LemonadeProvider {
                 capability: "unchanged registered embedding response model",
             });
         }
-        Ok(response.data)
+        Ok((response.data, registration))
     }
 
     pub(crate) async fn single(
@@ -371,70 +379,13 @@ impl LemonadeProvider {
                 texts.iter().map(String::len).sum(),
             )
         });
-        let mut provider = self.clone();
         let result = self
-            .client
-            .connection()
-            .serving_admission()
-            .run_embedding_sequence(origin, cancellation, move |session| {
-                Box::pin(async move {
-                    #[cfg(target_os = "linux")]
-                    let verified = provider.identity.is_some();
-                    #[cfg(not(target_os = "linux"))]
-                    let verified = false;
-                    let expected = if !verified && let Some(profile) = &mut provider.profile {
-                        Some(
-                            profile
-                                .activate(
-                                    session,
-                                    &provider.client,
-                                    &provider.model,
-                                    super::Capability::Embedding,
-                                )
-                                .await?,
-                        )
-                    } else {
-                        None
-                    };
-                    let data = provider
-                        .request(session, &texts, true, expected.as_deref())
-                        .await?;
-                    let vectors = if origin != EmbeddingOrigin::Bulk {
-                        vec![single_vector(data).map_err(InferenceError::provider)?]
-                    } else if let Some(vectors) = order_batch_response(data, texts.len()) {
-                        vectors
-                    } else {
-                        // Keep bulk ownership. Each singleton independently wins
-                        // its send permit and revalidates the attested process.
-                        tracing::debug!(
-                            count = texts.len(),
-                            "Malformed batch; sequential bulk fallback"
-                        );
-                        let mut vectors = Vec::with_capacity(texts.len());
-                        for text in &texts {
-                            let data = provider
-                                .request(
-                                    session,
-                                    std::slice::from_ref(text),
-                                    false,
-                                    expected.as_deref(),
-                                )
-                                .await?;
-                            vectors.push(single_vector(data).map_err(InferenceError::provider)?);
-                        }
-                        vectors
-                    };
-                    if vectors
-                        .iter()
-                        .any(|v| v.len() != provider.dimensions || !v.iter().all(|x| x.is_finite()))
-                    {
-                        return Err(InferenceError::provider(
-                            "incorrectly sized or non-finite embedding",
-                        ));
-                    }
-                    Ok(vectors)
-                })
-            })
+            .collect_vectors(
+                &self.client.connection().serving_admission(),
+                texts,
+                origin,
+                cancellation,
+            )
             .await;
         if let Some((trace, start, items, text_bytes)) = measurement {
             let end = Instant::now();
@@ -448,6 +399,95 @@ impl LemonadeProvider {
             });
         }
         result
+    }
+
+    async fn activate_profile<T: Send>(
+        &mut self,
+        session: &mut OwnedTransport<'_, T>,
+    ) -> InferenceResult<Option<String>> {
+        #[cfg(target_os = "linux")]
+        if self.identity.is_some() {
+            // request() checks the attested resident process instead.
+            return Ok(None);
+        }
+        let Some(profile) = &mut self.profile else {
+            return Ok(None);
+        };
+        profile
+            .activate(
+                session,
+                &self.client,
+                &self.model,
+                super::Capability::Embedding,
+            )
+            .await
+            .map(Some)
+    }
+
+    async fn collect_vectors(
+        &self,
+        serving: &ServingAdmission,
+        texts: Vec<String>,
+        origin: EmbeddingOrigin,
+        cancellation: &CancellationToken,
+    ) -> InferenceResult<Vec<Vec<f32>>> {
+        let mut provider = self.clone();
+        let ((data, registration), texts, expected) = serving
+            .run_embedding_sequence(origin, cancellation, move |session| {
+                Box::pin(async move {
+                    let expected = provider.activate_profile(session).await?;
+                    let response = provider
+                        .request(session, &texts, None, expected.as_deref())
+                        .await?;
+                    Ok((response, texts, expected))
+                })
+            })
+            .await?;
+
+        let vectors = if origin != EmbeddingOrigin::Bulk {
+            vec![single_vector(data).map_err(InferenceError::provider)?]
+        } else if let Some(vectors) = order_batch_response(data, texts.len()) {
+            vectors
+        } else {
+            tracing::debug!(
+                count = texts.len(),
+                "Malformed batch; sequential bulk fallback"
+            );
+            let mut vectors = Vec::with_capacity(texts.len());
+            for text in texts {
+                // The previous transport has settled and released its claim.
+                // Keep the original registration as a constraint, not proof of reuse.
+                let mut provider = self.clone();
+                let original = expected.clone();
+                let target = registration.clone();
+                let (data, _) = serving
+                    .run_embedding_sequence(EmbeddingOrigin::Bulk, cancellation, move |session| {
+                        Box::pin(async move {
+                            let current = provider.activate_profile(session).await?;
+                            if current != original {
+                                return Err(InferenceError::CapabilityUnavailable {
+                                    capability: "unchanged retrieval registration",
+                                });
+                            }
+                            provider
+                                .request(session, &[text], Some(&target), current.as_deref())
+                                .await
+                        })
+                    })
+                    .await?;
+                vectors.push(single_vector(data).map_err(InferenceError::provider)?);
+            }
+            vectors
+        };
+        if vectors
+            .iter()
+            .any(|v| v.len() != self.dimensions || !v.iter().all(|x| x.is_finite()))
+        {
+            return Err(InferenceError::provider(
+                "incorrectly sized or non-finite embedding",
+            ));
+        }
+        Ok(vectors)
     }
 }
 
@@ -543,12 +583,188 @@ mod tests {
         assert!(order_batch_response(vec![item(0, 10.0), item(2, 20.0)], 2).is_none());
     }
 
+    async fn next_embedding(
+        listener: &tokio::net::TcpListener,
+    ) -> (tokio::net::TcpStream, serde_json::Value) {
+        use crate::lemonade::model_fixture;
+        let socket = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            model_fixture::accept(listener, |path| {
+                model_fixture::direct(path, "llamacpp", "embeddings")
+            }),
+        )
+        .await
+        .expect("missing embedding request");
+        read_embedding(socket).await
+    }
+
+    async fn read_embedding(
+        socket: tokio::net::TcpStream,
+    ) -> (tokio::net::TcpStream, serde_json::Value) {
+        use serde_json::Value;
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+        let mut socket = BufReader::new(socket);
+        let mut line = String::new();
+        socket.read_line(&mut line).await.unwrap();
+        assert_eq!(line, "POST /v1/embeddings HTTP/1.1\r\n");
+        let mut content_length = None;
+        loop {
+            line.clear();
+            assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
+            if line == "\r\n" {
+                break;
+            }
+            if let Some((key, length)) = line.split_once(':')
+                && key.eq_ignore_ascii_case("content-length")
+            {
+                content_length = Some(length.trim().parse().unwrap());
+            }
+        }
+        let mut request = vec![0; content_length.unwrap()];
+        socket.read_exact(&mut request).await.unwrap();
+        let request: Value = serde_json::from_slice(&request).unwrap();
+        assert_eq!(request["model"], "mock");
+        (socket.into_inner(), request["input"].clone())
+    }
+
+    async fn bulk_fixture() -> (tokio::net::TcpListener, ServingAdmission, LemonadeProvider) {
+        use crate::queue::admission::FabricAdmission;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let connection = Arc::new(LemonadeConnection::external(&url).unwrap());
+        // Never install this intentionally unrecoverable fence on the shared owner.
+        let serving = ServingAdmission::fixture(&connection, FabricAdmission::default());
+        let provider = LemonadeProvider {
+            trace: None,
+            client: LemonadeHttpClient::from_connection(connection),
+            profile: None,
+            model: "mock".into(),
+            base_url: url,
+            dimensions: 1,
+            #[cfg(target_os = "linux")]
+            identity: None,
+        };
+        (listener, serving, provider)
+    }
+
+    #[tokio::test]
+    async fn no_load_fallback_rejects_alias_remap_before_second_singleton() {
+        use crate::lemonade::model_fixture::{accept, row};
+        use serde_json::{Value, json};
+        use tokio::io::AsyncWriteExt;
+
+        let (listener, serving, provider) = bulk_fixture().await;
+        let token = CancellationToken::new();
+        let batch = provider.collect_vectors(
+            &serving,
+            vec!["a".into(), "b".into()],
+            EmbeddingOrigin::Bulk,
+            &token,
+        );
+        let remap_read = std::cell::Cell::new(false);
+        let server = async {
+            for (target, expected) in [
+                ("X", json!(["a", "b"])),
+                ("X", json!(["a"])),
+                ("Y", json!(["b"])),
+            ] {
+                let socket = accept(&listener, |path| match path {
+                    "/v1/models/user.mock"
+                    | "/v1/models/extra.mock"
+                    | "/v1/models/builtin.mock" => Some(Value::Null),
+                    "/v1/models/mock" => Some(row("mock", "llamacpp", "embeddings", "weights")),
+                    "/internal/aliases" => Some(json!({"aliases":[{
+                        "alias":"mock", "target":target, "recipe":"llamacpp", "downloaded":true
+                    }]})),
+                    _ if path == format!("/v1/models/user.{target}") => {
+                        remap_read.set(target == "Y");
+                        Some(row(target, "llamacpp", "embeddings", "weights"))
+                    }
+                    _ => None,
+                })
+                .await;
+                let (mut socket, input) = read_embedding(socket).await;
+                assert_eq!(input, expected);
+                assert_eq!(target, "X", "second singleton POST after alias remap");
+                // One vector is malformed for the pair but valid for singleton one.
+                let body = json!({"object":"list","model":"mock","data":[
+                    {"object":"embedding","index":0,"embedding":[1.0]}
+                ],"usage":{"prompt_tokens":0,"total_tokens":0}})
+                .to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        };
+        tokio::select! {
+            result = batch => assert!(matches!(result, Err(InferenceError::CapabilityUnavailable {
+                capability: "unchanged retrieval registration",
+            })), "{result:?}"),
+            () = server => panic!("unexpected completion"),
+            () = tokio::time::sleep(std::time::Duration::from_secs(5)) => panic!("batch stalled"),
+        }
+        assert!(
+            remap_read.get(),
+            "batch stopped before resolving the new target"
+        );
+    }
+
+    #[tokio::test]
+    async fn truncated_fallback_fences_waiting_generation() {
+        use tokio::io::AsyncWriteExt;
+
+        let (listener, serving, provider) = bulk_fixture().await;
+        let token = CancellationToken::new();
+        let mut batch = Box::pin(provider.collect_vectors(
+            &serving,
+            vec!["a".into(), "b".into()],
+            EmbeddingOrigin::Bulk,
+            &token,
+        ));
+        assert!(futures::poll!(&mut batch).is_pending());
+        let (mut socket, input) = next_embedding(&listener).await;
+        assert_eq!(input, serde_json::json!(["a", "b"]));
+        let body = r#"{"object":"list","model":"mock","data":[],"usage":{"prompt_tokens":0,"total_tokens":0}}"#;
+        socket
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+
+        let (mut singleton, input) = tokio::select! {
+            request = next_embedding(&listener) => request,
+            result = &mut batch => panic!("batch ended before fallback: {result:?}"),
+        };
+        assert_eq!(input, serde_json::json!(["a"]));
+        let mut waiting = Box::pin(serving.owner().admit_generation(serving.claim(), &token));
+        assert!(futures::poll!(&mut waiting).is_pending());
+        singleton
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{")
+            .await
+            .unwrap();
+        drop(singleton);
+        assert!(matches!(batch.await, Err(InferenceError::FabricUncertain)));
+        assert!(matches!(
+            waiting.await,
+            Err(InferenceError::FabricUncertain)
+        ));
+        assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+    }
+
     #[tokio::test]
     async fn queued_bulk_preserves_http_batches_order_and_sequential_fallback() {
         use crate::lemonade::{BuiltProvider, Capability, ProviderSlot};
         use crate::queue::{CancellationToken, InferenceQueueBuilder};
-        use serde_json::{Value, json};
-        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        use serde_json::json;
+        use tokio::io::AsyncWriteExt;
 
         let _guard = crate::lemonade::serving_admission::SHARED_OWNER_TEST
             .lock()
@@ -572,33 +788,8 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let server = async {
             for (call, input) in expected.into_iter().enumerate() {
-                use crate::lemonade::model_fixture;
-                let socket = model_fixture::accept(&listener, |path| {
-                    model_fixture::direct(path, "llamacpp", "embeddings")
-                })
-                .await;
-                let mut socket = BufReader::new(socket);
-                let mut line = String::new();
-                socket.read_line(&mut line).await.unwrap();
-                assert_eq!(line, "POST /v1/embeddings HTTP/1.1\r\n");
-                let mut content_length = None;
-                loop {
-                    line.clear();
-                    assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
-                    if line == "\r\n" {
-                        break;
-                    }
-                    if let Some((key, length)) = line.split_once(':')
-                        && key.eq_ignore_ascii_case("content-length")
-                    {
-                        content_length = Some(length.trim().parse().unwrap());
-                    }
-                }
-                let mut request = vec![0; content_length.unwrap()];
-                socket.read_exact(&mut request).await.unwrap();
-                let request: Value = serde_json::from_slice(&request).unwrap();
-                assert_eq!(request["model"], "mock");
-                assert_eq!(request["input"], json!(input), "request {call}");
+                let (mut socket, actual) = next_embedding(&listener).await;
+                assert_eq!(actual, json!(input), "request {call}");
                 let data = input
                     .iter()
                     .enumerate()
@@ -618,7 +809,7 @@ mod tests {
                 let body = json!({"object": "list", "model": "mock", "data": data,
                     "usage": {"prompt_tokens": 0, "total_tokens": 0}});
                 let body = body.to_string();
-                socket.get_mut().write_all(format!(
+                socket.write_all(format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len(),
                 ).as_bytes()).await.unwrap();

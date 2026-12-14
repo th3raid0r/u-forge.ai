@@ -341,6 +341,14 @@ impl RetrievalProfile {
 #[error("Lemonade refused model activation before execution")]
 struct LoadRefused;
 
+/// A constraint across one batch and its singletons, never proof of residency.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct RetrievalRegistration {
+    wire: String,
+    recipe: String,
+    checkpoint: String,
+}
+
 /// Read-only preparation returns an unpolled POST for the wire arm. Derive
 /// both the endpoint and the checked name from this same request.
 pub(super) async fn prepare_inference<'a, U: serde::de::DeserializeOwned>(
@@ -349,7 +357,10 @@ pub(super) async fn prepare_inference<'a, U: serde::de::DeserializeOwned>(
     operation: Capability,
     profile: Option<&RetrievalProfile>,
     expected: Option<&str>,
-) -> InferenceResult<impl Future<Output = anyhow::Result<U>> + Send + 'a> {
+) -> InferenceResult<(
+    RetrievalRegistration,
+    impl Future<Output = anyhow::Result<U>> + Send + 'a,
+)> {
     let path = match operation {
         Capability::Embedding => "/embeddings",
         Capability::Reranking => "/rerank",
@@ -367,7 +378,14 @@ pub(super) async fn prepare_inference<'a, U: serde::de::DeserializeOwned>(
             capability: "unchanged retrieval registration",
         });
     }
-    Ok(async move { post_inference(client, path, body, &target.names.wire).await })
+    let registration = RetrievalRegistration {
+        wire: target.names.wire.clone(),
+        recipe: target.recipe,
+        checkpoint: target.checkpoint,
+    };
+    Ok((registration, async move {
+        post_inference(client, path, body, &target.names.wire).await
+    }))
 }
 
 /// ModelRoute::handle can return the same correlated load refusal before
@@ -672,7 +690,7 @@ mod tests {
                 Box::pin(async move {
                     if automatic {
                         let body = json!({"model":"rank"});
-                        let post = session
+                        let (_, post) = session
                             .prepare(prepare_inference::<Value>(
                                 &client,
                                 &body,
