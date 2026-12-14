@@ -56,6 +56,9 @@ fn migration_keeps_only_one_pair_across_two_saves_and_restart() {
         assert_eq!(profiles.power_saver.workload, WorkloadPlan::default());
         profiles.get_mut(legacy).workload.indexing = BackgroundIndexing::Responsive;
         let other = profiles.get_mut(profiles.active);
+        assert!(other.models.chat_lineup.ids().is_empty());
+        other.models.chat_lineup =
+            ChatLineup::try_from(vec!["offline".into(), "local".into()]).unwrap();
         other.workload.auto_chat = AutoChat::PreferReady;
         other.workload.search_admission = SearchAdmission::Immediate;
         assert!(other.chat.selection().is_none());
@@ -89,6 +92,7 @@ fn migration_keeps_only_one_pair_across_two_saves_and_restart() {
         assert_eq!(saved.workload.auto_chat, AutoChat::Recommended);
         assert_eq!(saved.workload.indexing, BackgroundIndexing::Responsive);
         assert_eq!(saved.workload.search_admission, SearchAdmission::Bounded);
+        assert!(saved.models.chat_lineup.ids().is_empty());
         assert_eq!(saved.chat.gpu.model, app.chat.gpu.model);
         assert_eq!(saved.chat.max_context_tokens, 8192);
         assert_eq!(saved.reranking.llamacpp_device, LlamaCppDevice::Disabled);

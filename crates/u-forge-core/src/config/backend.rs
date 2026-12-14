@@ -163,6 +163,38 @@ pub enum AutoChat {
     ReadyOnly,
 }
 
+/// Ordered local registration IDs. Inventory is deliberately not required to edit.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "Vec<String>")]
+pub struct ChatLineup(Vec<String>);
+
+impl ChatLineup {
+    pub const LIMIT: usize = 6;
+
+    pub fn ids(&self) -> &[String] {
+        &self.0
+    }
+}
+
+impl TryFrom<Vec<String>> for ChatLineup {
+    type Error = &'static str;
+
+    fn try_from(ids: Vec<String>) -> Result<Self, Self::Error> {
+        if ids.len() > Self::LIMIT {
+            return Err("Auto chat lineup is full");
+        }
+        for (i, id) in ids.iter().enumerate() {
+            if id.trim().is_empty() || id.trim() != id || id.contains(char::is_control) {
+                return Err("Expected a local model ID");
+            }
+            if ids[..i].contains(id) {
+                return Err("Duplicate Auto chat lineup entry");
+            }
+        }
+        Ok(Self(ids))
+    }
+}
+
 impl AutoChat {
     /// A device choice, legacy Auto pin or remote registration retains
     /// its own acquisition contract, regardless of the activity preset.
