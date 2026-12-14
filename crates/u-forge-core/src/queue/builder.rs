@@ -343,14 +343,6 @@ impl InferenceQueueBuilder {
     /// A staged lane contains only its explicitly activated, claim-aware
     /// adapter. Never mix generic workers into its FIFO.
     #[cfg(target_os = "linux")]
-    pub(crate) fn admitted_embedding_lane(
-        name: String,
-        provider: crate::lemonade::embedding::admitted::AdmittedEmbedding,
-    ) -> InferenceQueue {
-        Self::new().build_admitted_lane(name, provider)
-    }
-
-    #[cfg(target_os = "linux")]
     pub(crate) fn build_admitted_lane(
         self,
         name: String,

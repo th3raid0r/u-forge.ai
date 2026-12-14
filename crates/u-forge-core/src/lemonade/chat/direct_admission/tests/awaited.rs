@@ -49,7 +49,7 @@ impl GraphFixture {
             .upsert_chunk_embedding(&standard.embedding_space().unwrap(), chunk, &[1.0])
             .unwrap();
         let queue =
-            InferenceQueueBuilder::admitted_embedding_lane("standard".into(), standard.clone());
+            InferenceQueueBuilder::new().build_admitted_lane("standard".into(), standard.clone());
         Self {
             _dir: dir,
             graph,
