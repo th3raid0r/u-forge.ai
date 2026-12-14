@@ -51,6 +51,47 @@ pub enum JsonEntry {
     },
 }
 
+/// Write JSONL for data exchange, returning the node and edge counts.
+///
+/// Endpoints refer to the exported node IDs, not display names. These IDs
+/// are import-local aliases; this format does not preserve graph identity,
+/// schemas, edge weights or metadata.
+pub fn export_json_data(graph: &KnowledgeGraph, path: impl AsRef<Path>) -> Result<(usize, usize)> {
+    let objects = graph.get_all_objects()?;
+    let edges = graph.get_all_edges()?;
+    let counts = (objects.len(), edges.len());
+
+    let nodes = objects.into_iter().map(|object| {
+        let mut properties = match object.properties {
+            Value::Object(map) => map,
+            _ => Map::new(),
+        };
+        properties
+            .entry("name")
+            .or_insert(Value::String(object.name));
+        JsonEntry::Node {
+            id: object.id.to_string(),
+            node_type: object.object_type,
+            properties,
+        }
+    });
+    let relationships = edges.into_iter().map(|edge| JsonEntry::Edge {
+        from: edge.from.to_string(),
+        to: edge.to.to_string(),
+        edge_type: edge.edge_type.0,
+    });
+
+    let mut bytes = Vec::new();
+    for entry in nodes.chain(relationships) {
+        if !bytes.is_empty() {
+            bytes.push(b'\n');
+        }
+        serde_json::to_writer(&mut bytes, &entry)?;
+    }
+    fs::write(path, bytes)?;
+    Ok(counts)
+}
+
 #[derive(Debug)]
 pub struct IngestionStats {
     pub nodes_parsed: usize,
@@ -889,7 +930,7 @@ impl<'a> DataIngestion<'a> {
 
     /// Resolve a plain, UUID, or `object_type:name` reference to one candidate.
     ///
-    /// UUID references prefer source-ID aliases from this import, then graph IDs.
+    /// UUID references combine source-ID aliases from this import and graph IDs.
     /// Other references combine in-session and persisted exact-name candidates
     /// before attempting `object_type:name` qualification.
     fn resolve_node_id(
@@ -1644,9 +1685,7 @@ mod tests {
         assert!(diagnostics.contains("Missing Planet"));
     }
 
-    #[tokio::test]
-    async fn qualified_references_resolve_same_file_cross_type_collisions() {
-        let (_temp_dir, graph) = create_test_graph();
+    fn save_location_schema(graph: &KnowledgeGraph) {
         let mut schema = SchemaDefinition::new(
             "imported_schemas".to_string(),
             "1.0.0".to_string(),
@@ -1667,6 +1706,63 @@ mod tests {
                 .with_target_types(vec!["location".to_string()]),
         );
         graph.get_schema_manager().save_schema(&schema).unwrap();
+    }
+
+    #[tokio::test]
+    async fn exchange_preserves_direction_across_same_name_types() -> Result<()> {
+        let (temp, source) = create_test_graph();
+        let npc = source.add_object(ObjectMetadata::new("npc".into(), "Echo".into()))?;
+        let location = source.add_object(ObjectMetadata::new("location".into(), "Echo".into()))?;
+        source.connect_objects_weighted_str(npc, location, "located_in", 0.25)?;
+
+        let path = temp.path().join("exchange.jsonl");
+        assert_eq!(export_json_data(&source, &path)?, (2, 1));
+        let data = fs::read_to_string(&path)?;
+        let edge: Value = serde_json::from_str(data.lines().next_back().unwrap())?;
+        assert_eq!(
+            edge,
+            json!({
+                "entitytype": "edge", "from": npc, "to": location, "edgeType": "located_in"
+            })
+        );
+
+        let (_target_dir, target) = create_test_graph();
+        save_location_schema(&target);
+        let mut reader = DataIngestion::new(&target);
+        reader.import_json_data(path).await?;
+        assert!(reader.get_stats().diagnostics_path.is_none());
+        let edges = target.get_all_edges()?;
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0].from, target.find_by_name("npc", "Echo")?[0].id);
+        assert_eq!(edges[0].to, target.find_by_name("location", "Echo")?[0].id);
+        assert_eq!(edges[0].edge_type.as_str(), "located_in");
+        assert_eq!(edges[0].weight, 1.0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn exchange_uuids_do_not_prevent_same_type_name_collapse() -> Result<()> {
+        let (temp, source) = create_test_graph();
+        let first = source.add_object(ObjectMetadata::new("npc".into(), "Echo".into()))?;
+        let second = source.add_object(ObjectMetadata::new("npc".into(), "Echo".into()))?;
+        assert_ne!(first, second);
+        let path = temp.path().join("duplicates.jsonl");
+        assert_eq!(export_json_data(&source, &path)?, (2, 0));
+
+        let (_target_dir, target) = create_test_graph();
+        save_location_schema(&target);
+        let mut reader = DataIngestion::new(&target);
+        reader.import_json_data(path).await?;
+        assert_eq!(reader.get_stats().objects_created, 1);
+        assert_eq!(reader.get_stats().objects_reused, 1);
+        assert_eq!(target.find_by_name("npc", "Echo")?.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn qualified_references_resolve_same_file_cross_type_collisions() {
+        let (_temp_dir, graph) = create_test_graph();
+        save_location_schema(&graph);
 
         let jsonl = r#"{"entitytype":"node","id":"00000000-0000-0000-0000-000000000001","nodetype":"npc","properties":{"name":"Echo"}}
 {"entitytype":"node","id":"00000000-0000-0000-0000-000000000002","nodetype":"location","properties":{"name":"Echo"}}
