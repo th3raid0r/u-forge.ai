@@ -361,14 +361,18 @@ impl SearchPanel {
 
     #[cfg(test)]
     pub(crate) fn submit_test_query(
-        &mut self,
+        panel: &Entity<Self>,
         query: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut gpui::VisualTestContext,
     ) {
-        self.mode = SearchMode::Hybrid;
-        self.query_field(window, cx).set_value(query, window, cx);
-        self.do_search(cx);
+        // Routing fixtures can create the panel before mounting a window.
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.mode = SearchMode::Hybrid;
+                panel.query_field(window, cx).set_value(query, window, cx);
+                panel.do_search(cx);
+            });
+        });
     }
 
     #[cfg(test)]
