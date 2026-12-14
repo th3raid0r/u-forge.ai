@@ -34,10 +34,31 @@ struct SearchResult {
     node_id: ObjectId,
     name: String,
     object_type: String,
+    evidence: Option<String>,
+}
+
+// Prefer a matching field over the document header. A semantic-only match
+// can still identify its source even when no literal query term is present.
+fn evidence_excerpt(content: &str, query: &str) -> String {
+    let query = query.to_lowercase();
+    let terms: Vec<_> = query.split_whitespace().collect();
+    let line = content
+        .lines()
+        .max_by_key(|line| {
+            let lower = line.to_lowercase();
+            terms.iter().filter(|term| lower.contains(**term)).count()
+        })
+        .unwrap_or_default();
+    let mut chars = line.chars();
+    let mut excerpt: String = chars.by_ref().take(240).collect();
+    if chars.next().is_some() {
+        excerpt.push('…');
+    }
+    excerpt
 }
 
 struct CompletedSearch {
-    node_ids: Vec<ObjectId>,
+    matches: Vec<(ObjectId, Option<String>)>,
     outcomes: SearchStageOutcomes,
 }
 
@@ -471,10 +492,17 @@ impl SearchPanel {
                                 response.outcomes.fts = lexical.outcomes.fts;
                             }
                             Ok(CompletedSearch {
-                                node_ids: response
+                                matches: response
                                     .results
                                     .into_iter()
-                                    .map(|result| result.node.id)
+                                    .map(|result| {
+                                        let id = result.node.id;
+                                        let evidence = result.matched_chunks.first().map(|chunk| {
+                                            let excerpt = evidence_excerpt(&chunk.content, &query);
+                                            format!("{excerpt}\nNode: {id}\nChunk: {}",chunk.id)
+                                        });
+                                        (id, evidence)
+                                    })
                                     .collect(),
                                 outcomes: response.outcomes,
                             })
@@ -506,12 +534,13 @@ impl SearchPanel {
                         panel.stage_outcomes = Some(completed.outcomes);
                         // Resolve node names from the graph.
                         panel.results = completed
-                            .node_ids
-                            .iter()
-                            .filter_map(|id| {
-                                panel.graph.get_object(*id).ok().flatten().map(|meta| {
+                            .matches
+                            .into_iter()
+                            .filter_map(|(id,evidence)| {
+                                panel.graph.get_object(id).ok().flatten().map(|meta| {
                                     SearchResult {
-                                        node_id: *id,
+                                        node_id: id,
+                                        evidence,
                                         name: meta.name,
                                         object_type: meta.object_type,
                                     }
@@ -810,6 +839,9 @@ impl Render for SearchPanel {
                             .bg(gpui::rgb(type_color)),
                     )
                     .child(display_name)
+                    .when_some(result.evidence, |row, evidence| {
+                        row.tooltip(Tooltip::text(evidence))
+                    })
                     .into_any_element()
             },
         );
@@ -835,6 +867,19 @@ impl Render for SearchPanel {
 mod tests {
     use super::{degradation_detail, degradation_hint};
     use u_forge_core::{SearchStageOutcome, SearchStageOutcomes, SearchStageStatus};
+
+    #[test]
+    fn evidence_prefers_matching_paths_to_the_node_header() {
+        let doc = "Name: Oath\n/properties/conditions/0/when: Moonrise\n/relationships/guards/a/b: Oath guards Tower";
+        assert_eq!(
+            super::evidence_excerpt(doc, "moonrise"),
+            "/properties/conditions/0/when: Moonrise"
+        );
+        assert_eq!(
+            super::evidence_excerpt(doc, "Tower"),
+            "/relationships/guards/a/b: Oath guards Tower"
+        );
+    }
 
     fn outcome(status: SearchStageStatus, diagnostic: Option<&str>) -> SearchStageOutcome {
         SearchStageOutcome {
