@@ -198,6 +198,55 @@ fn name_only_save_preserves_exact_relationship(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn shifted_row_keeps_its_payload_and_new_row_gets_defaults_even_when_keys_are_reused(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempDir::new().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(temp.path()).unwrap());
+    let add = |name: &str| {
+        graph
+            .add_object(ObjectMetadata::new("Service".into(), name.into()))
+            .unwrap()
+    };
+    let (id, other) = (add("Store"), add("Cache"));
+    for (label, weight) in [("calls", 0.75), ("uses", 0.25)] {
+        graph
+            .connect_objects_weighted_str(id, other, label, weight)
+            .unwrap();
+    }
+    let (panel, cx) = open_panel(graph.clone(), id, cx);
+    panel.update(cx, |panel, cx| {
+        let rows = &panel.tabs[0].edited_edges;
+        let removed = rows[0].key().unwrap();
+        let retained = rows[1].key().unwrap();
+        let mut expected = panel.tabs[0].baseline.original().unwrap().edges()[&retained].clone();
+        expected.edge_type = removed.edge_type;
+
+        panel.remove_edge_row(0, cx);
+        panel.tabs[0].edited_edges[0].edge_type = expected.edge_type.as_str().into();
+        panel.add_edge_row(cx);
+        let tab = &mut panel.tabs[0];
+        tab.edited_edges[1].to = Some(other);
+        tab.edited_edges[1].edge_type = retained.edge_type.as_str().into();
+        tab.recompute_dirty();
+        // The set of keys is unchanged, but both rows now have different payloads.
+        assert!(tab.dirty);
+        let result = panel.save_active_tab(cx);
+        assert_eq!(result.saved_ids, [id], "{result:?}");
+        let saved = graph.get_relationships(id).unwrap();
+        assert_eq!(saved.len(), 2);
+        assert!(saved.contains(&expected));
+        let new = saved
+            .iter()
+            .find(|e| e.edge_type == retained.edge_type)
+            .unwrap();
+        assert_eq!(new.weight, 1.0);
+        assert!(new.metadata.is_empty());
+        assert!(!panel.tabs[0].dirty);
+    });
+}
+
+#[gpui::test]
 fn replacement_is_atomic_through_incomplete_invalid_and_storage_failures(cx: &mut TestAppContext) {
     let temp = TempDir::new().unwrap();
     let graph = Arc::new(KnowledgeGraph::new(temp.path()).unwrap());
