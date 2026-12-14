@@ -7,9 +7,37 @@ use u_forge_core::lemonade::{
     EmbeddedLemonade, LemonadeManagement, LemonadeServerCatalog, ManagementEventKind,
 };
 
-const WHISPER: &str = "whisper-v3-turbo-FLM";
+#[path = "../../src/test_helpers/speech.rs"]
+mod fixture;
+use fixture::Speech;
 
-pub async fn prepare(embedded: &EmbeddedLemonade) -> Result<&'static str> {
+pub const FIXTURES: [Speech; 3] = [Speech::Flm, Speech::Kokoro, Speech::Tiny];
+
+impl Speech {
+    // Libtest uses a substring filter. Only the owned suite opts in to prefetch.
+    pub fn selected(self, filter: &str) -> bool {
+        let names: &[&str] = match self {
+            Self::Flm => &[
+                "ai::transcription::tests::test_lemonade_transcribe_silence_wav_flm",
+                "ai::transcription::tests::test_lemonade_transcribe_error_on_empty_body",
+                "queue::dispatch::tests::test_queue_transcribe_via_provider_factory_flm",
+                "queue::dispatch::tests::test_queue_two_transcription_workers_compete",
+            ],
+            Self::Tiny => &[
+                "ai::transcription::tests::test_lemonade_transcribe_silence_wav_whispercpp",
+                "queue::dispatch::tests::test_queue_transcribe_via_provider_factory_whispercpp",
+            ],
+            Self::Kokoro => &[
+                "lemonade::tts::tests::test_tts_returns_audio_bytes",
+                "queue::dispatch::tests::test_queue_synthesize_via_provider_factory",
+            ],
+        };
+        names.iter().any(|name| name.contains(filter))
+    }
+}
+
+pub async fn prepare(embedded: &EmbeddedLemonade, fixture: Speech) -> Result<&'static str> {
+    let id = fixture.id();
     let discover = async || {
         LemonadeServerCatalog::discover_with_connection(embedded.connection())
             .await
@@ -25,66 +53,43 @@ pub async fn prepare(embedded: &EmbeddedLemonade) -> Result<&'static str> {
             if let Some(value) = env::var_os(key) {
                 ensure!(
                     matches!(value.to_str(), Some("0" | "false" | "")),
-                    "{WHISPER} missing; {key} prevents downloading. Use make test-ci for offline tests"
+                    "{id} missing; {key} prevents downloading. Use make test-ci for offline tests"
                 );
             }
         }
-        pull(&LemonadeManagement::new(embedded.connection())).await
+        pull(id, &LemonadeManagement::new(embedded.connection())).await
     };
-    tokio::time::timeout(Duration::from_secs(900), ensure_weights(discover, download))
-        .await
-        .context("FLM speech preparation timed out after 15 minutes; check Lemonade Downloads")?
-}
-
-fn inventory(catalog: &LemonadeServerCatalog) -> Result<Option<bool>> {
-    ensure!(
-        catalog.diagnostics.system_info.is_none(),
-        "cannot verify FLM backend: system-info unavailable"
-    );
-    if !catalog
-        .backends
-        .iter()
-        .any(|b| b.recipe == "flm" && b.lifecycle_state().is_ready())
-    {
-        eprintln!("SKIP FLM speech: no ready FLM backend");
-        return Ok(None);
-    }
-    let model = catalog
-        .models
-        .iter()
-        .find(|m| m.id == WHISPER)
-        .context("ready FLM backend missing required whisper-v3-turbo-FLM registration")?;
-    ensure!(
-        model.recipe == "flm" && model.supports_transcription(),
-        "{WHISPER} is not standalone FLM transcription"
-    );
-    eprintln!(
-        "FLM speech: ready=true, {WHISPER} downloaded={}, loaded={}",
-        model.downloaded,
-        catalog.is_model_loaded(WHISPER)
-    );
-    Ok(Some(model.downloaded))
+    tokio::time::timeout(
+        Duration::from_secs(900),
+        ensure_weights(fixture, discover, download),
+    )
+    .await
+    .with_context(|| {
+        format!("{id} preparation timed out after 15 minutes; check Lemonade Downloads")
+    })?
 }
 
 async fn ensure_weights(
+    fixture: Speech,
     discover: impl AsyncFn() -> Result<LemonadeServerCatalog>,
     pull: impl AsyncFnOnce() -> Result<()>,
 ) -> Result<&'static str> {
-    match inventory(&discover().await?)? {
+    let id = fixture.id();
+    match fixture.inventory(&discover().await?)? {
         None => return Ok("unsupported"),
         Some(true) => (),
         Some(false) => {
             pull().await?;
             ensure!(
-                inventory(&discover().await?)? == Some(true),
-                "{WHISPER} pull completed but fresh inventory did not confirm usable downloaded weights; check Lemonade Downloads"
+                fixture.inventory(&discover().await?)? == Some(true),
+                "{id} pull completed but fresh inventory did not confirm usable downloaded weights; check Lemonade Downloads"
             );
         }
     }
     Ok("require")
 }
 
-fn check_jobs(jobs: &Value) -> Result<()> {
+fn check_jobs(id: &str, jobs: &Value) -> Result<()> {
     let entries = jobs
         .as_array()
         .or_else(|| jobs["downloads"].as_array())
@@ -95,8 +100,8 @@ fn check_jobs(jobs: &Value) -> Result<()> {
         for key in ["id", "job_id", "download_id", "model_name", "model", "name"] {
             known |= job[key].is_string();
             ensure!(
-                job[key] != WHISPER,
-                "{WHISPER} job already exists; check Lemonade Downloads before retrying"
+                job[key] != id,
+                "{id} job already exists; check Lemonade Downloads before retrying"
             );
         }
         ensure!(known, "unrecognized Lemonade download job; check Downloads");
@@ -104,23 +109,23 @@ fn check_jobs(jobs: &Value) -> Result<()> {
     Ok(())
 }
 
-async fn pull(manager: &LemonadeManagement) -> Result<()> {
+async fn pull(id: &str, manager: &LemonadeManagement) -> Result<()> {
     check_jobs(
+        id,
         &manager
             .downloads()
             .await
             .map_err(|_| anyhow!("cannot check existing Lemonade downloads"))?,
     )?;
-    eprintln!("FLM speech: requesting managed {WHISPER} download");
+    eprintln!("speech: requesting managed {id} download");
     let mut events = manager
-        .pull_stream(WHISPER, None, None, None, false)
+        .pull_stream(id, None, None, None, false)
         .await
-        .map_err(|_| anyhow!("could not start {WHISPER} pull; check owned Lemonade Downloads"))?;
+        .map_err(|_| anyhow!("could not start {id} pull; check owned Lemonade Downloads"))?;
     let mut last = None;
     while let Some(event) = events.recv().await {
-        let event = event.map_err(|_| {
-            anyhow!("{WHISPER} progress stream interrupted; check Lemonade Downloads")
-        })?;
+        let event = event
+            .map_err(|_| anyhow!("{id} progress stream interrupted; check Lemonade Downloads"))?;
         match event.kind {
             ManagementEventKind::Complete => return Ok(()),
             ManagementEventKind::Failed => {
@@ -139,20 +144,20 @@ async fn pull(manager: &LemonadeManagement) -> Result<()> {
                 .into_iter()
                 .find(|reason| message.contains(reason))
                 .unwrap_or("backend reported failure");
-                bail!("{WHISPER} pull failed ({reason}); inspect the job in Lemonade Downloads")
+                bail!("{id} pull failed ({reason}); inspect the job in Lemonade Downloads")
             }
             ManagementEventKind::Progress => {
                 if let Some(percent) = event.progress_percent {
                     let percent = percent.clamp(0., 100.) as u8;
                     if last.is_none_or(|prev| percent >= prev + 5) {
-                        eprintln!("FLM speech: {WHISPER} {percent}%");
+                        eprintln!("speech: {id} {percent}%");
                         last = Some(percent);
                     }
                 }
             }
         }
     }
-    bail!("{WHISPER} download ended without completion; check Lemonade Downloads")
+    bail!("{id} download ended without completion; check Lemonade Downloads")
 }
 
 #[cfg(test)]
@@ -161,17 +166,23 @@ mod tests {
     use std::cell::Cell;
     use u_forge_core::lemonade::{CatalogModel, InstalledBackend};
 
-    fn catalog(downloaded: bool) -> LemonadeServerCatalog {
+    fn catalog(fixture: Speech, downloaded: bool) -> LemonadeServerCatalog {
+        let label = if fixture == Speech::Kokoro {
+            "tts"
+        } else {
+            "transcription"
+        };
         LemonadeServerCatalog {
             models: vec![CatalogModel {
-                id: WHISPER.into(),
-                recipe: "flm".into(),
-                labels: ["transcription".into()].into(),
+                id: fixture.id().into(),
+                recipe: fixture.recipe().into(),
+                labels: [label.into()].into(),
                 downloaded,
                 ..Default::default()
             }],
             backends: vec![InstalledBackend {
-                recipe: "flm".into(),
+                recipe: fixture.recipe().into(),
+                backend: if fixture == Speech::Flm { "npu" } else { "cpu" }.into(),
                 state: "installed".into(),
                 ..Default::default()
             }],
@@ -179,74 +190,96 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn cached_without_residency_never_pulls() {
-        assert_eq!(
-            ensure_weights(async || Ok(catalog(true)), async || panic!())
-                .await
-                .unwrap(),
-            "require"
-        );
+    #[test]
+    fn only_selected_live_tests_request_weights() {
+        let selected = |filter: &str| {
+            FIXTURES
+                .into_iter()
+                .filter(|f| f.selected(filter))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(selected(""), FIXTURES);
+        assert!(selected("graph::").is_empty());
+        assert!(selected("test_select_stt").is_empty());
+        assert_eq!(selected("test_tts_returns_audio_bytes"), [Speech::Kokoro]);
+        assert_eq!(selected("whispercpp"), [Speech::Tiny]);
+        assert_eq!(selected("two_transcription_workers"), [Speech::Flm]);
     }
 
     #[tokio::test]
-    async fn missing_pulls_once_then_requires_fresh_confirmation() {
-        let pulled = Cell::new(false);
-        assert_eq!(
-            ensure_weights(
-                async || Ok(catalog(pulled.get())),
-                async || {
-                    assert!(!pulled.replace(true));
-                    Ok(())
-                }
-            )
-            .await
-            .unwrap(),
-            "require"
-        );
-        assert!(
-            ensure_weights(async || Ok(catalog(false)), async || Ok(()))
-                .await
-                .is_err()
-        );
+    async fn cold_then_warm_without_residency_pulls_once() {
+        for fixture in FIXTURES {
+            let pulled = Cell::new(false);
+            for _ in 0..2 {
+                assert_eq!(
+                    ensure_weights(
+                        fixture,
+                        async || Ok(catalog(fixture, pulled.get())),
+                        async || {
+                            assert!(!pulled.replace(true));
+                            Ok(())
+                        }
+                    )
+                    .await
+                    .unwrap(),
+                    "require"
+                );
+            }
+            assert!(pulled.get());
+        }
     }
 
     #[tokio::test]
-    async fn failed_pull_is_fatal() {
-        assert!(
-            ensure_weights(async || Ok(catalog(false)), async || bail!("failed"))
-                .await
-                .is_err()
-        );
+    async fn failed_or_unconfirmed_pull_is_fatal() {
+        for f in FIXTURES {
+            assert!(
+                ensure_weights(f, async || Ok(catalog(f, false)), async || bail!("failed"))
+                    .await
+                    .is_err()
+            );
+            assert!(
+                ensure_weights(f, async || Ok(catalog(f, false)), async || Ok(()))
+                    .await
+                    .is_err()
+            );
+        }
     }
 
     #[tokio::test]
-    async fn unavailable_is_optional_but_failed_discovery_is_not() {
-        let mut c = catalog(false);
-        c.models.clear();
-        assert!(
-            ensure_weights(async || Ok(c.clone()), async || panic!())
-                .await
-                .is_err()
-        );
-        c = catalog(true);
-        c.backends.clear();
-        assert_eq!(
-            ensure_weights(async || Ok(c.clone()), async || panic!())
-                .await
-                .unwrap(),
-            "unsupported"
-        );
-        c.diagnostics.system_info = Some("failed".into());
-        assert!(inventory(&c).is_err());
+    async fn only_unavailable_backend_is_optional() {
+        for f in FIXTURES {
+            let mut c = catalog(f, true);
+            c.models[0].labels.insert("chat".into());
+            assert!(f.inventory(&c).is_err());
+            c.models.clear();
+            assert!(
+                ensure_weights(f, async || Ok(c.clone()), async || panic!())
+                    .await
+                    .is_err()
+            );
+            c.backends[0].state = "installable".into();
+            assert_eq!(
+                ensure_weights(f, async || Ok(c.clone()), async || panic!())
+                    .await
+                    .unwrap(),
+                "unsupported"
+            );
+            c.diagnostics.system_info = Some("failed".into());
+            assert!(f.inventory(&c).is_err());
+        }
     }
 
     #[test]
     fn existing_jobs_are_not_restarted() {
         use serde_json::json;
-        assert!(check_jobs(&json!({"jobs":[{"id":"other"}]})).is_ok());
-        assert!(check_jobs(&json!({"downloads":[{"model_name":WHISPER,"running":true}]})).is_err());
-        assert!(check_jobs(&json!([{"id":WHISPER,"status":"error"}])).is_err());
-        assert!(check_jobs(&json!({})).is_err());
+        for f in FIXTURES {
+            let id = f.id();
+            assert!(check_jobs(id, &json!({"jobs":[{"id":"other"}]})).is_ok());
+            assert!(
+                check_jobs(id, &json!({"downloads":[{"model_name":id,"running":true}]})).is_err()
+            );
+            assert!(check_jobs(id, &json!([{"id":id,"status":"error"}])).is_err());
+            assert!(check_jobs(id, &json!({})).is_err());
+        }
     }
 }

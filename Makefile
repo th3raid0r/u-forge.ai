@@ -110,16 +110,17 @@ check:
 	$(call run_silent,u-forge-graph-view benchmark check,$(CARGO) check -p u-forge-graph-view --benches)
 	$(call run_silent,workspace clippy check,$(CARGO) clippy $(CARGO_CLIPPY_FLAGS))
 
+test: override export UFORGE_SPEECH_TEST_FILTER := $(if $(filter command line,$(origin TEST_FILTER)),$(value TEST_FILTER))
 test:
 	$(call run_silent,workspace test build,env -u UFORGE_SKIP_EMBEDDED_LEMONADE -u UFORGE_LEMOND_PATH UFORGE_REQUIRE_EMBEDDED_LEMONADE=1 $(CARGO) test --workspace --no-run)
-	@env -u UFORGE_LEMOND_PATH $(CARGO) run --quiet -p u-forge-core --example with_embedded_lemonade -- --prepare-flm $(MAKE) --no-print-directory _test-with-embedded-lemonade
+	@env -u UFORGE_LEMOND_PATH $(CARGO) run --quiet -p u-forge-core --example with_embedded_lemonade -- --prepare-speech $(MAKE) --no-print-directory _test-with-embedded-lemonade
 
 test-ci:
 	$(call run_tests,workspace,$(CI_OFFLINE_ENV) $(CARGO) test --workspace -- --test-threads=$(TEST_THREADS) $(CI_LEMONADE_TEST_FILTERS))
 
 .PHONY: test-flm-preparation
 test-flm-preparation:
-	$(call run_tests,offline FLM preparation,$(CI_OFFLINE_ENV) $(CARGO) test --locked --offline -p u-forge-core --example with_embedded_lemonade)
+	$(call run_tests,offline speech preparation,$(CI_OFFLINE_ENV) $(CARGO) test --locked --offline -p u-forge-core --example with_embedded_lemonade)
 	$(call run_tests,offline speech selection,$(CI_OFFLINE_ENV) $(CARGO) test --locked --offline -p u-forge-core --lib -- lemonade::selector::tests::test_select_stt lemonade::topology::tests)
 	$(call run_silent,owned runner lint,$(CI_OFFLINE_ENV) $(CARGO) clippy --locked --offline -p u-forge-core --example with_embedded_lemonade -- -D warnings)
 
@@ -148,7 +149,7 @@ check-lemonade-routes:
 
 _test-with-embedded-lemonade:
 	@test "$${UFORGE_INTEGRATION_TESTS:-}" = require || { printf '%s\n' 'internal test target requires the embedded Lemonade runner' >&2; exit 2; }
-	$(call run_tests,workspace,$(CARGO) test --workspace -- --test-threads=$(TEST_THREADS))
+	$(call run_tests,workspace,$(CARGO) test --workspace -- --test-threads=$(TEST_THREADS) $${UFORGE_SPEECH_TEST_FILTER:+-- "$${UFORGE_SPEECH_TEST_FILTER}"})
 
 fmt:
 	$(call run_silent,workspace format,$(CARGO) fmt --all)

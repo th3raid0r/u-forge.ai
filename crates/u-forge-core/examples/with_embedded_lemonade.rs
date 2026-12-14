@@ -25,7 +25,7 @@ async fn main() {
 
 async fn run() -> Result<i32> {
     let mut arguments = env::args_os().skip(1).peekable();
-    let prepare_flm = arguments.next_if(|arg| arg == "--prepare-flm").is_some();
+    let prepare_speech = arguments.next_if(|arg| arg == "--prepare-speech").is_some();
     let program = arguments
         .next()
         .ok_or_else(|| anyhow!("usage: with_embedded_lemonade <command> [arguments...]"))?;
@@ -41,10 +41,18 @@ async fn run() -> Result<i32> {
     );
 
     let mut command = tokio::process::Command::new(&program);
-    command.env_remove("UFORGE_TEST_FLM_SPEECH");
-    if prepare_flm {
+    let filter = env::var("UFORGE_SPEECH_TEST_FILTER").unwrap_or_default();
+    for fixture in speech::FIXTURES {
+        command.env_remove(fixture.policy_key());
+        if !prepare_speech {
+            continue;
+        }
+        if !fixture.selected(&filter) {
+            command.env(fixture.policy_key(), "filtered");
+            continue;
+        }
         let preparation = tokio::select! {
-            result = speech::prepare(&embedded) => result,
+            result = speech::prepare(&embedded, fixture) => result,
             signal = shutdown_signal() => {
                 embedded.shutdown().await;
                 return signal;
@@ -52,7 +60,7 @@ async fn run() -> Result<i32> {
         };
         match preparation {
             Ok(policy) => {
-                command.env("UFORGE_TEST_FLM_SPEECH", policy);
+                command.env(fixture.policy_key(), policy);
             }
             Err(error) => {
                 embedded.shutdown().await;
