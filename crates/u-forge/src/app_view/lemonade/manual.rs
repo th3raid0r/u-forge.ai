@@ -1,11 +1,41 @@
 //! A cache request has no profile, device edit, activation or save path.
 use super::*;
-use crate::setup_panel::{CacheRequested, CacheTarget};
+use crate::setup_panel::{CacheRequested, CacheTarget, SetupChatTarget};
 use anyhow::{Result, ensure};
+use u_forge_core::lemonade::SetupComponentState;
 async fn cache_exact(session: &mut SetupSession, request: &CacheRequested) -> Result<()> {
     match &request.target {
         CacheTarget::Chat(model) => {
             session.cache_chat(model, request.retry, |_| Ok(())).await?;
+        }
+        CacheTarget::Registration(target, labels) => {
+            session
+                .cache_registration(
+                    target,
+                    request.retry,
+                    |_| Ok(()),
+                    |catalog| {
+                        ensure!(
+                            SetupChatTarget::capture(catalog, &target.id)? == *target,
+                            "Registration changed. Recheck models."
+                        );
+                        let model = catalog
+                            .models
+                            .iter()
+                            .find(|m| m.id == target.id)
+                            .ok_or_else(|| anyhow::anyhow!("Missing model"))?;
+                        ensure!(
+                            &model.labels == labels,
+                            "Model capability changed. Recheck models."
+                        );
+                        Ok(if model.downloaded {
+                            SetupComponentState::Ready
+                        } else {
+                            SetupComponentState::NeedsDownload
+                        })
+                    },
+                )
+                .await?;
         }
         CacheTarget::Component(component, observed) => {
             let verify = |catalog: &LemonadeServerCatalog| -> Result<()> {

@@ -18,7 +18,9 @@ fn click(cx: &mut VisualTestContext, id: &'static str) {
 }
 
 #[gpui::test]
-fn graph_only_settings_offer_no_model_and_auto_explicitly_clears_only_gpu(cx: &mut TestAppContext) {
+fn graph_only_settings_offer_no_model_and_auto_clears_active_and_legacy_override(
+    cx: &mut TestAppContext,
+) {
     cx.update(UiTheme::init);
     let (settings, cx) = cx.add_window_view(|_, cx| {
         let mut config = AppConfig::default();
@@ -33,12 +35,11 @@ fn graph_only_settings_offer_no_model_and_auto_explicitly_clears_only_gpu(cx: &m
         assert!(cx.debug_bounds(id).is_none());
     }
     click(cx, "chat-auto");
-    settings.read_with(cx, |view, cx| {
+    settings.read_with(cx, |view, _| {
         assert!(view.is_dirty());
         assert_eq!(view.draft.chat.preferred_device, ChatDevice::Auto);
         assert!(view.draft.chat.gpu.model.is_none());
-        assert!(view.gpu_model.read(cx).content.is_empty());
-        assert_eq!(view.draft.chat.cpu.model.as_deref(), Some("keep"));
+        assert!(view.draft.chat.cpu.model.is_none());
         assert_eq!(view.chooser.saved.gpu.model.as_deref(), Some("old"));
     });
 }
@@ -329,10 +330,13 @@ fn preview_apply_and_save_reopen_the_exact_preference(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("chat-exact").is_none());
     assert!(!settings.read_with(cx, |s, _| s.is_dirty()));
     click(cx, "chat-model-0");
-    settings.read_with(cx, |view, cx| {
+    settings.read_with(cx, |view, _| {
         assert!(view.is_dirty());
         assert_eq!(view.draft.chat.preferred_device, ChatDevice::Cpu);
-        assert_eq!(view.cpu_model.read(cx).content, "Gemma-4-E4B-it-GGUF");
+        assert_eq!(
+            view.draft.chat.cpu.model.as_deref(),
+            Some("Gemma-4-E4B-it-GGUF")
+        );
         assert_eq!(view.chooser.saved.cpu.model.as_deref(), Some("previous"));
     });
     assert_eq!(
@@ -410,7 +414,13 @@ fn recovered_inventory_uses_first_startup_policy_for_preview_and_save(cx: &mut T
             GpuRuntimePreference::Vendor
         );
         let mut startup = view.draft.clone();
-        assert!(startup.initialize_hardware_profile(catalog));
+        // #229 never reseeds a projected pair. A fresh flat launch would initialize.
+        assert!(
+            AppConfig::load(&path)
+                .unwrap()
+                .initialize_hardware_profile(catalog)
+        );
+        assert!(!startup.initialize_hardware_profile(catalog));
         assert_eq!(
             startup.models.default_gpu_runtime,
             GpuRuntimePreference::Vendor
@@ -533,9 +543,10 @@ fn workspace_tabs_share_one_draft_without_cross_saving_or_provisioning(cx: &mut 
     assert_eq!(server.request_count("/v1/downloads/control"), 0);
     assert!(cx.debug_bounds("backend-service").is_some());
     assert!(cx.debug_bounds("backend-setup").is_none());
-    click(cx, "chat-device");
+    assert!(cx.debug_bounds("chat-device").is_none());
+    click(cx, "chat-model-0");
     assert!(settings.read_with(cx, |s, _| s.is_dirty()
-        && s.draft.chat.preferred_device == ChatDevice::Gpu));
+        && s.draft.chat.preferred_device == ChatDevice::Cpu));
     cx.update(|window, cx| app.update(cx, |app, cx| app.request_close_settings(window, cx)));
     let modal = app.read_with(cx, |app, _| app.confirmation.clone().unwrap());
     modal.update(cx, |_, cx| {

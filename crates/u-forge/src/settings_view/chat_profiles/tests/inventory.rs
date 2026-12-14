@@ -390,3 +390,200 @@ fn inline_inventory_rechecks_the_exact_registration_before_showing_a_check(
         Some("B".into())
     );
 }
+
+#[gpui::test]
+fn edit_both_profiles_save_once_reopen_and_change_only_inactive(cx: &mut TestAppContext) {
+    use u_forge_core::config::ExecutionTarget;
+    use u_forge_core::lemonade::LemonadeOwnership;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    let before = "[lemonade]\nhardware_profile_initialized=true\n[chat.cpu]\ntemperature=0.4\n[embedding]\nhigh_quality_embedding=false\n[embedding.standard]\nnpu_enabled=false\nllamacpp_device='disabled'\n[reranking]\nllamacpp_device='disabled'\n";
+    std::fs::write(&path, before).unwrap();
+    let server = cpu_gpu_server();
+    server.respond("/v1/models", Some(json!({"data":[
+        {"id":"Chat-GGUF","recipe":"llamacpp","labels":["chat"],"checkpoint":"same","downloaded":true},
+        {"id":"Pending","recipe":"llamacpp","labels":["chat"],"checkpoint":"pending","downloaded":false},
+        {"id":"Rank","recipe":"llamacpp","labels":["reranking"],"checkpoint":"rank","downloaded":false}
+    ]})));
+    let (app, settings, cx) = open_with_connection(
+        cx,
+        server.connection_with_ownership(LemonadeOwnership::Embedded),
+        &path,
+    );
+    let requests = server.request_count("/v1/models?show_all=true");
+    let initial = settings.read_with(cx, |s, _| s.draft.backend_profiles());
+    press(cx, "chat-model-1"); // CPU on the same GGUF
+    press(cx, "settings-expert");
+    press(cx, "settings-cpu-temp-plus");
+    press(cx, "settings-standard-npu");
+    press(cx, "policy-saver");
+    press(cx, "select-Pending");
+    press(cx, "select-Gpu-Pending");
+    assert!(cx.debug_bounds("chat-power-warning").is_some());
+    press(cx, "select-Reranking-Gpu-Rank");
+    assert!(cx.debug_bounds("Reranking-power-warning").is_some());
+    press(cx, "policy-performance");
+    let draft = settings.read_with(cx, |s, _| s.draft.backend_profiles());
+    assert_eq!(draft.active, Performance);
+    assert_eq!(
+        draft.performance.chat.selection().unwrap().target,
+        ExecutionTarget::Cpu
+    );
+    assert_eq!(draft.performance.chat.cpu.temperature, Some(0.5));
+    assert_ne!(
+        draft.performance.embedding.standard.npu_enabled,
+        initial.performance.embedding.standard.npu_enabled
+    );
+    assert_eq!(draft.power_saver.embedding, initial.power_saver.embedding);
+    assert_eq!(
+        draft.power_saver.chat.cpu.temperature,
+        initial.power_saver.chat.cpu.temperature
+    );
+    assert_eq!(
+        draft.power_saver.chat.selection().unwrap().target,
+        ExecutionTarget::Gpu
+    );
+    assert_eq!(
+        draft
+            .power_saver
+            .selections
+            .reranking
+            .as_ref()
+            .unwrap()
+            .target,
+        ExecutionTarget::Gpu
+    );
+    assert!(draft.performance.selections.reranking.is_none());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    assert_eq!(server.request_count("/v1/models?show_all=true"), requests);
+    assert!(server.pulls().is_empty());
+    click(cx, "settings-save");
+    assert_eq!(AppConfig::load(&path).unwrap().backend_profiles(), draft);
+    assert!(server.pulls().is_empty());
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.request_close_settings(window, cx);
+            app.world_setup = None;
+            app.open_backend_settings(window, cx);
+        })
+    });
+    cx.run_until_parked();
+    let reopened = app.read_with(cx, |app, _| app.settings_view.clone().unwrap());
+    assert_eq!(
+        reopened.read_with(cx, |s, _| s.draft.backend_profiles()),
+        draft
+    );
+    let reads = server.request_count("/v1/models?show_all=true");
+    press(cx, "policy-saver");
+    assert!(cx.debug_bounds("chat-power-warning").is_some());
+    press(cx, "chat-auto");
+    press(cx, "Reranking-auto");
+    press(cx, "policy-performance");
+    click(cx, "settings-save");
+    let saved = AppConfig::load(&path).unwrap().backend_profiles();
+    assert_eq!(saved.performance, draft.performance);
+    assert_eq!(saved.power_saver.chat.selection(), None);
+    assert_eq!(saved.power_saver.selections.reranking, None);
+    assert_eq!(server.request_count("/v1/models?show_all=true"), reads);
+    assert!(server.pulls().is_empty());
+}
+
+#[gpui::test]
+fn saver_gufo_requires_xdna_and_changed_inactive_row_blocks_save(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    let before = "[lemonade]\nhardware_profile_initialized=true\n";
+    std::fs::write(&path, before).unwrap();
+    let server = FakeLemonade::configured();
+    server.respond("/v1/models",Some(json!({"data":[{"id":"Gufo","recipe":"gufo","labels":["chat"],"checkpoint":"gufo","downloaded":false}]})));
+    let inventory = |available| {
+        server.respond("/v1/system-info",Some(json!({
+        "devices":{"cpu":{"available":true},"amd_gpu":[{"available":true,"family":"gfx1151"}],"amd_npu":{"available":available,"family":"XDNA2"}},
+        "recipes":{"gufo":{"backends":{"rocm":{"state":"installed","devices":["amd_gpu"]}}}}
+    })))
+    };
+    inventory(true);
+    let (_, settings, cx) = open_existing(cx, &server, &path);
+    press(cx, "policy-saver");
+    press(cx, "select-Gpu-Gufo");
+    assert!(cx.debug_bounds("chat-power-warning").is_some());
+    inventory(false);
+    press(cx, "refresh-chat-profiles");
+    assert!(cx.debug_bounds("select-Gpu-Gufo").is_none());
+    assert!(cx.debug_bounds("chat-missing").is_some());
+    press(cx, "policy-performance");
+    click(cx, "settings-save");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    assert!(settings.read_with(cx, |s, _| {
+        s.is_dirty()
+            && s.draft
+                .backend_profiles()
+                .power_saver
+                .chat
+                .selection()
+                .is_some()
+    }));
+    inventory(true);
+    press(cx, "refresh-chat-profiles");
+    click(cx, "settings-save");
+    let saved = AppConfig::load(&path).unwrap();
+    assert_eq!(
+        saved
+            .backend_profiles()
+            .power_saver
+            .chat
+            .selection()
+            .unwrap()
+            .model,
+        "Gufo"
+    );
+    assert!(server.pulls().is_empty());
+}
+
+#[gpui::test]
+fn offline_saved_override_survives_conflict_discard_and_reopen(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    std::fs::write(&path,"[lemonade]\nhardware_profile_initialized=true\n[chat]\npreferred_device='cpu'\n[chat.cpu]\nmodel='Missing'\n").unwrap();
+    let server = FakeLemonade::configured();
+    let original = AppConfig::load(&path).unwrap();
+    let mut external = original.backend_profiles();
+    external.power_saver.chat.response_reserve += 1;
+    {
+        let (app, settings, cx) = open_existing(cx, &server, &path);
+        app.update(cx, |app, _| app.state.lemonade_catalog = None);
+        settings.update(cx, |view, cx| view.set_chat_catalog(None, cx));
+        assert!(cx.debug_bounds("chat-missing").is_some());
+        press(cx, "settings-standard-npu");
+        press(cx, "policy-saver");
+        press(cx, "settings-rerank");
+        let edited = settings.read_with(cx, |s, _| s.draft.backend_profiles());
+        let outside = original.persist_backend_profiles(&external).unwrap();
+        click(cx, "settings-save");
+        assert!(settings.read_with(cx, |s, _| s.is_dirty()
+            && s.status.as_deref().unwrap().contains("changed on disk")));
+        assert_eq!(
+            settings.read_with(cx, |s, _| s.draft.backend_profiles()),
+            edited
+        );
+        settings.update(cx, |s, cx| s.discard(&original, cx));
+        assert_eq!(
+            settings.read_with(cx, |s, _| s.draft.backend_profiles()),
+            original.backend_profiles()
+        );
+        assert!(cx.debug_bounds("chat-missing").is_some());
+        assert_eq!(
+            AppConfig::load(&path).unwrap().backend_profiles(),
+            outside.backend_profiles()
+        );
+    }
+    let (app, reopened, cx) = open_existing(cx, &server, &path);
+    app.update(cx, |app, _| app.state.lemonade_catalog = None);
+    reopened.update(cx, |s, cx| s.set_chat_catalog(None, cx));
+    press(cx, "policy-saver");
+    click(cx, "settings-save");
+    let pair = AppConfig::load(&path).unwrap().backend_profiles();
+    assert_eq!(pair.active, PowerSaver);
+    assert_eq!(pair.performance.chat.selection().unwrap().model, "Missing");
+    assert_eq!(pair.power_saver, external.power_saver);
+}

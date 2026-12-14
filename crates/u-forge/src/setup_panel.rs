@@ -99,13 +99,14 @@ pub(crate) struct SetupRecheck;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CacheTarget {
     Chat(SetupChatTarget),
+    Registration(SetupChatTarget, std::collections::HashSet<String>),
     Component(SetupComponent, Option<SetupChatTarget>),
 }
 
 impl CacheTarget {
     pub(crate) fn name(&self) -> &str {
         match self {
-            Self::Chat(model) => &model.id,
+            Self::Chat(model) | Self::Registration(model, _) => &model.id,
             Self::Component(component, _) => component.pull_spec().model_name,
         }
     }
@@ -387,17 +388,26 @@ pub(crate) fn chat_backend_preference(
     recipe: &str,
     device: &ChatDevice,
 ) -> Vec<String> {
+    let exact_gpu = config
+        .backend_profiles()
+        .get(config.chat.mode())
+        .chat
+        .selection()
+        .is_some_and(|choice| choice.target == u_forge_core::config::ExecutionTarget::Gpu);
+    let defer_gpu = config.chat.mode().defers_gpu() && !exact_gpu;
     match recipe {
         "flm" => vec!["npu".into()],
-        "llamacpp" if device == &ChatDevice::Cpu || config.chat.mode().defers_gpu() => {
+        "llamacpp" if device == &ChatDevice::Cpu || defer_gpu => {
             vec!["cpu".into()]
         }
-        _ if config.chat.mode().defers_gpu() => Vec::new(),
+        _ if defer_gpu => Vec::new(),
         "gufo" => vec!["rocm".into()],
         "loom" => vec!["hrx".into()],
         "llamacpp" => {
             let mut preference = config.models.gpu_backend_preference(catalog);
-            preference.push("cpu".into());
+            if !exact_gpu {
+                preference.push("cpu".into());
+            }
             preference
         }
         _ => Vec::new(),
@@ -428,6 +438,41 @@ pub(crate) fn manual_setup_backend(
             && entry.checkpoint.trim().is_empty()),
         "No checkpoint was reported for this download. Recheck before saving Setup."
     );
+    if let Some(exact) = config.backend_profiles().get(mode).chat.selection() {
+        use u_forge_core::{
+            config::ExecutionTarget, lemonade::Capability, routing_policy::RouteClass,
+        };
+        anyhow::ensure!(
+            exact.model == model,
+            "Selected chat registration changed. Recheck Setup."
+        );
+        let registration = SetupChatTarget::capture(catalog, model)?;
+        registration.validate(catalog)?;
+        let class = match exact.target {
+            ExecutionTarget::Gpu if registration.recipe == "gufo" => RouteClass::GpuWithXdna,
+            ExecutionTarget::Gpu => RouteClass::Gpu,
+            ExecutionTarget::Cpu => RouteClass::Cpu,
+            ExecutionTarget::Npu => RouteClass::Npu,
+        };
+        let backend = chat_backend_preference(
+            catalog,
+            config,
+            &registration.recipe,
+            &chat.preferred_device,
+        )
+        .into_iter()
+        .find(|backend| {
+            catalog
+                .topology()
+                .assess(model, Capability::TextGeneration, backend)
+                .can_provision(class)
+        });
+        anyhow::ensure!(
+            backend.is_some(),
+            "Selected chat target is unavailable. Recheck Setup."
+        );
+        return Ok(backend);
+    }
     let profiles = ChatProfiles::from_catalog(catalog, config);
     if let Some(profile) = profiles
         .resolve(mode, chat)
@@ -1420,9 +1465,17 @@ mod tests {
         panel.choose_model(0);
         let request = panel.setup_request().unwrap();
         assert_eq!(request.chat_pin.as_deref(), Some("Gemma-4-E4B-it-GGUF"));
-        panel.cycle_device(); // Explicit GPU is not permission to bypass Saver.
-        assert!(panel.setup_request().unwrap_err().contains("excludes"));
-        assert!(!panel.is_complete());
+        panel.cycle_device(); // Model plus GPU is explicit, unlike the legacy Auto pin.
+        let request = panel.setup_request().unwrap();
+        assert_eq!(
+            manual_setup_backend(&panel.config, &catalog, &request.chat_model.id)
+                .unwrap()
+                .as_deref(),
+            Some("cuda")
+        );
+        let mut missing = catalog.clone();
+        missing.backends.retain(|b| b.backend != "cuda");
+        assert!(manual_setup_backend(&panel.config, &missing, &request.chat_model.id).is_err());
     }
 
     #[test]
