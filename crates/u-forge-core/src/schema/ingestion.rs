@@ -300,7 +300,7 @@ impl SchemaIngestion {
                 .ok_or_else(|| anyhow::anyhow!("{property_path}.relationship must be an object"))?;
             Self::reject_unknown_keys(
                 relationship_obj,
-                &["edgeType", "targetType", "description"],
+                &["edgeType", "targetType", "description", "idField"],
                 &format!("{property_path}.relationship"),
             )?;
             let edge_type = relationship_obj
@@ -339,6 +339,38 @@ impl SchemaIngestion {
                 relationship_def = relationship_def.with_target_type(target_type.to_string());
             }
 
+            if let Some(binding) = relationship_obj.get("idField") {
+                let binding = binding.as_object().ok_or_else(|| {
+                    anyhow::anyhow!("{property_path}.relationship.idField must be an object")
+                })?;
+                Self::reject_unknown_keys(
+                    binding,
+                    &["inverseLabel", "cardinality"],
+                    property_path,
+                )?;
+                if required
+                    || property_schema.property_type != PropertyType::String
+                    || relationship_def.target_type.is_none()
+                {
+                    bail!("{property_path}: idField requires an optional string and targetType");
+                }
+                relationship_def.inverse_label = Some(
+                    binding
+                        .get("inverseLabel")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .ok_or_else(|| {
+                            anyhow::anyhow!("{property_path}: idField requires inverseLabel")
+                        })?
+                        .into(),
+                );
+                relationship_def.cardinality =
+                    match binding.get("cardinality").and_then(Value::as_str) {
+                        Some("one") => Cardinality::ManyToOne,
+                        Some("many") => Cardinality::ManyToMany,
+                        _ => bail!("{property_path}: idField cardinality must be one or many"),
+                    };
+            }
             property_schema = property_schema.with_relationship(relationship_def);
         }
 

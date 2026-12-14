@@ -13,5 +13,5 @@ pub use definition::{
 };
 pub use ingestion::SchemaIngestion;
 pub use manager::{SchemaManager, SchemaStats};
-pub use ontology::{EffectiveOntology, Selected};
+pub use ontology::{EffectiveOntology, IdField, Selected};
 pub use validation::PropertyIssue;

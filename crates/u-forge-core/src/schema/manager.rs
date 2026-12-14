@@ -204,7 +204,7 @@ impl SchemaManager {
 
         let edge_schema = selected.definition;
         for (property, message) in
-            edge_schema.endpoint_errors(&source_object.object_type, &target_object.object_type)
+            selected.endpoint_errors(&source_object.object_type, &target_object.object_type)
         {
             result.add_error(ValidationError {
                 property: property.into(),

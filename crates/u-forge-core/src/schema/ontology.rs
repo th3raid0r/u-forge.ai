@@ -6,6 +6,87 @@ use jsonschema::Validator;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+/// One directed relationship field, compiled from its owning property.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdField {
+    pub source: String,
+    pub field: String,
+    pub target: String,
+    pub inverse: String,
+    pub single: bool,
+}
+
+impl Selected<'_, EdgeTypeSchema> {
+    pub(crate) fn endpoint_errors(
+        &self,
+        source: &str,
+        target: &str,
+    ) -> Vec<(&'static str, String)> {
+        if self.pairs.is_empty() {
+            return self.definition.endpoint_errors(source, target);
+        }
+        if self
+            .pairs
+            .iter()
+            .any(|p| p.source == source && p.target == target)
+        {
+            return Vec::new();
+        }
+        vec![(
+            "endpoint_pair",
+            format!(
+                "Edge type '{}' does not allow directed pair {source} → {target}",
+                self.definition.name
+            ),
+        )]
+    }
+}
+
+fn compile_pairs(schema: &SchemaDefinition, label: &str) -> Result<Vec<IdField>> {
+    let mut pairs = Vec::new();
+    let mut legacy = false;
+    for (source, object) in &schema.object_types {
+        for (field, property) in &object.properties {
+            let Some(rel) = property
+                .relationship
+                .as_ref()
+                .filter(|r| r.edge_type == label)
+            else {
+                continue;
+            };
+            let Some(inverse) = &rel.inverse_label else {
+                legacy = true;
+                continue;
+            };
+            let target = rel
+                .target_type
+                .as_ref()
+                .context("ID field requires target type")?;
+            anyhow::ensure!(
+                schema.object_types.contains_key(target),
+                "{label}: unknown target type {target}"
+            );
+            anyhow::ensure!(
+                !pairs.iter().any(|p: &IdField| p.source == *source),
+                "{label}: duplicate ID field on {source}"
+            );
+            pairs.push(IdField {
+                source: source.clone(),
+                field: field.clone(),
+                target: target.clone(),
+                inverse: inverse.clone(),
+                single: rel.cardinality == super::Cardinality::ManyToOne,
+            });
+        }
+    }
+    anyhow::ensure!(
+        !legacy || pairs.is_empty(),
+        "{label}: cannot mix legacy and ID fields"
+    );
+    pairs.sort_by(|a, b| a.source.cmp(&b.source));
+    Ok(pairs)
+}
+
 /// A label's definition and the namespace/revision that supplied it. The
 /// reference is valid for this snapshot, even if a later save reuses the
 /// same schema ID and version.
@@ -13,6 +94,7 @@ use std::sync::Arc;
 pub struct Selected<'a, T> {
     pub schema: &'a SchemaDefinition,
     pub definition: &'a T,
+    pub pairs: &'a [IdField],
     pub(crate) validator: &'a Validator,
 }
 
@@ -23,12 +105,14 @@ struct Revision {
     schema: Arc<SchemaDefinition>,
     objects: HashMap<String, Validator>,
     edges: HashMap<String, Validator>,
+    pairs: HashMap<String, Vec<IdField>>,
 }
 
 impl Revision {
     fn compile(schema: Arc<SchemaDefinition>) -> Result<Arc<Self>> {
         let mut objects = HashMap::new();
         let mut edges = HashMap::new();
+        let mut pairs = HashMap::new();
         for (label, object) in &schema.object_types {
             let validator = compile(&object.properties, &object.required_properties)
                 .with_context(|| format!("Invalid object {}/{label}", schema.name))?;
@@ -37,10 +121,12 @@ impl Revision {
         for (label, edge) in &schema.edge_types {
             let validator = compile(&edge.properties, &[])
                 .with_context(|| format!("Invalid edge {}/{label}", schema.name))?;
+            pairs.insert(label.clone(), compile_pairs(&schema, label)?);
             edges.insert(label.clone(), validator);
         }
         Ok(Arc::new(Self {
             schema,
+            pairs,
             objects,
             edges,
         }))
@@ -149,6 +235,7 @@ impl EffectiveOntology {
         Some(Selected {
             schema: &schema.schema,
             definition: schema.schema.object_types.get(label)?,
+            pairs: &[],
             validator: &schema.objects[label],
         })
     }
@@ -167,8 +254,50 @@ impl EffectiveOntology {
         Some(Selected {
             schema: &schema.schema,
             definition: schema.schema.edge_types.get(label)?,
+            pairs: &schema.pairs[label],
             validator: &schema.edges[label],
         })
+    }
+
+    pub fn id_fields<'a>(
+        &'a self,
+        source: &'a str,
+        binding: Option<&str>,
+    ) -> impl Iterator<Item = (&'a str, &'a IdField)> {
+        let namespace = self.object(source, binding).map(|s| s.schema.name.as_str());
+        self.edge_names().filter_map(move |label| {
+            let edge = self.edge(label)?;
+            if Some(edge.schema.name.as_str()) != namespace {
+                return None;
+            }
+            Some((label, edge.pairs.iter().find(|p| p.source == source)?))
+        })
+    }
+
+    pub(crate) fn check_cardinality<'a>(
+        &self,
+        edge: &crate::Edge,
+        source: &str,
+        peers: impl Iterator<Item = &'a crate::Edge>,
+    ) -> Result<()> {
+        let label = edge.edge_type.as_str();
+        if self
+            .edge(label)
+            .is_some_and(|s| s.pairs.iter().any(|p| p.source == source && p.single))
+        {
+            for other in peers {
+                anyhow::ensure!(
+                    other.from != edge.from
+                        || other.edge_type != edge.edge_type
+                        || other.to == edge.to,
+                    "{label}: only one target allowed for {} ({} and {})",
+                    edge.from,
+                    edge.to,
+                    other.to
+                );
+            }
+        }
+        Ok(())
     }
 
     pub fn object_names(&self) -> impl ExactSizeIterator<Item = &str> {
@@ -193,6 +322,7 @@ impl EffectiveOntology {
             .map(move |schema| Selected {
                 schema: &schema.schema,
                 definition: &schema.schema.object_types[label],
+                pairs: &[],
                 validator: &schema.objects[label],
             })
     }

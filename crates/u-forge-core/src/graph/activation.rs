@@ -224,6 +224,9 @@ impl KnowledgeGraph {
             if let Err(error) = self
                 .schema_manager
                 .validate_edge_strict(&after, edge, source, target)
+                .and_then(|()| {
+                    after.check_cardinality(edge, &source.object_type, facts.edges.values())
+                })
             {
                 conflicts.push(format!(
                     "{} [{}] ({}) —{}→ {} [{}] ({}): {error:#}",

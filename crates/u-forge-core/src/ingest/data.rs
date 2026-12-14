@@ -1035,7 +1035,6 @@ impl<'a> DataIngestion<'a> {
         let Some(selected) = self.ontology.edge(edge_type) else {
             bail!("Unknown edge type '{edge_type}'. Load its schema before importing data.");
         };
-        let edge_schema = selected.definition;
 
         let source_type = self
             .node_type_for_id(from_id, id_to_type)?
@@ -1044,7 +1043,7 @@ impl<'a> DataIngestion<'a> {
             .node_type_for_id(to_id, id_to_type)?
             .ok_or_else(|| anyhow::anyhow!("Edge target node '{to_id}' does not exist"))?;
 
-        if let Some((_, message)) = edge_schema
+        if let Some((_, message)) = selected
             .endpoint_errors(&source_type, &target_type)
             .into_iter()
             .next()

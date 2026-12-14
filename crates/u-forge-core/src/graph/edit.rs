@@ -281,6 +281,22 @@ impl KnowledgeGraph {
                 }
             }
         }
+        // Validate the final set, never an intermediate Put before its Remove.
+        for change in &changes {
+            if let GraphChange::EdgeUpserted(edge) = change
+                && edit
+                    .ontology
+                    .edge(edge.edge_type.as_str())
+                    .is_some_and(|s| !s.pairs.is_empty())
+            {
+                let source = endpoint(tx, edge.from)?;
+                super::edges::check_outgoing(tx, &edit.ontology, edge, &source.object_type)
+                    .map_err(|reason| EditError::InvalidEdge {
+                        key: EdgeKey::from(edge),
+                        reason,
+                    })?;
+            }
+        }
         Ok(EditReceipt {
             operation_id: edit.operation_id,
             committed: EditSnapshot {
