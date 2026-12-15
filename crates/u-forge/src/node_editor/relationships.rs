@@ -1,6 +1,6 @@
 //! ID fields are views of the existing edge draft, not editable property copies.
 use super::NodeEditorPanel;
-use gpui::component::button::Button;
+use gpui::component::button::{Button, ButtonVariants};
 use gpui::component::select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState};
 use gpui::{
     AnyElement, Context, DismissEvent, Entity, FocusHandle, Focusable, SharedString, Subscription,
@@ -336,6 +336,7 @@ impl NodeEditorPanel {
                         let target = format!("{name} [{id}]");
                         row = row.child(target.clone()).child(
                             Button::new(SharedString::from(format!("resolve-{label}-{id}")))
+                                .link()
                                 .label(action)
                                 .accessibility_label(format!("{action}: {target}"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
