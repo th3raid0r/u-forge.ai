@@ -1,5 +1,6 @@
 //! Real factory, registration lookups, admission and HTTP transports.
 use super::*;
+mod bulk;
 use crate::ai::embeddings::EmbeddingProvider;
 use crate::lemonade::{
     LoadedModelEntry, ProviderSlot,
