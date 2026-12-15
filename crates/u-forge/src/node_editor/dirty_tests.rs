@@ -55,10 +55,9 @@ fn hardin_id_field_moves_in_one_save_and_reopens_offline(cx: &mut TestAppContext
         panel.open_or_focus_tab(id, cx);
     });
     cx.run_until_parked();
-    click(cx, "choose-located_in");
-    assert!(cx.debug_bounds("candidate-2").is_none());
-    click(cx, "candidate-0");
-    click_control(cx, "Properties");
+    click_control(cx, "Choose location by ID (located_in)");
+    assert_eq!(candidates(cx).len(), 2);
+    click_control(cx, &format!("{VAULT} · location [{}]", vault.id));
     click(cx, "resolve-located_in");
     panel.update(cx, |panel, cx| {
         assert_eq!(panel.tabs[0].edited_edges[0].to, Some(vault.id));
@@ -167,6 +166,16 @@ fn details_retains_draft_and_selection_across_tabs(cx: &mut TestAppContext) {
     });
 }
 
+fn candidates(cx: &mut VisualTestContext) -> Vec<String> {
+    cx.update(|window, _| {
+        gpui::base::test_support::snapshots(window)
+            .into_iter()
+            .filter(|row| row.role() == Some(gpui::Role::ListItem) && row.visible())
+            .filter_map(|row| row.label().map(str::to_owned))
+            .collect()
+    })
+}
+
 #[gpui::test]
 fn relationship_picker_receives_filter_and_keyboard_choice(cx: &mut TestAppContext) {
     let temp = TempDir::new().unwrap();
@@ -180,20 +189,16 @@ fn relationship_picker_receives_filter_and_keyboard_choice(cx: &mut TestAppConte
     );
     let id = graph.find_by_name("npc", foundation::HARDIN).unwrap()[0].id;
     let (panel, cx) = open_panel(graph, id, cx);
-    click(cx, "choose-located_in");
+    click_control(cx, "Choose location by ID (located_in)");
+    cx.simulate_keystrokes("down up escape");
+    panel.read_with(cx, |p, _| assert!(!p.has_dirty_tabs()));
     cx.simulate_keystrokes("down");
-    panel.read_with(cx, |p, _| {
-        assert_eq!(p.edge_node_dropdown.as_ref().unwrap().highlighted_idx, 1)
-    });
     cx.simulate_input("vault");
-    panel.read_with(cx, |p, _| {
-        let dd = p.edge_node_dropdown.as_ref().unwrap();
-        assert_eq!(dd.filter_text, "vault");
-        assert_eq!(dd.highlighted_idx, 0);
-    });
+    cx.run_until_parked();
+    assert_eq!(candidates(cx).len(), 1);
     cx.simulate_keystrokes("enter");
     panel.read_with(cx, |p, _| {
-        assert!(p.edge_node_dropdown.is_none());
+        assert!(p.has_dirty_tabs());
         assert_eq!(p.tabs[0].edited_edges[0].to_name, foundation::VAULT);
     });
 }
@@ -215,9 +220,9 @@ fn defer_resolution_after_removing_confirmed_target(cx: &mut TestAppContext) {
     });
     cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("Mayor");
-    click(cx, "choose-located_in");
-    click(cx, "candidate-0");
-    click_control(cx, "Properties");
+    click_control(cx, "Choose location by ID (located_in)");
+    let first = candidates(cx).remove(0);
+    click_control(cx, &first);
     click(cx, "resolve-located_in");
     assert_eq!(
         panel.read_with(cx, |p, _| p.tabs[0].baseline.confirmations().len()),
@@ -254,9 +259,10 @@ fn oath_id_picker_and_atomic_rejected_replacement_keep_draft(cx: &mut TestAppCon
     let bell = add("Bell");
     let door = add("Door");
     let (panel, cx) = open_panel(graph.clone(), oath, cx);
-    click(cx, "choose-binds");
-    assert!(cx.debug_bounds("candidate-1").is_none());
-    click(cx, "candidate-0");
+    click_control(cx, "Choose Bell by ID (binds)");
+    let title = format!("Bell · Bell [{bell}]");
+    assert_eq!(candidates(cx), [title.clone()]);
+    click_control(cx, &title);
     panel.update(cx, |panel, cx| {
         assert_eq!(panel.save_active_tab(cx).saved_ids, [oath]);
         let tab = &mut panel.tabs[0];

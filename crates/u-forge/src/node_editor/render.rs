@@ -350,9 +350,8 @@ impl Render for NodeEditorPanel {
                             SubTab::Edges
                         };
                     }
-                    if *index == 0 {
-                        this.edge_node_dropdown = None;
-                    }
+                    this.object_fields.clear();
+                    this.enum_fields.clear();
                     cx.notify();
                 })),
         );
@@ -705,7 +704,7 @@ impl Render for NodeEditorPanel {
             form_area.style().flex_basis = Some(relative(0.).into());
 
             form_area = form_area
-                .children(self.relationship_fields(active_idx, cx))
+                .children(self.relationship_fields(active_idx, window, cx))
                 .child(columns_div);
 
             if has_prev {
@@ -747,7 +746,7 @@ impl Render for NodeEditorPanel {
             base.child(form_area)
         } else {
             // ── Edges sub-tab: edge editor fills remaining height ─────────────
-            let edges_section = self.render_edges_section(active_idx, true, cx);
+            let edges_section = self.render_edges_section(active_idx, window, cx);
             base.child(edges_section)
         };
 
@@ -857,11 +856,10 @@ impl NodeEditorPanel {
     fn render_edges_section(
         &mut self,
         active_idx: usize,
-        primary: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let theme = *UiTheme::get(cx);
-        let edge_row_height = f32::from(theme.metrics.control_height);
         let tab = match self.tabs.get(active_idx) {
             Some(t) => t,
             None => return div().into_any_element(),
@@ -870,25 +868,16 @@ impl NodeEditorPanel {
         let edge_count = tab.edited_edges.len();
         let has_edges = edge_count > 0;
 
-        // Gather the active dropdown state for rendering.
-        let dd_edge_idx = self.edge_node_dropdown.as_ref().map(|dd| dd.edge_idx);
-
-        // ── Section container ─────────────────────────────────────────────
-        // `.relative()` makes this the positioned ancestor for the dropdown overlay.
         let mut section = div()
             .id("edges-section")
-            .relative()
             .flex()
             .flex_col()
             .px_3()
             .pb_3()
             .gap(px(4.0));
-        if primary {
-            // Fill remaining panel height when shown as the primary content.
-            section.style().flex_grow = Some(1.0);
-            section.style().flex_shrink = Some(1.0);
-            section.style().flex_basis = Some(relative(0.).into());
-        }
+        section.style().flex_grow = Some(1.0);
+        section.style().flex_shrink = Some(1.0);
+        section.style().flex_basis = Some(relative(0.).into());
 
         // Section header
         section = section.child(
@@ -921,24 +910,18 @@ impl NodeEditorPanel {
                 section = section.child(div().h(theme.metrics.control_height).child(inverse));
                 continue;
             }
-            let to_name = edge
-                .to
-                .and_then(|id| snapshot.id_to_idx.get(&id))
-                .map_or(edge.to_name.as_str(), |i| snapshot.nodes[*i].name.as_str());
-            // To button label
-            let to_label: SharedString = if to_name.is_empty() {
-                "Select node\u{2026}".into()
-            } else {
-                let name = if to_name.len() > 22 {
-                    let mut s: String = to_name.chars().take(21).collect();
-                    s.push('\u{2026}');
-                    s
-                } else {
-                    to_name.to_owned()
-                };
-                name.into()
-            };
-            let to_has_value = edge.to.is_some();
+            let to_btn = div()
+                .flex_1()
+                .min_w_0()
+                .child(super::relationships::ObjectField::select(
+                    &mut self.object_fields,
+                    super::relationships::Target::Edge(ei),
+                    Some(ei),
+                    tab,
+                    &snapshot,
+                    window,
+                    cx,
+                ));
 
             // Edge type text field
             let type_field = {
@@ -967,39 +950,6 @@ impl NodeEditorPanel {
                 rgba(0x6c7086ff),
             ));
 
-            // "To" node selector button
-            let to_btn = div()
-                .id(SharedString::from(format!("edge-to-btn-{}", ei)))
-                .flex()
-                .items_center()
-                .h(theme.metrics.control_height)
-                .px(px(6.0))
-                .bg(rgb(0x313244))
-                .rounded(px(4.0))
-                .border_1()
-                .border_color(if dd_edge_idx == Some(ei) {
-                    rgb(0x89b4fa)
-                } else {
-                    rgb(0x45475a)
-                })
-                .text_base()
-                .text_color(if to_has_value {
-                    rgba(0xcdd6f4ff)
-                } else {
-                    rgba(0x6c7086ff)
-                })
-                .cursor_pointer()
-                .min_w(px(100.0))
-                .max_w(px(160.0))
-                .overflow_hidden()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                        this.open_edge_dropdown(ei, true, window, cx);
-                    }),
-                )
-                .child(to_label);
-
             // Delete button
             let delete_btn = div().debug_selector(|| format!("remove-edge-{ei}")).child(
                 Button::new(format!("edge-del-{ei}"))
@@ -1010,8 +960,6 @@ impl NodeEditorPanel {
                     .on_click(cx.listener(move |this, _, _, cx| this.remove_edge_row(ei, cx))),
             );
 
-            // Assemble the edge row — no dropdown inline; overlay is rendered
-            // after the add button so it paints on top.
             let row = div()
                 .id(SharedString::from(format!("edge-row-{}", ei)))
                 .flex()
@@ -1035,138 +983,6 @@ impl NodeEditorPanel {
         // Shrink to content width instead of stretching to fill the column.
         add_btn.style().align_self = Some(gpui::AlignItems::Start);
         section = section.child(add_btn);
-
-        // ── Node-selector dropdown overlay ────────────────────────────────
-        // Rendered last so it paints over all rows and the add button.
-        // Positioned absolute within this section (which is `relative`).
-        //
-        // Y: bottom of row[ei] = header_h + (ei+1) * (row_h + gap)
-        //    = header height + gap + ei*(row height+gap) + row height
-        // X: align with section content edge (section has px_3 = 12px h-padding).
-        if let Some(ref dd) = self.edge_node_dropdown {
-            let ei = dd.edge_idx;
-            let filter_lower = dd.filter_text.to_lowercase();
-            let filter_entity = dd.filter_entity.clone();
-            let highlighted = dd.highlighted_idx;
-
-            let anchor_y =
-                EDGE_SECTION_HEADER_H + 4.0 + ei as f32 * (edge_row_height + 4.0) + edge_row_height;
-
-            let candidates = self.edge_candidates(&filter_lower);
-
-            let mut dropdown_div = div()
-                .id(SharedString::from(format!("edge-dd-overlay-{}", ei)))
-                .absolute()
-                .top(px(anchor_y))
-                .left(px(12.0))
-                .w(px(240.0))
-                .max_h(px(220.0))
-                .bg(rgb(0x1e1e2e))
-                .border_1()
-                .border_color(rgb(0x89b4fa))
-                .rounded(px(4.0))
-                .flex()
-                .flex_col()
-                .overflow_hidden();
-
-            // Filter text field
-            dropdown_div = dropdown_div.child(
-                div()
-                    .id(SharedString::from(format!("edge-dd-filter-overlay-{}", ei)))
-                    .flex()
-                    .flex_none()
-                    .h(theme.metrics.control_height)
-                    .px(px(4.0))
-                    .border_b_1()
-                    .border_color(rgb(0x313244))
-                    .child(filter_entity),
-            );
-
-            // Scrollable candidate list
-            let mut list = div()
-                .id(SharedString::from(format!("edge-dd-list-overlay-{}", ei)))
-                .flex()
-                .flex_col()
-                .overflow_y_scroll()
-                .min_h_0();
-            list.style().flex_grow = Some(1.0);
-            list.style().flex_shrink = Some(1.0);
-            list.style().flex_basis = Some(relative(0.).into());
-
-            if candidates.is_empty() {
-                list = list.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .h(px(24.0))
-                        .px(px(6.0))
-                        .text_base()
-                        .text_color(rgba(0x6c7086ff))
-                        .child("No matching nodes"),
-                );
-            } else {
-                for (ci, (cand_id, cand_name, cand_type)) in candidates.iter().enumerate() {
-                    let cand_id = *cand_id;
-                    let cand_name_for_select = cand_name.clone();
-                    let is_highlighted = ci == highlighted;
-
-                    let display_name: SharedString = if cand_name.len() > 24 {
-                        let mut s: String = cand_name.chars().take(23).collect();
-                        s.push('\u{2026}');
-                        s
-                    } else {
-                        cand_name.clone()
-                    }
-                    .into();
-
-                    let type_badge: SharedString =
-                        format!("{cand_type} · {:.8}", cand_id.to_string()).into();
-
-                    let mut row_div = div()
-                        .debug_selector(|| format!("candidate-{ci}"))
-                        .id(SharedString::from(format!(
-                            "edge-dd-opt-overlay-{}-{}",
-                            ei, ci
-                        )))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .h(px(26.0))
-                        .px(px(6.0))
-                        .text_base()
-                        .text_color(rgba(0xcdd6f4ff))
-                        .cursor_pointer()
-                        .hover(|style: gpui::StyleRefinement| style.bg(rgba(0x45475a88)))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
-                                this.select_edge_node(cand_id, cand_name_for_select.clone(), cx);
-                            }),
-                        )
-                        .tooltip({
-                            let text = format!("{cand_name} [{cand_id}]");
-                            move |w, cx| Tooltip::new(text.clone()).build(w, cx)
-                        })
-                        .child(display_name)
-                        .child(
-                            div()
-                                .text_base()
-                                .text_color(rgba(0x6c7086aa))
-                                .child(type_badge),
-                        );
-
-                    if is_highlighted {
-                        row_div = row_div.bg(rgb(0x45475a));
-                    }
-
-                    list = list.child(row_div);
-                }
-            }
-
-            dropdown_div = dropdown_div.child(list);
-            section = section.child(dropdown_div);
-        }
 
         section.into_any_element()
     }

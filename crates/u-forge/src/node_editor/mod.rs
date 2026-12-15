@@ -17,7 +17,7 @@ use u_forge_core::{
 };
 use u_forge_graph_view::GraphSnapshot;
 
-use crate::editable::{TextArrowKey, TextChanged, TextFieldView, TextSubmit};
+use crate::editable::{TextChanged, TextFieldView};
 use crate::selection_model::SelectionModel;
 
 pub(crate) use field_spec::{EditableEdge, EditorTab};
@@ -101,29 +101,6 @@ impl EditorSaveResult {
     }
 }
 
-// ── Edge node-selector dropdown state ─────────────────────────────────────────
-
-/// Tracks the state of a filterable node-selector dropdown used when editing
-/// the `from` or `to` endpoint of an edge row.
-pub(crate) struct EdgeNodeDropdown {
-    /// Index into the active tab's `edited_edges` vec.
-    pub(crate) edge_idx: usize,
-    /// `false` = editing the "from" endpoint, `true` = editing the "to" endpoint.
-    pub(crate) is_target: bool,
-    /// The text field entity used to filter the node list.
-    pub(crate) filter_entity: Entity<TextFieldView>,
-    /// Current filter text (kept in sync via `TextChanged` subscription).
-    pub(crate) filter_text: String,
-    /// Subscription that keeps the `TextChanged` handler alive.
-    pub(crate) _filter_sub: Subscription,
-    /// Subscription that selects the highlighted result when Enter is pressed.
-    pub(crate) _submit_sub: Subscription,
-    /// Subscription that moves the highlight on Up/Down arrow keys.
-    pub(crate) _arrow_sub: Subscription,
-    /// Index of the currently highlighted candidate (0 = first).
-    pub(crate) highlighted_idx: usize,
-}
-
 #[derive(Clone)]
 struct TabContextMenuState {
     position: Point<Pixels>,
@@ -164,8 +141,7 @@ pub(crate) struct NodeEditorPanel {
     pub(crate) array_add_field: Option<(String, Entity<TextFieldView>, Subscription)>,
 
     // ── Edge editing state ────────────────────────────────────────────────
-    /// Active node-selector dropdown for edge from/to fields.
-    pub(crate) edge_node_dropdown: Option<EdgeNodeDropdown>,
+    object_fields: relationships::ObjectFields,
     /// Subscriptions to edge-type text field changes (per active tab).
     _edge_type_subs: Vec<Subscription>,
 }
@@ -181,7 +157,6 @@ impl NodeEditorPanel {
             let selected_id = sel.read(cx).selected_node_id;
             if let Some(node_id) = selected_id {
                 this.array_add_field = None;
-                this.edge_node_dropdown = None;
                 this.open_or_focus_tab(node_id, cx);
             }
             cx.notify();
@@ -203,7 +178,7 @@ impl NodeEditorPanel {
             _field_subs: Vec::new(),
             _selection_sub: sub,
             array_add_field: None,
-            edge_node_dropdown: None,
+            object_fields: Default::default(),
             _edge_type_subs: Vec::new(),
         }
     }
@@ -322,7 +297,6 @@ impl NodeEditorPanel {
         }
         self.active_tab = Some(index);
         self.tab_context_menu = None;
-        self.edge_node_dropdown = None;
         self.array_add_field = None;
         self.reveal_active_tab();
         self.rebuild_field_subscriptions(cx);
@@ -334,7 +308,6 @@ impl NodeEditorPanel {
         if idx >= self.tabs.len() {
             return;
         }
-        self.edge_node_dropdown = None;
         self.array_add_field = None;
         self.tab_context_menu = None;
         self.tabs.remove(idx);
@@ -371,7 +344,6 @@ impl NodeEditorPanel {
             .active_tab
             .map(|active| remap_index_after_move(active, from, to));
         self.tab_context_menu = None;
-        self.edge_node_dropdown = None;
         self.array_add_field = None;
         self.reveal_active_tab();
         self.rebuild_field_subscriptions(cx);
@@ -427,7 +399,6 @@ impl NodeEditorPanel {
             active_changed |= self.active_tab == Some(index);
         }
         if active_changed {
-            self.edge_node_dropdown = None;
             self.rebuild_field_subscriptions(cx);
         }
     }
@@ -446,7 +417,6 @@ impl NodeEditorPanel {
                 tab.refresh(edit, &names, cx);
             }
         }
-        self.edge_node_dropdown = None;
         self.rebuild_field_subscriptions(cx);
     }
 
@@ -508,9 +478,6 @@ impl NodeEditorPanel {
                     });
                     names.insert(tab.node_id, receipt.committed.node().name.clone());
                     tab.refresh(receipt.committed.patch(), names, cx);
-                    if self.active_tab == Some(index) {
-                        self.edge_node_dropdown = None;
-                    }
                 }
                 Err(failure) => {
                     tab.save_error = Some(failure.message.clone());
@@ -587,8 +554,7 @@ impl NodeEditorPanel {
 
     /// Remove an edge row from the active tab by index.
     pub(crate) fn remove_edge_row(&mut self, edge_idx: usize, cx: &mut Context<Self>) {
-        // Close any open dropdown that references this or later indices.
-        self.edge_node_dropdown = None;
+        self.object_fields.clear();
         if let Some(tab_idx) = self.active_tab
             && let Some(tab) = self.tabs.get_mut(tab_idx)
         {
@@ -604,112 +570,12 @@ impl NodeEditorPanel {
         cx.notify();
     }
 
-    /// Open the filterable node-selector dropdown for an edge endpoint.
-    pub(crate) fn open_edge_dropdown(
-        &mut self,
-        edge_idx: usize,
-        is_target: bool,
-        window: &mut gpui::Window,
-        cx: &mut Context<Self>,
-    ) {
-        // Close any existing dropdown first.
-        self.edge_node_dropdown = None;
-
-        let filter_entity = cx.new(|cx| {
-            let mut field = TextFieldView::new(false, "search nodes\u{2026}", cx);
-            field.picker = true;
-            field
-        });
-        // Do not let the panel take the new filter’s focus on mouse-down.
-        window.prevent_default();
-        filter_entity.read(cx).focus_handle(cx).focus(window, cx);
-
-        let sub = cx.subscribe(&filter_entity, {
-            move |this: &mut Self, _tf, event: &TextChanged, cx| {
-                if let Some(dd) = &mut this.edge_node_dropdown {
-                    dd.filter_text = event.0.clone();
-                    dd.highlighted_idx = 0; // Reset to first result when filter changes.
-                }
-                cx.notify();
-            }
-        });
-
-        let submit_sub = cx.subscribe(&filter_entity, {
-            move |this: &mut Self, _tf, _event: &TextSubmit, cx| {
-                let (filter_lower, highlighted) = match &this.edge_node_dropdown {
-                    Some(dd) => (dd.filter_text.to_lowercase(), dd.highlighted_idx),
-                    None => return,
-                };
-                let candidates = this.edge_candidates(&filter_lower);
-                let target = highlighted.min(candidates.len().saturating_sub(1));
-                if let Some((id, name, _)) = candidates.into_iter().nth(target) {
-                    this.select_edge_node(id, name, cx);
-                }
-            }
-        });
-
-        let arrow_sub = cx.subscribe(&filter_entity, {
-            move |this: &mut Self, _tf, event: &TextArrowKey, cx| {
-                let filter_lower = match &this.edge_node_dropdown {
-                    Some(dd) => dd.filter_text.to_lowercase(),
-                    None => return,
-                };
-                let count = this.edge_candidates(&filter_lower).len();
-                if let Some(dd) = &mut this.edge_node_dropdown {
-                    if event.0 {
-                        // Down
-                        dd.highlighted_idx = (dd.highlighted_idx + 1).min(count.saturating_sub(1));
-                    } else {
-                        // Up
-                        dd.highlighted_idx = dd.highlighted_idx.saturating_sub(1);
-                    }
-                }
-                cx.notify();
-            }
-        });
-
-        self.edge_node_dropdown = Some(EdgeNodeDropdown {
-            edge_idx,
-            is_target,
-            filter_entity,
-            filter_text: String::new(),
-            _filter_sub: sub,
-            _submit_sub: submit_sub,
-            _arrow_sub: arrow_sub,
-            highlighted_idx: 0,
-        });
-        cx.notify();
-    }
-
-    /// Select a node in the currently-open edge dropdown and close it.
-    pub(crate) fn select_edge_node(
-        &mut self,
-        node_id: ObjectId,
-        node_name: String,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(dd) = self.edge_node_dropdown.take()
-            && let Some(tab_idx) = self.active_tab
-            && let Some(tab) = self.tabs.get_mut(tab_idx)
-            && let Some(edge) = tab.edited_edges.get_mut(dd.edge_idx)
-        {
-            if dd.is_target {
-                edge.to = Some(node_id);
-                edge.to_name = node_name;
-            } else {
-                edge.from = Some(node_id);
-                edge.from_name = node_name;
-            }
-            tab.recompute_dirty();
-        }
-        cx.notify();
-    }
-
     // ── Subscription management ───────────────────────────────────────────
 
     /// Rebuild property-field text change subscriptions for the active tab.
     fn rebuild_field_subscriptions(&mut self, cx: &mut Context<Self>) {
         self.enum_fields.clear();
+        self.object_fields.clear();
         self._field_subs.clear();
         if let Some(tab_idx) = self.active_tab
             && let Some(tab) = self.tabs.get(tab_idx)
