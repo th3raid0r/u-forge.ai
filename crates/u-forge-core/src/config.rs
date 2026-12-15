@@ -1486,9 +1486,12 @@ impl AppConfig {
     pub fn load_user(packaged_defaults: &Path) -> Result<Self> {
         let paths = UserPaths::discover()?;
         paths.initialize(packaged_defaults)?;
-        let config = Self::load(&paths.config_file).with_context(|| {
-            format!("loading user configuration {}", paths.config_file.display())
-        })?;
+        Self::load_desktop_profile(&paths.config_file)
+            .with_context(|| format!("loading user configuration {}", paths.config_file.display()))
+    }
+
+    fn load_desktop_profile(path: &Path) -> Result<Self> {
+        let config = Self::load(path)?;
         // Until desktop activation resolves logical IDs, never launch these as Auto.
         if !LogicalModels::capture(&config).is_empty() {
             bail!(
