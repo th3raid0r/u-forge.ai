@@ -1,7 +1,184 @@
 //! ID fields are views of the existing edge draft, not editable property copies.
-use super::{NodeEditorPanel, field_spec::SubTab};
-use gpui::{AnyElement, Context, MouseButton, MouseDownEvent, SharedString, div, prelude::*, rgb};
+use super::NodeEditorPanel;
+use gpui::component::select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState};
+use gpui::{
+    AnyElement, Context, DismissEvent, Entity, FocusHandle, Focusable, MouseButton, MouseDownEvent,
+    SharedString, Subscription, Window, div, prelude::*, px, rgb,
+};
+use std::collections::HashMap;
 use u_forge_core::ObjectId;
+use u_forge_graph_view::GraphSnapshot;
+
+#[derive(Clone, Hash, PartialEq, Eq)]
+pub(super) enum Target {
+    Field(String),
+    Edge(usize),
+}
+
+#[derive(Clone)]
+struct Candidate {
+    id: ObjectId,
+    kind: SharedString,
+    title: SharedString,
+}
+
+impl SelectItem for Candidate {
+    type Value = ObjectId;
+    fn title(&self) -> SharedString {
+        self.title.clone()
+    }
+    fn value(&self) -> &ObjectId {
+        &self.id
+    }
+}
+
+type Objects = SearchableVec<Candidate>;
+#[derive(Default)]
+pub(super) struct ObjectFields {
+    fields: HashMap<Target, ObjectField>,
+    // Compare once in snapshot order; sort and format only on change.
+    source: Vec<(ObjectId, String, String)>,
+    choices: Vec<Candidate>,
+}
+
+struct ObjectField {
+    state: Entity<SelectState<Objects>>,
+    trigger: FocusHandle,
+    row: Option<usize>,
+    required: Option<String>,
+    stale: bool,
+    _events: [Subscription; 2],
+}
+
+impl Target {
+    fn required<'a>(&self, tab: &'a super::EditorTab) -> Option<&'a str> {
+        match self {
+            Target::Edge(i) => tab.target_kind(&tab.edited_edges[*i]),
+            Target::Field(label) => tab
+                .baseline
+                .ontology()
+                .id_fields(&tab.object_type, tab.baseline.node.schema_name.as_deref())
+                .find(|(key, _)| key == label)
+                .map(|(_, p)| p.target.as_str()),
+        }
+    }
+}
+
+impl ObjectFields {
+    pub(super) fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    pub(super) fn refresh(&mut self, snap: &GraphSnapshot) {
+        if snap
+            .nodes
+            .iter()
+            .map(|n| (n.id, &n.name, &n.object_type))
+            .eq(self.source.iter().map(|(id, name, kind)| (*id, name, kind)))
+        {
+            return;
+        }
+        self.source = snap
+            .nodes
+            .iter()
+            .map(|n| (n.id, n.name.clone(), n.object_type.clone()))
+            .collect();
+        let mut sorted = snap.nodes.iter().collect::<Vec<_>>();
+        sorted.sort_by_cached_key(|n| (n.name.to_lowercase(), n.id.to_string()));
+        self.choices = sorted
+            .into_iter()
+            .map(|n| Candidate {
+                id: n.id,
+                kind: n.object_type.clone().into(),
+                title: format!("{} · {} [{}]", n.name, n.object_type, n.id).into(),
+            })
+            .collect();
+        for field in self.fields.values_mut() {
+            field.stale = true;
+        }
+    }
+
+    pub(super) fn select(
+        &mut self,
+        target: Target,
+        row: Option<usize>,
+        tab: &super::EditorTab,
+        snap: &GraphSnapshot,
+        window: &mut Window,
+        cx: &mut Context<NodeEditorPanel>,
+    ) -> AnyElement {
+        let required = target.required(tab);
+        let label = match &target {
+            Target::Field(label) => {
+                format!("Choose {} by ID ({label})", required.unwrap_or("object"))
+            }
+            Target::Edge(i) => format!("Relationship {} target", i + 1),
+        };
+        let field = self.fields.entry(target.clone()).or_insert_with(|| {
+            let state = cx.new(|cx| {
+                SelectState::new(Objects::new(Vec::new()), None, window, cx).searchable(true)
+            });
+            let trigger = state.focus_handle(cx);
+            let confirm = cx.subscribe(&state, move |panel, source, event, cx| {
+                if let SelectEvent::Confirm(Some(id)) = event
+                    && let Some(field) = panel.object_fields.fields.get(&target)
+                    && field.state == source
+                {
+                    panel.confirm_target(&target, field.row, *id, cx);
+                }
+                cx.notify();
+            });
+            let dismiss = cx.subscribe(&state, |_, _, _: &DismissEvent, cx| cx.notify());
+            ObjectField {
+                state,
+                trigger,
+                row,
+                required: None,
+                stale: true,
+                _events: [confirm, dismiss],
+            }
+        });
+        field.row = row;
+        let edge = row.and_then(|i| tab.edited_edges.get(i));
+        let selected = edge.and_then(|e| e.to).filter(|id| {
+            snap.id_to_idx
+                .get(id)
+                .is_some_and(|i| required.is_none_or(|kind| snap.nodes[*i].object_type == kind))
+        });
+        // Select exposes the list's focus handle while open. Keep that menu's
+        // ordering stable through refresh, then reconcile on dismissal.
+        if field.trigger == field.state.focus_handle(cx) {
+            if field.stale || field.required.as_deref() != required {
+                field.stale = false;
+                field.required = required.map(str::to_owned);
+                let items = self
+                    .choices
+                    .iter()
+                    .filter(|item| required.is_none_or(|kind| item.kind == kind))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                field
+                    .state
+                    .update(cx, |s, cx| s.set_items(Objects::new(items), window, cx));
+            }
+            if field.state.read(cx).selected_value().copied() != selected {
+                field.state.update(cx, |s, cx| match selected {
+                    Some(id) => s.set_selected_value(&id, window, cx),
+                    None => s.set_selected_index(None, window, cx),
+                });
+            }
+        }
+        let placeholder = edge
+            .and_then(|e| e.to.map(|id| format!("{} [{id}]", e.to_name)))
+            .unwrap_or_else(|| label.clone());
+        Select::new(&field.state)
+            .accessibility_label(label)
+            .placeholder(placeholder)
+            .menu_width(px(460.))
+            .search_placeholder("Name, type or ID")
+            .into_any_element()
+    }
+}
 
 impl super::EditorTab {
     /// Inverse rows describe the same edge and are edited at the source.
@@ -28,77 +205,75 @@ impl super::EditorTab {
                 .into_any_element(),
         )
     }
+    pub(super) fn target_kind(&self, edge: &super::EditableEdge) -> Option<&str> {
+        if edge.from != Some(self.node_id) {
+            return None;
+        }
+        self.baseline
+            .ontology()
+            .id_fields(&self.object_type, self.baseline.node.schema_name.as_deref())
+            .find(|(label, _)| *label == edge.edge_type)
+            .map(|(_, p)| p.target.as_str())
+    }
 }
 
 impl NodeEditorPanel {
-    /// Mouse, keyboard and filter use the same ordered IDs, including homonyms.
-    pub(super) fn edge_candidates(&self, filter: &str) -> Vec<(ObjectId, String, String)> {
-        let Some(dd) = &self.edge_node_dropdown else {
-            return vec![];
-        };
-        let Some(tab) = self.active_tab.and_then(|i| self.tabs.get(i)) else {
-            return vec![];
-        };
-        let required = tab
-            .edited_edges
-            .get(dd.edge_idx)
-            .filter(|e| dd.is_target && e.from == Some(tab.node_id))
-            .and_then(|e| {
-                tab.baseline
-                    .ontology()
-                    .id_fields(&tab.object_type, tab.baseline.node.schema_name.as_deref())
-                    .find(|(label, _)| *label == e.edge_type)
-                    .map(|(_, p)| &p.target)
-            });
-        let snapshot = self.snapshot.read();
-        let mut candidates: Vec<_> = snapshot
-            .nodes
-            .iter()
-            .filter(|n| required.is_none_or(|kind| n.object_type == *kind))
-            .filter(|n| {
-                filter.is_empty()
-                    || n.name.to_lowercase().contains(filter)
-                    || n.object_type.to_lowercase().contains(filter)
-                    || n.id.to_string().contains(filter)
-            })
-            .collect();
-        candidates.sort_by_cached_key(|n| (n.name.to_lowercase(), n.id.to_string()));
-        candidates
-            .into_iter()
-            .take(10)
-            .map(|n| (n.id, n.name.clone(), n.object_type.clone()))
-            .collect()
-    }
-
-    pub(super) fn choose_field(
+    fn confirm_target(
         &mut self,
-        label: &str,
+        target: &Target,
         row: Option<usize>,
-        window: &mut gpui::Window,
+        id: ObjectId,
         cx: &mut Context<Self>,
     ) {
         let Some(index) = self.active_tab else { return };
-        let row = row.unwrap_or_else(|| {
-            self.add_edge_row(cx);
-            let tab = &mut self.tabs[index];
-            let row = tab.edited_edges.len() - 1;
-            tab.edited_edges[row].edge_type = label.into();
-            tab.edge_type_entities[row].update(cx, |tf, cx| tf.set_content(label, cx));
-            row
-        });
-        self.tabs[index].active_subtab = SubTab::Edges;
-        self.open_edge_dropdown(row, true, window, cx);
+        let tab = &self.tabs[index];
+        let required = target.required(tab);
+        let name = {
+            let snap = self.snapshot.read();
+            let Some(node) = snap.id_to_idx.get(&id).and_then(|i| snap.nodes.get(*i)) else {
+                return;
+            };
+            if required.is_some_and(|kind| node.object_type != kind) {
+                return;
+            }
+            node.name.clone()
+        };
+        let i = match (row, target) {
+            (Some(i), _) => i,
+            (None, Target::Field(label)) => {
+                self.add_edge_row(cx);
+                let tab = &mut self.tabs[index];
+                let i = tab.edited_edges.len() - 1;
+                tab.edited_edges[i].edge_type.clone_from(label);
+                tab.edge_type_entities[i].update(cx, |tf, cx| tf.set_content(label, cx));
+                i
+            }
+            _ => return,
+        };
+        let tab = &mut self.tabs[index];
+        tab.edited_edges[i].to = Some(id);
+        tab.edited_edges[i].to_name = name;
+        tab.recompute_dirty();
     }
 
-    pub(super) fn relationship_fields(&self, index: usize, cx: &Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn relationship_fields(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let tab = &self.tabs[index];
         let ontology = tab.baseline.ontology();
         let snap = self.snapshot.read();
         let lookup = |id: &ObjectId| snap.id_to_idx.get(id).map(|i| &snap.nodes[*i]);
         let mut rows = Vec::new();
-        for (label, field) in
-            ontology.id_fields(&tab.object_type, tab.baseline.node.schema_name.as_deref())
-        {
+        let mut fields = ontology
+            .id_fields(&tab.object_type, tab.baseline.node.schema_name.as_deref())
+            .peekable();
+        if fields.peek().is_some() {
+            self.object_fields.refresh(&snap);
+        }
+        for (label, field) in fields {
             let edges = tab
                 .edited_edges
                 .iter()
@@ -136,21 +311,14 @@ impl NodeEditorPanel {
             {
                 row = row.child(format!("Original evidence: {archive}"));
             }
-            let edge_label = label.to_owned();
-            row = row.child(
-                div()
-                    .id(SharedString::from(format!("choose-{label}")))
-                    .debug_selector(|| format!("choose-{label}"))
-                    .cursor_pointer()
-                    .text_color(rgb(0x89b4fa))
-                    .child(format!("Choose {} by ID ({label})", field.target))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                            this.choose_field(&edge_label, existing, window, cx)
-                        }),
-                    ),
-            );
+            row = row.child(self.object_fields.select(
+                Target::Field(label.to_owned()),
+                existing,
+                tab,
+                &snap,
+                window,
+                cx,
+            ));
             if text.is_some() {
                 if field.evidence.is_none() {
                     row = row.child("Declare evidenceField to resolve original text");

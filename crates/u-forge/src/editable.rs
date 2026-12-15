@@ -17,11 +17,8 @@ use gpui::EventEmitter;
 pub(crate) struct TextChanged(pub(crate) String);
 #[derive(Clone)]
 pub(crate) struct TextSubmit;
-#[derive(Clone)]
-pub(crate) struct TextArrowKey(pub(crate) bool);
 impl EventEmitter<TextChanged> for TextFieldView {}
 impl EventEmitter<TextSubmit> for TextFieldView {}
-impl EventEmitter<TextArrowKey> for TextFieldView {}
 
 enum Editor {
     Line(Entity<InputState>),
@@ -32,7 +29,6 @@ pub(crate) struct TextFieldView {
     multiline: bool,
     placeholder: SharedString,
     pub(crate) submit_on_enter: bool,
-    pub(crate) picker: bool,
     // Panels and their drafts can be created without a window. Only stage
     // silent assignments until the next mount; never mirror edits here.
     pending: Option<SharedString>,
@@ -54,7 +50,6 @@ impl TextFieldView {
             multiline,
             placeholder: placeholder.to_owned().into(),
             submit_on_enter: false,
-            picker: false,
             pending: None,
             editor: None,
             focus: cx.focus_handle(),
@@ -234,16 +229,6 @@ impl Render for TextFieldView {
                     ));
                 }),
             )
-            .when(self.picker, |el| {
-                el.capture_action(cx.listener(|_, _: &input::MoveUp, _, cx| {
-                    cx.stop_propagation();
-                    cx.emit(TextArrowKey(false));
-                }))
-                .capture_action(cx.listener(|_, _: &input::MoveDown, _, cx| {
-                    cx.stop_propagation();
-                    cx.emit(TextArrowKey(true));
-                }))
-            })
             // A platform may dispatch Enter before committing marked text.
             // Do not turn preedit into a newline or a form submission.
             .capture_action(cx.listener(|field, _: &input::Enter, _, cx| {
