@@ -16,6 +16,66 @@ fn profile(path: &std::path::Path) {
     std::fs::write(path,"[lemonade]\nhardware_profile_initialized=true\n[chat]\nrouting_preference='performance'\nrerank=false\n[embedding.standard]\nnpu_enabled=false\nllamacpp_device='disabled'\n[models]\nllm_model_preferences=['A']\n").unwrap();
 }
 #[gpui::test]
+fn portable_keyboard_selects_without_cache_and_draws_accessibility_tree(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    profile(&path);
+    let server = cpu_gpu_server();
+    server.respond("/v1/models", Some(models()));
+    let (_app, settings, cx) = open_portable(cx, server.management_connection(), &path);
+    expose(cx, "base-Chat-gemma-4-E4B-it");
+    let focused = |cx: &mut VisualTestContext| {
+        cx.update(|w, _| {
+            gpui::base::test_support::snapshots(w)
+                .iter()
+                .any(|el| el.label() == Some("Chat: gemma-4-E4B-it") && el.focused() == Some(true))
+        })
+    };
+    for _ in 0..100 {
+        cx.simulate_keystrokes("tab");
+        if focused(cx) {
+            break;
+        }
+    }
+    assert!(focused(cx));
+    cx.simulate_keystrokes("tab");
+    assert!(!focused(cx));
+    cx.simulate_keystrokes("shift-tab");
+    assert!(focused(cx));
+    assert!(!settings.read_with(cx, |s, _| s.is_dirty()));
+    let keystroke =
+        cx.update(|_, cx| gpui::Keystroke::parse_with_os("space", cx.platform_info().os).unwrap());
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    cx.run_until_parked();
+    settings.read_with(cx, |s, _| {
+        assert_eq!(s.draft.chat.logical_model.as_ref().unwrap().as_str(), BASE);
+        assert!(s.draft.logical_lineup.is_empty());
+    });
+    cx.simulate_accessibility_activation();
+    cx.update(|w, cx| w.draw(cx).clear(cx));
+    cx.update(|w, _| {
+        let nodes = gpui::base::test_support::snapshots(w);
+        let selected = nodes
+            .iter()
+            .filter(|el| {
+                el.role() == Some(gpui::Role::RadioButton)
+                    && el.label().is_some_and(|label| label.starts_with("Chat: "))
+                    && el.checked() == Some(true)
+            })
+            .map(|el| el.label().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(selected, ["Chat: gemma-4-E4B-it"]);
+    });
+    assert!(server.pulls().is_empty());
+    assert_eq!(server.request_count("/v1/install"), 0);
+}
+
+#[gpui::test]
 fn portable_picker_lineup_refresh_discard_and_restart(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("u-forge.toml");

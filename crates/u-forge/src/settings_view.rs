@@ -428,13 +428,17 @@ impl Render for SettingsView {
         let handle = cx.weak_entity();
         let active_device = self.active_device().clone();
 
-        let row = |label: &'static str, control: gpui::AnyElement| {
+        let row = |id: &'static str, label: &'static str, control: gpui::AnyElement| {
             div()
                 .flex()
                 .items_center()
                 .justify_between()
                 .gap(px(theme.metrics.space_4))
-                .child(Label::new(label).flex_grow(1.))
+                .child(
+                    Label::new(label)
+                        .id(format!("settings-label-{id}"))
+                        .flex_grow(1.),
+                )
                 .child(control)
         };
         let stepper = |title: &'static str,
@@ -445,6 +449,7 @@ impl Render for SettingsView {
             let decrease = handle.clone();
             let increase = handle.clone();
             row(
+                id,
                 title,
                 div()
                     .flex()
@@ -489,6 +494,7 @@ impl Render for SettingsView {
                       mutate: Box<dyn Fn(&mut SettingsView)>| {
             let target = handle.clone();
             row(
+                id,
                 title,
                 div()
                     .debug_selector(move || id.into())
