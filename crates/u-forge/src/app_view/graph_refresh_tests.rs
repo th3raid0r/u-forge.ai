@@ -246,6 +246,37 @@ fn status_button_dispatches_once_and_transfers_focus_to_the_visible_dock(cx: &mu
 }
 
 #[gpui::test]
+fn tab_close_buttons_work_after_redraws(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let node = fixture.add_node(0);
+    let view = fixture.start(build_snapshot(&fixture.graph).unwrap(), cx);
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui::component::Root::new(view.clone(), window, cx));
+    cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
+    view.update(cx, |app, cx| {
+        app.selection
+            .update(cx, |s, cx| s.select_by_id(Some(node.id), cx));
+        app.dock_state.activate_panel(PanelId::Details);
+        app.select_preferences(true, cx);
+        app.select_preferences(false, cx);
+        cx.notify();
+    });
+    for _ in 0..3 {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+    crate::ui::click_control(cx, "Close Settings");
+    view.read_with(cx, |app, cx| {
+        assert!(!app.application_tab && app.backend_tab);
+        assert_eq!(app.node_editor.read(cx).tabs.len(), 1);
+    });
+    crate::ui::click_control(cx, "Close Node 0");
+    assert!(view.read_with(cx, |app, cx| app.node_editor.read(cx).tabs.is_empty()));
+    crate::ui::click_control(cx, "Close Backend Settings");
+    assert!(view.read_with(cx, |app, _| !app.backend_tab && app.settings_view.is_none()));
+}
+
+#[gpui::test]
 fn command_popups_shield_background_and_dispatch_once(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let node = fixture.add_node(0);

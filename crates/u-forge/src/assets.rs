@@ -161,6 +161,8 @@ const ASSETS: &[(&str, &[u8])] = &[
     ),
 ];
 
+pub(crate) const TAB_CLOSE: gpui::assets::IconName = gpui::assets::IconName::Close;
+
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         if let Some((_, bytes)) = ASSETS.iter().find(|(name, _)| *name == path) {
@@ -188,6 +190,37 @@ mod tests {
 
     use super::Assets;
     use crate::ui::icons::IconName;
+
+    #[test]
+    fn requested_control_glyphs_load_offline() {
+        use gpui::assets::{IconName as Glyph, IconNamed};
+
+        let requested = [
+            super::TAB_CLOSE,
+            Glyph::Check,
+            Glyph::ChevronDown,
+            Glyph::ChevronRight,
+            Glyph::Close,
+            Glyph::Copy,
+            Glyph::Download,
+            Glyph::Ellipsis,
+            Glyph::FolderOpen,
+            Glyph::Maximize,
+            Glyph::Minimize,
+            Glyph::Plus,
+            Glyph::RefreshCw,
+            Glyph::SaveAll,
+            Glyph::Search,
+            Glyph::Send,
+            Glyph::Trash,
+        ];
+        let missing: Vec<_> = requested
+            .into_iter()
+            .map(IconNamed::path)
+            .filter(|path| !matches!(Assets.load(path), Ok(Some(svg)) if !svg.is_empty()))
+            .collect();
+        assert!(missing.is_empty(), "unbundled control glyphs: {missing:?}");
+    }
 
     #[test]
     fn application_icons_are_embedded_and_discoverable() {

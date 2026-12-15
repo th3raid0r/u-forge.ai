@@ -535,7 +535,147 @@ fn invalid_name_keeps_editable_draft_until_corrected(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn details_list_commits_once_on_enter_and_ignores_whitespace(cx: &mut TestAppContext) {
+fn details_list_stays_inside_its_column(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(temp.path()).unwrap());
+    let mut schema = SchemaDefinition::new("imported_schemas".into(), "1".into(), String::new());
+    schema.add_object_type(
+        "Service".into(),
+        ObjectTypeSchema::new("Service".into(), String::new())
+            .with_property(
+                "effects".into(),
+                PropertySchema::array(PropertyType::String),
+            )
+            .with_property("rarity".into(), PropertySchema::number(""))
+            .with_property("reaction".into(), PropertySchema::text(""))
+            .with_property(
+                "related".into(),
+                PropertySchema::array(PropertyType::String),
+            ),
+    );
+    graph.get_schema_manager().save_schema(&schema).unwrap();
+    let sentence = "The lantern glows until the next moonrise. ".repeat(6);
+    let token = "界".repeat(120);
+    let id = graph
+        .add_object(
+            ObjectMetadata::new("Service".into(), "Directory".into())
+                .with_json_property("effects".into(), json!([sentence, token, "short"]))
+                .with_json_property("rarity".into(), json!(2))
+                .with_json_property("reaction".into(), json!("A neighboring note"))
+                .with_json_property("related".into(), json!(["Guide"])),
+        )
+        .unwrap();
+    let (panel, cx) = open_panel(graph.clone(), id, cx);
+    for (interface, font) in [(14., 10.), (16., 16.), (14., 28.), (32., 28.)] {
+        let height = cx.update(|_, cx| {
+            UiTheme::set_sizes(cx, interface, font);
+            let metrics = UiTheme::get(cx).metrics;
+            let control = f32::from(metrics.control_height);
+            // Fit name, effects and rarity, then break before reaction.
+            f32::from(metrics.panel_header_height)
+                + 2. * control
+                + 2. * (24. + control)
+                + 104.
+                + (control - 28.).max(0.)
+                + 70.
+        });
+        for width in [1160., 610.] {
+            cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(height)));
+            cx.run_until_parked();
+            // Reflow with the panel bounds measured during the resize frame.
+            panel.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            let column = cx.debug_bounds("field-rarity").unwrap();
+            let neighbor = cx.debug_bounds("field-reaction").unwrap();
+            assert!(column.right() < neighbor.left(), "{column:?} {neighbor:?}");
+            let related = cx.debug_bounds("field-related").unwrap();
+            assert!(column.right() < related.left() && neighbor.bottom() <= related.top());
+            for (index, selector) in ["row-effects-0", "row-effects-1", "row-effects-2"]
+                .into_iter()
+                .enumerate()
+            {
+                let row = cx.debug_bounds(selector).unwrap();
+                let remove = cx.update(|window, _| {
+                    let label = format!("Remove effects item {}", index + 1);
+                    gpui::base::test_support::snapshots(window)
+                        .into_iter()
+                        .find(|el| el.label() == Some(label.as_str()))
+                        .unwrap()
+                        .bounds()
+                });
+                assert!(
+                    row.left() >= column.left() && row.right() <= column.right(),
+                    "width={width} scale={interface}/{font} {row:?} outside {column:?}"
+                );
+                assert!(
+                    remove.left() >= row.left()
+                        && remove.right() <= row.right()
+                        && remove.size.width > gpui::px(0.),
+                    "{remove:?} {row:?}"
+                );
+                let field = panel.read_with(cx, |p, _| {
+                    p.tabs[0].array_fields["effects"][index]
+                        .as_ref()
+                        .unwrap()
+                        .field
+                        .clone()
+                });
+                let input = field.read_with(cx, |f, cx| f.line().read(cx).input_bounds());
+                assert!(
+                    input.left() >= row.left()
+                        && input.right() <= remove.left()
+                        && input.size.width > gpui::px(0.),
+                    "{input:?} {row:?} {remove:?}"
+                );
+                if index == 0 {
+                    cx.simulate_click(input.center(), Modifiers::none());
+                    cx.simulate_keystrokes("ctrl-a");
+                    assert_eq!(field.read_with(cx, |f, cx| f.selected_text(cx)), sentence);
+                }
+            }
+
+            let note = panel.read_with(cx, |p, _| p.tabs[0].field_entities["reaction"].clone());
+            let bounds = note.read_with(cx, |f, cx| f.area().read(cx).input_bounds());
+            cx.simulate_click(bounds.center(), Modifiers::none());
+            cx.run_until_parked();
+            assert!(cx.update(|window, cx| note.focus_handle(cx).is_focused(window)));
+            assert!(panel.read_with(cx, |p, _| !p.tabs[0].dirty));
+        }
+    }
+
+    click_control(cx, "Add to related");
+    cx.simulate_input("Second");
+    cx.simulate_keystrokes("enter");
+    click_control(cx, "Remove effects item 2");
+    panel.read_with(cx, |p, _| {
+        assert_eq!(
+            p.tabs[0].edited_values["effects"],
+            json!([sentence, "short"])
+        );
+        assert_eq!(
+            p.tabs[0].edited_values["related"],
+            json!(["Guide", "Second"])
+        );
+    });
+    // Edit the shifted row through Base; leave the first value byte-exact.
+    click(cx, "row-effects-1");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("Edited");
+    panel.update(cx, |panel, cx| {
+        assert_eq!(
+            panel.tabs[0].edited_values["effects"],
+            json!([sentence, "Edited"])
+        );
+        let result = panel.save_active_tab(cx);
+        assert_eq!(result.saved_ids, [id], "{result:?}");
+    });
+    let saved = graph.get_object(id).unwrap().unwrap();
+    assert_eq!(saved.properties["effects"], json!([sentence, "Edited"]));
+    assert_eq!(saved.properties["reaction"], "A neighboring note");
+    assert_eq!(saved.properties["related"], json!(["Guide", "Second"]));
+}
+
+fn graph_with_tag(tag: &str) -> (TempDir, Arc<KnowledgeGraph>, ObjectId) {
     let temp = TempDir::new().unwrap();
     let graph = Arc::new(KnowledgeGraph::new(temp.path()).unwrap());
     let mut schema = SchemaDefinition::new("imported_schemas".into(), "1".into(), String::new());
@@ -548,9 +688,36 @@ fn details_list_commits_once_on_enter_and_ignores_whitespace(cx: &mut TestAppCon
     let id = graph
         .add_object(
             ObjectMetadata::new("Service".into(), "Directory".into())
-                .with_json_property("tags".into(), json!(["old"])),
+                .with_json_property("tags".into(), json!([tag])),
         )
         .unwrap();
+    (temp, graph, id)
+}
+
+#[gpui::test]
+fn details_list_preserves_separators_when_editing(cx: &mut TestAppContext) {
+    let tag = "first\nsecond\tthird\r\nlast";
+    let (_temp, graph, id) = graph_with_tag(tag);
+    let (panel, cx) = open_panel(graph.clone(), id, cx);
+    click(cx, "row-tags-0");
+    cx.simulate_keystrokes("ctrl-a");
+    panel.read_with(cx, |panel, cx| {
+        let row = panel.tabs[0].array_fields["tags"][0].as_ref().unwrap();
+        assert_eq!(row.field.read(cx).selected_text(cx), tag);
+        assert!(!panel.tabs[0].dirty);
+    });
+    cx.simulate_keystrokes("right");
+    cx.simulate_input("!");
+    panel.update(cx, |panel, cx| {
+        assert_eq!(panel.save_active_tab(cx).saved_ids, [id]);
+    });
+    let saved = graph.get_object(id).unwrap().unwrap();
+    assert_eq!(saved.properties["tags"], json!([format!("{tag}!")]));
+}
+
+#[gpui::test]
+fn details_list_commits_once_on_enter_and_ignores_whitespace(cx: &mut TestAppContext) {
+    let (_temp, graph, id) = graph_with_tag("old");
     let (panel, cx) = open_panel(graph, id, cx);
     for value in ["   ", " new "] {
         click_control(cx, "Add to tags");

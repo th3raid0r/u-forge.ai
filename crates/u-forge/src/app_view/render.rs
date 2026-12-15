@@ -647,7 +647,8 @@ impl Render for AppView {
                         "settings-tab-close"
                     })
                     .ghost()
-                    .icon(gpui::assets::IconName::X)
+                    .icon(crate::assets::TAB_CLOSE)
+                    .accessibility_label(format!("Close {}", page.title()))
                     .tooltip(if settings_dirty {
                         format!(
                             "Close {} — unsaved changes will require confirmation",
