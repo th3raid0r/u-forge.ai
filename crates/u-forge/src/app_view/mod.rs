@@ -204,6 +204,8 @@ pub struct AppView {
     active_routes: Option<lemonade::Routes>,
     pending_sweep: Option<bool>,
     profile_pending: bool,
+    // Assistant switches may rediscover, but never provision after drain.
+    profile_discovery_only: bool,
     // Snapshot at durable Save, before an in-flight turn can delay management.
     profile_review: Option<Arc<lemonade::AcquisitionReview>>,
     cpu_launch: Option<cpu_routing::CpuLaunch>,
@@ -1226,17 +1228,20 @@ impl AppView {
         );
         let db_path = app_config.storage.db_path.clone();
         let assistant_zoomed = dock_state.zoomed_panel() == Some(PanelId::Assistant);
+        let model_owner = cx.weak_entity();
         let chat_panel = {
             let _phase = startup.phase("chat_panel_construct");
             cx.new(|cx| {
-                ChatPanel::new(
+                let mut panel = ChatPanel::new(
                     app_config.chat.system_prompt.clone(),
                     &db_path,
                     tokio_rt.clone(),
                     assistant_zoomed,
                     cx,
                 )
-                .with_workspace(graph.clone(), selection.clone())
+                .with_workspace(graph.clone(), selection.clone());
+                panel.model_owner = Some(model_owner);
+                panel
             })
         };
         let drain_sub = cx.observe(&chat_panel, |this: &mut Self, _, cx| {
@@ -1375,6 +1380,7 @@ impl AppView {
             active_routes: None,
             pending_sweep: None,
             profile_pending: false,
+            profile_discovery_only: false,
             profile_review: None,
             lemonade_init_started: std::time::Instant::now(),
             cpu_launch: None,

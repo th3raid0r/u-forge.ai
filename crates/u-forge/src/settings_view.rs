@@ -296,13 +296,18 @@ impl SettingsView {
         cx.notify();
     }
 
+    pub(crate) fn rebase_backend(&mut self, saved: &AppConfig, cx: &mut Context<Self>) {
+        self.draft = self.candidate(saved, false);
+        self.chooser.mark_saved(saved);
+        self.rebuild_chat_choices();
+        self.project_profile(cx);
+        self.dirty = false;
+        cx.notify();
+    }
+
     pub(crate) fn discard(&mut self, saved: &AppConfig, cx: &mut Context<Self>) {
         if self.backend {
-            self.draft = self.candidate(saved, false);
-            self.chooser.mark_saved(saved);
-            self.rebuild_chat_choices();
-            self.project_profile(cx);
-            self.dirty = false;
+            self.rebase_backend(saved, cx);
         } else {
             copy_application(&mut self.draft, saved);
             for (field, value) in [

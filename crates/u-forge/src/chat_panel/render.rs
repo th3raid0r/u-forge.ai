@@ -272,17 +272,30 @@ impl Render for ChatPanel {
             .small()
             .min_w_0()
             .flex_shrink_1()
+            .track_focus(&self.model_focus)
             .label(format!("Model: {model_label}"))
             .tooltip(if cpu_only {
                 "CPU profile fixed for this launch"
             } else {
-                "Choose a model in Backend Settings"
+                "Choose or manage chat models"
             })
             .disabled(cpu_only)
-            .on_click(cx.listener(|this, _, window, cx| {
+            .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
                 this.history_dropdown_open = false;
-                window.dispatch_action(Box::new(crate::actions::OpenLemonadeSetup), cx);
                 cx.notify();
+                let Some(owner) = this.model_owner.clone() else {
+                    window.dispatch_action(Box::new(crate::actions::OpenLemonadeSetup), cx);
+                    return;
+                };
+                let position = event.position();
+                let focus = this.model_focus.clone();
+                window.defer(cx, move |window, cx| {
+                    owner
+                        .update(cx, |view, cx| {
+                            view.open_model_menu(position, focus, window, cx)
+                        })
+                        .ok();
+                });
             }));
         let thinking = Checkbox::new("reasoning-toggle")
             .label("Use thinking")
