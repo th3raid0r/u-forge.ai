@@ -19,6 +19,18 @@ impl LogicalModelId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Match only previously validated candidates. A registration-scoped
+    /// choice stays exact even if discovery now groups it with siblings.
+    pub(crate) fn matches_chat_choice(&self, saved: &str, wire: &str, recipe: &str) -> bool {
+        let Some(exact) = saved.strip_prefix(REGISTRATION) else {
+            return saved == self.as_str();
+        };
+        // Compare the entire opaque registration. Never construct a wire
+        // request from the persisted string. For the dynamic FLM key we
+        // also know the expected artifact and can reject a reused name.
+        exact == wire && (wire != GEMMA_FLM || (self.as_str() == GEMMA && recipe == "flm"))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +88,8 @@ struct Equivalent {
 
 const QWEN: &str = "Qwen4-35B-A3B";
 const GEMMA: &str = "gemma-4-E4B-it";
+const GEMMA_FLM: &str = "gemma4-it-e4b-FLM";
+const REGISTRATION: &str = "registration:";
 const QWEN_GGUF: &str = "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL";
 const EMBEDDING: &[Equivalent] = &[
     Equivalent {
@@ -171,6 +185,24 @@ fn identity(
             .source
             .as_deref()
             .is_some_and(|s| !matches!(s, "huggingface" | "modelscope"));
+    // Dynamic FLM keys aren't pinned built-in names. Require the exact
+    // registration and artifact together (see docs/logical-catalog.md).
+    if capability == Capability::TextGeneration
+        && !conflicting
+        && model.id == GEMMA_FLM
+        && model.recipe == "flm"
+        && checkpoint == "gemma4-it:e4b"
+        && model
+            .registry_source
+            .as_deref()
+            .is_none_or(|s| matches!(s, "huggingface" | "modelscope"))
+    {
+        return (
+            LogicalModelId(GEMMA.into()),
+            GEMMA,
+            IdentityEvidence::KnownCheckpoint,
+        );
+    }
     let equivalents = match capability {
         _ if conflicting => &[],
         Capability::Embedding => EMBEDDING,
@@ -198,7 +230,7 @@ fn identity(
         );
     }
     (
-        LogicalModelId(format!("registration:{}", model.id)),
+        LogicalModelId(format!("{REGISTRATION}{}", model.id)),
         &model.id,
         IdentityEvidence::RegistrationOnly,
     )
@@ -256,9 +288,22 @@ impl LemonadeServerCatalog {
 
     /// Missing is not Auto. Keep the saved ID for later discovery.
     pub fn logical_model(&self, capability: Capability, id: &str) -> Option<LogicalModel<'_>> {
-        self.logical_models(capability)
-            .into_iter()
-            .find(|choice| choice.id.as_str() == id)
+        let choices = self.logical_models(capability);
+        if capability == Capability::TextGeneration && id.starts_with(REGISTRATION) {
+            let candidate = choices.into_iter().find_map(|choice| {
+                choice.candidates.into_iter().find(|c| {
+                    choice
+                        .id
+                        .matches_chat_choice(id, &c.model.id, &c.model.recipe)
+                })
+            })?;
+            return Some(LogicalModel {
+                id: LogicalModelId(id.into()),
+                display_name: &candidate.model.id,
+                candidates: vec![candidate],
+            });
+        }
+        choices.into_iter().find(|choice| choice.id.as_str() == id)
     }
 
     /// Reverse lookup by exact, case-sensitive wire registration only.

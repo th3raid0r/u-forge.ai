@@ -34,6 +34,12 @@ pub struct ChatProfile {
 }
 
 impl ChatProfile {
+    /// Check saved intent without replacing the canonical execution identity.
+    pub fn matches_choice(&self, id: &LogicalModelId) -> bool {
+        self.logical
+            .matches_chat_choice(id.as_str(), &self.model, &self.recipe)
+    }
+
     /// Materialize the exact load profile, not just the GGUF registration:
     /// Auto and CPU can expose the same model with different backends.
     pub fn selected_model(&self, selector: &ModelSelector<'_>) -> Option<SelectedModel> {
@@ -203,7 +209,7 @@ impl ChatProfiles {
                 intent
                     .lineup
                     .iter()
-                    .flat_map(|id| profiles.iter().filter(move |p| &p.logical == id))
+                    .flat_map(|id| profiles.iter().filter(move |p| p.matches_choice(id)))
                     .cloned()
                     .collect()
             } else {
@@ -310,7 +316,10 @@ impl ChatProfiles {
             else {
                 continue;
             };
-            if intent.model.is_some_and(|wanted| wanted != &logical) {
+            let matches_choice = |id: &LogicalModelId| {
+                logical.matches_chat_choice(id.as_str(), &model.id, &model.recipe)
+            };
+            if intent.model.is_some_and(|wanted| !matches_choice(wanted)) {
                 continue;
             }
             let backends = match model.recipe.as_str() {
@@ -355,7 +364,7 @@ impl ChatProfiles {
                     // CPU directly; a fitting GPU may be forbidden in Saver.
                     && !config.chat.unpinned_auto()
                     && intent.model.is_none()
-                    && !intent.lineup.contains(&logical)
+                    && !intent.lineup.iter().any(matches_choice)
                 {
                     continue;
                 }
@@ -401,7 +410,10 @@ impl ChatProfiles {
                 // Inventory positions back the legacy picker. Compare fit
                 // within a class, not against CPU as if it were known to fit.
                 p.class == RouteClass::Cpu,
-                gpu && p.fit == Fit::Unknown,
+                // Auto ranks capacity first. For an explicit logical model,
+                // uncertain KV cost only breaks ties within an engine;
+                // impossible routes were already excluded above.
+                intent.model.is_none() && gpu && p.fit == Fit::Unknown,
                 gpu && vulkan && p.backend != "vulkan",
                 family,
                 match p.recipe.as_str() {
@@ -409,6 +421,7 @@ impl ChatProfiles {
                     "loom" => 1,
                     _ => 2,
                 },
+                gpu && p.fit == Fit::Unknown,
                 config
                     .models
                     .llm_model_preferences

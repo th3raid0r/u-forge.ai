@@ -54,7 +54,7 @@ impl AppView {
         let selection = profiles.resolve(candidate.chat.mode(), &candidate.chat);
         let profile = selection
             .profile
-            .filter(|p| id.is_none_or(|id| p.logical == *id))
+            .filter(|p| id.is_none_or(|id| p.matches_choice(id)))
             .ok_or("Check device, pins and Downloads in Settings")?;
         if self
             .state
