@@ -128,6 +128,46 @@ fn portable_inventory_keeps_columns_aligned_and_file_actions_separate(cx: &mut T
 }
 
 #[gpui::test]
+fn portable_full_lineup_allows_removal_without_unpinning(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    profile(&path);
+    let config = AppConfig::load(&path).unwrap();
+    let mut pair = config.backend_profiles();
+    pair.logical = serde_json::from_value(json!({
+        "chat": BASE,
+        "lineup": [BASE, "registration:B", "registration:C", "registration:D", "registration:E", "registration:F"]
+    })).unwrap();
+    config.persist_backend_profiles(&pair).unwrap();
+    let before = std::fs::read_to_string(&path).unwrap();
+    let server = cpu_gpu_server();
+    server.respond("/v1/models", Some(models()));
+    let (_app, settings, cx) = open_portable(cx, server.management_connection(), &path);
+    let logical = |cx: &mut VisualTestContext| {
+        settings.read_with(cx, |s, _| s.draft.backend_profiles().logical)
+    };
+    let original = logical(cx);
+    assert_eq!(
+        original.lineup.len(),
+        u_forge_core::config::ChatLineup::LIMIT
+    );
+    press(cx, "favorite-Chat-registration:A");
+    assert_eq!(logical(cx), original);
+    press(cx, "favorite-Chat-gemma-4-E4B-it");
+    assert_eq!(logical(cx).lineup, original.lineup[1..]);
+    press(cx, "favorite-Chat-registration:A");
+    let replaced = logical(cx);
+    assert_eq!(replaced.lineup.len(), original.lineup.len());
+    assert_eq!(replaced.lineup.last().unwrap().as_str(), "registration:A");
+    assert_eq!(replaced.chat.unwrap().as_str(), BASE);
+    press(cx, "base-Chat-auto");
+    assert!(logical(cx).chat.is_none());
+    assert_eq!(logical(cx).lineup, replaced.lineup);
+    assert!(server.pulls().is_empty());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+}
+
+#[gpui::test]
 fn portable_keyboard_selects_without_cache_and_draws_accessibility_tree(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("u-forge.toml");
@@ -245,6 +285,21 @@ fn portable_picker_lineup_refresh_discard_and_restart(cx: &mut TestAppContext) {
             "base-HighQualityEmbedding-registration:Qwen3-Embedding-8B-GGUF",
         );
         press(cx, "base-Reranking-registration:Rank");
+        cx.update(|window, _| {
+            let nodes = gpui::base::test_support::snapshots(window);
+            for role in ["StandardEmbedding", "HighQualityEmbedding", "Reranking"] {
+                let checked: Vec<_> = nodes
+                    .iter()
+                    .filter(|node| {
+                        node.role() == Some(gpui::Role::RadioButton)
+                            && node.label().is_some_and(|s| s.starts_with(role))
+                            && node.checked() == Some(true)
+                    })
+                    .collect();
+                assert_eq!(checked.len(), 1, "{role}");
+                assert_ne!(checked[0].label(), Some(format!("{role}: Auto").as_str()));
+            }
+        });
         click(cx, "settings-save");
         assert_eq!(route(cx), "GPU · A");
         let saved = AppConfig::load(&path).unwrap();
