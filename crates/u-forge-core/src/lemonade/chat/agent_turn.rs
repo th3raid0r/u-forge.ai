@@ -57,6 +57,11 @@ impl ChatEventSink {
 }
 
 impl AgentChat {
+    #[cfg(test)]
+    pub(crate) async fn wait_for_exchange(&self) {
+        self.session.exchange_started.notified().await;
+    }
+
     pub fn with_provider(mut self, provider: &super::LemonadeChatProvider) -> Self {
         self.remote = provider.remote.clone();
         self
@@ -131,7 +136,7 @@ impl AgentChat {
         let client = self.client.clone();
         let local_model = self.remote.is_none().then(|| self.model.clone());
         self.session
-            .request(&self.cancellation, move |wire| async move {
+            .request(&self.cancellation, &self.client, move |wire| async move {
                 stream_response(
                     &client,
                     &body,

@@ -125,6 +125,8 @@ pub struct LemonadeConnection {
     timeouts: LemonadeTimeouts,
     clients: LemonadeClients,
     llm_runtime_gate: Arc<tokio::sync::Mutex<()>>,
+    pub(super) placement: Option<Arc<dyn super::topology::PlacementProbe>>,
+    pub(super) discovery: Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// Content-free links to Lemonade's own observability surfaces.
@@ -183,6 +185,8 @@ impl LemonadeConnection {
             timeouts,
             clients: LemonadeClients::build(timeouts, false)?,
             llm_runtime_gate: Arc::new(tokio::sync::Mutex::new(())),
+            placement: None,
+            discovery: Default::default(),
         })
     }
 

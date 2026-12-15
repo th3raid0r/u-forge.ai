@@ -13,6 +13,10 @@ use tokio_util::sync::CancellationToken as DrainSignal;
 use tracing::Instrument;
 
 use super::ServingAdmission;
+use crate::lemonade::{
+    LemonadeHttpClient,
+    topology::{FabricClaim, ResidentBinding},
+};
 use crate::{
     queue::{
         CancellationToken, InferenceError, InferenceResult,
@@ -210,7 +214,7 @@ impl ServingAdmission {
                     (_, Some(_)) => "matched_warm_stage",
                     _ => "uncontended",
                 };
-                tracing::debug!(?origin, fabric = ?serving.claim(), target = serving.claim().server().api_base(),
+                tracing::debug!(?origin, fabric = ?serving.claim().limitation(), target = serving.claim().server().api_base(),
                     active_on_grant = u8::from(admission.is_ok()) + u8::from(cost.is_some()),
                     wait_us = started.elapsed().as_micros() as u64, reason,
                     estimated_stall_us = cost.map(|c| c.as_micros() as u64),
@@ -258,11 +262,21 @@ impl ServingAdmission {
 /// The mutex belongs to this attempt, not the server. A cancelled caller can
 /// leave an exchange draining, but cannot start a second one on the claim.
 #[derive(Clone)]
-pub(in crate::lemonade) struct ServiceSession(std::sync::Arc<tokio::sync::Mutex<ExclusiveAttempt>>);
+pub(in crate::lemonade) struct ServiceSession {
+    attempt: std::sync::Arc<tokio::sync::Mutex<ExclusiveAttempt>>,
+    #[cfg(test)]
+    pub(in crate::lemonade) exchange_started: std::sync::Arc<tokio::sync::Notify>,
+    pub(in crate::lemonade) binding: Option<std::sync::Arc<ResidentBinding>>,
+}
 
 impl ServiceSession {
     pub(in crate::lemonade) fn new(attempt: ExclusiveAttempt) -> Self {
-        Self(std::sync::Arc::new(tokio::sync::Mutex::new(attempt)))
+        Self {
+            attempt: std::sync::Arc::new(tokio::sync::Mutex::new(attempt)),
+            #[cfg(test)]
+            exchange_started: Default::default(),
+            binding: None,
+        }
     }
 
     pub(in crate::lemonade) async fn generation(
@@ -275,11 +289,30 @@ impl ServiceSession {
             .admit_generation(serving.claim(), cancellation)
             .await?;
         tracing::debug!(
-            fabric = "lemonade_exclusive",
+            fabric = ?serving.claim().limitation(),
             wait_us = started.elapsed().as_micros() as u64,
             "Lemonade generation admitted"
         );
-        Ok(Self::new(attempt))
+        let mut session = Self::new(attempt);
+        if let FabricClaim::Resident(binding) = serving.claim() {
+            session.binding = Some(binding);
+        }
+        Ok(session)
+    }
+
+    pub(in crate::lemonade) async fn verify_binding(
+        &self,
+        client: &LemonadeHttpClient,
+        cancellation: &CancellationToken,
+    ) -> InferenceResult<()> {
+        if let Some(binding) = &self.binding {
+            tokio::select! {
+                biased;
+                _ = cancellation.cancelled() => return Err(cancellation.error()),
+                result = binding.verify(client) => result?,
+            }
+        }
+        Ok(())
     }
 
     /// The caller must consume and validate the complete service response.
@@ -287,13 +320,14 @@ impl ServiceSession {
     pub(in crate::lemonade) async fn request<T, W>(
         &self,
         cancellation: &CancellationToken,
+        client: &LemonadeHttpClient,
         request: impl FnOnce(OnWire) -> W + Send + 'static,
     ) -> InferenceResult<T>
     where
         T: Send + 'static,
         W: Future<Output = anyhow::Result<T>> + Send,
     {
-        self.exchange(cancellation, move |wire| {
+        self.exchange(cancellation, client, move |wire| {
             let response = request(wire);
             async move {
                 match response.await {
@@ -308,6 +342,7 @@ impl ServiceSession {
     pub(in crate::lemonade) async fn exchange<T, F, W>(
         &self,
         cancellation: &CancellationToken,
+        client: &LemonadeHttpClient,
         dispatch: F,
     ) -> InferenceResult<T>
     where
@@ -315,10 +350,12 @@ impl ServiceSession {
         F: FnOnce(OnWire) -> W + Send + 'static,
         W: Future<Output = WireOutcome<T>> + Send,
     {
+        #[cfg(test)]
+        self.exchange_started.notify_one();
         let mut attempt = tokio::select! {
             biased;
             _ = cancellation.cancelled() => return Err(cancellation.error()),
-            attempt = self.0.clone().lock_owned() => attempt,
+            attempt = self.attempt.clone().lock_owned() => attempt,
         };
         tokio::select! {
             biased;
@@ -334,15 +371,27 @@ impl ServiceSession {
             gate: None,
             quiescent: true,
         };
+        let resident = self
+            .binding
+            .clone()
+            .map(|binding| (binding, client.clone()));
         // Only the transport owns the on-wire future. Drop of the waiter
         // closes finished and selects the same bounded drain as staged calls.
         tokio::spawn(
             async move {
-                let outcome = OwnedTransport {
-                    control: &mut control,
-                    attempt: &mut attempt,
+                let outcome = async {
+                    let mut transport = OwnedTransport {
+                        control: &mut control,
+                        attempt: &mut attempt,
+                    };
+                    // A previous body or a borrowed burst can outlive the
+                    // caller's profile check. Revalidate after both drains,
+                    // in the task that arms the POST, while still unsent.
+                    if let Some((binding, client)) = resident {
+                        transport.prepare(binding.verify(&client)).await?;
+                    }
+                    transport.exchange(dispatch).await
                 }
-                .exchange(dispatch)
                 .await;
                 drop(attempt);
                 let _ = control.finished.send(outcome);

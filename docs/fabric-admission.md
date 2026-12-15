@@ -6,9 +6,9 @@ Ordinary [generation and speech](ordinary-generation-admission.md) and
 The staged native adapters below add route-specific proofs. They are not
 prerequisites for ordinary chat, indexing or search.
 
-The [topology adapter](lemonade-topology.md) currently proves only a
-server-exclusive claim. Different endpoint URLs are not evidence of disjoint
-hosts. Keep one admission owner above the serving queue generations and do not
+The [topology adapter](lemonade-topology.md) defaults to a server-exclusive
+claim. Only exact, warm workers with complete deployment placement evidence
+can narrow it; different endpoint URLs are not evidence of disjoint hosts. Keep one admission owner above the serving queue generations and do not
 use a target, a provider, or a queue handle as an independent admission domain.
 Routing admission is separate from model residency and the chat profile lock.
 

@@ -10,6 +10,7 @@ use tokio::{
 };
 
 use super::*;
+mod binding;
 use crate::lemonade::{
     Capability, LemonadeConnection, LemonadeOwnership, LemonadeTimeouts, ModelLoadOptions,
     ProviderFactory, QualityTier, SelectedModel, serving_admission::SHARED_OWNER_TEST,
@@ -72,7 +73,11 @@ async fn standard_gemma_mixed_device_backfill_and_bidirectional_ann() {
                 .await
                 .reply(json!({"all_models_loaded":[{"model_name":model}]}))
                 .await;
-            service.next("POST /v1/load").await.reply(json!({"status":"success","model_name":model,"recipe":recipe,"checkpoint":checkpoint})).await;
+            service
+                .next("POST /v1/load")
+                .await
+                .selected_load(service, model, model, recipe, checkpoint)
+                .await;
             let mut values = vec![0.; 768];
             values[axis] = 1.;
             service
@@ -427,6 +432,33 @@ impl Request {
             }}),
         )
         .await;
+    }
+
+    // A successful load reply proves identity, not effective options. Require
+    // the separate health read before accepting any probe or inference.
+    async fn selected_load(
+        self,
+        service: &Service,
+        wire: &str,
+        public: &str,
+        recipe: &str,
+        checkpoint: &str,
+    ) {
+        let mut options = self.body.clone();
+        options.as_object_mut().unwrap().remove("model_name");
+        let device = match (recipe, options["llamacpp_backend"].as_str()) {
+            ("flm", None) => "npu",
+            ("llamacpp", Some("cpu")) => "cpu",
+            ("llamacpp", Some("vulkan")) => "gpu",
+            _ => panic!("unexpected selected options: {options}"),
+        };
+        self.reply(
+            json!({"status":"success","model_name":wire,"recipe":recipe,"checkpoint":checkpoint}),
+        )
+        .await;
+        service.next("GET /v1/health").await.reply(json!({"status":"ok","all_models_loaded":[{
+            "model_name":public,"checkpoint":checkpoint,"recipe":recipe,"device":device,"recipe_options":options
+        }]})).await;
     }
 
     async fn loaded(self, model: &str, recipe: &str) {
@@ -875,6 +907,7 @@ fn warm_estimate(stage: admission::SearchStage, millis: u64) -> admission::WarmE
                     batch_size: Some(128),
                     ubatch_size: Some(16),
                     llamacpp_backend: rank.then(|| "vulkan".into()),
+                    llamacpp_device: None,
                     llamacpp_args: rank
                         .then(|| "--threads 6 --ubatch-size 8 --batch-size 128".into()),
                 },
@@ -1241,7 +1274,7 @@ async fn malformed_bulk_yields_to_generation_before_each_fallback_post() {
             service
                 .next("POST /v1/load")
                 .await
-                .loaded("embed", "flm")
+                .selected_load(&service, "embed", "embed", "flm", "weights")
                 .await;
         } else {
             warm().await;
@@ -1536,10 +1569,8 @@ async fn gpu_hq_qwen_backfill_query_and_live_revalidation() {
         assert_eq!(load.body["model_name"], ID);
         assert_eq!(load.body["llamacpp_backend"], "vulkan");
         assert_eq!(load.body["ctx_size"], 32768);
-        load.reply(
-            json!({"status":"success","model_name":ID,"recipe":"llamacpp","checkpoint":CHECKPOINT}),
-        )
-        .await;
+        load.selected_load(&service, ID, ID, "llamacpp", CHECKPOINT)
+            .await;
         let post = service.next("POST /v1/embeddings").await;
         assert_eq!(post.body["model"], ID);
         post.vector_values(reported, vec![1.; width]).await;
@@ -1676,7 +1707,7 @@ async fn hq_probe_needs_an_additional_residency_slot_and_waits_for_standard() {
     service
         .next("POST /v1/load")
         .await
-        .loaded("hq", "flm")
+        .selected_load(&service, "hq", "hq", "flm", "weights")
         .await;
     let probe = service.next("POST /v1/embeddings").await;
     assert_eq!(probe.body["model"], "hq");
@@ -1701,7 +1732,7 @@ async fn hq_probe_needs_an_additional_residency_slot_and_waits_for_standard() {
     service
         .next("POST /v1/load")
         .await
-        .loaded("hq", "flm")
+        .selected_load(&service, "hq", "hq", "flm", "weights")
         .await;
     let request = service.next("POST /v1/embeddings").await;
     assert_eq!(request.body["input"], json!(["resident"]));
@@ -1764,7 +1795,8 @@ async fn selected_embedding_keeps_explicit_engine_args_separate_from_request_bat
                 json!({"model_name":"standard", "ctx_size":2048,
                     "llamacpp_backend":"vulkan", "llamacpp_args":args})
             );
-            load.loaded("standard", "llamacpp").await;
+            load.selected_load(&service, "standard", "standard", "llamacpp", "weights")
+                .await;
             let request = service.next("POST /v1/embeddings").await;
             assert_eq!(request.body, json!({"model":"standard", "input":input}));
             let data: Vec<_> = (0..input.len())
@@ -1805,7 +1837,8 @@ async fn downloaded_queue_embedding_delivers_the_request_after_the_probe() {
         ] {
             let load = service.next("POST /v1/load").await;
             assert_eq!(load.body["model_name"], "standard");
-            load.loaded("standard", "llamacpp").await;
+            load.selected_load(&service, "standard", "standard", "llamacpp", "weights")
+                .await;
             let request = service.next("POST /v1/embeddings").await;
             assert_eq!(request.body, json!({"model":"standard", "input":[input]}));
             request.vector("standard", value).await;
@@ -1837,7 +1870,8 @@ async fn factory_load_and_probe_keep_one_grant_across_connections() {
     ));
     assert!(futures::poll!(&mut other).is_pending());
     service.waiting().await;
-    load.loaded("embed", "flm").await;
+    load.selected_load(&service, "embed", "embed", "flm", "weights")
+        .await;
     let probe = service.next("POST /v1/embeddings").await;
     assert_eq!(
         probe.body,
@@ -2076,7 +2110,7 @@ async fn missing_registration_retires_the_load_without_fencing_other_work_or_ret
     service
         .next("POST /v1/load")
         .await
-        .loaded("user.standard", "flm")
+        .selected_load(&service, "user.standard", "standard", "flm", "weights")
         .await;
     service
         .next("POST /v1/embeddings")
@@ -2159,7 +2193,7 @@ async fn verified_alias_correlates_explicit_and_automatic_loads_without_changing
     service
         .next("POST /v1/load")
         .await
-        .loaded("user.Ranker", "llamacpp")
+        .selected_load(&service, "user.Ranker", "Ranker", "llamacpp", "weights")
         .await;
     let inference = service.next("POST /v1/rerank").await;
     assert_eq!(inference.body["model"], "rank");
@@ -2226,7 +2260,8 @@ async fn qualified_alias_uses_the_exact_registration_and_its_public_health_row()
             if !warm {
                 let load = service.next("POST /v1/load").await;
                 assert_eq!(load.body["model_name"], "rank");
-                load.loaded(wire, "llamacpp").await;
+                load.selected_load(&service, wire, public, "llamacpp", "weights")
+                    .await;
             }
             let request = service.next("POST /v1/rerank").await;
             assert_eq!(request.body["model"], "rank");
@@ -2695,7 +2730,8 @@ async fn reranking_defers_load_and_checks_effective_profile_before_reuse() {
                 json!({"model_name":"rank", "ctx_size":2048,
                 "llamacpp_backend":"vulkan", "llamacpp_args":args})
             );
-            load.loaded("rank", "llamacpp").await;
+            load.selected_load(&service, "rank", "rank", "llamacpp", "weights")
+                .await;
         }
         let request = service.next("POST /v1/rerank").await;
         assert_eq!(request.body["documents"], json!(["doc"]));

@@ -24,6 +24,7 @@ use super::{
     client::{LemonadeConnection, LemonadeHttpClient},
     retrieval::{RetrievalProfile, RetrievalRegistration, exchange, prepare_inference},
     serving_admission::{ServingAdmission, transport::OwnedTransport},
+    topology::FabricClaim,
 };
 use crate::queue::{
     CancellationToken, InferenceError, InferenceResult, TimeoutClass, admission::EmbeddingOrigin,
@@ -252,6 +253,7 @@ impl LemonadeProvider {
         &self,
         session: &mut OwnedTransport<'_, T>,
         texts: &[String],
+        claim: &FabricClaim,
         original: Option<&RetrievalRegistration>,
         expected: Option<&str>,
     ) -> InferenceResult<(Vec<Embedding>, RetrievalRegistration)> {
@@ -308,6 +310,11 @@ impl LemonadeProvider {
             return Err(InferenceError::CapabilityUnavailable {
                 capability: "unchanged retrieval registration",
             });
+        }
+        // Preparation performs an asynchronous registration lookup. Recheck the
+        // grant after it, including on every re-admitted fallback singleton.
+        if let FabricClaim::Resident(binding) = claim {
+            session.prepare(binding.verify(&self.client)).await?;
         }
         if let Some(trace) = &self.trace {
             trace.0.lock().request_items.push(texts.len());
@@ -401,10 +408,81 @@ impl LemonadeProvider {
         result
     }
 
+    /// Activate one explicitly selected alternate, not all candidates. A cold
+    /// companion must have a spare slot and cannot replace the primary or
+    /// bypass its space, registration, transport or permission checks.
+    pub async fn activate_companion(
+        &self,
+        selected: &super::SelectedModel,
+        cancellation: &CancellationToken,
+    ) -> InferenceResult<Self> {
+        const UNAVAILABLE: InferenceError = InferenceError::CapabilityUnavailable {
+            capability: "independent resident embedding companion",
+        };
+        if selected.recipe == "llamacpp"
+            && !matches!(
+                selected.backend.as_deref(),
+                Some("cpu" | "cuda" | "rocm" | "metal" | "vulkan")
+            )
+        {
+            return Err(UNAVAILABLE);
+        }
+        let mut options = selected.load_opts.clone();
+        options.llamacpp_backend.clone_from(&selected.backend);
+        let mut profile = RetrievalProfile::selected(selected, options);
+        let model = selected.model_id.clone();
+        let space = profile.space_for(&model).ok_or(UNAVAILABLE)?;
+        if self.embedding_space().as_ref() != Some(space) || self.model == model {
+            return Err(UNAVAILABLE);
+        }
+        let primary = self.clone();
+        let connection = self.client.connection().clone();
+        connection
+            .serving_admission()
+            .run_embedding_sequence(EmbeddingOrigin::AdHoc, cancellation, move |session| {
+                Box::pin(async move {
+                    let first = session
+                        .prepare(async { Ok(primary.resident_claim().await) })
+                        .await?;
+                    let FabricClaim::Resident(binding) = &first else {
+                        return Err(UNAVAILABLE);
+                    };
+                    profile.companion_of = Some(binding.registration().into());
+                    let companion =
+                        Self::probe(session, connection, model, Some(profile), None).await?;
+                    session.prepare(binding.verify(&primary.client)).await?;
+                    let second = session
+                        .prepare(async { Ok(companion.resident_claim().await) })
+                        .await?;
+                    if first.conflicts_with(&second) {
+                        return Err(UNAVAILABLE);
+                    }
+                    Ok(companion)
+                })
+            })
+            .await
+    }
+
+    /// Scheduling hint only. Every physical attempt re-observes the worker
+    /// after admission. No loads, probes of dimensions or warming here.
+    pub async fn resident_claim(&self) -> FabricClaim {
+        if let Some(profile) = &self.profile
+            && profile.space_for(&self.model).is_some()
+        {
+            return FabricClaim::resident(&self.client, &profile.key, super::Capability::Embedding)
+                .await;
+        }
+        FabricClaim::for_connection(self.client.connection())
+    }
+
     async fn activate_profile<T: Send>(
         &mut self,
         session: &mut OwnedTransport<'_, T>,
+        claim: &FabricClaim,
     ) -> InferenceResult<Option<String>> {
+        if matches!(claim, FabricClaim::Resident(_)) {
+            return Ok(Some(self.model.clone()));
+        }
         #[cfg(target_os = "linux")]
         if self.identity.is_some() {
             // request() checks the attested resident process instead.
@@ -413,6 +491,12 @@ impl LemonadeProvider {
         let Some(profile) = &mut self.profile else {
             return Ok(None);
         };
+        if profile.companion_of.is_some() {
+            // A lost secondary must not evict or reload over the primary.
+            return Err(InferenceError::CapabilityUnavailable {
+                capability: "resident embedding companion",
+            });
+        }
         profile
             .activate(
                 session,
@@ -431,6 +515,12 @@ impl LemonadeProvider {
         origin: EmbeddingOrigin,
         cancellation: &CancellationToken,
     ) -> InferenceResult<Vec<Vec<f32>>> {
+        let claim = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return Err(cancellation.error()),
+            claim = self.resident_claim() => claim,
+        };
+        let serving = serving.with_claim(claim.clone());
         let mut provider = self.clone();
         let shape = match (origin, texts.as_slice(), &provider.profile) {
             #[cfg(target_os = "linux")]
@@ -445,9 +535,9 @@ impl LemonadeProvider {
         let ((data, registration), texts, expected) = serving
             .run_retrieval_sequence(origin, shape, cancellation, move |session| {
                 Box::pin(async move {
-                    let expected = provider.activate_profile(session).await?;
+                    let expected = provider.activate_profile(session, &claim).await?;
                     let response = provider
-                        .request(session, &texts, None, expected.as_deref())
+                        .request(session, &texts, &claim, None, expected.as_deref())
                         .await?;
                     Ok((response, texts, expected))
                 })
@@ -470,17 +560,24 @@ impl LemonadeProvider {
                 let mut provider = self.clone();
                 let original = expected.clone();
                 let target = registration.clone();
+                let claim = serving.claim();
                 let (data, _) = serving
                     .run_embedding_sequence(EmbeddingOrigin::Bulk, cancellation, move |session| {
                         Box::pin(async move {
-                            let current = provider.activate_profile(session).await?;
+                            let current = provider.activate_profile(session, &claim).await?;
                             if current != original {
                                 return Err(InferenceError::CapabilityUnavailable {
                                     capability: "unchanged retrieval registration",
                                 });
                             }
                             provider
-                                .request(session, &[text], Some(&target), current.as_deref())
+                                .request(
+                                    session,
+                                    &[text],
+                                    &claim,
+                                    Some(&target),
+                                    current.as_deref(),
+                                )
                                 .await
                         })
                     })

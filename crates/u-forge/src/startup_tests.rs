@@ -354,7 +354,7 @@ fn serve_request(
                 None => ("404 Not Found", "{}".into()),
             }
         } else {
-            load_response(&payload, catalog.as_deref())
+            load_response(&payload, catalog.as_deref(), responses)
         }
     } else if method == "POST" && path == "/v1/pull" {
         let request: serde_json::Value = serde_json::from_slice(&payload).unwrap();
@@ -390,7 +390,11 @@ fn serve_request(
 
 // A completed load must identify the exact registration the client selected.
 // An empty success would leave the shared serving owner uncertain across tests.
-fn load_response(payload: &[u8], catalog: Option<&str>) -> (&'static str, String) {
+fn load_response(
+    payload: &[u8],
+    catalog: Option<&str>,
+    responses: &Responses,
+) -> (&'static str, String) {
     use serde_json::{Value, json};
     let request: Value = serde_json::from_slice(payload).unwrap();
     let name = request["model_name"].as_str().unwrap();
@@ -401,6 +405,23 @@ fn load_response(payload: &[u8], catalog: Option<&str>) -> (&'static str, String
         rows.iter()
             .find(|row| row["id"] == name && row["downloaded"] == true)
     }) {
+        if matches!(row["labels"][0].as_str(), Some("embeddings" | "reranking")) {
+            let device = match request["llamacpp_backend"].as_str() {
+                Some("cpu") => "cpu",
+                Some("vulkan" | "cuda" | "rocm") => "gpu",
+                _ if row["recipe"] == "flm" => "npu",
+                _ => "unknown",
+            };
+            let health = json!({"status":"ok","max_models":{"embedding":2},"all_models_loaded":[{
+                "model_name":name, "recipe":row["recipe"], "checkpoint":row["checkpoint"],
+                "type":if row["labels"][0] == "embeddings" {"embedding"} else {"reranking"},
+                "device":device,"recipe_options":request
+            }]});
+            responses
+                .bodies
+                .lock()
+                .insert("/v1/health", Some(health.to_string()));
+        }
         return (
             "200 OK",
             json!({

@@ -51,6 +51,14 @@ impl LemonadeConnection {
 }
 
 impl ServingAdmission {
+    pub(super) fn with_claim(&self, claim: FabricClaim) -> Self {
+        debug_assert_eq!(self.claim.server(), claim.server());
+        Self {
+            owner: self.owner.clone(),
+            claim,
+        }
+    }
+
     pub(crate) fn owner(&self) -> &FabricAdmission {
         &self.owner
     }
