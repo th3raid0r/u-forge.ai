@@ -167,7 +167,7 @@ pub(super) async fn speech_request<T: Send + 'static>(
         .filter(|id| !id.is_empty());
     super::load::local_model(&client, model, operation, recipe, checkpoint).await?;
     Ok(ServiceSession::new(attempt)
-        .request(&token, |_| request)
+        .request(&token, &client, |_| request)
         .await?)
 }
 

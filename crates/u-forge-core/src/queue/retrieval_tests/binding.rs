@@ -265,28 +265,11 @@ async fn rediscovery_during_final_registration_get_revokes_batch_and_fallback() 
     }
 }
 
-#[tokio::test]
-async fn warm_chat_uses_its_claim_until_completion_and_rejects_a_rediscovered_lease() {
-    use crate::lemonade::{
-        ChatMessage, ChatRequest, LemonadeChatProvider, LemonadeRuntime, LemonadeRuntimeProfile,
-        LemonadeServerCatalog,
-    };
-    let _guard = SHARED_OWNER_TEST.lock().await;
-    let service = Service::new().await;
-    let connection = Arc::new(
-        (*service.connection())
-            .clone()
-            .with_placement_probe(Arc::new(Probe)),
-    );
-    let mut rows = Vec::new();
-    let cpu = build(
-        &service,
-        connection.clone(),
-        &candidate("user.gemma-cpu", Some("cpu")),
-        &mut rows,
-        None,
-    )
-    .await;
+fn chat_profile(
+    service: &Service,
+    mut rows: Vec<Value>,
+) -> crate::lemonade::LemonadeRuntimeProfile {
+    use crate::lemonade::LemonadeRuntimeProfile;
     let name = "user.gemma-chat";
     let profile = LemonadeRuntimeProfile::new(name, false, Default::default())
         .with_checkpoint("org/Gemma:Q4")
@@ -305,6 +288,88 @@ async fn warm_chat_uses_its_claim_until_completion_and_rejects_a_rediscovered_le
         metadata.insert("/v1/models?show_all=true".into(), json!({"data":[]}));
         metadata.insert("/v1/system-info".into(), json!({}));
     }
+    profile
+}
+
+#[tokio::test]
+async fn rig_rechecks_residency_after_a_dropped_turn_drains() {
+    use crate::lemonade::{ChatRunContext, LemonadeRuntime, LemonadeServerCatalog};
+    use futures::StreamExt;
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    let service = Service::new().await;
+    let connection = Arc::new(
+        (*service.connection())
+            .clone()
+            .with_placement_probe(Arc::new(Probe)),
+    );
+    let profile = chat_profile(&service, vec![]);
+    let model = profile.model_id.clone();
+    let context = ChatRunContext {
+        profile: Some((
+            Arc::new(LemonadeRuntime::from_connection(connection.clone())),
+            profile,
+        )),
+        cancellation: CancellationToken::new(),
+    };
+    let (queued, waiting) = tokio::sync::oneshot::channel();
+    let route = connection.clone();
+    let run = context.start(move |mut sink| async move {
+        let agent = sink.agent_chat(route, &model).await.unwrap();
+        let body = json!({"model":model,"stream":true,"messages":[]});
+        let mut first = Box::pin(agent.stream(body.clone()));
+        first.next().await.unwrap().unwrap();
+        drop(first); // The transport still owns the unfinished HTTP body.
+        agent.wait_for_exchange().await;
+        let mut next = Box::pin(agent.stream(body));
+        tokio::select! {
+            _ = agent.wait_for_exchange() => queued.send(()).unwrap(),
+            result = next.next() => panic!("turn did not queue: {result:?}"),
+        }
+        let error = next.next().await.unwrap().unwrap_err();
+        assert!(error.to_string().contains("unchanged resident"), "{error}");
+        Ok(None)
+    });
+    let mut first = service.next("POST /v1/chat/completions").await;
+    let start = "data: {\"choices\":[{\"delta\":{\"content\":\"first\"}}]}\n\n";
+    let end = "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    first.socket.write_all(format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{start}",
+        start.len() + end.len()
+    ).as_bytes()).await.unwrap();
+    tokio::select! {
+        _ = service.next("POST /v1/chat/completions") => panic!("revoked turn dispatched"),
+        () = async {
+            waiting.await.unwrap();
+            LemonadeServerCatalog::discover_with_connection(connection).await.unwrap();
+            first.socket.write_all(end.as_bytes()).await.unwrap();
+            run.completion.await.unwrap();
+        } => {}
+    }
+}
+
+#[tokio::test]
+async fn warm_chat_uses_its_claim_until_completion_and_rejects_a_rediscovered_lease() {
+    use crate::lemonade::{
+        ChatMessage, ChatRequest, LemonadeChatProvider, LemonadeRuntime, LemonadeServerCatalog,
+    };
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    let service = Service::new().await;
+    let connection = Arc::new(
+        (*service.connection())
+            .clone()
+            .with_placement_probe(Arc::new(Probe)),
+    );
+    let mut rows = Vec::new();
+    let cpu = build(
+        &service,
+        connection.clone(),
+        &candidate("user.gemma-cpu", Some("cpu")),
+        &mut rows,
+        None,
+    )
+    .await;
+    let profile = chat_profile(&service, rows);
+    let name = profile.model_id.as_str();
     let runtime = Arc::new(LemonadeRuntime::from_connection(connection.clone()));
     let provider = LemonadeChatProvider::from_connection(connection.clone(), name);
     let acquire = async || {
@@ -330,7 +395,20 @@ async fn warm_chat_uses_its_claim_until_completion_and_rejects_a_rediscovered_le
         chat.reply(json!({"id":"1","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]})).await;
     });
     result.unwrap();
+
+    // Cancellation during the direct stream's serialized verification must
+    // release the attempt without waiting for the GET or arming a POST.
+    let token = CancellationToken::new();
+    let mut stream = provider.complete_stream_with_lease_and_cancellation(
+        prompt(),
+        acquire().await,
+        token.clone(),
+    );
+    let held = service.next("GET /v1/health").await;
+    token.cancel();
+    assert!(stream.recv().await.is_none());
     let lease = acquire().await;
+    drop(held);
     tokio::select! {
         result = LemonadeServerCatalog::discover_with_connection(connection) => {result.unwrap();},
         _ = service.next("POST /v1/load") => panic!("discovery loaded a model"),

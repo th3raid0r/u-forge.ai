@@ -396,12 +396,12 @@ impl LemonadeRuntime {
             .map(|active| active.key.model_id.clone());
         let released = previous_model.is_some();
         if let Some(previous_model) = previous_model {
-            let client = client.clone();
+            let unload_client = client.clone();
             let model = previous_model.clone();
             let runtime = self.clone();
             session
-                .request(cancellation, move |_| async move {
-                    unload_chat_acknowledged(&client, &model).await?;
+                .request(cancellation, &client, move |_| async move {
+                    unload_chat_acknowledged(&unload_client, &model).await?;
                     // A cancelled caller no longer publishes or dispatches,
                     // but an acknowledged unload still retired our slot.
                     *runtime.active.lock().expect("runtime state mutex poisoned") = None;
@@ -425,7 +425,7 @@ impl LemonadeRuntime {
             let recipe = profile.recipe.clone();
             let runtime = self.clone();
             session
-                .exchange(cancellation, move |_| async move {
+                .exchange(cancellation, &client, move |_| async move {
                     let body = LoadRequest::for_recipe(&model, &recipe, &load_options);
                     match body
                         .post_ordinary(&load_client, &slot.key, reply_name.as_deref())
