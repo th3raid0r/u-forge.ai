@@ -24,6 +24,7 @@ pub(super) struct Chooser {
     exact_controls: bool,
     session_mode: Option<ManualRoutingPreference>,
 
+    session_name: Option<String>,
     session_route: Option<String>,
     session_details: Option<String>,
     restart_pending: bool,
@@ -46,6 +47,7 @@ impl Chooser {
             exact_controls: false,
             session_mode: config.chat.routing_preference,
 
+            session_name: None,
             session_route: None,
             session_details: None,
             restart_pending: false,
@@ -117,14 +119,20 @@ impl SettingsView {
     ) {
         self.chooser.session_mode = launch.routing_preference;
 
+        self.chooser.session_name = panel.read(cx).selected_chat_name();
         self.chooser.session_route = panel.read(cx).selected_chat_route();
         self.chooser.session_details = panel.read(cx).selected_chat_details();
         self.chooser.restart_pending = pending;
         self._subscriptions
             .push(cx.observe(panel, |view, panel, cx| {
+                let name = panel.read(cx).selected_chat_name();
                 let route = panel.read(cx).selected_chat_route();
                 let details = panel.read(cx).selected_chat_details();
-                if route != view.chooser.session_route || details != view.chooser.session_details {
+                if name != view.chooser.session_name
+                    || route != view.chooser.session_route
+                    || details != view.chooser.session_details
+                {
+                    view.chooser.session_name = name;
                     view.chooser.session_details = details;
                     view.chooser.session_route = route;
                     cx.notify();
@@ -385,6 +393,19 @@ impl SettingsView {
         .then_some(&self.chooser.profiles)
     }
 
+    fn preview_name<'a>(&'a self, profile: &'a ChatProfile) -> &'a str {
+        self.chooser
+            .catalog
+            .as_ref()
+            .and_then(|catalog| {
+                catalog.logical_model(
+                    u_forge_core::lemonade::Capability::TextGeneration,
+                    profile.logical.as_str(),
+                )
+            })
+            .map_or(&profile.model, |model| model.display_name)
+    }
+
     pub(super) fn chat_profile_section(
         &self,
         theme: &UiTheme,
@@ -411,6 +432,7 @@ impl SettingsView {
                 Button::new(id)
                     .label(mode.label())
                     .selected(chat.mode() == mode)
+                    .aria_selected(chat.mode() == mode)
                     .on_click(cx.listener(move |view, _, _, cx| {
                         if view.draft.chat.routing_preference != Some(mode) {
                             view.switch_profile(mode, cx);
@@ -427,44 +449,33 @@ impl SettingsView {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .justify_between()
-                    .child(Label::new("Chat").text_size(theme.typography.body))
+                    .gap_2()
+                    .child(Label::new("Chat · Power profile").text_size(theme.typography.body))
+                    .children(policy_buttons)
                     .child(
                         div()
+                            .ml_auto()
                             .debug_selector(|| "refresh-chat-profiles".into())
                             .child(refresh),
                     ),
             )
             .child(format!(
-                "This session: {} · {}",
+                "Session: {} · {}   |   Saved: {}{}",
                 mode_name(self.chooser.session_mode),
                 self.chooser
-                    .session_route
+                    .session_name
                     .as_deref()
-                    .unwrap_or("no chat route selected")
+                    .unwrap_or("No chat selected"),
+                self.chooser.saved.mode().label(),
+                match (self.chooser.live_pending, self.chooser.restart_pending) {
+                    (true, true) => " (pending; restart required)",
+                    (true, false) => " (pending)",
+                    (false, true) => " (restart pending)",
+                    _ => "",
+                }
             ))
-            .children(self.chooser.session_details.clone())
-            .child(format!(
-                "Saved{}: {}",
-                if self.chooser.live_pending {
-                    " (pending)"
-                } else if self.chooser.restart_pending {
-                    " (restart pending)"
-                } else {
-                    ""
-                },
-                self.chooser.saved.mode().label()
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(Label::new("Power profile").text_size(theme.typography.body))
-                    .children(policy_buttons),
-            )
             .child(
                 div()
                     .flex()
@@ -497,9 +508,8 @@ impl SettingsView {
                             gpui::component::switch::Switch::new("local-models-only")
                                 .label("Local models only")
                                 .checked(chat.local_models_only)
-                                .on_change(cx.listener(|view, _, _, cx| {
-                                    view.draft.chat.local_models_only =
-                                        !view.draft.chat.local_models_only;
+                                .on_change(cx.listener(|view, checked: &bool, _, cx| {
+                                    view.draft.chat.local_models_only = *checked;
                                     view.rebuild_chat_choices();
                                     view.mark_dirty(cx);
                                 })),
@@ -509,7 +519,7 @@ impl SettingsView {
         section = section.child(
             div().debug_selector(|| "exact-controls".into()).child(
                 gpui::component::switch::Switch::new("exact-controls")
-                    .label("Advanced: exact registrations and devices")
+                    .label("Advanced: execution details and overrides")
                     .checked(self.chooser.exact_controls)
                     .on_change(cx.listener(|view, checked: &bool, _, cx| {
                         view.chooser.exact_controls = *checked;
@@ -520,6 +530,16 @@ impl SettingsView {
                     })),
             ),
         );
+        if self.chooser.exact_controls
+            && let Some(route) = &self.chooser.session_route
+            && let Some(engine) = &self.chooser.session_details
+        {
+            section = section.child(
+                div()
+                    .debug_selector(|| "session-execution".into())
+                    .child(format!("Session route: {route} · {engine}")),
+            );
+        }
         section = section.child(if self.chooser.exact_controls {
             self.lineup_controls(cx).into_any_element()
         } else {
@@ -532,7 +552,10 @@ impl SettingsView {
         }
         if let Some(pin) = &chat.remote_chat {
             let state = self.remote_pin_status();
-            section = section.child(format!("{state} · {} · {}", pin.provider, pin.model));
+            section = section.child(format!(
+                "Preview: {state} · {} · {}",
+                pin.provider, pin.model
+            ));
         } else {
             let Some(profiles) = self.chat_choices() else {
                 let status = if self.chooser.refreshing {
@@ -541,24 +564,34 @@ impl SettingsView {
                     "Not verified"
                 };
                 return section
-                    .child(format!("Predicted: {status}"))
+                    .child(format!("Preview: {status}"))
                     .child(self.inventory(SetupRole::Chat, theme, cx));
             };
             let selection = profiles.preview(chat);
-            let route = selection.profile.map_or_else(
-                || "Unavailable".to_owned(),
-                |p| {
+            let model = selection
+                .profile
+                .map_or("Unavailable", |p| self.preview_name(p));
+            // Keep the preview on one row when space permits. Losing a row
+            // on catalog expiry can move a model out from under a pending click.
+            let mut preview = div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .child(format!("Preview: {model} · {}", selection.reason));
+            if self.chooser.exact_controls
+                && let Some(p) = selection.profile
+            {
+                preview = preview.child(div().debug_selector(|| "preview-execution".into()).child(
                     format!(
-                        "{} · {} · {} / {} · {}",
-                        p.logical.as_str(),
+                        "Route: {} · {} · {} / {}",
+                        routing::route_label(p.class),
                         p.model,
                         p.recipe(),
-                        p.backend(),
-                        routing::route_label(p.class)
-                    )
-                },
-            );
-            section = section.child(format!("Predicted: {route}. {}", selection.reason));
+                        p.backend()
+                    ),
+                ));
+            }
+            section = section.child(preview);
             if let Some(target) = profiles.configured_target()
                 && let Some(catalog) = &self.chooser.catalog
                 && let Some(artifact) = pending_artifact(catalog, &target.model)
@@ -566,18 +599,27 @@ impl SettingsView {
                 section = section.child(artifact);
             }
             if chat.mode() == PowerSaver {
-                section = section.child("Power saver prioritizes battery life. Without a suitable NPU, Auto uses CPU even with a GPU available.");
+                section = section.child(
+                    "Power saver favors battery life. Auto prefers NPU, then CPU, and avoids GPU.",
+                );
             }
             if !profiles.insufficient_capacity().is_empty() {
                 let action = if chat.unpinned_auto() {
-                    "Auto may recommend a smaller model"
+                    "Auto may choose a smaller model."
                 } else {
-                    "Pinned model retained; only a same-model fallback is allowed"
+                    "Only same-model fallback is allowed for a pinned model."
                 };
-                section = section.child(format!(
-                    "Insufficient estimated capacity: {:?}. {action}.",
-                    profiles.insufficient_capacity()
-                ));
+                section = section.child(format!("Some routes exceed estimated memory. {action}"));
+                if self.chooser.exact_controls {
+                    section = section.children(profiles.insufficient_capacity().iter().map(
+                        |(id, class)| {
+                            format!(
+                                "Insufficient memory: {id} · {}",
+                                routing::route_label(*class)
+                            )
+                        },
+                    ));
+                }
             }
         }
         section.child(self.inventory(SetupRole::Chat, theme, cx))

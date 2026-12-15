@@ -1244,11 +1244,21 @@ impl ChatPanel {
         Some(format!("{device} · {}", model.model_id))
     }
 
+    /// Keep remote status visible even when execution details are collapsed.
+    pub(crate) fn selected_chat_name(&self) -> Option<String> {
+        let model = self.available_models.get(self.selected_model_idx)?;
+        let name = model.display_name();
+        Some(if model.recipe == "cloud" {
+            format!("Remote · {name}")
+        } else {
+            name
+        })
+    }
+
     pub(crate) fn selected_chat_details(&self) -> Option<String> {
         let model = self.available_models.get(self.selected_model_idx)?;
         Some(format!(
-            "{} · {} / {}",
-            model.display_name(),
+            "{} / {}",
             model.recipe,
             model
                 .backend
