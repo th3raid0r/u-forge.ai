@@ -3,6 +3,7 @@
 pub mod components;
 pub(crate) mod graph_colors;
 pub mod icons;
+pub(crate) mod popup;
 pub mod theme;
 
 #[cfg(test)]

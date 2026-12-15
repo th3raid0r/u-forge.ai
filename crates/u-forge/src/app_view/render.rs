@@ -6,8 +6,7 @@ use gpui::component::{
 use std::{rc::Rc, time::Instant};
 
 use gpui::{
-    Anchor, AnyElement, AnyView, App, ClickEvent, Context, FocusHandle, MouseButton,
-    MouseDownEvent, Render, StyleRefinement, Window, anchored, canvas, deferred, div, point,
+    AnyView, App, ClickEvent, Context, Render, StyleRefinement, Window, canvas, div, point,
     prelude::*, px, relative,
 };
 
@@ -27,7 +26,7 @@ use crate::dock_state::RESIZE_HANDLE_SIZE;
 use crate::panel_contracts::{DockPosition, PanelId, WorldCanvasViewId};
 use crate::search_panel::SearchPanelStatus;
 use crate::startup::StartupMilestone;
-use crate::ui::components::{LabelTone, Menu, MenuItem, StatusItem, StatusTone};
+use crate::ui::components::{StatusItem, StatusTone};
 
 use crate::ui::theme::UiTheme;
 use crate::window_chrome::{
@@ -52,63 +51,50 @@ fn operation_status_tone(message: &str) -> StatusTone {
     }
 }
 
-fn action_menu_entries(
-    menu: ActionMenu,
-    context: &ActionContext,
-    return_focus: FocusHandle,
-    handle: gpui::WeakEntity<AppView>,
-    theme: UiTheme,
-) -> Vec<AnyElement> {
-    let mut entries = Vec::new();
-    let mut previous_section = None;
-    for action_descriptor in menu_descriptors(menu, context) {
-        let placement = action_descriptor
-            .menu
-            .expect("menu descriptors must have a menu placement");
-        if previous_section.is_some_and(|section| section != placement.section) {
-            entries.push(
-                div()
-                    .h(px(1.0))
-                    .w_full()
-                    .bg(theme.colors.border)
-                    .into_any_element(),
-            );
-        }
-
-        let enabled = action_descriptor.is_enabled(context);
-        let action = action_descriptor.action();
-        let action_handle = handle.clone();
-        let action_focus = return_focus.clone();
-        let mut item = MenuItem::new(action_descriptor.element_id, action_descriptor.label)
-            .disabled(!enabled)
-            .selected(action_descriptor.is_selected(context))
-            .tooltip(action_descriptor.display_tooltip())
-            .tone(match action_descriptor.tone {
-                ActionTone::Normal => LabelTone::Primary,
-                ActionTone::Danger => LabelTone::Danger,
-            });
-        if let Some(shortcut) = action_descriptor.shortcut {
-            item = item.shortcut(shortcut.display);
-        }
-        if enabled {
-            item = item.on_click(move |_, window, cx| {
-                action_handle
-                    .update(cx, |view, cx| {
-                        match menu {
-                            ActionMenu::File => view.file_menu_open = false,
-                            ActionMenu::View => view.view_menu_open = false,
+fn menu_button(
+    kind: ActionMenu,
+    index: usize,
+    focus: &gpui::FocusHandle,
+    cx: &mut Context<AppView>,
+) -> Button {
+    Button::new(kind.title())
+        .label(kind.title())
+        .ghost()
+        .small()
+        .track_focus(focus)
+        .on_click(cx.listener(move |view, _, window, cx| {
+            view.remember_current_region_focus(window, cx);
+            let focus = match kind {
+                ActionMenu::File => &view.file_menu_button_focus,
+                ActionMenu::View => &view.view_menu_button_focus,
+            };
+            let context = view.action_context(cx);
+            view.menu = Some(crate::ui::popup::Popup::open(
+                view.menu_anchors.get()[index],
+                focus.clone(),
+                window,
+                cx,
+                |view| &mut view.menu,
+                |mut menu| {
+                    let mut section = None;
+                    for descriptor in menu_descriptors(kind, &context) {
+                        let placement = descriptor.menu.expect("filtered by menu");
+                        if section.is_some_and(|previous| previous != placement.section) {
+                            menu = menu.separator();
                         }
-                        cx.notify();
-                    })
-                    .ok();
-                action_focus.focus(window, cx);
-                window.dispatch_action(action.boxed_clone(), cx);
-            });
-        }
-        entries.push(item.into_any_element());
-        previous_section = Some(placement.section);
-    }
-    entries
+                        section = Some(placement.section);
+                        menu = menu.item(
+                            gpui::component::menu::PopupMenuItem::new(descriptor.label)
+                                .action(descriptor.action())
+                                .disabled(!descriptor.is_enabled(&context))
+                                .checked(descriptor.is_selected(&context))
+                                .when(descriptor.tone == ActionTone::Danger, |item| item.danger()),
+                        );
+                    }
+                    menu.accessibility_label(kind.title()).scrollable(true)
+                },
+            ));
+        }))
 }
 
 fn status_action_item(
@@ -139,7 +125,6 @@ fn status_action_item(
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *UiTheme::get(cx);
-        let [file_menu_position, view_menu_position] = self.menu_anchors.get();
 
         // Capture frame start time. The canvas element appended at the end of the
         // tree records elapsed time in its paint closure — after GPUI's full layout
@@ -147,9 +132,6 @@ impl Render for AppView {
         // frequency.
         let frame_start = Instant::now();
         let timing_entity = cx.entity().clone();
-
-        let file_menu_open = self.file_menu_open;
-        let view_menu_open = self.view_menu_open;
 
         let sidebar_open = self.dock_state.is_open(DockPosition::Left);
         let sidebar_tab = self.dock_state.active_panel(DockPosition::Left);
@@ -388,76 +370,20 @@ impl Render for AppView {
                     .border_b_1()
                     .border_color(theme.colors.border_subtle)
                     .items_center()
-                    .child(
-                        // "File" menu button
-                        div()
-                            .id("file-btn")
-                            .key_context("MenuBar")
-                            .track_focus(&self.file_menu_button_focus)
-                            .tab_index(0)
-                            .flex()
-                            .items_center()
-                            .h_full()
-                            .px_3()
-                            .text_color(theme.colors.text)
-                            .text_size(theme.typography.chrome)
-                            .cursor_pointer()
-                            .focus_visible(move |style| {
-                                style.border_1().border_color(theme.colors.focus)
-                            })
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                                    this.remember_current_region_focus(window, cx);
-                                    this.file_menu_button_focus.focus(window, cx);
-                                    this.file_menu_open = !this.file_menu_open;
-                                    this.view_menu_open = false;
-                                    if this.file_menu_open {
-                                        let focus = this.file_menu_focus.clone();
-                                        window.defer(cx, move |window, cx| focus.focus(window, cx));
-                                    }
-                                    cx.notify();
-                                }),
-                            )
-                            .child("File"),
-                    )
-                    .child(
-                        // "View" menu button
-                        div()
-                            .id("view-btn")
-                            .key_context("MenuBar")
-                            .track_focus(&self.view_menu_button_focus)
-                            .tab_index(0)
-                            .flex()
-                            .items_center()
-                            .h_full()
-                            .px_3()
-                            .text_color(theme.colors.text)
-                            .text_size(theme.typography.chrome)
-                            .cursor_pointer()
-                            .focus_visible(move |style| {
-                                style.border_1().border_color(theme.colors.focus)
-                            })
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                                    this.remember_current_region_focus(window, cx);
-                                    this.view_menu_button_focus.focus(window, cx);
-                                    this.view_menu_open = !this.view_menu_open;
-                                    this.file_menu_open = false;
-                                    if this.view_menu_open {
-                                        let focus = this.view_menu_focus.clone();
-                                        window.defer(cx, move |window, cx| focus.focus(window, cx));
-                                    }
-                                    cx.notify();
-                                }),
-                            )
-                            .child("View"),
-                    ),
+                    .child(menu_button(
+                        ActionMenu::File,
+                        0,
+                        &self.file_menu_button_focus,
+                        cx,
+                    ))
+                    .child(menu_button(
+                        ActionMenu::View,
+                        1,
+                        &self.view_menu_button_focus,
+                        cx,
+                    )),
             )
-            // ── Body: optional sidebar + main content ─────────────────────────
             .child({
-                // Clone handles for the drag-move closures.
                 let handle_sidebar = handle.clone();
                 let handle_right = handle.clone();
 
@@ -467,18 +393,6 @@ impl Render for AppView {
                     .flex_row()
                     .min_h_0()
                     .overflow_hidden()
-                    // Dismiss open menu dropdowns on any click in the body area.
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _: &MouseDownEvent, _window, cx| {
-                            if this.file_menu_open || this.view_menu_open {
-                                this.file_menu_open = false;
-                                this.view_menu_open = false;
-                                cx.notify();
-                            }
-                        }),
-                    )
-                    // Handle sidebar resize drags
                     .on_drag_move::<ResizeSidebar>(move |event, _window, cx: &mut App| {
                         let mouse_x = f32::from(event.event.position.x);
                         let body_left = f32::from(event.bounds.origin.x);
@@ -1126,71 +1040,8 @@ impl Render for AppView {
                             )),
                     ),
             )
-            // ── File dropdown overlay ─────────────────────────────────────────
-            .when(file_menu_open, |root| {
-                root.child(deferred(
-                    anchored()
-                        .position(file_menu_position)
-                        .anchor(Anchor::TopLeft)
-                        .child(
-                            Menu::new(
-                                "file-dropdown",
-                                div().w(px(220.0)).children(action_menu_entries(
-                                    ActionMenu::File,
-                                    &action_context,
-                                    self.file_menu_button_focus.clone(),
-                                    handle.clone(),
-                                    theme,
-                                )),
-                            )
-                            .focus_handle(self.file_menu_focus.clone())
-                            .return_focus(self.file_menu_button_focus.clone())
-                            .on_dismiss({
-                                let handle = handle.clone();
-                                move |_window, cx| {
-                                    handle
-                                        .update(cx, |view, cx| {
-                                            view.file_menu_open = false;
-                                            cx.notify();
-                                        })
-                                        .ok();
-                                }
-                            }),
-                        ),
-                ))
-            })
-            // ── View dropdown overlay ─────────────────────────────────────────
-            .when(view_menu_open, |root| {
-                root.child(deferred(
-                    anchored()
-                        .position(view_menu_position)
-                        .anchor(Anchor::TopLeft)
-                        .child(
-                            Menu::new(
-                                "view-dropdown",
-                                div().w(px(250.0)).children(action_menu_entries(
-                                    ActionMenu::View,
-                                    &action_context,
-                                    self.view_menu_button_focus.clone(),
-                                    handle.clone(),
-                                    theme,
-                                )),
-                            )
-                            .focus_handle(self.view_menu_focus.clone())
-                            .return_focus(self.view_menu_button_focus.clone())
-                            .on_dismiss({
-                                let handle = handle.clone();
-                                move |_window, cx| {
-                                    handle
-                                        .update(cx, |view, cx| {
-                                            view.view_menu_open = false;
-                                            cx.notify();
-                                        })
-                                        .ok();
-                                }
-                            }),
-                        ),
-                ))
+            .when_some(self.menu.as_ref(), |root, menu| {
+                root.child(menu.layer(window))
             })
             // ── Path picker modal ─────────────────────────────────────────────
             .when(self.path_picker.is_some(), |root| {

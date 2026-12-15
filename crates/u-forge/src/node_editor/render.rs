@@ -5,24 +5,21 @@ use gpui::component::{
     tooltip::Tooltip,
 };
 use gpui::{
-    Anchor, Context, Focusable, MouseButton, MouseDownEvent, Render, SharedString, Window,
-    anchored, canvas, deferred, div, prelude::*, px, relative, rgb, rgba,
+    Context, Focusable, MouseButton, MouseDownEvent, Render, SharedString, Window, canvas, div,
+    prelude::*, px, relative, rgb, rgba,
 };
 
-use crate::actions::{
-    ActionId, ActionTone, ContextActionId, ContextActionState, ContextScope, context_descriptors,
-    descriptor,
-};
+use crate::actions::{ActionId, ContextActionId, ContextActionState, ContextScope, descriptor};
 use crate::editable::{TextFieldView, TextSubmit};
-use crate::ui::components::{ContextMenu, LabelTone, MenuItem};
 use crate::ui::icons::{Icon, IconName, IconSize};
+use crate::ui::popup::{Popup, context_items};
 use crate::ui::theme::UiTheme;
 
 use u_forge_core::PropertyType;
 
 use super::field_spec::SubTab;
 use super::{
-    CloseDirtyTabRequested, NodeEditorPanel, TabContextMenuState,
+    CloseDirtyTabRequested, NodeEditorPanel,
     field_spec::{COLUMN_W, EDGE_SECTION_HEADER_H},
 };
 
@@ -33,7 +30,7 @@ impl Render for NodeEditorPanel {
         let detail_tab_height = f32::from(theme.metrics.panel_header_height);
         let subtab_bar_height = f32::from(theme.metrics.control_height);
         let page_nav_height = f32::from(theme.metrics.control_height);
-        let tab_context_menu = self.tab_context_menu.clone();
+
         // Measure panel size each frame so column layout adapts to window resizes.
         let entity_for_measure = cx.entity().clone();
         let measure_canvas = canvas(
@@ -64,14 +61,6 @@ impl Render for NodeEditorPanel {
             .min_h_0()
             .key_context("DetailsPanel")
             .track_focus(&self.focus)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, _window, cx| {
-                    if this.tab_context_menu.take().is_some() {
-                        cx.notify();
-                    }
-                }),
-            )
             .overflow_hidden()
             .bg(rgb(0x1e1e2e))
             .border_b_1()
@@ -152,6 +141,7 @@ impl Render for NodeEditorPanel {
 
             let mut tab_el = div()
                 .id(("editor-tab", i))
+                .debug_selector(move || format!("details-tab-{i}"))
                 .flex()
                 .flex_row()
                 .items_center()
@@ -179,14 +169,7 @@ impl Render for NodeEditorPanel {
                     MouseButton::Right,
                     cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
-                        let focus = cx.focus_handle();
-                        focus.focus(window, cx);
-                        this.tab_context_menu = Some(TabContextMenuState {
-                            position: event.position,
-                            index: i,
-                            focus,
-                        });
-                        cx.notify();
+                        this.open_tab_menu(i, event.position, window, cx);
                     }),
                 );
 
@@ -830,99 +813,79 @@ impl Render for NodeEditorPanel {
             base.child(edges_section)
         };
 
-        root.when_some(tab_context_menu, |root, menu| {
-            let index = menu.index;
-            let Some(tab) = self.tabs.get(index) else {
-                return root;
-            };
-            let dirty = tab.dirty;
-            let pinned = tab.pinned;
-            let can_move_left = index > 0;
-            let can_move_right = index + 1 < self.tabs.len();
-            let action_state = ContextActionState {
-                tab_dirty: dirty,
-                can_move_tab_left: can_move_left,
-                can_move_tab_right: can_move_right,
-            };
-            let mut menu_body = div().w(px(220.0));
-            let mut previous_section = None;
-            for action_descriptor in context_descriptors(ContextScope::DetailsTab) {
-                if previous_section.is_some_and(|section| section != action_descriptor.section) {
-                    menu_body = menu_body.child(div().h(px(1.0)).bg(rgb(0x45475a)));
-                }
-                let label = if action_descriptor.id == ContextActionId::ToggleTabPinned && pinned {
-                    action_descriptor
-                        .alternate_label
-                        .unwrap_or(action_descriptor.label)
-                } else {
-                    action_descriptor.label
-                };
-                let action_id = action_descriptor.id;
-                let action_entity = cx.entity().clone();
-                let enabled = action_descriptor.is_enabled(&action_state);
-                let mut item = MenuItem::new(action_descriptor.element_id, label)
-                    .disabled(!enabled)
-                    .tooltip(action_descriptor.tooltip)
-                    .tone(match action_descriptor.tone {
-                        ActionTone::Normal => LabelTone::Primary,
-                        ActionTone::Danger => LabelTone::Danger,
-                    });
-                if enabled {
-                    item = item.on_click(move |_event, window, cx| {
-                        cx.stop_propagation();
-                        action_entity.update(cx, |panel, cx| {
-                            match action_id {
-                                ContextActionId::ToggleTabPinned => {
-                                    if let Some(tab) = panel.tabs.get_mut(index) {
-                                        tab.pinned = !tab.pinned;
-                                    }
-                                    panel.tab_context_menu = None;
-                                    cx.notify();
-                                }
-                                ContextActionId::MoveTabLeft => {
-                                    panel.move_tab(index, index.saturating_sub(1), cx);
-                                }
-                                ContextActionId::MoveTabRight => {
-                                    panel.move_tab(index, index + 1, cx);
-                                }
-                                ContextActionId::CloseTab => {
-                                    panel.tab_context_menu = None;
-                                    if dirty {
-                                        cx.emit(CloseDirtyTabRequested(index));
-                                    } else {
-                                        panel.close_tab(index, cx);
-                                        cx.notify();
-                                    }
-                                }
-                                _ => unreachable!("Details menu contains only Details actions"),
-                            }
-                            panel.focus.focus(window, cx);
-                        });
-                    });
-                }
-                menu_body = menu_body.child(item);
-                previous_section = Some(action_descriptor.section);
-            }
-            root.child(deferred(
-                anchored()
-                    .position(menu.position)
-                    .anchor(Anchor::TopLeft)
-                    .child(
-                        ContextMenu::new("details-tab-context-menu", menu_body)
-                            .focus_handle(menu.focus)
-                            .return_focus(self.focus.clone())
-                            .on_dismiss({
-                                let entity = cx.entity().clone();
-                                move |_window, cx| {
-                                    entity.update(cx, |panel, cx| {
-                                        panel.tab_context_menu = None;
-                                        cx.notify();
-                                    });
-                                }
-                            }),
-                    ),
-            ))
+        root.when_some(self.tab_context_menu.as_ref(), |root, menu| {
+            root.child(menu.layer(window))
         })
+    }
+}
+
+impl NodeEditorPanel {
+    fn open_tab_menu(
+        &mut self,
+        index: usize,
+        position: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        let node_id = tab.node_id;
+        let state = ContextActionState {
+            tab_dirty: tab.dirty,
+            can_move_tab_left: index > 0,
+            can_move_tab_right: index + 1 < self.tabs.len(),
+        };
+        let owner = cx.weak_entity();
+        self.tab_context_menu = Some(Popup::open(
+            position,
+            self.focus.clone(),
+            window,
+            cx,
+            |panel| &mut panel.tab_context_menu,
+            |menu| {
+                context_items(
+                    menu.accessibility_label("Details tab"),
+                    ContextScope::DetailsTab,
+                    state,
+                    tab.pinned,
+                    move |action, cx| {
+                        owner
+                            .update(cx, |panel, cx| {
+                                let Some(index) =
+                                    panel.tabs.iter().position(|tab| tab.node_id == node_id)
+                                else {
+                                    return;
+                                };
+                                let tab = &mut panel.tabs[index];
+                                match action {
+                                    ContextActionId::ToggleTabPinned => {
+                                        if !tab.dirty {
+                                            tab.pinned = !tab.pinned
+                                        }
+                                    }
+                                    ContextActionId::MoveTabLeft => {
+                                        panel.move_tab(index, index.saturating_sub(1), cx)
+                                    }
+                                    ContextActionId::MoveTabRight => {
+                                        panel.move_tab(index, index + 1, cx)
+                                    }
+                                    ContextActionId::CloseTab => {
+                                        if tab.dirty {
+                                            cx.emit(CloseDirtyTabRequested(index))
+                                        } else {
+                                            panel.close_tab(index, cx);
+                                        }
+                                    }
+                                    _ => unreachable!("Details tab command"),
+                                }
+                                cx.notify();
+                            })
+                            .ok();
+                    },
+                )
+            },
+        ));
     }
 }
 

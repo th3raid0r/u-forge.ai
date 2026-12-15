@@ -246,6 +246,149 @@ fn status_button_dispatches_once_and_transfers_focus_to_the_visible_dock(cx: &mu
 }
 
 #[gpui::test]
+fn command_popups_shield_background_and_dispatch_once(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let node = fixture.add_node(0);
+    let snapshot = build_snapshot(&fixture.graph).unwrap();
+    cx.update(|cx| {
+        UiTheme::init(cx);
+        cx.bind_keys(crate::actions::action_key_bindings(cx));
+    });
+    let view = cx.new(|cx| fixture.create(snapshot, cx));
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui::component::Root::new(view.clone(), window, cx));
+    view.update(cx, |app, cx| {
+        app.dock_state.activate_panel(PanelId::Search);
+        app.selection
+            .update(cx, |s, cx| s.select_by_id(Some(node.id), cx));
+        app.dock_state.activate_panel(PanelId::Details);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    crate::ui::click_control(cx, "File");
+    let save = cx.update(|window, _| {
+        gpui::base::test_support::snapshots(window)
+            .into_iter()
+            .find(|el| el.label() == Some("Save Changes"))
+            .unwrap()
+    });
+    assert_eq!(save.disabled(), Some(true));
+    cx.simulate_click(save.bounds().center(), Default::default());
+    assert!(view.read_with(cx, |app, _| app.menu.is_some()));
+    // Click the status toggle through the backdrop. Only dismissal is allowed.
+    crate::ui::click_control(cx, "World");
+    view.read_with(cx, |app, _| {
+        assert!(app.menu.is_none());
+        assert!(app.dock_state.is_panel_active(PanelId::Search));
+    });
+    cx.update(|window, cx| assert!(view.read(cx).file_menu_button_focus.is_focused(window)));
+
+    // Make sure the Search field extends past File's popup. Dismissing
+    // the menu can expose the field before the same gesture ends.
+    cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
+    view.update(cx, |app, cx| {
+        app.dock_state
+            .resize_horizontal(crate::panel_contracts::DockPosition::Left, 640., 1600.);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let query = view.read_with(cx, |app, cx| app.search_panel.read(cx).query_editor());
+    let input = query.read_with(cx, |field, cx| field.line().read(cx).input_bounds());
+    let position = input.center() + gpui::point(input.size.width / 4., gpui::px(0.));
+    crate::ui::click_control(cx, "File");
+    cx.simulate_mouse_down(position, gpui::MouseButton::Right, Default::default());
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |app, _| app.menu.is_none()));
+    cx.simulate_mouse_up(position, gpui::MouseButton::Right, Default::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("command-popup").is_none());
+    cx.update(|window, cx| assert!(view.read(cx).file_menu_button_focus.is_focused(window)));
+
+    crate::ui::click_control(cx, "View");
+    cx.simulate_keystrokes("down enter");
+    view.read_with(cx, |app, _| {
+        assert!(app.menu.is_none());
+        assert!(app.dock_state.is_panel_active(PanelId::World));
+    });
+
+    let tab = cx.debug_bounds("details-tab-0").unwrap().center();
+    let pinned = view.read_with(cx, |app, cx| app.node_editor.read(cx).tabs[0].pinned);
+    cx.simulate_mouse_down(tab, gpui::MouseButton::Right, Default::default());
+    cx.simulate_mouse_up(tab, gpui::MouseButton::Right, Default::default());
+    cx.run_until_parked();
+    crate::ui::click_control(
+        cx,
+        if pinned {
+            "Allow Preview Replacement"
+        } else {
+            "Keep Open"
+        },
+    );
+    view.read_with(cx, |app, cx| {
+        let tab = &app.node_editor.read(cx).tabs[0];
+        assert_eq!(tab.node_id, node.id);
+        assert_ne!(tab.pinned, pinned);
+    });
+}
+
+#[gpui::test]
+fn clear_data_requires_explicit_activation_and_contains_focus(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let node = fixture.add_node(0);
+    let snapshot = build_snapshot(&fixture.graph).unwrap();
+    cx.update(|cx| {
+        UiTheme::init(cx);
+        cx.bind_keys(crate::actions::action_key_bindings(cx));
+    });
+    let view = cx.new(|cx| fixture.create(snapshot, cx));
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui::component::Root::new(view.clone(), window, cx));
+    cx.run_until_parked();
+    for action in ["keyboard", "outside", "Cancel", "Clear Data"] {
+        crate::ui::click_control(cx, "File");
+        crate::ui::click_control(cx, "Clear Data");
+        assert!(view.read_with(cx, |app, _| app.confirmation.is_some()));
+        let focused = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, _| {
+                gpui::base::test_support::snapshots(window)
+                    .into_iter()
+                    .find(|el| {
+                        el.focused() == Some(true)
+                            && matches!(el.label(), Some("Cancel" | "Clear Data"))
+                    })
+                    .and_then(|el| el.label().map(str::to_owned))
+            })
+        };
+        assert_eq!(focused(cx).as_deref(), Some("Cancel"));
+        cx.simulate_keystrokes("f6 shift-f6 shift-tab");
+        assert_eq!(focused(cx).as_deref(), Some("Clear Data"));
+        cx.simulate_keystrokes("tab");
+        assert_eq!(focused(cx).as_deref(), Some("Cancel"));
+        match action {
+            "keyboard" => {
+                cx.simulate_keystrokes("enter");
+                assert!(view.read_with(cx, |app, _| app.confirmation.is_some()));
+                cx.simulate_event(gpui::KeyUpEvent {
+                    keystroke: gpui::Keystroke::parse("enter").unwrap(),
+                });
+            }
+            "outside" => crate::ui::click_control(cx, "World"),
+            label => crate::ui::click_control(cx, label),
+        }
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let app = view.read(cx);
+            assert!(app.confirmation.is_none(), "{action}");
+            assert!(app.file_menu_button_focus.is_focused(window));
+        });
+        assert_eq!(
+            fixture.graph.get_object(node.id).unwrap().is_none(),
+            action == "Clear Data"
+        );
+    }
+}
+
+#[gpui::test]
 fn root_traversal_skips_clipped_docks_and_contains_dialogs(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let snapshot = build_snapshot(&fixture.graph).unwrap();

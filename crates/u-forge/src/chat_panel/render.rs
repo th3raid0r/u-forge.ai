@@ -10,6 +10,39 @@ use gpui::component::{
 };
 
 impl ChatPanel {
+    fn open_clipboard_menu(
+        &mut self,
+        position: Point<Pixels>,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = self.input_field.clone();
+        let focus = window.focused(cx).unwrap_or_else(|| self.focus.clone());
+        self.context_menu = Some(Popup::open(
+            position,
+            focus,
+            window,
+            cx,
+            |panel| &mut panel.context_menu,
+            |menu| {
+                menu.accessibility_label("Assistant")
+                    .item(
+                        PopupMenuItem::new("Copy")
+                            .disabled(text.is_empty())
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                            }),
+                    )
+                    .item(PopupMenuItem::new("Paste").on_click(move |_, window, cx| {
+                        if let Some(text) = cx.read_from_clipboard().and_then(|clip| clip.text()) {
+                            input.update(cx, |field, cx| field.insert_at_cursor(&text, window, cx));
+                        }
+                    }))
+            },
+        ));
+    }
+
     /// Build the virtualized history dropdown without allocating off-screen rows.
     fn build_history_list(&self, cx: &mut Context<Self>) -> impl IntoElement + Styled + use<> {
         let history_list_entity = cx.entity().clone();
@@ -157,15 +190,11 @@ impl ChatPanel {
             let msg_for_ctx = msg.clone();
             row = row.on_mouse_down(
                 MouseButton::Right,
-                move |event: &MouseDownEvent, _window, cx: &mut App| {
-                    let pos = event.position;
+                move |event: &MouseDownEvent, window, cx: &mut App| {
+                    cx.stop_propagation();
                     let text = msg_for_ctx.read(cx).copy_text_for_context(cx);
                     ctx_entity.update(cx, |panel, cx| {
-                        panel.context_menu = Some(ContextMenuState {
-                            position: pos,
-                            text,
-                        });
-                        cx.notify();
+                        panel.open_clipboard_menu(event.position, text, window, cx)
                     });
                 },
             );
@@ -173,7 +202,7 @@ impl ChatPanel {
             if can_retry || show_delete {
                 let del_entity = list_entity.clone();
                 let retry_entity = list_entity.clone();
-                let copy_entity = list_entity.clone();
+
                 let msg_entity_id = panel.messages[ix].entity_id();
                 let msg_for_copy = msg.clone();
 
@@ -218,10 +247,6 @@ impl ChatPanel {
                         .on_click(move |_, _, cx| {
                             let text = msg_for_copy.read(cx).copy_text_for_context(cx);
                             cx.write_to_clipboard(ClipboardItem::new_string(text));
-                            copy_entity.update(cx, |panel, cx| {
-                                panel.context_menu = None;
-                                cx.notify();
-                            });
                         }),
                 );
 
@@ -267,7 +292,6 @@ impl Render for ChatPanel {
         let profile_reload_error = self.profile_reload_state.error().map(ToString::to_string);
         let connect_error = self.connect_error.clone();
 
-        let toolbar_menu_open = self.toolbar_menu_open;
         let reasoning_capable = self
             .available_models
             .get(self.selected_model_idx)
@@ -290,31 +314,6 @@ impl Render for ChatPanel {
         // deltas only invalidate the target entity, not this panel.
         let list_el = self.build_message_list(cx);
 
-        // ── Context menu state (captured before root building) ────────────────
-        let ctx_pos = self.context_menu.as_ref().map(|m| m.position);
-        let ctx_text = self
-            .context_menu
-            .as_ref()
-            .map(|m| m.text.clone())
-            .unwrap_or_default();
-        let input_field_paste = self.input_field.clone();
-        let ctx_copy_listener = cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(ctx_text.clone()));
-            this.context_menu = None;
-            cx.notify();
-        });
-        let ctx_paste_listener = cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-            if let Some(clip) = cx.read_from_clipboard()
-                && let Some(text) = clip.text()
-            {
-                input_field_paste.update(cx, |tf, cx| {
-                    tf.insert_at_cursor(&text, window, cx);
-                });
-            }
-            this.context_menu = None;
-            cx.notify();
-        });
-
         let new_chat = Button::new("new-chat-btn")
             .small()
             .icon(Glyph::Plus)
@@ -326,13 +325,41 @@ impl Render for ChatPanel {
             .small()
             .icon(Glyph::Ellipsis)
             .tooltip("More Assistant actions")
-            .aria_expanded(self.toolbar_menu_open)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.toolbar_menu_open = !this.toolbar_menu_open;
-                this.history_dropdown_open = false;
-
-                cx.notify();
-            }));
+            .track_focus(&self.options_focus)
+            .aria_expanded(self.toolbar_menu.is_some())
+            .on_click(
+                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                    this.history_dropdown_open = false;
+                    let owner = cx.weak_entity();
+                    let label = if profile_reloading {
+                        "Reloading model…"
+                    } else if cpu_only {
+                        "CPU profile fixed for this launch"
+                    } else {
+                        "Reload selected model"
+                    };
+                    this.toolbar_menu = Some(Popup::open(
+                        event.position(),
+                        this.options_focus.clone(),
+                        window,
+                        cx,
+                        |panel| &mut panel.toolbar_menu,
+                        |menu| {
+                            menu.accessibility_label("Assistant actions").item(
+                                PopupMenuItem::new(label)
+                                    .disabled(controls_locked || !can_pick_model)
+                                    .on_click(move |_, _, cx| {
+                                        owner
+                                            .update(cx, |panel, cx| {
+                                                panel.reload_selected_profile(cx)
+                                            })
+                                            .ok();
+                                    }),
+                            )
+                        },
+                    ));
+                }),
+            );
         let zoom = Button::new("assistant-zoom-btn")
             .ghost()
             .small()
@@ -449,7 +476,7 @@ impl Render for ChatPanel {
                                                 this.history_dropdown_open =
                                                     !this.history_dropdown_open;
 
-                                                this.toolbar_menu_open = false;
+
                                                 cx.notify();
                                             }),
                                         )
@@ -494,63 +521,6 @@ impl Render for ChatPanel {
                                     el
                                 }),
                         )
-                    })
-                    .when(toolbar_menu_open, |header| {
-                        header.child(
-                            div()
-                                .id("assistant-options-menu")
-                                .flex()
-                                .flex_col()
-                                .w_full()
-                                .bg(rgb(0x313244))
-                                .border_1()
-                                .border_color(rgb(0x45475a))
-                                .rounded(px(3.0))
-                                .mt_1()
-                                .child(
-                                    div()
-                                        .id("assistant-reload-model")
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .h(theme.metrics.control_height)
-                                        .px_2()
-                                        .text_sm()
-                                        .text_color(if controls_locked || !can_pick_model {
-                                            rgba(0x6c7086ff)
-                                        } else {
-                                            rgba(0xcdd6f4ff)
-                                        })
-                                        .when(!controls_locked && can_pick_model, |item| {
-                                            item.cursor_pointer()
-                                                .hover(|style| style.bg(rgba(0x45475a88)))
-                                                .on_mouse_down(
-                                                    MouseButton::Left,
-                                                    cx.listener(
-                                                        |this, _: &MouseDownEvent, _window, cx| {
-                                                            this.reload_selected_profile(cx);
-                                                        },
-                                                    ),
-                                                )
-                                        })
-                                        .child(Icon::new(
-                                            IconName::Refresh,
-                                            IconSize::Medium,
-                                            if controls_locked || !can_pick_model {
-                                                rgba(0x6c7086ff)
-                                            } else {
-                                                rgba(0xa6adc8ff)
-                                            },
-                                        ))
-                                        .child(if profile_reloading {
-                                            "Reloading model…"
-                                        } else if cpu_only {
-                                            "CPU profile fixed for this launch"
-                                        } else {
-                                            "Reload selected model"
-                                        }),
-                                ),
-                        )
                     }),
             )
             // ── Message area (virtualized list) ──────────────────────────────
@@ -560,24 +530,9 @@ impl Render for ChatPanel {
                     .flex()
                     .flex_col()
                     .min_h_0()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _: &MouseDownEvent, _window, cx| {
-                            let mut changed = false;
-                            if this.history_dropdown_open || this.toolbar_menu_open {
-                                this.history_dropdown_open=false;
-                                this.toolbar_menu_open=false;
-                                changed = true;
-                            }
-                            if this.context_menu.is_some() {
-                                this.context_menu = None;
-                                changed = true;
-                            }
-                            if changed {
-                                cx.notify();
-                            }
-                        }),
-                    )
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                        if this.history_dropdown_open { this.history_dropdown_open = false; cx.notify(); }
+                    }))
                     .child({
                         let mut el = list_el;
                         el.style().flex_grow = Some(1.0);
@@ -611,41 +566,18 @@ impl Render for ChatPanel {
                     .flex_none()
                     .w_full()
                     .border_t_1()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _: &MouseDownEvent, _window, cx| {
-                            let mut changed = false;
-                            if this.history_dropdown_open || this.toolbar_menu_open {
-                                this.history_dropdown_open=false;
-                                this.toolbar_menu_open=false;
-                                changed = true;
-                            }
-                            if this.context_menu.is_some() {
-                                this.context_menu = None;
-                                changed = true;
-                            }
-                            if changed {
-                                cx.notify();
-                            }
-                        }),
-                    )
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                        if this.history_dropdown_open { this.history_dropdown_open = false; cx.notify(); }
+                    }))
                     // Right-click anywhere in the input area opens the context
                     // menu. Copy text = current selection in the input field (or
                     // empty, leaving only Paste useful). Message rows install
                     // their own Right handler that captures per-row text.
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(|this, event: &MouseDownEvent, _window, cx| {
-                            let pos = event.position;
-                            let text = this
-                                .input_field
-                                .read(cx)
-                                .selected_text(cx);
-                            this.context_menu = Some(ContextMenuState {
-                                position: pos,
-                                text,
-                            });
-                            cx.notify();
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            let text = this.input_field.read(cx).selected_text(cx);
+                            this.open_clipboard_menu(event.position, text, window, cx);
                         }),
                     )
                     .border_color(rgb(0x313244))
@@ -740,7 +672,7 @@ impl Render for ChatPanel {
                                                     cx.listener(|this, _: &MouseDownEvent, window, cx| {
                                                         cx.stop_propagation();
                                                         this.history_dropdown_open=false;
-                                                        this.toolbar_menu_open=false;
+
                                                         window.dispatch_action(Box::new(crate::actions::OpenLemonadeSetup),cx);
                                                         cx.notify();
                                                     }),
@@ -808,49 +740,10 @@ impl Render for ChatPanel {
                             ),
                     ),
             );
-        // ── Right-click context menu overlay ─────────────────────────────────
-        let root = root.when_some(ctx_pos, |root, pos| {
-            root.child(deferred(
-                anchored().position(pos).anchor(Anchor::TopLeft).child(
-                    div()
-                        .id("ctx-menu")
-                        .w(px(140.0))
-                        .bg(rgb(0x313244))
-                        .border_1()
-                        .border_color(rgb(0x45475a))
-                        .rounded(px(3.0))
-                        .child(
-                            div()
-                                .id("ctx-copy")
-                                .flex()
-                                .items_center()
-                                .h(px(24.0))
-                                .px_3()
-                                .text_sm()
-                                .text_color(rgba(0xcdd6f4ff))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(rgba(0x45475a88)))
-                                .on_mouse_down(MouseButton::Left, ctx_copy_listener)
-                                .child("Copy"),
-                        )
-                        .child(div().h(px(1.0)).w_full().bg(rgb(0x45475a)))
-                        .child(
-                            div()
-                                .id("ctx-paste")
-                                .flex()
-                                .items_center()
-                                .h(px(24.0))
-                                .px_3()
-                                .text_sm()
-                                .text_color(rgba(0xcdd6f4ff))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(rgba(0x45475a88)))
-                                .on_mouse_down(MouseButton::Left, ctx_paste_listener)
-                                .child("Paste"),
-                        ),
-                ),
-            ))
-        });
+        let root = root.when_some(
+            self.context_menu.as_ref().or(self.toolbar_menu.as_ref()),
+            |root, menu| root.child(menu.layer(window)),
+        );
 
         self.last_render_us = render_start.elapsed().as_micros() as u64;
         root
