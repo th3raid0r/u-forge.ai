@@ -19,7 +19,9 @@ use super::health::LemonadeHealth;
 use super::system_info::AmdDevices;
 use super::topology::{LemonadeTopology, TopologyObservation};
 
+mod logical;
 mod remote;
+pub use logical::{IdentityEvidence, LogicalCandidate, LogicalModel, LogicalModelId};
 pub use remote::RemoteRoute;
 
 // ── Wire-format helpers ───────────────────────────────────────────────────────

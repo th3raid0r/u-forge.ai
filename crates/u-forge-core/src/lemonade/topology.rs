@@ -606,7 +606,7 @@ impl<'a> LemonadeTopology<'a> {
     }
 }
 
-fn supports(model: &CatalogModel, capability: Capability) -> bool {
+pub(super) fn supports(model: &CatalogModel, capability: Capability) -> bool {
     let has = |label: &str| model.labels.contains(label);
     match capability {
         Capability::Embedding => has("embeddings"),
