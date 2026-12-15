@@ -126,54 +126,97 @@ pub fn configured_registration(
         return Some((choice.clone(), configured_backend(catalog, config, lane)?));
     }
     let wanted = logical?;
-    let mut choices = selection_targets(catalog, config, capability);
-    choices.sort_by_key(|choice| {
-        (
-            match choice.target {
-                ExecutionTarget::Gpu => 0,
-                ExecutionTarget::Npu => 1,
-                ExecutionTarget::Cpu => 2,
-            },
-            preferences
-                .iter()
-                .position(|id| id == &choice.model)
-                .unwrap_or(usize::MAX),
-        )
+    let mut candidates = catalog
+        .logical_model(capability, wanted.as_str())?
+        .candidates;
+    candidates.sort_by_key(|c| {
+        preferences
+            .iter()
+            .position(|id| id == &c.model.id)
+            .unwrap_or(usize::MAX)
     });
-    choices.into_iter().find_map(|choice| {
-        if catalog.logical_id_for(capability, &choice.model).as_ref() != Some(wanted) {
-            return None;
-        }
-        let mut proposal = config.clone();
-        if let Some(target) = lane {
-            let eligible =
-                configured_embedding_eligibility(config, target, catalog.topology().ownership());
-            let allowed = match choice.target {
-                ExecutionTarget::Npu => eligible.npu,
-                ExecutionTarget::Gpu => eligible.llamacpp == Ok(RouteClass::Gpu),
-                ExecutionTarget::Cpu => eligible.llamacpp == Ok(RouteClass::Cpu),
-            };
-            if !allowed {
-                return None;
-            }
-            match target {
-                EmbeddingTarget::Standard => proposal.selections.standard = Some(choice.clone()),
-                EmbeddingTarget::HighQuality => {
-                    proposal.selections.high_quality = Some(choice.clone())
+    // Use the lane's existing permission, never a synthetic exact selection:
+    // a temporary pin would admit an otherwise deferred GPU in Power saver.
+    let mut options = Vec::new();
+    for candidate in candidates {
+        let row = candidate.model;
+        let class = match lane {
+            Some(target) => {
+                if config
+                    .models
+                    .high_quality_embedding_models
+                    .contains(&row.id)
+                    != (target == EmbeddingTarget::HighQuality)
+                {
+                    continue;
+                }
+                if target == EmbeddingTarget::HighQuality && !hq_enabled(catalog, config) {
+                    continue;
+                }
+                let eligible = configured_embedding_eligibility(
+                    config,
+                    target,
+                    catalog.topology().ownership(),
+                );
+                match row.recipe.as_str() {
+                    "flm" if eligible.npu => RouteClass::Npu,
+                    "llamacpp" => match eligible.llamacpp {
+                        Ok(class) => class,
+                        Err(_) => continue,
+                    },
+                    _ => continue,
                 }
             }
-        } else {
-            match (choice.target, config.reranking.llamacpp_device) {
-                (ExecutionTarget::Cpu, LlamaCppDevice::Cpu) => (),
-                (ExecutionTarget::Gpu, LlamaCppDevice::Gpu) if !config.chat.mode().defers_gpu() => {
-                    ()
-                }
-                _ => return None,
-            }
-            proposal.selections.reranking = Some(choice.clone());
+            None if config.chat.rerank => match config.reranking.llamacpp_device {
+                LlamaCppDevice::Cpu => RouteClass::Cpu,
+                LlamaCppDevice::Gpu => RouteClass::Gpu,
+                LlamaCppDevice::Disabled => continue,
+            },
+            None => continue,
+        };
+        let choice = ExactSelection {
+            model: row.id.clone(),
+            target: class.execution_target(),
+        };
+        if let Some(backend) = registration_backend(catalog, config, capability, &choice) {
+            options.push((
+                EligibleRoute {
+                    class,
+                    model_id: &row.id,
+                    target_id: &row.id,
+                },
+                choice,
+                backend,
+            ));
         }
-        Some((choice, configured_backend(catalog, &proposal, lane)?))
-    })
+    }
+    let routes = options
+        .iter()
+        .map(|(route, _, _)| *route)
+        .collect::<Vec<_>>();
+    let decision = resolve_route(
+        Some(config.chat.mode()),
+        RoutingRole::Ordinary,
+        RoutePreferences::default(),
+        &routes,
+    )
+    .decision;
+    let RouteDecision::Selected { target, .. } = decision else {
+        return None;
+    };
+    options
+        .into_iter()
+        .find(|(route, _, _)| route == &target)
+        .map(|(_, choice, backend)| (choice, backend))
+}
+
+fn hq_enabled(catalog: &LemonadeServerCatalog, config: &AppConfig) -> bool {
+    let baseline = configured_embedding_eligibility(
+        config,
+        EmbeddingTarget::Standard,
+        catalog.topology().ownership(),
+    );
+    config.embedding.high_quality_embedding && (baseline.npu || baseline.llamacpp.is_ok())
 }
 
 /// Same preflight as the picker, additionally enforcing active lane vetoes
@@ -185,17 +228,8 @@ pub fn configured_backend(
 ) -> Option<SetupBackendChoice> {
     let (capability, choice) = match lane {
         Some(target) => {
-            if target == EmbeddingTarget::HighQuality {
-                let baseline = configured_embedding_eligibility(
-                    config,
-                    EmbeddingTarget::Standard,
-                    catalog.topology().ownership(),
-                );
-                if !config.embedding.high_quality_embedding
-                    || (!baseline.npu && baseline.llamacpp.is_err())
-                {
-                    return None;
-                }
+            if target == EmbeddingTarget::HighQuality && !hq_enabled(catalog, config) {
+                return None;
             }
             let choice = config.selections.embedding(target)?;
             if config
