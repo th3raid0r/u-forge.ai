@@ -430,6 +430,7 @@ impl LemonadeChatProvider {
             &cancellation,
         )
         .await?;
+        session.verify_binding(&self.client, &cancellation).await?;
         let provider = self.clone();
         Ok(session
             .request(&cancellation, move |_| async move {
@@ -616,6 +617,7 @@ impl LemonadeChatProvider {
             cancellation,
         )
         .await?;
+        session.verify_binding(&self.client, cancellation).await?;
         let provider = self.clone();
         session
             .request(cancellation, move |wire| async move {

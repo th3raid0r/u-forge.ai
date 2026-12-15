@@ -268,7 +268,28 @@ impl LemonadeRuntime {
         // Never queue for profile ownership holding a fabric needed by the
         // current run. Carry the one grant into the provider, not a reacquire.
         let guard = self.gate.clone().lock_owned().await;
-        let session = ServiceSession::generation(&self.serving, cancellation).await?;
+        let mut serving = self.serving.clone();
+        if self.connection.placement.is_some()
+            && self
+                .active
+                .lock()
+                .expect("runtime state mutex poisoned")
+                .as_ref()
+                .is_none_or(|old| {
+                    old.health_id == profile.model_id || old.key.model_id == profile.model_id
+                })
+        {
+            let client = LemonadeHttpClient::from_connection(self.connection.clone());
+            let (key, _) = profile.loaded_key_and_options()?;
+            let claim = super::topology::FabricClaim::resident(
+                &client,
+                &key,
+                super::Capability::TextGeneration,
+            )
+            .await;
+            serving = serving.with_claim(claim);
+        }
+        let session = ServiceSession::generation(&serving, cancellation).await?;
         let (reload_performed, degraded_authority) =
             self.ensure_profile(profile, &session, cancellation).await?;
         Ok(LemonadeRuntimeLease {
@@ -288,6 +309,16 @@ impl LemonadeRuntime {
     ) -> Result<(bool, Option<String>)> {
         let (mut key, load_options) = profile.loaded_key_and_options()?;
         let client = LemonadeHttpClient::from_connection(self.connection.clone());
+        if let Some(binding) = &session.1 {
+            // Never issue load/unload under a warm-only partial reservation,
+            // including Rig resume after an awaited tool.
+            binding.verify(&client).await?;
+            let mut active = ActiveProfile::from(key);
+            active.health_id = binding.public_name().into();
+            active.key.model_id = binding.registration().into();
+            *self.active.lock().expect("runtime state mutex poisoned") = Some(active);
+            return Ok((false, None));
+        }
         let target =
             super::chat::check_chat(&client, &key.model_id, Some(profile), cancellation).await?;
         let live = LemonadeHealth::fetch_with_client(&client).await;

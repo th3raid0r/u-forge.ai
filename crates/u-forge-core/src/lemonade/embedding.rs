@@ -24,6 +24,7 @@ use super::{
     client::{LemonadeConnection, LemonadeHttpClient},
     retrieval::{RetrievalProfile, RetrievalRegistration, exchange, prepare_inference},
     serving_admission::{ServingAdmission, transport::OwnedTransport},
+    topology::FabricClaim,
 };
 use crate::queue::{
     CancellationToken, InferenceError, InferenceResult, TimeoutClass, admission::EmbeddingOrigin,
@@ -401,10 +402,27 @@ impl LemonadeProvider {
         result
     }
 
+    /// Scheduling hint only. Every physical attempt re-observes the worker
+    /// after admission. No loads, probes of dimensions or warming here.
+    pub async fn resident_claim(&self) -> FabricClaim {
+        if let Some(profile) = &self.profile
+            && profile.space_for(&self.model).is_some()
+        {
+            return FabricClaim::resident(&self.client, &profile.key, super::Capability::Embedding)
+                .await;
+        }
+        FabricClaim::for_connection(self.client.connection())
+    }
+
     async fn activate_profile<T: Send>(
         &mut self,
         session: &mut OwnedTransport<'_, T>,
+        claim: FabricClaim,
     ) -> InferenceResult<Option<String>> {
+        if let FabricClaim::Resident(binding) = claim {
+            session.prepare(binding.verify(&self.client)).await?;
+            return Ok(Some(self.model.clone()));
+        }
         #[cfg(target_os = "linux")]
         if self.identity.is_some() {
             // request() checks the attested resident process instead.
@@ -431,11 +449,17 @@ impl LemonadeProvider {
         origin: EmbeddingOrigin,
         cancellation: &CancellationToken,
     ) -> InferenceResult<Vec<Vec<f32>>> {
+        let claim = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return Err(cancellation.error()),
+            claim = self.resident_claim() => claim,
+        };
+        let serving = serving.with_claim(claim.clone());
         let mut provider = self.clone();
         let ((data, registration), texts, expected) = serving
             .run_embedding_sequence(origin, cancellation, move |session| {
                 Box::pin(async move {
-                    let expected = provider.activate_profile(session).await?;
+                    let expected = provider.activate_profile(session, claim).await?;
                     let response = provider
                         .request(session, &texts, None, expected.as_deref())
                         .await?;
@@ -460,10 +484,11 @@ impl LemonadeProvider {
                 let mut provider = self.clone();
                 let original = expected.clone();
                 let target = registration.clone();
+                let claim = serving.claim();
                 let (data, _) = serving
                     .run_embedding_sequence(EmbeddingOrigin::Bulk, cancellation, move |session| {
                         Box::pin(async move {
-                            let current = provider.activate_profile(session).await?;
+                            let current = provider.activate_profile(session, claim).await?;
                             if current != original {
                                 return Err(InferenceError::CapabilityUnavailable {
                                     capability: "unchanged retrieval registration",

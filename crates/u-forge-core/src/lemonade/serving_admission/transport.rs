@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken as DrainSignal;
 use tracing::Instrument;
 
 use super::ServingAdmission;
+use crate::lemonade::topology::{FabricClaim, ResidentBinding};
 use crate::{
     queue::{
         CancellationToken, InferenceError, InferenceResult,
@@ -187,7 +188,7 @@ impl ServingAdmission {
                 } => admission,
             };
             if let Some(origin) = embedding {
-                tracing::debug!(?origin, fabric = "lemonade_exclusive", target = serving.claim().server().api_base(),
+                tracing::debug!(?origin, fabric = ?serving.claim().limitation(), target = serving.claim().server().api_base(),
                     active_on_grant = u8::from(admission.is_ok()), wait_us = started.elapsed().as_micros() as u64,
                     "Lemonade embedding admission");
             }
@@ -233,11 +234,14 @@ impl ServingAdmission {
 /// The mutex belongs to this attempt, not the server. A cancelled caller can
 /// leave an exchange draining, but cannot start a second one on the claim.
 #[derive(Clone)]
-pub(in crate::lemonade) struct ServiceSession(std::sync::Arc<tokio::sync::Mutex<ExclusiveAttempt>>);
+pub(in crate::lemonade) struct ServiceSession(
+    std::sync::Arc<tokio::sync::Mutex<ExclusiveAttempt>>,
+    pub(in crate::lemonade) Option<std::sync::Arc<ResidentBinding>>,
+);
 
 impl ServiceSession {
     pub(in crate::lemonade) fn new(attempt: ExclusiveAttempt) -> Self {
-        Self(std::sync::Arc::new(tokio::sync::Mutex::new(attempt)))
+        Self(std::sync::Arc::new(tokio::sync::Mutex::new(attempt)), None)
     }
 
     pub(in crate::lemonade) async fn generation(
@@ -250,11 +254,30 @@ impl ServiceSession {
             .admit_generation(serving.claim(), cancellation)
             .await?;
         tracing::debug!(
-            fabric = "lemonade_exclusive",
+            fabric = ?serving.claim().limitation(),
             wait_us = started.elapsed().as_micros() as u64,
             "Lemonade generation admitted"
         );
-        Ok(Self::new(attempt))
+        let mut session = Self::new(attempt);
+        if let FabricClaim::Resident(binding) = serving.claim() {
+            session.1 = Some(binding);
+        }
+        Ok(session)
+    }
+
+    pub(in crate::lemonade) async fn verify_binding(
+        &self,
+        client: &crate::lemonade::LemonadeHttpClient,
+        cancellation: &CancellationToken,
+    ) -> InferenceResult<()> {
+        if let Some(binding) = &self.1 {
+            tokio::select! {
+                biased;
+                _ = cancellation.cancelled() => return Err(cancellation.error()),
+                result = binding.verify(client) => result?,
+            }
+        }
+        Ok(())
     }
 
     /// The caller must consume and validate the complete service response.

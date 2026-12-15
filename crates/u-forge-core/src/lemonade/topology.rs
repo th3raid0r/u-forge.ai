@@ -20,6 +20,8 @@ use super::{
 };
 
 pub use super::catalog::BackendState;
+mod binding;
+pub use binding::{PlacementProbe, ResidentBinding, WorkerPlacement};
 
 const MAX_SNAPSHOT_AGE: Duration = Duration::from_secs(30);
 
@@ -230,6 +232,10 @@ pub enum BindingLimitation {
     /// name; the router replaces rather than adds a changed same-name instance.
     ModelNameRouting,
     UnverifiedServerContract,
+    UnknownPlacement,
+    UnverifiedResidency,
+    AmbiguousRegistration,
+    VerifiedResident,
 }
 
 /// Never a grant of concurrency. Includes host RAM for possible CPU offload,
@@ -255,8 +261,9 @@ pub enum PlacementEvidence {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FabricClaim {
+    Resident(std::sync::Arc<ResidentBinding>),
     /// The whole set of fabrics that may be on the serving host, including
-    /// unobserved ones. No partial-set claim is issued by this runtime adapter.
+    /// unobserved ones.
     ServerExclusive {
         server: ServerScope,
         limitation: BindingLimitation,
@@ -274,26 +281,35 @@ impl FabricClaim {
 
     pub fn server(&self) -> &ServerScope {
         match self {
+            Self::Resident(binding) => binding.server(),
             Self::ServerExclusive { server, .. } => server,
         }
     }
     pub fn limitation(&self) -> BindingLimitation {
         match self {
+            Self::Resident(_) => BindingLimitation::VerifiedResident,
             Self::ServerExclusive { limitation, .. } => *limitation,
         }
     }
 
-    /// This adapter currently only emits server-exclusive claims. Different
-    /// endpoints do not establish disjoint hosts, so do not exempt aliases.
-    pub fn conflicts_with(&self, _other: &Self) -> bool {
-        true
+    /// Distinct endpoints do not establish disjoint hosts.
+    pub fn conflicts_with(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Resident(a), Self::Resident(b)) => a.conflicts(b),
+            _ => true,
+        }
     }
 
     /// An exclusive claim also blocks any specific pool that may be on this
     /// host; it is not a separate "unknown" fabric ID. Distinct endpoints
     /// cannot prove the fabric is on a different host.
-    pub fn conflicts_with_fabric(&self, _other: &PhysicalFabricId) -> bool {
-        true
+    pub fn conflicts_with_fabric(&self, other: &PhysicalFabricId) -> bool {
+        match self {
+            Self::Resident(binding) => {
+                binding.server() != &other.server || binding.fabrics().contains(other)
+            }
+            _ => true,
+        }
     }
 }
 

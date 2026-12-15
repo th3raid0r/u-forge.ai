@@ -127,6 +127,9 @@ impl AgentChat {
             )
             .await?;
         }
+        self.session
+            .verify_binding(&self.client, &self.cancellation)
+            .await?;
         *subsequent = true;
         let client = self.client.clone();
         self.session

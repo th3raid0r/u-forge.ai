@@ -10,6 +10,7 @@ use tokio::{
 };
 
 use super::*;
+mod binding;
 use crate::lemonade::{
     Capability, LemonadeConnection, LemonadeOwnership, LemonadeTimeouts, ModelLoadOptions,
     ProviderFactory, QualityTier, SelectedModel, serving_admission::SHARED_OWNER_TEST,

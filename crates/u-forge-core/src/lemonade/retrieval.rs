@@ -16,7 +16,7 @@ use crate::queue::{InferenceError, InferenceResult, TimeoutClass};
 
 #[derive(Debug, Clone)]
 pub(super) struct RetrievalProfile {
-    key: LoadedProfileKey,
+    pub(super) key: LoadedProfileKey,
     high_quality: bool,
     space: Option<EmbeddingSpace>,
     origin: Origin,
@@ -93,7 +93,7 @@ impl SelectedModel {
         self.quality_tier == QualityTier::Standard
             && self.load_opts.llamacpp_args.is_none()
             && self.load_opts.ctx_size.is_none_or(|n| n == 2048)
-            && matches!(
+            && (matches!(
                 (
                     self.recipe.as_str(),
                     self.model_id
@@ -107,7 +107,12 @@ impl SelectedModel {
                         "ggml-org/embeddinggemma-300M-GGUF",
                         "ggml-org/embeddinggemma-300M-GGUF:Q8_0"
                     )
-            )
+            ) || (self.recipe == "llamacpp"
+                && self
+                    .model_id
+                    .strip_prefix("user.")
+                    .is_some_and(|id| !id.trim().is_empty())
+                && self.checkpoint == "ggml-org/embeddinggemma-300M-GGUF:Q8_0"))
     }
 }
 
@@ -299,11 +304,12 @@ impl RetrievalProfile {
         if can_reuse
             && live.as_ref().is_some_and(|health| {
                 let models = &health.all_models_loaded;
-                models
-                    .iter()
-                    .filter(|m| m.model_name == key.model_id)
-                    .count()
-                    == 1
+                matches!(health.status.as_str(), "" | "ok")
+                    && models
+                        .iter()
+                        .filter(|m| m.model_name == key.model_id)
+                        .count()
+                        == 1
                     && health_matches(models, &key)
             })
         {
@@ -311,7 +317,7 @@ impl RetrievalProfile {
             return Ok(reply);
         }
         let body = LoadRequest::for_recipe(model, &key.recipe, &key.load_options);
-        exchange(session, "load", TimeoutClass::ModelActivation, async {
+        let reported = exchange(session, "load", TimeoutClass::ModelActivation, async {
             let response: serde_json::Value = model_response(
                 client.post_model_load_response(&body).await?,
                 &reply,
@@ -334,7 +340,28 @@ impl RetrievalProfile {
             );
             Ok(reported.to_owned())
         })
-        .await
+        .await?;
+        // A model acknowledgement contains no effective backend evidence.
+        if matches!(self.origin, Origin::Selected)
+            && key.device.is_some()
+            && (client.connection().placement.is_some()
+                || key.load_options.llamacpp_device.is_some()
+                || (self.space.is_some() && model.starts_with("user.")))
+        {
+            let health = session
+                .prepare(async {
+                    super::LemonadeHealth::fetch_with_client(client)
+                        .await
+                        .map_err(InferenceError::provider)
+                })
+                .await?;
+            if !health_matches(&health.all_models_loaded, &key) {
+                return Err(InferenceError::CapabilityUnavailable {
+                    capability: "verified effective retrieval load",
+                });
+            }
+        }
+        Ok(reported)
     }
 }
 
