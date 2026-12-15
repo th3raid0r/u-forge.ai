@@ -142,6 +142,12 @@ normally supply it. `catalog.topology().device_inventory()` pairs fresh inventor
 with reported per-device VRAM when available. Neither size nor total VRAM proves
 free capacity, residency or load success. Host RAM is not extra discrete VRAM.
 
+Auto ranks estimated GPU fits ahead of unknown fits. For an explicit logical
+chat choice, a speculative KV estimate does not override Vendor or Vulkan
+engine preference. For example, a 1,048,576-token Gufo request can have unknown
+fit while Qwen Loom has an estimated fit. Vendor keeps eligible Gufo and its
+context request; known insufficient capacity still excludes a route.
+
 The pin includes Halogen and RyzenAI variants even where the application cannot
 activate those recipes. Grouping never authorizes a download or concurrent execution. In particular,
 standard and HQ lanes still require independent [embedding evidence](embedding-attestation.md).

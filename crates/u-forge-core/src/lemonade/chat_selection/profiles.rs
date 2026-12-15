@@ -409,7 +409,10 @@ impl ChatProfiles {
                 // Inventory positions back the legacy picker. Compare fit
                 // within a class, not against CPU as if it were known to fit.
                 p.class == RouteClass::Cpu,
-                gpu && p.fit == Fit::Unknown,
+                // Auto ranks capacity first. For an explicit logical model,
+                // uncertain KV cost only breaks ties within an engine;
+                // impossible routes were already excluded above.
+                intent.model.is_none() && gpu && p.fit == Fit::Unknown,
                 gpu && vulkan && p.backend != "vulkan",
                 family,
                 match p.recipe.as_str() {
@@ -417,6 +420,7 @@ impl ChatProfiles {
                     "loom" => 1,
                     _ => 2,
                 },
+                gpu && p.fit == Fit::Unknown,
                 config
                     .models
                     .llm_model_preferences

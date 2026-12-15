@@ -118,6 +118,60 @@ fn capacity_context_lineup_and_identity_apply_before_ranking() {
 }
 
 #[test]
+fn explicit_qwen_keeps_engine_preference_when_context_fit_is_unknown() {
+    let mut c = machine(true, true, Some(1.));
+    let loom = "Qwen4-35B-A3B-Loom";
+    c.models.push(CatalogModel {
+        checkpoint: "loom-fun/Qwen-Qwen4-35B-A3B-loom".into(),
+        size_gb: Some(22.),
+        ..model(loom, "loom")
+    });
+    let mut cfg = config();
+    cfg.models.default_gpu_runtime = Vendor;
+    let qwen = logical(&c, GUFO);
+    assert_eq!(choice(&c, &cfg, Some(&qwen)).model, GUFO);
+    cfg.models
+        .load_params
+        .entry(GUFO.into())
+        .or_default()
+        .ctx_size = Some(1_048_576);
+    let auto = choice(&c, &cfg, None);
+    assert_eq!(auto.model, loom);
+    assert_eq!(auto.fit, Fit::Estimated);
+
+    cfg.chat.logical_model = Some(qwen);
+    let preferred = choice(&c, &cfg, None);
+    assert_eq!(preferred.model, GUFO);
+    assert_eq!(preferred.fit, Fit::Unknown);
+    let selector = ModelSelector::new(&c, &cfg.models, &cfg.embedding);
+    assert_eq!(
+        preferred
+            .selected_model(&selector)
+            .unwrap()
+            .load_opts
+            .ctx_size,
+        Some(1_048_576)
+    );
+
+    cfg.models.default_gpu_runtime = Vulkan;
+    cfg.models
+        .load_params
+        .entry(QWEN.into())
+        .or_default()
+        .ctx_size = Some(1_048_576);
+    let vulkan = choice(&c, &cfg, None);
+    assert_eq!(vulkan.backend(), "vulkan");
+    assert_eq!(vulkan.model, QWEN);
+    cfg.models.default_gpu_runtime = Vendor;
+    c.models
+        .iter_mut()
+        .find(|m| m.id == GUFO)
+        .unwrap()
+        .min_resident_gb = Some(80.);
+    assert_eq!(choice(&c, &cfg, None).model, loom);
+}
+
+#[test]
 fn shared_gpu_capacity_is_bounded_by_both_host_and_aperture() {
     let mut c = machine(true, true, Some(0.5));
     let cfg = config();
