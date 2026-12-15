@@ -288,7 +288,17 @@ fn prepare_lemonade_chat(
             if let Some(limits) = &mut effective_limits {
                 limits.diagnostics.push(selection_diagnostic.clone());
             }
-            AvailableModel::from(selected).with_chat_profile(
+            let mut model = AvailableModel::from(selected);
+            model.base_name = profile
+                .as_ref()
+                .and_then(|p| {
+                    catalog.logical_model(
+                        u_forge_core::lemonade::Capability::TextGeneration,
+                        p.logical.as_str(),
+                    )
+                })
+                .map(|choice| choice.display_name.to_owned());
+            model.with_chat_profile(
                 device_config,
                 effective_limits,
                 app_config.chat.max_tool_turns,

@@ -1,6 +1,7 @@
 //! One selector for both ready and provisionable targets. A cache action has
 //! its own hitbox and event path, and never constructs a selection.
 use super::*;
+mod portable;
 use crate::setup_panel::CacheTarget;
 use u_forge_core::{
     config::{BackendProfile, ExactSelection, ExecutionTarget},
@@ -31,6 +32,9 @@ impl Inventory {
         }
     }
 
+    pub(super) fn reset_scroll(&self) {
+        self.scroll.set_offset(Default::default());
+    }
     fn scroll_by(handle: &gpui::ScrollHandle, delta: gpui::Pixels, cx: &mut Context<SettingsView>) {
         let offset = handle.offset();
         let next = (offset.y + delta).clamp(-handle.max_offset().y, px(0.));
@@ -360,7 +364,9 @@ impl SettingsView {
         }
         let mut pair = self.draft.backend_profiles();
         let baseline = self.chooser.baseline.get(mode);
-        select(pair.get_mut(mode), baseline, SetupRole::Chat, None);
+        if self.chooser.exact_controls {
+            select(pair.get_mut(mode), baseline, SetupRole::Chat, None);
+        }
         pair.get_mut(mode).chat.remote_chat = Some(route.pin().clone());
         self.chooser
             .applied
@@ -394,11 +400,11 @@ impl SettingsView {
                 move || id.clone()
             })
             .child(
-                Button::new(id)
-                    .label(if active { "Selected" } else { "Select" })
-                    .selected(active)
+                gpui::component::radio::Radio::new(id)
+                    .accessibility_label(tip.clone())
+                    .checked(active)
                     .tooltip(tip)
-                    .on_click(
+                    .on_change(
                         cx.listener(move |view, _, _, cx| {
                             view.choose(mode, role, row.as_ref(), cx)
                         }),
@@ -435,17 +441,19 @@ impl SettingsView {
             .rounded_md()
             .bg(theme.colors.panel_surface)
             .p(px(theme.metrics.space_2))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .rounded_sm()
-                    .px_1()
-                    .when(auto, |row| row.bg(theme.colors.selected))
-                    .child("Auto")
-                    .child(self.select_button(format!("{id}-auto"), role, None, auto, cx)),
-            );
+            .when(self.chooser.exact_controls, |section| {
+                section.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .rounded_sm()
+                        .px_1()
+                        .when(auto, |row| row.bg(theme.colors.selected))
+                        .child("Auto")
+                        .child(self.select_button(format!("{id}-auto"), role, None, auto, cx)),
+                )
+            });
         if legacy {
             let current = profile.chat.legacy_auto_pin().map_or_else(
                 || format!("{:?} only", profile.chat.preferred_device),
@@ -522,8 +530,17 @@ impl SettingsView {
         let mut any_matches = false;
         let components = initial_setup_components();
         let mut represented = Vec::new();
-        for row in rows {
-            let active = choice.as_ref() == Some(&row.choice);
+        if !self.chooser.exact_controls {
+            section = section.child(self.portable_controls(role, cx));
+            let (items, matched) = self.portable_rows(role, &query, theme, cx);
+            any_matches = matched;
+            list = list.children(items);
+        }
+        for row in rows.into_iter().filter(|_| self.chooser.exact_controls) {
+            let active = choice.as_ref() == Some(&row.choice)
+                && !self.chooser.applied.iter().any(|(mode, prior)| {
+                    *mode == self.draft.chat.mode() && prior.role == role && !prior.matches(row)
+                });
             let label = row.label();
             let backend = row.ready_chat.as_ref().map_or("", ChatProfile::backend);
             let matched = matches(&label, &row.registration.recipe, backend);
@@ -629,11 +646,11 @@ impl SettingsView {
                                 move || id.clone()
                             })
                             .child(
-                                Button::new(id)
-                                    .label(if active { "Selected" } else { "Select" })
-                                    .selected(active)
+                                gpui::component::radio::Radio::new(id)
+                                    .checked(active)
+                                    .accessibility_label(label.clone())
                                     .tooltip(label)
-                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                    .on_change(cx.listener(move |view, _, _, cx| {
                                         view.choose_remote(mode, &route, cx)
                                     })),
                             ),
@@ -647,7 +664,10 @@ impl SettingsView {
         }
         // Built-ins can be registered explicitly even when no eligible target
         // is reported. This is a cache action only, never a selectable route.
-        if !chat && let Some(service) = &self.service {
+        if self.chooser.exact_controls
+            && !chat
+            && let Some(service) = &self.service
+        {
             for candidate in [role, SetupRole::NpuEmbedding] {
                 if candidate == SetupRole::NpuEmbedding && role != SetupRole::StandardEmbedding {
                     continue;

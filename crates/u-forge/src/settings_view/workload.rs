@@ -99,10 +99,10 @@ fn choice<T: Copy + Eq + 'static, const N: usize>(
         .child(Label::new(label))
         .children(options.into_iter().map(|(id, title, value)| {
             div().debug_selector(move || id.into()).child(
-                Button::new(id)
+                gpui::component::radio::Radio::new(id)
                     .label(title)
-                    .selected(current == value)
-                    .on_click(cx.listener(move |view, _, _, cx| {
+                    .checked(current == value)
+                    .on_change(cx.listener(move |view, _, _, cx| {
                         if current != value {
                             apply(&mut view.draft.workload, value);
                             view.rebuild_chat_choices();

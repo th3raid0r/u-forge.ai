@@ -106,6 +106,10 @@ impl SetupPanel {
                         }),
                 ),
             )
+            .when_some(
+                self.chat_diagnostic.clone().filter(|_| !self.has_schema),
+                |row, status| row.child(div().w_full().child(status)),
+            )
             .when_some(capture_status(&self.catalog), |row, status| {
                 row.child(div().w_full().child(status))
             })
@@ -145,11 +149,7 @@ impl SetupPanel {
             .models
             .iter()
             .find(|m| component.matches_model_id(&m.id));
-        let observed = model.map(|m| SetupChatTarget {
-            id: m.id.clone(),
-            recipe: m.recipe.clone(),
-            checkpoint: m.checkpoint.clone(),
-        });
+        let observed = model.and_then(|m| SetupChatTarget::capture(&self.catalog, &m.id).ok());
         let state = component_state(&self.catalog, &component);
         let enabled = self.roles.includes(role, self.high_quality_embedding);
         let label = component.model_id;
@@ -331,7 +331,7 @@ impl SetupPanel {
                         } else {
                             gpui::assets::IconName::Download
                         })
-                        .tooltip(format!("{action} · {name}"))
+                        .tooltip(format!("{action} · {}", target.description()))
                         .disabled(
                             self.busy
                                 || self.manual_target.is_some()

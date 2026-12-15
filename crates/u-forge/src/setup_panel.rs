@@ -25,6 +25,8 @@ pub(crate) struct SetupChatTarget {
     pub(crate) id: String,
     pub(crate) recipe: String,
     pub(crate) checkpoint: String,
+    pub(crate) artifacts: std::collections::BTreeMap<String, String>,
+    pub(crate) origin: (Option<String>, Option<String>),
 }
 
 impl SetupChatTarget {
@@ -45,6 +47,8 @@ impl SetupChatTarget {
             id: model.id.clone(),
             recipe: model.recipe.clone(),
             checkpoint: model.checkpoint.clone(),
+            artifacts: model.checkpoints.clone().into_iter().collect(),
+            origin: (model.source.clone(), model.registry_source.clone()),
         })
     }
 
@@ -105,6 +109,21 @@ pub(crate) enum CacheTarget {
 }
 
 impl CacheTarget {
+    fn description(&self) -> String {
+        match self {
+            Self::Chat(t) | Self::Registration(t, _) | Self::Component(_, Some(t)) => format!(
+                "{} · {} · {} · {:?}",
+                t.id, t.recipe, t.checkpoint, t.artifacts
+            ),
+            Self::Component(component, None) => format!(
+                "{} · {} · {}",
+                component.model_id,
+                component.recipe.unwrap_or("llamacpp"),
+                component.pull_spec().checkpoint.unwrap_or("built-in")
+            ),
+        }
+    }
+
     pub(crate) fn name(&self) -> &str {
         match self {
             Self::Chat(model) | Self::Registration(model, _) => &model.id,
@@ -123,7 +142,7 @@ impl EventEmitter<CacheRequested> for SetupPanel {}
 
 #[derive(Debug, PartialEq, Eq)]
 enum ExternalAction {
-    Provision,
+    Provision(SetupChatTarget),
     Cache(CacheTarget, bool),
     Install(String, String),
     Download(String, SetupDownloadOperation),
@@ -477,6 +496,15 @@ pub(crate) fn manual_setup_backend(
         return Ok(Some(target.backend().to_owned()));
     }
     let profiles = ChatProfiles::from_catalog(catalog, config);
+    if chat.logical_model.is_some() {
+        let selected = profiles
+            .configured_target()
+            .filter(|p| p.model == model)
+            .ok_or_else(|| {
+                anyhow::anyhow!("Selected base model or backend changed. Recheck Setup.")
+            })?;
+        return Ok(Some(selected.backend().to_owned()));
+    }
     if let Some(profile) = profiles
         .resolve(mode, chat)
         .profile
@@ -671,7 +699,11 @@ impl SetupPanel {
         self.resolved_chat = eligible.cloned();
         // A different available fallback can run without changing the
         // profile. Never turn it into consent to provision over a pin.
-        let target = pin.or_else(|| eligible.map(|profile| profile.model.as_str()));
+        let target = if chat.logical_model.is_some() {
+            profiles.configured_target().map(|p| p.model.as_str())
+        } else {
+            pin.or_else(|| eligible.map(|profile| profile.model.as_str()))
+        };
         self.selected_chat = self
             .chat_models
             .iter()
@@ -680,7 +712,12 @@ impl SetupPanel {
             Some(profile) => format!(
                 "{} · catalog choice: {} on {}. {}",
                 mode.label(),
-                profile.model,
+                self.catalog
+                    .logical_model(
+                        u_forge_core::lemonade::Capability::TextGeneration,
+                        profile.logical.as_str()
+                    )
+                    .map_or(profile.model.as_str(), |m| m.display_name),
                 if profile.class == u_forge_core::routing_policy::RouteClass::GpuWithXdna {
                     "GPU + XDNA NPU"
                 } else {
@@ -845,8 +882,11 @@ impl SetupPanel {
 
     pub(crate) fn setup_request(&mut self) -> Result<SetupRequested, String> {
         let model = self.validate_choice(&self.catalog)?;
-        if !self.confirm_action(ExternalAction::Provision) {
-            return Err("External management will install backends and download models. Click again to confirm this action.".into());
+        if !self.confirm_action(ExternalAction::Provision(model.clone())) {
+            return Err(format!(
+                "External management will install backends and download models including {}. Click again to confirm this action.",
+                CacheTarget::Chat(model).description()
+            ));
         }
         Ok(SetupRequested {
             chat_model: model,
@@ -870,7 +910,7 @@ impl SetupPanel {
         if !self.confirm_action(ExternalAction::Cache(target.clone(), retry)) {
             self.status = format!(
                 "Download {} on the external server? Click again to confirm.",
-                target.name()
+                target.description()
             );
             cx.notify();
             return;
@@ -2270,7 +2310,15 @@ mod tests {
         );
         let install = || ExternalAction::Install("gufo".into(), "rocm".into());
         assert!(!panel.confirm_action(install()));
-        assert!(!panel.confirm_action(ExternalAction::Provision));
+        assert!(
+            !panel.confirm_action(ExternalAction::Provision(SetupChatTarget {
+                id: "chat".into(),
+                recipe: "llamacpp".into(),
+                checkpoint: "artifact".into(),
+                artifacts: Default::default(),
+                origin: Default::default()
+            }))
+        );
         assert!(!panel.confirm_action(install()));
         assert!(panel.confirm_action(install()));
         assert!(!panel.confirm_action(install()));

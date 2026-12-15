@@ -1369,6 +1369,8 @@ async fn automatic_and_explicit_cpu_chat_share_a_single_pull_without_saving_a_pi
             .prepare_chat(
                 &SetupChatTarget {
                     id: CPU_CHAT.into(),
+                    artifacts: Default::default(),
+                    origin: Default::default(),
                     recipe: "llamacpp".into(),
                     checkpoint: "gemma:Q4_K_M".into(),
                 },
@@ -1575,6 +1577,8 @@ model = "Qwen4-35B-A3B-Gufo"
 fn target() -> SetupChatTarget {
     SetupChatTarget {
         id: MODEL.into(),
+        artifacts: Default::default(),
+        origin: Default::default(),
         recipe: "gufo".into(),
         checkpoint: "expected".into(),
     }

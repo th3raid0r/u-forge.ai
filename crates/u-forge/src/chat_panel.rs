@@ -208,6 +208,7 @@ pub(crate) struct ChatPanel {
 /// One resolved Assistant profile, including the sampling settings for its device.
 #[derive(Debug, Clone)]
 pub(crate) struct AvailableModel {
+    pub(crate) base_name: Option<String>,
     pub(crate) model_id: String,
     pub(crate) checkpoint: String,
     pub(crate) recipe: String,
@@ -228,6 +229,7 @@ impl From<&SelectedModel> for AvailableModel {
             load_options.llamacpp_backend = sel.backend.clone();
         }
         Self {
+            base_name: None,
             model_id: sel.model_id.clone(),
             checkpoint: sel.checkpoint.clone(),
             recipe: sel.recipe.clone(),
@@ -286,6 +288,9 @@ impl AvailableModel {
     /// Keep registry identifiers recognizable while removing packaging noise
     /// that is not useful to a non-technical model picker.
     fn display_name(&self) -> String {
+        if let Some(name) = &self.base_name {
+            return name.clone();
+        }
         let basename = self.model_id.rsplit('/').next().unwrap_or(&self.model_id);
         let without_extension = basename
             .strip_suffix(".gguf")
@@ -477,6 +482,7 @@ impl ChatPanel {
             .max_tokens
             .map_or(config.chat.response_reserve, |n| n as usize);
         self.available_models = vec![AvailableModel {
+            base_name: None,
             model_id: MODEL.into(),
             checkpoint: String::new(),
             recipe: "llamacpp".into(),
@@ -1245,6 +1251,19 @@ impl ChatPanel {
         Some(format!("{device} · {}", model.model_id))
     }
 
+    pub(crate) fn selected_chat_details(&self) -> Option<String> {
+        let model = self.available_models.get(self.selected_model_idx)?;
+        Some(format!(
+            "{} · {} / {}",
+            model.display_name(),
+            model.recipe,
+            model
+                .backend
+                .as_deref()
+                .unwrap_or_else(|| model.device_label())
+        ))
+    }
+
     fn selected_model_label(&self) -> String {
         if self.available_models.is_empty() {
             return "No models".to_string();
@@ -1324,6 +1343,7 @@ mod tests {
 
     fn picker_test_model(model_id: &str) -> AvailableModel {
         AvailableModel {
+            base_name: None,
             model_id: model_id.into(),
             checkpoint: "checkpoint".into(),
             recipe: "llamacpp".into(),
@@ -2017,6 +2037,7 @@ mod tests {
     #[test]
     fn available_model_maps_one_profile_to_rig_parameters() {
         let model = AvailableModel {
+            base_name: None,
             model_id: "model".into(),
             checkpoint: "checkpoint".into(),
             recipe: "llamacpp".into(),

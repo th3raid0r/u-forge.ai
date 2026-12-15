@@ -1,0 +1,355 @@
+//! Shared choices have no device or recipe. The row's cache action, unlike
+//! the radio, is bound to a specific reviewed registration.
+use super::*;
+use gpui::component::radio::Radio;
+use u_forge_core::{
+    config::{ChatLineup, LegacyModelSlot as Slot},
+    lemonade::{catalog::LogicalModelId, selector::retrieval::configured_registration},
+};
+
+fn capability(role: SetupRole) -> Capability {
+    match role {
+        SetupRole::Chat => Capability::TextGeneration,
+        SetupRole::Reranking => Capability::Reranking,
+        _ => Capability::Embedding,
+    }
+}
+fn shared(config: &AppConfig, role: SetupRole) -> Option<&LogicalModelId> {
+    match role {
+        SetupRole::Chat => config.chat.logical_model.as_ref(),
+        SetupRole::Reranking => config.logical_reranking.as_ref(),
+        SetupRole::HighQualityEmbedding => config.logical_high_quality.as_ref(),
+        _ => config.logical_standard.as_ref(),
+    }
+}
+fn slots(role: SetupRole) -> Vec<Slot> {
+    match role {
+        SetupRole::Chat => [
+            ExecutionTarget::Gpu,
+            ExecutionTarget::Cpu,
+            ExecutionTarget::Npu,
+        ]
+        .map(Slot::Chat)
+        .to_vec(),
+        SetupRole::Reranking => vec![Slot::Reranking],
+        SetupRole::HighQualityEmbedding => vec![Slot::HighQuality],
+        _ => vec![Slot::Standard],
+    }
+}
+fn name(catalog: Option<&LemonadeServerCatalog>, role: SetupRole, id: &LogicalModelId) -> String {
+    catalog
+        .and_then(|c| c.logical_model(capability(role), id.as_str()))
+        .map_or_else(
+            || format!("{} · unavailable or offline", id.as_str()),
+            |m| m.display_name.to_owned(),
+        )
+}
+impl SettingsView {
+    fn edit_portable(&mut self, edit: impl FnOnce(&mut BackendProfiles), cx: &mut Context<Self>) {
+        let mut pair = self.draft.backend_profiles();
+        edit(&mut pair);
+        if pair != self.draft.backend_profiles() {
+            self.draft = pair.project(&self.draft);
+            self.rebuild_chat_choices();
+            self.mark_dirty(cx);
+        }
+    }
+    fn portable_radio(
+        &self,
+        role: SetupRole,
+        id: Option<LogicalModelId>,
+        label: String,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let key = format!(
+            "base-{role:?}-{}",
+            id.as_ref().map_or("auto", LogicalModelId::as_str)
+        );
+        let checked = shared(&self.draft, role) == id.as_ref();
+        div()
+            .debug_selector({
+                let key = key.clone();
+                move || key.clone()
+            })
+            .child(
+                Radio::new(key)
+                    .checked(checked)
+                    .accessibility_label(format!("{role:?}: {label}"))
+                    .label(label)
+                    .on_change(cx.listener(move |view, _, _, cx| {
+                        if let Some(id) = &id
+                            && !view.chooser.catalog.as_ref().is_some_and(|c| {
+                                c.logical_model(capability(role), id.as_str()).is_some()
+                            })
+                        {
+                            view.set_error("Catalog changed. Recheck models.".into(), cx);
+                            return;
+                        }
+                        view.edit_portable(
+                            |pair| {
+                                *match role {
+                                    SetupRole::Chat => &mut pair.logical.chat,
+                                    SetupRole::Reranking => &mut pair.logical.reranking,
+                                    SetupRole::HighQualityEmbedding => {
+                                        &mut pair.logical.high_quality
+                                    }
+                                    _ => &mut pair.logical.standard,
+                                } = id.clone()
+                            },
+                            cx,
+                        );
+                    })),
+            )
+            .into_any_element()
+    }
+    pub(super) fn portable_controls(
+        &self,
+        role: SetupRole,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let catalog = self.chooser.catalog.as_ref();
+        let pair = self.draft.backend_profiles();
+        let mut section = div().flex().flex_col().gap_1().child(self.portable_radio(
+            role,
+            None,
+            "Auto".into(),
+            cx,
+        ));
+        if let Some(id) = shared(&self.draft, role) {
+            section = section.child(format!("Shared: {}", name(catalog, role, id)));
+        }
+        for mode in [Performance, PowerSaver] {
+            let profile = pair.get(mode);
+            for slot in slots(role) {
+                let Some(pin) = profile.legacy_model(slot) else {
+                    continue;
+                };
+                let key = format!("release-{mode:?}-{slot:?}");
+                section=section.child(div().flex().flex_wrap().gap_2().child(format!("{} · {slot:?}: {pin} restricts portability. Conflicting active pins can block this model.",mode.label())).child(div().debug_selector({let key=key.clone(); move||key.clone()}).child(Button::new(key).label("Release exact pin").on_click(cx.listener(move|view,_,_,cx|{
+                    view.chooser.applied.retain(|(m,r)|*m!=mode||r.role!=role);
+                    view.edit_portable(|p|p.get_mut(mode).release_legacy_model(slot),cx);
+                })))));
+            }
+            if role == SetupRole::Chat {
+                if profile.chat.preferred_device != ChatDevice::Auto {
+                    section = section.child(
+                        Button::new(format!("device-{mode:?}"))
+                            .label(format!(
+                                "{}: release {:?} constraint",
+                                mode.label(),
+                                profile.chat.preferred_device
+                            ))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                let mut pair = view.draft.backend_profiles();
+                                if let Err(e) = pair.get_mut(mode).chat.release_device() {
+                                    view.set_error(e.to_string(), cx);
+                                    return;
+                                }
+                                view.edit_portable(|p| *p = pair, cx);
+                            })),
+                    );
+                }
+                if let Some(pin) = &profile.chat.remote_chat {
+                    section = section.child(
+                        Button::new(format!("local-{mode:?}"))
+                            .label(format!(
+                                "{}: release remote override {}",
+                                mode.label(),
+                                pin.model
+                            ))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.chooser.remote_applied.retain(|(m, _)| *m != mode);
+                                view.edit_portable(|p| p.get_mut(mode).chat.remote_chat = None, cx);
+                            })),
+                    );
+                }
+            }
+        }
+        if role != SetupRole::Chat && shared(&self.draft, role).is_some() {
+            let lane = match role {
+                SetupRole::StandardEmbedding => Some(EmbeddingTarget::Standard),
+                SetupRole::HighQualityEmbedding => Some(EmbeddingTarget::HighQuality),
+                _ => None,
+            };
+            section=section.child(catalog.and_then(|c|configured_registration(c,&self.draft,lane)).map_or_else(||"No provisionable route: check enablement, device, capacity, exact constraints and inventory.".into(),|(target,backend)|format!("Management preview: {} · {} / {} · {:?}. Activation also checks the stored index.",target.model,backend.recipe,backend.backend,target.target)));
+        }
+        section.into_any_element()
+    }
+    pub(super) fn portable_rows(
+        &self,
+        role: SetupRole,
+        query: &str,
+        theme: &UiTheme,
+        cx: &mut Context<Self>,
+    ) -> (Vec<gpui::AnyElement>, bool) {
+        let mut items = vec![];
+        let Some(catalog) = &self.chooser.catalog else {
+            return (items, false);
+        };
+        for model in catalog.logical_models(capability(role)) {
+            let candidates: Vec<_> = model
+                .candidates
+                .iter()
+                .filter(|candidate| {
+                    capability(role) != Capability::Embedding
+                        || self
+                            .draft
+                            .models
+                            .high_quality_embedding_models
+                            .contains(&candidate.model.id)
+                            == (role == SetupRole::HighQualityEmbedding)
+                })
+                .collect();
+            if candidates.is_empty()
+                || !query
+                    .split_whitespace()
+                    .all(|term| model.display_name.to_lowercase().contains(term))
+            {
+                continue;
+            }
+            let key = format!("{role:?}-{}", model.id.as_str());
+            let mut item = div()
+                .flex_none()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(self.portable_radio(
+                    role,
+                    Some(model.id.clone()),
+                    model.display_name.to_owned(),
+                    cx,
+                ));
+            if role == SetupRole::Chat {
+                let id = model.id.clone();
+                let add = format!("favorite-{key}");
+                item = item.child(
+                    div()
+                        .debug_selector({
+                            let add = add.clone();
+                            move || add.clone()
+                        })
+                        .child(
+                            Button::new(add)
+                                .label("Add to lineup")
+                                .accessibility_label(format!(
+                                    "Add {} to Auto lineup",
+                                    model.display_name
+                                ))
+                                .disabled(
+                                    self.draft.logical_lineup.contains(&id)
+                                        || self.draft.logical_lineup.len() >= ChatLineup::LIMIT,
+                                )
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.edit_portable(
+                                        |p| {
+                                            if !p.logical.lineup.contains(&id)
+                                                && p.logical.lineup.len() < ChatLineup::LIMIT
+                                            {
+                                                p.logical.lineup.push(id.clone());
+                                            }
+                                        },
+                                        cx,
+                                    )
+                                })),
+                        ),
+                );
+            }
+            if let Some(service) = &self.service {
+                for candidate in candidates {
+                    let m = candidate.model;
+                    let Ok(target) = SetupChatTarget::capture(catalog, &m.id) else {
+                        continue;
+                    };
+                    if !m.downloaded
+                        && (m.checkpoint.is_empty()
+                            || catalog.diagnostics.blocked_acquisitions.contains(&m.id))
+                    {
+                        continue;
+                    }
+                    let target = if role == SetupRole::Chat {
+                        CacheTarget::Chat(target)
+                    } else {
+                        CacheTarget::Registration(target, m.labels.clone())
+                    };
+                    item = item.child(service.read(cx).cache_control(
+                        service,
+                        format!("artifact-{key}-{}", m.id),
+                        target,
+                        m.downloaded,
+                        theme,
+                    ));
+                }
+            }
+            items.push(item.into_any_element());
+        }
+        let any = !items.is_empty();
+        (items, any)
+    }
+    pub(in crate::settings_view::chat_profiles) fn portable_lineup(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let ids = &self.draft.logical_lineup;
+        let mut section=div().flex().flex_col().gap_1().child("Auto lineup · ready local favorites only, in order. A model pin pauses Auto. Add favorites below.");
+        for (i, id) in ids.iter().enumerate() {
+            let label = name(self.chooser.catalog.as_ref(), SetupRole::Chat, id);
+            let mut row = div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .child(format!("{}. {label}", i + 1));
+            for (action, to) in [
+                ("Up", i.checked_sub(1)),
+                ("Down", (i + 1 < ids.len()).then_some(i + 1)),
+                ("Remove", Some(i)),
+            ] {
+                let key = format!("favorite-{action}-{i}");
+                let id = id.clone();
+                row = row.child(
+                    div()
+                        .debug_selector({
+                            let key = key.clone();
+                            move || key.clone()
+                        })
+                        .child(
+                            Button::new(key)
+                                .label(action)
+                                .accessibility_label(format!("{action}: {label}"))
+                                .disabled(to.is_none())
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.edit_portable(
+                                        |p| {
+                                            if p.logical.lineup.get(i) != Some(&id) {
+                                                return;
+                                            }
+                                            if let Some(to) =
+                                                to.filter(|to| *to < p.logical.lineup.len())
+                                            {
+                                                if to == i {
+                                                    p.logical.lineup.remove(i);
+                                                } else {
+                                                    p.logical.lineup.swap(i, to);
+                                                }
+                                            }
+                                        },
+                                        cx,
+                                    )
+                                })),
+                        ),
+                );
+            }
+            section = section.child(row);
+        }
+        let mode = self.draft.chat.mode();
+        if !self.draft.models.chat_lineup.ids().is_empty() {
+            section=section.child("This mode has an exact lineup. Shared favorites take precedence; clear them to restore it.").child(Button::new("promote-lineup").label("Convert exact lineup").on_click(cx.listener(move|view,_,_,cx|{
+                let Some(c)=view.chooser.catalog.as_ref() else {view.set_error("Recheck inventory before converting.".into(),cx);return;};
+                let mut pair=view.draft.backend_profiles();
+                if let Err(e)=pair.promote_legacy_lineup(mode,c){view.set_error(e.to_string(),cx);return;}
+                view.edit_portable(|p|*p=pair,cx);
+            })));
+        }
+        section.into_any_element()
+    }
+}

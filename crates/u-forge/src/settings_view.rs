@@ -493,15 +493,15 @@ impl Render for SettingsView {
                 div()
                     .debug_selector(move || id.into())
                     .child(
-                        Button::new(id)
+                        gpui::component::switch::Switch::new(id)
                             .accessibility_label(format!("{title}: {label}"))
                             .label(label)
-                            .selected(selected)
-                            .toggled(selected)
-                            .on_click(move |_, _, cx| {
+                            .checked(selected)
+                            .on_change(move |_, _, cx| {
                                 target
                                     .update(cx, |view, cx| {
                                         mutate(view);
+                                        view.rebuild_chat_choices();
                                         view.mark_dirty(cx);
                                     })
                                     .ok();
@@ -733,7 +733,7 @@ impl Render for SettingsView {
                 "GPU runtime",
                 "settings-gpu-runtime",
                 format!("{:?}", self.draft.models.default_gpu_runtime),
-                true,
+                self.draft.models.default_gpu_runtime == GpuRuntimePreference::Vulkan,
                 Box::new(|v| {
                     v.draft.models.default_gpu_runtime = match v.draft.models.default_gpu_runtime {
                         GpuRuntimePreference::Vendor => GpuRuntimePreference::Vulkan,

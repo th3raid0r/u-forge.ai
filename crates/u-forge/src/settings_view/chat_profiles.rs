@@ -21,9 +21,11 @@ impl EventEmitter<RefreshChatProfiles> for SettingsView {}
 
 pub(super) struct Chooser {
     saved: ChatConfig,
+    exact_controls: bool,
     session_mode: Option<ManualRoutingPreference>,
 
     session_route: Option<String>,
+    session_details: Option<String>,
     restart_pending: bool,
     live_pending: bool,
     pub(super) catalog: Option<LemonadeServerCatalog>,
@@ -41,9 +43,11 @@ impl Chooser {
     pub(super) fn new(config: &AppConfig, cx: &mut Context<SettingsView>) -> Self {
         Self {
             saved: config.chat.clone(),
+            exact_controls: false,
             session_mode: config.chat.routing_preference,
 
             session_route: None,
+            session_details: None,
             restart_pending: false,
             live_pending: false,
             catalog: None,
@@ -72,7 +76,8 @@ impl Chooser {
     }
 
     fn matches_saved(&self, chat: &ChatConfig) -> bool {
-        self.saved.local_models_only == chat.local_models_only
+        self.saved.logical_model == chat.logical_model
+            && self.saved.local_models_only == chat.local_models_only
             && self.saved.remote_chat == chat.remote_chat
             && self.saved.routing_preference == chat.routing_preference
             && self.saved.preferred_device == chat.preferred_device
@@ -97,11 +102,14 @@ impl SettingsView {
         self.chooser.session_mode = launch.routing_preference;
 
         self.chooser.session_route = panel.read(cx).selected_chat_route();
+        self.chooser.session_details = panel.read(cx).selected_chat_details();
         self.chooser.restart_pending = pending;
         self._subscriptions
             .push(cx.observe(panel, |view, panel, cx| {
                 let route = panel.read(cx).selected_chat_route();
-                if route != view.chooser.session_route {
+                let details = panel.read(cx).selected_chat_details();
+                if route != view.chooser.session_route || details != view.chooser.session_details {
+                    view.chooser.session_details = details;
                     view.chooser.session_route = route;
                     cx.notify();
                 }
@@ -353,10 +361,10 @@ impl SettingsView {
         .into_iter()
         .map(|(id, mode)| {
             div().debug_selector(move || id.into()).child(
-                Button::new(id)
+                gpui::component::radio::Radio::new(id)
                     .label(mode.label())
-                    .selected(chat.mode() == mode)
-                    .on_click(cx.listener(move |view, _, _, cx| {
+                    .checked(chat.routing_preference == Some(mode))
+                    .on_change(cx.listener(move |view, _, _, cx| {
                         if view.draft.chat.routing_preference != Some(mode) {
                             view.switch_profile(mode, cx);
                         }
@@ -389,6 +397,7 @@ impl SettingsView {
                     .as_deref()
                     .unwrap_or("no chat route selected")
             ))
+            .children(self.chooser.session_details.clone())
             .child(format!(
                 "Saved{}: {}",
                 if self.chooser.live_pending {
@@ -409,14 +418,10 @@ impl SettingsView {
                     .children(policy_buttons)
                     .child(
                         div().debug_selector(|| "local-models-only".into()).child(
-                            Button::new("local-models-only")
-                                .label(if chat.local_models_only {
-                                    "Local models only: On"
-                                } else {
-                                    "Local models only: Off"
-                                })
-                                .selected(chat.local_models_only)
-                                .on_click(cx.listener(|view, _, _, cx| {
+                            gpui::component::switch::Switch::new("local-models-only")
+                                .label("Local models only")
+                                .checked(chat.local_models_only)
+                                .on_change(cx.listener(|view, _, _, cx| {
                                     view.draft.chat.local_models_only =
                                         !view.draft.chat.local_models_only;
                                     view.rebuild_chat_choices();
@@ -425,7 +430,25 @@ impl SettingsView {
                         ),
                     ),
             );
-        section = section.child(self.lineup_controls(cx));
+        section = section.child(
+            div().debug_selector(|| "exact-controls".into()).child(
+                gpui::component::switch::Switch::new("exact-controls")
+                    .label("Advanced: exact registrations and devices")
+                    .checked(self.chooser.exact_controls)
+                    .on_change(cx.listener(|view, checked: &bool, _, cx| {
+                        view.chooser.exact_controls = *checked;
+                        for inventory in &view.chooser.inventories {
+                            inventory.reset_scroll();
+                        }
+                        cx.notify();
+                    })),
+            ),
+        );
+        section = section.child(if self.chooser.exact_controls {
+            self.lineup_controls(cx).into_any_element()
+        } else {
+            self.portable_lineup(cx)
+        });
         if !chat.local_models_only {
             section = section.child(div().text_color(theme.colors.warning).child(
                 "Remote chat via Lemonade (cloud or another Lemonade): messages and tool results may leave this server. Auto stays local.",
@@ -434,9 +457,7 @@ impl SettingsView {
         if let Some(pin) = &chat.remote_chat {
             let state = self.remote_pin_status();
             section = section.child(format!("{state} · {} · {}", pin.provider, pin.model));
-        } else if chat.preferred_device == ChatDevice::Auto
-            || chat.active_device_config().model.is_none()
-        {
+        } else {
             let Some(profiles) = self.chat_choices() else {
                 let status = if self.chooser.refreshing {
                     "Checking…"
@@ -444,15 +465,38 @@ impl SettingsView {
                     "Not verified"
                 };
                 return section
-                    .child(format!("Auto preview: {status}"))
+                    .child(format!("Predicted: {status}"))
                     .child(self.inventory(SetupRole::Chat, theme, cx));
             };
             let selection = profiles.preview(chat);
             let route = selection.profile.map_or_else(
                 || "Unavailable".to_owned(),
-                |p| format!("{} · {}", routing::route_label(p.class), p.model),
+                |p| {
+                    format!(
+                        "{} · {} · {} / {} · {}",
+                        p.logical.as_str(),
+                        p.model,
+                        p.recipe(),
+                        p.backend(),
+                        routing::route_label(p.class)
+                    )
+                },
             );
-            section = section.child(format!("Auto preview: {route}. {}", selection.reason));
+            section = section.child(format!("Predicted: {route}. {}", selection.reason));
+            if chat.mode() == PowerSaver {
+                section = section.child("Power saver prioritizes battery life. Without a suitable NPU, Auto uses CPU even with a GPU available.");
+            }
+            if !profiles.insufficient_capacity().is_empty() {
+                let action = if chat.unpinned_auto() {
+                    "Auto may recommend a smaller model"
+                } else {
+                    "Pinned model retained; only a same-model fallback is allowed"
+                };
+                section = section.child(format!(
+                    "Insufficient estimated capacity: {:?}. {action}.",
+                    profiles.insufficient_capacity()
+                ));
+            }
         }
         section.child(self.inventory(SetupRole::Chat, theme, cx))
     }
