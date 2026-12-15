@@ -118,6 +118,103 @@ fn capacity_context_lineup_and_identity_apply_before_ranking() {
 }
 
 #[test]
+fn saved_registration_is_exact_even_after_a_custom_row_joins_a_group() {
+    let mut c = machine(true, true, Some(1.));
+    let chat = Capability::TextGeneration;
+    let wire = "user.my-model:Q4";
+    let mut custom = model(wire, "llamacpp");
+    custom.checkpoint = "unrecognized".into();
+    c.models.push(custom);
+    let saved = logical(&c, wire);
+    assert_eq!(saved.as_str(), "registration:user.my-model:Q4");
+
+    // Simulate a catalog upgrade recognizing this exact artifact.
+    let checkpoint = c.models[1].checkpoint.clone();
+    c.models.last_mut().unwrap().checkpoint = checkpoint;
+    assert_eq!(logical(&c, wire), logical(&c, GUFO));
+    assert!(!c.logical_models(chat).iter().any(|m| m.id == saved));
+    let exact = c.logical_model(chat, saved.as_str()).unwrap();
+    assert_eq!(exact.id, saved);
+    assert_eq!(exact.candidates.len(), 1);
+    assert_eq!(exact.candidates[0].model.id, wire);
+    let mut cfg = config();
+    cfg.logical_lineup = vec![saved.clone()];
+    let profiles = ChatProfiles::from_catalog(&c, &cfg);
+    assert_eq!(
+        profiles
+            .resolve(Performance, &cfg.chat)
+            .profile
+            .unwrap()
+            .model,
+        wire
+    );
+    assert!(profiles.lineup.iter().all(|p| p.model == wire));
+    cfg.chat.logical_model = Some(saved.clone());
+    let selected = choice(&c, &cfg, None);
+    assert!(selected.matches_choice(&saved));
+    assert_eq!(selected.model, wire);
+    c.models.last_mut().unwrap().id = wire.to_lowercase();
+    assert!(c.logical_model(chat, saved.as_str()).is_none());
+    let missing = ChatProfiles::from_catalog(&c, &cfg);
+    assert!(missing.choices().is_empty());
+    assert!(missing.configured_target().is_none());
+}
+
+#[test]
+fn explicit_qwen_keeps_engine_preference_when_context_fit_is_unknown() {
+    let mut c = machine(true, true, Some(1.));
+    let loom = "Qwen4-35B-A3B-Loom";
+    c.models.push(CatalogModel {
+        checkpoint: "loom-fun/Qwen-Qwen4-35B-A3B-loom".into(),
+        size_gb: Some(22.),
+        ..model(loom, "loom")
+    });
+    let mut cfg = config();
+    cfg.models.default_gpu_runtime = Vendor;
+    let qwen = logical(&c, GUFO);
+    assert_eq!(choice(&c, &cfg, Some(&qwen)).model, GUFO);
+    cfg.models
+        .load_params
+        .entry(GUFO.into())
+        .or_default()
+        .ctx_size = Some(1_048_576);
+    let auto = choice(&c, &cfg, None);
+    assert_eq!(auto.model, loom);
+    assert_eq!(auto.fit, Fit::Estimated);
+
+    cfg.chat.logical_model = Some(qwen);
+    let preferred = choice(&c, &cfg, None);
+    assert_eq!(preferred.model, GUFO);
+    assert_eq!(preferred.fit, Fit::Unknown);
+    let selector = ModelSelector::new(&c, &cfg.models, &cfg.embedding);
+    assert_eq!(
+        preferred
+            .selected_model(&selector)
+            .unwrap()
+            .load_opts
+            .ctx_size,
+        Some(1_048_576)
+    );
+
+    cfg.models.default_gpu_runtime = Vulkan;
+    cfg.models
+        .load_params
+        .entry(QWEN.into())
+        .or_default()
+        .ctx_size = Some(1_048_576);
+    let vulkan = choice(&c, &cfg, None);
+    assert_eq!(vulkan.backend(), "vulkan");
+    assert_eq!(vulkan.model, QWEN);
+    cfg.models.default_gpu_runtime = Vendor;
+    c.models
+        .iter_mut()
+        .find(|m| m.id == GUFO)
+        .unwrap()
+        .min_resident_gb = Some(80.);
+    assert_eq!(choice(&c, &cfg, None).model, loom);
+}
+
+#[test]
 fn shared_gpu_capacity_is_bounded_by_both_host_and_aperture() {
     let mut c = machine(true, true, Some(0.5));
     let cfg = config();

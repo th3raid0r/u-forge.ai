@@ -142,6 +142,17 @@ Embedding equivalence remains independent: only the FLM `embed-gemma:300m`
 and llama.cpp `ggml-org/embeddinggemma-300M-GGUF:Q8_0` recipe/artifact pairs
 identify `embeddinggemma-300M`. See the [Setup pull specifications](../crates/u-forge-core/src/lemonade/management.rs).
 
+The dynamic Lemonade row `gemma4-it-e4b-FLM` reports recipe `flm` and
+main checkpoint `gemma4-it:e4b`. [FastFlowLM's catalog](https://github.com/FastFlowLM/FastFlowLM/blob/521bcbe47d9b10564810b51aa2c4df94942205f9/src/model_list.json#L475-L521)
+maps that key to `FastFlowLM/Gemma4-E4B-IT-NPU2` at `flm_1.0.16`. Its
+[model card](https://huggingface.co/FastFlowLM/Gemma4-E4B-IT-NPU2/blob/flm_1.0.16/README.md)
+identifies `google/gemma-4-E4B-it` as the base. Require the checkpoint, not
+just the registration. Flash, E2B and 12B are separate. Previously saved
+`registration:` chat choices, including `registration:gemma4-it-e4b-FLM`,
+still match only the exact registration in the discovered candidates, not
+every implementation of the base model. This applies to both pins and lineup
+entries without adding a second inventory row.
+
 ### Refresh chat evidence
 
 From the repository root with `pin` pointing to the pinned release's
@@ -167,6 +178,12 @@ minimum residency hint is optional; the pinned `/models` serializer does not
 normally supply it. `catalog.topology().device_inventory()` pairs fresh inventory
 with reported per-device VRAM when available. Neither size nor total VRAM proves
 free capacity, residency or load success. Host RAM is not extra discrete VRAM.
+
+Auto ranks estimated GPU fits ahead of unknown fits. For an explicit logical
+chat choice, a speculative KV estimate does not override Vendor or Vulkan
+engine preference. For example, a 1,048,576-token Gufo request can have unknown
+fit while Qwen Loom has an estimated fit. Vendor keeps eligible Gufo and its
+context request; known insufficient capacity still excludes a route.
 
 The pin includes Halogen and RyzenAI variants even where the application cannot
 activate those recipes. Grouping never authorizes a download or concurrent execution. In particular,

@@ -19,6 +19,18 @@ impl LogicalModelId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Match only previously validated candidates. A registration-scoped
+    /// choice stays exact even if discovery now groups it with siblings.
+    pub(crate) fn matches_chat_choice(&self, saved: &str, wire: &str, recipe: &str) -> bool {
+        let Some(exact) = saved.strip_prefix(REGISTRATION) else {
+            return saved == self.as_str();
+        };
+        // Compare the entire opaque registration. Never construct a wire
+        // request from the persisted string. For the dynamic FLM key we
+        // also know the expected artifact and can reject a reused name.
+        exact == wire && (wire != GEMMA_FLM || (self.as_str() == GEMMA && recipe == "flm"))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +79,10 @@ impl<'a> LogicalCandidate<'a> {
 
 mod chat;
 
+const GEMMA: &str = "gemma-4-E4B-it";
+const GEMMA_FLM: &str = "gemma4-it-e4b-FLM";
+const REGISTRATION: &str = "registration:";
+
 const EMBEDDING: &[(&str, &str)] = &[
     ("flm", "embed-gemma:300m"),
     ("llamacpp", "ggml-org/embeddinggemma-300M-GGUF:Q8_0"),
@@ -106,7 +122,7 @@ fn identity(
         }
     }
     (
-        LogicalModelId(format!("registration:{}", model.id)),
+        LogicalModelId(format!("{REGISTRATION}{}", model.id)),
         &model.id,
         IdentityEvidence::RegistrationOnly,
     )
@@ -167,9 +183,22 @@ impl LemonadeServerCatalog {
 
     /// Missing is not Auto. Keep the saved ID for later discovery.
     pub fn logical_model(&self, capability: Capability, id: &str) -> Option<LogicalModel<'_>> {
-        self.logical_models(capability)
-            .into_iter()
-            .find(|choice| choice.id.as_str() == id)
+        let choices = self.logical_models(capability);
+        if capability == Capability::TextGeneration && id.starts_with(REGISTRATION) {
+            let candidate = choices.into_iter().find_map(|choice| {
+                choice.candidates.into_iter().find(|c| {
+                    choice
+                        .id
+                        .matches_chat_choice(id, &c.model.id, &c.model.recipe)
+                })
+            })?;
+            return Some(LogicalModel {
+                id: LogicalModelId(id.into()),
+                display_name: &candidate.model.id,
+                candidates: vec![candidate],
+            });
+        }
+        choices.into_iter().find(|choice| choice.id.as_str() == id)
     }
 
     /// Reverse lookup by exact, case-sensitive wire registration only.
