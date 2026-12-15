@@ -212,17 +212,20 @@ impl SettingsView {
                     );
                 }
                 if let Some(pin) = &profile.chat.remote_chat {
+                    let release = Button::new(format!("local-{mode:?}"))
+                        .label(format!(
+                            "{}: release remote override {}",
+                            mode.label(),
+                            pin.model
+                        ))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.chooser.remote_applied.retain(|(m, _)| *m != mode);
+                            view.edit_portable(|p| p.get_mut(mode).chat.remote_chat = None, cx);
+                        }));
                     section = section.child(
-                        Button::new(format!("local-{mode:?}"))
-                            .label(format!(
-                                "{}: release remote override {}",
-                                mode.label(),
-                                pin.model
-                            ))
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.chooser.remote_applied.retain(|(m, _)| *m != mode);
-                                view.edit_portable(|p| p.get_mut(mode).chat.remote_chat = None, cx);
-                            })),
+                        div()
+                            .debug_selector(move || format!("local-{mode:?}"))
+                            .child(release),
                     );
                 }
             }

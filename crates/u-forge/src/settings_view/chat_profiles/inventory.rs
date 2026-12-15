@@ -366,11 +366,11 @@ impl SettingsView {
         let baseline = self.chooser.baseline.get(mode);
         if self.chooser.exact_controls {
             select(pair.get_mut(mode), baseline, SetupRole::Chat, None);
+            self.chooser
+                .applied
+                .retain(|(m, r)| *m != mode || r.role != SetupRole::Chat);
         }
         pair.get_mut(mode).chat.remote_chat = Some(route.pin().clone());
-        self.chooser
-            .applied
-            .retain(|(m, r)| *m != mode || r.role != SetupRole::Chat);
         self.chooser.remote_applied.retain(|(m, _)| *m != mode);
         if baseline.chat.remote_chat.as_ref() != Some(route.pin()) {
             self.chooser.remote_applied.push((mode, route.clone()));

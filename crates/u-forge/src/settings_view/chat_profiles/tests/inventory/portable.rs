@@ -165,6 +165,50 @@ fn portable_picker_lineup_refresh_discard_and_restart(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn portable_save_rechecks_local_pin_after_ordinary_remote_release(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    let before = "[lemonade]\nhardware_profile_initialized=true\n[chat]\nrouting_preference='performance'\npreferred_device='cpu'\n[chat.cpu]\nmodel='A'\n";
+    std::fs::write(&path, before).unwrap();
+    let server = FakeLemonade::configured();
+    let remote = json!({"id":"lab.Qwen3-GGUF","checkpoint":"Qwen3-GGUF","recipe":"cloud","labels":["cloud","chat"],"cloud_provider":"lab","downloaded":true});
+    server.respond("/v1/system-info", Some(json!({
+        "cloud":{"providers":[{"name":"lab","wire_format":"openai","runtime_key_set":true}]},
+        "devices":{"cpu":{"available":true,"family":"x86_64"}},
+        "recipes":{"llamacpp":{"backends":{"cpu":{"state":"installed","devices":["cpu"],"version":"test"}}}}
+    })));
+    server.respond("/internal/aliases", Some(json!({"aliases":[]})));
+    server.respond("/v1/models/lab.Qwen3-GGUF", Some(remote.clone()));
+    let inventory = |include_b| {
+        let mut rows = vec![
+            remote.clone(),
+            json!({"id":"A","recipe":"llamacpp","labels":["chat"],"checkpoint":"a","downloaded":true}),
+        ];
+        if include_b {
+            rows.push(json!({"id":"B","recipe":"llamacpp","labels":["chat"],"checkpoint":"b","downloaded":false}));
+        }
+        server.respond("/v1/models", Some(json!({"data":rows})));
+    };
+    inventory(true);
+    let (_, settings, cx) = open_existing(cx, &server, &path);
+    press(cx, "select-B");
+    press(cx, "exact-controls");
+    press(cx, "local-models-only");
+    press(cx, "remote-chat-lab.Qwen3-GGUF");
+    press(cx, "local-Performance");
+    settings.read_with(cx, |s, _| {
+        assert!(s.draft.chat.remote_chat.is_none());
+        assert_eq!(s.draft.chat.cpu.model.as_deref(), Some("B"));
+    });
+    inventory(false);
+    press(cx, "refresh-chat-profiles");
+    click(cx, "settings-save");
+    assert!(settings.read_with(cx, |s, _| s.is_dirty()));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    assert!(server.pulls().is_empty());
+}
+
+#[gpui::test]
 fn portable_mixed_exact_and_dormant_edits(cx: &mut TestAppContext) {
     for action in [
         "release-Performance-Chat(Npu)",
