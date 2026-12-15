@@ -148,7 +148,7 @@ weights and edge metadata are not included. For recovery, use the
 Checking or removing a favorite never changes the default. In Backend Settings,
 **Set default** pins a model even outside the lineup. **Use Auto** clears the
 shared default, not legacy exact pins. Review those separately under
-**Advanced: exact registrations and devices**.
+**Advanced: execution details and overrides**.
 
 Choose one model each for standard embeddings, HQ embeddings and reranking.
 Shared choices follow you across power profiles and GPU runtimes. Enablement

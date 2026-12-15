@@ -212,13 +212,14 @@ and stored identity before choosing at most one standard probe. Only a
 compatible attested standard queue can be followed by HQ. The ordinary
 desktop uses these queues for indexing, search and Assistant tools. Setup
 does not require downloads for deferred routes. The Backend Settings tab
-owns profile and service controls. Its ordinary radios edit shared logical
-IDs; advanced controls edit exact per-mode constraints. The ordered shared
-lineup ranks ready Auto routes only. A shared-only edit participates in the
-same durable Save and admission drain as a mode switch. The sibling
-download control requests an exact registration via the root management
-session, without saving or activating a profile. A check represents refreshed
-disk inventory, not serving readiness. Application Settings shares
+owns profile and service controls. Chat checkboxes edit the shared Assistant
+lineup, not the default. The lineup also ranks ready candidates for unpinned
+Auto. Standard embeddings, HQ embeddings and reranking each use a single
+logical choice; advanced controls edit exact per-mode constraints. Shared edits
+use the same durable Save and admission drain as a mode switch. The **Download**
+button requests an exact registration via the root management session, without
+saving or activating a profile. **Downloaded** reflects disk inventory, not
+serving readiness. Application Settings shares
 the editor with separate dirty state. Each Save rebases just that tab on the
 latest saved configuration. Ordinary profile changes close new send and
 bulk admission, retire cloned searches, then await the accepted turn, plan
@@ -275,8 +276,8 @@ and demand reconcile missing configured weights through the same serialized
 management session as explicit downloads. Discovery after a pull, not a
 successful progress event, determines whether activation can proceed. External
 servers still require explicit confirmation. Automatic acquisition never pins
-a model or downloads the entire candidate list. Only choosing a model in the
-picker sets a pin. If a saved pin disappears, Setup waits for rediscovery or
+a model or downloads the entire candidate list. If a saved pin disappears,
+Setup waits for rediscovery or
 explicit replacement rather than provisioning a substitute. CPU and NPU
 Setup profiles cannot select chat recipes that require a GPU. If an existing pin conflicts
 with its preferred device at startup, use a model on that device if possible,
@@ -862,8 +863,11 @@ saved and unsaved counts; search publication is separate from save success.
 context actions, enabled state, and status toggles.
 
 The World Canvas hosts Connections, Settings and Backend Settings. The
-Assistant model Button opens Backend Settings rather than swapping a loaded
-profile. Native CPU fixes the model and disables thinking. The thinking
+Assistant model button opens Backend Settings when the saved logical lineup
+is empty. Otherwise it lists Auto and saved favorites, with **Manage models…**
+for Settings. A switch revalidates readiness, persists the shared logical chat
+choice and uses the live profile handoff without provisioning. It never swaps
+provider indices. Native CPU fixes the model and disables thinking. The thinking
 Checkbox preserves the user's preference while unavailable or locked.
 Connections stays mounted under both tabs. `GraphCanvas` retains
 the force-directed layout, culling, local-coordinate paint path, spatial index,
