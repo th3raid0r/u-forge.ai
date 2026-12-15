@@ -380,6 +380,7 @@ async fn activate_lemonade_capabilities(
         let _phase = startup.phase("standard_inference_queue_build");
         InferenceQueueBuilder::new()
             .with_providers(providers)
+            .with_standard_companion(plan.standard_companion.clone())
             .with_config((*app_config).clone())
             .build()
     };

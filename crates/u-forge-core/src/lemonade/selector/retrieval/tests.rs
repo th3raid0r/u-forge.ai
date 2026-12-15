@@ -269,6 +269,7 @@ fn standard_gemma_routes_only_supported_live_classes() {
             .topology_observation
             .with_context(owner, Instant::now());
         catalog.models.truncate(2);
+        catalog.max_models.insert("embedding".into(), 2);
         catalog.models[0].id = "embed-gemma-300m-FLM".into();
         catalog.models[0].checkpoint = "embed-gemma:300m".into();
         catalog.models[1].id = "ggml-org/embeddinggemma-300M-GGUF".into();
@@ -283,6 +284,12 @@ fn standard_gemma_routes_only_supported_live_classes() {
             assert_eq!(
                 embedding_class(plan.standard.as_ref().unwrap()),
                 Some(class)
+            );
+            assert_eq!(
+                plan.standard_companion
+                    .as_ref()
+                    .map(|m| m.model_id.as_str()),
+                (class == RouteClass::Gpu).then_some("embed-gemma-300m-FLM")
             );
             plan.confirm_embedding(
                 &graph,

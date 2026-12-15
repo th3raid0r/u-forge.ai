@@ -28,8 +28,8 @@ type Ticket = u64;
 #[derive(Debug, Clone)]
 enum Claims {
     Lemonade(FabricClaim),
-    // No production adapter currently proves placement and cross-target
-    // independence. Test the scheduler without treating inventory as proof.
+    // Synthetic claims are only for isolated policy tests. Ordinary
+    // dispatch must carry a revalidatable Lemonade binding.
     #[cfg(test)]
     Verified(std::collections::BTreeSet<crate::lemonade::topology::PhysicalFabricId>),
 }
@@ -80,6 +80,8 @@ pub(crate) enum EmbeddingOrigin {
     AdHoc,
     Search(SearchPolicy),
     Bulk,
+    /// Optional capacity must not stall an otherwise runnable primary.
+    BulkCompanion,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,6 +161,7 @@ enum Activity {
 
 struct Entry {
     claims: Claims,
+    active_on_grant: usize,
     activity: Activity,
     // A retained reservation can span many wire requests. Only an actual
     // token opens the window; neither another turn nor a pause refunds it.
@@ -203,6 +206,7 @@ impl State {
             id,
             Entry {
                 claims,
+                active_on_grant: self.active.len() + 1,
                 activity: Activity::Reserved,
                 streaming_model: None,
                 charged: Duration::ZERO,
@@ -597,11 +601,20 @@ impl FabricAdmission {
         let work = match origin {
             EmbeddingOrigin::AdHoc => Work::Exclusive,
             EmbeddingOrigin::Search(policy) => Work::Search(policy.wait),
-            EmbeddingOrigin::Bulk => Work::BulkEmbedding,
+            EmbeddingOrigin::Bulk | EmbeddingOrigin::BulkCompanion => Work::BulkEmbedding,
         };
-        self.acquire(Claims::Lemonade(claim), work, cancellation, None)
-            .await
-            .map(ExclusiveAttempt)
+        let grant = self.acquire(Claims::Lemonade(claim), work, cancellation, None);
+        if origin == EmbeddingOrigin::BulkCompanion {
+            // Try the same ordered bulk grant once. Dropping a waiting
+            // acquire unregisters its ticket; no search/burst privileges.
+            use futures::FutureExt;
+            grant
+                .now_or_never()
+                .unwrap_or(Err(InferenceError::FabricBusy))
+        } else {
+            grant.await
+        }
+        .map(ExclusiveAttempt)
     }
 
     pub(crate) async fn admit_search_stage(
@@ -759,6 +772,10 @@ impl<T> AttemptOutcome<T> {
 pub(crate) struct ExclusiveAttempt(Lease);
 
 impl ExclusiveAttempt {
+    pub(crate) fn active_on_grant(&self) -> usize {
+        self.0.owner.0.state.lock().active[&self.0.id].active_on_grant
+    }
+
     pub(crate) fn burst_cost(&self) -> Option<Duration> {
         self.0
             .owner

@@ -44,18 +44,22 @@ use crate::lemonade::{
 pub(crate) fn queue_embedding_model(catalog: &LemonadeServerCatalog) -> Option<SelectedModel> {
     let cfg = crate::config::AppConfig::default();
     let selector = ModelSelector::new(catalog, &cfg.models, &cfg.embedding);
-    let selected = selector.select_embedding_models().into_iter().next();
+    let candidates = selector.select_embedding_models();
     // Check inventory independently of the selector: both default lanes enable
     // llama.cpp and disable FLM. Other recipes pass through without a lane gate.
     let eligible = catalog.models.iter().any(|model| {
         model.downloaded && model.labels.contains("embeddings") && model.recipe != "flm"
     });
     assert_eq!(
-        selected.is_some(),
+        !candidates.is_empty(),
         eligible,
         "embedding selection disagrees with downloaded inventory"
     );
-    selected
+    // This smoke test exercises ordinary standard service. An HQ-only
+    // inventory cannot supply that route, even with cached standard weights.
+    candidates
+        .into_iter()
+        .find(|candidate| candidate.quality_tier == crate::lemonade::QualityTier::Standard)
 }
 
 #[test]
@@ -77,6 +81,13 @@ fn queue_embedding_requires_a_downloaded_model_on_an_enabled_lane() {
         downloaded: true,
         ..catalog.models[0].clone()
     });
+    assert!(queue_embedding_model(&catalog).is_none());
+    catalog.models.push(CatalogModel {
+        id: "Qwen3-Embedding-8B-GGUF".into(),
+        downloaded: true,
+        ..catalog.models[0].clone()
+    });
+    assert_eq!(catalog.capacity_for("embedding"), 1);
     assert!(queue_embedding_model(&catalog).is_none());
     catalog.models[0].downloaded = true;
     assert_eq!(

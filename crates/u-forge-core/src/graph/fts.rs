@@ -154,7 +154,7 @@ impl KnowledgeGraphStorage {
             Some(cancellation),
         )?;
         self.require_complete_standard_coverage(&tx)?;
-        let _permit = cancellation.publication_permit()?;
+        let _permit = cancellation.bulk_publication_permit()?;
         tx.commit()?;
         Ok(())
     }
@@ -292,7 +292,7 @@ impl KnowledgeGraphStorage {
         }
         self.write_embedding_rows(&tx, access, embeddings, cancellation)?;
         let _permit = cancellation
-            .map(CancellationToken::publication_permit)
+            .map(CancellationToken::bulk_publication_permit)
             .transpose()?;
         tx.commit()?;
         Ok(())
@@ -352,7 +352,7 @@ impl KnowledgeGraphStorage {
                 Some(cancellation),
             )?;
         }
-        let _permit = cancellation.publication_permit()?;
+        let _permit = cancellation.bulk_publication_permit()?;
         tx.commit()?;
         Ok(())
     }
