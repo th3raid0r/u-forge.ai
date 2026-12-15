@@ -150,6 +150,90 @@ fn preserve_variants_and_reject_conflicting_evidence_and_indirection() {
 }
 
 #[test]
+fn complete_pinned_families_do_not_create_extra_rows_for_other_artifacts() {
+    // ID, recipe and main checkpoint from v2026.50.10 server_models.json.
+    let catalog = catalog(vec![
+        chat(
+            "Gemma-4-E4B-it-NPU",
+            "ryzenai-llm",
+            "amd/gemma-4-e4b-it-mobius-int4_rai_1.9.0_npu",
+        ),
+        chat(
+            "Gemma-4-E4B-it-GGUF",
+            "llamacpp",
+            "unsloth/gemma-4-E4B-it-GGUF:Q4_K_M",
+        ),
+        chat(
+            "Qwen4-35B-A3B-GGUF",
+            "llamacpp",
+            "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL",
+        ),
+        chat(
+            "Qwen4-35B-A3B-Halogen",
+            "halogen",
+            "peonist-ai/halogen-qwen4-35b-a3b-ht4:qwen4-35b-a3b-ht4.hgn",
+        ),
+        chat(
+            "Qwen4-35B-A3B-Gufo",
+            "gufo",
+            "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL",
+        ),
+        chat(
+            "gemma-4-E4B-it-Loom",
+            "loom",
+            "loom-fun/unsloth-gemma-4-E4B-it-loom",
+        ),
+        chat(
+            "Qwen4-35B-A3B-Loom",
+            "loom",
+            "loom-fun/Qwen-Qwen4-35B-A3B-loom",
+        ),
+        chat(
+            "Qwen4-35B-A3B-UD-Q4_K_XL-Loom",
+            "loom",
+            "loom-fun/Qwen4-35B-A3B-UD-Q4_K_XL-loom",
+        ),
+        chat(
+            "Qwen4-35B-A3B-UD-Q6_K_XL-Loom",
+            "loom",
+            "loom-fun/Qwen4-35B-A3B-UD-Q6_K_XL-loom",
+        ),
+        chat(
+            "Qwen4-35B-A3B-UD-Q8_K_XL-Loom",
+            "loom",
+            "loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom",
+        ),
+    ]);
+    let choices = catalog.logical_models(Chat);
+    assert_eq!(choices.len(), 2);
+    assert_eq!(
+        catalog
+            .logical_model(Chat, "Qwen4-35B-A3B")
+            .unwrap()
+            .candidates
+            .len(),
+        7
+    );
+    assert_eq!(
+        catalog
+            .logical_model(Chat, "gemma-4-E4B-it")
+            .unwrap()
+            .candidates
+            .len(),
+        3
+    );
+    for choice in choices {
+        for candidate in choice.candidates {
+            assert_eq!(candidate.evidence, IdentityEvidence::KnownCheckpoint);
+            assert_eq!(
+                catalog.logical_id_for(Chat, &candidate.model.id).unwrap(),
+                choice.id
+            );
+        }
+    }
+}
+
+#[test]
 fn either_engine_alone_or_together_preserves_choice_and_exact_wire_ids() {
     for (name, first, second) in [
         (

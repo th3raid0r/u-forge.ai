@@ -21,14 +21,14 @@ preference. Reproject after discovery rather than retaining a candidate index.
 ## Evidence
 
 The [equivalence table](../crates/u-forge-core/src/lemonade/catalog/logical.rs)
-uses the pinned Lemonade 2026.50.10 `server_models.json`, the
+uses the pinned [Lemonade 2026.50.10 `server_models.json`](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/resources/server_models.json), the
 [models response contract](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/server/services/model_json.cpp)
 and the [Setup pull specifications](../crates/u-forge-core/src/lemonade/management.rs).
 
-| ID | Recognized implementations |
+| ID | Recognized artifacts (not an engine support list) |
 | --- | --- |
-| `Qwen4-35B-A3B` | Gufo and llama.cpp with the pinned Unsloth artifact, and the listed Loom artifacts |
-| `gemma-4-E4B-it` | Loom and the pinned llama.cpp GGUF Q4_K_M |
+| `Qwen4-35B-A3B` | Gufo and llama.cpp with the pinned Unsloth artifact, Loom and Halogen |
+| `gemma-4-E4B-it` | Loom, llama.cpp GGUF Q4_K_M and RyzenAI NPU |
 | `embeddinggemma-300M` | FLM `embed-gemma:300m` and llama.cpp `ggml-org/embeddinggemma-300M-GGUF:Q8_0` |
 
 An exact recipe and main checkpoint can identify an equivalent registration
@@ -50,7 +50,8 @@ normally supply it. `catalog.topology().device_inventory()` pairs fresh inventor
 with reported per-device VRAM when available. Neither size nor total VRAM proves
 free capacity, residency or load success. Host RAM is not extra discrete VRAM.
 
-Grouping never authorizes a download or concurrent execution. In particular,
+The pin includes Halogen and RyzenAI variants even where the application cannot
+activate those recipes. Grouping never authorizes a download or concurrent execution. In particular,
 standard and HQ lanes still require independent [embedding evidence](embedding-attestation.md).
 
 `make test-ci` runs the offline [projection fixtures](../crates/u-forge-core/tests/logical_catalog.rs).

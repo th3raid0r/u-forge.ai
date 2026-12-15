@@ -92,6 +92,20 @@ const EMBEDDING: &[Equivalent] = &[
     },
 ];
 const CHAT: &[Equivalent] = &[
+    // Identity also applies to registrations the current app cannot activate.
+    // Recipe support is independently checked at resolution and load.
+    Equivalent {
+        logical: QWEN,
+        recipe: "halogen",
+        registration: "Qwen4-35B-A3B-Halogen",
+        checkpoint: "peonist-ai/halogen-qwen4-35b-a3b-ht4:qwen4-35b-a3b-ht4.hgn",
+    },
+    Equivalent {
+        logical: GEMMA,
+        recipe: "ryzenai-llm",
+        registration: "Gemma-4-E4B-it-NPU",
+        checkpoint: "amd/gemma-4-e4b-it-mobius-int4_rai_1.9.0_npu",
+    },
     Equivalent {
         logical: QWEN,
         recipe: "gufo",
@@ -191,6 +205,20 @@ fn identity(
 }
 
 impl LemonadeServerCatalog {
+    fn direct_candidate(&self, model: &CatalogModel, capability: Capability) -> bool {
+        !model.id.is_empty()
+            && !self.diagnostics.blocked_acquisitions.contains(&model.id)
+            && !model.recipe.starts_with("collection.")
+            && !["router", "collection", "classifier", "cloud"]
+                .iter()
+                .any(|label| model.labels.contains(*label))
+            && !matches!(
+                model.recipe.as_str(),
+                "router" | "omni" | "collection" | "cloud"
+            )
+            && crate::lemonade::topology::supports(model, capability)
+    }
+
     /// One choice per logical identity, including unavailable weights. Sorting
     /// is for reproducibility, not a recommendation or fallback order.
     pub fn logical_models(&self, capability: Capability) -> Vec<LogicalModel<'_>> {
@@ -202,19 +230,7 @@ impl LemonadeServerCatalog {
             .collect();
         let mut choices = BTreeMap::new();
         for model in &self.models {
-            if model.id.is_empty()
-                || duplicates.contains(&model.id)
-                || self.diagnostics.blocked_acquisitions.contains(&model.id)
-                || model.recipe.starts_with("collection.")
-                || ["router", "collection", "classifier", "cloud"]
-                    .iter()
-                    .any(|label| model.labels.contains(*label))
-                || matches!(
-                    model.recipe.as_str(),
-                    "router" | "omni" | "collection" | "cloud"
-                )
-                || !crate::lemonade::topology::supports(model, capability)
-            {
+            if duplicates.contains(&model.id) || !self.direct_candidate(model, capability) {
                 continue;
             }
             let (id, display_name, evidence) = identity(model, capability);
@@ -251,14 +267,9 @@ impl LemonadeServerCatalog {
         capability: Capability,
         registration: &str,
     ) -> Option<LogicalModelId> {
-        self.logical_models(capability)
-            .into_iter()
-            .find(|choice| {
-                choice
-                    .candidates
-                    .iter()
-                    .any(|candidate| candidate.model.id == registration)
-            })
-            .map(|choice| choice.id)
+        let mut matches = self.models.iter().filter(|model| model.id == registration);
+        let model = matches.next()?;
+        (matches.next().is_none() && self.direct_candidate(model, capability))
+            .then(|| identity(model, capability).0)
     }
 }
