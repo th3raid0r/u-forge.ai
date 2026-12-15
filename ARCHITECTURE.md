@@ -830,8 +830,10 @@ switching tabs drops their subscriptions, not the draft. A relationship
 choice carries an ObjectId, not a name or row number. Confirm checks the
 current snapshot and the tab's bound target type before updating the edge
 draft. Filtering, navigation and Escape never create a relationship.
-Confirming original evidence remains a separate Button beside the target
-identity. Boolean Checkboxes update only the draft and recompute dirty state.
+Evidence Confirm/Undo is a separate link-style Button below a wrapping Label
+with the full name and ObjectId. It stages or withdraws confirmation for that
+ID; only Save archives original evidence. Boolean Checkboxes update only the
+draft and recompute dirty state.
 
 The Details save unit is **one tab**, never one field or an entire workspace.
 Capture `begin_patch` (including incident edges) or `begin_create` when opening
