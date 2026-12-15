@@ -101,6 +101,81 @@ fn registration_backend(
     })
 }
 
+/// Predict a single management target without granting the permissions of
+/// an exact pin to a portable selection. None is not permission to bootstrap.
+pub fn configured_registration(
+    catalog: &LemonadeServerCatalog,
+    config: &AppConfig,
+    lane: Option<EmbeddingTarget>,
+) -> Option<(ExactSelection, SetupBackendChoice)> {
+    let (capability, logical, exact, preferences) = match lane {
+        Some(target) => (
+            Capability::Embedding,
+            LogicalRetrieval::from_config(config).embedding(target),
+            config.selections.embedding(target),
+            &config.models.embedding_model_preferences,
+        ),
+        None => (
+            Capability::Reranking,
+            config.logical_reranking.as_ref(),
+            config.selections.reranking.as_ref(),
+            &config.models.reranker_model_preferences,
+        ),
+    };
+    if let Some(choice) = exact {
+        return Some((choice.clone(), configured_backend(catalog, config, lane)?));
+    }
+    let wanted = logical?;
+    let mut choices = selection_targets(catalog, config, capability);
+    choices.sort_by_key(|choice| {
+        (
+            match choice.target {
+                ExecutionTarget::Gpu => 0,
+                ExecutionTarget::Npu => 1,
+                ExecutionTarget::Cpu => 2,
+            },
+            preferences
+                .iter()
+                .position(|id| id == &choice.model)
+                .unwrap_or(usize::MAX),
+        )
+    });
+    choices.into_iter().find_map(|choice| {
+        if catalog.logical_id_for(capability, &choice.model).as_ref() != Some(wanted) {
+            return None;
+        }
+        let mut proposal = config.clone();
+        if let Some(target) = lane {
+            let eligible =
+                configured_embedding_eligibility(config, target, catalog.topology().ownership());
+            let allowed = match choice.target {
+                ExecutionTarget::Npu => eligible.npu,
+                ExecutionTarget::Gpu => eligible.llamacpp == Ok(RouteClass::Gpu),
+                ExecutionTarget::Cpu => eligible.llamacpp == Ok(RouteClass::Cpu),
+            };
+            if !allowed {
+                return None;
+            }
+            match target {
+                EmbeddingTarget::Standard => proposal.selections.standard = Some(choice.clone()),
+                EmbeddingTarget::HighQuality => {
+                    proposal.selections.high_quality = Some(choice.clone())
+                }
+            }
+        } else {
+            match (choice.target, config.reranking.llamacpp_device) {
+                (ExecutionTarget::Cpu, LlamaCppDevice::Cpu) => (),
+                (ExecutionTarget::Gpu, LlamaCppDevice::Gpu) if !config.chat.mode().defers_gpu() => {
+                    ()
+                }
+                _ => return None,
+            }
+            proposal.selections.reranking = Some(choice.clone());
+        }
+        Some((choice, configured_backend(catalog, &proposal, lane)?))
+    })
+}
+
 /// Same preflight as the picker, additionally enforcing active lane vetoes
 /// and the standard/HQ boundary. Pass `None` for reranking.
 pub fn configured_backend(
@@ -145,5 +220,14 @@ pub fn configured_backend(
         }
         None => return None,
     };
+    let logical = match lane {
+        Some(target) => LogicalRetrieval::from_config(config).embedding(target),
+        None => config.logical_reranking.as_ref(),
+    };
+    if logical
+        .is_some_and(|id| catalog.logical_id_for(capability, &choice.model).as_ref() != Some(id))
+    {
+        return None;
+    }
     registration_backend(catalog, config, capability, choice)
 }

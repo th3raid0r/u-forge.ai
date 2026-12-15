@@ -3,8 +3,8 @@
 use super::*;
 use u_forge_core::{
     LlamaCppDevice,
-    config::{AutoChat, ExactSelection, ExecutionTarget},
-    lemonade::{CatalogModel, selector::retrieval::configured_backend, topology::DeviceKind},
+    config::{AutoChat, ExactSelection},
+    lemonade::{CatalogModel, selector::retrieval::configured_registration, topology::DeviceKind},
     routing_policy::RouteClass,
 };
 
@@ -61,35 +61,40 @@ impl Demand {
             if baseline && standard {
                 continue;
             }
-            // An exact baseline owns both standard roles. Never let an
-            // unavailable selected registration trigger the other recipe.
-            let exact = match role {
-                SetupRole::StandardEmbedding | SetupRole::NpuEmbedding => {
-                    if let Some(choice) = &config.selections.standard
-                        && (role == SetupRole::NpuEmbedding)
-                            != (choice.target == ExecutionTarget::Npu)
-                    {
+            let selected = match role {
+                SetupRole::StandardEmbedding | SetupRole::NpuEmbedding
+                    if config.logical_standard.is_some()
+                        || config.selections.standard.is_some() =>
+                {
+                    // Resolve both recipes together, exactly once. Never fall
+                    // through to the default component on a missing pin.
+                    if role == SetupRole::NpuEmbedding {
                         continue;
                     }
-                    config
-                        .selections
-                        .standard
-                        .as_ref()
-                        .map(|s| (Some(EmbeddingTarget::Standard), s))
+                    Some(Some(EmbeddingTarget::Standard))
                 }
-                SetupRole::HighQualityEmbedding if config.embedding.high_quality_embedding => {
-                    config
-                        .selections
-                        .high_quality
-                        .as_ref()
-                        .map(|s| (Some(EmbeddingTarget::HighQuality), s))
+                SetupRole::HighQualityEmbedding
+                    if config.embedding.high_quality_embedding
+                        && (config.logical_high_quality.is_some()
+                            || config.selections.high_quality.is_some()) =>
+                {
+                    Some(Some(EmbeddingTarget::HighQuality))
                 }
-                SetupRole::Reranking if config.chat.rerank => {
-                    config.selections.reranking.as_ref().map(|s| (None, s))
+                SetupRole::Reranking
+                    if config.chat.rerank
+                        && (config.logical_reranking.is_some()
+                            || config.selections.reranking.is_some()) =>
+                {
+                    Some(None)
                 }
                 _ => None,
             };
-            let result = if let Some((lane, selection)) = exact {
+            let result = if let Some(lane) = selected {
+                let Some((selection, _)) = configured_registration(&session.catalog, config, lane)
+                else {
+                    issues.push(format!("{role:?}: Selected registration or device unavailable; check Backend Settings"));
+                    continue;
+                };
                 if let Some(row) = session
                     .catalog
                     .models
@@ -98,7 +103,7 @@ impl Demand {
                 {
                     registrations.push(row.clone());
                 }
-                session.exact_component(config, lane, selection).await
+                session.exact_component(config, lane, &selection).await
             } else if roles.includes(role, config.embedding.high_quality_embedding) {
                 session.configured_component(&component, config).await
             } else {
@@ -147,7 +152,8 @@ impl SetupSession {
         }
         let Some(profile) = ChatProfiles::acquisition_target(&self.catalog, config) else {
             ensure!(
-                config.chat.active_device_config().model.is_none(),
+                config.chat.active_device_config().model.is_none()
+                    && config.chat.logical_model.is_none(),
                 "Pinned model unavailable on this device; check Backend Settings"
             );
             return Ok(false);
@@ -192,9 +198,10 @@ impl SetupSession {
         lane: Option<EmbeddingTarget>,
         selection: &ExactSelection,
     ) -> Result<bool> {
-        let backend = configured_backend(&self.catalog, config, lane).ok_or_else(|| {
-            anyhow!("Selected registration or device unavailable; check Backend Settings")
-        })?;
+        let (_, backend) =
+            configured_registration(&self.catalog, config, lane).ok_or_else(|| {
+                anyhow!("Selected registration or device unavailable; check Backend Settings")
+            })?;
         let id = &selection.model;
         let expected = self
             .catalog
@@ -207,10 +214,11 @@ impl SetupSession {
         let verify = |session: &Self| -> Result<bool> {
             session.check_current()?;
             ensure!(
-                configured_backend(&session.catalog, config, lane)
-                    .is_some_and(
-                        |current| current.backend == backend.backend && !current.needs_install()
-                    ),
+                configured_registration(&session.catalog, config, lane).is_some_and(
+                    |(choice, current)| &choice == selection
+                        && current.backend == backend.backend
+                        && !current.needs_install()
+                ),
                 "Selected backend changed; recheck inventory"
             );
             Ok(session.same_registration(&expected)?.downloaded)
@@ -371,7 +379,10 @@ impl SetupSession {
             rows.next().is_none()
                 && model.recipe == expected.recipe
                 && model.checkpoint == expected.checkpoint
-                && model.labels == expected.labels,
+                && model.labels == expected.labels
+                && model.checkpoints == expected.checkpoints
+                && model.source == expected.source
+                && model.registry_source == expected.registry_source,
             "Registration changed during provisioning"
         );
         Ok(model)

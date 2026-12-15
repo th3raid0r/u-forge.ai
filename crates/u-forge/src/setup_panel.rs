@@ -319,10 +319,15 @@ impl SetupRoles {
         self.includes(role, hq)
             && match role {
                 SetupRole::StandardEmbedding | SetupRole::NpuEmbedding => {
-                    config.selections.standard.is_none()
+                    config.selections.standard.is_none() && config.logical_standard.is_none()
                 }
-                SetupRole::HighQualityEmbedding => config.selections.high_quality.is_none(),
-                SetupRole::Reranking => config.selections.reranking.is_none(),
+                SetupRole::HighQualityEmbedding => {
+                    config.selections.high_quality.is_none()
+                        && config.logical_high_quality.is_none()
+                }
+                SetupRole::Reranking => {
+                    config.selections.reranking.is_none() && config.logical_reranking.is_none()
+                }
                 SetupRole::Chat => false,
             }
     }

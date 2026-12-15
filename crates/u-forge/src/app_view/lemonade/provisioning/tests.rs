@@ -834,6 +834,15 @@ async fn exact_saver_standard_unlocks_auto_cpu_hq_only_when_enabled() {
 
 #[tokio::test]
 async fn exact_saver_retrieval_pulls_only_selected_ids_and_dispatches_on_selected_backend() {
+    exercise_retrieval(false).await;
+}
+
+#[tokio::test]
+async fn portable_retrieval_pulls_only_selected_ids_and_dispatches_on_enabled_backend() {
+    exercise_retrieval(true).await;
+}
+
+async fn exercise_retrieval(portable: bool) {
     use u_forge_core::{
         LlamaCppDevice,
         config::{ExactSelection, ExecutionTarget},
@@ -868,6 +877,28 @@ async fn exact_saver_retrieval_pulls_only_selected_ids_and_dispatches_on_selecte
     config.selections.standard = gpu(STANDARD);
     config.selections.high_quality = gpu(HQ);
     config.selections.reranking = gpu(RERANK);
+    if portable {
+        config.logical_standard = missing
+            .catalog
+            .logical_id_for(Capability::Embedding, STANDARD);
+        config.logical_high_quality = missing.catalog.logical_id_for(Capability::Embedding, HQ);
+        config.logical_reranking = missing
+            .catalog
+            .logical_id_for(Capability::Reranking, RERANK);
+        assert!(
+            config.logical_standard.is_some()
+                && config.logical_high_quality.is_some()
+                && config.logical_reranking.is_some()
+        );
+        config.selections = Default::default();
+        config.embedding.standard.llamacpp_device = LlamaCppDevice::Gpu;
+        config.reranking.llamacpp_device = LlamaCppDevice::Gpu;
+        let deferred = f.demand().reconcile(&config).await.unwrap();
+        assert!(!deferred.changed);
+        assert!(f.paths().is_empty());
+        config.chat.routing_preference =
+            Some(u_forge_core::routing_policy::ManualRoutingPreference::Performance);
+    }
     let ready = f.demand().reconcile(&config).await.unwrap();
     assert!(ready.issues.is_empty(), "{:?}", ready.issues);
     assert_eq!(f.paths(), vec!["/v1/pull"; 3]);
