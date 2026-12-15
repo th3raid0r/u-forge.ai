@@ -215,14 +215,11 @@ pub struct AppView {
     #[allow(dead_code)]
     pub(crate) selection: Entity<SelectionModel>,
     // ── UI layout state ───────────────────────────────────────────────────────
-    pub(crate) file_menu_open: bool,
-    pub(crate) view_menu_open: bool,
+    menu: Option<crate::ui::popup::Popup>,
     // Route native toolbar actions even before the first workspace focus.
     workspace_actions: FocusHandle,
     pub(crate) file_menu_button_focus: FocusHandle,
     pub(crate) view_menu_button_focus: FocusHandle,
-    pub(crate) file_menu_focus: FocusHandle,
-    pub(crate) view_menu_focus: FocusHandle,
     /// Bottom-left window coordinates measured from the File/View buttons.
     pub(crate) menu_anchors: Rc<Cell<[Point<Pixels>; 2]>>,
     pub(crate) window_control_focus: WindowControlFocusHandles,
@@ -705,7 +702,7 @@ impl AppView {
         }
 
         let return_focus = settings.read(cx).focus_handle(cx);
-        let modal = cx.new(|cx| {
+        let modal = cx.new(|_| {
             ConfirmationModal::new(
                 "Save settings before closing?".to_string(),
                 format!(
@@ -714,7 +711,6 @@ impl AppView {
                 ),
                 "Save Settings".to_string(),
                 return_focus,
-                cx,
             )
             .with_alternative("Discard")
             .non_destructive()
@@ -1079,7 +1075,7 @@ impl AppView {
         let return_focus = window
             .focused(cx)
             .unwrap_or_else(|| self.graph_canvas.read(cx).focus_handle(cx));
-        let modal = cx.new(|cx| {
+        let modal = cx.new(|_| {
             ConfirmationModal::new(
                 "Downloads are still running".to_string(),
                 format!(
@@ -1087,7 +1083,6 @@ impl AppView {
                 ),
                 "Quit Anyway".to_string(),
                 return_focus,
-                cx,
             )
             .with_cancel_label("Stay")
         });
@@ -1393,13 +1388,10 @@ impl AppView {
             cpu_external,
             startup,
             selection,
-            file_menu_open: false,
-            view_menu_open: false,
+            menu: None,
             workspace_actions: cx.focus_handle(),
             file_menu_button_focus: cx.focus_handle().tab_stop(true),
             view_menu_button_focus: cx.focus_handle().tab_stop(true),
-            file_menu_focus: cx.focus_handle(),
-            view_menu_focus: cx.focus_handle(),
             menu_anchors: Rc::new(Cell::new([
                 point(px(0.0), px(0.0)),
                 point(px(0.0), px(0.0)),
@@ -1655,13 +1647,12 @@ impl AppView {
         return_focus: FocusHandle,
         cx: &mut Context<Self>,
     ) {
-        let modal = cx.new(|cx| {
+        let modal = cx.new(|_| {
             ConfirmationModal::new(
                 title.to_string(),
                 message.to_string(),
                 confirm_label.to_string(),
                 return_focus,
-                cx,
             )
         });
         let accepted = cx.subscribe(&modal, |this, _modal, _event: &ConfirmationAccepted, cx| {
@@ -1691,13 +1682,12 @@ impl AppView {
 
     fn open_dirty_tab_confirmation(&mut self, index: usize, cx: &mut Context<Self>) {
         let return_focus = self.node_editor.read(cx).focus_handle(cx);
-        let modal = cx.new(|cx| {
+        let modal = cx.new(|_| {
             ConfirmationModal::new(
                 "Save changes before closing?".to_string(),
                 "This Details tab has unsaved changes.".to_string(),
                 "Save Changes".to_string(),
                 return_focus,
-                cx,
             )
             .with_alternative("Don't Save")
             .non_destructive()

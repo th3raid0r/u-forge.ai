@@ -1,8 +1,5 @@
 use super::*;
-use crate::{
-    AppView, confirmation_modal::ConfirmationAccepted, startup::StartupTimeline,
-    startup_tests::FakeLemonade,
-};
+use crate::{AppView, startup::StartupTimeline, startup_tests::FakeLemonade};
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use std::sync::Arc;
 use u_forge_core::KnowledgeGraph;
@@ -129,7 +126,7 @@ fn open_portable<'a>(
         .enable_all()
         .build()
         .unwrap();
-    let (app, cx) = cx.add_window_view(|_, cx| {
+    let app = cx.new(|cx| {
         AppView::new_profiled(
             u_forge_graph_view::build_snapshot(&graph).unwrap(),
             graph.clone(),
@@ -143,6 +140,8 @@ fn open_portable<'a>(
             cx,
         )
     });
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui::component::Root::new(app.clone(), window, cx));
     cx.run_until_parked();
     let settings = cx.update(|window, cx| {
         app.update(cx, |app, cx| {
@@ -691,10 +690,8 @@ fn workspace_tabs_share_one_draft_without_cross_saving_or_provisioning(cx: &mut 
     assert!(settings.read_with(cx, |s, _| s.is_dirty()
         && s.draft.chat.preferred_device == ChatDevice::Cpu));
     cx.update(|window, cx| app.update(cx, |app, cx| app.request_close_settings(window, cx)));
-    let modal = app.read_with(cx, |app, _| app.confirmation.clone().unwrap());
-    modal.update(cx, |_, cx| {
-        cx.emit(crate::confirmation_modal::ConfirmationAlternative)
-    });
+    cx.run_until_parked();
+    click_control(cx, "Discard");
     cx.run_until_parked();
     cx.update(|window, cx| app.update(cx, |app, cx| app.open_backend_settings(window, cx)));
     assert!(settings.read_with(cx, |s, _| !s.is_dirty()
@@ -862,13 +859,9 @@ fn stale_save_and_close_save_leave_draft_open_until_refresh(cx: &mut TestAppCont
     assert!(settings.read_with(cx, |view, _| {
         view.status.as_deref().unwrap().contains("expired")
     }));
-    let modal = cx.update(|window, cx| {
-        app.update(cx, |app, cx| {
-            app.request_close_settings(window, cx);
-            app.confirmation.clone().unwrap()
-        })
-    });
-    modal.update(cx, |_, cx| cx.emit(ConfirmationAccepted));
+    cx.update(|window, cx| app.update(cx, |app, cx| app.request_close_settings(window, cx)));
+    cx.run_until_parked();
+    click_control(cx, "Save Settings");
     cx.run_until_parked();
     assert_eq!(std::fs::read(&path).unwrap(), before);
     assert!(app.read_with(cx, |app, _| app.settings_view.is_some()));

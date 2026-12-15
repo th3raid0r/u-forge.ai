@@ -9,19 +9,16 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use gpui::{
-    Anchor, App, Context, Entity, FocusHandle, Focusable, ListAlignment, ListState, MouseButton,
-    MouseDownEvent, Pixels, Point, Window, anchored, deferred, div, list, point, prelude::*, px,
-    relative, rgb, rgba,
+    App, Context, Entity, FocusHandle, Focusable, ListAlignment, ListState, MouseButton,
+    MouseDownEvent, Pixels, Point, Window, div, list, point, prelude::*, px, relative, rgb, rgba,
 };
 use parking_lot::RwLock;
 use u_forge_core::ObjectId;
 use u_forge_graph_view::GraphSnapshot;
 
-use crate::actions::{
-    ActionTone, ContextActionId, ContextActionState, ContextScope, context_descriptors,
-};
+use crate::actions::{ContextActionId, ContextActionState, ContextScope};
 use crate::selection_model::SelectionModel;
-use crate::ui::components::{ContextMenu, LabelTone, MenuItem};
+use crate::ui::popup::{Popup, context_items};
 
 use crate::ui::theme::UiTheme;
 use crate::{
@@ -57,12 +54,6 @@ enum WorldContextTarget {
     Item(ObjectId),
 }
 
-struct WorldContextMenuState {
-    position: Point<Pixels>,
-    target: WorldContextTarget,
-    focus: FocusHandle,
-}
-
 pub(crate) struct NodePanel {
     focus: FocusHandle,
     selection: Entity<SelectionModel>,
@@ -72,7 +63,7 @@ pub(crate) struct NodePanel {
     visible_rows: Vec<WorldRow>,
     list_state: ListState,
     cursor_index: Option<usize>,
-    context_menu: Option<WorldContextMenuState>,
+    context_menu: Option<Popup>,
 }
 
 impl gpui::EventEmitter<CreateNodeRequest> for NodePanel {}
@@ -278,14 +269,70 @@ impl NodePanel {
             Some(WorldRow::Item { node_id, .. }) => WorldContextTarget::Item(*node_id),
             None => return,
         };
-        let focus = cx.focus_handle();
-        focus.focus(window, cx);
-        self.context_menu = Some(WorldContextMenuState {
-            position: point(px(24.0), px(52.0)),
-            target,
-            focus,
-        });
-        cx.notify();
+        self.open_menu(target, point(px(24.), px(52.)), window, cx);
+    }
+
+    fn open_menu(
+        &mut self,
+        target: WorldContextTarget,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let scope = match target {
+            WorldContextTarget::Item(_) => ContextScope::WorldItem,
+            WorldContextTarget::Group(_) => ContextScope::WorldGroup,
+        };
+        let owner = cx.weak_entity();
+        self.context_menu = Some(Popup::open(
+            position,
+            self.focus.clone(),
+            window,
+            cx,
+            |panel| &mut panel.context_menu,
+            |menu| {
+                context_items(
+                    menu.accessibility_label("World"),
+                    scope,
+                    ContextActionState::default(),
+                    false,
+                    move |action, cx| {
+                        owner
+                            .update(cx, |panel, cx| {
+                                match (&target, action) {
+                                    (
+                                        WorldContextTarget::Group(name),
+                                        ContextActionId::ToggleWorldGroup,
+                                    ) => panel.toggle_group(name),
+                                    (
+                                        WorldContextTarget::Group(name),
+                                        ContextActionId::NewWorldItem,
+                                    ) => {
+                                        panel.collapsed.remove(name);
+                                        panel.rebuild_visible_rows();
+                                        cx.emit(CreateNodeRequest(name.clone()));
+                                    }
+                                    (
+                                        WorldContextTarget::Item(id),
+                                        ContextActionId::OpenDetails,
+                                    ) => {
+                                        panel.selection.update(cx, |selection, cx| {
+                                            selection.select_by_id(Some(*id), cx);
+                                        });
+                                    }
+                                    (
+                                        WorldContextTarget::Item(id),
+                                        ContextActionId::DeleteWorldItem,
+                                    ) => cx.emit(DeleteNodeRequest(*id)),
+                                    _ => unreachable!("World command scope"),
+                                }
+                                cx.notify();
+                            })
+                            .ok();
+                    },
+                )
+            },
+        ));
     }
 }
 
@@ -308,12 +355,7 @@ impl Render for NodePanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *UiTheme::get(cx);
         let panel_focused = self.focus.contains_focused(window, cx);
-        let context_menu = self
-            .context_menu
-            .as_ref()
-            .map(|menu| (menu.position, menu.target.clone(), menu.focus.clone()));
-        let entity = cx.entity().clone();
-        let list_entity = entity.clone();
+        let list_entity = cx.entity();
         let mut rows = list(
             self.list_state.clone(),
             move |index, _window, cx: &mut App| {
@@ -401,14 +443,12 @@ impl Render for NodePanel {
                                     context_entity.update(cx, |panel, cx| {
                                         panel.cursor_index = Some(index);
                                         panel.focus.focus(window, cx);
-                                        let focus = cx.focus_handle();
-                                        focus.focus(window, cx);
-                                        panel.context_menu = Some(WorldContextMenuState {
-                                            position: event.position,
-                                            target: WorldContextTarget::Group(context_name.clone()),
-                                            focus,
-                                        });
-                                        cx.notify();
+                                        panel.open_menu(
+                                            WorldContextTarget::Group(context_name.clone()),
+                                            event.position,
+                                            window,
+                                            cx,
+                                        );
                                     });
                                 },
                             )
@@ -445,14 +485,12 @@ impl Render for NodePanel {
                                         panel.selection.update(cx, |selection, cx| {
                                             selection.select_by_id(Some(node_id), cx);
                                         });
-                                        let focus = cx.focus_handle();
-                                        focus.focus(window, cx);
-                                        panel.context_menu = Some(WorldContextMenuState {
-                                            position: event.position,
-                                            target: WorldContextTarget::Item(node_id),
-                                            focus,
-                                        });
-                                        cx.notify();
+                                        panel.open_menu(
+                                            WorldContextTarget::Item(node_id),
+                                            event.position,
+                                            window,
+                                            cx,
+                                        );
                                     });
                                 },
                             )
@@ -540,14 +578,6 @@ impl Render for NodePanel {
             .on_action(cx.listener(|this, _: &WorldOpenContextMenu, window, cx| {
                 this.open_cursor_context_menu(window, cx);
             }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, _window, cx| {
-                    if this.context_menu.take().is_some() {
-                        cx.notify();
-                    }
-                }),
-            )
             .bg(rgb(0x181825))
             .border_r_1()
             .border_color(rgb(0x313244))
@@ -570,102 +600,8 @@ impl Render for NodePanel {
             )
             .child(list_container);
 
-        root.when_some(context_menu, |root, (position, target, menu_focus)| {
-            let menu_body = match target {
-                WorldContextTarget::Group(type_name) => {
-                    let mut body = div().w(px(180.0));
-                    for action_descriptor in context_descriptors(ContextScope::WorldGroup) {
-                        let action_id = action_descriptor.id;
-                        let action_entity = entity.clone();
-                        let action_type_name = type_name.clone();
-                        body = body.child(
-                            MenuItem::new(action_descriptor.element_id, action_descriptor.label)
-                                .tooltip(action_descriptor.tooltip)
-                                .tone(match action_descriptor.tone {
-                                    ActionTone::Normal => LabelTone::Primary,
-                                    ActionTone::Danger => LabelTone::Danger,
-                                })
-                                .on_click(move |_event, window, cx| {
-                                    cx.stop_propagation();
-                                    action_entity.update(cx, |panel, cx| {
-                                        match action_id {
-                                            ContextActionId::ToggleWorldGroup => {
-                                                panel.toggle_group(&action_type_name);
-                                            }
-                                            ContextActionId::NewWorldItem => {
-                                                panel.collapsed.remove(&action_type_name);
-                                                panel.rebuild_visible_rows();
-                                                cx.emit(CreateNodeRequest(
-                                                    action_type_name.clone(),
-                                                ));
-                                            }
-                                            _ => unreachable!(
-                                                "World group menu contains only group actions"
-                                            ),
-                                        }
-                                        panel.context_menu = None;
-                                        panel.focus.focus(window, cx);
-                                        cx.notify();
-                                    });
-                                }),
-                        );
-                    }
-                    body.into_any_element()
-                }
-                WorldContextTarget::Item(node_id) => {
-                    let state = ContextActionState::default();
-                    let mut body = div().w(px(180.0));
-                    for action_descriptor in context_descriptors(ContextScope::WorldItem) {
-                        let action_id = action_descriptor.id;
-                        let action_entity = entity.clone();
-                        body = body.child(
-                            MenuItem::new(action_descriptor.element_id, action_descriptor.label)
-                                .disabled(!action_descriptor.is_enabled(&state))
-                                .tooltip(action_descriptor.tooltip)
-                                .tone(match action_descriptor.tone {
-                                    ActionTone::Normal => LabelTone::Primary,
-                                    ActionTone::Danger => LabelTone::Danger,
-                                })
-                                .on_click(move |_event, window, cx| {
-                                    cx.stop_propagation();
-                                    action_entity.update(cx, |panel, cx| {
-                                        panel.context_menu = None;
-                                        match action_id {
-                                            ContextActionId::OpenDetails => {
-                                                panel.selection.update(cx, |selection, cx| {
-                                                    selection.select_by_id(Some(node_id), cx);
-                                                });
-                                                panel.focus.focus(window, cx);
-                                            }
-                                            ContextActionId::DeleteWorldItem => {
-                                                cx.emit(DeleteNodeRequest(node_id));
-                                            }
-                                            _ => unreachable!(
-                                                "World item menu contains only item actions"
-                                            ),
-                                        }
-                                        cx.notify();
-                                    });
-                                }),
-                        );
-                    }
-                    body.into_any_element()
-                }
-            };
-            let dismiss_entity = entity.clone();
-            root.child(deferred(
-                anchored().position(position).anchor(Anchor::TopLeft).child(
-                    ContextMenu::new("world-context-menu", menu_body)
-                        .focus_handle(menu_focus)
-                        .return_focus(self.focus.clone())
-                        .on_dismiss(move |_window, cx| {
-                            dismiss_entity.update(cx, |panel, cx| {
-                                panel.context_menu = None;
-                                cx.notify();
-                            });
-                        }),
-                ),
-            ))
+        root.when_some(self.context_menu.as_ref(), |root, menu| {
+            root.child(menu.layer(window))
         })
     }
 }
@@ -721,6 +657,12 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes("down enter");
         assert!(panel.read_with(cx, |panel, _| panel.collapsed.contains("NPC")));
+        cx.simulate_keystrokes("enter down shift-f10");
+        cx.run_until_parked();
+        crate::ui::click_control(cx, "Delete…");
+        assert_eq!(requests.try_recv().unwrap().0, item.id);
+        assert!(requests.try_recv().is_err());
+        assert!(cx.update(|window, cx| panel.read(cx).focus.is_focused(window)));
     }
 
     #[gpui::test]
