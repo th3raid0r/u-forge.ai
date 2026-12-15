@@ -34,6 +34,12 @@ pub struct ChatProfile {
 }
 
 impl ChatProfile {
+    /// Check saved intent without replacing the canonical execution identity.
+    pub fn matches_choice(&self, id: &LogicalModelId) -> bool {
+        self.logical
+            .matches_chat_choice(id.as_str(), &self.model, &self.recipe)
+    }
+
     /// Materialize the exact load profile, not just the GGUF registration:
     /// Auto and CPU can expose the same model with different backends.
     pub fn selected_model(&self, selector: &ModelSelector<'_>) -> Option<SelectedModel> {
@@ -203,7 +209,7 @@ impl ChatProfiles {
                 intent
                     .lineup
                     .iter()
-                    .flat_map(|id| profiles.iter().filter(move |p| &p.logical == id))
+                    .flat_map(|id| profiles.iter().filter(move |p| p.matches_choice(id)))
                     .cloned()
                     .collect()
             } else {
@@ -310,7 +316,9 @@ impl ChatProfiles {
             else {
                 continue;
             };
-            if intent.model.is_some_and(|wanted| wanted != &logical) {
+            if intent.model.is_some_and(|wanted| {
+                !logical.matches_chat_choice(wanted.as_str(), &model.id, &model.recipe)
+            }) {
                 continue;
             }
             let backends = match model.recipe.as_str() {

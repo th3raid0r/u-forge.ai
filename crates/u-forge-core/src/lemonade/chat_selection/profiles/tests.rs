@@ -560,6 +560,148 @@ fn lineup_ranks_only_ready_routes_inside_the_winning_device() {
     check(&catalog, &config, "B", RouteClass::Cpu);
 }
 
+const FLM: &str = "gemma4-it-e4b-FLM";
+const OLD: &str = "registration:gemma4-it-e4b-FLM";
+const LOOM: &str = "gemma-4-E4B-it-Loom";
+
+fn gemma_catalog() -> LemonadeServerCatalog {
+    let mut catalog = fixture(true, true, true);
+    let mut loom = model(LOOM, "loom");
+    loom.checkpoint = "loom-fun/unsloth-gemma-4-E4B-it-loom".into();
+    loom.labels.insert("tool-calling".into());
+    let mut flm = model(FLM, "flm");
+    flm.checkpoint = "gemma4-it:e4b".into();
+    flm.checkpoints
+        .insert("main".into(), flm.checkpoint.clone());
+    flm.source = Some("huggingface".into());
+    flm.registry_source = flm.source.clone();
+    for label in [
+        "audio",
+        "vision",
+        "reasoning",
+        "tool-calling",
+        "chat-transcription",
+    ] {
+        flm.labels.insert(label.into());
+    }
+    catalog.models = vec![loom, flm];
+    catalog
+}
+
+#[test]
+fn portable_gemma_switches_engines_but_old_flm_choices_stay_exact() {
+    let mut catalog = gemma_catalog();
+    let chat = Capability::TextGeneration;
+    let choices = catalog.logical_models(chat);
+    assert_eq!(choices.len(), 1);
+    assert_eq!(choices[0].id.as_str(), "gemma-4-E4B-it");
+    assert_eq!(choices[0].candidates.len(), 2);
+    let shared = choices[0].id.clone();
+    let old = catalog.logical_model(chat, OLD).unwrap();
+    assert_eq!(old.id.as_str(), OLD);
+    assert_eq!(old.candidates.len(), 1);
+    assert_eq!(old.candidates[0].model.id, FLM);
+    let exact = old.id;
+    let mut config = AppConfig::default();
+    let selector = ModelSelector::new(&catalog, &config.models, &config.embedding);
+    for (id, mode, expected) in [
+        (&shared, Performance, LOOM),
+        (&shared, PowerSaver, FLM),
+        (&exact, Performance, FLM),
+        (&exact, PowerSaver, FLM),
+    ] {
+        config.chat.routing_preference = Some(mode);
+        let profiles = ChatProfiles::for_logical(&catalog, &config, Some(id), &[], true);
+        let selected = profiles.resolve(mode, &config.chat).profile.unwrap();
+        assert_eq!(selected.model, expected);
+        assert_eq!(
+            selected.selected_model(&selector).unwrap().model_id,
+            expected
+        );
+        assert_eq!(profiles.configured_target(), Some(selected));
+    }
+    config.logical_lineup = vec![exact.clone()];
+    let profiles = ChatProfiles::from_catalog(&catalog, &config);
+    assert_eq!(profiles.lineup.len(), 1);
+    assert_eq!(profiles.lineup[0].model, FLM);
+    config.chat.logical_model = Some(exact);
+    config.chat.gpu.model = Some(LOOM.into());
+    let conflict = ChatProfiles::from_catalog(&catalog, &config);
+    assert!(
+        conflict
+            .resolve(Performance, &config.chat)
+            .profile
+            .is_none()
+    );
+    assert!(conflict.configured_target().is_none());
+    config.chat.gpu.model = None;
+    catalog.models.pop();
+    assert!(catalog.logical_model(chat, OLD).is_none());
+    let missing = ChatProfiles::from_catalog(&catalog, &config);
+    assert!(missing.choices().is_empty());
+    assert!(missing.configured_target().is_none());
+}
+
+#[test]
+fn dynamic_gemma_does_not_accept_lookalikes_or_reused_registrations() {
+    let chat = Capability::TextGeneration;
+    let mut catalog = gemma_catalog();
+    for (id, checkpoint) in [
+        ("gemma4e-flash-e4b-FLM", "gemma4e-flash:e4b"),
+        ("gemma4-it-e2b-FLM", "gemma4-it:e2b"),
+        ("gemma4-it-12b-FLM", "gemma4-it:12b"),
+        ("user.gemma4-it-e4b-FLM", "other"),
+    ] {
+        let mut row = model(id, "flm");
+        row.checkpoint = checkpoint.into();
+        catalog.models.push(row);
+        assert_eq!(
+            catalog.logical_id_for(chat, id).unwrap().as_str(),
+            format!("registration:{id}")
+        );
+    }
+    let original = catalog.models[1].clone();
+    let saved = catalog.logical_model(chat, OLD).unwrap().id;
+    let reject = |catalog: &LemonadeServerCatalog| {
+        assert_eq!(
+            catalog
+                .logical_model(chat, "gemma-4-E4B-it")
+                .unwrap()
+                .candidates
+                .len(),
+            1
+        );
+        assert!(catalog.logical_model(chat, OLD).is_none());
+        let profiles =
+            ChatProfiles::for_logical(catalog, &AppConfig::default(), Some(&saved), &[], false);
+        assert!(profiles.choices().is_empty());
+        assert!(profiles.configured_target().is_none());
+    };
+    let conflicts: [fn(&mut CatalogModel); 6] = [
+        |m| m.checkpoint = "gemma4e-flash:e4b".into(),
+        |m| {
+            m.checkpoint.clear();
+            m.checkpoints.clear();
+        },
+        |m| m.source = Some("local".into()),
+        |m| m.registry_source = Some("local".into()),
+        |m| m.recipe = "llamacpp".into(),
+        |m| m.labels = ["embeddings".into()].into(),
+    ];
+    for mutate in conflicts {
+        catalog.models[1] = original.clone();
+        mutate(&mut catalog.models[1]);
+        reject(&catalog);
+    }
+    assert_eq!(
+        catalog.logical_id_for(Capability::Embedding, FLM).unwrap(),
+        saved
+    );
+    catalog.models[1] = original.clone();
+    catalog.models.push(original);
+    reject(&catalog);
+}
+
 #[test]
 fn logical_choice_narrows_serving_and_acquisition_without_authorizing_gpu() {
     let mut catalog = fixture(true, true, false);
