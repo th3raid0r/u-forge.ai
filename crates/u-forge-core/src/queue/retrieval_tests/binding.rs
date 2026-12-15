@@ -77,6 +77,7 @@ async fn build(
     connection: Arc<LemonadeConnection>,
     selected: &SelectedModel,
     rows: &mut Vec<Value>,
+    primary: Option<&crate::LemonadeProvider>,
 ) -> crate::LemonadeProvider {
     let name = &selected.model_id;
     let row = resident(selected);
@@ -87,8 +88,35 @@ async fn build(
         &selected.checkpoint,
     );
     let (built, ()) = tokio::join!(
-        ProviderFactory::build_with_connection(selected, Capability::Embedding, connection, 1, &[]),
         async {
+            if let Some(primary) = primary {
+                return primary
+                    .activate_companion(selected, &CancellationToken::new())
+                    .await
+                    .unwrap();
+            }
+            let built = ProviderFactory::build_with_connection(
+                selected,
+                Capability::Embedding,
+                connection,
+                1,
+                &[],
+            )
+            .await
+            .unwrap();
+            let ProviderSlot::Embedding(provider) = built.provider else {
+                panic!()
+            };
+            provider.as_lemonade().unwrap().clone()
+        },
+        async {
+            if primary.is_some() {
+                service
+                    .next("GET /v1/health")
+                    .await
+                    .reply(health(rows))
+                    .await;
+            }
             service
                 .next("GET /v1/health")
                 .await
@@ -111,12 +139,18 @@ async fn build(
                 json!({"model":name,"input":["dimension probe"]})
             );
             probe.vector_values(name, vec![1.; 768]).await;
+            if primary.is_some() {
+                for _ in 0..2 {
+                    service
+                        .next("GET /v1/health")
+                        .await
+                        .reply(health(rows))
+                        .await;
+                }
+            }
         }
     );
-    let ProviderSlot::Embedding(provider) = built.unwrap().provider else {
-        panic!()
-    };
-    provider.as_lemonade().unwrap().clone()
+    built
 }
 
 #[tokio::test]
@@ -138,9 +172,10 @@ async fn two_warm_registrations_reach_the_wire_without_a_handoff_load() {
             connection.clone(),
             &candidate("user.gemma-cpu", Some("cpu")),
             &mut rows,
+            None,
         )
         .await;
-        let b = build(&service, connection.clone(), &other, &mut rows).await;
+        let b = build(&service, connection.clone(), &other, &mut rows, Some(&a)).await;
         service.1.lock().insert("/v1/health".into(), health(&rows));
         let (left, right, ()) = tokio::join!(a.embed("left"), b.embed("right"), async {
             // Neither request receives a byte until both are inside the service.
@@ -189,6 +224,20 @@ async fn two_warm_registrations_reach_the_wire_without_a_handoff_load() {
         assert!(matches!(
             check(single).await,
             FabricClaim::ServerExclusive { .. }
+        ));
+        let mut full = health(&rows[..1]);
+        full["max_models"]["embedding"] = json!(1);
+        let token = CancellationToken::new();
+        service.1.lock().insert("/v1/health".into(), full);
+        let rejected = tokio::select! {
+            result = a.activate_companion(&other, &token) => result,
+            _ = service.next("POST /v1/load") => panic!("one slot must not trigger a companion load"),
+        };
+        assert!(matches!(
+            rejected,
+            Err(InferenceError::CapabilityUnavailable {
+                capability: "spare companion embedding residency"
+            })
         ));
     }
 }

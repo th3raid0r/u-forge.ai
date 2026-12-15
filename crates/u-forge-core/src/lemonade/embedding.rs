@@ -402,6 +402,53 @@ impl LemonadeProvider {
         result
     }
 
+    /// Activate one explicitly selected alternate, not all candidates. A cold
+    /// companion must have a spare slot and cannot replace the primary or
+    /// bypass its space, registration, transport or permission checks.
+    pub async fn activate_companion(
+        &self,
+        selected: &super::SelectedModel,
+        cancellation: &CancellationToken,
+    ) -> InferenceResult<Self> {
+        const UNAVAILABLE: InferenceError = InferenceError::CapabilityUnavailable {
+            capability: "independent resident embedding companion",
+        };
+        let mut options = selected.load_opts.clone();
+        options.llamacpp_backend.clone_from(&selected.backend);
+        let mut profile = RetrievalProfile::selected(selected, options);
+        let model = selected.model_id.clone();
+        let space = profile.space_for(&model).ok_or(UNAVAILABLE)?;
+        if self.embedding_space().as_ref() != Some(space) || self.model == model {
+            return Err(UNAVAILABLE);
+        }
+        let primary = self.clone();
+        let connection = self.client.connection().clone();
+        connection
+            .serving_admission()
+            .run_embedding_sequence(EmbeddingOrigin::AdHoc, cancellation, move |session| {
+                Box::pin(async move {
+                    let first = session
+                        .prepare(async { Ok(primary.resident_claim().await) })
+                        .await?;
+                    let FabricClaim::Resident(binding) = &first else {
+                        return Err(UNAVAILABLE);
+                    };
+                    profile.companion_of = Some(binding.registration().into());
+                    let companion =
+                        Self::probe(session, connection, model, Some(profile), None).await?;
+                    session.prepare(binding.verify(&primary.client)).await?;
+                    let second = session
+                        .prepare(async { Ok(companion.resident_claim().await) })
+                        .await?;
+                    if first.conflicts_with(&second) {
+                        return Err(UNAVAILABLE);
+                    }
+                    Ok(companion)
+                })
+            })
+            .await
+    }
+
     /// Scheduling hint only. Every physical attempt re-observes the worker
     /// after admission. No loads, probes of dimensions or warming here.
     pub async fn resident_claim(&self) -> FabricClaim {
@@ -431,6 +478,12 @@ impl LemonadeProvider {
         let Some(profile) = &mut self.profile else {
             return Ok(None);
         };
+        if profile.companion_of.is_some() {
+            // A lost secondary must not evict or reload over the primary.
+            return Err(InferenceError::CapabilityUnavailable {
+                capability: "resident embedding companion",
+            });
+        }
         profile
             .activate(
                 session,

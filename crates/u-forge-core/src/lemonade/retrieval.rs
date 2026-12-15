@@ -18,6 +18,7 @@ use crate::queue::{InferenceError, InferenceResult, TimeoutClass};
 pub(super) struct RetrievalProfile {
     pub(super) key: LoadedProfileKey,
     high_quality: bool,
+    pub(super) companion_of: Option<String>,
     space: Option<EmbeddingSpace>,
     origin: Origin,
 }
@@ -43,7 +44,7 @@ struct LiveResidency {
 }
 
 impl LiveResidency {
-    fn has_room_for_hq(&self, key: &LoadedProfileKey) -> bool {
+    fn has_room_for_companion(&self, key: &LoadedProfileKey) -> bool {
         let limit = self.max_models.get("embedding").copied().unwrap_or(0);
         if self.status != "ok" || limit < 2 {
             return false;
@@ -209,6 +210,7 @@ impl RetrievalProfile {
         Self {
             key,
             high_quality,
+            companion_of: None,
             space: None,
             origin: Origin::Selected,
         }
@@ -255,7 +257,7 @@ impl RetrievalProfile {
         let can_reuse = !matches!(&self.origin, Origin::Direct { wire } if wire != model)
             && key.load_options.ctx_size.is_some()
             && key.device.is_some();
-        let live = if can_reuse || self.high_quality {
+        let live = if can_reuse || self.high_quality || self.companion_of.is_some() {
             session
                 .prepare(async { Ok(client.get_json::<LiveResidency>("/health").await.ok()) })
                 .await?
@@ -276,6 +278,13 @@ impl RetrievalProfile {
                     .await?
             }
         };
+        if let Some(primary) = &self.companion_of
+            && (target.names.release == *primary || target.names.wire != model)
+        {
+            return Err(InferenceError::CapabilityUnavailable {
+                capability: "distinct direct embedding registration",
+            });
+        }
         let reply = target.names.wire;
         if let Origin::Direct { wire } = &self.origin
             && *wire != reply
@@ -292,13 +301,17 @@ impl RetrievalProfile {
         }) {
             key.model_id = target.names.public;
         }
-        if self.high_quality
+        if (self.high_quality || self.companion_of.is_some())
             && !live
                 .as_ref()
-                .is_some_and(|health| health.has_room_for_hq(&key))
+                .is_some_and(|health| health.has_room_for_companion(&key))
         {
             return Err(InferenceError::CapabilityUnavailable {
-                capability: "spare HQ embedding residency",
+                capability: if self.high_quality {
+                    "spare HQ embedding residency"
+                } else {
+                    "spare companion embedding residency"
+                },
             });
         }
         if can_reuse

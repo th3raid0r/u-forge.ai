@@ -192,6 +192,9 @@ impl ResidentBinding {
     }
 }
 
+#[cfg(test)]
+mod tests;
+
 impl WorkerPlacement {
     fn fabrics(
         &self,
@@ -206,7 +209,9 @@ impl WorkerPlacement {
                 Some("cuda" | "rocm" | "vulkan" | "metal") => classes.gpu && !classes.npu,
                 _ => false,
             },
-            "gufo" => classes.gpu && classes.npu,
+            // Pinned Gufo can label the worker GPU-only. Our route still
+            // needs independent positive XDNA evidence from the probe.
+            "gufo" => classes.gpu,
             "loom" => classes.gpu,
             "flm" => classes.npu,
             _ => false,
@@ -214,7 +219,7 @@ impl WorkerPlacement {
         if !supported
             || self.incarnation.trim().is_empty()
             || classes.gpu == self.gpu.is_empty()
-            || classes.npu == self.npu.is_empty()
+            || (classes.npu || key.recipe == "gufo") == self.npu.is_empty()
         {
             return Err(Limit::UnknownPlacement);
         }

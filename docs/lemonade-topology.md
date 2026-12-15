@@ -55,11 +55,56 @@ not evidence of measured NPU activity or a claim that Lemonade reports it:
 upstream's Gufo descriptor advertises only `amd_gpu` (`gfx1151`), with a GPU
 device class.
 
-Every claim emitted by this adapter covers the **whole serving host**, not a
-second “unknown” pool alongside specific pools. The candidate set does not
-narrow this claim, even for known distinct PCI cards, an explicitly configured
-split, or a fully downloaded CPU route. This is the admission contract for a
-future scheduler, not a claim that the existing queue has already adopted it.
+Catalog claims cover the **whole serving host**, not a second “unknown”
+pool alongside specific pools. Only a fresh resident binding can narrow one.
+
+## Binding an operator deployment (#277)
+
+On a server you administer, register two **direct local models**, e.g.
+`gemma-cpu` and `gemma-gpu`, via Lemonade's user-model setup. Give both the
+`embeddings` label, recipe `llamacpp` and the exact
+`ggml-org/embeddinggemma-300M-GGUF:Q8_0` checkpoint, using the standard
+2048-token preprocessing and default pooling. Check the two
+`/models/user.<name>` rows independently. A routing alias to the first row is
+not the second registration. Alternatively use one such GGUF registration
+plus downloaded `embed-gemma-300m-FLM` (`embed-gemma:300m`) on a supported
+NPU. A matching width alone never qualifies. The operator must provision
+enough embedding slots for both; u-forge neither creates these registrations
+nor changes server limits. The pinned FLM engine has one slot per type.
+
+Pass the qualified IDs as exact `SelectedModel` inputs with explicit CPU and
+e.g. Vulkan backends. `ModelLoadOptions::llamacpp_device` optionally selects
+a supported adapter at load (e.g. `Vulkan0`); the backend and selector must
+match effective health. These options do not appear in inference bodies.
+Do not send llama.cpp flags to FLM or Loom. Normal load permissions still
+apply, including the admin requirement for engine arguments on split-key
+servers. Replacement of a backend on one registration waits for drain,
+uses the router's explicit `/load` replacement and verifies live health.
+A scheduling handoff does not cause replacement.
+
+For a deployment with **authoritative live placement evidence**, attach a
+`topology::PlacementProbe` to the connection before constructing providers.
+The probe is a trusted serving-host integration, not an inference request
+field. It must correlate the registration and health row with the current
+worker (a restart on the same port changes its incarnation), confirm the
+recipe's device support, and report all material traffic. Use one stable
+incarnation namespace across registrations, canonical PCI BDFs for
+dedicated memory, and `HostRam` for unified memory. Report host staging
+and partial offload even when weights are in VRAM. Gufo needs GPU **and**
+XDNA evidence; a supported independent NPU needs positive dedicated-memory
+evidence, not just a card name. Return `None` on missing or stale evidence.
+The stock pinned API has no such complete report; without an adapter the
+normal default is exclusive, including on a machine with discrete cards.
+
+After primary activation, `LemonadeProvider::activate_companion` checks
+lane identity, distinct registration and spare residency under the existing
+owner. It returns a second provider only after both live claims are disjoint.
+`resident_claim()` is a scheduling hint, not permission to dispatch. Ordinary
+embedding and coordinated chat reobserve live profiles and placement after
+admission. An eviction, rediscovery, changed profile or worker invalidates
+a pending narrow grant. Retry through admission; do not load under that
+grant. A lost secondary cannot evict the primary to restore itself. This
+does not implement batch scheduling or guarantee exclusion of other clients.
 
 ## Recipes and device selection
 

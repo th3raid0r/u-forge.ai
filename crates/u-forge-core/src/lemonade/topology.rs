@@ -1,8 +1,8 @@
 //! Evidence from the serving Lemonade catalog, not from the client host.
 //!
 //! Physical inventory and possible placement are descriptive. Only an admission
-//! claim can authorize overlap, and this adapter issues server-exclusive claims
-//! until load, request routing, and material memory use can all be verified.
+//! claim can authorize overlap. Catalog estimates remain exclusive; resident
+//! bindings require independent worker and material memory evidence.
 
 use std::{
     collections::BTreeSet,
