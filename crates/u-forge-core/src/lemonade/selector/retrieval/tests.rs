@@ -379,6 +379,35 @@ fn logical_lanes_filter_before_dedup_and_never_grant_a_saver_exception() {
     let plan = |cfg: &AppConfig, intent| {
         RetrievalPlan::for_logical(&catalog, cfg, &graph, intent).unwrap()
     };
+    let mut pair = config.backend_profiles();
+    pair.logical.standard = Some(standard.clone());
+    pair.logical.high_quality = Some(hq.clone());
+    pair.logical.reranking = Some(rank.clone());
+    let startup = |cfg: &AppConfig| RetrievalPlan::for_startup(&catalog, cfg, &graph).unwrap();
+    let projected = startup(&pair.project(&config));
+    assert_eq!(projected.standard.unwrap().model_id, "standard");
+    assert_eq!(projected.hq.unwrap().model_id, "hq");
+    assert_eq!(projected.rerank.unwrap().model_id, "other-rank");
+    pair.logical.high_quality = Some(standard.clone());
+    assert_eq!(
+        startup(&pair.project(&config)).hq.unwrap_err(),
+        Skip::NoProfile
+    );
+    pair.power_saver = pair.performance.clone();
+    pair.active = PowerSaver;
+    assert_eq!(
+        startup(&pair.project(&config)).rerank.unwrap_err(),
+        Skip::DeferredGpu
+    );
+    pair.power_saver.selections.reranking = Some(ExactSelection {
+        model: "rank".into(),
+        target: ExecutionTarget::Gpu,
+    });
+    assert_eq!(
+        startup(&pair.project(&config)).rerank.unwrap_err(),
+        Skip::NoProfile
+    );
+
     let selected = plan(&config, intent);
     assert_eq!(selected.standard.unwrap().model_id, "standard");
     assert_eq!(selected.hq.unwrap().model_id, "hq");
@@ -491,7 +520,12 @@ fn keep_bound_cpu_ahead_of_unverified_npu_and_newer_model_without_reindex() {
     config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Cpu;
     let resumed = RetrievalPlan::for_startup(&catalog, &config, &graph).unwrap();
     resumed.confirm_embedding(&graph, hq, Some(&extra)).unwrap();
+    let mut pair = config.backend_profiles();
+    pair.logical.standard = catalog.logical_id_for(Capability::Embedding, "standard");
+    let pinned = pair.project(&config);
     catalog.models.retain(|model| model.id != "standard");
+    let blocked = RetrievalPlan::for_repair(&catalog, &pinned, &graph, standard).unwrap();
+    assert_eq!(blocked.standard.unwrap_err(), Skip::NoProfile);
     let missing = RetrievalPlan::for_startup(&catalog, &config, &graph).unwrap();
     assert_eq!(missing.standard.unwrap_err(), Skip::Incompatible);
     let repair = RetrievalPlan::for_repair(&catalog, &config, &graph, standard).unwrap();

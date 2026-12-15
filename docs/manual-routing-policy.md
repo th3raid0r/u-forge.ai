@@ -133,7 +133,10 @@ compatible route. Selection does not establish readiness or activation.
 `make test-model-policy` runs the offline resolver and recording-service
 fixtures skipped by `make test-ci`. It does not require an accelerator.
 
-`ChatProfiles::from_catalog` runs the Auto policy on the ordinary desktop.
+`ChatProfiles::from_catalog` reads the projected `chat.logical_model` and
+`logical_lineup` from `AppConfig`. With neither set, Auto and legacy profile
+settings still apply. Project the active backend again after a mode switch;
+do not save the resulting registration as a pin.
 `ChatProfiles::for_logical(catalog, config, model, lineup, require_tools)` uses
 that same resolver with borrowed [logical IDs](logical-catalog.md). A model
 filters both ready and acquisition candidates, including compatible local
@@ -181,9 +184,14 @@ not usable. No GPU residency, throughput, or battery measurement is implied.
 `RetrievalPlan::for_logical` and `for_logical_repair` accept `LogicalRetrieval`
 with optional `standard`, `high_quality` and `reranking` IDs. They filter
 before slot deduplication and keep device, exact selection, lane, stored-space
-and live attestation checks. The default startup and repair paths pass no
-portable constraints. Mapping persisted logical fields and presenting the
-choices are separate desktop work; the existing exact settings still apply.
+and live attestation checks. Ordinary `for_startup` and `for_repair` use the
+projected `logical_standard`, `logical_high_quality` and `logical_reranking`.
+Repair may relax the stored-space check, not the logical identity. The
+explicit-input APIs remain available for previews.
+
+This is core resolution only. The desktop load guard stays in place until
+Settings, management and activation can use portable selections end to end
+(#276). No change to retrieval scheduling or companion admission (#112).
 
 Unpinned Auto chat in Performance prefers `Qwen4-35B-A3B-Gufo` only when an
 eligible target is classified as combined GPU + XDNA. Both a supported AMD GPU

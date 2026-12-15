@@ -46,6 +46,14 @@ pub struct LogicalRetrieval<'a> {
 }
 
 impl<'a> LogicalRetrieval<'a> {
+    fn from_config(config: &'a AppConfig) -> Self {
+        Self {
+            standard: config.logical_standard.as_ref(),
+            high_quality: config.logical_high_quality.as_ref(),
+            reranking: config.logical_reranking.as_ref(),
+        }
+    }
+
     fn embedding(self, target: EmbeddingTarget) -> Option<&'a LogicalModelId> {
         match target {
             EmbeddingTarget::Standard => self.standard,
@@ -71,7 +79,12 @@ impl RetrievalPlan {
         config: &AppConfig,
         graph: &KnowledgeGraph,
     ) -> Option<Self> {
-        Self::for_logical(catalog, config, graph, LogicalRetrieval::default())
+        Self::for_logical(
+            catalog,
+            config,
+            graph,
+            LogicalRetrieval::from_config(config),
+        )
     }
 
     pub fn for_logical(
@@ -121,7 +134,13 @@ impl RetrievalPlan {
         graph: &KnowledgeGraph,
         target: EmbeddingTarget,
     ) -> Option<Self> {
-        Self::for_logical_repair(catalog, config, graph, target, LogicalRetrieval::default())
+        Self::for_logical_repair(
+            catalog,
+            config,
+            graph,
+            target,
+            LogicalRetrieval::from_config(config),
+        )
     }
 
     pub fn for_logical_repair(

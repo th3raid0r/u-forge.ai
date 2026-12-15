@@ -57,7 +57,10 @@ fn logical(c: &LemonadeServerCatalog, id: &str) -> LogicalModelId {
 }
 
 fn choice(c: &LemonadeServerCatalog, cfg: &AppConfig, id: Option<&LogicalModelId>) -> ChatProfile {
-    let profiles = ChatProfiles::for_logical(c, cfg, id, &[], false);
+    let profiles = match id {
+        Some(_) => ChatProfiles::for_logical(c, cfg, id, &[], false),
+        None => ChatProfiles::from_catalog(c, cfg),
+    };
     let selected = profiles
         .resolve(cfg.chat.mode(), &cfg.chat)
         .profile
@@ -141,6 +144,26 @@ fn legacy_pin_and_changed_load_do_not_substitute_or_rebind() {
             .insufficient_capacity()
             .contains(&(QWEN.into(), RouteClass::Cpu))
     );
+}
+
+#[test]
+fn projected_chat_cannot_replace_missing_or_conflicting_exact_choices() {
+    let mut c = machine(false, false, Some(32.));
+    let mut pair = config().backend_profiles();
+    pair.logical.chat = Some(logical(&c, GEMMA));
+    let denied = |c: &LemonadeServerCatalog, cfg: AppConfig| {
+        let profiles = ChatProfiles::from_catalog(c, &cfg);
+        assert!(profiles.resolve(Performance, &cfg.chat).profile.is_none());
+        assert!(profiles.preview(&cfg.chat).profile.is_none());
+        assert!(ChatProfiles::acquisition_target(c, &cfg).is_none());
+    };
+    pair.performance.chat.gpu.model = Some(QWEN.into());
+    denied(&c, pair.project(&config()));
+    pair.performance.chat.preferred_device = ChatDevice::Gpu;
+    denied(&c, pair.project(&config()));
+    pair.performance.chat.gpu.model = None;
+    c.models.retain(|m| m.id != GEMMA && m.id != LOOM);
+    denied(&c, pair.project(&config()));
 }
 
 #[test]

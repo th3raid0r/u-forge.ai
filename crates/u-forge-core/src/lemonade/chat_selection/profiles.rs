@@ -149,7 +149,13 @@ impl FlmFailure {
 
 impl ChatProfiles {
     pub fn from_catalog(catalog: &LemonadeServerCatalog, config: &AppConfig) -> Self {
-        Self::for_logical(catalog, config, None, &[], false)
+        Self::for_logical(
+            catalog,
+            config,
+            config.chat.logical_model.as_ref(),
+            &config.logical_lineup,
+            false,
+        )
     }
 
     /// Constrain both serving and acquisition without manufacturing a device

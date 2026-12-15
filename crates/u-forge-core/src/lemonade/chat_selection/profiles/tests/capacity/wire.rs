@@ -141,6 +141,35 @@ async fn exercise(
 }
 
 #[tokio::test]
+async fn saved_choice_reprojects_without_freezing_auto_or_a_backend() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    let app = AppConfig::load(&path).unwrap();
+    let mut pair = config().backend_profiles();
+    pair.power_saver.models.load_params.clear();
+    let c = machine(false, false, Some(32.));
+    let gemma = logical(&c, GEMMA);
+    pair.logical.lineup = vec![gemma.clone()];
+    let saved = app.persist_backend_profiles(&pair).unwrap();
+    let auto = AppConfig::load(&path).unwrap();
+    assert!(auto.chat.unpinned_auto());
+    exercise(&c, &auto, None, GEMMA, "cuda", false).await;
+    assert!(auto.backend_profiles().logical.chat.is_none());
+
+    pair.logical.lineup.clear();
+    pair.logical.chat = Some(gemma);
+    saved.persist_backend_profiles(&pair).unwrap();
+    let cfg = AppConfig::load(&path).unwrap();
+    exercise(&c, &cfg, None, GEMMA, "cuda", false).await;
+    let mut draft = cfg.backend_profiles();
+    draft.performance.models.default_gpu_runtime = Vulkan;
+    exercise(&c, &draft.project(&cfg), None, GEMMA, "vulkan", false).await;
+    draft.active = PowerSaver;
+    exercise(&c, &draft.project(&cfg), None, GEMMA, "cpu", false).await;
+    assert_eq!(draft.logical, pair.logical);
+}
+
+#[tokio::test]
 async fn preview_matches_exact_activation_and_completion() {
     tokio::time::timeout(Duration::from_secs(15), async {
         let mut cfg = config();
