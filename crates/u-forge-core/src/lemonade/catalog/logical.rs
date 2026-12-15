@@ -65,95 +65,11 @@ impl<'a> LogicalCandidate<'a> {
     }
 }
 
-// Pinned Lemonade server_models.json. Never infer equivalence by splitting a
-// registration name. A conflicting checkpoint overrides even a built-in name.
-struct Equivalent {
-    logical: &'static str,
-    recipe: &'static str,
-    registration: &'static str,
-    checkpoint: &'static str,
-}
+mod chat;
 
-const QWEN: &str = "Qwen4-35B-A3B";
-const GEMMA: &str = "gemma-4-E4B-it";
-const QWEN_GGUF: &str = "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL";
-const EMBEDDING: &[Equivalent] = &[
-    Equivalent {
-        logical: "embeddinggemma-300M",
-        recipe: "flm",
-        registration: "embed-gemma-300m-FLM",
-        checkpoint: "embed-gemma:300m",
-    },
-    Equivalent {
-        logical: "embeddinggemma-300M",
-        recipe: "llamacpp",
-        registration: "ggml-org/embeddinggemma-300M-GGUF",
-        checkpoint: "ggml-org/embeddinggemma-300M-GGUF:Q8_0",
-    },
-];
-const CHAT: &[Equivalent] = &[
-    // Identity also applies to registrations the current app cannot activate.
-    // Recipe support is independently checked at resolution and load.
-    Equivalent {
-        logical: QWEN,
-        recipe: "halogen",
-        registration: "Qwen4-35B-A3B-Halogen",
-        checkpoint: "peonist-ai/halogen-qwen4-35b-a3b-ht4:qwen4-35b-a3b-ht4.hgn",
-    },
-    Equivalent {
-        logical: GEMMA,
-        recipe: "ryzenai-llm",
-        registration: "Gemma-4-E4B-it-NPU",
-        checkpoint: "amd/gemma-4-e4b-it-mobius-int4_rai_1.9.0_npu",
-    },
-    Equivalent {
-        logical: QWEN,
-        recipe: "gufo",
-        registration: "Qwen4-35B-A3B-Gufo",
-        checkpoint: QWEN_GGUF,
-    },
-    Equivalent {
-        logical: QWEN,
-        recipe: "llamacpp",
-        registration: "Qwen4-35B-A3B-GGUF",
-        checkpoint: QWEN_GGUF,
-    },
-    Equivalent {
-        logical: QWEN,
-        recipe: "loom",
-        registration: "Qwen4-35B-A3B-Loom",
-        checkpoint: "loom-fun/Qwen-Qwen4-35B-A3B-loom",
-    },
-    Equivalent {
-        logical: QWEN,
-        recipe: "loom",
-        registration: "Qwen4-35B-A3B-UD-Q4_K_XL-Loom",
-        checkpoint: "loom-fun/Qwen4-35B-A3B-UD-Q4_K_XL-loom",
-    },
-    Equivalent {
-        logical: QWEN,
-        recipe: "loom",
-        registration: "Qwen4-35B-A3B-UD-Q6_K_XL-Loom",
-        checkpoint: "loom-fun/Qwen4-35B-A3B-UD-Q6_K_XL-loom",
-    },
-    Equivalent {
-        logical: QWEN,
-        recipe: "loom",
-        registration: "Qwen4-35B-A3B-UD-Q8_K_XL-Loom",
-        checkpoint: "loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom",
-    },
-    Equivalent {
-        logical: GEMMA,
-        recipe: "loom",
-        registration: "gemma-4-E4B-it-Loom",
-        checkpoint: "loom-fun/unsloth-gemma-4-E4B-it-loom",
-    },
-    Equivalent {
-        logical: GEMMA,
-        recipe: "llamacpp",
-        registration: "Gemma-4-E4B-it-GGUF",
-        checkpoint: "unsloth/gemma-4-E4B-it-GGUF:Q4_K_M",
-    },
+const EMBEDDING: &[(&str, &str)] = &[
+    ("flm", "embed-gemma:300m"),
+    ("llamacpp", "ggml-org/embeddinggemma-300M-GGUF:Q8_0"),
 ];
 
 fn identity(
@@ -171,31 +87,23 @@ fn identity(
             .source
             .as_deref()
             .is_some_and(|s| !matches!(s, "huggingface" | "modelscope"));
-    let equivalents = match capability {
-        _ if conflicting => &[],
-        Capability::Embedding => EMBEDDING,
-        Capability::TextGeneration => CHAT,
-        _ => &[],
-    };
-    for entry in equivalents
-        .iter()
-        .filter(|entry| entry.recipe == model.recipe)
-    {
-        let evidence = if checkpoint == entry.checkpoint {
-            IdentityEvidence::KnownCheckpoint
-        } else if checkpoint.is_empty()
-            && capability == Capability::TextGeneration
-            && model.id == entry.registration
-        {
-            IdentityEvidence::KnownRegistration
-        } else {
-            continue;
-        };
-        return (
-            LogicalModelId(entry.logical.into()),
-            entry.logical,
-            evidence,
-        );
+    if !conflicting {
+        match capability {
+            Capability::Embedding if EMBEDDING.contains(&(model.recipe.as_str(), checkpoint)) => {
+                let id = "embeddinggemma-300M";
+                return (
+                    LogicalModelId(id.into()),
+                    id,
+                    IdentityEvidence::KnownCheckpoint,
+                );
+            }
+            Capability::TextGeneration => {
+                if let Some(identity) = chat::identify(model, checkpoint) {
+                    return identity;
+                }
+            }
+            _ => {}
+        }
     }
     (
         LogicalModelId(format!("registration:{}", model.id)),

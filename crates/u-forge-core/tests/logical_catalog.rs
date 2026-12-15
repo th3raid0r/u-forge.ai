@@ -23,6 +23,70 @@ fn catalog(models: Vec<CatalogModel>) -> LemonadeServerCatalog {
 }
 
 #[test]
+fn pinned_chat_catalog_groups_only_packaging_and_preserves_every_direct_route() {
+    let pin = include_str!("../src/lemonade/catalog/logical/chat.tsv");
+    let mut snapshot = catalog(
+        pin.lines()
+            .map(|line| {
+                let (recipe, rest) = line.split_once('\t').unwrap();
+                let (wire, main) = rest.split_once('\t').unwrap();
+                chat(wire, recipe, main)
+            })
+            .collect(),
+    );
+    assert_eq!(snapshot.models.len(), 257);
+    let project = |snapshot: &LemonadeServerCatalog| {
+        snapshot
+            .logical_models(Chat)
+            .into_iter()
+            .map(|choice| {
+                let wires = choice
+                    .candidates
+                    .into_iter()
+                    .map(|candidate| {
+                        assert_eq!(candidate.evidence, IdentityEvidence::KnownCheckpoint);
+                        let wire = &candidate.model.id;
+                        assert_eq!(snapshot.logical_id_for(Chat, wire).unwrap(), choice.id);
+                        let alone = catalog(vec![candidate.model.clone()]);
+                        assert_eq!(alone.logical_id_for(Chat, wire).unwrap(), choice.id);
+                        wire.clone()
+                    })
+                    .collect::<Vec<_>>();
+                (choice.id.as_str().to_owned(), wires)
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let groups = project(&snapshot);
+    snapshot.models.reverse();
+    assert_eq!(groups, project(&snapshot));
+    assert_eq!(groups.len(), 136);
+    assert_eq!(groups.values().map(Vec::len).sum::<usize>(), 253); // four collections
+    for (id, count) in [
+        ("Qwen3-4B", 4),
+        ("Qwen3-4B-Instruct-2507", 4),
+        ("Qwen3-VL-4B-Instruct", 3),
+        ("Qwen3.5-4B", 5),
+        ("Qwen3.6-35B-A3B", 7),
+        ("Qwen3.8-27B", 5),
+        ("Qwen3.8-Flash-Next", 3),
+        ("gemma-4-12B-it", 4),
+        ("gemma-4-E2B-it", 3),
+        ("DeepSeek-V4-Flash", 5),
+        ("DeepSeek-V4-Flash-Vision", 3),
+        ("Llama-3.2-3B", 1),
+        ("Llama-3.2-3B-Instruct", 4),
+        ("LFM3-1.7B", 2),
+        ("MiniCPM-V-4.6", 2),
+        ("MiniCPM-V-4.6-Thinking", 2),
+        ("gpt-oss-20b", 4),
+        ("SmolLM3-3B-128K", 2),
+        ("gemma-3-270m-it", 2),
+    ] {
+        assert_eq!(groups[id].len(), count, "{id}");
+    }
+}
+
+#[test]
 fn portable_chat_identity_does_not_require_sibling_registrations() {
     for model in [
         chat("Qwen3-4B-GGUF", "llamacpp", "unsloth/Qwen3-4B-GGUF:Q4_0"),
