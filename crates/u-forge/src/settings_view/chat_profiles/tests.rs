@@ -1028,6 +1028,96 @@ fn failed_rediscovery_can_refresh_and_save_without_claiming_activation(cx: &mut 
 }
 
 #[gpui::test]
+fn power_profile_execution_details_are_opt_in(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    std::fs::write(&path, "[lemonade]\nhardware_profile_initialized=true\n").unwrap();
+    let server = cpu_gpu_server();
+    server.respond(
+        "/v1/models",
+        Some(serde_json::json!({"data": [{
+            "id": "Gemma-4-E4B-it-GGUF", "recipe": "llamacpp", "labels": ["chat", "tool-calling"],
+            "downloaded": true, "checkpoint": "unsloth/gemma-4-E4B-it-GGUF:Q4_K_M"
+        }]})),
+    );
+    let (_app, settings, cx) = open_portable(cx, server.connection(), &path);
+    settings.read_with(cx, |s, _| {
+        let preview = s.chat_choices().unwrap().preview(&s.draft.chat);
+        assert_eq!(s.preview_name(preview.profile.unwrap()), "gemma-4-E4B-it");
+        assert_eq!(s.chooser.session_name.as_deref(), Some("gemma-4-E4B-it"));
+        assert_eq!(
+            s.chooser.session_route.as_deref(),
+            Some("GPU · Gemma-4-E4B-it-GGUF")
+        );
+        assert_eq!(
+            s.chooser.session_details.as_deref(),
+            Some("llamacpp / cuda")
+        );
+    });
+    for expanded in [false, true, false] {
+        for id in ["session-execution", "preview-execution"] {
+            assert_eq!(cx.debug_bounds(id).is_some(), expanded, "{id}");
+        }
+        assert!(!settings.read_with(cx, |s, _| s.is_dirty()));
+        click_control(cx, "Advanced: execution details and overrides");
+    }
+}
+
+#[gpui::test]
+fn power_profile_is_effective_before_explicit_migration(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    std::fs::write(&path, "[lemonade]\nhardware_profile_initialized=true\n").unwrap();
+    let server = FakeLemonade::configured();
+    let (_app, settings, cx) = open_portable(cx, server.connection(), &path);
+    let selected = |cx: &mut VisualTestContext, mode: ManualRoutingPreference| {
+        cx.update(|w, _| {
+            gpui::base::test_support::snapshots(w)
+                .iter()
+                .find(|el| el.label() == Some(mode.label()))
+                .unwrap()
+                .selected()
+        })
+    };
+    for width in [1440., 900.] {
+        cx.simulate_resize(gpui::size(px(width), px(800.)));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert_eq!(selected(cx, Performance), Some(true));
+        assert_eq!(selected(cx, PowerSaver), Some(false));
+        let power = cx.debug_bounds("policy-saver").unwrap();
+        let gpu = cx.debug_bounds("runtime-vendor").unwrap();
+        assert!(power.bottom() < gpu.top());
+        settings.read_with(cx, |s, _| {
+            assert!(!s.is_dirty());
+            assert_eq!(s.draft.chat.routing_preference, None);
+        });
+    }
+    click_control(cx, "Performance");
+    settings.read_with(cx, |s, _| {
+        assert!(s.is_dirty());
+        assert_eq!(s.draft.chat.routing_preference, Some(Performance));
+    });
+    click_control(cx, "Power saver");
+    click_control(cx, "GPU runtime: Vulkan");
+    assert_eq!(selected(cx, PowerSaver), Some(true));
+    assert_eq!(selected(cx, Performance), Some(false));
+    settings.read_with(cx, |s, _| {
+        assert_eq!(
+            s.draft.models.default_gpu_runtime,
+            GpuRuntimePreference::Vulkan
+        );
+        assert_eq!(s.draft.chat.routing_preference, Some(PowerSaver));
+    });
+    click_control(cx, "GPU runtime: Vendor");
+    assert_eq!(selected(cx, PowerSaver), Some(true));
+    assert_eq!(
+        AppConfig::load(&path).unwrap().chat.routing_preference,
+        None
+    );
+}
+
+#[gpui::test]
 fn policy_save_coalesces_across_cancel_second_save_and_reopen(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("u-forge.toml");
