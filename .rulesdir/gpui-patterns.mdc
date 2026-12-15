@@ -137,8 +137,13 @@ large rem text. Update `UiTheme::set_sizes` at settings boundaries, not
 for the accessible name; override it for glyphs and shortcut-only hints.
 Use `Tooltip::new(...).build(...)` on non-button targets. Exercise controls
 at their Base snapshot bounds (`ui::click_control`), not a wider layout row.
-Keep list shortcuts scoped to list focus. Row selection on mouse-down must
-not also fire under a nested button (`delete_click_does_not_also_select_the_row`).
+Inside GPUI `list`, use Component `ListItem` for hover and selection styling.
+Kit 1.0's standalone item needs explicit role, accessible name and, for
+selectable rows, `aria_selected` alongside `selected`. Keep list shortcuts
+scoped to list focus and put Delete in a sibling suffix, not under a title's
+mouse-down handler (`delete_click_does_not_also_select_the_row`). Search
+right-click copies the full citation without selecting; World context actions
+target the pressed ObjectId, not the last keyboard cursor.
 
 Use labeled Component Checkboxes for Details Booleans and Assistant thinking.
 Apply the requested value, not an inversion captured at render time. Check
@@ -146,25 +151,29 @@ Apply the requested value, not an inversion captured at render time. Check
 `thinking_preserves_preference_while_locked_or_unsupported`. The model Button
 only opens Backend Settings; disable it on native CPU. Preserve Save/Discard
 and `model_selector_never_activates_an_unreviewed_profile`. Keep evidence
-confirmation separate from relationship selection and show the full target
-ID outside the Button (`hardin_id_field_moves_in_one_save_and_reopens_offline`).
+confirmation separate from relationship selection. The link-style Button's
+caption can truncate: wrap the full name and ObjectId in a separate Label and
+include both in the accessible action name. Check
+`narrow_evidence_link_distinguishes_duplicates_and_only_stages_confirmation`
+and `hardin_id_field_moves_in_one_save_and_reopens_offline`.
 
 Remaining boundaries, not templates for new widgets:
 - Details document tabs have separate pin and close targets, per-tab right
   click, validation markers and scroll-to-active by index. Keep the strip
   until TabBar can carry these independent pointer targets and scroll index. Check
   `details_retains_draft_and_selection_across_tabs` and `tab_reordering_preserves_the_active_item`.
-- Assistant history uses a Button trigger, but the virtualized row has a
-  load-by-ID title and an independent Delete button. Delete must leave the
-  picker open without loading that session. Replace the custom row when an
-  upstream picker supports independent, non-dismissing item actions and
-  virtualized session loading (`history_trigger_and_delete_do_not_load_a_conversation`).
+- Assistant history uses session-keyed `ListItem`s with separate Load and
+  Delete Buttons. Keep the picker until an upstream equivalent supports
+  virtualized loading and independent, non-dismissing delete. Check
+  `history_trigger_and_delete_do_not_load_a_conversation` and
+  `history_rows_load_by_id_and_guard_busy_actions`.
 - Clip each standalone `resize_handle` to its reserved seam; omit the band
   when hidden or zoomed. Keep drag coordinates relative to the body or
   workspace (`dock_seams_drag_clamp_persist_and_reset`).
 - StatusBar pins action Buttons around truncated Label readouts. Use a
   minimum height: rem-sized Buttons can exceed the interface metric
-  (`narrow_status_bar_keeps_scaled_actions_reachable`).
+  (`narrow_status_bar_keeps_scaled_actions_reachable`). Verify action dispatch
+  with `status_button_dispatches_once_and_transfers_focus_to_the_visible_dock`.
 - Inventory uses `Scrollbar::vertical` in Always mode beside the rows. Keep
   the explicit wheel boundary until built-in nested scrolling consumes
   usable deltas without also moving Settings and passes on exhausted deltas

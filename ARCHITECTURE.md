@@ -822,7 +822,11 @@ provide drag bands without owning docking. Component StatusBar pins workspace
 actions around the readouts. In Backend Settings each model inventory shares
 one scroll handle between filter reset, paging, wheel input and the Kit thumb.
 
-The World panel is a grouped virtual list over the current graph snapshot.
+World groups the current graph snapshot. World, Search and Assistant history
+use Component `ListItem` inside GPUI `list`; each panel retains its `ListState`.
+ObjectId and session ID determine selection, not the visible index or label.
+World and history keep Delete separate from opening a node or conversation.
+
 Selection opens a preview Details tab; editing pins it, and new objects remain
 in-memory drafts until explicit save. Details owns pinned tabs, dirty state,
 relationship validation, reorder/close behavior, and Save Changes/Save All.
@@ -833,8 +837,10 @@ switching tabs drops their subscriptions, not the draft. A relationship
 choice carries an ObjectId, not a name or row number. Confirm checks the
 current snapshot and the tab's bound target type before updating the edge
 draft. Filtering, navigation and Escape never create a relationship.
-Confirming original evidence remains a separate Button beside the target
-identity. Boolean Checkboxes update only the draft and recompute dirty state.
+Evidence Confirm/Undo is a separate link-style Button below a wrapping Label
+with the full name and ObjectId. It stages or withdraws confirmation for that
+ID; only Save archives original evidence. Boolean Checkboxes update only the
+draft and recompute dirty state.
 
 The Details save unit is **one tab**, never one field or an entire workspace.
 Capture `begin_patch` (including incident edges) or `begin_create` when opening

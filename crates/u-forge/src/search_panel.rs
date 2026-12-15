@@ -4,7 +4,7 @@ use std::sync::Arc;
 use crate::ui::graph_colors::node_type_color;
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, ListAlignment, ListState, MouseButton,
-    MouseDownEvent, Window, div, list, prelude::*, px, relative, rgba,
+    MouseDownEvent, Window, div, list, prelude::*, px, relative,
 };
 use tracing::Instrument;
 use u_forge_core::{
@@ -23,6 +23,7 @@ use gpui::component::label::Label;
 use gpui::component::{
     ActiveTheme, IconName,
     button::{Button, ButtonVariants},
+    list::ListItem,
     tab::{Tab, TabBar},
 };
 
@@ -825,32 +826,15 @@ impl Render for SearchPanel {
                 let node_id = result.node_id;
                 let is_selected = panel.selection.read(cx).selected_node_id == Some(node_id);
                 let type_color = node_type_color(&result.object_type);
-                let display_name = if result.name.chars().count() > 24 {
-                    let mut name = result.name.chars().take(23).collect::<String>();
-                    name.push('…');
-                    name
-                } else {
-                    result.name
-                };
                 let select_entity = entity.clone();
 
-                div()
-                    .id(("search-result", idx))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .h(px(22.0))
-                    .pl(px(8.0))
-                    .pr(px(4.0))
-                    .gap(px(6.0))
-                    .text_base()
+                ListItem::new(("search-result", idx))
+                    .role(gpui::Role::ListItem)
+                    .accessibility_label(result.name.clone())
+                    .selected(is_selected)
+                    .aria_selected(is_selected)
+                    .py_0()
                     .cursor_pointer()
-                    .text_color(if is_selected {
-                        rgba(0xffffffff)
-                    } else {
-                        rgba(0xa6adc8ff)
-                    })
-                    .when(is_selected, |el| el.bg(rgba(0x45475aaa)))
                     .on_mouse_down(
                         MouseButton::Left,
                         move |_event: &MouseDownEvent, window, cx: &mut App| {
@@ -864,13 +848,19 @@ impl Render for SearchPanel {
                     )
                     .child(
                         div()
-                            .flex_none()
-                            .w(px(6.0))
-                            .h(px(6.0))
-                            .rounded_full()
-                            .bg(gpui::rgb(type_color)),
+                            .flex()
+                            .items_center()
+                            .h(px(22.0))
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .size(px(6.))
+                                    .rounded_full()
+                                    .bg(gpui::rgb(type_color)),
+                            )
+                            .child(div().truncate().child(result.name)),
                     )
-                    .child(display_name)
                     .when_some(result.evidence, |row, evidence| {
                         row.tooltip({
                             let text = evidence.tooltip;
@@ -894,6 +884,7 @@ impl Render for SearchPanel {
 
         let mut scroll_area = div()
             .id("search-results")
+            .role(gpui::Role::List)
             .flex()
             .flex_col()
             .min_h_0()

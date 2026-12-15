@@ -1,8 +1,9 @@
 use gpui::{
     assets::IconName,
     component::{
-        Sizable,
+        Selectable, Sizable,
         button::{Button, ButtonVariants},
+        list::ListItem,
     },
 };
 use std::collections::{BTreeMap, HashSet};
@@ -342,15 +343,6 @@ impl Focusable for NodePanel {
     }
 }
 
-fn display_name(name: &str) -> String {
-    if name.chars().count() <= 32 {
-        return name.to_string();
-    }
-    let mut display = name.chars().take(31).collect::<String>();
-    display.push('…');
-    display
-}
-
 impl Render for NodePanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *UiTheme::get(cx);
@@ -385,15 +377,13 @@ impl Render for NodePanel {
                             format!("Collapse {type_name}")
                         };
                         let add_tooltip = format!("Add {type_name}");
-                        div()
-                            .id(("world-group", index))
-                            .flex()
-                            .items_center()
-                            .justify_between()
+                        ListItem::new(("world-group", index))
+                            .role(gpui::Role::ListItem)
+                            .accessibility_label(format!("{type_name} ({count})"))
+                            .secondary_selected(cursor_index == Some(index))
                             .h(px(24.0))
+                            .py_0()
                             .px_2()
-                            .text_base()
-                            .when(cursor_index == Some(index), |row| row.bg(rgba(0x45475a66)))
                             .child(
                                 Button::new(("world-group-toggle", index))
                                     .ghost()
@@ -414,11 +404,13 @@ impl Render for NodePanel {
                                         });
                                     }),
                             )
-                            .child(
+                            .suffix(move |_, _| {
+                                let add_entity = add_entity.clone();
+                                let add_name = add_name.clone();
                                 Button::new(("world-group-add", index))
                                     .ghost()
                                     .xsmall()
-                                    .tooltip(add_tooltip)
+                                    .tooltip(add_tooltip.clone())
                                     .icon(IconName::Plus)
                                     .on_click(move |_, _, cx| {
                                         add_entity.update(cx, |panel, cx| {
@@ -427,8 +419,8 @@ impl Render for NodePanel {
                                             cx.emit(CreateNodeRequest(add_name.clone()));
                                             cx.notify();
                                         });
-                                    }),
-                            )
+                                    })
+                            })
                             .on_mouse_down(
                                 MouseButton::Left,
                                 move |_event: &MouseDownEvent, _window, cx: &mut App| {
@@ -460,22 +452,14 @@ impl Render for NodePanel {
                         let delete_entity = list_entity.clone();
                         let context_entity = list_entity.clone();
                         let delete_tooltip = format!("Delete {name}");
-                        div()
-                            .id(("world-item", index))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .h(px(24.0))
+                        ListItem::new(("world-item", index))
+                            .role(gpui::Role::ListItem)
+                            .accessibility_label(name.clone())
+                            .selected(is_selected)
+                            .aria_selected(is_selected)
+                            .py_0()
                             .pl(px(20.0))
                             .pr_1()
-                            .text_base()
-                            .cursor_pointer()
-                            .text_color(if is_selected {
-                                rgba(0xffffffff)
-                            } else {
-                                rgba(0xa6adc8ff)
-                            })
-                            .when(is_selected, |row| row.bg(rgba(0x45475aaa)))
                             .on_mouse_down(
                                 MouseButton::Right,
                                 move |event: &MouseDownEvent, window, cx: &mut App| {
@@ -497,12 +481,10 @@ impl Render for NodePanel {
                             // A delete press must not first open the item for editing.
                             .child(
                                 div()
-                                    .flex_1()
-                                    .h_full()
+                                    .h(px(24.0))
                                     .flex()
                                     .items_center()
-                                    .min_w_0()
-                                    .overflow_hidden()
+                                    .cursor_pointer()
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         move |_event: &MouseDownEvent, window, cx: &mut App| {
@@ -515,21 +497,22 @@ impl Render for NodePanel {
                                             });
                                         },
                                     )
-                                    .child(display_name(&name)),
+                                    .child(div().truncate().child(name)),
                             )
-                            .child(
+                            .suffix(move |_, _| {
+                                let delete_entity = delete_entity.clone();
                                 Button::new(("world-item-delete", index))
                                     .ghost()
                                     .xsmall()
-                                    .tooltip(delete_tooltip)
+                                    .tooltip(delete_tooltip.clone())
                                     .icon(IconName::Trash)
                                     .on_click(move |_, _, cx| {
                                         cx.stop_propagation();
                                         delete_entity.update(cx, |_panel, cx| {
                                             cx.emit(DeleteNodeRequest(node_id));
                                         });
-                                    }),
-                            )
+                                    })
+                            })
                             .into_any_element()
                     }
                 }
@@ -541,6 +524,7 @@ impl Render for NodePanel {
 
         let mut list_container = div()
             .id("world-list")
+            .role(gpui::Role::List)
             .flex()
             .flex_col()
             .min_h_0()
@@ -610,8 +594,14 @@ impl Render for NodePanel {
 mod tests {
     use super::*;
 
-    #[gpui::test]
-    fn delete_click_does_not_also_select_the_row(cx: &mut gpui::TestAppContext) {
+    fn world_window(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        Entity<NodePanel>,
+        ObjectId,
+        ObjectId,
+        &mut gpui::VisualTestContext,
+    ) {
         cx.update(|cx| {
             UiTheme::init(cx);
             cx.bind_keys(crate::actions::action_key_bindings(cx));
@@ -620,15 +610,68 @@ mod tests {
         let graph = u_forge_core::KnowledgeGraph::new(dir.path()).unwrap();
         let item = u_forge_core::ObjectMetadata::new("NPC".into(), "Alice".into());
         graph.add_object(item.clone()).unwrap();
+        let other = u_forge_core::ObjectMetadata::new("NPC".into(), "Bob".into());
+        graph.add_object(other.clone()).unwrap();
         let snapshot = Arc::new(RwLock::new(
             u_forge_graph_view::build_snapshot(&graph).unwrap(),
         ));
         let selection = cx.new(|_| SelectionModel::new(snapshot.clone()));
         let panel = cx.new(|cx| NodePanel::new(snapshot, selection.clone(), cx));
-        let mut requests = cx.events::<DeleteNodeRequest, _>(&panel);
         let (_, cx) =
             cx.add_window_view(|window, cx| gpui::component::Root::new(panel.clone(), window, cx));
         cx.run_until_parked();
+        (panel, item.id, other.id, cx)
+    }
+
+    #[gpui::test]
+    fn right_click_targets_the_pressed_world_row_not_the_keyboard_cursor(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, alice, bob, cx) = world_window(cx);
+        let mut requests = cx.events::<DeleteNodeRequest, _>(&panel);
+        let selection = panel.read_with(cx, |p, _| p.selection.clone());
+        let row = |cx: &mut gpui::VisualTestContext, name: &str| {
+            cx.update(|window, _| {
+                gpui::base::test_support::snapshots(window)
+                    .into_iter()
+                    .find(|el| el.role() == Some(gpui::Role::ListItem) && el.label() == Some(name))
+                    .unwrap()
+            })
+        };
+        crate::ui::click_control(cx, "Bob");
+        assert_eq!(
+            selection.read_with(cx, |s, _| s.selected_node_id),
+            Some(bob)
+        );
+        cx.simulate_keystrokes("up");
+        cx.run_until_parked();
+        assert_eq!(
+            selection.read_with(cx, |s, _| s.selected_node_id),
+            Some(alice)
+        );
+        assert_eq!(row(cx, "Alice").selected(), Some(true));
+        let point = row(cx, "Bob").bounds().center();
+        cx.simulate_mouse_move(point, None, Default::default());
+        cx.run_until_parked();
+        assert_eq!(row(cx, "Bob").selected(), Some(false));
+        cx.simulate_mouse_down(point, MouseButton::Right, Default::default());
+        cx.simulate_mouse_up(point, MouseButton::Right, Default::default());
+        cx.run_until_parked();
+        assert_eq!(
+            selection.read_with(cx, |s, _| s.selected_node_id),
+            Some(bob)
+        );
+        assert_eq!(panel.read_with(cx, |p, _| p.cursor_index), Some(2));
+        crate::ui::click_control(cx, "Delete…");
+        assert_eq!(requests.try_recv().unwrap().0, bob);
+        assert!(requests.try_recv().is_err());
+    }
+
+    #[gpui::test]
+    fn delete_click_does_not_also_select_the_row(cx: &mut gpui::TestAppContext) {
+        let (panel, alice, _, cx) = world_window(cx);
+        let selection = panel.read_with(cx, |p, _| p.selection.clone());
+        let mut requests = cx.events::<DeleteNodeRequest, _>(&panel);
         // WorldPanel also binds Enter to row activation. A focused
         // button must receive the complete key pair instead.
         for _ in 0..3 {
@@ -645,10 +688,10 @@ mod tests {
             keystroke: gpui::Keystroke::parse("enter").unwrap(),
         });
         cx.run_until_parked();
-        assert_eq!(requests.try_recv().unwrap().0, item.id);
+        assert_eq!(requests.try_recv().unwrap().0, alice);
         assert_eq!(selection.read_with(cx, |s, _| s.selected_node_id), None);
         crate::ui::click_control(cx, "Delete Alice");
-        assert_eq!(requests.try_recv().unwrap().0, item.id);
+        assert_eq!(requests.try_recv().unwrap().0, alice);
         assert!(requests.try_recv().is_err());
         assert_eq!(selection.read_with(cx, |s, _| s.selected_node_id), None);
 
@@ -660,7 +703,7 @@ mod tests {
         cx.simulate_keystrokes("enter down shift-f10");
         cx.run_until_parked();
         crate::ui::click_control(cx, "Delete…");
-        assert_eq!(requests.try_recv().unwrap().0, item.id);
+        assert_eq!(requests.try_recv().unwrap().0, alice);
         assert!(requests.try_recv().is_err());
         assert!(cx.update(|window, cx| panel.read(cx).focus.is_focused(window)));
     }

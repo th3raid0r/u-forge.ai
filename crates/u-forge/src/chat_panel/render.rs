@@ -7,6 +7,7 @@ use gpui::component::{
     Disableable, Sizable,
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
+    list::ListItem,
 };
 
 impl ChatPanel {
@@ -54,105 +55,46 @@ impl ChatPanel {
                     return div().into_any_element();
                 };
                 let is_current = panel.current_session_id.as_deref() == Some(&session.id);
-                let is_hovered = panel.hovered_history_ix == Some(ix);
                 let entity_load = history_list_entity.clone();
-                let sid_load = session.id.clone();
                 let entity_del = history_list_entity.clone();
-                let sid_del = session.id.clone();
-                let entity_hover = history_list_entity.clone();
-                let title = session.title.clone();
+                let sid_load = session.id.clone();
+                let sid_del = session.id;
+                let title = session.title;
+                let delete_locked = panel.streaming && is_current;
 
-                // Both gradient stops share the same hue (only alpha differs)
-                // so the gradient is invisible over empty space and only masks
-                // text that actually overflows. Colours are pre-composited
-                // equivalents of the semi-transparent row backgrounds:
-                //   selected: rgba(0x45475a88) over #313244 ≈ #3C3D50
-                //   hovered:  rgba(0x45475a66) over #313244 ≈ #393A4D
-                let (gradient_start, gradient_end) = if is_current {
-                    (rgba(0x3c3d5000), rgba(0x3c3d50ff))
-                } else if is_hovered {
-                    (rgba(0x393a4d00), rgba(0x393a4dff))
-                } else {
-                    (rgba(0x31324400), rgba(0x313244ff))
-                };
-
-                div()
-                    .id(("hist", ix))
-                    .relative()
-                    .w_full()
-                    .overflow_x_hidden()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .h(px(24.0))
+                ListItem::new(format!("hist-{sid_load}"))
+                    .role(gpui::Role::ListItem)
+                    .accessibility_label(title.clone())
+                    .selected(is_current)
+                    .aria_selected(is_current)
                     .px_2()
-                    .when(is_current, |el| el.bg(rgb(0x3c3d50)))
-                    .hover(|s| s.bg(rgb(0x393a4d)))
-                    .on_hover(move |is_hov, _window, cx| {
-                        entity_hover.update(cx, |this, cx| {
-                            this.hovered_history_ix = if *is_hov { Some(ix) } else { None };
-                            cx.notify();
-                        });
-                    })
-                    .child({
-                        // No `relative()` here — keeping the title static avoids
-                        // a separate stacking context that confuses the row's
-                        // on_hover hit-testing when the cursor descends from above.
-                        let mut title_el = div()
-                            .id(("hist-title", ix))
-                            .flex()
-                            .items_center()
-                            .min_w_0()
-                            .text_sm()
-                            .text_color(if is_current {
-                                rgba(0xcdd6f4ff)
-                            } else {
-                                rgba(0xa6adc8ff)
-                            })
-                            .cursor_pointer()
-                            .overflow_x_hidden()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                move |_: &MouseDownEvent, _window, cx: &mut App| {
-                                    entity_load.update(cx, |this, cx| {
-                                        this.load_session(&sid_load, cx);
-                                    });
-                                },
-                            )
-                            .child(title);
-                        title_el.style().flex_grow = Some(1.0);
-                        title_el.style().flex_shrink = Some(1.0);
-                        title_el
-                    })
-                    // Gradient is a row-level absolute child so it doesn't
-                    // interfere with the title's hit-box. right(26) aligns its
-                    // right edge with the delete button's left edge
-                    // (8 px padding + 18 px button = 26 px from outer right).
+                    .py_0()
                     .child(
-                        div()
-                            .absolute()
-                            .right(px(26.0))
-                            .top_0()
-                            .h_full()
-                            .w(px(28.0))
-                            .bg(linear_gradient(
-                                90.,
-                                linear_color_stop(gradient_start, 0.0),
-                                linear_color_stop(gradient_end, 1.0),
-                            )),
+                        Button::new("load")
+                            .ghost()
+                            .small()
+                            .w_full()
+                            .h(px(24.0))
+                            .accessibility_label(format!("Load conversation: {title}"))
+                            .disabled(panel.controls_locked())
+                            .child(div().w_full().truncate().child(title))
+                            .on_click(move |_, _, cx| {
+                                entity_load.update(cx, |this, cx| this.load_session(&sid_load, cx));
+                            }),
                     )
-                    .child(
-                        Button::new(("hist-del", ix))
+                    .suffix(move |_, _| {
+                        let entity_del = entity_del.clone();
+                        let sid_del = sid_del.clone();
+                        Button::new("delete")
                             .ghost()
                             .xsmall()
                             .icon(Glyph::Trash)
                             .tooltip("Delete conversation")
+                            .disabled(delete_locked)
                             .on_click(move |_, _, cx| {
-                                entity_del.update(cx, |this, cx| {
-                                    this.delete_session(&sid_del, cx);
-                                });
-                            }),
-                    )
+                                entity_del.update(cx, |this, cx| this.delete_session(&sid_del, cx));
+                            })
+                    })
                     .into_any_element()
             },
         )
@@ -507,6 +449,7 @@ impl Render for ChatPanel {
                         header.child(
                             div()
                                 .id("history-dropdown")
+                                .role(gpui::Role::List)
                                 .flex()
                                 .flex_col()
                                 .flex_none()
