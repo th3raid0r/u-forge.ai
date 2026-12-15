@@ -515,66 +515,39 @@ impl Render for NodeEditorPanel {
                         select.into_any_element()
                     }
                     PropertyType::Array(_) => {
-                        // Render array items as comma-separated tags with an add field.
-                        let items: Vec<String> = value
-                            .and_then(|v| v.as_array())
-                            .map(|arr| {
-                                arr.iter()
-                                    .filter_map(|v| v.as_str().map(String::from))
-                                    .collect()
-                            })
-                            .unwrap_or_default();
                         let key = spec.key.clone();
-
                         let mut array_div = div()
                             .id(SharedString::from(format!("arr-{}", spec.key)))
                             .flex()
-                            .flex_row()
-                            .flex_wrap()
-                            .gap(px(4.0))
-                            .min_h(theme.metrics.control_height);
+                            .flex_col()
+                            .min_w_0()
+                            .gap(px(4.0));
 
-                        for (item_idx, item) in items.iter().enumerate() {
-                            let item_label: SharedString = item.clone().into();
+                        for (index, item) in tab.array_fields[&key].iter().enumerate() {
+                            let Some(item) = item else { continue };
                             let key_rm = key.clone();
+                            // Give Base the remaining width, never the intrinsic
+                            // width of the value. The remove target doesn't shrink.
                             array_div = array_div.child(
                                 div()
-                                    .id(SharedString::from(format!(
-                                        "arr-item-{}-{}",
-                                        spec.key, item_idx
-                                    )))
+                                    .debug_selector(|| format!("row-{}-{index}", spec.key))
                                     .flex()
-                                    .flex_row()
                                     .items_center()
-                                    .gap(px(2.0))
-                                    .px(px(6.0))
-                                    .h(px(22.0))
-                                    .bg(rgb(0x45475a))
-                                    .rounded(px(3.0))
-                                    .text_base()
-                                    .text_color(rgba(0xcdd6f4ff))
-                                    .child(item_label)
+                                    .gap(px(4.))
+                                    .child(div().flex_1().min_w_0().child(item.field.clone()))
                                     .child(
-                                        Button::new(format!("arr-rm-{}-{}", spec.key, item_idx))
+                                        Button::new(format!("arr-rm-{}-{index}", spec.key))
                                             .ghost()
                                             .xsmall()
                                             .icon(IconName::MinusCircle)
+                                            .accessibility_label(format!(
+                                                "Remove {} item {}",
+                                                spec.key,
+                                                index + 1
+                                            ))
                                             .tooltip("Remove this list item")
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                if let Some(tab_idx) = this.active_tab
-                                                    && let Some(t) = this.tabs.get_mut(tab_idx)
-                                                {
-                                                    if let Some(arr) = t
-                                                        .edited_values
-                                                        .get_mut(&key_rm)
-                                                        .and_then(|v| v.as_array_mut())
-                                                        && item_idx < arr.len()
-                                                    {
-                                                        arr.remove(item_idx);
-                                                    }
-                                                    t.recompute_dirty();
-                                                }
-                                                cx.notify();
+                                                this.remove_array_item(&key_rm, index, cx);
                                             })),
                                     ),
                             );
@@ -596,7 +569,7 @@ impl Render for NodeEditorPanel {
                                     .flex_row()
                                     .items_center()
                                     .gap(px(4.0))
-                                    .child(div().w(px(100.0)).child(add_entity.clone())),
+                                    .child(div().flex_1().min_w_0().child(add_entity.clone())),
                             );
                         } else {
                             let key_add = key.clone();
@@ -654,6 +627,8 @@ impl Render for NodeEditorPanel {
 
                 let field_div = div()
                     .id(SharedString::from(format!("field-{}", spec.key)))
+                    .debug_selector(|| format!("field-{}", spec.key))
+                    .flex_shrink_0()
                     .flex()
                     .flex_col()
                     .gap(px(2.0))

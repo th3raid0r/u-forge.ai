@@ -22,6 +22,44 @@ use crate::selection_model::SelectionModel;
 
 pub(crate) use field_spec::{EditableEdge, EditorTab};
 
+/// Keep each Base input with its subscription as rows move. Non-string
+/// entries have no input but still occupy their original JSON index.
+struct ArrayItem {
+    field: Entity<TextFieldView>,
+    _change: Subscription,
+}
+
+impl ArrayItem {
+    fn new(key: String, text: &str, cx: &mut Context<NodeEditorPanel>) -> Self {
+        let field = cx.new(|cx| {
+            let mut field = TextFieldView::new(false, "", cx);
+            field.set_content(text, cx);
+            field
+        });
+        let change = cx.subscribe(&field, move |panel, field, change: &TextChanged, cx| {
+            // A preceding row may have been removed since this input mounted.
+            if let Some(tab) = panel.active_tab.and_then(|i| panel.tabs.get_mut(i))
+                && let Some(items) = tab.array_fields.get(&key)
+                && let Some(index) = items
+                    .iter()
+                    .position(|row| row.as_ref().is_some_and(|row| row.field == field))
+                && let Some(value) = tab
+                    .edited_values
+                    .get_mut(&key)
+                    .and_then(|v| v.get_mut(index))
+            {
+                *value = serde_json::Value::String(change.0.clone());
+                tab.recompute_dirty();
+                cx.notify();
+            }
+        });
+        Self {
+            field,
+            _change: change,
+        }
+    }
+}
+
 pub(crate) struct CloseDirtyTabRequested(pub usize);
 impl gpui::EventEmitter<CloseDirtyTabRequested> for NodeEditorPanel {}
 
@@ -235,6 +273,16 @@ impl NodeEditorPanel {
         let field_entities = &mut new_tab.field_entities;
         for spec in &specs {
             match &spec.field_kind {
+                PropertyType::Array(_) => {
+                    let items = edited_values
+                        .get(&spec.key)
+                        .and_then(|value| value.as_array())
+                        .into_iter()
+                        .flatten()
+                        .map(|v| v.as_str().map(|s| ArrayItem::new(spec.key.clone(), s, cx)))
+                        .collect();
+                    new_tab.array_fields.insert(spec.key.clone(), items);
+                }
                 PropertyType::Text
                 | PropertyType::String
                 | PropertyType::Number
@@ -500,7 +548,24 @@ impl NodeEditorPanel {
         self.tabs.iter().any(|t| t.dirty)
     }
 
-    // ── Array inline add ──────────────────────────────────────────────────
+    // ── Array editing ─────────────────────────────────────────────────────
+
+    fn remove_array_item(&mut self, key: &str, index: usize, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_tab.and_then(|i| self.tabs.get_mut(i))
+            && let Some(items) = tab.array_fields.get_mut(key)
+            && let Some(values) = tab
+                .edited_values
+                .get_mut(key)
+                .and_then(|v| v.as_array_mut())
+            && index < values.len()
+            && index < items.len()
+        {
+            items.remove(index);
+            values.remove(index);
+            tab.recompute_dirty();
+            cx.notify();
+        }
+    }
 
     /// Commit the inline array-add text field: push its content into the array
     /// and close the inline editor.
@@ -513,9 +578,13 @@ impl NodeEditorPanel {
             {
                 let arr = tab
                     .edited_values
-                    .entry(key)
+                    .entry(key.clone())
                     .or_insert_with(|| serde_json::Value::Array(Vec::new()));
                 if let Some(a) = arr.as_array_mut() {
+                    tab.array_fields
+                        .entry(key.clone())
+                        .or_default()
+                        .push(Some(ArrayItem::new(key, &text, cx)));
                     a.push(serde_json::Value::String(text));
                 }
                 tab.recompute_dirty();
