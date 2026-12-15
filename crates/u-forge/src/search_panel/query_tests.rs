@@ -110,6 +110,65 @@ fn words_search_returns_a_local_object_without_managed_demand(cx: &mut gpui::Tes
 }
 
 #[gpui::test]
+fn result_hover_and_copy_do_not_select_but_left_press_focuses_and_selects(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (_dir, panel, cx) = search_window(cx);
+    let id = ObjectId::new_v4();
+    let chunk = u_forge_core::ChunkId::new_v4();
+    let name = "The Mayor of Seldon Vault and its surrounding lands";
+    let content = "Seldon Vault\nSecond line";
+    cx.simulate_accessibility_activation();
+    panel.update(cx, |panel, cx| {
+        panel.results.push(SearchResult {
+            name: name.into(),
+            node_id: id,
+            object_type: "Character".into(),
+            evidence: Some(SearchEvidence::new(id, chunk, content, "Vault")),
+        });
+        panel.results_list.reset(1);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let row = control(cx, name);
+    assert_eq!(row.role(), Some(gpui::Role::ListItem));
+    assert_eq!(row.selected(), Some(false));
+    let point = row.bounds().center();
+    cx.simulate_mouse_move(point, None, Default::default());
+    cx.run_until_parked();
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let tree: serde_json::Value =
+            serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+        assert!(
+            tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .any(|n| n["aria"]["role"] == "Tooltip")
+        );
+    });
+    cx.simulate_mouse_down(point, MouseButton::Right, Default::default());
+    cx.simulate_mouse_up(point, MouseButton::Right, Default::default());
+    assert_eq!(
+        cx.read_from_clipboard().unwrap().text().unwrap(),
+        format!("Node: {id}\nChunk: {chunk}\n{content}")
+    );
+    assert!(panel.read_with(cx, |p, cx| p.selection.read(cx).selected_node_id.is_none()));
+    cx.simulate_click(point, Default::default());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let p = panel.read(cx);
+        assert!(p.focus.is_focused(window));
+        assert_eq!(p.selection.read(cx).selected_node_id, Some(id));
+    });
+    assert_eq!(control(cx, name).selected(), Some(true));
+}
+
+#[gpui::test]
 fn mode_and_search_activation_use_native_focus_and_clicks(cx: &mut gpui::TestAppContext) {
     let (_dir, panel, cx) = search_window(cx);
     let mode = |cx: &mut gpui::VisualTestContext| panel.read_with(cx, |panel, _| panel.mode);
