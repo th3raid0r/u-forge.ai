@@ -403,6 +403,51 @@ fn saver_uses_confirmed_cpu_when_npu_weights_or_backend_are_missing_and_refuses_
     assert_eq!(plan.standard.unwrap_err(), Skip::NoProfile);
 }
 
+#[tokio::test]
+async fn direct_hq_build_rejects_shared_mismatch_before_contacting_server() {
+    use crate::lemonade::{LemonadeConnection, serving_admission::SHARED_OWNER_TEST};
+
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    let (mut catalog, mut config) = fixture();
+    catalog.max_models.insert("embedding".into(), 2);
+    config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Cpu;
+    let selector = ModelSelector::new(&catalog, &config.models, &config.embedding);
+    assert_eq!(selector.hq_candidate(&config).unwrap().model_id, "hq");
+    let mut pair = config.backend_profiles();
+    pair.logical.high_quality = Some(
+        catalog
+            .logical_id_for(Capability::Embedding, "standard")
+            .unwrap(),
+    );
+    let projected = pair.project(&config);
+    assert_eq!(
+        selector.hq_candidate(&projected).unwrap_err(),
+        Skip::NoProfile
+    );
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let connection = LemonadeConnection::with_credentials(
+        &format!("http://{}/v1", listener.local_addr().unwrap()),
+        LemonadeOwnership::Embedded,
+        None,
+        None,
+        Default::default(),
+    )
+    .unwrap();
+    let queue = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        crate::build_hq_embed_queue_with_connection(&catalog, &projected, connection.into()),
+    )
+    .await
+    .unwrap();
+    assert!(queue.is_none());
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
 #[test]
 fn logical_lanes_filter_before_dedup_and_never_grant_a_saver_exception() {
     let tmp = tempfile::tempdir().unwrap();

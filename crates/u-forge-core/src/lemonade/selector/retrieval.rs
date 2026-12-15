@@ -340,7 +340,12 @@ impl ModelSelector<'_> {
 
     /// Queue activation must apply the same policy before device deduplication.
     pub(crate) fn hq_candidate(&self, config: &AppConfig) -> Result<SelectedModel, Skip> {
-        self.embedding_candidate(config, EmbeddingTarget::HighQuality, None, None)
+        self.embedding_candidate(
+            config,
+            EmbeddingTarget::HighQuality,
+            None,
+            config.logical_high_quality.as_ref(),
+        )
     }
 
     fn embedding_candidate(
