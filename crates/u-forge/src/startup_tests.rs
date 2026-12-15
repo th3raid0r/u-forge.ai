@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use gpui::TestAppContext;
+use gpui::{AppContext, TestAppContext};
 use parking_lot::Mutex;
 use tempfile::TempDir;
 use u_forge_core::{
@@ -765,7 +765,8 @@ fn configured_start_measures_metadata_before_activation(cx: &mut TestAppContext)
     let schema_dir = config.data.schema_dir.clone();
     let connection = server.connection();
     let test_timeline = timeline.clone();
-    let (view, cx) = cx.add_window_view(move |_, cx| {
+    // A configured backend can still open world setup for the default schema.
+    let view = cx.new(move |cx| {
         AppView::new_profiled(
             prepared.snapshot,
             prepared.graph,
@@ -779,6 +780,8 @@ fn configured_start_measures_metadata_before_activation(cx: &mut TestAppContext)
             cx,
         )
     });
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui::component::Root::new(view.clone(), window, cx));
     cx.run_until_parked();
 
     assert_eq!(
