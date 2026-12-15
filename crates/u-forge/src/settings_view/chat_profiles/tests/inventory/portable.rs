@@ -12,9 +12,161 @@ fn models() -> serde_json::Value {
         {"id":"Rank","recipe":"llamacpp","labels":["reranking"],"checkpoint":"rank","downloaded":false}
     ]})
 }
+fn loom_server() -> FakeLemonade {
+    let server = cpu_gpu_server();
+    server.respond(
+        "/v1/system-info",
+        Some(json!({
+            "devices":{"cpu":{"available":true},"amd_gpu":[{"available":true,"family":"gfx1151"}]},
+            "recipes":{
+                "llamacpp":{"backends":{"cpu":{"state":"installed","devices":["cpu"]}}},
+                "loom":{"backends":{"hrx":{"state":"installed","devices":["amd_gpu"]}}}
+            }
+        })),
+    );
+    server
+}
+
 fn profile(path: &std::path::Path) {
     std::fs::write(path,"[lemonade]\nhardware_profile_initialized=true\n[chat]\nrouting_preference='performance'\nrerank=false\n[embedding.standard]\nnpu_enabled=false\nllamacpp_device='disabled'\n[models]\nllm_model_preferences=['A']\n").unwrap();
 }
+#[gpui::test]
+fn portable_inventory_keeps_columns_aligned_and_file_actions_separate(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    profile(&path);
+    let before = std::fs::read(&path).unwrap();
+    let server = loom_server();
+    let mut catalog = models();
+    macro_rules! long {
+        () => {
+            "Zebra-Worldbuilding-Large-Chat-128k-Extended-Context-Instruction-Finetune-GGUF-Q4_K_M"
+        };
+    }
+    catalog["data"].as_array_mut().unwrap().push(json!({
+        "id":long!(),"recipe":"llamacpp","labels":["chat"],"checkpoint":"long","downloaded":false
+    }));
+    server.respond("/v1/models", Some(catalog));
+    let (_app, settings, cx) = open_portable(cx, server.management_connection(), &path);
+    for width in [1024., 1440.] {
+        cx.simulate_resize(size(px(width), px(740.)));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let list = expose(cx, "chat-inventory");
+        let planned = settings.read_with(cx, |s, _| {
+            s.chooser
+                .profiles
+                .configured_target()
+                .unwrap()
+                .model
+                .clone()
+        });
+        let mut bounds = |id: &'static str| {
+            cx.debug_bounds(id)
+                .unwrap_or_else(|| panic!("missing {id}"))
+        };
+        let short = bounds("base-Chat-registration:A");
+        let cached = bounds("artifact-Chat-registration:A-A");
+        for (model, pin) in [
+            ("model-cell-Chat-gemma-4-E4B-it", "base-Chat-gemma-4-E4B-it"),
+            ("model-cell-Chat-registration:A", "base-Chat-registration:A"),
+            (
+                concat!("model-cell-Chat-registration:", long!()),
+                concat!("base-Chat-registration:", long!()),
+            ),
+        ] {
+            let model = bounds(model);
+            let pin = bounds(pin);
+            assert!(
+                model.left() >= list.left() && model.size.width > px(90.),
+                "{model:?} in {list:?}"
+            );
+            assert!(model.right() <= pin.left() && pin.right() <= cached.left());
+            assert_eq!(pin.left(), short.left());
+            assert!((pin.center().y - model.center().y).abs() < px(1.));
+        }
+        let gguf = bounds("artifact-Chat-gemma-4-E4B-it-Gemma-4-E4B-it-GGUF");
+        let loom = bounds("artifact-Chat-gemma-4-E4B-it-gemma-4-E4B-it-Loom");
+        assert!(gguf.bottom() <= loom.top() || loom.bottom() <= gguf.top());
+        let pin = bounds("base-Chat-gemma-4-E4B-it");
+        let checkbox = bounds("favorite-Chat-gemma-4-E4B-it");
+        assert!(
+            checkbox.right() <= pin.left()
+                && checkbox.top() < pin.bottom()
+                && checkbox.bottom() > pin.top()
+        );
+        let (primary, other) = match planned.as_str() {
+            GGUF => (gguf, loom),
+            "gemma-4-E4B-it-Loom" => (loom, gguf),
+            unexpected => panic!("unexpected fixture plan {unexpected}"),
+        };
+        assert!((primary.center().y - pin.center().y).abs() < px(1.));
+        assert!(other.top() >= primary.bottom());
+        for file in [
+            gguf,
+            loom,
+            bounds(concat!(
+                "artifact-Chat-registration:",
+                long!(),
+                "-",
+                long!()
+            )),
+        ] {
+            assert!((file.center().x - cached.center().x).abs() < px(1.));
+            assert!(file.right() <= list.right() && file.left() >= short.right());
+        }
+        press(cx, "artifact-Chat-gemma-4-E4B-it-Gemma-4-E4B-it-GGUF");
+        assert!(!settings.read_with(cx, |s, _| s.is_dirty()));
+    }
+    press(cx, "favorite-Chat-gemma-4-E4B-it");
+    settings.read_with(cx, |s, _| {
+        assert!(s.draft.chat.logical_model.is_none());
+        assert_eq!(s.draft.logical_lineup[0].as_str(), BASE);
+    });
+    assert!(server.pulls().is_empty());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[gpui::test]
+fn portable_full_lineup_allows_removal_without_unpinning(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    profile(&path);
+    let config = AppConfig::load(&path).unwrap();
+    let mut pair = config.backend_profiles();
+    pair.logical = serde_json::from_value(json!({
+        "chat": BASE,
+        "lineup": [BASE, "registration:B", "registration:C", "registration:D", "registration:E", "registration:F"]
+    })).unwrap();
+    config.persist_backend_profiles(&pair).unwrap();
+    let before = std::fs::read_to_string(&path).unwrap();
+    let server = cpu_gpu_server();
+    server.respond("/v1/models", Some(models()));
+    let (_app, settings, cx) = open_portable(cx, server.management_connection(), &path);
+    let logical = |cx: &mut VisualTestContext| {
+        settings.read_with(cx, |s, _| s.draft.backend_profiles().logical)
+    };
+    let original = logical(cx);
+    assert_eq!(
+        original.lineup.len(),
+        u_forge_core::config::ChatLineup::LIMIT
+    );
+    press(cx, "favorite-Chat-registration:A");
+    assert_eq!(logical(cx), original);
+    press(cx, "favorite-Chat-gemma-4-E4B-it");
+    assert_eq!(logical(cx).lineup, original.lineup[1..]);
+    press(cx, "favorite-Chat-registration:A");
+    let replaced = logical(cx);
+    assert_eq!(replaced.lineup.len(), original.lineup.len());
+    assert_eq!(replaced.lineup.last().unwrap().as_str(), "registration:A");
+    assert_eq!(replaced.chat.unwrap().as_str(), BASE);
+    press(cx, "base-Chat-auto");
+    assert!(logical(cx).chat.is_none());
+    assert_eq!(logical(cx).lineup, replaced.lineup);
+    assert!(server.pulls().is_empty());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+}
+
 #[gpui::test]
 fn portable_keyboard_selects_without_cache_and_draws_accessibility_tree(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -23,12 +175,12 @@ fn portable_keyboard_selects_without_cache_and_draws_accessibility_tree(cx: &mut
     let server = cpu_gpu_server();
     server.respond("/v1/models", Some(models()));
     let (_app, settings, cx) = open_portable(cx, server.management_connection(), &path);
-    expose(cx, "base-Chat-gemma-4-E4B-it");
+    expose(cx, "favorite-Chat-gemma-4-E4B-it");
     let focused = |cx: &mut VisualTestContext| {
         cx.update(|w, _| {
-            gpui::base::test_support::snapshots(w)
-                .iter()
-                .any(|el| el.label() == Some("Chat: gemma-4-E4B-it") && el.focused() == Some(true))
+            gpui::base::test_support::snapshots(w).iter().any(|el| {
+                el.label() == Some("Assistant lineup: gemma-4-E4B-it") && el.focused() == Some(true)
+            })
         })
     };
     for _ in 0..100 {
@@ -53,8 +205,8 @@ fn portable_keyboard_selects_without_cache_and_draws_accessibility_tree(cx: &mut
     cx.simulate_event(gpui::KeyUpEvent { keystroke });
     cx.run_until_parked();
     settings.read_with(cx, |s, _| {
-        assert_eq!(s.draft.chat.logical_model.as_ref().unwrap().as_str(), BASE);
-        assert!(s.draft.logical_lineup.is_empty());
+        assert!(s.draft.chat.logical_model.is_none());
+        assert_eq!(s.draft.logical_lineup[0].as_str(), BASE);
     });
     cx.simulate_accessibility_activation();
     cx.update(|w, cx| w.draw(cx).clear(cx));
@@ -63,13 +215,15 @@ fn portable_keyboard_selects_without_cache_and_draws_accessibility_tree(cx: &mut
         let selected = nodes
             .iter()
             .filter(|el| {
-                el.role() == Some(gpui::Role::RadioButton)
-                    && el.label().is_some_and(|label| label.starts_with("Chat: "))
+                el.role() == Some(gpui::Role::CheckBox)
+                    && el
+                        .label()
+                        .is_some_and(|label| label.starts_with("Assistant lineup: "))
                     && el.checked() == Some(true)
             })
             .map(|el| el.label().unwrap())
             .collect::<Vec<_>>();
-        assert_eq!(selected, ["Chat: gemma-4-E4B-it"]);
+        assert_eq!(selected, ["Assistant lineup: gemma-4-E4B-it"]);
     });
     assert!(server.pulls().is_empty());
     assert_eq!(server.request_count("/v1/install"), 0);
@@ -94,12 +248,12 @@ fn portable_picker_lineup_refresh_discard_and_restart(cx: &mut TestAppContext) {
         let labels = cx.update(|window, _| {
             gpui::base::test_support::snapshots(window)
                 .into_iter()
-                .filter(|node| node.label() == Some("Chat: gemma-4-E4B-it"))
+                .filter(|node| node.label() == Some("Assistant lineup: gemma-4-E4B-it"))
                 .collect::<Vec<_>>()
         });
         assert_eq!(labels.len(), 1);
-        assert_eq!(labels[0].role(), Some(gpui::Role::RadioButton));
-        assert_eq!(labels[0].checked(), Some(true));
+        assert_eq!(labels[0].role(), Some(gpui::Role::CheckBox));
+        assert_eq!(labels[0].checked(), Some(false));
         press(cx, "favorite-Chat-registration:A");
         press(cx, "favorite-Chat-gemma-4-E4B-it");
         press(cx, "favorite-Up-1");
@@ -131,6 +285,21 @@ fn portable_picker_lineup_refresh_discard_and_restart(cx: &mut TestAppContext) {
             "base-HighQualityEmbedding-registration:Qwen3-Embedding-8B-GGUF",
         );
         press(cx, "base-Reranking-registration:Rank");
+        cx.update(|window, _| {
+            let nodes = gpui::base::test_support::snapshots(window);
+            for role in ["StandardEmbedding", "HighQualityEmbedding", "Reranking"] {
+                let checked: Vec<_> = nodes
+                    .iter()
+                    .filter(|node| {
+                        node.role() == Some(gpui::Role::RadioButton)
+                            && node.label().is_some_and(|s| s.starts_with(role))
+                            && node.checked() == Some(true)
+                    })
+                    .collect();
+                assert_eq!(checked.len(), 1, "{role}");
+                assert_ne!(checked[0].label(), Some(format!("{role}: Auto").as_str()));
+            }
+        });
         click(cx, "settings-save");
         assert_eq!(route(cx), "GPU · A");
         let saved = AppConfig::load(&path).unwrap();
@@ -343,21 +512,25 @@ fn portable_cache_rechecks_artifact_without_editing_a_legacy_draft(cx: &mut Test
     let path = dir.path().join("u-forge.toml");
     let before = "[lemonade]\nhardware_profile_initialized=true\n[chat]\nrouting_preference='performance'\npreferred_device='cpu'\n[chat.cpu]\nmodel='A'\n[chat.npu]\nmodel='dormant'\n";
     std::fs::write(&path, before).unwrap();
-    let server = cpu_gpu_server();
-    server.respond(
-        "/v1/system-info",
-        Some(json!({
-            "devices":{"cpu":{"available":true},"amd_gpu":[{"available":true,"family":"gfx1151"}]},
-            "recipes":{
-                "llamacpp":{"backends":{"cpu":{"state":"installed","devices":["cpu"]}}},
-                "loom":{"backends":{"hrx":{"state":"installed","devices":["amd_gpu"]}}}
-            }
-        })),
-    );
+    let server = loom_server();
     server.respond("/v1/models", Some(models()));
     let (_app, settings, cx) = open_portable(cx, server.management_connection(), &path);
     let artifact = "artifact-Chat-gemma-4-E4B-it-gemma-4-E4B-it-Loom";
+    let expect_action = |cx: &mut VisualTestContext, action: &str| {
+        cx.update(|w, _| {
+            let label = format!("{action} · gemma-4-E4B-it-Loom");
+            assert!(
+                gpui::base::test_support::snapshots(w)
+                    .iter()
+                    .any(|node| node.label() == Some(label.as_str())),
+                "missing {label}"
+            );
+        });
+    };
+    expose(cx, artifact);
+    expect_action(cx, "Download");
     press(cx, artifact);
+    expect_action(cx, "Confirm");
     let mut replacement = models();
     replacement["data"][1]["checkpoints"] =
         json!({"main":"loom-fun/unsloth-gemma-4-E4B-it-loom","projector":"new"});
@@ -369,6 +542,7 @@ fn portable_cache_rechecks_artifact_without_editing_a_legacy_draft(cx: &mut Test
     press(cx, artifact);
     press(cx, artifact);
     assert_eq!(server.pulls(), ["gemma-4-E4B-it-Loom"]);
+    expect_action(cx, "Downloaded");
     assert!(!settings.read_with(cx, |s, _| s.is_dirty()));
     press(cx, "base-Chat-gemma-4-E4B-it");
     settings.read_with(cx, |s, _| {

@@ -18,6 +18,21 @@ its logical ID. This does **not** release an exact pin, device constraint, or
 artifact consent. Keep those separately. Ordering by ID is deterministic, not a
 preference. Reproject after discovery rather than retaining a candidate index.
 
+## Settings inventory contract
+
+Chat checkboxes edit the ordered Assistant lineup. They never set or clear a
+pin. **Set default** pins one logical model independently of membership; **Use
+Auto** releases that logical pin without removing favorites or legacy constraints.
+Embedding and reranking each use single-choice controls. None of these clicks
+download weights. Keep the columns independent of
+name length and artifact count. Show download state in a separate column;
+when a model has multiple implementations, list the exact registration beside
+each file action. A downloaded registration is not a promise that the active
+policy can run it. In particular, never pick the first catalog entry as a
+preferred download. File actions must not edit the draft, change the lineup,
+or Save. Confirmation and revalidation apply to the captured artifact, not
+the logical group.
+
 ## Portable backend drafts
 
 Desktop startup, Settings and the
