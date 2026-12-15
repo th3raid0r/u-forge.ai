@@ -1,3 +1,9 @@
+use gpui::component::{
+    Disableable, Selectable, Sizable,
+    button::{Button, ButtonVariants},
+    tab::{Tab, TabBar},
+    tooltip::Tooltip,
+};
 use gpui::{
     Anchor, Context, Focusable, MouseButton, MouseDownEvent, Render, SharedString, Window,
     anchored, canvas, deferred, div, prelude::*, px, relative, rgb, rgba,
@@ -8,7 +14,7 @@ use crate::actions::{
     descriptor,
 };
 use crate::editable::{TextFieldView, TextSubmit};
-use crate::ui::components::{ContextMenu, IconButton, LabelTone, MenuItem, Tooltip};
+use crate::ui::components::{ContextMenu, LabelTone, MenuItem};
 use crate::ui::icons::{Icon, IconName, IconSize};
 use crate::ui::theme::UiTheme;
 
@@ -25,7 +31,7 @@ impl Render for NodeEditorPanel {
         let theme = *UiTheme::get(cx);
         let panel_focused = self.focus.contains_focused(window, cx);
         let detail_tab_height = f32::from(theme.metrics.panel_header_height);
-        let subtab_bar_height = f32::from(theme.metrics.control_height_small);
+        let subtab_bar_height = f32::from(theme.metrics.control_height);
         let page_nav_height = f32::from(theme.metrics.control_height);
         let tab_context_menu = self.tab_context_menu.clone();
         // Measure panel size each frame so column layout adapts to window resizes.
@@ -165,7 +171,10 @@ impl Render for NodeEditorPanel {
                 } else {
                     rgb(0x181825)
                 })
-                .tooltip(Tooltip::text(tab_tooltip))
+                .tooltip({
+                    let text = tab_tooltip;
+                    move |window, cx| Tooltip::new(text.clone()).build(window, cx)
+                })
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -188,14 +197,14 @@ impl Render for NodeEditorPanel {
             // Pinned and preview tabs use distinct glyphs. The tooltip explains
             // the replacement behavior without spending tab width on labels.
             let pin_panel = cx.weak_entity();
-            let pin_btn = IconButton::new(
-                ("tab-pin", i),
-                if is_pinned {
-                    IconName::TabPinFilled
+            let pin_btn = Button::new(("tab-pin", i))
+                .ghost()
+                .icon(if is_pinned {
+                    gpui::assets::IconName::PinOff
                 } else {
-                    IconName::TabPinOutline
-                },
-                if is_pinned {
+                    gpui::assets::IconName::Pin
+                })
+                .tooltip(if is_pinned {
                     if is_dirty {
                         "Kept open while it has unsaved changes"
                     } else {
@@ -203,61 +212,53 @@ impl Render for NodeEditorPanel {
                     }
                 } else {
                     "Preview tab — click to keep it open"
-                },
-            )
-            .disabled(is_dirty)
-            .selected(is_pinned)
-            .on_click(move |_, _, cx| {
-                cx.stop_propagation();
-                pin_panel
-                    .update(cx, |this, cx| {
-                        if let Some(tab) = this.tabs.get_mut(i) {
-                            tab.pinned = !tab.pinned;
-                        }
-                        cx.notify();
-                    })
-                    .ok();
-            });
+                })
+                .disabled(is_dirty)
+                .selected(is_pinned)
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    pin_panel
+                        .update(cx, |this, cx| {
+                            if let Some(tab) = this.tabs.get_mut(i) {
+                                tab.pinned = !tab.pinned;
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                });
 
             // Tab name — click to activate
-            let name_el = div()
-                .id(("tab-name", i))
-                .cursor_pointer()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
-                        this.activate_tab(i, cx);
-                    }),
-                )
-                .max_w(px(180.0))
-                .truncate()
-                .child(tab_name);
+            let name_el = Button::new(("tab-name", i))
+                .ghost()
+                .selected(is_active)
+                .label(tab_name)
+                .max_w(px(180.))
+                .on_click(cx.listener(move |this, _, _, cx| this.activate_tab(i, cx)));
 
             // Close button
             let close_panel = cx.weak_entity();
-            let close_btn = IconButton::new(
-                ("tab-close", i),
-                IconName::TabClose,
-                if is_dirty {
+            let close_btn = Button::new(("tab-close", i))
+                .ghost()
+                .icon(gpui::assets::IconName::X)
+                .tooltip(if is_dirty {
                     "Close tab — unsaved changes will require confirmation".to_string()
                 } else {
                     descriptor(ActionId::DetailsCloseTab).display_tooltip()
-                },
-            )
-            .on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                close_panel
-                    .update(cx, |this, cx| {
-                        if is_dirty {
-                            cx.emit(CloseDirtyTabRequested(i));
-                        } else {
-                            this.close_tab(i, cx);
-                            cx.notify();
-                        }
-                        this.focus.focus(window, cx);
-                    })
-                    .ok();
-            });
+                })
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    close_panel
+                        .update(cx, |this, cx| {
+                            if is_dirty {
+                                cx.emit(CloseDirtyTabRequested(i));
+                            } else {
+                                this.close_tab(i, cx);
+                                cx.notify();
+                            }
+                            this.focus.focus(window, cx);
+                        })
+                        .ok();
+                });
 
             tab_el = tab_el.child(pin_btn).child(name_el);
 
@@ -279,24 +280,26 @@ impl Render for NodeEditorPanel {
         }
         let dirty = self.has_dirty_tabs();
         let active_dirty = self.tabs.get(active_idx).is_some_and(|tab| tab.dirty);
+        let active_target = self.focus.clone();
         let save_active_descriptor = descriptor(ActionId::SaveActiveItem);
-        let save_active = IconButton::new(
-            "details-save-active",
-            IconName::FloppyDisc,
-            save_active_descriptor.display_tooltip(),
-        )
-        .disabled(!active_dirty)
-        .color(rgba(0xa6e3a1ff))
-        .boxed_action(save_active_descriptor.action());
+        let save_active = Button::new("details-save-active")
+            .ghost()
+            .icon(gpui::assets::IconName::Save)
+            .tooltip(save_active_descriptor.display_tooltip())
+            .disabled(!active_dirty)
+            .on_click(move |_, window, cx| {
+                active_target.dispatch_action(save_active_descriptor.action().as_ref(), window, cx)
+            });
+        let all_target = self.focus.clone();
         let save_all_descriptor = descriptor(ActionId::SaveAllItems);
-        let save_all = IconButton::new(
-            "details-save-all",
-            IconName::SaveAll,
-            save_all_descriptor.display_tooltip(),
-        )
-        .disabled(!dirty)
-        .color(rgba(0xa6e3a1ff))
-        .boxed_action(save_all_descriptor.action());
+        let save_all = Button::new("details-save-all")
+            .ghost()
+            .icon(gpui::assets::IconName::SaveAll)
+            .tooltip(save_all_descriptor.display_tooltip())
+            .disabled(!dirty)
+            .on_click(move |_, window, cx| {
+                all_target.dispatch_action(save_all_descriptor.action().as_ref(), window, cx)
+            });
         tab_bar = tab_bar.child(tab_strip);
         tab_bar = tab_bar.child(save_active);
         tab_bar = tab_bar.child(save_all);
@@ -317,7 +320,10 @@ impl Render for NodeEditorPanel {
                 .px(px(8.0))
                 .text_color(theme.colors.danger)
                 .truncate()
-                .tooltip(Tooltip::text(message.clone()))
+                .tooltip({
+                    let text = message.clone();
+                    move |window, cx| Tooltip::new(text.clone()).build(window, cx)
+                })
                 .child(message);
             (outer.child(warning), detail_tab_height + subtab_bar_height)
         } else {
@@ -327,89 +333,29 @@ impl Render for NodeEditorPanel {
         let active_subtab = tab.active_subtab;
 
         // ── Sub-tab bar (Properties / Edges) ─────────────────────────────────
-        let subtab_bar = {
-            let props_active = active_subtab == SubTab::Properties;
-            let edges_active = active_subtab == SubTab::Edges;
-
-            let props_btn = div()
-                .id("subtab-properties")
-                .debug_selector(|| "subtab-properties".into())
-                .flex()
-                .items_center()
-                .px(px(10.0))
-                .h_full()
-                .text_base()
-                .cursor_pointer()
-                .text_color(if props_active {
-                    rgba(0xcdd6f4ff)
-                } else {
-                    rgba(0x6c7086ff)
-                })
-                .border_b_2()
-                .border_color(if props_active {
-                    rgb(0x89b4fa)
-                } else {
-                    rgb(0x00000000)
-                })
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
-                        if let Some(idx) = this.active_tab
-                            && let Some(t) = this.tabs.get_mut(idx)
-                        {
-                            t.active_subtab = SubTab::Properties;
-                        }
+        let subtab_bar = div().flex_none().min_h(theme.metrics.control_height).child(
+            TabBar::new("subtab-bar")
+                .selected_index(usize::from(active_subtab == SubTab::Edges))
+                .children(
+                    ["Properties", "Relationships"]
+                        .map(|name| Tab::new().label(name).aria_label(name)),
+                )
+                .on_click(cx.listener(|this, index: &usize, _, cx| {
+                    if let Some(i) = this.active_tab
+                        && let Some(tab) = this.tabs.get_mut(i)
+                    {
+                        tab.active_subtab = if *index == 0 {
+                            SubTab::Properties
+                        } else {
+                            SubTab::Edges
+                        };
+                    }
+                    if *index == 0 {
                         this.edge_node_dropdown = None;
-                        cx.notify();
-                    }),
-                )
-                .child("Properties");
-
-            let edges_btn = div()
-                .id("subtab-edges")
-                .debug_selector(|| "subtab-edges".into())
-                .flex()
-                .items_center()
-                .px(px(10.0))
-                .h_full()
-                .text_base()
-                .cursor_pointer()
-                .text_color(if edges_active {
-                    rgba(0xcdd6f4ff)
-                } else {
-                    rgba(0x6c7086ff)
-                })
-                .border_b_2()
-                .border_color(if edges_active {
-                    rgb(0x89b4fa)
-                } else {
-                    rgb(0x00000000)
-                })
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
-                        if let Some(idx) = this.active_tab
-                            && let Some(t) = this.tabs.get_mut(idx)
-                        {
-                            t.active_subtab = SubTab::Edges;
-                        }
-                        cx.notify();
-                    }),
-                )
-                .child("Relationships");
-
-            div()
-                .id("subtab-bar")
-                .flex()
-                .flex_row()
-                .flex_none()
-                .h(theme.metrics.control_height_small)
-                .bg(rgb(0x181825))
-                .border_b_1()
-                .border_color(rgb(0x313244))
-                .child(props_btn)
-                .child(edges_btn)
-        };
+                    }
+                    cx.notify();
+                })),
+        );
 
         // Compute column/page layout using measured panel dimensions.
         let panel_w = f32::from(self.panel_size.width);
@@ -483,10 +429,8 @@ impl Render for NodeEditorPanel {
                     spec.label.clone()
                 };
 
-                let label = div()
-                    .text_base()
-                    .text_color(rgba(0xa6adc8ff))
-                    .child(label_text);
+                let label = gpui::component::label::Label::new(label_text)
+                    .text_color(theme.colors.text_muted);
 
                 // Widget
                 let widget: gpui::AnyElement = match &spec.field_kind {
@@ -708,42 +652,27 @@ impl Render for NodeEditorPanel {
                                     .text_color(rgba(0xcdd6f4ff))
                                     .child(item_label)
                                     .child(
-                                        div()
-                                            .id(SharedString::from(format!(
-                                                "arr-rm-{}-{}",
-                                                spec.key, item_idx
-                                            )))
-                                            .text_base()
-                                            .text_color(rgba(0xf38ba8ff))
-                                            .cursor_pointer()
-                                            .tooltip(Tooltip::text("Remove this list item"))
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(
-                                                    move |this, _: &MouseDownEvent, _window, cx| {
-                                                        if let Some(tab_idx) = this.active_tab
-                                                            && let Some(t) =
-                                                                this.tabs.get_mut(tab_idx)
-                                                        {
-                                                            if let Some(arr) = t
-                                                                .edited_values
-                                                                .get_mut(&key_rm)
-                                                                .and_then(|v| v.as_array_mut())
-                                                                && item_idx < arr.len()
-                                                            {
-                                                                arr.remove(item_idx);
-                                                            }
-                                                            t.recompute_dirty();
-                                                        }
-                                                        cx.notify();
-                                                    },
-                                                ),
-                                            )
-                                            .child(Icon::new(
-                                                IconName::MinusCircle,
-                                                IconSize::Small,
-                                                rgba(0xf38ba8ff),
-                                            )),
+                                        Button::new(format!("arr-rm-{}-{}", spec.key, item_idx))
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(gpui::assets::IconName::CircleMinus)
+                                            .tooltip("Remove this list item")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if let Some(tab_idx) = this.active_tab
+                                                    && let Some(t) = this.tabs.get_mut(tab_idx)
+                                                {
+                                                    if let Some(arr) = t
+                                                        .edited_values
+                                                        .get_mut(&key_rm)
+                                                        .and_then(|v| v.as_array_mut())
+                                                        && item_idx < arr.len()
+                                                    {
+                                                        arr.remove(item_idx);
+                                                    }
+                                                    t.recompute_dirty();
+                                                }
+                                                cx.notify();
+                                            })),
                                     ),
                             );
                         }
@@ -769,46 +698,26 @@ impl Render for NodeEditorPanel {
                         } else {
                             let key_add = key.clone();
                             array_div = array_div.child(
-                                div()
-                                    .id(SharedString::from(format!("arr-add-{}", spec.key)))
-                                    .debug_selector(|| format!("arr-add-{}", spec.key))
-                                    .flex()
-                                    .items_center()
-                                    .px(px(6.0))
-                                    .h(px(22.0))
-                                    .bg(rgba(0x89b4fa33))
-                                    .rounded(px(3.0))
-                                    .text_base()
-                                    .text_color(rgb(0x89b4fa))
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                                            // Create an inline text field for adding a new item.
-                                            let k = key_add.clone();
-                                            let entity = cx.new(|cx| {
-                                                TextFieldView::new(false, "new item", cx)
-                                            });
-                                            window.prevent_default();
-                                            entity.read(cx).focus_handle(cx).focus(window, cx);
-                                            // Subscribe: on Enter, commit the value.
-                                            let sub = cx.subscribe(&entity, {
-                                                move |this: &mut Self,
-                                                          _tf,
-                                                          _event: &TextSubmit,
-                                                          cx| {
-                                                        this.commit_array_add(cx);
-                                                    }
-                                            });
-                                            this.array_add_field = Some((k, entity, sub));
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .child(Icon::new(
-                                        IconName::Plus,
-                                        IconSize::Small,
-                                        rgba(0x89b4faff),
-                                    )),
+                                Button::new(format!("arr-add-{}", spec.key))
+                                    .xsmall()
+                                    .icon(gpui::assets::IconName::Plus)
+                                    .tooltip(format!("Add to {}", spec.key))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        // Create an inline text field for adding a new item.
+                                        let k = key_add.clone();
+                                        let entity =
+                                            cx.new(|cx| TextFieldView::new(false, "new item", cx));
+                                        window.prevent_default();
+                                        entity.read(cx).focus_handle(cx).focus(window, cx);
+                                        // Subscribe: on Enter, commit the value.
+                                        let sub = cx.subscribe(&entity, {
+                                            move |this: &mut Self, _tf, _event: &TextSubmit, cx| {
+                                                this.commit_array_add(cx);
+                                            }
+                                        });
+                                        this.array_add_field = Some((k, entity, sub));
+                                        cx.notify();
+                                    })),
                             );
                         }
 
@@ -880,75 +789,37 @@ impl Render for NodeEditorPanel {
 
             if has_prev {
                 form_area = form_area.child(
-                    div()
-                        .id("page-prev")
+                    Button::new("page-prev")
+                        .label("Previous")
                         .absolute()
-                        .top(px(4.0))
-                        .right(px(8.0))
-                        .flex()
-                        .items_center()
-                        .px(px(8.0))
-                        .h(px(24.0))
-                        .bg(rgba(0x313244dd))
-                        .rounded(px(4.0))
-                        .text_base()
-                        .text_color(rgba(0xcdd6f4ff))
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
-                                if let Some(tab_idx) = this.active_tab
-                                    && let Some(t) = this.tabs.get_mut(tab_idx)
-                                {
-                                    t.current_page = t.current_page.saturating_sub(1);
-                                }
-                                cx.notify();
-                            }),
-                        )
-                        .gap(px(4.0))
-                        .child(Icon::new(
-                            IconName::ChevronLeft,
-                            IconSize::Small,
-                            rgba(0xcdd6f4ff),
-                        ))
-                        .child("Previous"),
+                        .top(px(4.))
+                        .right(px(8.))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(tab_idx) = this.active_tab
+                                && let Some(t) = this.tabs.get_mut(tab_idx)
+                            {
+                                t.current_page = t.current_page.saturating_sub(1);
+                            }
+                            cx.notify();
+                        })),
                 );
             }
 
             if has_next {
                 form_area = form_area.child(
-                    div()
-                        .id("page-next")
+                    Button::new("page-next")
+                        .label("Next")
                         .absolute()
-                        .bottom(px(4.0))
-                        .right(px(8.0))
-                        .flex()
-                        .items_center()
-                        .px(px(8.0))
-                        .h(px(24.0))
-                        .bg(rgba(0x313244dd))
-                        .rounded(px(4.0))
-                        .text_base()
-                        .text_color(rgba(0xcdd6f4ff))
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
-                                if let Some(tab_idx) = this.active_tab
-                                    && let Some(t) = this.tabs.get_mut(tab_idx)
-                                {
-                                    t.current_page += 1;
-                                }
-                                cx.notify();
-                            }),
-                        )
-                        .gap(px(4.0))
-                        .child("Next")
-                        .child(Icon::new(
-                            IconName::ChevronRight,
-                            IconSize::Small,
-                            rgba(0xcdd6f4ff),
-                        )),
+                        .bottom(px(4.))
+                        .right(px(8.))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(tab_idx) = this.active_tab
+                                && let Some(t) = this.tabs.get_mut(tab_idx)
+                            {
+                                t.current_page += 1;
+                            }
+                            cx.notify();
+                        })),
                 );
             }
 
@@ -1209,31 +1080,14 @@ impl NodeEditorPanel {
                 .child(to_label);
 
             // Delete button
-            let delete_btn = div()
-                .id(SharedString::from(format!("edge-del-{}", ei)))
-                .debug_selector(|| format!("remove-edge-{ei}"))
-                .flex()
-                .items_center()
-                .justify_center()
-                .w(px(22.0))
-                .h(px(22.0))
-                .rounded(px(3.0))
-                .cursor_pointer()
-                .text_base()
-                .text_color(rgba(0xf38ba8aa))
-                .tooltip(Tooltip::text("Remove this relationship"))
-                .hover(|style| style.bg(rgba(0xf38ba822)).text_color(rgba(0xf38ba8ff)))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
-                        this.remove_edge_row(ei, cx);
-                    }),
-                )
-                .child(Icon::new(
-                    IconName::MinusCircle,
-                    IconSize::Medium,
-                    rgba(0xf38ba8ff),
-                ));
+            let delete_btn = div().debug_selector(|| format!("remove-edge-{ei}")).child(
+                Button::new(format!("edge-del-{ei}"))
+                    .ghost()
+                    .xsmall()
+                    .icon(gpui::assets::IconName::CircleMinus)
+                    .tooltip("Remove this relationship")
+                    .on_click(cx.listener(move |this, _, _, cx| this.remove_edge_row(ei, cx))),
+            );
 
             // Assemble the edge row — no dropdown inline; overlay is rendered
             // after the add button so it paints on top.
@@ -1253,31 +1107,10 @@ impl NodeEditorPanel {
         }
 
         // ── "+ Add Relationship" button ──────────────────────────────────
-        let mut add_btn = div()
-            .id("edge-add-btn")
-            .flex()
-            .items_center()
-            .gap(px(4.0))
-            .h(theme.metrics.control_height)
-            .px(px(8.0))
-            .bg(rgba(0x89b4fa1a))
-            .rounded(px(4.0))
-            .text_base()
-            .text_color(rgb(0x89b4fa))
-            .cursor_pointer()
-            .hover(|style: gpui::StyleRefinement| style.bg(rgba(0x89b4fa33)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, _window, cx| {
-                    this.add_edge_row(cx);
-                }),
-            )
-            .child(Icon::new(
-                IconName::Plus,
-                IconSize::Medium,
-                rgba(0x89b4faff),
-            ))
-            .child("Add Relationship");
+        let mut add_btn = Button::new("edge-add-btn")
+            .label("Add Relationship")
+            .icon(gpui::assets::IconName::Plus)
+            .on_click(cx.listener(|this, _, _, cx| this.add_edge_row(cx)));
         // Shrink to content width instead of stretching to fill the column.
         add_btn.style().align_self = Some(gpui::AlignItems::Start);
         section = section.child(add_btn);
@@ -1390,7 +1223,10 @@ impl NodeEditorPanel {
                                 this.select_edge_node(cand_id, cand_name_for_select.clone(), cx);
                             }),
                         )
-                        .tooltip(Tooltip::text(format!("{cand_name} [{cand_id}]")))
+                        .tooltip({
+                            let text = format!("{cand_name} [{cand_id}]");
+                            move |w, cx| Tooltip::new(text.clone()).build(w, cx)
+                        })
                         .child(display_name)
                         .child(
                             div()

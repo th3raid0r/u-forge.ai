@@ -133,8 +133,28 @@ needs to focus or restore it. Test actual roles, disabled state, pointer,
 Tab and complete key-down/up pairs for native clicks (`component_search_controls`).
 Use theme tokens and reserve minimum interface space rather than clipping
 large rem text. Update `UiTheme::set_sizes` at settings boundaries, not
-`window.set_rem_size` in render. Existing custom controls elsewhere are
-migration backlog under #286, not templates for new standard widgets.
+`window.set_rem_size` in render. Use `Button::label` or an icon's `tooltip`
+for the accessible name; override it for glyphs and shortcut-only hints.
+Use `Tooltip::new(...).build(...)` on non-button targets. Exercise controls
+at their Base snapshot bounds (`ui::click_control`), not a wider layout row.
+Keep list shortcuts scoped to list focus. Row selection on mouse-down must
+not also fire under a nested button (`delete_click_does_not_also_select_the_row`).
+
+Remaining boundaries under #286, not templates for new widgets:
+- Details document tabs have separate pin and close targets, per-tab right
+  click, validation markers and scroll-to-active by index. Keep the strip
+  until the menu migration can preserve those targets with TabBar. Check
+  `details_retains_draft_and_selection_across_tabs` and `tab_reordering_preserves_the_active_item`.
+- Menus, dialog shells and picker rows keep their existing focus, outside
+  press, selected-object and cancel contracts until their dedicated slices.
+  Check `root_traversal_skips_clipped_docks_and_contains_dialogs`,
+  `pointer_menu_occludes_underlying_mouse_down_dismissal` and
+  `relationship_picker_receives_filter_and_keyboard_choice`. Form switches
+  and Assistant model choices stay with forms/pickers; keep Save/Discard
+  and `model_selector_never_activates_an_unreviewed_profile` intact.
+- Status messages are noninteractive, truncated Label layouts; status actions
+  are Buttons. `status_button_dispatches_once_and_transfers_focus_to_the_visible_dock`
+  covers native dispatch. Keep chrome and streaming text separate as below.
 
 ## Editable fields
 
@@ -155,8 +175,9 @@ Local exceptions and their removal conditions:
   during preedit. Remove these guards when upstream provides a consumed,
   composition-safe submit event. Test the toggle, both modifier keys, one
   send and no extra LF. Never invert Shift+Enter.
-- Keep the themed edit menu until Base supplies an equivalent one. Dispatch
-  Base copy/paste to the originating field and suppress the outer menu.
+- Component installs a native menu handler every render. Disable it on the
+  retained state until the menu slice can replace the in-window edit menu.
+  Dispatch Base copy/paste to the originating field and suppress the outer menu.
   Test right-click, Escape, focus return and paste.
 
 ## MessageBody — read-only chat
@@ -226,7 +247,7 @@ When a list container needs action buttons (retry, delete, copy) on its child en
 - Child emits events + parent subscribes per child → N subscriptions, `Vec<gpui::Subscription>` lifetime management, stale callbacks on truncation/delete.
 - Parent reads child state at render time and calls child methods directly via entity update → zero subscriptions, always consistent with current list state.
 
-Applied to `ChatPanel`: the action bar (⟳ retry, × delete, ⎘ copy) is built in the list item closure in `chat_panel.rs`, not inside `ChatMessageView::render`. The closure captures a `WeakEntity<ChatPanel>` and calls `retry_message`, `delete_message_at`, etc. via `handle.update(cx, ...)`.
+Applied to `ChatPanel`: the action bar (⟳ retry, × delete, ⎘ copy) is built in the list item closure in `chat_panel/render.rs`, not inside `ChatMessageView::render`. The closure captures a `WeakEntity<ChatPanel>` and calls `retry_message`, `delete_message_at`, etc. via `handle.update(cx, ...)`.
 
 **Rule:** Per-message actions follow this render-site pattern. Do not
 reintroduce a `msg_subscriptions: Vec<gpui::Subscription>` vector.

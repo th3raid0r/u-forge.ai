@@ -1,3 +1,8 @@
+use gpui::component::{
+    Disableable, Selectable, Sizable,
+    button::{Button, ButtonVariants},
+    tab::{Tab, TabBar},
+};
 use std::{rc::Rc, time::Instant};
 
 use gpui::{
@@ -22,10 +27,8 @@ use crate::dock_state::RESIZE_HANDLE_SIZE;
 use crate::panel_contracts::{DockPosition, PanelId, WorldCanvasViewId};
 use crate::search_panel::SearchPanelStatus;
 use crate::startup::StartupMilestone;
-use crate::ui::components::{
-    IconButton, LabelTone, Menu, MenuItem, StatusItem, StatusTone, Tooltip,
-};
-use crate::ui::icons::IconName;
+use crate::ui::components::{LabelTone, Menu, MenuItem, StatusItem, StatusTone};
+
 use crate::ui::theme::UiTheme;
 use crate::window_chrome::{
     DecorationMode, WindowChromeAction, WindowChromeActionHandler, WindowControlSide,
@@ -108,29 +111,29 @@ fn action_menu_entries(
     entries
 }
 
-fn status_action_item(action_descriptor: &ActionDescriptor, context: &ActionContext) -> StatusItem {
+fn status_action_item(
+    action_descriptor: &ActionDescriptor,
+    context: &ActionContext,
+    target: gpui::FocusHandle,
+) -> Button {
     let placement = action_descriptor
         .status
         .expect("status descriptors must have a status placement");
     let selected = action_descriptor.is_selected(context);
-    let mut item = StatusItem::new(placement.element_id, placement.label)
-        .active(selected)
+    let action = action_descriptor.action();
+    Button::new(placement.element_id)
+        .ghost()
+        .xsmall()
+        .selected(selected)
+        .toggled(selected)
+        .disabled(!action_descriptor.is_enabled(context))
+        .accessibility_label(placement.label)
         .tooltip(action_descriptor.display_tooltip())
-        .boxed_action(action_descriptor.action());
-    if let Some(icon) = placement.icon {
-        item = item.icon(icon);
-    }
-    if placement.icon_only {
-        item = item.icon_only();
-    }
-    if action_descriptor.id == ActionId::TogglePerfOverlay {
-        item = item.tone(if selected {
-            StatusTone::Success
-        } else {
-            StatusTone::Muted
-        });
-    }
-    item
+        .when_some(placement.icon, |button, icon| {
+            button.icon(gpui::component::Icon::default().path(icon.path()))
+        })
+        .when(!placement.icon_only, |button| button.label(placement.label))
+        .on_click(move |_, window, cx| target.dispatch_action(action.as_ref(), window, cx))
 }
 
 impl Render for AppView {
@@ -200,6 +203,7 @@ impl Render for AppView {
 
         let app_root = div()
             .id("app-root")
+            .track_focus(&self.workspace_actions)
             .flex()
             .flex_col()
             .size_full()
@@ -702,38 +706,14 @@ impl Render for AppView {
                 let active_canvas_view = self.active_world_canvas_view;
                 let open_connections = handle.clone();
 
-                let connections_active = active_canvas_view == WorldCanvasViewId::Connections;
-                let connections_tab = div()
-                    .id("connections-tab")
-                    .flex()
-                    .flex_row()
-                    .flex_none()
-                    .items_center()
-                    .h_full()
-                    .px(px(theme.metrics.space_4))
-                    .text_size(theme.typography.body)
-                    .text_color(if connections_active {
-                        theme.colors.text
-                    } else {
-                        theme.colors.text_muted
-                    })
-                    .bg(if connections_active {
-                        theme.colors.app_surface
-                    } else {
-                        theme.colors.panel_surface
-                    })
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(theme.colors.selected))
-                    .when(connections_active, |tab| {
-                        tab.border_b_2().border_color(theme.colors.accent)
-                    })
-                    .tooltip(Tooltip::text("Show relationships between world items"))
+                let connections_tab = Tab::new()
+                    .label(WorldCanvasViewId::Connections.title())
+                    .aria_label("Connections")
                     .on_click(move |_, window, cx| {
                         open_connections
                             .update(cx, |view, cx| view.show_connections(window, cx))
                             .ok();
-                    })
-                    .child(WorldCanvasViewId::Connections.title());
+                    });
                 let preferences_tab = |backend: bool| {
                     let open_settings = handle.clone();
                     let close_settings_tab = handle.clone();
@@ -742,24 +722,26 @@ impl Render for AppView {
                     } else {
                         WorldCanvasViewId::Settings
                     };
-                    let settings_active = active_canvas_view == page;
+
                     let settings_dirty = self
                         .settings_view
                         .as_ref()
                         .is_some_and(|settings| settings.read(cx).dirty_for(backend));
-                    let settings_close = IconButton::new(
-                        if backend {
-                            "backend-tab-close"
-                        } else {
-                            "settings-tab-close"
-                        },
-                        IconName::TabClose,
-                        if settings_dirty {
-                            "Close Settings — unsaved changes will require confirmation"
-                        } else {
-                            "Close Settings"
-                        },
-                    )
+                    let settings_close = Button::new(if backend {
+                        "backend-tab-close"
+                    } else {
+                        "settings-tab-close"
+                    })
+                    .ghost()
+                    .icon(gpui::assets::IconName::X)
+                    .tooltip(if settings_dirty {
+                        format!(
+                            "Close {} — unsaved changes will require confirmation",
+                            page.title()
+                        )
+                    } else {
+                        format!("Close {}", page.title())
+                    })
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
                         close_settings_tab
@@ -769,62 +751,19 @@ impl Render for AppView {
                             })
                             .ok();
                     });
-                    div()
-                        .id(if backend {
-                            "backend-tab"
+                    Tab::new()
+                        .label(if settings_dirty {
+                            format!("{} •", page.title())
                         } else {
-                            "settings-tab"
+                            page.title().to_owned()
                         })
-                        .debug_selector(move || {
-                            if backend {
-                                "backend-tab".into()
-                            } else {
-                                "settings-tab".into()
-                            }
-                        })
-                        .flex()
-                        .flex_row()
-                        .flex_none()
-                        .items_center()
-                        .h_full()
-                        .px(px(theme.metrics.space_4))
-                        .gap(px(theme.metrics.space_2))
-                        .text_size(theme.typography.body)
-                        .text_color(if settings_active {
-                            theme.colors.text
-                        } else {
-                            theme.colors.text_muted
-                        })
-                        .bg(if settings_active {
-                            theme.colors.app_surface
-                        } else {
-                            theme.colors.panel_surface
-                        })
-                        .cursor_pointer()
-                        .hover(move |style| style.bg(theme.colors.selected))
-                        .when(settings_active, |tab| {
-                            tab.border_b_2().border_color(if settings_dirty {
-                                theme.colors.warning
-                            } else {
-                                theme.colors.accent
-                            })
-                        })
-                        .tooltip(Tooltip::text(page.title()))
+                        .aria_label(page.title())
+                        .suffix(settings_close)
                         .on_click(move |_, window, cx| {
                             open_settings
                                 .update(cx, |view, cx| view.open_preferences(backend, window, cx))
                                 .ok();
                         })
-                        .child(page.title())
-                        .when(settings_dirty, |tab| {
-                            tab.child(
-                                div()
-                                    .size(px(theme.metrics.space_3))
-                                    .rounded_full()
-                                    .bg(theme.colors.warning),
-                            )
-                        })
-                        .child(settings_close)
                 };
                 let mut graph_pane = div()
                     .id("world-canvas")
@@ -835,19 +774,23 @@ impl Render for AppView {
                     .overflow_hidden()
                     .child(
                         div()
-                            .id("world-canvas-tab-bar")
-                            .flex()
                             .flex_none()
-                            .items_center()
-                            .h(theme.metrics.panel_header_height)
-                            .bg(theme.colors.panel_surface)
-                            .border_b_1()
-                            .border_color(theme.colors.border_subtle)
-                            .child(connections_tab)
-                            .when(self.application_tab, |bar| {
-                                bar.child(preferences_tab(false))
-                            })
-                            .when(self.backend_tab, |bar| bar.child(preferences_tab(true))),
+                            .min_h(theme.metrics.panel_header_height)
+                            .child(
+                                TabBar::new("world-canvas-tab-bar")
+                                    .selected_index(match active_canvas_view {
+                                        WorldCanvasViewId::Connections => 0,
+                                        WorldCanvasViewId::Settings => 1,
+                                        WorldCanvasViewId::BackendSettings => {
+                                            1 + usize::from(self.application_tab)
+                                        }
+                                    })
+                                    .child(connections_tab)
+                                    .when(self.application_tab, |bar| {
+                                        bar.child(preferences_tab(false))
+                                    })
+                                    .when(self.backend_tab, |bar| bar.child(preferences_tab(true))),
+                            ),
                     )
                     .child({
                         let mut views = div().relative().min_h_0().overflow_hidden().child(
@@ -868,7 +811,9 @@ impl Render for AppView {
                                 .overflow_hidden()
                                 .child(self.graph_canvas.clone()),
                         );
-                        if !connections_active && let Some(settings) = &self.settings_view {
+                        if active_canvas_view != WorldCanvasViewId::Connections
+                            && let Some(settings) = &self.settings_view
+                        {
                             views = views.child(
                                 div()
                                     .absolute()
@@ -1051,11 +996,15 @@ impl Render for AppView {
                             .flex_none()
                             .gap(px(2.0))
                             .px_1()
-                            .children(
-                                status_descriptors(StatusSide::Left, &action_context).map(
-                                    |descriptor| status_action_item(descriptor, &action_context),
-                                ),
-                            ),
+                            .children(status_descriptors(StatusSide::Left, &action_context).map(
+                                |descriptor| {
+                                    status_action_item(
+                                        descriptor,
+                                        &action_context,
+                                        self.workspace_actions.clone(),
+                                    )
+                                },
+                            )),
                     )
                     .child({
                         let data_status = self.state.data_status.clone();
@@ -1166,11 +1115,15 @@ impl Render for AppView {
                             .flex_none()
                             .gap(px(2.0))
                             .px_1()
-                            .children(
-                                status_descriptors(StatusSide::Right, &action_context).map(
-                                    |descriptor| status_action_item(descriptor, &action_context),
-                                ),
-                            ),
+                            .children(status_descriptors(StatusSide::Right, &action_context).map(
+                                |descriptor| {
+                                    status_action_item(
+                                        descriptor,
+                                        &action_context,
+                                        self.workspace_actions.clone(),
+                                    )
+                                },
+                            )),
                     ),
             )
             // ── File dropdown overlay ─────────────────────────────────────────

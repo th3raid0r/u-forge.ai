@@ -338,16 +338,14 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let chat = &self.draft.chat;
-        let refresh = Button::new(
-            "refresh-chat-profiles",
-            if self.chooser.refreshing {
+        let refresh = Button::new("refresh-chat-profiles")
+            .label(if self.chooser.refreshing {
                 "Refreshing…"
             } else {
                 "Refresh"
-            },
-        )
-        .disabled(self.chooser.refreshing)
-        .on_click(cx.listener(|view, _, _, cx| view.request_catalog_refresh(cx)));
+            })
+            .disabled(self.chooser.refreshing)
+            .on_click(cx.listener(|view, _, _, cx| view.request_catalog_refresh(cx)));
         let policy_buttons = [
             ("policy-performance", Performance),
             ("policy-saver", PowerSaver),
@@ -355,7 +353,8 @@ impl SettingsView {
         .into_iter()
         .map(|(id, mode)| {
             div().debug_selector(move || id.into()).child(
-                Button::new(id, mode.label())
+                Button::new(id)
+                    .label(mode.label())
                     .selected(chat.mode() == mode)
                     .on_click(cx.listener(move |view, _, _, cx| {
                         if view.draft.chat.routing_preference != Some(mode) {
@@ -375,7 +374,7 @@ impl SettingsView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().text_size(theme.typography.body).child("Chat"))
+                    .child(Label::new("Chat").text_size(theme.typography.body))
                     .child(
                         div()
                             .debug_selector(|| "refresh-chat-profiles".into())
@@ -410,21 +409,19 @@ impl SettingsView {
                     .children(policy_buttons)
                     .child(
                         div().debug_selector(|| "local-models-only".into()).child(
-                            Button::new(
-                                "local-models-only",
-                                if chat.local_models_only {
+                            Button::new("local-models-only")
+                                .label(if chat.local_models_only {
                                     "Local models only: On"
                                 } else {
                                     "Local models only: Off"
-                                },
-                            )
-                            .selected(chat.local_models_only)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.draft.chat.local_models_only =
-                                    !view.draft.chat.local_models_only;
-                                view.rebuild_chat_choices();
-                                view.mark_dirty(cx);
-                            })),
+                                })
+                                .selected(chat.local_models_only)
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.draft.chat.local_models_only =
+                                        !view.draft.chat.local_models_only;
+                                    view.rebuild_chat_choices();
+                                    view.mark_dirty(cx);
+                                })),
                         ),
                     ),
             );

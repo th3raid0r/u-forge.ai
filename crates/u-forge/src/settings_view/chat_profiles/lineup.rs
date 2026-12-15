@@ -75,7 +75,9 @@ impl SettingsView {
                 ("remove", "Remove", Some(i)),
             ] {
                 let key = format!("lineup-{action}-{i}");
-                let mut button = Button::new(key.clone(), label).disabled(target.is_none());
+                let mut button = Button::new(key.clone())
+                    .label(label)
+                    .disabled(target.is_none());
                 if let Some(target) = target {
                     let mut next = ids.to_vec();
                     if target == i {
@@ -107,14 +109,16 @@ impl SettingsView {
                 )
                 .child(
                     div().debug_selector(|| "lineup-add".into()).child(
-                        Button::new("lineup-add", "Add")
+                        Button::new("lineup-add")
+                            .label("Add")
                             .disabled(ids.len() == ChatLineup::LIMIT)
                             .on_click(cx.listener(|view, _, _, cx| view.add_to_lineup(cx))),
                     ),
                 )
                 .child(
                     div().debug_selector(|| "lineup-clear".into()).child(
-                        Button::new("lineup-clear", "Clear lineup")
+                        Button::new("lineup-clear")
+                            .label("Clear lineup")
                             .disabled(ids.is_empty())
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.set_lineup(ChatLineup::default(), cx)

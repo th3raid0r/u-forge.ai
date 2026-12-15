@@ -1,7 +1,13 @@
+use gpui::{
+    assets::IconName,
+    component::{
+        Sizable,
+        button::{Button, ButtonVariants},
+    },
+};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
-use crate::ui::graph_colors::node_type_color;
 use gpui::{
     Anchor, App, Context, Entity, FocusHandle, Focusable, ListAlignment, ListState, MouseButton,
     MouseDownEvent, Pixels, Point, Window, anchored, deferred, div, list, point, prelude::*, px,
@@ -15,14 +21,15 @@ use crate::actions::{
     ActionTone, ContextActionId, ContextActionState, ContextScope, context_descriptors,
 };
 use crate::selection_model::SelectionModel;
-use crate::ui::components::{ContextMenu, LabelTone, MenuItem, Tooltip};
-use crate::ui::icons::{Icon, IconName, IconSize};
+use crate::ui::components::{ContextMenu, LabelTone, MenuItem};
+
 use crate::ui::theme::UiTheme;
 use crate::{
     WorldActivateRow, WorldDeleteRow, WorldNextRow, WorldOpenContextMenu, WorldPreviousRow,
 };
 
 pub(crate) struct CreateNodeRequest(pub String);
+#[cfg_attr(test, derive(Clone))]
 pub(crate) struct DeleteNodeRequest(pub ObjectId);
 
 #[derive(Clone)]
@@ -346,65 +353,39 @@ impl Render for NodePanel {
                             .text_base()
                             .when(cursor_index == Some(index), |row| row.bg(rgba(0x45475a66)))
                             .child(
-                                div()
-                                    .id(("world-group-toggle", index))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.0))
-                                    .min_w_0()
-                                    .text_color(rgb(node_type_color(&type_name)))
-                                    .cursor_pointer()
-                                    .tooltip(Tooltip::text(toggle_tooltip))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        move |_event: &MouseDownEvent, _window, cx: &mut App| {
-                                            toggle_entity.update(cx, |panel, cx| {
-                                                panel.cursor_index = Some(index);
-                                                panel.toggle_group(&toggle_name);
-                                                cx.notify();
-                                            });
-                                        },
-                                    )
-                                    .child(Icon::new(
-                                        if collapsed {
-                                            IconName::ChevronRight
-                                        } else {
-                                            IconName::ChevronDown
-                                        },
-                                        IconSize::Small,
-                                        rgb(node_type_color(&type_name)),
-                                    ))
-                                    .child(format!("{type_name} ({count})")),
+                                Button::new(("world-group-toggle", index))
+                                    .ghost()
+                                    .xsmall()
+                                    .tooltip(toggle_tooltip)
+                                    .aria_expanded(!collapsed)
+                                    .icon(if collapsed {
+                                        IconName::ChevronRight
+                                    } else {
+                                        IconName::ChevronDown
+                                    })
+                                    .label(format!("{type_name} ({count})"))
+                                    .on_click(move |_, _, cx| {
+                                        toggle_entity.update(cx, |panel, cx| {
+                                            panel.cursor_index = Some(index);
+                                            panel.toggle_group(&toggle_name);
+                                            cx.notify();
+                                        });
+                                    }),
                             )
                             .child(
-                                div()
-                                    .id(("world-group-add", index))
-                                    .flex()
-                                    .items_center()
-                                    .h(px(20.0))
-                                    .px_2()
-                                    .rounded(px(3.0))
-                                    .text_xs()
-                                    .text_color(rgba(0xa6e3a1ff))
-                                    .cursor_pointer()
-                                    .tooltip(Tooltip::text(add_tooltip))
-                                    .hover(|style| style.bg(rgba(0xa6e3a122)))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        move |_event: &MouseDownEvent, _window, cx: &mut App| {
-                                            add_entity.update(cx, |panel, cx| {
-                                                panel.collapsed.remove(&add_name);
-                                                panel.rebuild_visible_rows();
-                                                cx.emit(CreateNodeRequest(add_name.clone()));
-                                                cx.notify();
-                                            });
-                                        },
-                                    )
-                                    .child(Icon::new(
-                                        IconName::Plus,
-                                        IconSize::Small,
-                                        rgba(0xa6e3a1ff),
-                                    )),
+                                Button::new(("world-group-add", index))
+                                    .ghost()
+                                    .xsmall()
+                                    .tooltip(add_tooltip)
+                                    .icon(IconName::Plus)
+                                    .on_click(move |_, _, cx| {
+                                        add_entity.update(cx, |panel, cx| {
+                                            panel.collapsed.remove(&add_name);
+                                            panel.rebuild_visible_rows();
+                                            cx.emit(CreateNodeRequest(add_name.clone()));
+                                            cx.notify();
+                                        });
+                                    }),
                             )
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -456,18 +437,6 @@ impl Render for NodePanel {
                             })
                             .when(is_selected, |row| row.bg(rgba(0x45475aaa)))
                             .on_mouse_down(
-                                MouseButton::Left,
-                                move |_event: &MouseDownEvent, window, cx: &mut App| {
-                                    select_entity.update(cx, |panel, cx| {
-                                        panel.cursor_index = Some(index);
-                                        panel.focus.focus(window, cx);
-                                        panel.selection.update(cx, |selection, cx| {
-                                            selection.select_by_id(Some(node_id), cx);
-                                        });
-                                    });
-                                },
-                            )
-                            .on_mouse_down(
                                 MouseButton::Right,
                                 move |event: &MouseDownEvent, window, cx: &mut App| {
                                     context_entity.update(cx, |panel, cx| {
@@ -487,36 +456,41 @@ impl Render for NodePanel {
                                     });
                                 },
                             )
-                            .child(div().min_w_0().overflow_hidden().child(display_name(&name)))
+                            // A delete press must not first open the item for editing.
                             .child(
                                 div()
-                                    .id(("world-item-delete", index))
+                                    .flex_1()
+                                    .h_full()
                                     .flex()
                                     .items_center()
-                                    .h(px(18.0))
-                                    .px_1()
-                                    .rounded(px(3.0))
-                                    .text_xs()
-                                    .text_color(rgba(0xf38ba8aa))
-                                    .cursor_pointer()
-                                    .tooltip(Tooltip::text(delete_tooltip))
-                                    .hover(|style| {
-                                        style.bg(rgba(0xf38ba822)).text_color(rgba(0xf38ba8ff))
-                                    })
+                                    .min_w_0()
+                                    .overflow_hidden()
                                     .on_mouse_down(
                                         MouseButton::Left,
-                                        move |_event: &MouseDownEvent, _window, cx: &mut App| {
-                                            cx.stop_propagation();
-                                            delete_entity.update(cx, |_panel, cx| {
-                                                cx.emit(DeleteNodeRequest(node_id));
+                                        move |_event: &MouseDownEvent, window, cx: &mut App| {
+                                            select_entity.update(cx, |panel, cx| {
+                                                panel.cursor_index = Some(index);
+                                                panel.focus.focus(window, cx);
+                                                panel.selection.update(cx, |selection, cx| {
+                                                    selection.select_by_id(Some(node_id), cx);
+                                                });
                                             });
                                         },
                                     )
-                                    .child(Icon::new(
-                                        IconName::Trash,
-                                        IconSize::Small,
-                                        rgba(0xf38ba8ff),
-                                    )),
+                                    .child(display_name(&name)),
+                            )
+                            .child(
+                                Button::new(("world-item-delete", index))
+                                    .ghost()
+                                    .xsmall()
+                                    .tooltip(delete_tooltip)
+                                    .icon(IconName::Trash)
+                                    .on_click(move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        delete_entity.update(cx, |_panel, cx| {
+                                            cx.emit(DeleteNodeRequest(node_id));
+                                        });
+                                    }),
                             )
                             .into_any_element()
                     }
@@ -545,7 +519,11 @@ impl Render for NodePanel {
             .w_full()
             .h_full()
             .min_h_0()
-            .key_context("WorldPanel")
+            // Row shortcuts (especially Enter and Delete) belong to the
+            // list cursor, not to a focused child button.
+            .when(self.focus.is_focused(window), |root| {
+                root.key_context("WorldPanel")
+            })
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &WorldNextRow, _window, cx| {
                 this.move_cursor(1, cx);
@@ -588,7 +566,7 @@ impl Render for NodePanel {
                     .border_color(rgb(0x313244))
                     .text_color(rgba(0xcdd6f4ff))
                     .text_base()
-                    .child("World"),
+                    .child(gpui::component::label::Label::new("World")),
             )
             .child(list_container);
 
@@ -695,6 +673,55 @@ impl Render for NodePanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn delete_click_does_not_also_select_the_row(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            UiTheme::init(cx);
+            cx.bind_keys(crate::actions::action_key_bindings(cx));
+        });
+        let dir = tempfile::TempDir::new().unwrap();
+        let graph = u_forge_core::KnowledgeGraph::new(dir.path()).unwrap();
+        let item = u_forge_core::ObjectMetadata::new("NPC".into(), "Alice".into());
+        graph.add_object(item.clone()).unwrap();
+        let snapshot = Arc::new(RwLock::new(
+            u_forge_graph_view::build_snapshot(&graph).unwrap(),
+        ));
+        let selection = cx.new(|_| SelectionModel::new(snapshot.clone()));
+        let panel = cx.new(|cx| NodePanel::new(snapshot, selection.clone(), cx));
+        let mut requests = cx.events::<DeleteNodeRequest, _>(&panel);
+        let (_, cx) =
+            cx.add_window_view(|window, cx| gpui::component::Root::new(panel.clone(), window, cx));
+        cx.run_until_parked();
+        // WorldPanel also binds Enter to row activation. A focused
+        // button must receive the complete key pair instead.
+        for _ in 0..3 {
+            cx.simulate_keystrokes("tab");
+        }
+        assert!(cx.update(|window, _| {
+            gpui::base::test_support::snapshots(window)
+                .iter()
+                .any(|el| el.label() == Some("Delete Alice") && el.focused() == Some(true))
+        }));
+        cx.simulate_keystrokes("enter");
+        assert!(requests.try_recv().is_err());
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        cx.run_until_parked();
+        assert_eq!(requests.try_recv().unwrap().0, item.id);
+        assert_eq!(selection.read_with(cx, |s, _| s.selected_node_id), None);
+        crate::ui::click_control(cx, "Delete Alice");
+        assert_eq!(requests.try_recv().unwrap().0, item.id);
+        assert!(requests.try_recv().is_err());
+        assert_eq!(selection.read_with(cx, |s, _| s.selected_node_id), None);
+
+        // Returning focus to the list restores its own Enter binding.
+        panel.update_in(cx, |panel, window, cx| panel.focus.focus(window, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down enter");
+        assert!(panel.read_with(cx, |panel, _| panel.collapsed.contains("NPC")));
+    }
 
     #[gpui::test]
     fn rename_moves_only_the_item_and_preserves_cursor_and_collapsed_groups(

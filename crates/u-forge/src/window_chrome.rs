@@ -4,6 +4,7 @@
 //! supported, then select this chrome only from GPUI's negotiated [`Decorations`]
 //! value. Desktop-name environment variables are deliberately absent.
 
+use gpui::component::tooltip::Tooltip;
 use std::rc::Rc;
 
 use gpui::{
@@ -12,7 +13,6 @@ use gpui::{
 };
 
 use crate::ui::{
-    components::Tooltip,
     icons::{Icon, IconName, IconSize},
     theme::UiTheme,
 };
@@ -109,7 +109,10 @@ fn window_control_button(
         .hover(move |style| style.bg(theme.colors.selected))
         .active(move |style| style.bg(theme.colors.border))
         .focus_visible(move |style| style.border_1().border_color(theme.colors.focus))
-        .tooltip(Tooltip::text(spec.label))
+        .tooltip({
+            let text = spec.label;
+            move |window, cx| Tooltip::new(text).build(window, cx)
+        })
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             focus_on_press.focus(window, cx);
             cx.stop_propagation();

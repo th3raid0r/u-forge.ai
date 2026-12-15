@@ -771,10 +771,13 @@ future is instrumented with `info_span!("embedding_plan", plan_kind)`.
 
 The desktop imports published GPUI Kit as `gpui` (including generated
 absolute macro paths). `UiTheme::init` runs Kit once, before application
-bindings. Component supplies standard controls and the dark theme. Search
-uses its TabBar and Button; the panel owns mode, queue availability and
-submission. The asset source resolves existing application SVGs first,
-then the bundled Kit catalog, with no desktop network fallback.
+bindings. Component supplies the dark theme, Button (including icon actions),
+Label, Tooltip and TabBar for Search, World Canvas and Details sections.
+Views own state and intent; status and save buttons dispatch the same native
+actions as menus and shortcuts. Details document tabs compose separate
+pin, activate and close buttons around the retained tab scroll target.
+The asset source resolves existing application SVGs first, then the bundled
+Kit catalog, with no desktop network fallback.
 
 `gpui::open_window` installs one Base Root with Component's presentation
 plugin. It handles Tab/Shift+Tab across painted
@@ -786,8 +789,10 @@ are not installed behind a blocking modal.
 `editable::TextFieldView` retains a Base input or textarea per field
 (Search, Details including lists and relationship filters, composer, Settings
 and inventory, path picker and world setup). The app owns validation, draft
-identity, picker choices and submission. Base owns the document, selection,
-undo, IME, clipboard operations, wrapping, auto-growth and caret. Silent
+identity, picker choices and submission. Component Input and Textarea render
+those same state entities, without a second value or selection. Base owns
+the document, selection, undo, IME, clipboard operations, wrapping,
+auto-growth and caret. Silent
 assignments are readable before mount and applied on the next render.
 See [GPUI patterns](.rulesdir/gpui-patterns.mdc#editable-fields) for exceptions.
 
@@ -856,7 +861,7 @@ completion. Superseded observers finish without presenting into later
 generations. The reducer admits one terminal transition and persists it;
 panel release and application quit cancel and join any still-active producer.
 
-**Action bar lives in the list item builder, not in `ChatMessageView`.** The ⟳ retry, × delete, and ⎘ copy buttons are rendered by the closure in `chat_panel.rs` that builds each list item — not inside `ChatMessageView::render`. This eliminates per-message `gpui::Subscription` vectors. See `.rulesdir/gpui-patterns.mdc` — "Render-site action bar pattern".
+**Action bar lives in the list item builder, not in `ChatMessageView`.** The ⟳ retry, × delete, and ⎘ copy buttons are rendered by the closure in `chat_panel/render.rs` that builds each list item — not inside `ChatMessageView::render`. This eliminates per-message `gpui::Subscription` vectors. See `.rulesdir/gpui-patterns.mdc` — "Render-site action bar pattern".
 
 **Composer and message bodies have different lifetimes.** Enter sends when
 “Enter to submit” is on and inserts a newline otherwise. Shift+Enter always

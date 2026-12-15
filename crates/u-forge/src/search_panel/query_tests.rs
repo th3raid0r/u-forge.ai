@@ -50,7 +50,7 @@ fn activate(cx: &mut gpui::VisualTestContext, key: &str) {
 
 #[gpui::test]
 fn component_search_controls(cx: &mut gpui::TestAppContext) {
-    let (_dir, panel, cx) = search_window(cx);
+    let (_dir, _panel, cx) = search_window(cx);
     cx.simulate_accessibility_activation();
     let tree: serde_json::Value = cx.update(|window, cx| {
         window.draw(cx).clear(cx);

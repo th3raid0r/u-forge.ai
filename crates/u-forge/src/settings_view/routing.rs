@@ -1,5 +1,6 @@
 //! Settings presentation for the attached admitted routing operation.
 
+use gpui::component::{Disableable, Selectable, button::Button};
 use gpui::{div, prelude::*, px};
 use u_forge_core::{
     routing_activation::{
@@ -8,7 +9,7 @@ use u_forge_core::{
     routing_policy::{DeviceStatus, PinStatus, RouteClass, SaverDeferral, SelectionReason},
 };
 
-use crate::ui::{components::Button, theme::UiTheme};
+use crate::ui::theme::UiTheme;
 
 const CHOICES: [(RoutingMode, &str); 2] = [
     (RoutingMode::Performance, "settings-routing-performance"),
@@ -34,7 +35,8 @@ pub(super) fn section_for(
         let request = request.clone();
         let label = mode_label(mode);
         div().debug_selector(move || id.to_owned()).child(
-            Button::new(id, label)
+            Button::new(id)
+                .label(label)
                 .selected(status.requested == mode)
                 .disabled(!status.accepts_requests())
                 .on_click(move |_, _, _| request(mode)),
