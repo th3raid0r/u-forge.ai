@@ -347,11 +347,12 @@ release a live transport: settlement or explicit fence recovery is required.
 open. `backend_profiles()` imports a flat file into its effective mode only,
 after applying legacy device and runtime rules. The other mode gets independent
 Rust defaults, not copied hardware choices or pins. A draft `BackendProfiles`
-owns `performance`, `power_saver` and `active`. Edit `get_mut(mode)` and use
+owns `performance`, `power_saver`, `active` and optional [shared logical model
+intent](docs/logical-catalog.md#portable-backend-drafts). Edit `get_mut(mode)` and use
 `project(&application)` for a preview. The flat `AppConfig` is the active
 projection plus only the inactive profile; serializing it is **not** a file save.
 
-`baseline.persist_backend_profiles(&draft)` checks both profiles and mode
+`baseline.persist_backend_profiles(&draft)` checks both profiles, shared IDs and mode
 under the existing lock, patches `[backend]` atomically, and returns the new
 projection over current application fields. Only then should the desktop
 request a handoff. Legacy flat saves remain flat until cutover. Afterward
@@ -368,7 +369,8 @@ file before cutover if older builds must still read it.
   existing slot; `select(None)` clears the override. `legacy_auto_pin()` is a
   model-only constraint, not GPU consent. Under `selections`, standard,
   high_quality, reranking, transcription and speech each take an optional
-  model + CPU/GPU/NPU target. Absence means Auto, independent of enablement.
+  model + CPU/GPU/NPU target. Absence means no exact constraint, independent
+  of any shared model choice or enablement.
   These are preferences, not evidence of eligibility or installed weights.
 - Each profile's `workload` table defaults to `auto_chat = "recommended"`
   and `indexing = "throughput"` with `search_admission = "bounded"`,
