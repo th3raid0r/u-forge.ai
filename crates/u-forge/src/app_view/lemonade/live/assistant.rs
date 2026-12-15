@@ -1,5 +1,8 @@
 //! Assistant changes the saved logical constraint, never the provider index.
 use super::*;
+
+#[cfg(test)]
+mod tests;
 use gpui::component::menu::PopupMenuItem;
 use u_forge_core::lemonade::{Capability, catalog::LogicalModelId};
 
