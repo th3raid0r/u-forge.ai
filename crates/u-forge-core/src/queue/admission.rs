@@ -34,6 +34,10 @@ enum Claims {
     Verified(std::collections::BTreeSet<crate::lemonade::topology::PhysicalFabricId>),
 }
 
+fn different_scope(left: &Claims, right: &Claims) -> bool {
+    !matches!((left, right), (Claims::Lemonade(a), Claims::Lemonade(b)) if a.server() == b.server())
+}
+
 impl Claims {
     fn conflicts(&self, other: &Self) -> bool {
         match (self, other) {
@@ -65,7 +69,63 @@ pub(crate) enum EmbeddingOrigin {
     Bulk,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SearchStage {
+    Semantic,
+    Rerank,
+}
+
+/// Actual request shape, or the measured upper envelope for one warm POST.
+/// HQ, retries and cold activation are never part of this envelope.
+#[derive(Clone)]
+pub(crate) struct SearchShape {
+    pub stage: SearchStage,
+    pub profile: crate::lemonade::LoadedProfileKey,
+    pub query_bytes: usize,
+    pub documents: usize,
+    pub document_bytes: usize,
+}
+
+impl SearchShape {
+    fn fits(&self, limit: &Self) -> bool {
+        self.stage == limit.stage
+            && self.profile == limit.profile
+            && (1..=1024).contains(&self.query_bytes)
+            && self.query_bytes <= limit.query_bytes
+            && self.documents <= limit.documents.min(20)
+            && self.document_bytes <= limit.document_bytes.min(16 * 1024)
+            && match self.stage {
+                SearchStage::Semantic => self.documents == 0 && self.document_bytes == 0,
+                SearchStage::Rerank => self.documents > 0 && self.document_bytes > 0,
+            }
+    }
+}
+
+/// Trusted calibration input, not queue configuration. The issuer must
+/// invalidate on either worker changing, even at the same model/port.
+#[derive(Clone)]
+pub(crate) struct WarmEstimate {
+    pub envelope: SearchShape,
+    pub added_stall: Duration,
+    pub expires: Instant,
+    pub invalidated: CancellationToken,
+}
+
+impl WarmEstimate {
+    fn current(&self) -> bool {
+        Instant::now() < self.expires && !self.invalidated.is_cancelled()
+    }
+}
+
+struct Burst {
+    armed: bool,
+    stream: Ticket,
+    turn: Ticket,
+    estimate: WarmEstimate,
+}
+
 struct Waiter {
+    shape: Option<SearchShape>,
     claims: Claims,
     work: Work,
     bypassed: bool,
@@ -91,6 +151,8 @@ struct Entry {
     // token opens the window; neither another turn nor a pause refunds it.
     streaming_model: Option<String>,
     charged: Duration,
+    estimates: Vec<WarmEstimate>,
+    burst: Option<Burst>,
 }
 
 impl Entry {
@@ -131,8 +193,16 @@ impl State {
                 activity: Activity::Reserved,
                 streaming_model: None,
                 charged: Duration::ZERO,
+                estimates: Vec::new(),
+                burst: None,
             },
         );
+    }
+
+    fn has_burst(&self, stream: Ticket) -> bool {
+        self.active
+            .values()
+            .any(|e| e.burst.as_ref().is_some_and(|b| b.stream == stream))
     }
 
     fn has_fence(&self, claims: &Claims) -> bool {
@@ -154,13 +224,57 @@ impl State {
             })
     }
 
+    /// Under the same lock as ordinary admission: require exactly one
+    /// conflicting holder and never step ahead of an older conflicting ticket.
+    fn try_burst(&mut self, id: Ticket) -> Option<Burst> {
+        let waiter = &self.waiting[&id];
+        let shape = waiter.shape.as_ref()?;
+        if self
+            .waiting
+            .range(..id)
+            .any(|(_, older)| older.claims.conflicts(&waiter.claims))
+        {
+            return None;
+        }
+        let mut conflicts = self
+            .active
+            .iter_mut()
+            .filter(|(_, e)| e.claims.conflicts(&waiter.claims));
+        let (&stream, entry) = conflicts.next()?;
+        let Activity::Running(turn) = entry.activity else {
+            return None;
+        };
+        if conflicts.next().is_some() || different_scope(&entry.claims, &waiter.claims) {
+            return None;
+        }
+        let estimate = entry
+            .estimates
+            .iter()
+            .find(|e| e.current() && shape.fits(&e.envelope))?
+            .clone();
+        entry.charge(estimate.added_stall).then_some(Burst {
+            armed: false,
+            stream,
+            turn,
+            estimate,
+        })
+    }
+
     fn try_admit(&mut self, id: Ticket) -> InferenceResult<Admission> {
         let waiter = &self.waiting[&id];
         if self.has_fence(&waiter.claims) {
             return Err(InferenceError::FabricUncertain);
         }
         if !self.is_runnable(id, waiter) {
-            return Ok(Admission::Waiting);
+            let Some(burst) = self.try_burst(id) else {
+                return Ok(Admission::Waiting);
+            };
+            let waiter = self.waiting.remove(&id).expect("registered waiter");
+            self.insert_reservation(id, waiter.claims);
+            self.active.get_mut(&id).unwrap().burst = Some(burst);
+            return Ok(Admission::Granted {
+                bypass_changed: false,
+            });
         }
         // Give already-pending generation first choice at the next bulk
         // boundary, independent of which future wakes first. A conflicting
@@ -267,12 +381,45 @@ impl FabricAdmission {
         self.0.state.lock().waiting.len()
     }
 
+    /// Attach matched evidence only to the currently streaming turn. No
+    /// configured source means an empty set (the ordinary desktop default).
+    pub(crate) fn bind_estimates(
+        &self,
+        claim: &FabricClaim,
+        model: &str,
+        estimates: Vec<WarmEstimate>,
+    ) -> bool {
+        let mut state = self.0.state.lock();
+        let Some(stream) = state.active.values_mut().find(|entry| {
+            matches!(&entry.claims, Claims::Lemonade(current) if current == claim)
+                && entry.streaming_model.as_deref() == Some(model)
+        }) else {
+            return false;
+        };
+        stream.estimates = estimates;
+        drop(state);
+        self.0.changed.notify_waiters();
+        true
+    }
+
     async fn acquire(
         &self,
         claims: Claims,
         work: Work,
         cancellation: &CancellationToken,
         gate: Option<&AdmissionGate>,
+    ) -> InferenceResult<Lease> {
+        self.acquire_stage(claims, work, cancellation, gate, None)
+            .await
+    }
+
+    async fn acquire_stage(
+        &self,
+        claims: Claims,
+        work: Work,
+        cancellation: &CancellationToken,
+        gate: Option<&AdmissionGate>,
+        shape: Option<SearchShape>,
     ) -> InferenceResult<Lease> {
         cancellation.check_cancelled()?;
         let id = {
@@ -282,6 +429,7 @@ impl FabricAdmission {
             state.waiting.insert(
                 id,
                 Waiter {
+                    shape,
                     claims,
                     work,
                     bypassed: false,
@@ -418,6 +566,24 @@ impl FabricAdmission {
         self.acquire(Claims::Lemonade(claim), work, cancellation, None)
             .await
             .map(ExclusiveAttempt)
+    }
+
+    pub(crate) async fn admit_search_stage(
+        &self,
+        claim: FabricClaim,
+        policy: SearchAdmission,
+        shape: SearchShape,
+        cancellation: &CancellationToken,
+    ) -> InferenceResult<ExclusiveAttempt> {
+        self.acquire_stage(
+            Claims::Lemonade(claim),
+            Work::Search(policy),
+            cancellation,
+            None,
+            Some(shape),
+        )
+        .await
+        .map(ExclusiveAttempt)
     }
 
     /// Run an application-owned user-search stage, without speculative overlap.
@@ -557,13 +723,71 @@ impl<T> AttemptOutcome<T> {
 pub(crate) struct ExclusiveAttempt(Lease);
 
 impl ExclusiveAttempt {
+    pub(crate) fn burst_cost(&self) -> Option<Duration> {
+        self.0
+            .owner
+            .0
+            .state
+            .lock()
+            .active
+            .get(&self.0.id)?
+            .burst
+            .as_ref()
+            .map(|b| b.estimate.added_stall)
+    }
+
+    /// Retained generation must not resume while a search POST drains.
+    pub(crate) async fn wait_for_burst(&self) -> InferenceResult<()> {
+        let owner = &self.0.owner.0;
+        loop {
+            let changed = owner.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            {
+                let state = owner.state.lock();
+                let entry = state
+                    .active
+                    .get(&self.0.id)
+                    .ok_or(InferenceError::FabricUncertain)?;
+                if state.has_fence(&entry.claims) {
+                    return Err(InferenceError::FabricUncertain);
+                }
+                if !state.has_burst(self.0.id) {
+                    return Ok(());
+                }
+            }
+            changed.await;
+        }
+    }
+
     /// Mark an exchange possibly sent. The caller must already have won
     /// dispatch eligibility against cancellation and receiver closure.
     pub(crate) fn begin_dispatch(
         &mut self,
     ) -> InferenceResult<(DispatchedExclusive<'_>, AttemptRecovery)> {
-        self.check_unfenced()?;
-        let (execution, recovery) = Execution::begin(&self.0);
+        let mut state = self.0.owner.0.state.lock();
+        let entry = state
+            .active
+            .get(&self.0.id)
+            .ok_or(InferenceError::FabricUncertain)?;
+        if state.has_fence(&entry.claims) {
+            return Err(InferenceError::FabricUncertain);
+        }
+        if let Some(burst) = &entry.burst {
+            if burst.armed
+                || entry.activity != Activity::Reserved
+                || !burst.estimate.current()
+                || !state.active.get(&burst.stream).is_some_and(|stream| {
+                    stream.streaming_model.is_some()
+                        && stream.activity == Activity::Running(burst.turn)
+                })
+            {
+                return Err(InferenceError::FabricBusy);
+            }
+        } else if state.has_burst(self.0.id) {
+            return Err(InferenceError::FabricBusy);
+        }
+        let (execution, recovery) = Execution::begin_locked(&self.0, &mut state);
         Ok((DispatchedExclusive(execution), recovery))
     }
 
@@ -626,6 +850,14 @@ impl AwaitedChatSearch<'_> {
 pub(crate) struct DispatchedExclusive<'a>(Execution<&'a Lease>);
 
 impl DispatchedExclusive<'_> {
+    pub(crate) fn stop_streaming(&self) {
+        let lease = self.0.lease;
+        let mut state = lease.owner.0.state.lock();
+        let entry = state.active.get_mut(&lease.id).expect("live lease");
+        entry.streaming_model = None;
+        entry.estimates.clear();
+    }
+
     pub(crate) fn confirm_quiescent(mut self) {
         self.0.settle(Activity::Reserved);
     }
@@ -715,6 +947,7 @@ impl AttemptRecovery {
             && entry.streaming_model.as_deref() != model
         {
             entry.streaming_model = model.map(str::to_owned);
+            entry.estimates.clear();
             drop(state);
             self.owner.0.changed.notify_waiters();
         }
@@ -777,6 +1010,7 @@ impl Lease {
         let entry = state.active.get_mut(&self.id).expect("live lease");
         entry.activity = activity;
         entry.streaming_model = None;
+        entry.estimates.clear();
     }
 
     async fn run<T, Fut>(
@@ -854,15 +1088,18 @@ struct Execution<L: Borrow<Lease>> {
 impl<L: Borrow<Lease>> Execution<L> {
     fn begin(lease: L) -> (Self, AttemptRecovery) {
         let owner = lease.borrow().owner.clone();
+        Self::begin_locked(lease, &mut owner.0.state.lock())
+    }
+
+    fn begin_locked(lease: L, state: &mut State) -> (Self, AttemptRecovery) {
+        let owner = lease.borrow().owner.clone();
         let lease_id = lease.borrow().id;
-        let mut state = owner.0.state.lock();
         let attempt_id = state.ticket();
-        state
-            .active
-            .get_mut(&lease_id)
-            .expect("live lease")
-            .activity = Activity::Running(attempt_id);
-        drop(state);
+        let entry = state.active.get_mut(&lease_id).expect("live lease");
+        entry.activity = Activity::Running(attempt_id);
+        if let Some(burst) = &mut entry.burst {
+            burst.armed = true;
+        }
         (
             Self {
                 lease,

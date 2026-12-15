@@ -295,6 +295,11 @@ impl ServiceSession {
             _ = cancellation.cancelled() => return Err(cancellation.error()),
             attempt = self.0.clone().lock_owned() => attempt,
         };
+        tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return Err(cancellation.error()),
+            result = attempt.wait_for_burst() => result?,
+        }
         let (finished, result) = oneshot::channel();
         let mut control = TransportControl {
             finished,
@@ -500,6 +505,7 @@ impl<T> OwnedTransport<'_, T> {
                         Ok(outcome) => outcome,
                         Err(error) => {
                             discard_output.cancel();
+                            execution.stop_streaming();
                             match tokio::time::timeout(DRAIN_LIMIT, wire).await {
                                 Ok(outcome) => outcome,
                                 Err(_) => WireOutcome::Uncertain(error),
