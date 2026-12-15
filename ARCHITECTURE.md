@@ -830,7 +830,8 @@ switching tabs drops their subscriptions, not the draft. A relationship
 choice carries an ObjectId, not a name or row number. Confirm checks the
 current snapshot and the tab's bound target type before updating the edge
 draft. Filtering, navigation and Escape never create a relationship.
-Confirming original evidence remains a separate decision.
+Confirming original evidence remains a separate Button beside the target
+identity. Boolean Checkboxes update only the draft and recompute dirty state.
 
 The Details save unit is **one tab**, never one field or an entire workspace.
 Capture `begin_patch` (including incident edges) or `begin_create` when opening
@@ -848,8 +849,10 @@ saved and unsaved counts; search publication is separate from save success.
 context actions, enabled state, and status toggles.
 
 The World Canvas hosts Connections, Settings and Backend Settings. The
-Assistant model control opens Backend Settings rather than swapping a loaded
-profile. Connections stays mounted under both tabs. `GraphCanvas` retains
+Assistant model Button opens Backend Settings rather than swapping a loaded
+profile. Native CPU fixes the model and disables thinking. The thinking
+Checkbox preserves the user's preference while unavailable or locked.
+Connections stays mounted under both tabs. `GraphCanvas` retains
 the force-directed layout, culling, local-coordinate paint path, spatial index,
 selection, saved node positions, and Fit Connections behavior behind a center
 item boundary that does not encode Connections as the only valid item type.

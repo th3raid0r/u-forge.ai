@@ -2,7 +2,6 @@ mod history;
 mod render;
 mod run;
 
-use gpui::component::tooltip::Tooltip;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -32,7 +31,6 @@ use crate::chat_message::{ChatMessageRole, ChatMessageView};
 use crate::editable::{TextFieldView, TextSubmit};
 use crate::selection_model::SelectionModel;
 
-use crate::ui::icons::{Icon, IconName, IconSize};
 use crate::ui::theme::UiTheme;
 
 use run::{ChatRunEvent, ChatRunReducer, ChatRunTerminal};
@@ -1438,13 +1436,18 @@ mod tests {
         app.quit();
     }
 
-    #[gpui::test]
-    fn model_selector_never_activates_an_unreviewed_profile(cx: &mut TestAppContext) {
+    fn assistant_controls(
+        cx: &mut TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        Entity<ChatPanel>,
+        &mut gpui::VisualTestContext,
+    ) {
         cx.update(UiTheme::init);
         let temp_dir = tempfile::tempdir().unwrap();
         let db_path = temp_dir.path().to_path_buf();
         let runtime = Arc::new(tokio::runtime::Runtime::new().unwrap());
-        let (panel, cx) = cx.add_window_view(move |_window, cx| {
+        let panel = cx.new(move |cx| {
             let mut panel = ChatPanel::new("Test assistant".into(), &db_path, runtime, false, cx);
             panel.available_models = vec![picker_test_model("publisher/Gemma-4-E4B-it-GGUF")];
             panel.chat_provider = Some(LemonadeChatProvider::new(
@@ -1453,14 +1456,127 @@ mod tests {
             ));
             panel
         });
-        cx.update(|window, _app| window.refresh());
+        let (_, cx) =
+            cx.add_window_view(|window, cx| gpui::component::Root::new(panel.clone(), window, cx));
         cx.run_until_parked();
+        (temp_dir, panel, cx)
+    }
 
-        let selector = cx.debug_bounds("model-selector-btn").unwrap();
-        cx.simulate_mouse_down(selector.center(), MouseButton::Left, Modifiers::none());
+    fn control(
+        cx: &mut gpui::VisualTestContext,
+        label: &str,
+    ) -> gpui::base::test_support::ElementSnapshot {
+        cx.update(|window, _| {
+            gpui::base::test_support::snapshots(window)
+                .into_iter()
+                .find(|el| el.label() == Some(label))
+                .unwrap_or_else(|| panic!("missing {label}"))
+        })
+    }
+
+    fn activate_by_keyboard(cx: &mut gpui::VisualTestContext, label: &str) {
+        for _ in 0..16 {
+            if control(cx, label).focused() == Some(true) {
+                break;
+            }
+            cx.simulate_keystrokes("tab");
+        }
+        assert_eq!(control(cx, label).focused(), Some(true));
+        cx.simulate_keystrokes("space");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("space").unwrap(),
+        });
         cx.run_until_parked();
+    }
 
-        assert!(cx.debug_bounds("model-dropdown").is_none());
+    #[gpui::test]
+    fn thinking_preserves_preference_while_locked_or_unsupported(cx: &mut TestAppContext) {
+        let (_dir, panel, cx) = assistant_controls(cx);
+        panel.update(cx, |p, cx| {
+            p.profile_reload_state = ProfileReloadState::Failed("retry".into());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(control(cx, "Use thinking").checked(), Some(true));
+        activate_by_keyboard(cx, "Use thinking");
+        assert_eq!(control(cx, "Use thinking").checked(), Some(false));
+        panel.read_with(cx, |p, _| {
+            assert!(!p.selected_reasoning_enabled());
+            assert_eq!(p.profile_reload_state, ProfileReloadState::Ready);
+        });
+        crate::ui::click_control(cx, "Use thinking");
+        assert!(panel.read_with(cx, |p, _| p.selected_reasoning_enabled()));
+        for (cpu, streaming, pending, capable) in [
+            (false, true, false, true),
+            (false, false, true, true),
+            (false, false, false, false),
+            (true, false, false, true),
+        ] {
+            panel.update(cx, |p, cx| {
+                p.cpu_only = cpu;
+                p.streaming = streaming;
+                p.profile_pending = pending;
+                p.available_models[0].reasoning_capable = capable;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert_eq!(control(cx, "Use thinking").disabled(), Some(true));
+            assert_eq!(control(cx, "Use thinking").checked(), Some(!cpu && capable));
+            crate::ui::click_control(cx, "Use thinking");
+            assert!(panel.read_with(cx, |p, _| p.reasoning_enabled));
+        }
+    }
+
+    #[gpui::test]
+    fn history_trigger_and_delete_do_not_load_a_conversation(cx: &mut TestAppContext) {
+        let (_dir, panel, cx) = assistant_controls(cx);
+        panel.update(cx, |p, cx| {
+            p.push_text_message(ChatMessageRole::User, "Saved turn".into(), cx);
+            p.new_session(cx);
+        });
+        cx.run_until_parked();
+        let history = "Conversation history: New Chat";
+        activate_by_keyboard(cx, history);
+        assert_eq!(control(cx, history).expanded(), Some(true));
+        crate::ui::click_control(cx, "Delete conversation");
+        panel.read_with(cx, |p, _| {
+            assert!(p.session_list.is_empty());
+            assert!(p.current_session_id.is_none());
+            assert!(p.history_dropdown_open);
+        });
+        crate::ui::click_control(cx, history);
+        assert_eq!(control(cx, history).expanded(), Some(false));
+        panel.update(cx, |p, cx| {
+            p.profile_pending = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(control(cx, history).disabled(), Some(true));
+        crate::ui::click_control(cx, history);
+        assert!(!panel.read_with(cx, |p, _| p.history_dropdown_open));
+    }
+
+    #[gpui::test]
+    fn model_selector_never_activates_an_unreviewed_profile(cx: &mut TestAppContext) {
+        let (tx, requests) = std::sync::mpsc::channel();
+        cx.update(|cx| {
+            cx.on_action(move |_: &crate::actions::OpenLemonadeSetup, _| tx.send(()).unwrap());
+        });
+        let (_dir, panel, cx) = assistant_controls(cx);
+        let name = panel.read_with(cx, |p, _| format!("Model: {}", p.selected_model_label()));
+        assert_eq!(control(cx, &name).role(), Some(gpui::Role::Button));
+        activate_by_keyboard(cx, &name);
+        assert_eq!(requests.try_iter().count(), 1);
+        crate::ui::click_control(cx, &name);
+        assert_eq!(requests.try_iter().count(), 1);
+        panel.update(cx, |p, cx| {
+            p.cpu_only = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(control(cx, &name).disabled(), Some(true));
+        crate::ui::click_control(cx, &name);
+        assert!(requests.try_recv().is_err());
         assert!(panel.read_with(cx, |p, _| p.profile_reload_task.is_none()
             && p.selected_model_idx == 0));
     }

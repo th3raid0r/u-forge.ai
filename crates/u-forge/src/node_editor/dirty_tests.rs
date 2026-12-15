@@ -58,7 +58,14 @@ fn hardin_id_field_moves_in_one_save_and_reopens_offline(cx: &mut TestAppContext
     click_control(cx, "Choose location by ID (located_in)");
     assert_eq!(candidates(cx).len(), 2);
     click_control(cx, &format!("{VAULT} · location [{}]", vault.id));
-    click(cx, "resolve-located_in");
+    let confirm = format!(
+        "Confirm and archive original on Save: {VAULT} [{}]",
+        vault.id
+    );
+    click_control(cx, &confirm);
+    click_control(cx, &format!("Undo confirmation: {VAULT} [{}]", vault.id));
+    assert!(panel.read_with(cx, |p, _| p.tabs[0].baseline.confirmations().is_empty()));
+    click_control(cx, &confirm);
     panel.update(cx, |panel, cx| {
         assert_eq!(panel.tabs[0].edited_edges[0].to, Some(vault.id));
         assert_eq!(
@@ -332,7 +339,11 @@ fn defer_resolution_after_removing_confirmed_target(cx: &mut TestAppContext) {
     click_control(cx, "Choose location by ID (located_in)");
     let first = candidates(cx).remove(0);
     click_control(cx, &first);
-    click(cx, "resolve-located_in");
+    let target = first.replace(" · location", "");
+    click_control(
+        cx,
+        &format!("Confirm and archive original on Save: {target}"),
+    );
     assert_eq!(
         panel.read_with(cx, |p, _| p.tabs[0].baseline.confirmations().len()),
         1
@@ -770,15 +781,17 @@ fn bound_scalar_tags_save_reopen_and_revert(cx: &mut TestAppContext) {
 #[gpui::test]
 fn bound_boolean_description_save_reopen_and_revert(cx: &mut TestAppContext) {
     let (_temp, panel, cx) = open_bound_service(cx);
-    let toggle = |cx: &mut VisualTestContext| {
-        let checkbox = cx
-            .debug_bounds("bool-description")
-            .expect("description checkbox");
-        cx.simulate_click(checkbox.center(), Modifiers::none());
-        cx.run_until_parked();
+    let checkbox = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| {
+            gpui::base::test_support::snapshots(window)
+                .into_iter()
+                .find(|el| el.label() == Some("Description"))
+                .unwrap()
+        })
     };
-
-    toggle(cx);
+    assert_eq!(checkbox(cx).checked(), Some(false));
+    click_control(cx, "Description");
+    assert_eq!(checkbox(cx).checked(), Some(true));
     panel.read_with(cx, |panel, _| {
         assert_eq!(panel.tabs[0].edited_values["description"], true)
     });
@@ -787,9 +800,21 @@ fn bound_boolean_description_save_reopen_and_revert(cx: &mut TestAppContext) {
         json!({"status": "draft", "tags": "blue", "description": true}),
         cx,
     );
-    toggle(cx);
+    for _ in 0..20 {
+        if checkbox(cx).focused() == Some(true) {
+            break;
+        }
+        cx.simulate_keystrokes("tab");
+    }
+    assert_eq!(checkbox(cx).focused(), Some(true));
+    cx.simulate_keystrokes("space");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("space").unwrap(),
+    });
+    cx.run_until_parked();
+    assert_eq!(checkbox(cx).checked(), Some(false));
     panel.read_with(cx, |panel, _| assert!(panel.has_dirty_tabs()));
-    toggle(cx);
+    click_control(cx, "Description");
     panel.read_with(cx, |panel, _| assert!(!panel.has_dirty_tabs()));
 }
 

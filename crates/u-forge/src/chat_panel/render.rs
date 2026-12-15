@@ -314,6 +314,52 @@ impl Render for ChatPanel {
         // deltas only invalidate the target entity, not this panel.
         let list_el = self.build_message_list(cx);
 
+        let history = Button::new("history-selector-btn")
+            .small()
+            .min_w_0()
+            .flex_shrink_1()
+            .accessibility_label(format!("Conversation history: {history_label}"))
+            .label(history_label)
+            .aria_expanded(history_dropdown_open)
+            .disabled(controls_locked)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.history_dropdown_open = !this.history_dropdown_open;
+                cx.notify();
+            }));
+        let model = Button::new("model-selector-btn")
+            .small()
+            .min_w_0()
+            .flex_shrink_1()
+            .label(format!("Model: {model_label}"))
+            .tooltip(if cpu_only {
+                "CPU profile fixed for this launch"
+            } else {
+                "Choose a model in Backend Settings"
+            })
+            .disabled(cpu_only)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.history_dropdown_open = false;
+                window.dispatch_action(Box::new(crate::actions::OpenLemonadeSetup), cx);
+                cx.notify();
+            }));
+        let thinking = Checkbox::new("reasoning-toggle")
+            .label("Use thinking")
+            .checked(!cpu_only && reasoning_enabled)
+            .disabled(cpu_only || controls_locked || !reasoning_capable)
+            .tooltip(if cpu_only {
+                "Thinking is unavailable in native CPU chat"
+            } else if !reasoning_capable {
+                "Thinking follows this model's default"
+            } else if reasoning_enabled {
+                "Disable thinking"
+            } else {
+                "Enable thinking"
+            })
+            .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                this.reasoning_enabled = *checked;
+                this.profile_reload_state = ProfileReloadState::Ready;
+                cx.notify();
+            }));
         let new_chat = Button::new("new-chat-btn")
             .small()
             .icon(Glyph::Plus)
@@ -451,52 +497,11 @@ impl Render for ChatPanel {
                             .h(theme.metrics.panel_header_height)
                             .px_3()
                             .gap(px(theme.metrics.space_2))
-                            .child(
-                                div()
-                                    .id("history-selector-btn")
-                                    .flex()
-                                    .items_center()
-                                    .px_2()
-                                    .h(theme.metrics.control_height_small)
-                                    .bg(rgb(0x313244))
-                                    .border_1()
-                                    .border_color(rgb(0x45475a))
-                                    .rounded(px(3.0))
-                                    .text_sm()
-                                    .text_color(if controls_locked {
-                                        rgba(0x6c7086ff)
-                                    } else {
-                                        rgba(0xcdd6f4ff)
-                                    })
-                                    .overflow_x_hidden()
-                                    .when(!controls_locked, |button| {
-                                        button.cursor_pointer().on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _: &MouseDownEvent, _window, cx| {
-                                                this.history_dropdown_open =
-                                                    !this.history_dropdown_open;
-
-
-                                                cx.notify();
-                                            }),
-                                        )
-                                    })
-                                    .child(history_label),
-                            )
-                            .child(
-                                new_chat,
-                            )
-                            .child({
-                                let mut spacer = div();
-                                spacer.style().flex_grow = Some(1.0);
-                                spacer
-                            })
-                            .child(
-                                options,
-                            )
-                            .child(
-                                zoom,
-                            ),
+                            .child(history)
+                            .child(new_chat)
+                            .child(div().flex_1())
+                            .child(options)
+                            .child(zoom),
                     )
                     .when(history_dropdown_open, |header| {
                         header.child(
@@ -530,9 +535,15 @@ impl Render for ChatPanel {
                     .flex()
                     .flex_col()
                     .min_h_0()
-                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                        if this.history_dropdown_open { this.history_dropdown_open = false; cx.notify(); }
-                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                            if this.history_dropdown_open {
+                                this.history_dropdown_open = false;
+                                cx.notify();
+                            }
+                        }),
+                    )
                     .child({
                         let mut el = list_el;
                         el.style().flex_grow = Some(1.0);
@@ -566,9 +577,15 @@ impl Render for ChatPanel {
                     .flex_none()
                     .w_full()
                     .border_t_1()
-                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                        if this.history_dropdown_open { this.history_dropdown_open = false; cx.notify(); }
-                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                            if this.history_dropdown_open {
+                                this.history_dropdown_open = false;
+                                cx.notify();
+                            }
+                        }),
+                    )
                     // Right-click anywhere in the input area opens the context
                     // menu. Copy text = current selection in the input field (or
                     // empty, leaving only Paste useful). Message rows install
@@ -585,7 +602,9 @@ impl Render for ChatPanel {
                     .py_1()
                     .gap(px(4.0))
                     .child(
-                        div().debug_selector(|| "enter-toggle".into()).child(enter_toggle),
+                        div()
+                            .debug_selector(|| "enter-toggle".into())
+                            .child(enter_toggle),
                     )
                     .child(
                         div()
@@ -605,7 +624,12 @@ impl Render for ChatPanel {
                                 field_container.style().flex_basis = Some(relative(0.).into());
                                 field_container
                             })
-                            .child(div().flex_none().debug_selector(|| "send-btn".into()).child(send_button)),
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .debug_selector(|| "send-btn".into())
+                                    .child(send_button),
+                            ),
                     )
                     .when_some(connect_error, |el, err| {
                         el.child(
@@ -638,106 +662,12 @@ impl Render for ChatPanel {
                         div()
                             .id("model-selector-row")
                             .flex()
-                            .flex_col()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
                             .w_full()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(4.0))
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .text_color(rgba(0x6c7086ff))
-                                            .child("Model:"),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("model-selector-btn")
-                                            .debug_selector(|| "model-selector-btn".to_string())
-                                            .flex()
-                                            .items_center()
-                                            .px_2()
-                                            .h(theme.metrics.control_height)
-                                            .bg(rgb(0x313244))
-                                            .border_1()
-                                            .border_color(rgb(0x45475a))
-                                            .rounded(px(3.0))
-                                            .text_sm()
-                                            .text_color(if cpu_only {rgba(0x6c7086ff)}else{rgba(0xcdd6f4ff)})
-                                            .when(!cpu_only, |toggle| {
-                                                toggle.cursor_pointer().tooltip(|window,cx| Tooltip::new("Choose a model in Backend Settings").build(window,cx)).on_mouse_down(
-                                                    MouseButton::Left,
-                                                    cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                                                        cx.stop_propagation();
-                                                        this.history_dropdown_open=false;
-
-                                                        window.dispatch_action(Box::new(crate::actions::OpenLemonadeSetup),cx);
-                                                        cx.notify();
-                                                    }),
-                                                )
-                                            })
-                                            .overflow_x_hidden()
-                                            .child(model_label),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("reasoning-toggle")
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .size(theme.metrics.control_height)
-                                            .bg(if reasoning_enabled {
-                                                rgb(0x45475a)
-                                            } else {
-                                                rgb(0x313244)
-                                            })
-                                            .border_1()
-                                            .border_color(rgb(0x45475a))
-                                            .rounded(px(3.0))
-                                            .text_sm()
-                                            .text_color(if reasoning_enabled {
-                                                rgba(0xcdd6f4ff)
-                                            } else {
-                                                rgba(0x6c7086ff)
-                                            })
-                                            .tooltip({let text=if cpu_only {
-                                                "Thinking is unavailable in native CPU chat"
-                                            } else if !reasoning_capable {
-                                                "Thinking follows this model's default"
-                                            } else if reasoning_enabled {
-                                                "Disable thinking"
-                                            } else {
-                                                "Enable thinking"
-                                            };move |window,cx|Tooltip::new(text).build(window,cx)})
-                                            .when(!controls_locked && reasoning_capable, |toggle| {
-                                                toggle.cursor_pointer().on_mouse_down(
-                                                    MouseButton::Left,
-                                                    cx.listener(
-                                                        |this, _: &MouseDownEvent, _window, cx| {
-                                                            this.reasoning_enabled =
-                                                                !this.reasoning_enabled;
-                                                            this.profile_reload_state =
-                                                                ProfileReloadState::Ready;
-                                                            cx.notify();
-                                                        },
-                                                    ),
-                                                )
-                                            })
-                                            .child(Icon::new(
-                                                IconName::Thinking,
-                                                IconSize::Medium,
-                                                if !reasoning_capable {
-                                                    rgba(0xa6adc8ff)
-                                                } else if reasoning_enabled {
-                                                    rgba(0xa6e3a1ff)
-                                                } else {
-                                                    rgba(0xf38ba8ff)
-                                                },
-                                            )),
-                                    ),
-                            ),
+                            .child(model)
+                            .child(thinking),
                     ),
             );
         let root = root.when_some(

@@ -140,13 +140,25 @@ at their Base snapshot bounds (`ui::click_control`), not a wider layout row.
 Keep list shortcuts scoped to list focus. Row selection on mouse-down must
 not also fire under a nested button (`delete_click_does_not_also_select_the_row`).
 
-Remaining boundaries under #286, not templates for new widgets:
+Use labeled Component Checkboxes for Details Booleans and Assistant thinking.
+Apply the requested value, not an inversion captured at render time. Check
+`bound_boolean_description_save_reopen_and_revert` and
+`thinking_preserves_preference_while_locked_or_unsupported`. The model Button
+only opens Backend Settings; disable it on native CPU. Preserve Save/Discard
+and `model_selector_never_activates_an_unreviewed_profile`. Keep evidence
+confirmation separate from relationship selection and show the full target
+ID outside the Button (`hardin_id_field_moves_in_one_save_and_reopens_offline`).
+
+Remaining boundaries, not templates for new widgets:
 - Details document tabs have separate pin and close targets, per-tab right
   click, validation markers and scroll-to-active by index. Keep the strip
   until TabBar can carry these independent pointer targets and scroll index. Check
   `details_retains_draft_and_selection_across_tabs` and `tab_reordering_preserves_the_active_item`.
-- Form switches and Assistant model choices remain separate. Keep Save/Discard
-  and `model_selector_never_activates_an_unreviewed_profile` intact.
+- Assistant history uses a Button trigger, but the virtualized row has a
+  load-by-ID title and an independent Delete button. Delete must leave the
+  picker open without loading that session. Replace the custom row when an
+  upstream picker supports independent, non-dismissing item actions and
+  virtualized session loading (`history_trigger_and_delete_do_not_load_a_conversation`).
 - Status messages are noninteractive, truncated Label layouts; status actions
   are Buttons. `status_button_dispatches_once_and_transfers_focus_to_the_visible_dock`
   covers native dispatch. Keep chrome and streaming text separate as below.
