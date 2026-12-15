@@ -21,6 +21,120 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
 }
 
 #[gpui::test]
+fn narrow_evidence_link_distinguishes_duplicates_and_only_stages_confirmation(
+    cx: &mut TestAppContext,
+) {
+    use foundation::{HARDIN, VAULT};
+    use gpui::base::test_support::{snapshots, texts};
+    use gpui::{px, size};
+
+    let temp = TempDir::new().unwrap();
+    let graph = Arc::new(
+        futures::executor::block_on(foundation::world(
+            temp.path(),
+            Some("Terminus"),
+            Some("Terminus"),
+        ))
+        .unwrap(),
+    );
+    let before = graph.find_by_name("npc", HARDIN).unwrap().remove(0);
+    let old = graph.get_relationships(before.id).unwrap();
+    let name = "Chroniclevault".repeat(6);
+    let mut vault = graph.find_by_name("location", VAULT).unwrap().remove(0);
+    let target = vault.id;
+    let mut terminus = graph.get_object(old[0].to).unwrap().unwrap();
+    for node in [&mut terminus, &mut vault] {
+        node.name = name.clone();
+        graph.update_object(node.clone()).unwrap();
+    }
+    let (panel, cx) = open_panel(graph.clone(), before.id, cx);
+    let viewport = size(px(260.), px(900.));
+    cx.simulate_resize(viewport);
+    cx.simulate_accessibility_activation();
+    cx.run_until_parked();
+    click_control(cx, "Choose location by ID (located_in)");
+    click_control(cx, &format!("{name} · location [{target}]"));
+    let assert_staged = |cx: &mut VisualTestContext, expected| {
+        panel.read_with(cx, |p, _| {
+            let tab = &p.tabs[0];
+            assert_eq!(tab.edited_edges[0].to, Some(target));
+            assert_eq!(
+                tab.baseline.confirmations().get("located_in").copied(),
+                expected
+            );
+        });
+        assert_eq!(
+            graph.get_object(before.id).unwrap().unwrap().properties,
+            before.properties
+        );
+        assert_eq!(graph.get_relationships(before.id).unwrap(), old);
+    };
+    assert_staged(cx, None);
+    let identity = format!("{name} [{target}]");
+    let confirm = format!("Confirm and archive original on Save: {identity}");
+    let undo = format!("Undo confirmation: {identity}");
+    for (action, expected) in [(&confirm, Some(target)), (&undo, None)] {
+        let link = |cx: &mut VisualTestContext| {
+            cx.update(|window, _| {
+                snapshots(window)
+                    .into_iter()
+                    .find(|el| el.label() == Some(action.as_str()))
+                    .unwrap()
+            })
+        };
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let tree: serde_json::Value =
+                serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+            assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                let aria = &node["aria"];
+                aria["role"] == "Link" && aria["label"] == action.as_str()
+            }));
+        });
+        let text = cx.update(|window, _| {
+            texts(window)
+                .into_iter()
+                .find(|t| t.text() == identity)
+                .unwrap()
+        });
+        let bounds = text.bounds();
+        assert!(text.visible() && bounds.size.height > px(40.), "{bounds:?}");
+        let button = link(cx).bounds();
+        assert!(bounds.bottom() <= button.top(), "{bounds:?} {button:?}");
+        for b in [bounds, button] {
+            assert!(
+                b.left() >= px(0.)
+                    && b.right() <= viewport.width
+                    && b.top() >= px(0.)
+                    && b.bottom() <= viewport.height,
+                "{b:?}"
+            );
+        }
+        for _ in 0..20 {
+            if link(cx).focused() == Some(true) {
+                break;
+            }
+            cx.simulate_keystrokes("tab");
+        }
+        assert_eq!(link(cx).focused(), Some(true));
+        cx.simulate_keystrokes("shift-tab");
+        assert_ne!(link(cx).focused(), Some(true));
+        cx.simulate_keystrokes("tab");
+        assert_eq!(link(cx).focused(), Some(true));
+        cx.simulate_keystrokes("space");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("space").unwrap(),
+        });
+        cx.run_until_parked();
+        assert_staged(cx, expected);
+    }
+    click_control(cx, &confirm);
+    assert_staged(cx, Some(target));
+    click_control(cx, &undo);
+    assert_staged(cx, None);
+}
+
+#[gpui::test]
 fn hardin_id_field_moves_in_one_save_and_reopens_offline(cx: &mut TestAppContext) {
     use foundation::{HARDIN, VAULT};
     let temp = TempDir::new().unwrap();

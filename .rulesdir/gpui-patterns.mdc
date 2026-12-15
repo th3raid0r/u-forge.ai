@@ -146,8 +146,11 @@ Apply the requested value, not an inversion captured at render time. Check
 `thinking_preserves_preference_while_locked_or_unsupported`. The model Button
 only opens Backend Settings; disable it on native CPU. Preserve Save/Discard
 and `model_selector_never_activates_an_unreviewed_profile`. Keep evidence
-confirmation separate from relationship selection and show the full target
-ID outside the Button (`hardin_id_field_moves_in_one_save_and_reopens_offline`).
+confirmation separate from relationship selection. The link-style Button's
+caption can truncate: wrap the full name and ObjectId in a separate Label and
+include both in the accessible action name. Check
+`narrow_evidence_link_distinguishes_duplicates_and_only_stages_confirmation`
+and `hardin_id_field_moves_in_one_save_and_reopens_offline`.
 
 Remaining boundaries, not templates for new widgets:
 - Details document tabs have separate pin and close targets, per-tab right
