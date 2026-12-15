@@ -2,7 +2,7 @@
 //! it cannot establish embedding identity or reserve runtime capacity.
 
 mod targets;
-pub use targets::{configured_backend, selection_targets};
+pub use targets::{configured_backend, configured_registration, selection_targets};
 
 use super::{LlamaCppDevice, ModelSelector, QualityTier, SelectedModel, is_gpu_backend};
 use crate::{

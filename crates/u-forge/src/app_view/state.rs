@@ -890,6 +890,8 @@ mod tests {
                 SetupRequested {
                     chat_model: crate::setup_panel::SetupChatTarget {
                         id: "Gemma-4-E4B-it-GGUF".into(),
+                        artifacts: Default::default(),
+                        origin: Default::default(),
                         recipe: "llamacpp".into(),
                         checkpoint: "Gemma-4-E4B-it-GGUF".into(),
                     },

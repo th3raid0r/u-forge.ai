@@ -3,6 +3,7 @@ use gpui::{Bounds, Pixels, ScrollDelta, ScrollEvent, point, size};
 use serde_json::json;
 
 mod migration;
+mod portable;
 mod workload;
 
 fn wheel(cx: &mut VisualTestContext, position: gpui::Point<Pixels>, dy: f32) {
@@ -590,6 +591,7 @@ fn edit_both_profiles_save_once_reopen_and_change_only_inactive(cx: &mut TestApp
     });
     cx.run_until_parked();
     let reopened = app.read_with(cx, |app, _| app.settings_view.clone().unwrap());
+    press(cx, "exact-controls");
     assert_eq!(
         reopened.read_with(cx, |s, _| s.draft.backend_profiles()),
         draft

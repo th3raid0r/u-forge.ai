@@ -69,7 +69,12 @@ fn shared_choices_participate_in_every_inference_writer_baseline() {
     )
     .unwrap();
     assert_eq!(AppConfig::load(&path).unwrap().backend_profiles(), draft);
-    assert!(AppConfig::load_desktop_profile(&path).is_err());
+    assert_eq!(
+        AppConfig::load_desktop_profile(&path)
+            .unwrap()
+            .backend_profiles(),
+        draft
+    );
     let text = fs::read_to_string(&path).unwrap();
     assert!(
         old.persist_backend_profiles(&old.backend_profiles())

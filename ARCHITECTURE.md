@@ -212,8 +212,10 @@ and stored identity before choosing at most one standard probe. Only a
 compatible attested standard queue can be followed by HQ. The ordinary
 desktop uses these queues for indexing, search and Assistant tools. Setup
 does not require downloads for deferred routes. The Backend Settings tab
-owns profile and service controls. Its model rows separate draft selection
-from cache management: only the selection target edits a profile. The sibling
+owns profile and service controls. Its ordinary radios edit shared logical
+IDs; advanced controls edit exact per-mode constraints. The ordered shared
+lineup ranks ready Auto routes only. A shared-only edit participates in the
+same durable Save and admission drain as a mode switch. The sibling
 download control requests an exact registration via the root management
 session, without saving or activating a profile. A check represents refreshed
 disk inventory, not serving readiness. Application Settings shares
@@ -408,7 +410,11 @@ Legacy Auto model constraints are displayed separately from exact consent.
 A missing saved row is not a reason to discard it or block offline editing.
 
 Backend Save uses the pair writer and hands off only a changed live projection.
-Capacity, storage, prompt and agent limits stay at launch values. The explicit
+That same decision gates online preview validation, including workload-only
+changes. Before writing, Save compares the editor's concrete acquisition
+proposal with current discovery. An expired preview needs refresh and another
+Save. The approved proposal survives the write and drain; offline edits grant
+no new acquisition approval. Capacity, storage, prompt and agent limits stay at launch values. The explicit
 Setup installer stages chat and Auto bootstrap components for restart; it never
 installs a default retrieval registration over an exact choice. Use a row's
 cache button for explicit downloads. Load parameter maps, stop sequences,

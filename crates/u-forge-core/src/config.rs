@@ -1491,14 +1491,7 @@ impl AppConfig {
     }
 
     fn load_desktop_profile(path: &Path) -> Result<Self> {
-        let config = Self::load(path)?;
-        // Until desktop activation resolves logical IDs, never launch these as Auto.
-        if !LogicalModels::capture(&config).is_empty() {
-            bail!(
-                "Portable model selections require a desktop build with logical model routing. Restore the pre-migration configuration to use this build."
-            );
-        }
-        Ok(config)
+        Self::load(path)
     }
 
     fn per_user_config_path() -> Option<PathBuf> {

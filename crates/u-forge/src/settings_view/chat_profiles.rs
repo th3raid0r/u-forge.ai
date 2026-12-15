@@ -21,9 +21,11 @@ impl EventEmitter<RefreshChatProfiles> for SettingsView {}
 
 pub(super) struct Chooser {
     saved: ChatConfig,
+    exact_controls: bool,
     session_mode: Option<ManualRoutingPreference>,
 
     session_route: Option<String>,
+    session_details: Option<String>,
     restart_pending: bool,
     live_pending: bool,
     pub(super) catalog: Option<LemonadeServerCatalog>,
@@ -41,9 +43,11 @@ impl Chooser {
     pub(super) fn new(config: &AppConfig, cx: &mut Context<SettingsView>) -> Self {
         Self {
             saved: config.chat.clone(),
+            exact_controls: false,
             session_mode: config.chat.routing_preference,
 
             session_route: None,
+            session_details: None,
             restart_pending: false,
             live_pending: false,
             catalog: None,
@@ -72,7 +76,8 @@ impl Chooser {
     }
 
     fn matches_saved(&self, chat: &ChatConfig) -> bool {
-        self.saved.local_models_only == chat.local_models_only
+        self.saved.logical_model == chat.logical_model
+            && self.saved.local_models_only == chat.local_models_only
             && self.saved.remote_chat == chat.remote_chat
             && self.saved.routing_preference == chat.routing_preference
             && self.saved.preferred_device == chat.preferred_device
@@ -80,6 +85,22 @@ impl Chooser {
             && self.saved.npu.model == chat.npu.model
             && self.saved.cpu.model == chat.cpu.model
     }
+}
+
+fn pending_artifact(catalog: &LemonadeServerCatalog, registration: &str) -> Option<String> {
+    let row = catalog
+        .models
+        .iter()
+        .find(|m| m.id == registration && !m.downloaded)?;
+    let target = SetupChatTarget::capture(catalog, &row.id).ok()?;
+    let action = if catalog.topology().ownership()
+        == Some(u_forge_core::lemonade::LemonadeOwnership::Embedded)
+    {
+        "Managed acquisition may download"
+    } else {
+        "External download requires confirmation"
+    };
+    Some(format!("{action}: {}", target.description()))
 }
 
 fn mode_name(mode: Option<ManualRoutingPreference>) -> &'static str {
@@ -97,11 +118,14 @@ impl SettingsView {
         self.chooser.session_mode = launch.routing_preference;
 
         self.chooser.session_route = panel.read(cx).selected_chat_route();
+        self.chooser.session_details = panel.read(cx).selected_chat_details();
         self.chooser.restart_pending = pending;
         self._subscriptions
             .push(cx.observe(panel, |view, panel, cx| {
                 let route = panel.read(cx).selected_chat_route();
-                if route != view.chooser.session_route {
+                let details = panel.read(cx).selected_chat_details();
+                if route != view.chooser.session_route || details != view.chooser.session_details {
+                    view.chooser.session_details = details;
                     view.chooser.session_route = route;
                     cx.notify();
                 }
@@ -149,7 +173,7 @@ impl SettingsView {
             .chooser
             .catalog
             .as_ref()
-            .is_some_and(|catalog| catalog.topology().inventory_status() == InventoryStatus::Stale)
+            .is_some_and(|catalog| catalog.topology_observation.is_stale())
         {
             self.request_catalog_refresh(cx);
         }
@@ -195,8 +219,10 @@ impl SettingsView {
         &self,
         current: &AppConfig,
         catalog: Option<&LemonadeServerCatalog>,
-    ) -> Result<(), &'static str> {
-        self.validate_profile_change(current, catalog, false)
+        switch: bool,
+    ) -> Result<Option<&LemonadeServerCatalog>, &'static str> {
+        self.validate_profile_change(current, catalog, switch)?;
+        Ok(self.chooser.catalog.as_ref())
     }
 
     pub(crate) fn validate_setup_draft(
@@ -205,14 +231,14 @@ impl SettingsView {
         catalog: &LemonadeServerCatalog,
     ) -> Result<(), &'static str> {
         // Setup separately checks its selected download, which need not be runnable yet.
-        self.validate_profile_change(current, Some(catalog), true)
+        self.validate_profile_change(current, Some(catalog), false)
     }
 
     fn validate_profile_change(
         &self,
         current: &AppConfig,
         catalog: Option<&LemonadeServerCatalog>,
-        provisioning: bool,
+        switch: bool,
     ) -> Result<(), &'static str> {
         if !self.chooser.matches_saved(&current.chat)
             || self.draft.lemonade.hardware_profile_initialized
@@ -224,14 +250,41 @@ impl SettingsView {
         }
         let stale = "Model choices changed or expired. Recheck and select again.";
         let pair = self.draft.backend_profiles();
+        // A new choice must still be listed by this service. An unchanged
+        // pin or a reordered favorite, by contrast, can be retained offline.
+        use u_forge_core::lemonade::Capability::{Embedding, Reranking, TextGeneration};
+        let saved = &self.chooser.baseline.logical;
+        let proposed = &pair.logical;
+        let changed = [
+            (TextGeneration, &proposed.chat, &saved.chat),
+            (Embedding, &proposed.standard, &saved.standard),
+            (Embedding, &proposed.high_quality, &saved.high_quality),
+            (Reranking, &proposed.reranking, &saved.reranking),
+        ];
+        let mut additions = changed
+            .into_iter()
+            .filter(|(_, id, prior)| id != prior)
+            .filter_map(|(cap, id, _)| id.as_ref().map(|id| (cap, id)))
+            .chain(
+                proposed
+                    .lineup
+                    .iter()
+                    .filter(|id| !saved.lineup.contains(id))
+                    .map(|id| (TextGeneration, id)),
+            )
+            .peekable();
+        let new_choice = additions.peek().is_some();
         // Auto and previously saved overrides can be edited offline. If an
         // online preview went stale during a switch, request a fresh preview.
-        let preview = !provisioning
-            && pair.active != current.chat.mode()
-            && (self.chooser.catalog.is_some() || self.chooser.refreshing);
-        if preview || !self.chooser.applied.is_empty() || !self.chooser.remote_applied.is_empty() {
+        let preview = switch && (self.chooser.catalog.is_some() || self.chooser.refreshing);
+        if new_choice
+            || preview
+            || !self.chooser.applied.is_empty()
+            || !self.chooser.remote_applied.is_empty()
+        {
             let catalog = catalog.ok_or(stale)?;
             if self.chooser.refreshing
+                || additions.any(|(cap, id)| catalog.logical_model(cap, id.as_str()).is_none())
                 || catalog.topology().inventory_status() == InventoryStatus::Stale
                 || !self
                     .chooser
@@ -353,10 +406,10 @@ impl SettingsView {
         .into_iter()
         .map(|(id, mode)| {
             div().debug_selector(move || id.into()).child(
-                Button::new(id)
+                gpui::component::radio::Radio::new(id)
                     .label(mode.label())
-                    .selected(chat.mode() == mode)
-                    .on_click(cx.listener(move |view, _, _, cx| {
+                    .checked(chat.routing_preference == Some(mode))
+                    .on_change(cx.listener(move |view, _, _, cx| {
                         if view.draft.chat.routing_preference != Some(mode) {
                             view.switch_profile(mode, cx);
                         }
@@ -389,6 +442,7 @@ impl SettingsView {
                     .as_deref()
                     .unwrap_or("no chat route selected")
             ))
+            .children(self.chooser.session_details.clone())
             .child(format!(
                 "Saved{}: {}",
                 if self.chooser.live_pending {
@@ -407,16 +461,32 @@ impl SettingsView {
                     .items_center()
                     .gap_2()
                     .children(policy_buttons)
+                    .children(
+                        [
+                            ("runtime-vendor", GpuRuntimePreference::Vendor),
+                            ("runtime-vulkan", GpuRuntimePreference::Vulkan),
+                        ]
+                        .into_iter()
+                        .map(|(id, runtime)| {
+                            div().debug_selector(move || id.into()).child(
+                                gpui::component::radio::Radio::new(id)
+                                    .label(format!("{runtime:?}"))
+                                    .accessibility_label(format!("GPU runtime: {runtime:?}"))
+                                    .checked(self.draft.models.default_gpu_runtime == runtime)
+                                    .on_change(cx.listener(move |view, _, _, cx| {
+                                        view.draft.models.default_gpu_runtime = runtime;
+                                        view.rebuild_chat_choices();
+                                        view.mark_dirty(cx);
+                                    })),
+                            )
+                        }),
+                    )
                     .child(
                         div().debug_selector(|| "local-models-only".into()).child(
-                            Button::new("local-models-only")
-                                .label(if chat.local_models_only {
-                                    "Local models only: On"
-                                } else {
-                                    "Local models only: Off"
-                                })
-                                .selected(chat.local_models_only)
-                                .on_click(cx.listener(|view, _, _, cx| {
+                            gpui::component::switch::Switch::new("local-models-only")
+                                .label("Local models only")
+                                .checked(chat.local_models_only)
+                                .on_change(cx.listener(|view, _, _, cx| {
                                     view.draft.chat.local_models_only =
                                         !view.draft.chat.local_models_only;
                                     view.rebuild_chat_choices();
@@ -425,7 +495,25 @@ impl SettingsView {
                         ),
                     ),
             );
-        section = section.child(self.lineup_controls(cx));
+        section = section.child(
+            div().debug_selector(|| "exact-controls".into()).child(
+                gpui::component::switch::Switch::new("exact-controls")
+                    .label("Advanced: exact registrations and devices")
+                    .checked(self.chooser.exact_controls)
+                    .on_change(cx.listener(|view, checked: &bool, _, cx| {
+                        view.chooser.exact_controls = *checked;
+                        for inventory in &view.chooser.inventories {
+                            inventory.reset_scroll();
+                        }
+                        cx.notify();
+                    })),
+            ),
+        );
+        section = section.child(if self.chooser.exact_controls {
+            self.lineup_controls(cx).into_any_element()
+        } else {
+            self.portable_lineup(cx)
+        });
         if !chat.local_models_only {
             section = section.child(div().text_color(theme.colors.warning).child(
                 "Remote chat via Lemonade (cloud or another Lemonade): messages and tool results may leave this server. Auto stays local.",
@@ -434,9 +522,7 @@ impl SettingsView {
         if let Some(pin) = &chat.remote_chat {
             let state = self.remote_pin_status();
             section = section.child(format!("{state} · {} · {}", pin.provider, pin.model));
-        } else if chat.preferred_device == ChatDevice::Auto
-            || chat.active_device_config().model.is_none()
-        {
+        } else {
             let Some(profiles) = self.chat_choices() else {
                 let status = if self.chooser.refreshing {
                     "Checking…"
@@ -444,15 +530,44 @@ impl SettingsView {
                     "Not verified"
                 };
                 return section
-                    .child(format!("Auto preview: {status}"))
+                    .child(format!("Predicted: {status}"))
                     .child(self.inventory(SetupRole::Chat, theme, cx));
             };
             let selection = profiles.preview(chat);
             let route = selection.profile.map_or_else(
                 || "Unavailable".to_owned(),
-                |p| format!("{} · {}", routing::route_label(p.class), p.model),
+                |p| {
+                    format!(
+                        "{} · {} · {} / {} · {}",
+                        p.logical.as_str(),
+                        p.model,
+                        p.recipe(),
+                        p.backend(),
+                        routing::route_label(p.class)
+                    )
+                },
             );
-            section = section.child(format!("Auto preview: {route}. {}", selection.reason));
+            section = section.child(format!("Predicted: {route}. {}", selection.reason));
+            if let Some(target) = profiles.configured_target()
+                && let Some(catalog) = &self.chooser.catalog
+                && let Some(artifact) = pending_artifact(catalog, &target.model)
+            {
+                section = section.child(artifact);
+            }
+            if chat.mode() == PowerSaver {
+                section = section.child("Power saver prioritizes battery life. Without a suitable NPU, Auto uses CPU even with a GPU available.");
+            }
+            if !profiles.insufficient_capacity().is_empty() {
+                let action = if chat.unpinned_auto() {
+                    "Auto may recommend a smaller model"
+                } else {
+                    "Pinned model retained; only a same-model fallback is allowed"
+                };
+                section = section.child(format!(
+                    "Insufficient estimated capacity: {:?}. {action}.",
+                    profiles.insufficient_capacity()
+                ));
+            }
         }
         section.child(self.inventory(SetupRole::Chat, theme, cx))
     }

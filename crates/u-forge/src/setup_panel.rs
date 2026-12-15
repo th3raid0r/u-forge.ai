@@ -25,6 +25,8 @@ pub(crate) struct SetupChatTarget {
     pub(crate) id: String,
     pub(crate) recipe: String,
     pub(crate) checkpoint: String,
+    pub(crate) artifacts: std::collections::BTreeMap<String, String>,
+    pub(crate) origin: (Option<String>, Option<String>),
 }
 
 impl SetupChatTarget {
@@ -45,7 +47,19 @@ impl SetupChatTarget {
             id: model.id.clone(),
             recipe: model.recipe.clone(),
             checkpoint: model.checkpoint.clone(),
+            artifacts: model.checkpoints.clone().into_iter().collect(),
+            origin: (model.source.clone(), model.registry_source.clone()),
         })
+    }
+
+    pub(crate) fn description(&self) -> String {
+        let mut text = format!("{} · {} · {}", self.id, self.recipe, self.checkpoint);
+        for (name, artifact) in &self.artifacts {
+            if artifact != &self.checkpoint {
+                text.push_str(&format!(" · {name}: {artifact}"));
+            }
+        }
+        text
     }
 
     pub(crate) fn validate(&self, catalog: &LemonadeServerCatalog) -> anyhow::Result<()> {
@@ -105,6 +119,20 @@ pub(crate) enum CacheTarget {
 }
 
 impl CacheTarget {
+    fn description(&self) -> String {
+        match self {
+            Self::Chat(t) | Self::Registration(t, _) | Self::Component(_, Some(t)) => {
+                t.description()
+            }
+            Self::Component(component, None) => format!(
+                "{} · {} · {}",
+                component.model_id,
+                component.recipe.unwrap_or("llamacpp"),
+                component.pull_spec().checkpoint.unwrap_or("built-in")
+            ),
+        }
+    }
+
     pub(crate) fn name(&self) -> &str {
         match self {
             Self::Chat(model) | Self::Registration(model, _) => &model.id,
@@ -123,7 +151,7 @@ impl EventEmitter<CacheRequested> for SetupPanel {}
 
 #[derive(Debug, PartialEq, Eq)]
 enum ExternalAction {
-    Provision,
+    Provision(SetupChatTarget),
     Cache(CacheTarget, bool),
     Install(String, String),
     Download(String, SetupDownloadOperation),
@@ -319,10 +347,15 @@ impl SetupRoles {
         self.includes(role, hq)
             && match role {
                 SetupRole::StandardEmbedding | SetupRole::NpuEmbedding => {
-                    config.selections.standard.is_none()
+                    config.selections.standard.is_none() && config.logical_standard.is_none()
                 }
-                SetupRole::HighQualityEmbedding => config.selections.high_quality.is_none(),
-                SetupRole::Reranking => config.selections.reranking.is_none(),
+                SetupRole::HighQualityEmbedding => {
+                    config.selections.high_quality.is_none()
+                        && config.logical_high_quality.is_none()
+                }
+                SetupRole::Reranking => {
+                    config.selections.reranking.is_none() && config.logical_reranking.is_none()
+                }
                 SetupRole::Chat => false,
             }
     }
@@ -472,6 +505,15 @@ pub(crate) fn manual_setup_backend(
         return Ok(Some(target.backend().to_owned()));
     }
     let profiles = ChatProfiles::from_catalog(catalog, config);
+    if chat.logical_model.is_some() {
+        let selected = profiles
+            .configured_target()
+            .filter(|p| p.model == model)
+            .ok_or_else(|| {
+                anyhow::anyhow!("Selected base model or backend changed. Recheck Setup.")
+            })?;
+        return Ok(Some(selected.backend().to_owned()));
+    }
     if let Some(profile) = profiles
         .resolve(mode, chat)
         .profile
@@ -666,7 +708,11 @@ impl SetupPanel {
         self.resolved_chat = eligible.cloned();
         // A different available fallback can run without changing the
         // profile. Never turn it into consent to provision over a pin.
-        let target = pin.or_else(|| eligible.map(|profile| profile.model.as_str()));
+        let target = if chat.logical_model.is_some() {
+            profiles.configured_target().map(|p| p.model.as_str())
+        } else {
+            pin.or_else(|| eligible.map(|profile| profile.model.as_str()))
+        };
         self.selected_chat = self
             .chat_models
             .iter()
@@ -675,7 +721,12 @@ impl SetupPanel {
             Some(profile) => format!(
                 "{} · catalog choice: {} on {}. {}",
                 mode.label(),
-                profile.model,
+                self.catalog
+                    .logical_model(
+                        u_forge_core::lemonade::Capability::TextGeneration,
+                        profile.logical.as_str()
+                    )
+                    .map_or(profile.model.as_str(), |m| m.display_name),
                 if profile.class == u_forge_core::routing_policy::RouteClass::GpuWithXdna {
                     "GPU + XDNA NPU"
                 } else {
@@ -692,6 +743,18 @@ impl SetupPanel {
             ));
         } else if self.selected_chat.is_none() {
             diagnostic.push_str(" Select a model or change modes.");
+        }
+        if let Some(id) = chat.logical_model.as_ref()
+            && eligible.is_none()
+        {
+            let name = self
+                .catalog
+                .logical_model(
+                    u_forge_core::lemonade::Capability::TextGeneration,
+                    id.as_str(),
+                )
+                .map_or(id.as_str(), |m| m.display_name);
+            diagnostic.push_str(&format!(" Shared choice: {name}."));
         }
         self.chat_diagnostic = Some(diagnostic);
         self.backend_groups = backend_groups(
@@ -840,8 +903,11 @@ impl SetupPanel {
 
     pub(crate) fn setup_request(&mut self) -> Result<SetupRequested, String> {
         let model = self.validate_choice(&self.catalog)?;
-        if !self.confirm_action(ExternalAction::Provision) {
-            return Err("External management will install backends and download models. Click again to confirm this action.".into());
+        if !self.confirm_action(ExternalAction::Provision(model.clone())) {
+            return Err(format!(
+                "External management will install backends and download models including {}. Click again to confirm this action.",
+                CacheTarget::Chat(model).description()
+            ));
         }
         Ok(SetupRequested {
             chat_model: model,
@@ -865,7 +931,7 @@ impl SetupPanel {
         if !self.confirm_action(ExternalAction::Cache(target.clone(), retry)) {
             self.status = format!(
                 "Download {} on the external server? Click again to confirm.",
-                target.name()
+                target.description()
             );
             cx.notify();
             return;
@@ -1112,7 +1178,7 @@ fn component_rows(
     roles: SetupRoles,
     high_quality_embedding: bool,
 ) -> Vec<ComponentRow> {
-    initial_setup_components()
+    let mut rows: Vec<_> = initial_setup_components()
         .into_iter()
         .filter(|component| roles.includes_default(config, component.role, high_quality_embedding))
         .map(|component| {
@@ -1149,7 +1215,66 @@ fn component_rows(
                 },
             }
         })
-        .collect()
+        .collect();
+    // Selected lanes do not bootstrap components, but still participate in
+    // Setup readiness and engine relevance. A deferred/disabled lane does not.
+    for (label, enabled, lane, logical) in [
+        (
+            "Standard",
+            roles.standard_llamacpp || roles.standard_npu,
+            Some(EmbeddingTarget::Standard),
+            config.logical_standard.as_ref(),
+        ),
+        (
+            "HQ",
+            high_quality_embedding && roles.hq_llamacpp,
+            Some(EmbeddingTarget::HighQuality),
+            config.logical_high_quality.as_ref(),
+        ),
+        (
+            "Reranking",
+            roles.reranking,
+            None,
+            config.logical_reranking.as_ref(),
+        ),
+    ] {
+        let Some(id) = logical.filter(|_| enabled) else {
+            continue;
+        };
+        let proposal = u_forge_core::lemonade::selector::retrieval::configured_registration(
+            catalog, config, lane,
+        );
+        let state = match &proposal {
+            None => SetupComponentState::Missing,
+            Some((choice, _))
+                if catalog
+                    .models
+                    .iter()
+                    .any(|m| m.id == choice.model && m.downloaded) =>
+            {
+                SetupComponentState::Ready
+            }
+            _ => SetupComponentState::NeedsDownload,
+        };
+        let backend_ready = proposal.as_ref().is_some_and(|(_, b)| !b.needs_install());
+        let capability = if lane.is_some() {
+            u_forge_core::lemonade::Capability::Embedding
+        } else {
+            u_forge_core::lemonade::Capability::Reranking
+        };
+        let name = catalog
+            .logical_model(capability, id.as_str())
+            .map_or(id.as_str(), |m| m.display_name);
+        rows.push(ComponentRow {
+            label: format!("{label}: {name}"),
+            status: state_text(&state),
+            state,
+            backend_ready,
+            target: proposal.map(|(_, backend)| backend),
+            skipped: false,
+        });
+    }
+    rows
 }
 
 impl DownloadJob {
@@ -2265,7 +2390,15 @@ mod tests {
         );
         let install = || ExternalAction::Install("gufo".into(), "rocm".into());
         assert!(!panel.confirm_action(install()));
-        assert!(!panel.confirm_action(ExternalAction::Provision));
+        assert!(
+            !panel.confirm_action(ExternalAction::Provision(SetupChatTarget {
+                id: "chat".into(),
+                recipe: "llamacpp".into(),
+                checkpoint: "artifact".into(),
+                artifacts: Default::default(),
+                origin: Default::default()
+            }))
+        );
         assert!(!panel.confirm_action(install()));
         assert!(panel.confirm_action(install()));
         assert!(!panel.confirm_action(install()));

@@ -9,9 +9,9 @@ mod live;
 mod manual;
 mod on_use;
 mod repair;
-pub(super) use live::profile_changed;
 pub(super) use on_use::Routes;
 mod provisioning;
+pub(super) use provisioning::AcquisitionReview;
 use provisioning::{Demand, Inventory, SetupSession};
 use u_forge_core::{
     EmbeddingTarget,
@@ -288,7 +288,17 @@ fn prepare_lemonade_chat(
             if let Some(limits) = &mut effective_limits {
                 limits.diagnostics.push(selection_diagnostic.clone());
             }
-            AvailableModel::from(selected).with_chat_profile(
+            let mut model = AvailableModel::from(selected);
+            model.base_name = profile
+                .as_ref()
+                .and_then(|p| {
+                    catalog.logical_model(
+                        u_forge_core::lemonade::Capability::TextGeneration,
+                        p.logical.as_str(),
+                    )
+                })
+                .map(|choice| choice.display_name.to_owned());
+            model.with_chat_profile(
                 device_config,
                 effective_limits,
                 app_config.chat.max_tool_turns,
@@ -1096,6 +1106,14 @@ impl AppView {
                     if view.retire_startup_for_save(cx) {
                         return None;
                     }
+                    // Seed once from startup policy. Reconnects and subsequent
+                    // discovery must never approve a rejected replacement.
+                    if view.profile_review.is_none() {
+                        view.profile_review = Some(Arc::new(AcquisitionReview::capture(
+                            &metadata.catalog,
+                            &effective_config,
+                        )));
+                    }
                     Some(view.demand(metadata.connection.clone()))
                 }) else {
                     return;
@@ -1194,6 +1212,7 @@ impl AppView {
 
     fn demand(&self, connection: Arc<LemonadeConnection>) -> Demand {
         Demand {
+            reviewed: Some(self.profile_review.clone().unwrap_or_default()),
             connection,
             events: self.state.management_events.clone(),
             lock: self.state.management_lock.clone(),

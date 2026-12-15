@@ -20,11 +20,10 @@ preference. Reproject after discovery rather than retaining a candidate index.
 
 ## Portable backend drafts
 
-**Staged format, not a desktop cutover.** `AppConfig::load(path)` and the
-[backend pair writer](../ARCHITECTURE.md#backend-profile-file) support this
+Desktop startup, Settings and the
+[backend pair writer](../ARCHITECTURE.md#backend-profile-file) share this
 optional table alongside the two complete profiles. No existing file needs
-editing. The desktop's `load_user` rejects nonempty intent until activation
-uses logical routing; it must not run a saved choice as unrelated Auto.
+editing. An unavailable selection remains saved, not unrelated Auto.
 
 ```toml
 [backend.logical]

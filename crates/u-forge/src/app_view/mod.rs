@@ -204,6 +204,8 @@ pub struct AppView {
     active_routes: Option<lemonade::Routes>,
     pending_sweep: Option<bool>,
     profile_pending: bool,
+    // Snapshot at durable Save, before an in-flight turn can delay management.
+    profile_review: Option<Arc<lemonade::AcquisitionReview>>,
     cpu_launch: Option<cpu_routing::CpuLaunch>,
     cpu_chat: Option<Arc<u_forge_core::lemonade::cpu_chat::CpuChat>>,
     cpu_status: String,
@@ -808,21 +810,17 @@ impl AppView {
             return;
         };
         let backend = settings.read(cx).backend;
-        let validation = if !backend {
-            Ok(())
-        } else {
-            settings
-                .read(cx)
-                .validate_chat_profiles(self.saved_settings(), self.chat_catalog())
-        };
-        if let Err(error) = validation {
-            settings.update(cx, |view, cx| {
-                view.recheck_expired_catalog(cx);
-                view.set_error(error.into(), cx);
-            });
-            return;
-        }
         let mut next_config = settings.read(cx).candidate(self.saved_settings(), backend);
+        let review = match self.prepare_live_profile(settings.read(cx), &next_config) {
+            Ok(review) => review,
+            Err(error) => {
+                settings.update(cx, |view, cx| {
+                    view.recheck_expired_catalog(cx);
+                    view.set_error(error.into(), cx);
+                });
+                return;
+            }
+        };
         next_config.source_path = self.state.app_config.source_path.clone();
         if next_config.lemonade.max_loaded_models == 0 {
             settings.update(cx, |settings, cx| {
@@ -833,7 +831,6 @@ impl AppView {
             });
             return;
         }
-        let switch = backend && lemonade::profile_changed(self.saved_settings(), &next_config);
         let result = if backend {
             self.saved_settings()
                 .persist_backend_profiles(&next_config.backend_profiles())
@@ -896,7 +893,7 @@ impl AppView {
         }
         let active = Arc::make_mut(&mut self.state.app_config);
         crate::settings_view::copy_live_application(active, &next_config);
-        if backend && !switch && !self.profile_pending && !self.setup_staged {
+        if backend && review.is_none() && !self.profile_pending && !self.setup_staged {
             // A first pair save can have no live delta. Preserve its cutover
             // marker so late discovery cannot reseed flat hardware defaults.
             active
@@ -920,9 +917,9 @@ impl AppView {
         } else if limit_changed {
             message.push_str(" Restart to apply the managed server limit.");
         }
-        if switch {
+        if let Some(review) = review {
             self.setup_staged = false;
-            self.request_live_profile(cx);
+            self.request_live_profile(review, cx);
         }
         self.state.data_status = Some(message.clone());
         settings.update(cx, |settings, cx| {
@@ -1378,6 +1375,7 @@ impl AppView {
             active_routes: None,
             pending_sweep: None,
             profile_pending: false,
+            profile_review: None,
             lemonade_init_started: std::time::Instant::now(),
             cpu_launch: None,
             cpu_chat: None,

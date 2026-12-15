@@ -36,7 +36,9 @@ fn graph_only_settings_offer_no_model_and_auto_clears_active_and_legacy_override
         config.chat.preferred_device = ChatDevice::Cpu;
         config.chat.cpu.model = Some("keep".into());
         config.chat.gpu.model = Some("old".into());
-        SettingsView::new(config, None, cx)
+        let mut settings = SettingsView::new(config, None, cx);
+        settings.chooser.exact_controls = true;
+        settings
     });
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
@@ -92,6 +94,21 @@ fn open_existing<'a>(
 }
 
 fn open_with_connection<'a>(
+    cx: &'a mut TestAppContext,
+    connection: Arc<u_forge_core::lemonade::LemonadeConnection>,
+    path: &std::path::Path,
+) -> (
+    Entity<AppView>,
+    Entity<SettingsView>,
+    &'a mut VisualTestContext,
+) {
+    let (app, settings, cx) = open_portable(cx, connection, path);
+    // Existing fixtures exercise explicit, per-mode compatibility controls.
+    click(cx, "exact-controls");
+    (app, settings, cx)
+}
+
+fn open_portable<'a>(
     cx: &'a mut TestAppContext,
     connection: Arc<u_forge_core::lemonade::LemonadeConnection>,
     path: &std::path::Path,
@@ -1177,7 +1194,7 @@ fn remote_revocation(cx: &mut TestAppContext, tools: bool) {
         let mut changed = s.chooser.catalog.clone().unwrap();
         changed.remote_chats.clear();
         assert!(
-            s.validate_chat_profiles(&AppConfig::load(&path).unwrap(), Some(&changed))
+            s.validate_chat_profiles(&AppConfig::load(&path).unwrap(), Some(&changed), true)
                 .is_err()
         );
     });

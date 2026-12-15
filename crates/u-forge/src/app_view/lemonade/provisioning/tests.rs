@@ -364,6 +364,7 @@ impl Fixture {
     }
     fn demand(&self) -> Demand {
         Demand {
+            reviewed: None,
             connection: self.connection.clone(),
             events: tokio::sync::broadcast::channel(16).0,
             lock: self.lock.clone(),
@@ -693,8 +694,9 @@ fn desktop_reactivates_evicted_weights_and_resumes_pending_search(cx: &mut gpui:
         LlamaCppDevice::Gpu
     );
     view.update(cx, |view, cx| {
+        let review = AcquisitionReview::capture(view.chat_catalog().unwrap(), &config);
         view.saved_config = Some(config);
-        view.request_live_profile(cx);
+        view.request_live_profile(review, cx);
     });
     cx.run_until_parked();
     assert!(view.read_with(cx, |view, _| !view.profile_pending
@@ -834,6 +836,15 @@ async fn exact_saver_standard_unlocks_auto_cpu_hq_only_when_enabled() {
 
 #[tokio::test]
 async fn exact_saver_retrieval_pulls_only_selected_ids_and_dispatches_on_selected_backend() {
+    exercise_retrieval(false).await;
+}
+
+#[tokio::test]
+async fn portable_retrieval_pulls_only_selected_ids_and_dispatches_on_enabled_backend() {
+    exercise_retrieval(true).await;
+}
+
+async fn exercise_retrieval(portable: bool) {
     use u_forge_core::{
         LlamaCppDevice,
         config::{ExactSelection, ExecutionTarget},
@@ -868,6 +879,28 @@ async fn exact_saver_retrieval_pulls_only_selected_ids_and_dispatches_on_selecte
     config.selections.standard = gpu(STANDARD);
     config.selections.high_quality = gpu(HQ);
     config.selections.reranking = gpu(RERANK);
+    if portable {
+        config.logical_standard = missing
+            .catalog
+            .logical_id_for(Capability::Embedding, STANDARD);
+        config.logical_high_quality = missing.catalog.logical_id_for(Capability::Embedding, HQ);
+        config.logical_reranking = missing
+            .catalog
+            .logical_id_for(Capability::Reranking, RERANK);
+        assert!(
+            config.logical_standard.is_some()
+                && config.logical_high_quality.is_some()
+                && config.logical_reranking.is_some()
+        );
+        config.selections = Default::default();
+        config.embedding.standard.llamacpp_device = LlamaCppDevice::Gpu;
+        config.reranking.llamacpp_device = LlamaCppDevice::Gpu;
+        let deferred = f.demand().reconcile(&config).await.unwrap();
+        assert!(!deferred.changed);
+        assert!(f.paths().is_empty());
+        config.chat.routing_preference =
+            Some(u_forge_core::routing_policy::ManualRoutingPreference::Performance);
+    }
     let ready = f.demand().reconcile(&config).await.unwrap();
     assert!(ready.issues.is_empty(), "{:?}", ready.issues);
     assert_eq!(f.paths(), vec!["/v1/pull"; 3]);
@@ -1306,6 +1339,145 @@ async fn prefer_ready_matches_cold_picker_and_managed_demand_without_install_or_
     );
 }
 
+#[gpui::test]
+fn portable_rejected_projector_stays_blocked_on_ordinary_demand(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext;
+    use u_forge_core::config::AutoChat;
+
+    cx.update(crate::UiTheme::init);
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = chat_only_config(dir.path());
+    config.storage.db_path = dir.path().join("world.db");
+    config.chat.gpu.model = None;
+    config.chat.preferred_device = u_forge_core::ChatDevice::Auto;
+    config.workload.auto_chat = AutoChat::ReadyOnly;
+    let graph = Arc::new(KnowledgeGraph::with_storage_config(&config.storage).unwrap());
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let f = rt.block_on(Fixture::new(LemonadeOwnership::Embedded));
+    {
+        let mut state = f.state.lock();
+        state.backend = "installed";
+        state.gguf = Some(GgufSetup {
+            bge_cached: true,
+            vulkan: None,
+        });
+    }
+    let view = cx.new(|cx| {
+        AppView::new_profiled(
+            u_forge_graph_view::build_snapshot(&graph).unwrap(),
+            graph.clone(),
+            graph.get_schema_manager(),
+            config.data.import_file.clone(),
+            config.data.schema_dir.clone(),
+            Arc::new(config.clone()),
+            rt,
+            StartupTimeline::default(),
+            Some(f.connection.clone()),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, cx| {
+        let reviewed = view.state.lemonade_catalog.as_mut().unwrap();
+        config.workload.auto_chat = AutoChat::Recommended;
+        config.chat.logical_model = Some(
+            reviewed
+                .logical_id_for(Capability::TextGeneration, CPU_CHAT)
+                .unwrap(),
+        );
+        reviewed
+            .models
+            .iter_mut()
+            .find(|m| m.id == CPU_CHAT)
+            .unwrap()
+            .checkpoints
+            .insert("projector".into(), "reviewed".into());
+        let review = AcquisitionReview::capture(reviewed, &config);
+        view.saved_config = Some(config);
+        view.request_live_profile(review, cx);
+        view.advance_live_profile(cx);
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, cx| {
+        assert!(!view.profile_pending);
+        assert!(
+            view.acquisition_issues
+                .iter()
+                .any(|issue| issue.contains("Chat download")),
+            "{:?}",
+            view.acquisition_issues
+        );
+        assert!(f.paths().is_empty(), "{:?}", f.paths());
+        assert!(view.check_demand(None, cx));
+    });
+    cx.run_until_parked();
+    assert!(f.paths().is_empty(), "{:?}", f.paths());
+    view.read_with(cx, |view, _| {
+        assert!(
+            view.acquisition_issues
+                .iter()
+                .any(|issue| issue.contains("Chat download"))
+        );
+    });
+}
+
+#[tokio::test]
+async fn portable_management_rejects_changed_artifact_but_not_expired_preview() {
+    let f = Fixture::new(LemonadeOwnership::Embedded).await;
+    {
+        let mut state = f.state.lock();
+        state.backend = "installed";
+        state.gguf = Some(GgufSetup {
+            bge_cached: true,
+            vulkan: None,
+        });
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = chat_only_config(dir.path());
+    config.chat.gpu.model = None;
+    config.chat.preferred_device = u_forge_core::ChatDevice::Auto;
+    let mut reviewed = SetupSession::discover(&f.connection).await.unwrap();
+    config.chat.logical_model = Some(
+        reviewed
+            .logical_id_for(Capability::TextGeneration, CPU_CHAT)
+            .unwrap(),
+    );
+    let mut confirmed = f.demand();
+    confirmed.reviewed = Some(Arc::new(AcquisitionReview::capture(&reviewed, &config)));
+    let mut different = reviewed.clone();
+    different
+        .models
+        .iter_mut()
+        .find(|m| m.id == CPU_CHAT)
+        .unwrap()
+        .checkpoints
+        .insert("projector".into(), "different".into());
+    let mut stale = f.demand();
+    stale.reviewed = Some(Arc::new(AcquisitionReview::capture(&different, &config)));
+    // The old preview expires during drain, not the concrete approval.
+    reviewed.topology_observation.expire_for_test();
+    assert!(reviewed.topology_observation.is_stale());
+    assert!(ChatProfiles::acquisition_target(&reviewed, &config).is_none());
+    let refused = stale.reconcile(&config).await.unwrap();
+    assert!(!refused.issues.is_empty() && f.paths().is_empty());
+    let ready = confirmed.reconcile(&config).await.unwrap();
+    assert!(ready.changed, "{:?}", ready.issues);
+    assert_eq!(f.paths(), ["/v1/pull"]);
+    assert_eq!(
+        prepare_lemonade_chat(f.connection.clone(), &ready.catalog, &config)
+            .profile
+            .unwrap()
+            .model,
+        CPU_CHAT
+    );
+}
+
 #[tokio::test]
 async fn automatic_and_explicit_cpu_chat_share_a_single_pull_without_saving_a_pin() {
     use u_forge_core::ChatDevice;
@@ -1338,6 +1510,8 @@ async fn automatic_and_explicit_cpu_chat_share_a_single_pull_without_saving_a_pi
             .prepare_chat(
                 &SetupChatTarget {
                     id: CPU_CHAT.into(),
+                    artifacts: Default::default(),
+                    origin: Default::default(),
                     recipe: "llamacpp".into(),
                     checkpoint: "gemma:Q4_K_M".into(),
                 },
@@ -1544,6 +1718,8 @@ model = "Qwen4-35B-A3B-Gufo"
 fn target() -> SetupChatTarget {
     SetupChatTarget {
         id: MODEL.into(),
+        artifacts: Default::default(),
+        origin: Default::default(),
         recipe: "gufo".into(),
         checkpoint: "expected".into(),
     }

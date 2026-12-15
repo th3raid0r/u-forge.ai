@@ -39,6 +39,7 @@ impl SettingsView {
             .flex_col()
             .gap_2()
             .child(choice(
+                "activity",
                 format!("Activity: {}", activity(plan)),
                 (plan.auto_chat, plan.indexing),
                 ACTIVITIES,
@@ -47,6 +48,7 @@ impl SettingsView {
             ))
             .child("Activity changes only Auto chat and indexing for this power profile. Model and device choices still apply.")
             .child(choice(
+                "chat",
                 "Auto chat".into(),
                 plan.auto_chat,
                 [
@@ -59,6 +61,7 @@ impl SettingsView {
             ))
             .child("Prefer ready tries downloaded models first. Ready only skips automatic chat downloads and engine installs.")
             .child(choice(
+                "indexing",
                 "Background indexing".into(),
                 plan.indexing,
                 [
@@ -71,6 +74,7 @@ impl SettingsView {
             ))
             .child("Maximum texts per standard or HQ batch. Smaller batches give chat more chances to run.")
             .child(choice(
+                "search",
                 "Search inference".into(),
                 plan.search_admission,
                 [
@@ -85,6 +89,7 @@ impl SettingsView {
 }
 
 fn choice<T: Copy + Eq + 'static, const N: usize>(
+    group: &'static str,
     label: String,
     current: T,
     options: [(&'static str, &'static str, T); N],
@@ -96,13 +101,13 @@ fn choice<T: Copy + Eq + 'static, const N: usize>(
         .flex_wrap()
         .items_center()
         .gap_2()
-        .child(Label::new(label))
+        .child(Label::new(label).id(format!("workload-label-{group}")))
         .children(options.into_iter().map(|(id, title, value)| {
             div().debug_selector(move || id.into()).child(
-                Button::new(id)
+                gpui::component::radio::Radio::new(id)
                     .label(title)
-                    .selected(current == value)
-                    .on_click(cx.listener(move |view, _, _, cx| {
+                    .checked(current == value)
+                    .on_change(cx.listener(move |view, _, _, cx| {
                         if current != value {
                             apply(&mut view.draft.workload, value);
                             view.rebuild_chat_choices();

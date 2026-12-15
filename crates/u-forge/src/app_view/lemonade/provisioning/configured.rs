@@ -3,8 +3,8 @@
 use super::*;
 use u_forge_core::{
     LlamaCppDevice,
-    config::{AutoChat, ExactSelection, ExecutionTarget},
-    lemonade::{CatalogModel, selector::retrieval::configured_backend, topology::DeviceKind},
+    config::{AutoChat, ExactSelection},
+    lemonade::{CatalogModel, selector::retrieval::configured_registration, topology::DeviceKind},
     routing_policy::RouteClass,
 };
 
@@ -14,8 +14,60 @@ pub(in crate::app_view::lemonade) struct Inventory {
     pub changed: bool,
 }
 
+// Freeze identity, not eligibility. Only the fresh discovery may establish
+// that a proposed route is still usable after a drain or another download.
+#[derive(Default, PartialEq)]
+pub(in crate::app_view) struct AcquisitionReview {
+    base_url: String,
+    chat: Option<(ChatProfile, SetupChatTarget)>,
+    retrieval: Vec<ReviewedLane>,
+}
+
+#[derive(PartialEq)]
+struct ReviewedLane {
+    lane: Option<EmbeddingTarget>,
+    selection: ExactSelection,
+    backend: String,
+    artifact: SetupChatTarget,
+}
+
+impl AcquisitionReview {
+    pub(in crate::app_view::lemonade) fn capture(
+        catalog: &LemonadeServerCatalog,
+        config: &AppConfig,
+    ) -> Self {
+        let chat = ChatProfiles::acquisition_target(catalog, config).and_then(|profile| {
+            let artifact = SetupChatTarget::capture(catalog, &profile.model).ok()?;
+            Some((profile, artifact))
+        });
+        let retrieval = [
+            Some(EmbeddingTarget::Standard),
+            Some(EmbeddingTarget::HighQuality),
+            None,
+        ]
+        .into_iter()
+        .filter_map(|lane| {
+            let (selection, backend) = configured_registration(catalog, config, lane)?;
+            let artifact = SetupChatTarget::capture(catalog, &selection.model).ok()?;
+            Some(ReviewedLane {
+                lane,
+                selection,
+                backend: backend.backend,
+                artifact,
+            })
+        })
+        .collect();
+        Self {
+            base_url: catalog.base_url.clone(),
+            chat,
+            retrieval,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(in crate::app_view::lemonade) struct Demand {
+    pub reviewed: Option<Arc<AcquisitionReview>>,
     pub connection: Arc<LemonadeConnection>,
     pub events: tokio::sync::broadcast::Sender<ManagementProgressEvent>,
     pub lock: Arc<tokio::sync::Mutex<()>>,
@@ -43,6 +95,9 @@ impl Demand {
         let mut session =
             SetupSession::start(self.connection, self.events, self.lock, false).await?;
         session.cancellation = Some(self.cancellation);
+        let reviewed = self
+            .reviewed
+            .unwrap_or_else(|| Arc::new(AcquisitionReview::capture(&session.catalog, config)));
         let mut changed = false;
         let mut issues = Vec::new();
         let roles = SetupRoles::from_config(config, LemonadeOwnership::Embedded);
@@ -61,35 +116,40 @@ impl Demand {
             if baseline && standard {
                 continue;
             }
-            // An exact baseline owns both standard roles. Never let an
-            // unavailable selected registration trigger the other recipe.
-            let exact = match role {
-                SetupRole::StandardEmbedding | SetupRole::NpuEmbedding => {
-                    if let Some(choice) = &config.selections.standard
-                        && (role == SetupRole::NpuEmbedding)
-                            != (choice.target == ExecutionTarget::Npu)
-                    {
+            let selected = match role {
+                SetupRole::StandardEmbedding | SetupRole::NpuEmbedding
+                    if config.logical_standard.is_some()
+                        || config.selections.standard.is_some() =>
+                {
+                    // Resolve both recipes together, exactly once. Never fall
+                    // through to the default component on a missing pin.
+                    if role == SetupRole::NpuEmbedding {
                         continue;
                     }
-                    config
-                        .selections
-                        .standard
-                        .as_ref()
-                        .map(|s| (Some(EmbeddingTarget::Standard), s))
+                    Some(Some(EmbeddingTarget::Standard))
                 }
-                SetupRole::HighQualityEmbedding if config.embedding.high_quality_embedding => {
-                    config
-                        .selections
-                        .high_quality
-                        .as_ref()
-                        .map(|s| (Some(EmbeddingTarget::HighQuality), s))
+                SetupRole::HighQualityEmbedding
+                    if config.embedding.high_quality_embedding
+                        && (config.logical_high_quality.is_some()
+                            || config.selections.high_quality.is_some()) =>
+                {
+                    Some(Some(EmbeddingTarget::HighQuality))
                 }
-                SetupRole::Reranking if config.chat.rerank => {
-                    config.selections.reranking.as_ref().map(|s| (None, s))
+                SetupRole::Reranking
+                    if config.chat.rerank
+                        && (config.logical_reranking.is_some()
+                            || config.selections.reranking.is_some()) =>
+                {
+                    Some(None)
                 }
                 _ => None,
             };
-            let result = if let Some((lane, selection)) = exact {
+            let result = if let Some(lane) = selected {
+                let Some((selection, _)) = configured_registration(&session.catalog, config, lane)
+                else {
+                    issues.push(format!("{role:?}: Selected registration or device unavailable; check Backend Settings"));
+                    continue;
+                };
                 if let Some(row) = session
                     .catalog
                     .models
@@ -98,7 +158,9 @@ impl Demand {
                 {
                     registrations.push(row.clone());
                 }
-                session.exact_component(config, lane, selection).await
+                session
+                    .exact_component(config, lane, &selection, &reviewed)
+                    .await
             } else if roles.includes(role, config.embedding.high_quality_embedding) {
                 session.configured_component(&component, config).await
             } else {
@@ -113,7 +175,7 @@ impl Demand {
             }
         }
         session.check_current()?;
-        match session.configured_chat(config).await {
+        match session.configured_chat(config, &reviewed).await {
             Ok(updated) => changed |= updated,
             Err(reason) => issues.push(format!("Chat: {reason}")),
         }
@@ -139,7 +201,11 @@ impl Demand {
 }
 
 impl SetupSession {
-    async fn configured_chat(&mut self, config: &AppConfig) -> Result<bool> {
+    async fn configured_chat(
+        &mut self,
+        config: &AppConfig,
+        reviewed: &AcquisitionReview,
+    ) -> Result<bool> {
         // Ready only still predicts a serving choice. Never enter the
         // management path for it, even if inventory changes during a job.
         if config.workload.auto_chat.effective(&config.chat) == AutoChat::ReadyOnly {
@@ -147,7 +213,8 @@ impl SetupSession {
         }
         let Some(profile) = ChatProfiles::acquisition_target(&self.catalog, config) else {
             ensure!(
-                config.chat.active_device_config().model.is_none(),
+                config.chat.active_device_config().model.is_none()
+                    && config.chat.logical_model.is_none(),
                 "Pinned model unavailable on this device; check Backend Settings"
             );
             return Ok(false);
@@ -155,6 +222,22 @@ impl SetupSession {
         let target = SetupChatTarget::capture(&self.catalog, &profile.model)?;
         let backend = self.choose_backend(&target.recipe, &[profile.backend().to_owned()])?;
         let installing = backend.needs_install();
+        if installing
+            || self
+                .catalog
+                .models
+                .iter()
+                .any(|m| m.id == target.id && !m.downloaded)
+        {
+            ensure!(
+                reviewed.base_url == self.catalog.base_url
+                    && reviewed
+                        .chat
+                        .as_ref()
+                        .is_some_and(|(route, artifact)| route == &profile && artifact == &target),
+                "Chat download or engine changed. Review Backend Settings before acquisition."
+            );
+        }
         let installed = self.install_choice(backend, false).await?;
         if installing && config.chat.unpinned_auto() {
             // Installing (or joining an install) can make a downloaded
@@ -191,10 +274,12 @@ impl SetupSession {
         config: &AppConfig,
         lane: Option<EmbeddingTarget>,
         selection: &ExactSelection,
+        reviewed: &AcquisitionReview,
     ) -> Result<bool> {
-        let backend = configured_backend(&self.catalog, config, lane).ok_or_else(|| {
-            anyhow!("Selected registration or device unavailable; check Backend Settings")
-        })?;
+        let (_, backend) =
+            configured_registration(&self.catalog, config, lane).ok_or_else(|| {
+                anyhow!("Selected registration or device unavailable; check Backend Settings")
+            })?;
         let id = &selection.model;
         let expected = self
             .catalog
@@ -203,14 +288,26 @@ impl SetupSession {
             .find(|m| &m.id == id)
             .cloned()
             .ok_or_else(|| anyhow!("Unknown registration"))?;
+        if !expected.downloaded || backend.needs_install() {
+            ensure!(
+                reviewed.base_url == self.catalog.base_url
+                    && reviewed.retrieval.iter().any(|old| old.lane == lane
+                        && &old.selection == selection
+                        && old.backend == backend.backend
+                        && SetupChatTarget::capture(&self.catalog, id)
+                            .is_ok_and(|artifact| artifact == old.artifact)),
+                "Selected retrieval artifact or backend changed. Recheck inventory."
+            );
+        }
         let installed = self.install_choice(backend.clone(), false).await?;
         let verify = |session: &Self| -> Result<bool> {
             session.check_current()?;
             ensure!(
-                configured_backend(&session.catalog, config, lane)
-                    .is_some_and(
-                        |current| current.backend == backend.backend && !current.needs_install()
-                    ),
+                configured_registration(&session.catalog, config, lane).is_some_and(
+                    |(choice, current)| &choice == selection
+                        && current.backend == backend.backend
+                        && !current.needs_install()
+                ),
                 "Selected backend changed; recheck inventory"
             );
             Ok(session.same_registration(&expected)?.downloaded)
@@ -371,7 +468,10 @@ impl SetupSession {
             rows.next().is_none()
                 && model.recipe == expected.recipe
                 && model.checkpoint == expected.checkpoint
-                && model.labels == expected.labels,
+                && model.labels == expected.labels
+                && model.checkpoints == expected.checkpoints
+                && model.source == expected.source
+                && model.registry_source == expected.registry_source,
             "Registration changed during provisioning"
         );
         Ok(model)

@@ -299,7 +299,7 @@ impl AppView {
                             view.state.embedding_status =
                                 Some(format!("Rebuilt {} vectors.", outcome.stored));
                             // Activate through ordinary discovery, never by promoting the probe.
-                            view.request_live_profile(cx);
+                            view.restart_live_profile(cx);
                             view.advance_live_profile(cx);
                         }
                         Err(error) => {

@@ -54,9 +54,7 @@ async fn cache_exact(session: &mut SetupSession, request: &CacheRequested) -> Re
                     );
                     if let Some(old) = observed {
                         ensure!(
-                            old.id == model.id
-                                && old.checkpoint == model.checkpoint
-                                && old.recipe == model.recipe,
+                            SetupChatTarget::capture(catalog, &model.id)? == *old,
                             "Registration changed. Recheck models."
                         );
                     }

@@ -106,6 +106,10 @@ impl SetupPanel {
                         }),
                 ),
             )
+            .when_some(
+                self.chat_diagnostic.clone().filter(|_| !self.has_schema),
+                |row, status| row.child(div().w_full().child(status)),
+            )
             .when_some(capture_status(&self.catalog), |row, status| {
                 row.child(div().w_full().child(status))
             })
@@ -145,11 +149,13 @@ impl SetupPanel {
             .models
             .iter()
             .find(|m| component.matches_model_id(&m.id));
-        let observed = model.map(|m| SetupChatTarget {
-            id: m.id.clone(),
-            recipe: m.recipe.clone(),
-            checkpoint: m.checkpoint.clone(),
-        });
+        let observed = match model {
+            Some(model) => match SetupChatTarget::capture(&self.catalog, &model.id) {
+                Ok(target) => Some(target),
+                Err(reason) => return div().child(reason.to_string()).into_any_element(),
+            },
+            None => None,
+        };
         let state = component_state(&self.catalog, &component);
         let enabled = self.roles.includes(role, self.high_quality_embedding);
         let label = component.model_id;
@@ -331,7 +337,7 @@ impl SetupPanel {
                         } else {
                             gpui::assets::IconName::Download
                         })
-                        .tooltip(format!("{action} · {name}"))
+                        .tooltip(format!("{action} · {}", target.description()))
                         .disabled(
                             self.busy
                                 || self.manual_target.is_some()
@@ -364,15 +370,12 @@ impl SetupPanel {
                     .justify_between()
                     .child(Label::new("Engines").text_size(theme.typography.body))
                     .child(
-                        Button::new("all-engines")
-                            .label(if self.show_all_backends {
-                                "Relevant only"
-                            } else {
-                                "Show all"
-                            })
-                            .on_click(move |_, _, cx| {
+                        gpui::component::switch::Switch::new("all-engines")
+                            .label("Show all engines")
+                            .checked(self.show_all_backends)
+                            .on_change(move |checked, _, cx| {
                                 toggle.update(cx, |p, cx| {
-                                    p.show_all_backends = !p.show_all_backends;
+                                    p.show_all_backends = *checked;
                                     cx.notify();
                                 })
                             }),
@@ -520,6 +523,14 @@ impl SetupPanel {
                 section =
                     section.child(div().text_color(theme.colors.warning).child(error.clone()));
             }
+        }
+        if let Some(choice) = self.selected_model()
+            && let Ok(target) = SetupChatTarget::capture(&self.catalog, &choice.id)
+        {
+            section = section.child(format!(
+                "Setup chat artifact: {}",
+                CacheTarget::Chat(target).description()
+            ));
         }
         let button = Button::new("provision-profile").label("Save & install chat + Auto components")
             .disabled(self.busy)

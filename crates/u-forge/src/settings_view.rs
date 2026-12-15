@@ -428,13 +428,17 @@ impl Render for SettingsView {
         let handle = cx.weak_entity();
         let active_device = self.active_device().clone();
 
-        let row = |label: &'static str, control: gpui::AnyElement| {
+        let row = |id: &'static str, label: &'static str, control: gpui::AnyElement| {
             div()
                 .flex()
                 .items_center()
                 .justify_between()
                 .gap(px(theme.metrics.space_4))
-                .child(Label::new(label).flex_grow(1.))
+                .child(
+                    Label::new(label)
+                        .id(format!("settings-label-{id}"))
+                        .flex_grow(1.),
+                )
                 .child(control)
         };
         let stepper = |title: &'static str,
@@ -445,6 +449,7 @@ impl Render for SettingsView {
             let decrease = handle.clone();
             let increase = handle.clone();
             row(
+                id,
                 title,
                 div()
                     .flex()
@@ -489,19 +494,20 @@ impl Render for SettingsView {
                       mutate: Box<dyn Fn(&mut SettingsView)>| {
             let target = handle.clone();
             row(
+                id,
                 title,
                 div()
                     .debug_selector(move || id.into())
                     .child(
-                        Button::new(id)
+                        gpui::component::switch::Switch::new(id)
                             .accessibility_label(format!("{title}: {label}"))
                             .label(label)
-                            .selected(selected)
-                            .toggled(selected)
-                            .on_click(move |_, _, cx| {
+                            .checked(selected)
+                            .on_change(move |_, _, cx| {
                                 target
                                     .update(cx, |view, cx| {
                                         mutate(view);
+                                        view.rebuild_chat_choices();
                                         view.mark_dirty(cx);
                                     })
                                     .ok();
@@ -727,19 +733,6 @@ impl Render for SettingsView {
                 Box::new(|v| {
                     v.draft.lemonade.max_loaded_models =
                         v.draft.lemonade.max_loaded_models.saturating_add(1)
-                }),
-            ))
-            .child(toggle(
-                "GPU runtime",
-                "settings-gpu-runtime",
-                format!("{:?}", self.draft.models.default_gpu_runtime),
-                true,
-                Box::new(|v| {
-                    v.draft.models.default_gpu_runtime = match v.draft.models.default_gpu_runtime {
-                        GpuRuntimePreference::Vendor => GpuRuntimePreference::Vulkan,
-                        GpuRuntimePreference::Vulkan => GpuRuntimePreference::Vendor,
-                    };
-                    v.rebuild_chat_choices();
                 }),
             ));
 
