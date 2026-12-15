@@ -94,9 +94,10 @@ impl AppView {
             settings.update(cx, |view, cx| view.rebase_backend(&saved, cx));
         }
         self.saved_config = Some(saved);
-        // No installation or pull was reviewed here. Rediscover after drain,
-        // including when an artifact disappeared since the menu was opened.
-        self.request_live_profile(AcquisitionReview::default(), cx);
+        // Keep the existing acquisition review unchanged. Even default
+        // retrieval setup can install components during ordinary Save.
+        self.profile_discovery_only = true;
+        self.restart_live_profile(cx);
         Ok(())
     }
 
@@ -112,6 +113,66 @@ impl AppView {
             window.dispatch_action(Box::new(crate::actions::OpenLemonadeSetup), cx);
             return;
         }
+        if self
+            .chat_catalog()
+            .is_none_or(|catalog| catalog.topology_observation.is_stale())
+            && !self.chat_panel.read(cx).model_switch_busy()
+            && let Some(connection) = self.state.lemonade_connection.clone()
+        {
+            // Inventory expires after 30 seconds. Don't send an otherwise
+            // eligible user back to Settings just because they were typing.
+            self.menu = Some(crate::ui::popup::Popup::open(
+                position,
+                focus.clone(),
+                window,
+                cx,
+                |view| &mut view.menu,
+                |menu| menu.item(PopupMenuItem::new("Refreshing models…").disabled(true)),
+            ));
+            let popup = window.focused(cx);
+            let generation = self.lemonade_init_generation;
+            let runtime = self.state.tokio_rt.clone();
+            cx.spawn_in(window, async move |this, cx| {
+                let client = connection.clone();
+                let result = cx
+                    .background_executor()
+                    .spawn(async move {
+                        runtime.block_on(LemonadeServerCatalog::discover_with_connection(client))
+                    })
+                    .await;
+                this.update_in(cx, |view, window, cx| {
+                    if view.menu.is_none() || window.focused(cx) != popup {
+                        return;
+                    }
+                    view.menu = None;
+                    if generation == view.lemonade_init_generation
+                        && view
+                            .state
+                            .lemonade_connection
+                            .as_ref()
+                            .is_some_and(|c| Arc::ptr_eq(c, &connection))
+                        && let Ok(catalog) = result
+                    {
+                        view.publish_catalog(catalog, cx);
+                    }
+                    view.show_model_choices(position, focus, window, cx);
+                })
+                .ok();
+            })
+            .detach();
+            return;
+        }
+        self.show_model_choices(position, focus, window, cx);
+    }
+
+    fn show_model_choices(
+        &mut self,
+        position: gpui::Point<gpui::Pixels>,
+        focus: gpui::FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let saved = self.saved_settings();
         let current = saved.chat.logical_model.as_ref();
         let rows = std::iter::once(None)
             .chain(saved.logical_lineup.iter().map(Some))
@@ -159,6 +220,7 @@ impl AppView {
                     menu = menu.item(item);
                 }
                 menu.accessibility_label("Assistant models")
+                    .max_w(gpui::px(520.))
                     .scrollable(true)
                     .separator()
                     .item(

@@ -204,6 +204,8 @@ pub struct AppView {
     active_routes: Option<lemonade::Routes>,
     pending_sweep: Option<bool>,
     profile_pending: bool,
+    // Assistant switches may rediscover, but never provision after drain.
+    profile_discovery_only: bool,
     // Snapshot at durable Save, before an in-flight turn can delay management.
     profile_review: Option<Arc<lemonade::AcquisitionReview>>,
     cpu_launch: Option<cpu_routing::CpuLaunch>,
@@ -1378,6 +1380,7 @@ impl AppView {
             active_routes: None,
             pending_sweep: None,
             profile_pending: false,
+            profile_discovery_only: false,
             profile_review: None,
             lemonade_init_started: std::time::Instant::now(),
             cpu_launch: None,

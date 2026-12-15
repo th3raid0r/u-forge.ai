@@ -67,6 +67,7 @@ impl AppView {
         review: AcquisitionReview,
         cx: &mut Context<Self>,
     ) {
+        self.profile_discovery_only = false;
         self.profile_review = Some(Arc::new(review));
         self.restart_live_profile(cx);
     }
@@ -132,7 +133,7 @@ impl AppView {
             return;
         };
         let revision = self.profile_revision;
-        let demand = self.demand(connection.clone());
+        let demand = (!self.profile_discovery_only).then(|| self.demand(connection.clone()));
         let requested = self.live_config();
         let runtime = self.state.tokio_rt.clone();
         let graph = self.state.graph.clone();
@@ -147,7 +148,18 @@ impl AppView {
                         client.wait_for_serving_drain().await.map_err(
                             |_| "Serving is fenced: previous request completion is uncertain.",
                         )?;
-                        demand.reconcile(&requested).await.map_err(
+                        let inventory = if let Some(demand) = demand {
+                            demand.reconcile(&requested).await
+                        } else {
+                            LemonadeServerCatalog::discover_with_connection(client)
+                                .await
+                                .map(|catalog| Inventory {
+                                    catalog,
+                                    issues: vec![],
+                                    changed: false,
+                                })
+                        };
+                        inventory.map_err(
                             |_| "Discovery failed. Check Lemonade and use Connect to retry.",
                         )
                     })
@@ -220,6 +232,7 @@ impl AppView {
 
     fn commit_live_config(&mut self, cx: &mut Context<Self>) {
         self.profile_pending = false;
+        self.profile_discovery_only = false;
         let config = self.live_config();
         self.state.apply_inference_config(config);
         self.search_panel.update(cx, |panel, cx| {

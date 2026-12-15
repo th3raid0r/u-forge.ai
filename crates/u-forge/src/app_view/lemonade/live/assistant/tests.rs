@@ -66,7 +66,17 @@ fn saved_lineup_switches_one_provider_and_reopens(cx: &mut TestAppContext) {
     let mut expected = AppConfig::load(&path).unwrap().backend_profiles();
     {
         let (app, cx) = desktop(&server, &path, cx);
+        let reads = server.request_count("/v1/models?show_all=true");
+        app.update(cx, |app, _| {
+            app.state
+                .lemonade_catalog
+                .as_mut()
+                .unwrap()
+                .topology_observation
+                .expire_for_test()
+        });
         open_menu(cx);
+        assert_eq!(server.request_count("/v1/models?show_all=true"), reads + 1);
         let mut rows = cx.update(|window, _| {
             gpui::base::test_support::snapshots(window)
                 .into_iter()
@@ -121,6 +131,72 @@ fn saved_lineup_switches_one_provider_and_reopens(cx: &mut TestAppContext) {
     cx.run_until_parked();
     expected.logical.chat = None;
     assert_eq!(AppConfig::load(&path).unwrap().backend_profiles(), expected);
+    assert!(server.pulls().is_empty());
+}
+
+#[gpui::test]
+fn switching_rebases_only_backend_under_an_application_draft(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = fixture(&path);
+    let (app, cx) = desktop(&server, &path, cx);
+    let before = AppConfig::load(&path).unwrap();
+    cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
+    cx.run_until_parked();
+    click_control(cx, "Increase Text size");
+    let settings = app.read_with(cx, |app, _| app.settings_view.clone().unwrap());
+    let size = settings.read_with(cx, |s, _| s.draft().ui.font_size);
+    assert_ne!(size, before.ui.font_size);
+    app.update(cx, |app, cx| app.switch_model(None, cx).unwrap());
+    cx.run_until_parked();
+    settings.read_with(cx, |s, _| {
+        assert!(!s.backend && s.dirty_for(false) && !s.dirty_for(true));
+        assert!(s.draft().chat.logical_model.is_none());
+        assert_eq!(s.draft().ui.font_size, size);
+    });
+    let after = AppConfig::load(&path).unwrap();
+    assert_eq!(after.ui.font_size, before.ui.font_size);
+    assert!(after.chat.logical_model.is_none());
+}
+
+#[gpui::test]
+fn incompatible_exact_and_remote_constraints_cannot_be_overridden(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = fixture(&path);
+    let (app, cx) = desktop(&server, &path, cx);
+    let before = std::fs::read(&path).unwrap();
+    app.update(cx, |a, cx| {
+        let mut saved = a.saved_settings().clone();
+        let gemma = saved.logical_lineup[0].clone();
+        let cold = saved.logical_lineup[2].clone();
+        assert!(a.switch_model(Some(&cold), cx).is_err());
+        saved.chat.cpu.model = Some("A".into());
+        a.saved_config = Some(saved.clone());
+        assert!(
+            a.switch_model(Some(&gemma), cx)
+                .unwrap_err()
+                .contains("pins")
+        );
+        saved.chat.cpu.model = None;
+        saved.chat.remote_chat = Some(u_forge_core::config::RemoteChat {
+            model: "Cloud".into(),
+            provider: "external".into(),
+            checkpoint: "cloud".into(),
+        });
+        for local_only in [true, false] {
+            saved.chat.local_models_only = local_only;
+            a.saved_config = Some(saved.clone());
+            assert!(
+                a.switch_model(Some(&gemma), cx)
+                    .unwrap_err()
+                    .contains("remote")
+            );
+            assert!(a.switch_model(None, cx).unwrap_err().contains("remote"));
+        }
+        assert!(!a.profile_pending);
+    });
+    assert_eq!(std::fs::read(&path).unwrap(), before);
     assert!(server.pulls().is_empty());
 }
 
