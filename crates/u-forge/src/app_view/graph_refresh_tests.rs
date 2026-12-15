@@ -335,6 +335,48 @@ fn status_button_dispatches_once_and_transfers_focus_to_the_visible_dock(cx: &mu
 }
 
 #[gpui::test]
+fn narrow_status_bar_keeps_scaled_actions_reachable(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let view = fixture.start(build_snapshot(&fixture.graph).unwrap(), cx);
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui::component::Root::new(view.clone(), window, cx));
+    cx.simulate_resize(gpui::size(gpui::px(640.), gpui::px(600.)));
+    for (scale, font) in [(14., 10.), (32., 28.), (14., 28.)] {
+        cx.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                app.show_advanced_controls = true;
+                cx.notify();
+            });
+            UiTheme::set_sizes(cx, scale, font);
+            window.refresh();
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| {
+            let controls = gpui::base::test_support::snapshots(window);
+            let mut last = gpui::px(0.);
+            for name in ["World", "Search", "Details", "Assistant", "Perf"] {
+                let bounds = controls
+                    .iter()
+                    .find(|el| el.label() == Some(name))
+                    .unwrap_or_else(|| panic!("missing {name}"))
+                    .bounds();
+                assert!(
+                    bounds.left() >= last
+                        && bounds.right() <= gpui::px(640.)
+                        && bounds.bottom() <= gpui::px(600.)
+                        && bounds.top() >= gpui::px(530.),
+                    "{name} at {scale}: {bounds:?}"
+                );
+                last = bounds.right();
+            }
+        });
+        let before = view.read_with(cx, |app, _| app.perf_enabled);
+        crate::ui::click_control(cx, "Perf");
+        assert_ne!(view.read_with(cx, |app, _| app.perf_enabled), before);
+    }
+}
+
+#[gpui::test]
 fn tab_close_buttons_work_after_redraws(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let node = fixture.add_node(0);

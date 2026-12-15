@@ -2,6 +2,7 @@ use gpui::component::{
     Disableable, Selectable, Sizable,
     button::{Button, ButtonVariants},
     resizable::resize_handle,
+    status_bar::StatusBar,
     tab::{Tab, TabBar},
 };
 use std::{rc::Rc, time::Instant};
@@ -855,37 +856,27 @@ impl Render for AppView {
             })
             // ── Status bar ────────────────────────────────────────────────────
             .child(
-                div()
-                    .id("status-bar")
-                    .flex()
+                StatusBar::new()
                     .flex_none()
-                    .flex_row()
-                    .h(theme.metrics.status_bar_height)
                     .w_full()
-                    .bg(theme.colors.panel_surface)
-                    .border_t_1()
-                    .border_color(theme.colors.border_subtle)
-                    .items_center()
-                    .text_size(theme.typography.chrome)
-                    .child(
-                        div()
-                            .id("status-left")
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .flex_none()
-                            .gap(px(2.0))
-                            .px_1()
-                            .children(status_descriptors(StatusSide::Left, &action_context).map(
-                                |descriptor| {
-                                    status_action_item(
-                                        descriptor,
-                                        &action_context,
-                                        self.workspace_actions.clone(),
-                                    )
-                                },
-                            )),
-                    )
+                    .min_h(theme.metrics.status_bar_height)
+                    .py_0()
+                    .map(|mut bar| {
+                        for side in [StatusSide::Left, StatusSide::Right] {
+                            for descriptor in status_descriptors(side, &action_context) {
+                                let item = status_action_item(
+                                    descriptor,
+                                    &action_context,
+                                    self.workspace_actions.clone(),
+                                );
+                                bar = match side {
+                                    StatusSide::Left => bar.left(item),
+                                    StatusSide::Right => bar.right(item),
+                                };
+                            }
+                        }
+                        bar
+                    })
                     .child({
                         let data_status = self.state.data_status.clone();
                         let mut center = div()
@@ -985,26 +976,7 @@ impl Render for AppView {
                             }),
                         );
                         center
-                    })
-                    .child(
-                        div()
-                            .id("status-right")
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .flex_none()
-                            .gap(px(2.0))
-                            .px_1()
-                            .children(status_descriptors(StatusSide::Right, &action_context).map(
-                                |descriptor| {
-                                    status_action_item(
-                                        descriptor,
-                                        &action_context,
-                                        self.workspace_actions.clone(),
-                                    )
-                                },
-                            )),
-                    ),
+                    }),
             )
             .when_some(self.menu.as_ref(), |root, menu| {
                 root.child(menu.layer(window))
