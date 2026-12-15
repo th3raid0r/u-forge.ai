@@ -70,6 +70,15 @@ flags, including `false`, have no effect and disappear on the next Settings
 save. Missing mode means Performance. Device constraints, model pins and
 explicit disables remain in effect. A mode change does not reset vectors.
 
+- **Automatic placement is a setting, not a device.** Fresh standard and
+  reranking lanes use `llamacpp_device = "auto"`. Performance considers
+  eligible GPU, then enabled NPU, then CPU; Power saver considers enabled
+  NPU, then CPU, without requesting a GPU backend. Only standard embeddings
+  currently support NPU. Both provisioning and activation filter by the
+  selected logical model before ranking. Lemonade receives a concrete
+  llama.cpp backend, never `auto`. Saving or switching power profiles does
+  not freeze that resolution. Previously saved `cpu`, `gpu` and `disabled`
+  values remain constraints, even if they match an older factory default.
 - **Device restrictions come first.** Exact selections override the seeded
   llama.cpp device for their own lane. No CPU ↔ GPU substitution for a pin.
   Disabled lanes stay disabled; a chat pin is not a retrieval pin. Vendor/Vulkan still
