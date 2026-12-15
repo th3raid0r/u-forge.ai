@@ -770,15 +770,17 @@ fn bound_scalar_tags_save_reopen_and_revert(cx: &mut TestAppContext) {
 #[gpui::test]
 fn bound_boolean_description_save_reopen_and_revert(cx: &mut TestAppContext) {
     let (_temp, panel, cx) = open_bound_service(cx);
-    let toggle = |cx: &mut VisualTestContext| {
-        let checkbox = cx
-            .debug_bounds("bool-description")
-            .expect("description checkbox");
-        cx.simulate_click(checkbox.center(), Modifiers::none());
-        cx.run_until_parked();
+    let checkbox = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| {
+            gpui::base::test_support::snapshots(window)
+                .into_iter()
+                .find(|el| el.label() == Some("Description"))
+                .unwrap()
+        })
     };
-
-    toggle(cx);
+    assert_eq!(checkbox(cx).checked(), Some(false));
+    click_control(cx, "Description");
+    assert_eq!(checkbox(cx).checked(), Some(true));
     panel.read_with(cx, |panel, _| {
         assert_eq!(panel.tabs[0].edited_values["description"], true)
     });
@@ -787,9 +789,21 @@ fn bound_boolean_description_save_reopen_and_revert(cx: &mut TestAppContext) {
         json!({"status": "draft", "tags": "blue", "description": true}),
         cx,
     );
-    toggle(cx);
+    for _ in 0..20 {
+        if checkbox(cx).focused() == Some(true) {
+            break;
+        }
+        cx.simulate_keystrokes("tab");
+    }
+    assert_eq!(checkbox(cx).focused(), Some(true));
+    cx.simulate_keystrokes("space");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("space").unwrap(),
+    });
+    cx.run_until_parked();
+    assert_eq!(checkbox(cx).checked(), Some(false));
     panel.read_with(cx, |panel, _| assert!(panel.has_dirty_tabs()));
-    toggle(cx);
+    click_control(cx, "Description");
     panel.read_with(cx, |panel, _| assert!(!panel.has_dirty_tabs()));
 }
 

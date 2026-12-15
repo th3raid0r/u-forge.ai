@@ -412,66 +412,31 @@ impl Render for NodeEditorPanel {
                     spec.label.clone()
                 };
 
-                let label = gpui::component::label::Label::new(label_text)
-                    .text_color(theme.colors.text_muted);
+                let label = (!matches!(spec.field_kind, PropertyType::Boolean)).then(|| {
+                    gpui::component::label::Label::new(label_text.clone())
+                        .text_color(theme.colors.text_muted)
+                });
 
                 // Widget
                 let widget: gpui::AnyElement = match &spec.field_kind {
                     PropertyType::Boolean => {
                         let checked = value.and_then(|v| v.as_bool()).unwrap_or(false);
                         let key = spec.key.clone();
-                        div()
-                            .id(SharedString::from(format!("bool-{}", spec.key)))
-                            .debug_selector(|| format!("bool-{}", spec.key))
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.0))
-                            .h(theme.metrics.control_height)
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
-                                    if let Some(tab_idx) = this.active_tab
-                                        && let Some(t) = this.tabs.get_mut(tab_idx)
-                                    {
-                                        let cur = t
-                                            .edited_values
-                                            .get(&key)
-                                            .and_then(|v| v.as_bool())
-                                            .unwrap_or(false);
-                                        t.edited_values
-                                            .insert(key.clone(), serde_json::Value::Bool(!cur));
-                                        t.recompute_dirty();
-                                    }
-                                    cx.notify();
-                                }),
-                            )
-                            .child(
-                                div()
-                                    .w(px(16.0))
-                                    .h(px(16.0))
-                                    .rounded(px(3.0))
-                                    .border_1()
-                                    .border_color(rgb(0x45475a))
-                                    .bg(if checked {
-                                        rgb(0x89b4fa)
-                                    } else {
-                                        rgb(0x313244)
-                                    })
-                                    .when(checked, |el| {
-                                        el.child(
-                                            div().text_base().text_color(rgb(0x1e1e2e)).child("v"),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_base()
-                                    .text_color(rgba(0xcdd6f4ff))
-                                    .child(if checked { "true" } else { "false" }),
-                            )
-                            .into_any_element()
+                        gpui::component::checkbox::Checkbox::new(SharedString::from(format!(
+                            "bool-{}",
+                            spec.key
+                        )))
+                        .label(label_text)
+                        .checked(checked)
+                        .on_change(cx.listener(move |this, checked: &bool, _, cx| {
+                            if let Some(tab) = this.active_tab.and_then(|i| this.tabs.get_mut(i)) {
+                                tab.edited_values
+                                    .insert(key.clone(), serde_json::Value::Bool(*checked));
+                                tab.recompute_dirty();
+                                cx.notify();
+                            }
+                        }))
+                        .into_any_element()
                     }
                     PropertyType::Enum(_) if active_subtab != SubTab::Properties => continue,
                     PropertyType::Enum(values) => {
@@ -632,7 +597,7 @@ impl Render for NodeEditorPanel {
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
-                    .child(label)
+                    .children(label)
                     .child(widget);
 
                 col = col.child(field_div);
