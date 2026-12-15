@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::ui::graph_colors::node_type_color;
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, ListAlignment, ListState, MouseButton,
-    MouseDownEvent, Window, div, list, prelude::*, px, relative, rgb, rgba,
+    MouseDownEvent, Window, div, list, prelude::*, px, relative, rgba,
 };
 use tracing::Instrument;
 use u_forge_core::{
@@ -17,8 +17,13 @@ use crate::editable::{TextFieldView, TextSubmit};
 use crate::selection_model::SelectionModel;
 #[cfg(test)]
 mod query_tests;
-use crate::ui::components::{Button, ButtonStyle, Label, LabelSize, LabelTone, Tab, Tooltip};
+use crate::ui::components::{Label, LabelSize, LabelTone, Tooltip};
 use crate::ui::theme::UiTheme;
+use gpui::component::{
+    ActiveTheme, IconName,
+    button::{Button, ButtonVariants},
+    tab::{Tab, TabBar},
+};
 
 // ── Search mode ───────────────────────────────────────────────────────────────
 
@@ -240,6 +245,7 @@ pub(crate) struct SearchPanel {
     submit_sub: gpui::Subscription,
 }
 
+#[derive(Clone)]
 pub(crate) struct SearchDemand;
 impl gpui::EventEmitter<SearchDemand> for SearchPanel {}
 
@@ -643,7 +649,7 @@ impl Render for SearchPanel {
         let theme = *UiTheme::get(cx);
         let panel_focused = self.focus.contains_focused(window, cx);
         let semantic_available = self.compatible_semantic_lane.is_some();
-        let mode = self.mode;
+        let colors = cx.theme();
 
         let mut panel = div()
             .id("search-panel")
@@ -655,11 +661,12 @@ impl Render for SearchPanel {
             .min_h_0()
             .key_context("SearchPanel")
             .track_focus(&self.focus)
-            .bg(rgb(0x181825))
+            .bg(colors.background)
+            .text_color(colors.foreground)
             .border_r_1()
-            .border_color(rgb(0x313244))
+            .border_color(colors.border)
             .when(panel_focused, |panel| {
-                panel.border_1().border_color(rgba(0xb4befeff))
+                panel.border_1().border_color(colors.ring)
             });
 
         // ── Header ────────────────────────────────────────────────────────────
@@ -672,70 +679,37 @@ impl Render for SearchPanel {
                 .px_3()
                 .flex_none()
                 .border_b_1()
-                .border_color(rgb(0x313244))
-                .text_color(rgba(0xcdd6f4ff))
+                .border_color(colors.border)
                 .text_base()
                 .child("Search"),
         );
 
         // ── Mode selector ─────────────────────────────────────────────────────
-        let words = cx.weak_entity();
-        let meaning = cx.weak_entity();
-        let best_match = cx.weak_entity();
-        let mode_row = div()
-            .id("search-mode-row")
-            .flex()
-            .flex_row()
-            .flex_none()
-            .items_center()
-            .h(theme.metrics.control_height)
-            .px_2()
-            .gap(px(2.0))
-            .border_b_1()
-            .border_color(theme.colors.border_subtle)
-            .child(
-                Tab::new("mode-words", "Words", mode == SearchMode::Fts5)
-                    .tooltip("Find exact words and phrases. This always works offline.")
-                    .on_click(move |_, _, cx| {
-                        words
-                            .update(cx, |panel, cx| {
-                                panel.mode = SearchMode::Fts5;
-                                cx.notify();
-                            })
-                            .ok();
-                    }),
-            )
-            .child(
-                Tab::new("mode-meaning", "Meaning", mode == SearchMode::Semantic)
-                    .disabled(!semantic_available)
-                    .tooltip(if semantic_available {
-                        "Find related ideas even when they use different words."
-                    } else {
-                        "Meaning search becomes available after AI search is set up."
-                    })
-                    .on_click(move |_, _, cx| {
-                        meaning
-                            .update(cx, |panel, cx| {
-                                panel.mode = SearchMode::Semantic;
-                                cx.notify();
-                            })
-                            .ok();
-                    }),
-            )
-            .child(
-                Tab::new("mode-best-match", "Best Match", mode == SearchMode::Hybrid)
-                    .tooltip("Combine exact words and related ideas, using what is available.")
-                    .on_click(move |_, _, cx| {
-                        best_match
-                            .update(cx, |panel, cx| {
-                                panel.mode = SearchMode::Hybrid;
-                                cx.notify();
-                            })
-                            .ok();
-                    }),
-            );
-
-        panel = panel.child(mode_row);
+        let modes = [
+            (SearchMode::Fts5, "Words"),
+            (SearchMode::Semantic, "Meaning"),
+            (SearchMode::Hybrid, "Best Match"),
+        ];
+        let selected = modes
+            .iter()
+            .position(|(mode, _)| *mode == self.mode)
+            .unwrap();
+        panel = panel.child(
+            div().flex_none().min_h(theme.metrics.control_height).child(
+                TabBar::new("search-mode-row")
+                    .selected_index(selected)
+                    .children(modes.map(|(mode, label)| {
+                        Tab::new()
+                            .label(label)
+                            .aria_label(label)
+                            .disabled(mode == SearchMode::Semantic && !semantic_available)
+                    }))
+                    .on_click(cx.listener(move |panel, index: &usize, _, cx| {
+                        panel.mode = modes[*index].0;
+                        cx.notify();
+                    })),
+            ),
+        );
 
         // ── Query input + Search button ───────────────────────────────────────
         // Field container grows to fill remaining space; search button is fixed width.
@@ -744,7 +718,6 @@ impl Render for SearchPanel {
         field_container.style().flex_shrink = Some(1.0);
         field_container.style().flex_basis = Some(relative(0.).into());
 
-        let search = cx.weak_entity();
         let input_row = div()
             .id("search-input-row")
             .flex()
@@ -755,15 +728,17 @@ impl Render for SearchPanel {
             .px_2()
             .py(px(4.0))
             .border_b_1()
-            .border_color(theme.colors.border_subtle)
+            .border_color(colors.border)
             .child(field_container.child(self.query_field.clone()))
             .child(
-                Button::new("search-btn", "Search")
-                    .style(ButtonStyle::Filled)
+                Button::new("search-btn")
+                    .primary()
+                    .label("Search")
+                    .icon(IconName::Search)
+                    .accessibility_label("Search the world")
+                    .min_h(theme.metrics.control_height)
                     .tooltip("Search the world (Enter)")
-                    .on_click(move |_, _, cx| {
-                        search.update(cx, |panel, cx| panel.do_search(cx)).ok();
-                    }),
+                    .on_click(cx.listener(|panel, _, _, cx| panel.do_search(cx))),
             );
 
         panel = panel.child(input_row);

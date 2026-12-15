@@ -9,7 +9,7 @@ use crate::editable::TextFieldView;
 use crate::ui::components::{Button, ButtonStyle, IconButton};
 use crate::ui::icons::IconName;
 use crate::ui::theme::UiTheme;
-use gpui_base::FocusTrapElement as _;
+use gpui::base::FocusTrapElement as _;
 
 // ── Picker mode & kind ────────────────────────────────────────────────────────
 

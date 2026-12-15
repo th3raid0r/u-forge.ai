@@ -4,13 +4,13 @@ use crate::ui::{
     components::{ContextMenu, MenuItem},
     theme::UiTheme,
 };
+use gpui::base::input::{
+    self, Input, InputBaseState, InputEditorStyle, InputEvent, InputModeKind, InputState, Textarea,
+    TextareaState,
+};
 use gpui::{
     App, Context, Entity, EntityInputHandler, FocusHandle, Focusable, Pixels, Point, SharedString,
     Subscription, Window, anchored, deferred, div, prelude::*, px,
-};
-use gpui_base::input::{
-    self, Input, InputBaseState, InputEditorStyle, InputEvent, InputModeKind, InputState, Textarea,
-    TextareaState,
 };
 use std::rc::Rc;
 #[cfg(test)]

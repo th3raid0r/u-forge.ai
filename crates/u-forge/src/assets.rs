@@ -163,18 +163,22 @@ const ASSETS: &[(&str, &[u8])] = &[
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        Ok(ASSETS
-            .iter()
-            .find_map(|(asset_path, bytes)| (*asset_path == path).then_some(Cow::Borrowed(*bytes))))
+        if let Some((_, bytes)) = ASSETS.iter().find(|(name, _)| *name == path) {
+            return Ok(Some(Cow::Borrowed(*bytes)));
+        }
+        gpui::assets::Assets.load(path)
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        Ok(ASSETS
-            .iter()
-            .filter_map(|(asset_path, _)| {
-                asset_path.starts_with(path).then_some((*asset_path).into())
-            })
-            .collect())
+        let mut names = gpui::assets::Assets.list(path)?;
+        names.extend(
+            ASSETS
+                .iter()
+                .filter_map(|(name, _)| name.starts_with(path).then_some((*name).into())),
+        );
+        names.sort();
+        names.dedup();
+        Ok(names)
     }
 }
 
@@ -190,7 +194,14 @@ mod tests {
         let assets = Assets;
         let listed = assets.list("icons/").unwrap();
 
-        assert_eq!(listed.len(), IconName::ALL.len());
+        assert_eq!(super::ASSETS.len(), IconName::ALL.len());
+        let bundled = gpui::assets::Assets.list("icons/").unwrap();
+        assert!(!bundled.is_empty());
+        for name in bundled {
+            assert_eq!(listed.iter().filter(|path| **path == name).count(), 1);
+            assert!(assets.load(&name).unwrap().is_some());
+        }
+        assert!(listed.len() > IconName::ALL.len());
         for icon in IconName::ALL {
             let path = icon.path();
             assert!(

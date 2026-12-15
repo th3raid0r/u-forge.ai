@@ -140,10 +140,17 @@ impl UiTheme {
         }
     }
 
-    /// Install Base globals and key bindings once, before application bindings.
+    /// Install Component and Base globals and key bindings once, before application bindings.
     pub fn init(cx: &mut App) {
-        gpui_base::init(cx);
+        gpui::init(cx);
+        gpui::component::Theme::change(gpui::component::ThemeMode::Dark, None, cx);
         cx.set_global(Self::default());
+    }
+
+    pub fn set_sizes(cx: &mut App, interface_size: f32, font_size: f32) {
+        Self::set_interface_size(cx, interface_size);
+        // Root reapplies this rem size before every layout, including overlays.
+        gpui::component::Theme::update(cx, |theme| theme.font_size = px(font_size));
     }
 
     pub fn set_interface_size(cx: &mut App, interface_size: f32) {
