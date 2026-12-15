@@ -1,5 +1,8 @@
 use u_forge_core::lemonade::{
-    Capability::TextGeneration as Chat, CatalogModel, LemonadeServerCatalog,
+    Capability::{Embedding, Reranking, TextGeneration as Chat},
+    CatalogModel, LemonadeServerCatalog,
+    catalog::{IdentityEvidence, LogicalModelId},
+    topology::DeviceKind,
 };
 
 fn chat(id: &str, recipe: &str, checkpoint: &str) -> CatalogModel {
@@ -17,6 +20,133 @@ fn catalog(models: Vec<CatalogModel>) -> LemonadeServerCatalog {
         models,
         ..Default::default()
     }
+}
+
+#[test]
+fn embedding_equivalence_requires_the_supported_recipe_and_artifact() {
+    let embedding = |id, recipe, checkpoint| CatalogModel {
+        labels: ["embeddings".into()].into(),
+        ..chat(id, recipe, checkpoint)
+    };
+    let q8 = "ggml-org/embeddinggemma-300M-GGUF:Q8_0";
+    let catalog = catalog(vec![
+        embedding("embed-gemma-300m-FLM", "flm", "embed-gemma:300m"),
+        embedding("user.ggml-org/embeddinggemma-300M-GGUF", "llamacpp", q8),
+        embedding("user.second", "llamacpp", q8),
+        embedding(
+            "user.other",
+            "llamacpp",
+            "ggml-org/embeddinggemma-300M-GGUF:Q4_0",
+        ),
+        embedding("ggml-org/embeddinggemma-300M-GGUF", "llamacpp", ""),
+        embedding("user.wrong", "flm", q8),
+    ]);
+    let choice = catalog
+        .logical_model(Embedding, "embeddinggemma-300M")
+        .unwrap();
+    assert_eq!(catalog.logical_models(Embedding).len(), 4);
+    assert!(catalog.logical_models(Chat).is_empty());
+    assert_eq!(choice.candidates.len(), 3);
+    for candidate in choice.candidates {
+        assert_eq!(candidate.evidence, IdentityEvidence::KnownCheckpoint);
+        assert!(!candidate.model.downloaded);
+        assert_eq!(
+            catalog
+                .logical_id_for(Embedding, &candidate.model.id)
+                .unwrap(),
+            choice.id
+        );
+    }
+}
+
+#[test]
+fn saved_identity_survives_loss_of_registration_and_display_collisions() {
+    let wire = "Qwen4-35B-A3B-Gufo";
+    let original = catalog(vec![chat(wire, "gufo", "")]);
+    let choice = original.logical_models(Chat).pop().unwrap();
+    assert_eq!(
+        choice.candidates[0].evidence,
+        IdentityEvidence::KnownRegistration
+    );
+    let target = choice.candidates[0].assess("rocm").target.unwrap();
+    assert_eq!(
+        target.required_devices,
+        &[DeviceKind::AmdGpu, DeviceKind::XdnaNpu]
+    );
+    let stored = serde_json::to_string(&choice.id).unwrap();
+    assert_eq!(stored, r#""Qwen4-35B-A3B""#);
+    let saved: LogicalModelId = serde_json::from_str(&stored).unwrap();
+    let custom = chat(saved.as_str(), "llamacpp", "custom/fine-tune-v2");
+    let missing = catalog(vec![custom.clone()]);
+    assert!(missing.logical_model(Chat, saved.as_str()).is_none());
+    let alias = chat(
+        "user.MyAlias",
+        "llamacpp",
+        "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL",
+    );
+    let refreshed = catalog(vec![custom, alias]);
+    let rows = refreshed.logical_models(Chat);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].display_name, rows[1].display_name);
+    assert_ne!(rows[0].id, rows[1].id);
+    assert_eq!(
+        refreshed
+            .logical_model(Chat, saved.as_str())
+            .unwrap()
+            .candidates[0]
+            .model
+            .id,
+        "user.MyAlias"
+    );
+    assert!(refreshed.logical_id_for(Chat, "user.myalias").is_none());
+    assert!(refreshed.logical_id_for(Chat, wire).is_none());
+}
+
+#[test]
+fn preserve_variants_and_reject_conflicting_evidence_and_indirection() {
+    let mut conflicting = chat(
+        "Gemma-4-E4B-it-GGUF",
+        "llamacpp",
+        "unsloth/gemma-4-E4B-it-GGUF:Q4_K_M",
+    );
+    conflicting
+        .checkpoints
+        .insert("main".into(), "other".into());
+    let mut rank = chat("user.unknown", "", "");
+    rank.labels = ["reranking".into()].into();
+    let catalog = catalog(vec![
+        conflicting,
+        rank,
+        chat("Qwen4-35B-A3B-Gufo", "gufo", "custom/Qwen4-35B-A3B-v2"),
+        chat("Gemma-4-E2B-it-GGUF", "llamacpp", ""),
+        chat("Gemma-4-E4B-base-GGUF", "llamacpp", ""),
+        chat("user.Gemma-4-E4B-it-GGUF", "llamacpp", ""),
+        chat("ambiguous", "loom", ""),
+        chat("ambiguous", "llamacpp", ""),
+        chat("chat-router", "collection.router", ""),
+        chat("combo", "collection.omni", ""),
+    ]);
+    let choices = catalog.logical_models(Chat);
+    assert_eq!(choices.len(), 5);
+    for choice in choices {
+        assert_eq!(choice.candidates.len(), 1);
+        assert_eq!(
+            choice.candidates[0].evidence,
+            IdentityEvidence::RegistrationOnly
+        );
+        assert_eq!(
+            choice.id.as_str(),
+            format!("registration:{}", choice.display_name)
+        );
+    }
+    assert_eq!(
+        catalog
+            .logical_id_for(Reranking, "user.unknown")
+            .unwrap()
+            .as_str(),
+        "registration:user.unknown"
+    );
+    assert!(catalog.logical_id_for(Chat, "ambiguous").is_none());
 }
 
 #[test]

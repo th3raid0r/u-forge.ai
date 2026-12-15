@@ -189,6 +189,10 @@ InferenceQueueBuilder::new()
   .build()  → InferenceQueue
 ```
 
+`LemonadeServerCatalog::logical_models(capability)` projects the same snapshot
+into [portable model choices and exact candidates](docs/logical-catalog.md).
+Logical identity is not a wire alias, a route authorization or an embedding-space proof.
+
 The catalog also exposes a read-only [physical topology and eligibility view](docs/lemonade-topology.md).
 Its possible placements are evidence, not verified binding: the current adapter
 supplies only server-exclusive claims. Bulk embedding producers share one
