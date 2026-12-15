@@ -183,7 +183,10 @@ alone does not establish an allocation. With no stronger evidence, estimate
 [Lemonade resolves automatic context at load](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/include/lemon/auto_tune.h#L527-L604)
 and actual memory use may differ.
 Treat reported GB as GiB for this heuristic. CPU, XDNA and known shared-memory
-GPUs use host capacity; other GPUs use their own VRAM only. Never sum budgets
+GPUs use host capacity. On integrated AMD GPUs, a positive `virtual_mem_gb`
+(Linux GTT) also bounds accessible host memory. A small aperture can exclude
+a route, but a large one cannot establish missing host capacity. Discrete
+GPUs use their own VRAM only, even if GTT is reported. Never sum budgets
 or assume the largest adapter is addressable. Missing capacity or artifact
 size stays `Unknown` (a known minimum can still exclude a route). An unknown
 route remains usable if nothing better is known. Stale device evidence is

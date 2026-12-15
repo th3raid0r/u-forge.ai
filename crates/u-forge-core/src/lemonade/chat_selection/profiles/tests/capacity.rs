@@ -118,6 +118,39 @@ fn capacity_context_lineup_and_identity_apply_before_ranking() {
 }
 
 #[test]
+fn shared_gpu_capacity_is_bounded_by_both_host_and_aperture() {
+    let mut c = machine(true, true, Some(0.5));
+    let cfg = config();
+    let qwen = logical(&c, QWEN);
+    let observe = |c: &mut LemonadeServerCatalog, integrated, shared: f64, host| {
+        let raw = json!({"devices":{
+            "cpu":{"available":true},
+            "amd_npu":{"available":true,"family":"XDNA2"},
+            "amd_gpu":[{"available":true,"family":"gfx1151","integrated":integrated,
+                        "vram_gb":0.5,"virtual_mem_gb":shared}]
+        }});
+        c.memory_gb = host;
+        c.amd_devices = AmdDevices::from_system_info(&raw);
+        c.topology_observation = TopologyObservation::from_system_info(&raw, &c.amd_devices)
+            .with_context(LemonadeOwnership::Embedded, Instant::now());
+    };
+    observe(&mut c, true, 12., 64.);
+    assert_eq!(choice(&c, &cfg, Some(&qwen)).backend(), "cpu");
+    observe(&mut c, false, 124., 64.);
+    assert_eq!(choice(&c, &cfg, Some(&qwen)).backend(), "cpu");
+    observe(&mut c, true, 124., 16.);
+    let denied = ChatProfiles::for_logical(&c, &cfg, Some(&qwen), &[], false);
+    assert!(denied.configured_target().is_none());
+    observe(&mut c, true, 124., 0.);
+    assert_eq!(choice(&c, &cfg, Some(&qwen)).fit, Fit::Unknown);
+    observe(&mut c, true, 124., 64.);
+    assert_eq!(choice(&c, &cfg, Some(&qwen)).model, GUFO);
+    let mut saver = cfg;
+    saver.chat.routing_preference = Some(PowerSaver);
+    assert_eq!(choice(&c, &saver, Some(&qwen)).backend(), "cpu");
+}
+
+#[test]
 fn automatic_context_is_not_an_explicit_request_for_the_ceiling() {
     let mut c = machine(false, false, Some(32.));
     c.memory_gb = 64.;

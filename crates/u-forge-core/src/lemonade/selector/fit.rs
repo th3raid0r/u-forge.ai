@@ -99,7 +99,19 @@ pub(crate) fn assess_fit(
                     .fabric
                     .is_some_and(|f| f.memory == MemoryFabric::HostRam)
                 {
-                    Some(catalog.memory_gb)
+                    // GTT limits access to host RAM; it is not extra RAM.
+                    // A small aperture can rule out a route even when host
+                    // capacity is unknown, but cannot prove it fits alone.
+                    match info.virtual_mem_gb.filter(|v| positive(*v)) {
+                        Some(shared) if positive(catalog.memory_gb) => {
+                            Some(shared.min(catalog.memory_gb))
+                        }
+                        Some(shared) => {
+                            result = Fit::Unknown;
+                            Some(shared)
+                        }
+                        None => Some(catalog.memory_gb),
+                    }
                 } else {
                     info.vram_gb
                 }
@@ -110,10 +122,16 @@ pub(crate) fn assess_fit(
             result = Fit::Unknown;
             continue;
         };
-        if required
-            .or(row.min_resident_gb)
-            .is_some_and(|need| need > total * 0.9)
+        if let Some(need) = required.or(row.min_resident_gb)
+            && need > total * 0.9
         {
+            tracing::debug!(
+                model = %row.id,
+                backend = target.backend,
+                estimated_gib = need,
+                budget_gib = total * 0.9,
+                "Capacity estimate exceeded before load; reduce context or choose another device"
+            );
             return Fit::Insufficient;
         }
         if required.is_none() {
