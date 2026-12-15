@@ -1,9 +1,10 @@
 //! ID fields are views of the existing edge draft, not editable property copies.
 use super::NodeEditorPanel;
+use gpui::component::button::Button;
 use gpui::component::select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState};
 use gpui::{
-    AnyElement, Context, DismissEvent, Entity, FocusHandle, Focusable, MouseButton, MouseDownEvent,
-    SharedString, Subscription, Window, div, prelude::*, px, rgb,
+    AnyElement, Context, DismissEvent, Entity, FocusHandle, Focusable, SharedString, Subscription,
+    Window, div, prelude::*, px,
 };
 use std::collections::HashMap;
 use u_forge_core::ObjectId;
@@ -331,23 +332,19 @@ impl NodeEditorPanel {
                             "Confirm and archive original on Save"
                         };
                         let label = label.to_owned();
-                        row = row.child(
-                            div()
-                                .id(SharedString::from(format!("resolve-{label}-{id}")))
-                                .debug_selector(|| format!("resolve-{label}"))
-                                .cursor_pointer()
-                                .text_color(rgb(0x89b4fa))
-                                .child(format!("{action}: {name} [{id}]"))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _: &MouseDownEvent, _, cx| {
-                                        let tab = &mut this.tabs[index];
-                                        tab.baseline
-                                            .confirm_field(&label, (!confirmed).then_some(id));
-                                        tab.recompute_dirty();
-                                        cx.notify();
-                                    }),
-                                ),
+                        // Keep the full ID visible even when the action label truncates.
+                        let target = format!("{name} [{id}]");
+                        row = row.child(target.clone()).child(
+                            Button::new(SharedString::from(format!("resolve-{label}-{id}")))
+                                .label(action)
+                                .accessibility_label(format!("{action}: {target}"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let tab = &mut this.tabs[index];
+                                    tab.baseline
+                                        .confirm_field(&label, (!confirmed).then_some(id));
+                                    tab.recompute_dirty();
+                                    cx.notify();
+                                })),
                         );
                     }
                 }

@@ -58,7 +58,14 @@ fn hardin_id_field_moves_in_one_save_and_reopens_offline(cx: &mut TestAppContext
     click_control(cx, "Choose location by ID (located_in)");
     assert_eq!(candidates(cx).len(), 2);
     click_control(cx, &format!("{VAULT} · location [{}]", vault.id));
-    click(cx, "resolve-located_in");
+    let confirm = format!(
+        "Confirm and archive original on Save: {VAULT} [{}]",
+        vault.id
+    );
+    click_control(cx, &confirm);
+    click_control(cx, &format!("Undo confirmation: {VAULT} [{}]", vault.id));
+    assert!(panel.read_with(cx, |p, _| p.tabs[0].baseline.confirmations().is_empty()));
+    click_control(cx, &confirm);
     panel.update(cx, |panel, cx| {
         assert_eq!(panel.tabs[0].edited_edges[0].to, Some(vault.id));
         assert_eq!(
@@ -332,7 +339,11 @@ fn defer_resolution_after_removing_confirmed_target(cx: &mut TestAppContext) {
     click_control(cx, "Choose location by ID (located_in)");
     let first = candidates(cx).remove(0);
     click_control(cx, &first);
-    click(cx, "resolve-located_in");
+    let target = first.replace(" · location", "");
+    click_control(
+        cx,
+        &format!("Confirm and archive original on Save: {target}"),
+    );
     assert_eq!(
         panel.read_with(cx, |p, _| p.tabs[0].baseline.confirmations().len()),
         1
