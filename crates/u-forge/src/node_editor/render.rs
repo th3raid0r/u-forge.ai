@@ -1,6 +1,7 @@
 use gpui::component::{
     Disableable, Selectable,
     button::{Button, ButtonVariants},
+    tab::{Tab, TabBar},
     tooltip::Tooltip,
 };
 use gpui::{
@@ -30,7 +31,7 @@ impl Render for NodeEditorPanel {
         let theme = *UiTheme::get(cx);
         let panel_focused = self.focus.contains_focused(window, cx);
         let detail_tab_height = f32::from(theme.metrics.panel_header_height);
-        let subtab_bar_height = f32::from(theme.metrics.control_height_small);
+        let subtab_bar_height = f32::from(theme.metrics.control_height);
         let page_nav_height = f32::from(theme.metrics.control_height);
         let tab_context_menu = self.tab_context_menu.clone();
         // Measure panel size each frame so column layout adapts to window resizes.
@@ -227,18 +228,12 @@ impl Render for NodeEditorPanel {
                 });
 
             // Tab name — click to activate
-            let name_el = div()
-                .id(("tab-name", i))
-                .cursor_pointer()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
-                        this.activate_tab(i, cx);
-                    }),
-                )
-                .max_w(px(180.0))
-                .truncate()
-                .child(tab_name);
+            let name_el = Button::new(("tab-name", i))
+                .ghost()
+                .selected(is_active)
+                .label(tab_name)
+                .max_w(px(180.))
+                .on_click(cx.listener(move |this, _, _, cx| this.activate_tab(i, cx)));
 
             // Close button
             let close_panel = cx.weak_entity();
@@ -336,89 +331,29 @@ impl Render for NodeEditorPanel {
         let active_subtab = tab.active_subtab;
 
         // ── Sub-tab bar (Properties / Edges) ─────────────────────────────────
-        let subtab_bar = {
-            let props_active = active_subtab == SubTab::Properties;
-            let edges_active = active_subtab == SubTab::Edges;
-
-            let props_btn = div()
-                .id("subtab-properties")
-                .debug_selector(|| "subtab-properties".into())
-                .flex()
-                .items_center()
-                .px(px(10.0))
-                .h_full()
-                .text_base()
-                .cursor_pointer()
-                .text_color(if props_active {
-                    rgba(0xcdd6f4ff)
-                } else {
-                    rgba(0x6c7086ff)
-                })
-                .border_b_2()
-                .border_color(if props_active {
-                    rgb(0x89b4fa)
-                } else {
-                    rgb(0x00000000)
-                })
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
-                        if let Some(idx) = this.active_tab
-                            && let Some(t) = this.tabs.get_mut(idx)
-                        {
-                            t.active_subtab = SubTab::Properties;
-                        }
+        let subtab_bar = div().flex_none().min_h(theme.metrics.control_height).child(
+            TabBar::new("subtab-bar")
+                .selected_index(usize::from(active_subtab == SubTab::Edges))
+                .children(
+                    ["Properties", "Relationships"]
+                        .map(|name| Tab::new().label(name).aria_label(name)),
+                )
+                .on_click(cx.listener(|this, index: &usize, _, cx| {
+                    if let Some(i) = this.active_tab
+                        && let Some(tab) = this.tabs.get_mut(i)
+                    {
+                        tab.active_subtab = if *index == 0 {
+                            SubTab::Properties
+                        } else {
+                            SubTab::Edges
+                        };
+                    }
+                    if *index == 0 {
                         this.edge_node_dropdown = None;
-                        cx.notify();
-                    }),
-                )
-                .child("Properties");
-
-            let edges_btn = div()
-                .id("subtab-edges")
-                .debug_selector(|| "subtab-edges".into())
-                .flex()
-                .items_center()
-                .px(px(10.0))
-                .h_full()
-                .text_base()
-                .cursor_pointer()
-                .text_color(if edges_active {
-                    rgba(0xcdd6f4ff)
-                } else {
-                    rgba(0x6c7086ff)
-                })
-                .border_b_2()
-                .border_color(if edges_active {
-                    rgb(0x89b4fa)
-                } else {
-                    rgb(0x00000000)
-                })
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
-                        if let Some(idx) = this.active_tab
-                            && let Some(t) = this.tabs.get_mut(idx)
-                        {
-                            t.active_subtab = SubTab::Edges;
-                        }
-                        cx.notify();
-                    }),
-                )
-                .child("Relationships");
-
-            div()
-                .id("subtab-bar")
-                .flex()
-                .flex_row()
-                .flex_none()
-                .h(theme.metrics.control_height_small)
-                .bg(rgb(0x181825))
-                .border_b_1()
-                .border_color(rgb(0x313244))
-                .child(props_btn)
-                .child(edges_btn)
-        };
+                    }
+                    cx.notify();
+                })),
+        );
 
         // Compute column/page layout using measured panel dimensions.
         let panel_w = f32::from(self.panel_size.width);
@@ -892,75 +827,37 @@ impl Render for NodeEditorPanel {
 
             if has_prev {
                 form_area = form_area.child(
-                    div()
-                        .id("page-prev")
+                    Button::new("page-prev")
+                        .label("Previous")
                         .absolute()
-                        .top(px(4.0))
-                        .right(px(8.0))
-                        .flex()
-                        .items_center()
-                        .px(px(8.0))
-                        .h(px(24.0))
-                        .bg(rgba(0x313244dd))
-                        .rounded(px(4.0))
-                        .text_base()
-                        .text_color(rgba(0xcdd6f4ff))
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
-                                if let Some(tab_idx) = this.active_tab
-                                    && let Some(t) = this.tabs.get_mut(tab_idx)
-                                {
-                                    t.current_page = t.current_page.saturating_sub(1);
-                                }
-                                cx.notify();
-                            }),
-                        )
-                        .gap(px(4.0))
-                        .child(Icon::new(
-                            IconName::ChevronLeft,
-                            IconSize::Small,
-                            rgba(0xcdd6f4ff),
-                        ))
-                        .child("Previous"),
+                        .top(px(4.))
+                        .right(px(8.))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(tab_idx) = this.active_tab
+                                && let Some(t) = this.tabs.get_mut(tab_idx)
+                            {
+                                t.current_page = t.current_page.saturating_sub(1);
+                            }
+                            cx.notify();
+                        })),
                 );
             }
 
             if has_next {
                 form_area = form_area.child(
-                    div()
-                        .id("page-next")
+                    Button::new("page-next")
+                        .label("Next")
                         .absolute()
-                        .bottom(px(4.0))
-                        .right(px(8.0))
-                        .flex()
-                        .items_center()
-                        .px(px(8.0))
-                        .h(px(24.0))
-                        .bg(rgba(0x313244dd))
-                        .rounded(px(4.0))
-                        .text_base()
-                        .text_color(rgba(0xcdd6f4ff))
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
-                                if let Some(tab_idx) = this.active_tab
-                                    && let Some(t) = this.tabs.get_mut(tab_idx)
-                                {
-                                    t.current_page += 1;
-                                }
-                                cx.notify();
-                            }),
-                        )
-                        .gap(px(4.0))
-                        .child("Next")
-                        .child(Icon::new(
-                            IconName::ChevronRight,
-                            IconSize::Small,
-                            rgba(0xcdd6f4ff),
-                        )),
+                        .bottom(px(4.))
+                        .right(px(8.))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(tab_idx) = this.active_tab
+                                && let Some(t) = this.tabs.get_mut(tab_idx)
+                            {
+                                t.current_page += 1;
+                            }
+                            cx.notify();
+                        })),
                 );
             }
 

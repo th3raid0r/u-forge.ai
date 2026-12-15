@@ -19,6 +19,18 @@ impl SettingsView {
     }
 }
 
+fn click_tab(cx: &mut VisualTestContext, name: &str) {
+    let bounds = cx.update(|window, _| {
+        gpui::base::test_support::snapshots(window)
+            .into_iter()
+            .find(|el| el.label() == Some(name))
+            .unwrap_or_else(|| panic!("missing {name}"))
+            .bounds()
+    });
+    cx.simulate_click(bounds.center(), Modifiers::none());
+    cx.run_until_parked();
+}
+
 fn click(cx: &mut VisualTestContext, id: &'static str) {
     let bounds = cx
         .debug_bounds(id)
@@ -651,18 +663,18 @@ fn workspace_tabs_share_one_draft_without_cross_saving_or_provisioning(cx: &mut 
         s.mark_dirty(cx);
     });
     cx.run_until_parked();
-    click(cx, "backend-tab");
+    click_tab(cx, "Backend Settings");
     assert!(settings.read_with(cx, |s, _| s.dirty_for(false) && s.dirty_for(true)));
     assert_eq!(std::fs::read(&path).unwrap(), initial);
     click(cx, "settings-save");
     let saved = AppConfig::load(&path).unwrap();
     assert_eq!(saved.chat.mode(), PowerSaver);
     assert_ne!(saved.ui.font_size, 22.);
-    click(cx, "settings-tab");
+    click_tab(cx, "Settings");
     assert!(settings.read_with(cx, |s, _| s.is_dirty() && s.draft.ui.font_size == 22.));
     click(cx, "settings-save");
     let reads = server.request_count("/v1/downloads");
-    click(cx, "backend-tab");
+    click_tab(cx, "Backend Settings");
     assert_eq!(server.request_count("/v1/downloads"), reads + 1);
     assert_eq!(server.request_count("/v1/downloads/control"), 0);
     assert!(cx.debug_bounds("backend-service").is_some());
