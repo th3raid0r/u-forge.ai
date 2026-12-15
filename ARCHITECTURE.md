@@ -819,7 +819,11 @@ canonical placement contract; versioned state is persisted beside the graph at
 `<db_path>/workspace-ui.json`. See `app_view/`, `dock_state.rs`, and
 `panel_contracts.rs` for the composition boundaries.
 
-The World panel is a grouped virtual list over the current graph snapshot.
+World groups the current graph snapshot. World, Search and Assistant history
+use Component `ListItem` inside GPUI `list`; each panel retains its `ListState`.
+ObjectId and session ID determine selection, not the visible index or label.
+World and history keep Delete separate from opening a node or conversation.
+
 Selection opens a preview Details tab; editing pins it, and new objects remain
 in-memory drafts until explicit save. Details owns pinned tabs, dirty state,
 relationship validation, reorder/close behavior, and Save Changes/Save All.

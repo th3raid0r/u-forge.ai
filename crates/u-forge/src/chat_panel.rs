@@ -9,8 +9,8 @@ use std::time::Instant;
 
 use gpui::{
     App, ClipboardItem, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
-    ListAlignment, ListState, MouseButton, MouseDownEvent, Pixels, Point, Window, div,
-    linear_color_stop, linear_gradient, list, prelude::*, px, relative, rgb, rgba,
+    ListAlignment, ListState, MouseButton, MouseDownEvent, Pixels, Point, Window, div, list,
+    prelude::*, px, relative, rgb, rgba,
 };
 use u_forge_agent::{
     AgentParams, AgentRunRequest, GraphAgent, HistoryMessage, select_history_window,
@@ -193,8 +193,6 @@ pub(crate) struct ChatPanel {
     session_list: Vec<ChatSessionSummary>,
     /// Whether the history selector dropdown is open.
     history_dropdown_open: bool,
-    /// Index of the history row currently under the pointer, for gradient sync.
-    hovered_history_ix: Option<usize>,
     /// CPU time (µs) spent building the element tree in the last render call.
     pub(crate) last_render_us: u64,
     context_menu: Option<Popup>,
@@ -437,7 +435,6 @@ impl ChatPanel {
             current_session_id,
             session_list,
             history_dropdown_open: false,
-            hovered_history_ix: None,
             last_render_us: 0,
             context_menu: None,
         }
@@ -1554,6 +1551,102 @@ mod tests {
         assert_eq!(control(cx, history).disabled(), Some(true));
         crate::ui::click_control(cx, history);
         assert!(!panel.read_with(cx, |p, _| p.history_dropdown_open));
+    }
+
+    #[gpui::test]
+    fn history_rows_load_by_id_and_guard_busy_actions(cx: &mut TestAppContext) {
+        let (_dir, panel, cx) = assistant_controls(cx);
+        let title = "Same title";
+        let load = "Load conversation: Same title";
+        let history = "Conversation history: Same title";
+        let rows = |cx: &mut gpui::VisualTestContext, label: &str| {
+            cx.update(|window, _| {
+                let mut rows = gpui::base::test_support::snapshots(window)
+                    .into_iter()
+                    .filter(|el| el.label() == Some(label))
+                    .collect::<Vec<_>>();
+                rows.sort_by_key(|row| row.bounds().origin.y);
+                rows
+            })
+        };
+        panel.update(cx, |p, cx| {
+            for _ in 0..2 {
+                p.push_text_message(ChatMessageRole::User, title.into(), cx);
+                p.new_session(cx);
+            }
+        });
+        cx.run_until_parked();
+        crate::ui::click_control(cx, "Conversation history: New Chat");
+        let ids = panel.read_with(cx, |p, _| {
+            p.session_list
+                .iter()
+                .map(|s| s.id.clone())
+                .collect::<Vec<_>>()
+        });
+        let items = rows(cx, title);
+        assert_eq!(items.len(), 2);
+        assert!(
+            items
+                .iter()
+                .all(|r| r.role() == Some(gpui::Role::ListItem) && r.selected() == Some(false))
+        );
+        let second = rows(cx, load)[1].bounds().center();
+        cx.simulate_mouse_move(second, None, Default::default());
+        cx.run_until_parked();
+        assert!(panel.read_with(cx, |p, _| p.current_session_id.is_none()));
+        cx.simulate_click(second, Default::default());
+        cx.run_until_parked();
+        panel.read_with(cx, |p, _| {
+            assert_eq!(p.current_session_id.as_ref(), Some(&ids[1]));
+            assert!(!p.history_dropdown_open);
+        });
+        crate::ui::click_control(cx, history);
+        assert_eq!(rows(cx, title)[1].selected(), Some(true));
+        for streaming in [false, true] {
+            panel.update(cx, |p, cx| {
+                p.profile_pending = !streaming;
+                p.streaming = streaming;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let first = &rows(cx, load)[0];
+            assert_eq!(first.disabled(), Some(true));
+            cx.simulate_click(first.bounds().center(), Default::default());
+            cx.run_until_parked();
+            if streaming {
+                let delete = rows(cx, "Delete conversation");
+                assert_ne!(delete[0].disabled(), Some(true));
+                assert_eq!(delete[1].disabled(), Some(true));
+                cx.simulate_click(delete[1].bounds().center(), Default::default());
+                cx.run_until_parked();
+            }
+            panel.read_with(cx, |p, _| {
+                assert_eq!(p.current_session_id.as_ref(), Some(&ids[1]));
+                assert_eq!(p.session_list.len(), 2);
+                assert!(p.history_dropdown_open);
+            });
+        }
+        panel.update(cx, |p, cx| {
+            p.streaming = false;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        for _ in 0..16 {
+            if rows(cx, load)[0].focused() == Some(true) {
+                break;
+            }
+            cx.simulate_keystrokes("tab");
+        }
+        assert_eq!(rows(cx, load)[0].focused(), Some(true));
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        cx.run_until_parked();
+        panel.read_with(cx, |p, _| {
+            assert_eq!(p.current_session_id.as_ref(), Some(&ids[0]));
+            assert!(!p.history_dropdown_open);
+        });
     }
 
     #[gpui::test]
