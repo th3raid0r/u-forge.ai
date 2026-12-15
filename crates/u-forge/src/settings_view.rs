@@ -813,7 +813,7 @@ impl Render for SettingsView {
             .gap(px(theme.metrics.space_3))
             .child(Label::new("Runtime").text_size(theme.typography.body))
             .child(stepper(
-                "Managed model limit (restart)",
+                "Managed model limit",
                 "settings-max-loaded-models",
                 self.draft.lemonade.max_loaded_models.to_string(),
                 Box::new(|v| {
@@ -1041,7 +1041,12 @@ impl Render for SettingsView {
                         )
                     })
                     .when_some(self.service.as_ref(), |s, service| {
-                        s.child(service.read(cx).engines(service, &theme))
+                        s.child(service.read(cx).engines(
+                            service,
+                            &theme,
+                            self.show_expert,
+                            self.is_dirty(),
+                        ))
                     })
             })
             .when(self.backend && self.show_expert, |settings| {

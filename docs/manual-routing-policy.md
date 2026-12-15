@@ -60,14 +60,14 @@ is a separate isolated CPU pilot and still takes precedence.
   discovery. Keyword search stays available. If the previous request's end
   is uncertain, serving remains fenced; changing profiles cannot clear it.
   Conflicts leave the draft open without affecting running work.
-- **Save & install chat + Auto components.** This manual provisioning action
-  stages the pair for restart. It does not switch the running profile or
-  install a default over an explicit retrieval choice. Ordinary **Save**
-  applies the viewed profile after a live change. Edits limited to the
-  other profile or managed capacity do not interrupt running work.
-  Database and dimension changes, the managed residency limit and agent
-  prompt/budget changes still require restart. External server settings
-  are not changed.
+- **Install components** (expert controls under Engines). Save your edits
+  first. Manual installation checks the selected chat model and Auto
+  components without substituting defaults for explicit retrieval choices.
+  It hands off to fresh discovery in the running session, without starting
+  a second automatic install. External installation requires confirmation.
+  Saving a managed model limit applies it after active work drains; u-forge
+  does not change external server limits. Storage and agent prompt/budget
+  settings are separate from this handoff.
 - **Scope.** One profile applies to direct chat, Rig, indexing, retrieval and
   reranking. Tools require model support. Speech is independent.
 

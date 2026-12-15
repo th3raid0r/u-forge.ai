@@ -429,7 +429,8 @@ async fn activate_lemonade_capabilities(
             && catalog.capacity_for("embedding") < 2
             && !matches!(plan.hq, Err(Skip::Disabled | Skip::DeferredGpu))
         {
-            "needs max_loaded_models ≥ 2; set the limit and restart".to_string()
+            "needs max_loaded_models ≥ 2; save a higher managed limit or update the external server"
+                .to_string()
         } else if !queue.has_embedding() && plan.hq.is_ok() {
             "waiting for compatible standard indexing".to_string()
         } else {
@@ -604,6 +605,16 @@ impl AppView {
         request: SetupBackendInstallRequested,
         cx: &mut Context<Self>,
     ) {
+        if self.profile_pending {
+            self.setup_panel.update(cx, |panel, cx| {
+                panel.set_busy(
+                    false,
+                    "Wait for the saved profile before installing an engine.",
+                );
+                cx.notify();
+            });
+            return;
+        }
         let Some(connection) = self.state.lemonade_connection.clone() else {
             self.setup_panel.update(cx, |panel, cx| {
                 panel.set_busy(
@@ -618,6 +629,7 @@ impl AppView {
         let events = self.state.management_events.clone();
         let management_lock = self.state.management_lock.clone();
         let label = format!("{}:{}", request.recipe, request.backend);
+        self.setup_installing = true;
         self.setup_panel.update(cx, |panel, cx| {
             panel.set_busy(true, format!("Installing backend {label}…"));
             cx.notify();
@@ -637,6 +649,7 @@ impl AppView {
                 .await;
             this.update(cx, |view, cx| {
                 let result = result.map(|(catalog, downloads)| (view.publish_catalog(catalog, cx), downloads));
+                view.finish_install(result.is_ok(), cx);
                 view.setup_panel.update(cx, |panel, cx| {
                     match result {
                         Ok((catalog, downloads)) => {
@@ -767,12 +780,23 @@ impl AppView {
         .detach();
     }
 
+    /// Release any Save waiting on installation, including external discovery
+    /// which doesn't take the management lock. Otherwise refresh the live
+    /// profile without authorizing a second acquisition.
+    fn finish_install(&mut self, rediscover: bool, cx: &mut Context<Self>) {
+        self.setup_installing = false;
+        if rediscover && !self.profile_pending {
+            self.profile_discovery_only = true;
+            self.restart_live_profile(cx);
+        }
+        self.advance_live_profile(cx);
+    }
+
     pub(crate) fn do_provision_lemonade(
         &mut self,
         request: SetupRequested,
         cx: &mut Context<Self>,
     ) {
-        const SETUP_NOTICE: &str = "Setup does not switch profiles. Restart or save a profile change in Backend Settings to apply the full saved profile.";
         if self.profile_pending {
             self.setup_panel.update(cx, |panel, cx| {
                 panel.set_busy(false, "Wait for the saved profile before provisioning.");
@@ -838,8 +862,7 @@ impl AppView {
                 selected == request.chat_model && connection.api_base() == catalog.base_url,
                 "Chat selection changed. Recheck Setup."
             );
-            // Setup stages local provisioning for restart. It must never save
-            // revocation while leaving a remote chat live until restart.
+            // Remote consent changes must pass through ordinary Backend Save.
             let saved = &self.saved_settings().chat;
             anyhow::ensure!(
                 next_config.chat.remote_chat.is_none()
@@ -877,11 +900,10 @@ impl AppView {
                 )?;
             }
             self.saved_config = Some(next_config.clone());
-            self.setup_staged = true;
+            self.setup_installing = true;
             if let Some(settings) = backend_editor {
                 settings.update(cx, |settings, cx| {
-                    settings.mark_saved(next_config.clone(), format!("Saved. {SETUP_NOTICE}"), cx);
-                    settings.set_restart_pending(true, cx);
+                    settings.mark_saved(next_config.clone(), "Settings saved.".into(), cx);
                 });
             }
             Ok(())
@@ -929,7 +951,7 @@ impl AppView {
                         Ok((catalog, downloads, message)) => {
                             panel.refresh_catalog(catalog);
                             panel.set_downloads(downloads);
-                            panel.set_busy(false, format!("{message} {SETUP_NOTICE}"));
+                            panel.set_busy(false, message.clone());
                         }
                         Err(error) => {
                             panel.set_busy(false, format!("Provisioning failed: {error}"));
@@ -938,11 +960,12 @@ impl AppView {
                     cx.notify();
                 });
                 if succeeded {
-                    view.state.management_status =
-                        Some(format!("Provisioning complete. {SETUP_NOTICE}"));
+                    view.state.management_status = Some("Provisioning complete.".into());
                 } else if let Err(error) = result {
                     view.state.management_status = Some(format!("Provisioning failed: {error}"));
                 }
+                // The profile was saved even if installation failed partway.
+                view.finish_install(true, cx);
             })
             .ok();
         })

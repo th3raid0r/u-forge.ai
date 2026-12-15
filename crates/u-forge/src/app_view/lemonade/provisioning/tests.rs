@@ -19,6 +19,7 @@ const RERANK: &str = "bge-reranker-v2-m3-GGUF";
 #[derive(Default)]
 struct Retrieval {
     cached: Vec<String>,
+    limit: Option<usize>,
     loaded: Vec<Value>,
     awaiting_health: bool,
     fail: bool,
@@ -53,7 +54,11 @@ impl Retrieval {
     fn response(&mut self, path: &str, body: Option<Value>) -> String {
         let body = body.unwrap_or_default();
         match path {
-            "/internal/config" => json!({"max_loaded_models":2}),
+            "/internal/config" => json!({"max_loaded_models":self.limit.unwrap_or(2)}),
+            "/internal/set" => {
+                self.limit = Some(body["max_loaded_models"].as_u64().unwrap() as usize);
+                json!({})
+            }
             "/v1/system-info" if self.gpu => json!({
                 "devices":{"cpu":{"available":true},"amd_gpu":[{"available":true,"family":"gfx1151"}]},
                 "recipes":{"llamacpp":{"backends":{"cpu":{"devices":["cpu"],"state":"installed"},"vulkan":{"devices":["amd_gpu"],"state":"installed"}}}}
@@ -400,6 +405,80 @@ impl Fixture {
 
 #[cfg(target_os = "linux")]
 #[gpui::test]
+fn external_save_waits_for_engine_install_before_discovery(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext;
+    cx.update(crate::UiTheme::init);
+    let tmp = tempfile::tempdir().unwrap();
+    let mut config = chat_only_config(tmp.path());
+    config.storage.db_path = tmp.path().join("world.db");
+    let graph = Arc::new(KnowledgeGraph::with_storage_config(&config.storage).unwrap());
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let f = rt.block_on(Fixture::new(LemonadeOwnership::External));
+    {
+        let mut state = f.state.lock();
+        state.backend = "installable";
+        state.cached_after_install = true;
+    }
+    let view = cx.new(|cx| {
+        AppView::new_profiled(
+            u_forge_graph_view::build_snapshot(&graph).unwrap(),
+            graph.clone(),
+            graph.get_schema_manager(),
+            config.data.import_file.clone(),
+            config.data.schema_dir.clone(),
+            Arc::new(config.clone()),
+            rt,
+            StartupTimeline::default(),
+            Some(f.connection.clone()),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    view.update(cx, |view, cx| {
+        assert!(view.state.catalog_chat_profile.is_none());
+        view.do_install_lemonade_backend(
+            SetupBackendInstallRequested {
+                recipe: "gufo".into(),
+                backend: "rocm".into(),
+                confirmed_external: true,
+            },
+            cx,
+        );
+        // Save before GPUI can run the install. External discovery doesn't
+        // acquire the management lock and would race ahead of installation.
+        config.chat.response_reserve += 1;
+        let review = AcquisitionReview::capture(view.chat_catalog().unwrap(), &config);
+        view.saved_config = Some(config.clone());
+        view.request_live_profile(review, cx);
+        view.advance_live_profile(cx);
+        assert_ne!(view.lemonade_init_state, LemonadeInitState::Discovering);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, cx| {
+        assert!(!view.profile_pending);
+        assert_eq!(
+            view.state.app_config.chat.response_reserve,
+            config.chat.response_reserve
+        );
+        assert!(
+            view.chat_panel
+                .read(cx)
+                .selected_chat_route()
+                .unwrap()
+                .contains(MODEL)
+        );
+    });
+    assert_eq!(f.paths(), ["/v1/install"]);
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
 fn cold_queued_turn_requires_the_original_registration(cx: &mut gpui::TestAppContext) {
     use gpui::AppContext;
     cx.update(crate::UiTheme::init);
@@ -569,6 +648,31 @@ fn retrieval_desktop(
         f.paths()
     );
     (f, view, id)
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn managed_limit_save_applies_live_without_another_pull(cx: &mut gpui::TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let (f, view, _) = retrieval_desktop(cx, tmp.path());
+    let start = f.paths().len();
+    let (settings, mut config) = view.update(cx, |view, cx| {
+        view.select_preferences(true, cx);
+        (
+            view.settings_view.clone().unwrap(),
+            (*view.state.app_config).clone(),
+        )
+    });
+    config.lemonade.max_loaded_models = 3;
+    settings.update(cx, |s, cx| s.save_test_profile(&config, cx));
+    cx.run_until_parked();
+    view.read_with(cx, |v, _| {
+        assert!(!v.profile_pending);
+        assert_eq!(v.lemonade_init_state, LemonadeInitState::Ready);
+        assert_eq!(v.state.app_config.lemonade.max_loaded_models, 3);
+    });
+    assert_eq!(f.state.lock().retrieval.as_ref().unwrap().limit, Some(3));
+    assert!(!f.paths()[start..].iter().any(|p| p == "/v1/pull"));
 }
 
 #[cfg(target_os = "linux")]

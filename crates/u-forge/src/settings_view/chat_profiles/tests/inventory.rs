@@ -239,7 +239,6 @@ fn inline_inventory_scrolls_and_never_selects_on_download(cx: &mut TestAppContex
             "hq-heading",
             "rerank-heading",
             "engine-heading",
-            "provision-profile",
         ] {
             let section = cx.debug_bounds(id).unwrap();
             assert!(
@@ -248,7 +247,9 @@ fn inline_inventory_scrolls_and_never_selects_on_download(cx: &mut TestAppContex
             );
             previous = section;
         }
-        let end = expose(cx, "provision-profile");
+        assert!(cx.debug_bounds("provision-profile").is_none());
+        assert!(cx.debug_bounds("install-components").is_none());
+        let end = expose(cx, "engine-heading");
         assert_eq!(cx.debug_bounds("settings-viewport").unwrap(), viewport);
         assert!(cx.debug_bounds("backend-service").unwrap().top() < header.top());
         eprintln!(

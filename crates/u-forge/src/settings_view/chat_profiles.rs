@@ -28,7 +28,6 @@ pub(super) struct Chooser {
     session_name: Option<String>,
     session_route: Option<String>,
     session_details: Option<String>,
-    restart_pending: bool,
     live_pending: bool,
     pub(super) catalog: Option<LemonadeServerCatalog>,
     profiles: ChatProfiles,
@@ -52,7 +51,6 @@ impl Chooser {
             session_name: None,
             session_route: None,
             session_details: None,
-            restart_pending: false,
             live_pending: false,
             catalog: None,
             profiles: ChatProfiles::default(),
@@ -116,7 +114,6 @@ impl SettingsView {
         &mut self,
         panel: &gpui::Entity<crate::chat_panel::ChatPanel>,
         launch: &ChatConfig,
-        pending: bool,
         cx: &mut Context<Self>,
     ) {
         self.chooser.session_mode = launch.routing_preference;
@@ -124,7 +121,6 @@ impl SettingsView {
         self.chooser.session_name = panel.read(cx).selected_chat_name();
         self.chooser.session_route = panel.read(cx).selected_chat_route();
         self.chooser.session_details = panel.read(cx).selected_chat_details();
-        self.chooser.restart_pending = pending;
         self._subscriptions
             .push(cx.observe(panel, |view, panel, cx| {
                 let name = panel.read(cx).selected_chat_name();
@@ -150,11 +146,6 @@ impl SettingsView {
     ) {
         self.chooser.session_mode = effective.routing_preference;
         self.chooser.live_pending = pending;
-        cx.notify();
-    }
-
-    pub(crate) fn set_restart_pending(&mut self, pending: bool, cx: &mut Context<Self>) {
-        self.chooser.restart_pending = pending;
         cx.notify();
     }
 
@@ -495,11 +486,10 @@ impl SettingsView {
                     .as_deref()
                     .unwrap_or("No chat selected"),
                 self.chooser.saved.mode().label(),
-                match (self.chooser.live_pending, self.chooser.restart_pending) {
-                    (true, true) => " (pending; restart required)",
-                    (true, false) => " (pending)",
-                    (false, true) => " (restart pending)",
-                    _ => "",
+                if self.chooser.live_pending {
+                    " (pending)"
+                } else {
+                    ""
                 }
             ))
             .child(

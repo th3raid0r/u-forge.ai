@@ -6,7 +6,7 @@ mod assistant;
 
 fn profile_changed(old: &AppConfig, new: &AppConfig) -> bool {
     // Compare effective intent, not whether this is the first edit of a
-    // legacy shared picker. Inactive edits and restart-only limits don't drain.
+    // legacy shared picker. Limit changes are applied separately from acquisition.
     let active = |config: &AppConfig| {
         let mut pair = config.backend_profiles();
         pair.picker_mut(pair.active);
@@ -28,6 +28,7 @@ impl AppView {
         crate::settings_view::copy_application(&mut next, active);
         next.storage = active.storage.clone();
         next.lemonade = active.lemonade.clone();
+        next.lemonade.max_loaded_models = self.saved_settings().lemonade.max_loaded_models;
         Arc::new(next)
     }
 
@@ -74,7 +75,7 @@ impl AppView {
         self.restart_live_profile(cx);
     }
 
-    pub(super) fn restart_live_profile(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::app_view) fn restart_live_profile(&mut self, cx: &mut Context<Self>) {
         self.demand_token.supersede();
         self.demand_token = CancellationToken::new();
         self.profile_revision = self.profile_revision.wrapping_add(1);
@@ -116,6 +117,7 @@ impl AppView {
     /// The existing discovery state owns single flight, including reconnects.
     pub(in crate::app_view) fn advance_live_profile(&mut self, cx: &mut Context<Self>) {
         if !self.profile_pending
+            || self.setup_installing
             || self.chat_panel.read(cx).has_active_run()
             || self.state.embedding_plan.is_active()
             || matches!(
@@ -137,6 +139,9 @@ impl AppView {
         let revision = self.profile_revision;
         let demand = (!self.profile_discovery_only).then(|| self.demand(connection.clone()));
         let requested = self.live_config();
+        let limit_lock = self
+            .profile_limit_pending
+            .then(|| self.state.management_lock.clone());
         let runtime = self.state.tokio_rt.clone();
         let graph = self.state.graph.clone();
         let startup = self.startup.clone();
@@ -150,6 +155,17 @@ impl AppView {
                         client.wait_for_serving_drain().await.map_err(
                             |_| "Serving is fenced: previous request completion is uncertain.",
                         )?;
+                        if let Some(lock) = limit_lock
+                            && client.ownership() == LemonadeOwnership::Embedded
+                        {
+                            let _guard = lock.lock().await;
+                            LemonadeManagement::new(client.clone())
+                                .set_max_loaded_models(requested.lemonade.max_loaded_models, false)
+                                .await
+                                .map_err(
+                                    |_| "Managed model limit update failed. Use Connect to retry.",
+                                )?;
+                        }
                         let inventory = if let Some(demand) = demand {
                             demand.reconcile(&requested).await
                         } else {
@@ -234,6 +250,7 @@ impl AppView {
 
     fn commit_live_config(&mut self, cx: &mut Context<Self>) {
         self.profile_pending = false;
+        self.profile_limit_pending = false;
         self.profile_discovery_only = false;
         let config = self.live_config();
         self.state.apply_inference_config(config);
@@ -286,7 +303,7 @@ mod tests {
     }
 
     #[test]
-    fn only_effective_live_profile_changes_require_handoff() {
+    fn only_effective_profile_changes_require_acquisition_review() {
         let launch = AppConfig::default();
         let mut pair = launch.backend_profiles();
         pair.power_saver.chat.max_context_tokens += 1;

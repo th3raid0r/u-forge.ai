@@ -33,7 +33,7 @@ impl AppView {
         if self.chat_panel.read(cx).model_switch_busy() {
             return Err("Wait for Assistant to finish");
         }
-        if self.setup_staged
+        if self.setup_installing
             || self
                 .settings_view
                 .as_ref()

@@ -10,6 +10,7 @@ mod inventory;
 impl SettingsView {
     pub(crate) fn save_test_profile(&mut self, config: &AppConfig, cx: &mut Context<Self>) {
         self.draft.embedding = config.embedding.clone();
+        self.draft.lemonade.max_loaded_models = config.lemonade.max_loaded_models;
         self.draft.chat.response_reserve = config.chat.response_reserve;
         self.mark_dirty(cx);
         cx.emit(SettingsSaveRequested);
@@ -1195,7 +1196,7 @@ fn policy_save_coalesces_across_cancel_second_save_and_reopen(cx: &mut TestAppCo
         before_discovery + 1
     );
     settings.read_with(cx, |s, _| {
-        assert!(!s.is_dirty() && !s.chooser.live_pending && !s.chooser.restart_pending);
+        assert!(!s.is_dirty() && !s.chooser.live_pending);
         assert_eq!(s.chooser.session_mode, Some(PowerSaver));
         assert_eq!(s.chooser.session_route.as_ref(), Some(&launch));
     });
@@ -1210,7 +1211,7 @@ fn policy_save_coalesces_across_cancel_second_save_and_reopen(cx: &mut TestAppCo
     let reopened = app.read_with(cx, |app, _| app.settings_view.clone().unwrap());
     reopened.read_with(cx, |s, _| {
         assert_eq!(s.draft.chat.routing_preference, Some(PowerSaver));
-        assert!(!s.chooser.restart_pending && !s.chooser.live_pending);
+        assert!(!s.chooser.live_pending);
         assert_eq!(s.chooser.session_mode, Some(PowerSaver));
         assert!(!s.is_dirty());
     });
@@ -1449,14 +1450,14 @@ llamacpp_device = 'disabled'
     let staged = AppConfig::load(&path).unwrap();
     assert_eq!(staged.chat.cpu.model.as_deref(), Some("B-GGUF"));
     assert_eq!(staged.chat.mode(), Performance);
-    assert!(settings.read_with(cx, |s, _| s.chooser.restart_pending && !s.is_dirty()));
-    assert_eq!(route(cx), "CPU · A-GGUF");
+    assert!(settings.read_with(cx, |s, _| !s.chooser.live_pending && !s.is_dirty()));
+    assert_eq!(route(cx), "CPU · B-GGUF");
 
     let turn = panel.update(cx, |p, cx| p.send_cpu_test_message("hello", cx));
     let held = turns
         .recv_timeout(std::time::Duration::from_secs(3))
         .unwrap();
-    assert_eq!(held.request["model"], "A-GGUF");
+    assert_eq!(held.request["model"], "B-GGUF");
     // Do not pump GPUI's test scheduler while the Tokio turn is held.
     settings.update(cx, |s, cx| {
         s.switch_profile(PowerSaver, cx);
@@ -1464,20 +1465,22 @@ llamacpp_device = 'disabled'
         let mut pair = s.draft.backend_profiles();
         pair.power_saver
             .chat
-            .select(staged.backend_profiles().performance.chat.selection());
+            .select(Some(u_forge_core::config::ExactSelection {
+                model: "A-GGUF".into(),
+                target: u_forge_core::config::ExecutionTarget::Cpu,
+            }));
         s.draft = pair.project(&s.draft);
         s.rebuild_chat_choices();
         s.mark_dirty(cx);
         cx.emit(SettingsSaveRequested);
     });
     assert_eq!(AppConfig::load(&path).unwrap().chat.mode(), PowerSaver);
-    assert!(settings.read_with(cx, |s, _| s.chooser.live_pending
-        && !s.chooser.restart_pending));
-    assert_eq!(route(cx), "CPU · A-GGUF");
-    held.reply.send(done("A-GGUF")).unwrap();
+    assert!(settings.read_with(cx, |s, _| s.chooser.live_pending));
+    assert_eq!(route(cx), "CPU · B-GGUF");
+    held.reply.send(done("B-GGUF")).unwrap();
     rt.block_on(turn).unwrap();
     cx.run_until_parked();
-    assert_eq!(route(cx), "CPU · B-GGUF");
+    assert_eq!(route(cx), "CPU · A-GGUF");
     assert_eq!(
         app.read_with(cx, |a, _| a.state.app_config.chat.mode()),
         PowerSaver
@@ -1486,8 +1489,8 @@ llamacpp_device = 'disabled'
     let current = turns
         .recv_timeout(std::time::Duration::from_secs(3))
         .unwrap();
-    assert_eq!(current.request["model"], "B-GGUF");
-    current.reply.send(done("B-GGUF")).unwrap();
+    assert_eq!(current.request["model"], "A-GGUF");
+    current.reply.send(done("A-GGUF")).unwrap();
     rt.block_on(next).unwrap();
     cx.run_until_parked();
 }
@@ -1690,7 +1693,7 @@ fn mode_only_save_rejects_competing_runtime_or_lane_edit(cx: &mut TestAppContext
             assert!(view.is_dirty());
             assert_eq!(view.draft.chat.routing_preference, Some(Performance));
             assert_eq!(view.chooser.saved.routing_preference, Some(PowerSaver));
-            assert!(!view.chooser.restart_pending);
+            assert!(!view.chooser.live_pending);
             assert!(view.status.as_deref().unwrap().contains("changed on disk"));
         });
         app.read_with(cx, |app, cx| {
@@ -1740,7 +1743,7 @@ fn saved_policy_changes_the_ordinary_assistant_live_and_after_restart(cx: &mut T
     let (app, settings, cx) = open_existing(cx, &server, &restart);
     settings.read_with(cx, |view, _| {
         assert_eq!(view.chooser.session_mode, Some(PowerSaver));
-        assert!(!view.chooser.restart_pending);
+        assert!(!view.chooser.live_pending);
         assert_eq!(
             view.chooser.session_route.as_deref(),
             Some("CPU · Chat-GGUF")
@@ -1843,9 +1846,7 @@ default_gpu_runtime = "vulkan"
                     .contains("gpu_weight = 15 # keep")
             );
             settings.read_with(cx, |view, _| {
-                assert!(
-                    !view.is_dirty() && !view.chooser.restart_pending && !view.chooser.live_pending
-                );
+                assert!(!view.is_dirty() && !view.chooser.live_pending);
                 assert!(
                     view.retrieval_status
                         .as_ref()

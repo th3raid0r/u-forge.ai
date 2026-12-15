@@ -197,7 +197,9 @@ pub struct AppView {
     lemonade_init_started: std::time::Instant,
     /// Locked-write baseline, including fields deliberately not applied live.
     saved_config: Option<AppConfig>,
-    setup_staged: bool,
+    setup_installing: bool,
+    // A superseding Save can restore the old limit during an in-flight /set.
+    profile_limit_pending: bool,
     profile_revision: u64,
     demand_token: CancellationToken,
     acquisition_issues: Vec<String>,
@@ -602,12 +604,7 @@ impl AppView {
                     settings.set_cpu_routing(self.cpu_chat.clone(), self.cpu_status.clone(), cx);
                 } else {
                     settings.bind_service(&self.setup_panel, cx);
-                    settings.track_chat_session(
-                        &self.chat_panel,
-                        &self.state.app_config.chat,
-                        self.setup_staged,
-                        cx,
-                    );
+                    settings.track_chat_session(&self.chat_panel, &self.state.app_config.chat, cx);
                     settings.show_live_profile(
                         &self.state.app_config.chat,
                         self.profile_pending,
@@ -863,8 +860,9 @@ impl AppView {
                     .app_config
                     .storage
                     .high_quality_embedding_dimensions;
-        let limit_changed = next_config.lemonade.max_loaded_models
-            != self.state.app_config.lemonade.max_loaded_models;
+        let limit_changed = backend
+            && next_config.lemonade.max_loaded_models
+                != self.saved_settings().lemonade.max_loaded_models;
         let external_limit = limit_changed
             && self
                 .state
@@ -895,13 +893,16 @@ impl AppView {
         }
         let active = Arc::make_mut(&mut self.state.app_config);
         crate::settings_view::copy_live_application(active, &next_config);
-        if backend && review.is_none() && !self.profile_pending && !self.setup_staged {
+        if backend && review.is_none() && !self.profile_pending {
             // A first pair save can have no live delta. Preserve its cutover
             // marker so late discovery cannot reseed flat hardware defaults.
             active
                 .inactive_backend
                 .clone_from(&next_config.inactive_backend);
             active.chat.routing_preference = next_config.chat.routing_preference;
+            if external_limit {
+                active.lemonade.max_loaded_models = next_config.lemonade.max_loaded_models;
+            }
         }
         self.search_panel.update(cx, |panel, _| {
             panel.set_app_config(self.state.app_config.clone())
@@ -917,16 +918,21 @@ impl AppView {
         if external_limit {
             message.push_str(" The external Lemonade server was not changed; manage its max_loaded_models setting on that server.");
         } else if limit_changed {
-            message.push_str(" Restart to apply the managed server limit.");
+            self.profile_limit_pending = true;
+            if review.is_none() {
+                // Capacity alone doesn't grant permission to acquire models.
+                if !self.profile_pending {
+                    self.profile_discovery_only = true;
+                }
+                self.restart_live_profile(cx);
+            }
         }
         if let Some(review) = review {
-            self.setup_staged = false;
             self.request_live_profile(review, cx);
         }
         self.state.data_status = Some(message.clone());
         settings.update(cx, |settings, cx| {
             settings.mark_saved(next_config, message, cx);
-            settings.set_restart_pending(self.setup_staged, cx);
         });
         if close_after_save {
             self.close_settings_now(cx);
@@ -1373,7 +1379,8 @@ impl AppView {
             lemonade_init_state: LemonadeInitState::Offline,
             lemonade_init_generation: 0,
             saved_config: None,
-            setup_staged: false,
+            setup_installing: false,
+            profile_limit_pending: false,
             profile_revision: 0,
             demand_token: CancellationToken::new(),
             acquisition_issues: vec![],

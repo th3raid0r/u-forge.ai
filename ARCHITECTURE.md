@@ -367,7 +367,7 @@ incomplete pairs rather than guessing or overwriting them. Back up the flat
 file before cutover if older builds must still read it.
 
 - `[backend.performance]` and `[backend.power_saver]` each own `max_loaded_models`
-  (restart), `picker` (chat lineup, logical pin and backend choices after
+  (live for managed Lemonade), `picker` (chat lineup, logical pin and backend choices after
   the first picker edit), `models` including load params/runtime, `embedding` including the
   native CPU veto and legacy weights, `reranking`, and `chat` device slots,
   sampling, reasoning, history/context/reserve and rerank. Weights are not new
@@ -416,9 +416,12 @@ That same decision gates online preview validation, including workload-only
 changes. Before writing, Save compares the editor's concrete acquisition
 proposal with current discovery. An expired preview needs refresh and another
 Save. The approved proposal survives the write and drain; offline edits grant
-no new acquisition approval. Capacity, storage, prompt and agent limits stay at launch values. The explicit
-Setup installer stages chat and Auto bootstrap components for restart; it never
-installs a default retrieval registration over an exact choice. Use a row's
+no new acquisition approval. Managed residency changes use the runtime API
+after drain; changing only the limit does not authorize a model pull. External
+server limits remain operator-managed. Storage, prompt and agent limits stay
+at launch values. Expert installation of engines or chat and Auto components
+uses live rediscovery without a second acquisition. Setup never installs
+a default retrieval registration over an exact choice. Use a row's
 cache button for explicit downloads. Load parameter maps, stop sequences,
 compatibility fields and speech selections remain file-only; the desktop does
 not expose a second model editor.

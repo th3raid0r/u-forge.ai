@@ -808,7 +808,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn staged_setup_keeps_in_flight_standard_rechunk_and_queue(cx: &mut gpui::TestAppContext) {
+    fn live_setup_retains_in_flight_standard_rechunk_until_queue_handoff(
+        cx: &mut gpui::TestAppContext,
+    ) {
         use crate::{
             AppView, UiTheme, setup_panel::SetupRequested, startup::StartupTimeline,
             startup_tests::FakeLemonade,
@@ -921,7 +923,8 @@ mod tests {
         assert_eq!(graph.search_chunks_fts("newbeacon", 5).unwrap().len(), 1);
 
         cx.run_until_parked();
-        view.update(cx, |view, _| {
+        view.update(cx, |view, cx| {
+            assert!(view.profile_pending);
             assert!(view.state.embedding_plan.finish(old_generation));
             assert_eq!(
                 server.request_count("/v1/pull"),
@@ -935,6 +938,13 @@ mod tests {
             ));
             assert!(view.state.hq_queue.is_none());
             assert!(!view.state.embedding_plan.has_waiting_rechunks());
+            view.advance_live_profile(cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, _| {
+            assert!(!view.profile_pending);
+            assert!(view.state.app_config.embedding.high_quality_embedding);
+            assert_eq!(view.state.app_config.chat.preferred_device, ChatDevice::Cpu);
         });
         assert!(graph.search_chunks_fts("oldbeacon", 5).unwrap().is_empty());
         let chunk = graph.search_chunks_fts("newbeacon", 5).unwrap()[0].0;
