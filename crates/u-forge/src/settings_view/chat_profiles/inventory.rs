@@ -509,6 +509,9 @@ impl SettingsView {
             section = section.child(self.portable_controls(role, cx));
             let (items, matched) = self.portable_rows(role, &query, theme, cx);
             any_matches = matched;
+            if matched {
+                section = section.child(portable::headings(role, theme));
+            }
             list = list.children(items);
         }
         for row in rows.into_iter().filter(|_| self.chooser.exact_controls) {
