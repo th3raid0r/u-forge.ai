@@ -675,8 +675,7 @@ fn details_list_stays_inside_its_column(cx: &mut TestAppContext) {
     assert_eq!(saved.properties["related"], json!(["Guide", "Second"]));
 }
 
-#[gpui::test]
-fn details_list_commits_once_on_enter_and_ignores_whitespace(cx: &mut TestAppContext) {
+fn graph_with_tag(tag: &str) -> (TempDir, Arc<KnowledgeGraph>, ObjectId) {
     let temp = TempDir::new().unwrap();
     let graph = Arc::new(KnowledgeGraph::new(temp.path()).unwrap());
     let mut schema = SchemaDefinition::new("imported_schemas".into(), "1".into(), String::new());
@@ -689,9 +688,36 @@ fn details_list_commits_once_on_enter_and_ignores_whitespace(cx: &mut TestAppCon
     let id = graph
         .add_object(
             ObjectMetadata::new("Service".into(), "Directory".into())
-                .with_json_property("tags".into(), json!(["old"])),
+                .with_json_property("tags".into(), json!([tag])),
         )
         .unwrap();
+    (temp, graph, id)
+}
+
+#[gpui::test]
+fn details_list_preserves_separators_when_editing(cx: &mut TestAppContext) {
+    let tag = "first\nsecond\tthird\r\nlast";
+    let (_temp, graph, id) = graph_with_tag(tag);
+    let (panel, cx) = open_panel(graph.clone(), id, cx);
+    click(cx, "row-tags-0");
+    cx.simulate_keystrokes("ctrl-a");
+    panel.read_with(cx, |panel, cx| {
+        let row = panel.tabs[0].array_fields["tags"][0].as_ref().unwrap();
+        assert_eq!(row.field.read(cx).selected_text(cx), tag);
+        assert!(!panel.tabs[0].dirty);
+    });
+    cx.simulate_keystrokes("right");
+    cx.simulate_input("!");
+    panel.update(cx, |panel, cx| {
+        assert_eq!(panel.save_active_tab(cx).saved_ids, [id]);
+    });
+    let saved = graph.get_object(id).unwrap().unwrap();
+    assert_eq!(saved.properties["tags"], json!([format!("{tag}!")]));
+}
+
+#[gpui::test]
+fn details_list_commits_once_on_enter_and_ignores_whitespace(cx: &mut TestAppContext) {
+    let (_temp, graph, id) = graph_with_tag("old");
     let (panel, cx) = open_panel(graph, id, cx);
     for value in ["   ", " new "] {
         click_control(cx, "Add to tags");

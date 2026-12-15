@@ -32,7 +32,9 @@ struct ArrayItem {
 impl ArrayItem {
     fn new(key: String, text: &str, cx: &mut Context<NodeEditorPanel>) -> Self {
         let field = cx.new(|cx| {
-            let mut field = TextFieldView::new(false, "", cx);
+            // Base's single-line input strips these separators on mount.
+            let multiline = text.contains(['\n', '\r', '\t']);
+            let mut field = TextFieldView::new(multiline, "", cx);
             field.set_content(text, cx);
             field
         });
