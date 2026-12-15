@@ -142,10 +142,15 @@ impl InferenceQueue {
     fn search_admission(
         &self,
         caller: crate::search::SearchCaller,
-    ) -> crate::config::SearchAdmission {
+    ) -> super::admission::SearchPolicy {
+        use super::admission::SearchPolicy;
+        use crate::search::SearchCaller;
         match caller {
-            crate::search::SearchCaller::User => self.retrieval.search_admission,
-            crate::search::SearchCaller::Unbound => crate::config::SearchAdmission::Bounded,
+            SearchCaller::User | SearchCaller::UserHighQuality => SearchPolicy {
+                wait: self.retrieval.search_admission,
+                caller,
+            },
+            SearchCaller::Unbound => SearchPolicy::UNBOUND,
         }
     }
 
@@ -167,7 +172,9 @@ impl InferenceQueue {
                 |context, response| (context, response),
                 |(context, response)| {
                     let demand = match caller {
-                        SearchCaller::User => ADMITTED_SEARCH_DEMAND.try_acquire().ok(),
+                        SearchCaller::User | SearchCaller::UserHighQuality => {
+                            ADMITTED_SEARCH_DEMAND.try_acquire().ok()
+                        }
                         SearchCaller::Unbound => None,
                     };
                     if let Some(demand) = demand {

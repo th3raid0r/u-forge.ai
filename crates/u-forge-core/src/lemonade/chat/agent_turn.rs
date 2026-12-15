@@ -129,9 +129,17 @@ impl AgentChat {
         }
         *subsequent = true;
         let client = self.client.clone();
+        let local_model = self.remote.is_none().then(|| self.model.clone());
         self.session
             .request(&self.cancellation, move |wire| async move {
-                stream_response(&client, &body, StreamPublisher::Agent(tx), wire).await
+                stream_response(
+                    &client,
+                    &body,
+                    StreamPublisher::Agent(tx),
+                    wire,
+                    local_model.as_deref(),
+                )
+                .await
             })
             .await?;
         Ok(())
