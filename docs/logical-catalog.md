@@ -128,8 +128,10 @@ from installed siblings, network requests or files in the build directory.
    `family:variant` handle and its corresponding wire spelling. Normalize
    explicit tuning and version syntax, not omitted training. For example,
    `gemma4-it:e2b` matches `gemma-4-E2B-it`, but `llama3.2:3b` never implies
-   Instruct. MTP and dflash2 are prefetch implementations of the same model;
-   Flash, SG, Thinking, VL, size and revision remain significant. An unseen
+   Instruct. For FLM, check the original wire **before** following a pinned
+   `base_model` link. Otherwise only trailing MTP, DFlash or DFlash2 tags
+   identify draft implementations. Ordinary Flash, SG, Thinking, VL, size
+   and revision remain significant. An unseen
    family uses its normalized lowercase key until added to the pin; review
    persisted ID compatibility when refreshing the data.
 4. Conflicting main fields, a mismatched built-in registration or local
@@ -153,6 +155,14 @@ still match only the exact registration in the discovered candidates, not
 every implementation of the base model. This applies to both pins and lineup
 entries without adding a second inventory row.
 
+The [FLM projection](../crates/u-forge-core/src/lemonade/catalog/logical/flm-bases.tsv)
+contains all nine direct `base_model` links in that FastFlowLM revision.
+For instance, `gemma4-mtp:e4b` and `gemma4e-mtp-flash:e4b` both declare
+`gemma4-it:e4b`; `gemma4e-flash:e4b` does not. Resolve one exact link, then
+normalize the target as an ordinary handle (`qwen3.8-dflash2:27b` points to
+`qwen3.8-mtp:27b`). No base registration needs to be installed. Do not infer
+missing tuning for other sizes or treat the pin as proof of availability.
+
 ### Refresh chat evidence
 
 From the repository root with `pin` pointing to the pinned release's
@@ -165,6 +175,15 @@ jq -r 'to_entries[] | select(.value.labels | index("chat")) |
   "$pin" > crates/u-forge-core/src/lemonade/catalog/logical/chat.tsv
 ```
 
+With `flm_pin` pointing to [the pinned model_list.json](https://github.com/FastFlowLM/FastFlowLM/blob/521bcbe47d9b10564810b51aa2c4df94942205f9/src/model_list.json), regenerate FLM links separately:
+
+```sh
+jq -r '.models | to_entries[] | .key as $family | .value | to_entries[] |
+  select(.value.base_model) | [($family + ":" + .key), .value.base_model] | @tsv' \
+  "$flm_pin" | LC_ALL=C sort > crates/u-forge-core/src/lemonade/catalog/logical/flm-bases.tsv
+```
+
+Check for new chains (the current pin has none) and changed target semantics.
 Review the diff and run `make test-ci`. The pin fixture currently checks
 257 chat rows, 253 direct candidates and 136 identities, including singleton
 and reverse-order projections. Investigate changes before updating counts.

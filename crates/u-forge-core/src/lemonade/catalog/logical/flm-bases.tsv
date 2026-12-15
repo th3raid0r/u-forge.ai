@@ -1,0 +1,9 @@
+gemma4-mtp:e4b	gemma4-it:e4b
+gemma4e-mtp-flash:e4b	gemma4-it:e4b
+inkling-2-dflash2:mini	inkling-2:mini
+lfm3-dspark:1.7b	lfm3:1.7b
+nemotron3.5-bolt-dflash-flash:e4b	nemotron3.5-bolt:e4b
+nemotron3.5-bolt-dflash:e4b	nemotron3.5-bolt:e4b
+qwen3.5-dflash2:4b	qwen3.5:4b
+qwen3.8-dflash2:27b	qwen3.8-mtp:27b
+qwen4-dflash2:35b-a3b	qwen4:35b-a3b

@@ -104,17 +104,16 @@ fn flm<'a>(wire: &'a str, main: &str) -> Option<(String, &'a str)> {
     if !HANDLE.is_match(main) || !display.eq_ignore_ascii_case(&main.replace(':', "-")) {
         return None;
     }
-    let lower = main.to_ascii_lowercase();
+    // A draft handle may omit tuning or even use a different family name.
+    // Only trust the declared base after corroborating the original wire.
+    let base = include_str!("flm-bases.tsv")
+        .lines()
+        .filter_map(|row| row.split_once('\t'))
+        .find_map(|(draft, base)| (draft == main).then_some(base))
+        .unwrap_or(main);
+    let lower = base.to_ascii_lowercase();
     let (family, size) = lower.split_once(':')?;
-    let family = family
-        .split('-')
-        .filter(|part| !matches!(*part, "mtp" | "dflash2" | "dflash"))
-        .collect::<Vec<_>>()
-        .join("-");
-    let family = family.as_str();
-    if family.is_empty() {
-        return None;
-    }
+    let family = without_draft(family);
     let size = without_draft(size);
     let (family, tuning) = if let Some(base) = family.strip_suffix("-it") {
         (base, "-it")

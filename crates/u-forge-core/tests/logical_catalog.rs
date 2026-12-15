@@ -97,6 +97,11 @@ fn flm_handles_keep_model_variants_but_not_prefetch_implementations() {
         ("qwen3vl-it:4b", "Qwen3-VL-4B-Instruct"),
         ("gemma4-it:e2b", "gemma-4-E2B-it"),
         ("gemma4-it:e4b", "gemma-4-E4B-it"),
+        ("gemma4-mtp:e4b", "gemma-4-E4B-it"),
+        ("gemma4e-mtp-flash:e4b", "gemma-4-E4B-it"),
+        ("gemma4e-flash:e4b", "gemma4e-flash-e4b"),
+        ("gemma4-mtp:e2b", "gemma4-e2b"),
+        ("gemma4-mtp-custom:e4b", "gemma4-mtp-custom-e4b"),
         ("gemma4-it:12b", "gemma-4-12B-it"),
         ("llama3.2:3b", "Llama-3.2-3B"),
         ("lfm3:1.7b", "LFM3-1.7B"),
@@ -109,6 +114,36 @@ fn flm_handles_keep_model_variants_but_not_prefetch_implementations() {
             expected,
             "{main}"
         );
+    }
+}
+
+#[test]
+fn flm_base_links_group_only_corroborated_handles_and_keep_exact_pins() {
+    let pin = include_str!("../src/lemonade/catalog/logical/flm-bases.tsv");
+    assert_eq!(pin.lines().count(), 9);
+    for line in pin.lines() {
+        let (draft, base) = line.split_once('\t').unwrap();
+        let wire = |main: &str| format!("{}-FLM", main.replace(':', "-"));
+        let snapshot = catalog(vec![
+            chat(&wire(base), "flm", base),
+            chat(&wire(draft), "flm", draft),
+        ]);
+        let choices = snapshot.logical_models(Chat);
+        assert_eq!(choices.len(), 1, "{line}");
+        assert_eq!(choices[0].candidates.len(), 2);
+        for main in [draft, base] {
+            let old = format!("registration:{}", wire(main));
+            let exact = snapshot.logical_model(Chat, &old).unwrap();
+            assert_eq!(exact.candidates.len(), 1);
+            assert_eq!(exact.candidates[0].model.id, wire(main));
+        }
+        for id in [wire(base), format!("user.{}", wire(draft))] {
+            let conflict = catalog(vec![chat(&id, "flm", draft)]);
+            assert_eq!(
+                conflict.logical_id_for(Chat, &id).unwrap().as_str(),
+                format!("registration:{id}")
+            );
+        }
     }
 }
 
