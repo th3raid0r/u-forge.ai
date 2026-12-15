@@ -274,6 +274,22 @@ fn oath_id_picker_and_atomic_rejected_replacement_keep_draft(cx: &mut TestAppCon
     });
 }
 
+#[gpui::test]
+fn enum_select_commits_only_confirmed_values(cx: &mut TestAppContext) {
+    let (_temp, panel, cx) = open_bound_service(cx);
+    click_control(cx, "status");
+    cx.simulate_keystrokes("down escape");
+    panel.read_with(cx, |p, _| assert!(!p.has_dirty_tabs()));
+    cx.simulate_keystrokes("down down enter");
+    panel.read_with(cx, |p, _| {
+        assert_eq!(p.tabs[0].edited_values["status"], json!("final"));
+        assert!(p.has_dirty_tabs());
+    });
+    click_control(cx, "status");
+    click_control(cx, "draft");
+    panel.read_with(cx, |p, _| assert!(!p.has_dirty_tabs()));
+}
+
 fn open_bound_service(
     cx: &mut TestAppContext,
 ) -> (TempDir, Entity<NodeEditorPanel>, &mut VisualTestContext) {
@@ -296,6 +312,13 @@ fn open_bound_service(
         schema.add_object_type(
             "Service".into(),
             ObjectTypeSchema::new("Service".into(), String::new())
+                .with_property(
+                    "status".into(),
+                    PropertySchema::new(
+                        PropertyType::Enum(vec!["draft".into(), "final".into()]),
+                        "Status".into(),
+                    ),
+                )
                 .with_property("tags".into(), tags)
                 .with_property("description".into(), description),
         );
@@ -303,6 +326,7 @@ fn open_bound_service(
     }
     let service = ObjectMetadata::new("Service".into(), "Search".into())
         .with_schema("archive".into())
+        .with_json_property("status".into(), json!("draft"))
         .with_json_property("tags".into(), json!("blue"))
         .with_json_property("description".into(), json!(false));
     let id = service.id;
@@ -411,7 +435,11 @@ fn bound_scalar_tags_save_reopen_and_revert(cx: &mut TestAppContext) {
     };
 
     replace_tags("green", cx);
-    save_and_reopen(&panel, json!({"tags": "green", "description": false}), cx);
+    save_and_reopen(
+        &panel,
+        json!({"status": "draft", "tags": "green", "description": false}),
+        cx,
+    );
     replace_tags("blue", cx);
     panel.read_with(cx, |panel, _| assert!(panel.has_dirty_tabs()));
     replace_tags("green", cx);
@@ -433,7 +461,11 @@ fn bound_boolean_description_save_reopen_and_revert(cx: &mut TestAppContext) {
     panel.read_with(cx, |panel, _| {
         assert_eq!(panel.tabs[0].edited_values["description"], true)
     });
-    save_and_reopen(&panel, json!({"tags": "blue", "description": true}), cx);
+    save_and_reopen(
+        &panel,
+        json!({"status": "draft", "tags": "blue", "description": true}),
+        cx,
+    );
     toggle(cx);
     panel.read_with(cx, |panel, _| assert!(panel.has_dirty_tabs()));
     toggle(cx);
@@ -449,12 +481,14 @@ fn open_panel(
         u_forge_graph_view::build_snapshot(&graph).unwrap(),
     ));
     cx.update(UiTheme::init);
-    let (panel, cx) = cx.add_window_view(|_, cx| {
+    let panel = cx.new(|cx| {
         let selection = cx.new(|_| SelectionModel::new(snapshot.clone()));
         let mut panel = NodeEditorPanel::new(snapshot, selection, graph, cx);
         panel.open_or_focus_tab(id, cx);
         panel
     });
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui::component::Root::new(panel.clone(), window, cx));
     cx.run_until_parked();
     (panel, cx)
 }

@@ -405,7 +405,7 @@ impl Render for NodeEditorPanel {
         columns_div.style().flex_shrink = Some(1.0);
         columns_div.style().flex_basis = Some(relative(0.).into());
 
-        let dropdown_open = self.dropdown_open.clone();
+        let mut previous = std::mem::take(&mut self.enum_fields);
 
         for (ci, col_fields) in page_cols.iter().enumerate() {
             let mut col = div()
@@ -491,125 +491,46 @@ impl Render for NodeEditorPanel {
                             .into_any_element()
                     }
                     PropertyType::Enum(values) => {
-                        let current_val: SharedString = value
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string()
-                            .into();
+                        use gpui::component::select::{Select, SelectEvent, SelectState};
                         let key = spec.key.clone();
-                        let is_open = dropdown_open.as_deref() == Some(&spec.key);
-
-                        let mut enum_div = div()
-                            .id(SharedString::from(format!("enum-{}", spec.key)))
-                            .flex()
-                            .flex_col()
-                            .w_full()
-                            .relative();
-
-                        // Current value button
-                        let select_btn = div()
-                            .id(SharedString::from(format!("enum-btn-{}", spec.key)))
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .h(theme.metrics.control_height)
-                            .px(px(6.0))
-                            .bg(rgb(0x313244))
-                            .rounded(px(4.0))
-                            .border_1()
-                            .border_color(rgb(0x45475a))
-                            .text_base()
-                            .text_color(rgba(0xcdd6f4ff))
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener({
-                                    let key = key.clone();
-                                    move |this, _: &MouseDownEvent, _window, cx| {
-                                        if this.dropdown_open.as_deref() == Some(&key) {
-                                            this.dropdown_open = None;
-                                        } else {
-                                            this.dropdown_open = Some(key.clone());
-                                        }
-                                        cx.notify();
-                                    }
-                                }),
-                            )
-                            .child(current_val)
-                            .child(div().text_base().text_color(rgba(0x6c7086ff)).child("v"));
-
-                        enum_div = enum_div.child(select_btn);
-
-                        // Dropdown overlay
-                        if is_open {
-                            let mut dropdown = div()
-                                .id(SharedString::from(format!("enum-drop-{}", spec.key)))
-                                .absolute()
-                                .top(theme.metrics.control_height + px(2.0))
-                                .left_0()
-                                .w_full()
-                                .bg(rgb(0x313244))
-                                .border_1()
-                                .border_color(rgb(0x45475a))
-                                .rounded(px(4.0))
-                                .overflow_y_scroll()
-                                .max_h(px(150.0));
-
-                            for val in values {
-                                let val_str = val.clone();
-                                let key_inner = key.clone();
-                                let label: SharedString = val.clone().into();
-                                dropdown = dropdown.child(
-                                    div()
-                                        .id(SharedString::from(format!(
-                                            "enum-opt-{}-{}",
-                                            spec.key, val
-                                        )))
-                                        .flex()
-                                        .items_center()
-                                        .h(px(24.0))
-                                        .px(px(6.0))
-                                        .text_base()
-                                        .text_color(rgba(0xcdd6f4ff))
-                                        .cursor_pointer()
-                                        .hover(|style| style.bg(rgba(0x45475a88)))
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(
-                                                move |this, _: &MouseDownEvent, _window, cx| {
-                                                    if let Some(tab_idx) = this.active_tab
-                                                        && let Some(t) = this.tabs.get_mut(tab_idx)
-                                                    {
-                                                        t.edited_values.insert(
-                                                            key_inner.clone(),
-                                                            serde_json::Value::String(
-                                                                val_str.clone(),
-                                                            ),
-                                                        );
-                                                        // Also update the text field if it exists
-                                                        if let Some(tf) =
-                                                            t.field_entities.get(&key_inner)
-                                                        {
-                                                            tf.update(cx, |tf, cx| {
-                                                                tf.set_content(&val_str, cx);
-                                                            });
-                                                        }
-                                                        t.recompute_dirty();
-                                                    }
-                                                    this.dropdown_open = None;
-                                                    cx.notify();
-                                                },
-                                            ),
-                                        )
-                                        .child(label),
-                                );
-                            }
-
-                            enum_div = enum_div.child(dropdown);
+                        let current = value.and_then(|v| v.as_str()).unwrap_or_default();
+                        let (state, sub) = previous.remove(&key).unwrap_or_else(|| {
+                            let selected = values
+                                .iter()
+                                .position(|v| v == current)
+                                .map(|i| gpui::component::IndexPath::default().row(i));
+                            let state =
+                                cx.new(|cx| SelectState::new(values.clone(), selected, window, cx));
+                            let field = key.clone();
+                            let sub = cx.subscribe(&state, move |this, source, event, cx| {
+                                if let SelectEvent::Confirm(Some(choice)) = event
+                                    && this
+                                        .enum_fields
+                                        .get(&field)
+                                        .is_some_and(|(s, _)| *s == source)
+                                    && let Some(tab) =
+                                        this.active_tab.and_then(|i| this.tabs.get_mut(i))
+                                    && tab.active_subtab == SubTab::Properties
+                                {
+                                    tab.edited_values
+                                        .insert(field.clone(), choice.clone().into());
+                                    tab.recompute_dirty();
+                                    cx.notify();
+                                }
+                            });
+                            (state, sub)
+                        });
+                        let select = Select::new(&state)
+                            .accessibility_label(spec.label.clone())
+                            .placeholder(if current.is_empty() {
+                                "Select…".to_string()
+                            } else {
+                                current.to_string()
+                            });
+                        if active_subtab == SubTab::Properties {
+                            self.enum_fields.insert(key, (state, sub));
                         }
-
-                        enum_div.into_any_element()
+                        select.into_any_element()
                     }
                     PropertyType::Array(_) => {
                         // Render array items as comma-separated tags with an add field.

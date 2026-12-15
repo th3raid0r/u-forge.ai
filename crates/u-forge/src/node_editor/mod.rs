@@ -133,6 +133,11 @@ struct TabContextMenuState {
 
 // ── Node editor panel ─────────────────────────────────────────────────────────
 
+type EnumField = (
+    Entity<gpui::component::select::SelectState<Vec<String>>>,
+    Subscription,
+);
+
 /// Editor panel with browser-style tabs for editing nodes.
 ///
 /// Observes `SelectionModel` and opens tabs as nodes are selected.
@@ -149,8 +154,7 @@ pub(crate) struct NodeEditorPanel {
     #[allow(dead_code)]
     pub(crate) snapshot: Arc<RwLock<GraphSnapshot>>,
     pub(crate) graph: Arc<KnowledgeGraph>,
-    /// Open dropdown field key (for enum fields).
-    pub(crate) dropdown_open: Option<String>,
+    enum_fields: HashMap<String, EnumField>,
     /// Measured panel size in pixels, updated each frame via canvas measurement.
     pub(crate) panel_size: gpui::Size<Pixels>,
     /// Subscriptions to text field changes — kept alive so events fire.
@@ -191,7 +195,7 @@ impl NodeEditorPanel {
             selection,
             snapshot,
             graph,
-            dropdown_open: None,
+            enum_fields: HashMap::new(),
             panel_size: gpui::Size {
                 width: gpui::px(900.0),
                 height: gpui::px(400.0),
@@ -281,19 +285,6 @@ impl NodeEditorPanel {
                             })
                             .unwrap_or_default();
                         tf.set_content(&val_str, cx);
-                        tf
-                    });
-                    field_entities.insert(spec.key.clone(), entity);
-                }
-                PropertyType::Enum(_) => {
-                    let key = spec.key.clone();
-                    let entity = cx.new(|cx| {
-                        let mut tf = TextFieldView::new(false, &spec.label, cx);
-                        let val = edited_values
-                            .get(&key)
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-                        tf.set_content(val, cx);
                         tf
                     });
                     field_entities.insert(spec.key.clone(), entity);
@@ -623,7 +614,6 @@ impl NodeEditorPanel {
     ) {
         // Close any existing dropdown first.
         self.edge_node_dropdown = None;
-        self.dropdown_open = None;
 
         let filter_entity = cx.new(|cx| {
             let mut field = TextFieldView::new(false, "search nodes\u{2026}", cx);
@@ -719,6 +709,7 @@ impl NodeEditorPanel {
 
     /// Rebuild property-field text change subscriptions for the active tab.
     fn rebuild_field_subscriptions(&mut self, cx: &mut Context<Self>) {
+        self.enum_fields.clear();
         self._field_subs.clear();
         if let Some(tab_idx) = self.active_tab
             && let Some(tab) = self.tabs.get(tab_idx)
