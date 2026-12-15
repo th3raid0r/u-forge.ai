@@ -183,9 +183,9 @@ impl Render for NodeEditorPanel {
             let pin_btn = Button::new(("tab-pin", i))
                 .ghost()
                 .icon(if is_pinned {
-                    gpui::assets::IconName::PinOff
+                    IconName::TabPinFilled
                 } else {
-                    gpui::assets::IconName::Pin
+                    IconName::TabPinOutline
                 })
                 .tooltip(if is_pinned {
                     if is_dirty {
@@ -222,7 +222,8 @@ impl Render for NodeEditorPanel {
             let close_panel = cx.weak_entity();
             let close_btn = Button::new(("tab-close", i))
                 .ghost()
-                .icon(gpui::assets::IconName::X)
+                .icon(crate::assets::TAB_CLOSE)
+                .accessibility_label(format!("Close {display_name}"))
                 .tooltip(if is_dirty {
                     "Close tab — unsaved changes will require confirmation".to_string()
                 } else {
@@ -267,7 +268,7 @@ impl Render for NodeEditorPanel {
         let save_active_descriptor = descriptor(ActionId::SaveActiveItem);
         let save_active = Button::new("details-save-active")
             .ghost()
-            .icon(gpui::assets::IconName::Save)
+            .icon(IconName::FloppyDisc)
             .tooltip(save_active_descriptor.display_tooltip())
             .disabled(!active_dirty)
             .on_click(move |_, window, cx| {
@@ -557,7 +558,7 @@ impl Render for NodeEditorPanel {
                                         Button::new(format!("arr-rm-{}-{}", spec.key, item_idx))
                                             .ghost()
                                             .xsmall()
-                                            .icon(gpui::assets::IconName::CircleMinus)
+                                            .icon(IconName::MinusCircle)
                                             .tooltip("Remove this list item")
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 if let Some(tab_idx) = this.active_tab
@@ -916,7 +917,7 @@ impl NodeEditorPanel {
                 Button::new(format!("edge-del-{ei}"))
                     .ghost()
                     .xsmall()
-                    .icon(gpui::assets::IconName::CircleMinus)
+                    .icon(IconName::MinusCircle)
                     .tooltip("Remove this relationship")
                     .on_click(cx.listener(move |this, _, _, cx| this.remove_edge_row(ei, cx))),
             );

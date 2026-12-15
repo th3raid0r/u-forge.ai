@@ -54,6 +54,13 @@ pub enum IconSize {
     Large,
 }
 
+// Component buttons can use the same embedded glyphs as custom surfaces.
+impl gpui::assets::IconNamed for IconName {
+    fn path(self) -> gpui::SharedString {
+        self.path().into()
+    }
+}
+
 impl IconName {
     #[cfg(test)]
     pub(crate) const ALL: &'static [Self] = &[
