@@ -2,6 +2,8 @@
 //! background task eventually gets CPU. Startup owns any already queued send.
 use super::*;
 
+mod assistant;
+
 fn profile_changed(old: &AppConfig, new: &AppConfig) -> bool {
     use u_forge_core::config::BackendProfile;
 

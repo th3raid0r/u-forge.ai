@@ -1226,17 +1226,20 @@ impl AppView {
         );
         let db_path = app_config.storage.db_path.clone();
         let assistant_zoomed = dock_state.zoomed_panel() == Some(PanelId::Assistant);
+        let model_owner = cx.weak_entity();
         let chat_panel = {
             let _phase = startup.phase("chat_panel_construct");
             cx.new(|cx| {
-                ChatPanel::new(
+                let mut panel = ChatPanel::new(
                     app_config.chat.system_prompt.clone(),
                     &db_path,
                     tokio_rt.clone(),
                     assistant_zoomed,
                     cx,
                 )
-                .with_workspace(graph.clone(), selection.clone())
+                .with_workspace(graph.clone(), selection.clone());
+                panel.model_owner = Some(model_owner);
+                panel
             })
         };
         let drain_sub = cx.observe(&chat_panel, |this: &mut Self, _, cx| {

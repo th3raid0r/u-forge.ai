@@ -1,0 +1,168 @@
+//! Assistant changes the saved logical constraint, never the provider index.
+use super::*;
+use gpui::component::menu::PopupMenuItem;
+use u_forge_core::lemonade::{Capability, catalog::LogicalModelId};
+
+impl AppView {
+    fn model_label(&self, id: Option<&LogicalModelId>) -> String {
+        let Some(id) = id else { return "Auto".into() };
+        self.chat_catalog()
+            .and_then(|catalog| catalog.logical_model(Capability::TextGeneration, id.as_str()))
+            .map_or_else(
+                || id.as_str().to_owned(),
+                |model| model.display_name.to_owned(),
+            )
+    }
+
+    fn model_candidate(
+        &self,
+        id: Option<&LogicalModelId>,
+        cx: &App,
+    ) -> Result<AppConfig, &'static str> {
+        let saved = self.saved_settings();
+        if self.uses_cpu_routing()
+            || saved.logical_lineup.is_empty()
+            || id.is_some_and(|id| !saved.logical_lineup.contains(id))
+        {
+            return Err("Review lineup in Settings");
+        }
+        if self.chat_panel.read(cx).model_switch_busy() {
+            return Err("Wait for Assistant to finish");
+        }
+        if self.setup_staged
+            || self
+                .settings_view
+                .as_ref()
+                .is_some_and(|s| s.read(cx).dirty_for(true))
+        {
+            return Err("Resolve pending Backend Settings first");
+        }
+        if saved.chat.remote_chat.is_some() {
+            return Err("Change remote selection in Settings");
+        }
+        let catalog = self
+            .chat_catalog()
+            .filter(|c| !c.topology_observation.is_stale())
+            .ok_or("Refresh inventory in Settings")?;
+        let mut pair = saved.backend_profiles();
+        pair.logical.chat = id.cloned();
+        let candidate = pair.project(saved);
+        let profiles = ChatProfiles::from_catalog(catalog, &candidate);
+        let selection = profiles.resolve(candidate.chat.mode(), &candidate.chat);
+        let profile = selection
+            .profile
+            .filter(|p| id.is_none_or(|id| p.logical == *id))
+            .ok_or("Check device, pins and Downloads in Settings")?;
+        if self
+            .state
+            .lemonade_connection
+            .as_ref()
+            .is_some_and(|c| c.ownership() == LemonadeOwnership::Embedded)
+            && profiles.configured_target().is_some_and(|target| {
+                catalog
+                    .models
+                    .iter()
+                    .any(|m| m.id == target.model && !m.downloaded)
+            })
+        {
+            return Err("Download in Settings first");
+        }
+        let selector = ModelSelector::new(catalog, &candidate.models, &candidate.embedding);
+        profile
+            .selected_model(&selector)
+            .ok_or("Refresh inventory in Settings")?;
+        Ok(candidate)
+    }
+
+    fn switch_model(
+        &mut self,
+        id: Option<&LogicalModelId>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let candidate = self.model_candidate(id, cx)?;
+        if self.saved_settings().chat.logical_model.as_ref() == id {
+            return Ok(());
+        }
+        let saved = self
+            .saved_settings()
+            .persist_backend_profiles(&candidate.backend_profiles())
+            .map_err(|error| format!("Could not switch model: {error}"))?;
+        if let Some(settings) = &self.settings_view {
+            settings.update(cx, |view, cx| view.rebase_backend(&saved, cx));
+        }
+        self.saved_config = Some(saved);
+        // No installation or pull was reviewed here. Rediscover after drain,
+        // including when an artifact disappeared since the menu was opened.
+        self.request_live_profile(AcquisitionReview::default(), cx);
+        Ok(())
+    }
+
+    pub(crate) fn open_model_menu(
+        &mut self,
+        position: gpui::Point<gpui::Pixels>,
+        focus: gpui::FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let saved = self.saved_settings();
+        if saved.logical_lineup.is_empty() {
+            window.dispatch_action(Box::new(crate::actions::OpenLemonadeSetup), cx);
+            return;
+        }
+        let current = saved.chat.logical_model.as_ref();
+        let rows = std::iter::once(None)
+            .chain(saved.logical_lineup.iter().map(Some))
+            .map(|id| {
+                let mut label = self.model_label(id);
+                let error = self.model_candidate(id, cx).err();
+                if let Some(reason) = error {
+                    label.push_str(" — ");
+                    label.push_str(reason);
+                }
+                let owner = cx.weak_entity();
+                let checked = id == current;
+                let id = id.cloned();
+                PopupMenuItem::new(label)
+                    .checked(checked)
+                    .disabled(error.is_some())
+                    .on_click(move |_, _, cx| {
+                        owner
+                            .update(cx, |view, cx| {
+                                if let Err(reason) = view.switch_model(id.as_ref(), cx) {
+                                    view.state.data_status = Some(reason);
+                                    cx.notify();
+                                }
+                            })
+                            .ok();
+                    })
+            })
+            .collect::<Vec<_>>();
+        let outside = current
+            .filter(|id| !saved.logical_lineup.contains(id))
+            .map(|id| self.model_label(Some(id)));
+        self.menu = Some(crate::ui::popup::Popup::open(
+            position,
+            focus,
+            window,
+            cx,
+            |view| &mut view.menu,
+            |mut menu| {
+                if let Some(label) = outside {
+                    menu = menu
+                        .item(PopupMenuItem::new(format!("Current: {label}")).disabled(true))
+                        .separator();
+                }
+                for item in rows {
+                    menu = menu.item(item);
+                }
+                menu.accessibility_label("Assistant models")
+                    .scrollable(true)
+                    .separator()
+                    .item(
+                        PopupMenuItem::new("Manage models…")
+                            .action(Box::new(crate::actions::OpenLemonadeSetup)),
+                    )
+            },
+        ));
+    }
+}

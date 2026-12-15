@@ -140,6 +140,8 @@ pub(crate) struct ChatPanel {
     /// Index into `available_models` for the currently selected model.
     selected_model_idx: usize,
 
+    model_focus: FocusHandle,
+    pub(crate) model_owner: Option<gpui::WeakEntity<crate::AppView>>,
     options_focus: FocusHandle,
     toolbar_menu: Option<Popup>,
     /// The active chat provider for direct streaming (None until Lemonade is discovered).
@@ -407,6 +409,8 @@ impl ChatPanel {
             available_models: Vec::new(),
             selected_model_idx: 0,
 
+            model_focus: cx.focus_handle().tab_stop(true),
+            model_owner: None,
             options_focus: cx.focus_handle().tab_stop(true),
             toolbar_menu: None,
             chat_provider: None,
@@ -608,6 +612,14 @@ impl ChatPanel {
         if pending {
             self.supersede_profile_reload();
         }
+    }
+
+    pub(crate) fn model_switch_busy(&self) -> bool {
+        self.has_active_run()
+            || self.queued_send.is_some()
+            || self.connecting
+            || self.profile_pending
+            || self.profile_reload_task.is_some()
     }
 
     fn controls_locked(&self) -> bool {
