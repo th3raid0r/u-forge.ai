@@ -20,14 +20,16 @@ impl LogicalModelId {
         &self.0
     }
 
-    /// The old registration-only pin must never widen to sibling engines or
-    /// follow a reused wire name to a different artifact.
+    /// Match only previously validated candidates. A registration-scoped
+    /// choice stays exact even if discovery now groups it with siblings.
     pub(crate) fn matches_chat_choice(&self, saved: &str, wire: &str, recipe: &str) -> bool {
-        if saved == OLD_GEMMA_FLM {
-            self.as_str() == GEMMA && wire == GEMMA_FLM && recipe == "flm"
-        } else {
-            saved == self.as_str()
-        }
+        let Some(exact) = saved.strip_prefix(REGISTRATION) else {
+            return saved == self.as_str();
+        };
+        // Compare the entire opaque registration. Never construct a wire
+        // request from the persisted string. For the dynamic FLM key we
+        // also know the expected artifact and can reject a reused name.
+        exact == wire && (wire != GEMMA_FLM || (self.as_str() == GEMMA && recipe == "flm"))
     }
 }
 
@@ -87,7 +89,7 @@ struct Equivalent {
 const QWEN: &str = "Qwen4-35B-A3B";
 const GEMMA: &str = "gemma-4-E4B-it";
 const GEMMA_FLM: &str = "gemma4-it-e4b-FLM";
-const OLD_GEMMA_FLM: &str = "registration:gemma4-it-e4b-FLM";
+const REGISTRATION: &str = "registration:";
 const QWEN_GGUF: &str = "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL";
 const EMBEDDING: &[Equivalent] = &[
     Equivalent {
@@ -228,7 +230,7 @@ fn identity(
         );
     }
     (
-        LogicalModelId(format!("registration:{}", model.id)),
+        LogicalModelId(format!("{REGISTRATION}{}", model.id)),
         &model.id,
         IdentityEvidence::RegistrationOnly,
     )
@@ -287,7 +289,7 @@ impl LemonadeServerCatalog {
     /// Missing is not Auto. Keep the saved ID for later discovery.
     pub fn logical_model(&self, capability: Capability, id: &str) -> Option<LogicalModel<'_>> {
         let choices = self.logical_models(capability);
-        if capability == Capability::TextGeneration && id == OLD_GEMMA_FLM {
+        if capability == Capability::TextGeneration && id.starts_with(REGISTRATION) {
             let candidate = choices.into_iter().find_map(|choice| {
                 choice.candidates.into_iter().find(|c| {
                     choice

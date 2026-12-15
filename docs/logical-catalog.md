@@ -120,8 +120,10 @@ maps that key to `FastFlowLM/Gemma4-E4B-IT-NPU2` at `flm_1.0.16`. Its
 [model card](https://huggingface.co/FastFlowLM/Gemma4-E4B-IT-NPU2/blob/flm_1.0.16/README.md)
 identifies `google/gemma-4-E4B-it` as the base. Require the checkpoint, not
 just the registration. Flash, E2B and 12B are separate. Previously saved
-`registration:gemma4-it-e4b-FLM` choices still refer only to that exact
-registration, not every implementation of the base model.
+`registration:` chat choices, including `registration:gemma4-it-e4b-FLM`,
+still match only the exact registration in the discovered candidates, not
+every implementation of the base model. This applies to both pins and lineup
+entries without adding a second inventory row.
 
 An exact recipe and main checkpoint can identify an equivalent registration
 under another name. With no checkpoint, only explicitly listed built-in chat

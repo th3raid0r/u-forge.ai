@@ -316,9 +316,10 @@ impl ChatProfiles {
             else {
                 continue;
             };
-            if intent.model.is_some_and(|wanted| {
-                !logical.matches_chat_choice(wanted.as_str(), &model.id, &model.recipe)
-            }) {
+            let matches_choice = |id: &LogicalModelId| {
+                logical.matches_chat_choice(id.as_str(), &model.id, &model.recipe)
+            };
+            if intent.model.is_some_and(|wanted| !matches_choice(wanted)) {
                 continue;
             }
             let backends = match model.recipe.as_str() {
@@ -363,7 +364,7 @@ impl ChatProfiles {
                     // CPU directly; a fitting GPU may be forbidden in Saver.
                     && !config.chat.unpinned_auto()
                     && intent.model.is_none()
-                    && !intent.lineup.contains(&logical)
+                    && !intent.lineup.iter().any(matches_choice)
                 {
                     continue;
                 }
