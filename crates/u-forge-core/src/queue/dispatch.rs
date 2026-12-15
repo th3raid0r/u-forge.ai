@@ -1950,7 +1950,9 @@ mod tests {
                 .await
                 .unwrap();
         let Some(selected) = crate::test_helpers::queue_embedding_model(&catalog) else {
-            eprintln!("SKIP: no downloaded embedding model enabled by default");
+            eprintln!(
+                "SKIP: no enabled downloaded standard embedding registration (HQ alone is insufficient)"
+            );
             return;
         };
         crate::test_helpers::exercise_embedding_queue(connection, &selected).await;
