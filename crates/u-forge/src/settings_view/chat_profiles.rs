@@ -21,7 +21,7 @@ impl EventEmitter<RefreshChatProfiles> for SettingsView {}
 
 pub(super) struct Chooser {
     saved: ChatConfig,
-    exact_controls: bool,
+    pub(super) exact_controls: bool,
     session_mode: Option<ManualRoutingPreference>,
 
     session_name: Option<String>,

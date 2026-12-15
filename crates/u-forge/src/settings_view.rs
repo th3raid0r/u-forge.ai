@@ -563,6 +563,25 @@ impl Render for SettingsView {
                 }),
             ));
 
+        let placement = |id: &'static str, label: &'static str, apply: fn(&mut AppConfig)| {
+            let target = handle.clone();
+            div()
+                .debug_selector(move || id.into())
+                .child(Button::new(id).label(label).on_click(move |_, _, cx| {
+                    target
+                        .update(cx, |view, cx| {
+                            apply(&mut view.draft);
+                            view.rebuild_chat_choices();
+                            view.mark_dirty(cx);
+                        })
+                        .ok();
+                }))
+        };
+        let standard = &self.draft.embedding.standard;
+        let standard_auto =
+            standard.npu_enabled && standard.llamacpp_device == LlamaCppDevice::Auto;
+        let standard_off =
+            !standard.npu_enabled && standard.llamacpp_device == LlamaCppDevice::Disabled;
         let embedding = div()
             .flex_none()
             .flex()
@@ -574,7 +593,8 @@ impl Render for SettingsView {
                     .text_size(theme.typography.body)
                     .child(Label::new("Standard embeddings")),
             )
-            .child(toggle(
+            .when(self.chooser.exact_controls, |section| {
+                section.child(toggle(
                 "Standard NPU (FLM)",
                 "settings-standard-npu",
                 if self.draft.embedding.standard.npu_enabled {
@@ -607,6 +627,32 @@ impl Render for SettingsView {
                     };
                 }),
             ))
+            })
+            .when(!self.chooser.exact_controls, |section| {
+                let section = if self.draft.selections.standard.is_some() {
+                    section.child("An exact override controls placement until you release the pin.")
+                } else {
+                    section
+                };
+                if standard_auto {
+                    section.child(placement("standard-disable", "Disable Standard embeddings", |draft| {
+                        draft.embedding.standard.npu_enabled = false;
+                        draft.embedding.standard.llamacpp_device = LlamaCppDevice::Disabled;
+                    }))
+                } else {
+                    // Only Auto can round-trip through Disabled without losing a restriction.
+                    let (id, label) = if standard_off {
+                        ("standard-enable", "Enable automatic placement")
+                    } else {
+                        ("standard-follow", "Follow power profile")
+                    };
+                    section.when(!standard_off, |section| section.child("Device limits apply. Replace them for this profile, or disable individual engines in Advanced."))
+                        .child(placement(id, label, |draft| {
+                            draft.embedding.standard.npu_enabled = true;
+                            draft.embedding.standard.llamacpp_device = LlamaCppDevice::Auto;
+                        }))
+                }
+            })
             .child(self.inventory(SetupRole::StandardEmbedding, &theme, cx))
             .child(
                 div()
@@ -658,6 +704,19 @@ impl Render for SettingsView {
                     }
                 }),
             ))
+            .when(!self.chooser.exact_controls, |section| {
+                let device = self.draft.reranking.llamacpp_device;
+                section
+                    .when(self.draft.selections.reranking.is_some(), |section| {
+                        section.child("An exact override controls placement until you release the pin.")
+                    })
+                    .when(matches!(device, LlamaCppDevice::Cpu | LlamaCppDevice::Gpu), |section| {
+                        section.child("Replace the reranking device limit for this profile only.")
+                            .child(placement("rerank-follow", "Follow power profile", |draft| {
+                                draft.reranking.llamacpp_device = LlamaCppDevice::Auto;
+                            }))
+                    })
+            })
             .child(self.inventory(SetupRole::Reranking, &theme, cx));
         let search = div()
             .flex()
