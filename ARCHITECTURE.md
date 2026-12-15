@@ -410,7 +410,11 @@ Legacy Auto model constraints are displayed separately from exact consent.
 A missing saved row is not a reason to discard it or block offline editing.
 
 Backend Save uses the pair writer and hands off only a changed live projection.
-Capacity, storage, prompt and agent limits stay at launch values. The explicit
+That same decision gates online preview validation, including workload-only
+changes. Before writing, Save compares the editor's concrete acquisition
+proposal with current discovery. An expired preview needs refresh and another
+Save. The approved proposal survives the write and drain; offline edits grant
+no new acquisition approval. Capacity, storage, prompt and agent limits stay at launch values. The explicit
 Setup installer stages chat and Auto bootstrap components for restart; it never
 installs a default retrieval registration over an exact choice. Use a row's
 cache button for explicit downloads. Load parameter maps, stop sequences,

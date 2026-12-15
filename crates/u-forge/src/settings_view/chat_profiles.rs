@@ -173,7 +173,7 @@ impl SettingsView {
             .chooser
             .catalog
             .as_ref()
-            .is_some_and(|catalog| catalog.topology().inventory_status() == InventoryStatus::Stale)
+            .is_some_and(|catalog| catalog.topology_observation.is_stale())
         {
             self.request_catalog_refresh(cx);
         }
@@ -219,8 +219,10 @@ impl SettingsView {
         &self,
         current: &AppConfig,
         catalog: Option<&LemonadeServerCatalog>,
-    ) -> Result<(), &'static str> {
-        self.validate_profile_change(current, catalog, false)
+        switch: bool,
+    ) -> Result<Option<&LemonadeServerCatalog>, &'static str> {
+        self.validate_profile_change(current, catalog, switch)?;
+        Ok(self.chooser.catalog.as_ref())
     }
 
     pub(crate) fn validate_setup_draft(
@@ -229,14 +231,14 @@ impl SettingsView {
         catalog: &LemonadeServerCatalog,
     ) -> Result<(), &'static str> {
         // Setup separately checks its selected download, which need not be runnable yet.
-        self.validate_profile_change(current, Some(catalog), true)
+        self.validate_profile_change(current, Some(catalog), false)
     }
 
     fn validate_profile_change(
         &self,
         current: &AppConfig,
         catalog: Option<&LemonadeServerCatalog>,
-        provisioning: bool,
+        switch: bool,
     ) -> Result<(), &'static str> {
         if !self.chooser.matches_saved(&current.chat)
             || self.draft.lemonade.hardware_profile_initialized
@@ -274,11 +276,7 @@ impl SettingsView {
         let new_choice = additions.peek().is_some();
         // Auto and previously saved overrides can be edited offline. If an
         // online preview went stale during a switch, request a fresh preview.
-        let preview = !provisioning
-            && (new_choice
-                || pair.active != current.chat.mode()
-                || self.draft.models.default_gpu_runtime != current.models.default_gpu_runtime)
-            && (self.chooser.catalog.is_some() || self.chooser.refreshing);
+        let preview = switch && (self.chooser.catalog.is_some() || self.chooser.refreshing);
         if new_choice
             || preview
             || !self.chooser.applied.is_empty()

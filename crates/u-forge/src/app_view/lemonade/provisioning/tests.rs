@@ -694,8 +694,9 @@ fn desktop_reactivates_evicted_weights_and_resumes_pending_search(cx: &mut gpui:
         LlamaCppDevice::Gpu
     );
     view.update(cx, |view, cx| {
+        let review = AcquisitionReview::capture(view.chat_catalog().unwrap(), &config);
         view.saved_config = Some(config);
-        view.request_live_profile(cx);
+        view.request_live_profile(review, cx);
     });
     cx.run_until_parked();
     assert!(view.read_with(cx, |view, _| !view.profile_pending
@@ -1397,8 +1398,9 @@ fn portable_rejected_projector_stays_blocked_on_ordinary_demand(cx: &mut gpui::T
             .unwrap()
             .checkpoints
             .insert("projector".into(), "reviewed".into());
+        let review = AcquisitionReview::capture(reviewed, &config);
         view.saved_config = Some(config);
-        view.request_live_profile(cx);
+        view.request_live_profile(review, cx);
         view.advance_live_profile(cx);
     });
     cx.run_until_parked();

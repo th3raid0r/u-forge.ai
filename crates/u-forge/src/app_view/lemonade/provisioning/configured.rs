@@ -16,13 +16,14 @@ pub(in crate::app_view::lemonade) struct Inventory {
 
 // Freeze identity, not eligibility. Only the fresh discovery may establish
 // that a proposed route is still usable after a drain or another download.
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub(in crate::app_view) struct AcquisitionReview {
     base_url: String,
     chat: Option<(ChatProfile, SetupChatTarget)>,
     retrieval: Vec<ReviewedLane>,
 }
 
+#[derive(PartialEq)]
 struct ReviewedLane {
     lane: Option<EmbeddingTarget>,
     selection: ExactSelection,

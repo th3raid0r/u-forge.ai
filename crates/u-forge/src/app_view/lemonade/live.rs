@@ -2,7 +2,7 @@
 //! background task eventually gets CPU. Startup owns any already queued send.
 use super::*;
 
-pub(in crate::app_view) fn profile_changed(old: &AppConfig, new: &AppConfig) -> bool {
+fn profile_changed(old: &AppConfig, new: &AppConfig) -> bool {
     use u_forge_core::config::BackendProfile;
 
     // The inactive draft and managed server capacity never enter a live handoff.
@@ -27,13 +27,45 @@ impl AppView {
         Arc::new(next)
     }
 
-    pub(in crate::app_view) fn request_live_profile(&mut self, cx: &mut Context<Self>) {
-        self.profile_review = Some(Arc::new(
-            self.chat_catalog()
-                .map_or_else(AcquisitionReview::default, |catalog| {
-                    AcquisitionReview::capture(catalog, &self.live_config())
-                }),
-        ));
+    /// Decide once whether Save will hand off. Freeze the Settings proposal
+    /// before writing; a later discovery or a slow write cannot replace it.
+    pub(in crate::app_view) fn prepare_live_profile(
+        &self,
+        settings: &SettingsView,
+        candidate: &AppConfig,
+    ) -> Result<Option<AcquisitionReview>, &'static str> {
+        if !settings.backend {
+            return Ok(None);
+        }
+        let current = self.saved_settings();
+        let switch = profile_changed(current, candidate);
+        let catalog = self.chat_catalog();
+        let preview = settings.validate_chat_profiles(current, catalog, switch)?;
+        if !switch {
+            return Ok(None);
+        }
+        let Some(preview) = preview else {
+            // Offline edits grant no permission to acquire on reconnect.
+            return Ok(Some(AcquisitionReview::default()));
+        };
+        let stale = "Model proposal changed or expired. Refresh and review before saving.";
+        let catalog = catalog.ok_or(stale)?;
+        let review = AcquisitionReview::capture(preview, candidate);
+        if review != AcquisitionReview::capture(catalog, candidate)
+            || preview.topology_observation.is_stale()
+            || catalog.topology_observation.is_stale()
+        {
+            return Err(stale);
+        }
+        Ok(Some(review))
+    }
+
+    pub(in crate::app_view) fn request_live_profile(
+        &mut self,
+        review: AcquisitionReview,
+        cx: &mut Context<Self>,
+    ) {
+        self.profile_review = Some(Arc::new(review));
         self.restart_live_profile(cx);
     }
 

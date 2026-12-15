@@ -209,6 +209,79 @@ fn portable_save_rechecks_local_pin_after_ordinary_remote_release(cx: &mut TestA
 }
 
 #[gpui::test]
+fn portable_save_refreshes_expired_workload_proposal_before_acquisition(cx: &mut TestAppContext) {
+    use u_forge_core::{config::AutoChat, lemonade::LemonadeOwnership};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    std::fs::write(&path, "[lemonade]\nhardware_profile_initialized=true\n[chat]\nrouting_preference='performance'\n[models]\nllm_model_preferences=['B']\n").unwrap();
+    let config = AppConfig::load(&path).unwrap();
+    let mut pair = config.backend_profiles();
+    pair.performance.workload.auto_chat = AutoChat::ReadyOnly;
+    config.persist_backend_profiles(&pair).unwrap();
+    let before = std::fs::read_to_string(&path).unwrap();
+    let server = FakeLemonade::configured();
+    let inventory = |cached: bool| {
+        json!({"data":[
+            {"id":"B","checkpoint":"model-B","recipe":"llamacpp","labels":["chat"],"downloaded":cached}
+        ]})
+    };
+    server.respond("/v1/models", Some(inventory(false)));
+    let connection = server.connection_with_ownership(LemonadeOwnership::Embedded);
+    let (app, settings, cx) = open_portable(cx, connection, &path);
+    let live = |cx: &mut VisualTestContext| {
+        app.read_with(cx, |a, _| a.state.app_config.workload.auto_chat)
+    };
+    assert_eq!(live(cx), AutoChat::ReadyOnly);
+    press(cx, "chat-recommended");
+    settings.read_with(cx, |s, _| {
+        assert!(s.draft.chat.unpinned_auto());
+        assert_eq!(s.chooser.profiles.configured_target().unwrap().model, "B");
+    });
+    // A fresh discovery with the same route but different files is not
+    // the proposal displayed in the editor.
+    app.update(cx, |a, _| {
+        a.state
+            .lemonade_catalog
+            .as_mut()
+            .unwrap()
+            .models
+            .iter_mut()
+            .find(|model| model.id == "B")
+            .unwrap()
+            .checkpoints
+            .insert("projector".into(), "unreviewed".into());
+    });
+    click(cx, "settings-save");
+    assert!(settings.read_with(cx, |s, _| s.is_dirty()));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    assert!(server.pulls().is_empty());
+    press(cx, "refresh-chat-profiles");
+
+    let reads = server.request_count("/v1/models?show_all=true");
+    expire_inventory(&app, &settings, cx);
+    click(cx, "settings-save");
+    assert!(settings.read_with(cx, |s, _| s.is_dirty()));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    assert_eq!(live(cx), AutoChat::ReadyOnly);
+    assert!(server.request_count("/v1/models?show_all=true") > reads);
+    settings.read_with(cx, |s, _| {
+        assert_eq!(s.chooser.profiles.configured_target().unwrap().model, "B");
+    });
+    assert!(server.pulls().is_empty());
+    server.complete_next_pull(inventory(true));
+    click(cx, "settings-save");
+    assert_eq!(server.pulls(), ["B"]);
+    assert_eq!(live(cx), AutoChat::Recommended);
+    assert_eq!(AppConfig::load(&path).unwrap().workload.auto_chat, live(cx));
+    assert_eq!(
+        app.read_with(cx, |a, cx| a.chat_panel.read(cx).selected_chat_route())
+            .as_deref(),
+        Some("CPU · B")
+    );
+}
+
+#[gpui::test]
 fn portable_mixed_exact_and_dormant_edits(cx: &mut TestAppContext) {
     for action in [
         "release-Performance-Chat(Npu)",

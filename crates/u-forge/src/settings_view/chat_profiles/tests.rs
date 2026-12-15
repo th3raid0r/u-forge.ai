@@ -1194,7 +1194,7 @@ fn remote_revocation(cx: &mut TestAppContext, tools: bool) {
         let mut changed = s.chooser.catalog.clone().unwrap();
         changed.remote_chats.clear();
         assert!(
-            s.validate_chat_profiles(&AppConfig::load(&path).unwrap(), Some(&changed))
+            s.validate_chat_profiles(&AppConfig::load(&path).unwrap(), Some(&changed), true)
                 .is_err()
         );
     });
