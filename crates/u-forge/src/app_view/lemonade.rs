@@ -88,6 +88,23 @@ pub(super) enum LemonadeInitState {
     Failed,
 }
 
+/// Retry only the read, never the surrounding provisioning or turn. A
+/// healthy service can legitimately have no models on first connection.
+pub(super) async fn read_inventory(
+    connection: Arc<LemonadeConnection>,
+    expect_models: bool,
+) -> anyhow::Result<LemonadeServerCatalog> {
+    let first = LemonadeServerCatalog::discover_with_connection(connection.clone()).await;
+    if first.as_ref().is_ok_and(|catalog| {
+        catalog.diagnostics.system_info.is_none() && (!expect_models || !catalog.models.is_empty())
+    }) {
+        return first;
+    }
+    tracing::debug!("Confirming incomplete Lemonade inventory");
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    LemonadeServerCatalog::discover_with_connection(connection).await
+}
+
 async fn discover_lemonade_metadata(
     existing_connection: Option<Arc<LemonadeConnection>>,
     existing_embedded: Option<Arc<EmbeddedLemonade>>,
@@ -126,7 +143,7 @@ async fn discover_lemonade_metadata(
     let (catalog, downloads) = tokio::join!(
         async move {
             let _phase = catalog_timeline.phase("lemonade_catalog_discovery");
-            LemonadeServerCatalog::discover_with_connection(catalog_connection).await
+            read_inventory(catalog_connection, false).await
         },
         async move {
             let _phase = downloads_timeline.phase("lemonade_downloads_query");
@@ -542,6 +559,7 @@ impl AppView {
             return;
         };
         let generation = self.lemonade_init_generation;
+        let had_models = self.had_models();
         let tokio_rt = self.state.tokio_rt.clone();
         self.setup_panel.update(cx, |panel, cx| {
             panel.set_busy(true, "Refreshing catalog and durable downloads…");
@@ -552,9 +570,7 @@ impl AppView {
                 .background_executor()
                 .spawn(async move {
                     tokio_rt.block_on(async move {
-                        let catalog =
-                            LemonadeServerCatalog::discover_with_connection(connection.clone())
-                                .await?;
+                        let catalog = read_inventory(connection.clone(), had_models).await?;
                         let downloads = LemonadeManagement::new(connection).downloads().await;
                         Ok::<_, anyhow::Error>((catalog, downloads))
                     })

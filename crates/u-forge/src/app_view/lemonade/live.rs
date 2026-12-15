@@ -139,6 +139,7 @@ impl AppView {
         let revision = self.profile_revision;
         let demand = (!self.profile_discovery_only).then(|| self.demand(connection.clone()));
         let requested = self.live_config();
+        let had_models = self.had_models();
         let limit_lock = self
             .profile_limit_pending
             .then(|| self.state.management_lock.clone());
@@ -169,7 +170,7 @@ impl AppView {
                         let inventory = if let Some(demand) = demand {
                             demand.reconcile(&requested).await
                         } else {
-                            LemonadeServerCatalog::discover_with_connection(client)
+                            read_inventory(client, had_models)
                                 .await
                                 .map(|catalog| Inventory {
                                     catalog,
@@ -199,7 +200,7 @@ impl AppView {
             }) else {
                 return;
             };
-            let observed = catalog.topology().snapshot_started_at();
+            let observed = catalog.clone();
             let result = cx
                 .background_executor()
                 .spawn(async move {
@@ -213,10 +214,11 @@ impl AppView {
                 if view.retry_superseded(revision, cx) {
                     return;
                 }
-                if view
-                    .chat_catalog()
-                    .is_none_or(|current| current.topology().snapshot_started_at() != observed)
-                {
+                if view.chat_catalog().is_none_or(|current| {
+                    current.topology().snapshot_started_at()
+                        != observed.topology().snapshot_started_at()
+                        && !current.same_routing_inventory(&observed)
+                }) {
                     view.lemonade_init_state = LemonadeInitState::Offline;
                     view.advance_live_profile(cx);
                     return;

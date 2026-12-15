@@ -132,14 +132,13 @@ impl AppView {
             ));
             let popup = window.focused(cx);
             let generation = self.lemonade_init_generation;
+            let had_models = self.had_models();
             let runtime = self.state.tokio_rt.clone();
             cx.spawn_in(window, async move |this, cx| {
                 let client = connection.clone();
                 let result = cx
                     .background_executor()
-                    .spawn(async move {
-                        runtime.block_on(LemonadeServerCatalog::discover_with_connection(client))
-                    })
+                    .spawn(async move { runtime.block_on(read_inventory(client, had_models)) })
                     .await;
                 this.update_in(cx, |view, window, cx| {
                     if view.menu.is_none() || window.focused(cx) != popup {

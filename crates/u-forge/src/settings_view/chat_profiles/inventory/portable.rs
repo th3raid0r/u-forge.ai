@@ -487,7 +487,7 @@ impl SettingsView {
         let m = candidate.model;
         let control = self.service.as_ref().and_then(|service| {
             let catalog = self.chooser.catalog.as_ref()?;
-            let target = SetupChatTarget::capture(catalog, &m.id).ok()?;
+            let target = SetupChatTarget::listed(catalog, &m.id).ok()?;
             if !m.downloaded
                 && (m.checkpoint.is_empty()
                     || catalog.diagnostics.blocked_acquisitions.contains(&m.id))
@@ -495,7 +495,12 @@ impl SettingsView {
                 return None;
             }
             let target = if role == SetupRole::Chat {
-                target.validate(catalog).ok()?;
+                if matches!(
+                    u_forge_core::lemonade::chat_component_state(catalog, &m.id),
+                    u_forge_core::lemonade::SetupComponentState::Conflict(_)
+                ) {
+                    return None;
+                }
                 CacheTarget::Chat(target)
             } else {
                 CacheTarget::Registration(target, m.labels.clone())

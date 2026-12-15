@@ -187,8 +187,8 @@ impl SettingsView {
         if !self.chooser.refreshing {
             self.status = None;
             self.chooser.refreshing = true;
-            self.chooser.catalog = None;
-            self.rebuild_chat_choices();
+            // Keep the last inventory painted while the read is in flight.
+            // Preview and Save still require a completed, fresh observation.
             cx.emit(RefreshChatProfiles);
             cx.notify();
         }
@@ -214,7 +214,7 @@ impl SettingsView {
             service.update(cx, |state, _| state.refresh_catalog(catalog));
         }
         self.chooser.catalog = catalog;
-        self.rebuild_chat_choices();
+        self.project_catalog();
         self.chooser.refreshing = false;
         cx.notify();
     }
@@ -379,6 +379,21 @@ impl SettingsView {
     }
 
     pub(super) fn rebuild_chat_choices(&mut self) {
+        // Draft edits can race expiry. Keep the last display projection
+        // until the interaction's refresh returns, not an empty projection
+        // built from expired device evidence.
+        if self
+            .chooser
+            .catalog
+            .as_ref()
+            .is_some_and(|c| c.topology_observation.is_stale())
+        {
+            return;
+        }
+        self.project_catalog();
+    }
+
+    fn project_catalog(&mut self) {
         let chooser = &mut self.chooser;
         chooser.profiles = chooser
             .catalog
@@ -416,7 +431,8 @@ impl SettingsView {
 
     fn chat_choices(&self) -> Option<&ChatProfiles> {
         let catalog = self.chooser.catalog.as_ref()?;
-        (catalog.topology().inventory_status() == InventoryStatus::Reported
+        (!self.chooser.refreshing
+            && catalog.topology().inventory_status() == InventoryStatus::Reported
             && catalog.diagnostics.system_info.is_none()
             && !catalog.backends.is_empty())
         .then_some(&self.chooser.profiles)

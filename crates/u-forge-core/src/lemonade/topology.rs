@@ -104,6 +104,10 @@ pub struct TopologyObservation {
 }
 
 impl TopologyObservation {
+    pub(super) fn same_devices(&self, other: &Self) -> bool {
+        self.ownership == other.ownership && self.devices == other.devices
+    }
+
     pub(super) fn from_system_info(raw: &Value, amd: &AmdDevices) -> Self {
         let Some(devices) = raw.get("devices").and_then(Value::as_object) else {
             return Self::default();

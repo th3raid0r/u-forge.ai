@@ -219,7 +219,10 @@ logical choice; advanced controls edit exact per-mode constraints. Shared edits
 use the same durable Save and admission drain as a mode switch. The **Download**
 button requests an exact registration via the root management session, without
 saving or activating a profile. **Downloaded** reflects disk inventory, not
-serving readiness. Application Settings shares
+serving readiness. Device expiry does not expire the listing or trigger a
+timer. The picker retains its rows while refreshing; Save still checks fresh
+evidence. A concurrent refresh can supersede an unsent turn on changed routing
+inputs, not on a timestamp change alone. Application Settings shares
 the editor with separate dirty state. Each Save rebases just that tab on the
 latest saved configuration. Ordinary profile changes close new send and
 bulk admission, retire cloned searches, then await the accepted turn, plan

@@ -35,6 +35,12 @@ impl SetupChatTarget {
             !catalog.topology_observation.is_stale(),
             "Chat choices expired. Recheck before saving Setup."
         );
+        Self::listed(catalog, id)
+    }
+
+    /// A file's identity doesn't expire with the device probe. The cache job
+    /// checks this exact identity against fresh discovery before any pull.
+    pub(crate) fn listed(catalog: &LemonadeServerCatalog, id: &str) -> anyhow::Result<Self> {
         let mut models = catalog.models.iter().filter(|model| model.id == id);
         let Some(model) = models.next() else {
             anyhow::bail!("Selected chat model {id} is no longer listed. Recheck Setup.");

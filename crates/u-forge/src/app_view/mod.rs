@@ -531,6 +531,11 @@ impl AppView {
         })
     }
 
+    fn had_models(&self) -> bool {
+        self.chat_catalog()
+            .is_some_and(|catalog| !catalog.models.is_empty())
+    }
+
     fn sync_chat_catalog(&self, cx: &mut Context<Self>) {
         if let Some(settings) = &self.settings_view {
             settings.update(cx, |view, cx| {
@@ -762,12 +767,14 @@ impl AppView {
         let generation = self.lemonade_init_generation;
         let runtime = self.state.tokio_rt.clone();
         let client = connection.clone();
+        let had_models = self.had_models();
+        let started = std::time::Instant::now();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move {
-                    runtime.block_on(LemonadeServerCatalog::discover_with_connection(client))
-                })
+                .spawn(
+                    async move { runtime.block_on(lemonade::read_inventory(client, had_models)) },
+                )
                 .await;
             this.update(cx, |app, cx| {
                 let current = generation == app.lemonade_init_generation
@@ -779,7 +786,17 @@ impl AppView {
                 // Discovery belongs to the connection, even if its tab closed.
                 // Only the initiating tab owns the refresh spinner and error.
                 let result = if current {
-                    result.map(|catalog| Some(app.publish_catalog(catalog, cx)))
+                    match result {
+                        Ok(catalog) => Ok(Some(app.publish_catalog(catalog, cx))),
+                        // Another observer can finish while the tab owns its
+                        // spinner. Don't erase its newer successful observation.
+                        Err(error) => app
+                            .chat_catalog()
+                            .filter(|c| c.topology().snapshot_started_at() >= Some(started))
+                            .cloned()
+                            .map(Some)
+                            .ok_or(error),
+                    }
                 } else {
                     Ok(app.chat_catalog().cloned())
                 };

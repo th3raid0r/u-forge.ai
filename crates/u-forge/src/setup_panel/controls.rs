@@ -150,7 +150,7 @@ impl SetupPanel {
             .iter()
             .find(|m| component.matches_model_id(&m.id));
         let observed = match model {
-            Some(model) => match SetupChatTarget::capture(&self.catalog, &model.id) {
+            Some(model) => match SetupChatTarget::listed(&self.catalog, &model.id) {
                 Ok(target) => Some(target),
                 Err(reason) => return div().child(reason.to_string()).into_any_element(),
             },
@@ -539,7 +539,7 @@ impl SetupPanel {
             }
         }
         if let Some(choice) = self.selected_model()
-            && let Ok(target) = SetupChatTarget::capture(&self.catalog, &choice.id)
+            && let Ok(target) = SetupChatTarget::listed(&self.catalog, &choice.id)
         {
             section = section.child(format!(
                 "Setup chat artifact: {}",

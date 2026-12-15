@@ -29,9 +29,14 @@ same host-RAM fabric. A reported discrete adapter with a PCI bus ID or vendor
 UUID can identify a *candidate* VRAM fabric. ROCm and Vulkan read the same
 adapter inventory and cannot manufacture separate fabrics. Names, ordinal
 positions, reported memory sizes and free bytes are not physical identity.
-The view drops a locally held `/system-info` observation after 30 seconds;
-upstream also caches hardware detection without a detection timestamp. Fresh
-HTTP reads therefore do not prove hardware hotplug has been observed.
+Device eligibility expires 30 seconds after discovery begins. This is not a
+polling interval or a connection timeout. Settings keeps file identities and
+download controls visible; a download checks the selected artifacts against
+fresh discovery before pulling. A failed catalog read or an unexpectedly
+empty inventory gets one read-only confirmation, never a replay of a send,
+install or pull. A newer observation with identical routing inputs does not
+cancel a queued turn. Upstream caches hardware detection without a detection
+timestamp, so fresh HTTP reads do not prove hardware hotplug was observed.
 
 `assess(model, capability, backend)` returns typed reasons for catalog-level
 eligibility for **serial** use, plus the execution target and estimated union

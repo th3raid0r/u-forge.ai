@@ -48,7 +48,9 @@ impl SetupSession {
     }
 
     async fn discover(connection: &Arc<LemonadeConnection>) -> Result<LemonadeServerCatalog> {
-        let catalog = LemonadeServerCatalog::discover_with_connection(connection.clone()).await?;
+        // A management session is checking concrete registrations. Confirm
+        // a completely empty response before treating them all as absent.
+        let catalog = read_inventory(connection.clone(), true).await?;
         if let Some(reason) = &catalog.diagnostics.system_info {
             bail!("Cannot verify backend prerequisites: {reason}");
         }

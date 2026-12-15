@@ -809,6 +809,81 @@ fn selecting_after_inventory_expiry_rechecks_without_manual_refresh(cx: &mut Tes
 }
 
 #[gpui::test]
+fn stale_edit_keeps_advanced_rows_until_the_refresh_completes(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = FakeLemonade::configured();
+    let (app, settings, cx) = open(cx, &server, &path);
+    expire_inventory(&app, &settings, cx);
+    settings.update(cx, |s, cx| s.switch_profile(PowerSaver, cx));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(settings.read_with(cx, |s, _| s.chooser.refreshing
+        && s.chat_choices().is_none()));
+    assert!(cx.debug_bounds("chat-model-0").is_some());
+    assert!(cx.debug_bounds("cache-chat-model-0").is_some());
+    cx.run_until_parked();
+    assert!(settings.read_with(cx, |s, _| !s.chooser.refreshing
+        && s.chat_choices().is_some()));
+}
+
+#[gpui::test]
+fn settings_confirms_inventory_loss_without_flashing_empty_rows(cx: &mut TestAppContext) {
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = FakeLemonade::configured();
+    let (_app, settings, cx) = open(cx, &server, &path);
+    click(cx, "chat-model-0");
+    let draft = settings.read_with(cx, |s, _| s.draft.backend_profiles());
+    let reads = || server.request_count("/v1/models?show_all=true");
+    for (endpoint, reply) in [
+        ("/v1/models", None),
+        ("/v1/system-info", None),
+        ("/v1/models", Some(json!({"data":[]}))),
+    ] {
+        let before = reads();
+        server.respond_once(endpoint, reply);
+        settings.update(cx, |s, cx| s.request_catalog_refresh(cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("chat-model-0").is_some(),
+            "pending {endpoint}"
+        );
+        assert!(cx.debug_bounds("chat-missing").is_none());
+        cx.run_until_parked();
+        assert_eq!(reads(), before + 2, "{endpoint}");
+        assert!(cx.debug_bounds("chat-model-0").is_some());
+        assert!(cx.debug_bounds("chat-missing").is_none());
+        settings.read_with(cx, |s, _| {
+            assert_eq!(s.draft.backend_profiles(), draft);
+            assert!(s.is_dirty() && s.chat_choices().is_some());
+        });
+    }
+    let before = reads();
+    server.respond("/v1/models", Some(json!({"data":[]})));
+    click(cx, "refresh-chat-profiles");
+    assert_eq!(reads(), before + 2);
+    assert!(cx.debug_bounds("chat-missing").is_some());
+    assert!(server.pulls().is_empty());
+}
+
+#[gpui::test]
+fn service_recheck_confirms_a_single_missed_system_info_read(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = FakeLemonade::configured();
+    let (app, settings, cx) = open(cx, &server, &path);
+    let before = server.request_count("/v1/system-info");
+    server.respond_once("/v1/system-info", None);
+    app.update(cx, |app, cx| app.do_refresh_lemonade_setup(cx));
+    cx.run_until_parked();
+    assert_eq!(server.request_count("/v1/system-info"), before + 2);
+    assert!(settings.read_with(cx, |s, _| s.chat_choices().is_some()));
+    assert!(cx.debug_bounds("chat-model-0").is_some());
+    assert!(server.pulls().is_empty());
+}
+
+#[gpui::test]
 fn expired_save_rechecks_but_never_commits_a_removed_choice(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("u-forge.toml");

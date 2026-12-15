@@ -278,7 +278,9 @@ impl SettingsView {
         row: Option<&Row>,
         cx: &mut Context<Self>,
     ) {
-        if self.draft.chat.mode() != mode || row.is_some_and(|r| !self.chooser.rows.contains(r)) {
+        if self.draft.chat.mode() != mode
+            || row.is_some_and(|r| self.chooser.refreshing || !self.chooser.rows.contains(r))
+        {
             self.set_error(
                 "Choices changed. Refresh and review before applying.".into(),
                 cx,
@@ -436,7 +438,7 @@ impl SettingsView {
             .filter(|r| r.role == role)
             .collect();
         if let Some(choice) = &choice {
-            if !rows.iter().any(|r| r.choice == *choice) {
+            if self.chooser.refreshing || !rows.iter().any(|r| r.choice == *choice) {
                 let target = format!("{:?} · {}", choice.target, choice.model);
                 let (state, message, color) = if self.chooser.refreshing {
                     (

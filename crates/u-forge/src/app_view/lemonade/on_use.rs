@@ -112,20 +112,7 @@ impl AppView {
                 }
                 view.lemonade_init_state = LemonadeInitState::Ready;
                 match result {
-                    Ok((inventory, activation)) => {
-                        let observed = inventory.catalog.topology().snapshot_started_at();
-                        let current = view.publish_inventory(inventory, cx);
-                        if observed != current.topology().snapshot_started_at() {
-                            view.fail_demand(
-                                "Inventory changed. Check Backend Settings and retry.",
-                                cx,
-                            );
-                        } else if let Some(activation) = activation {
-                            view.apply_lemonade_activation(activation, cx);
-                        } else {
-                            view.resume_demand(cx);
-                        }
-                    }
+                    Ok((inventory, activation)) => view.finish_demand(inventory, activation, cx),
                     Err(_) => view
                         .fail_demand("Model check failed. Check Backend Settings and retry.", cx),
                 }
@@ -134,6 +121,27 @@ impl AppView {
         })
         .detach();
         true
+    }
+
+    fn finish_demand(
+        &mut self,
+        inventory: Inventory,
+        activation: Option<LemonadeActivation>,
+        cx: &mut Context<Self>,
+    ) {
+        let superseded = self.state.lemonade_catalog.as_ref().is_some_and(|current| {
+            current.topology().snapshot_started_at()
+                > inventory.catalog.topology().snapshot_started_at()
+                && !current.same_routing_inventory(&inventory.catalog)
+        });
+        self.publish_inventory(inventory, cx);
+        if superseded {
+            self.fail_demand("Inventory changed. Check Backend Settings and retry.", cx);
+        } else if let Some(activation) = activation {
+            self.apply_lemonade_activation(activation, cx);
+        } else {
+            self.resume_demand(cx);
+        }
     }
 
     fn fail_demand(&mut self, reason: &str, cx: &mut Context<Self>) {
@@ -161,5 +169,86 @@ impl AppView {
         if let Some(sweep) = self.pending_sweep.take() {
             self.dispatch_embedding_plan(sweep, cx);
         }
+    }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn overlapping_refresh_only_revokes_an_unsent_turn_for_changed_inventory(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update(crate::UiTheme::init);
+    for change in [
+        "new timestamp",
+        "capture policy",
+        "model order",
+        "replacement",
+        "blocked",
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("u-forge.toml");
+        std::fs::write(&path, "[lemonade]\nhardware_profile_initialized=true\n[chat]\npreferred_device='cpu'\nrerank=false\n[embedding.standard]\nllamacpp_device='disabled'\nnpu_enabled=false\n").unwrap();
+        let server = crate::startup_tests::FakeLemonade::configured();
+        let app = server.desktop(&path, cx);
+        app.update(cx, |view, cx| {
+            let catalog = view.chat_catalog().unwrap().clone();
+            view.chat_panel.update(cx, |panel, cx| {
+                panel.managed_demand = true;
+                panel.begin_capability_initialization();
+                panel.queue_startup_turn(cx);
+            });
+            // Settings publishes a newer observation while the original
+            // on-use inventory is returning to the UI thread.
+            let mut newer = view
+                .state
+                .tokio_rt
+                .block_on(LemonadeServerCatalog::discover_with_connection(
+                    view.state.lemonade_connection.clone().unwrap(),
+                ))
+                .unwrap();
+            assert_ne!(
+                catalog.topology().snapshot_started_at(),
+                newer.topology().snapshot_started_at()
+            );
+            match change {
+                "capture policy" => newer.diagnostics.capture_policy.telemetry = Some(true),
+                "model order" => newer.models.swap(0, 1),
+                "replacement" => {
+                    newer
+                        .models
+                        .iter_mut()
+                        .find(|row| row.labels.contains("chat"))
+                        .unwrap()
+                        .checkpoints
+                        .insert("projector".into(), "replacement".into());
+                }
+                "blocked" => {
+                    let chat = newer
+                        .models
+                        .iter()
+                        .find(|row| row.labels.contains("chat"))
+                        .unwrap();
+                    newer
+                        .diagnostics
+                        .blocked_acquisitions
+                        .insert(chat.id.clone());
+                }
+                _ => {}
+            }
+            let replaced = matches!(change, "replacement" | "blocked");
+            view.publish_catalog(newer, cx);
+            view.finish_demand(
+                Inventory {
+                    catalog,
+                    changed: false,
+                    issues: vec![],
+                },
+                None,
+                cx,
+            );
+            view.chat_panel
+                .update(cx, |panel, cx| panel.assert_startup_dispatch(!replaced, cx));
+        });
+        assert!(server.pulls().is_empty());
     }
 }

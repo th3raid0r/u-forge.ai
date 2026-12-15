@@ -713,6 +713,44 @@ fn portable_mixed_exact_and_dormant_edits(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn idle_settings_keep_downloads_visible_without_polling(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    profile(&path);
+    let server = loom_server();
+    server.respond("/v1/models", Some(models()));
+    let (_app, settings, cx) = open_portable(cx, server.management_connection(), &path);
+    let artifact = "artifact-Chat-gemma-4-E4B-it-gemma-4-E4B-it-Loom";
+    expose(cx, artifact);
+    let reads = server.request_count("/v1/models?show_all=true");
+    // Age the rendered observation, not the connection generation. Moving
+    // the app's start stamp before launch would simulate a different session.
+    settings.update(cx, |view, cx| {
+        view.chooser
+            .catalog
+            .as_mut()
+            .unwrap()
+            .topology_observation
+            .expire_for_test();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds(artifact).is_some(),
+        "idle time hid the download"
+    );
+    assert_eq!(server.request_count("/v1/models?show_all=true"), reads);
+    // Expiry shouldn't hide files or authorize a pull of a changed target.
+    press(cx, artifact);
+    let mut swapped = models();
+    swapped["data"][1]["checkpoint"] = json!("replacement");
+    server.respond("/v1/models", Some(swapped));
+    press(cx, artifact);
+    assert!(server.pulls().is_empty());
+    assert!(server.request_count("/v1/models?show_all=true") > reads);
+}
+
+#[gpui::test]
 fn portable_cache_rechecks_artifact_without_editing_a_legacy_draft(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("u-forge.toml");
