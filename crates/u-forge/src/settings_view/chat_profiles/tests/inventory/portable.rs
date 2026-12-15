@@ -65,48 +65,42 @@ fn portable_inventory_keeps_columns_aligned_and_file_actions_separate(cx: &mut T
             cx.debug_bounds(id)
                 .unwrap_or_else(|| panic!("missing {id}"))
         };
-        let short = bounds("favorite-Chat-registration:A");
+        let short = bounds("base-Chat-registration:A");
         let cached = bounds("artifact-Chat-registration:A-A");
-        for (model, lineup) in [
-            (
-                "model-cell-Chat-gemma-4-E4B-it",
-                "favorite-Chat-gemma-4-E4B-it",
-            ),
-            (
-                "model-cell-Chat-registration:A",
-                "favorite-Chat-registration:A",
-            ),
+        for (model, pin) in [
+            ("model-cell-Chat-gemma-4-E4B-it", "base-Chat-gemma-4-E4B-it"),
+            ("model-cell-Chat-registration:A", "base-Chat-registration:A"),
             (
                 concat!("model-cell-Chat-registration:", long!()),
-                concat!("favorite-Chat-registration:", long!()),
+                concat!("base-Chat-registration:", long!()),
             ),
         ] {
             let model = bounds(model);
-            let lineup = bounds(lineup);
+            let pin = bounds(pin);
             assert!(
                 model.left() >= list.left() && model.size.width > px(90.),
                 "{model:?} in {list:?}"
             );
-            assert!(model.right() <= lineup.left() && lineup.right() <= cached.left());
-            assert_eq!(lineup.left(), short.left());
-            assert!((lineup.center().y - model.center().y).abs() < px(1.));
+            assert!(model.right() <= pin.left() && pin.right() <= cached.left());
+            assert_eq!(pin.left(), short.left());
+            assert!((pin.center().y - model.center().y).abs() < px(1.));
         }
         let gguf = bounds("artifact-Chat-gemma-4-E4B-it-Gemma-4-E4B-it-GGUF");
         let loom = bounds("artifact-Chat-gemma-4-E4B-it-gemma-4-E4B-it-Loom");
         assert!(gguf.bottom() <= loom.top() || loom.bottom() <= gguf.top());
-        let lineup = bounds("favorite-Chat-gemma-4-E4B-it");
-        let radio = bounds("base-Chat-gemma-4-E4B-it");
+        let pin = bounds("base-Chat-gemma-4-E4B-it");
+        let checkbox = bounds("favorite-Chat-gemma-4-E4B-it");
         assert!(
-            radio.right() <= lineup.left()
-                && radio.top() < lineup.bottom()
-                && radio.bottom() > lineup.top()
+            checkbox.right() <= pin.left()
+                && checkbox.top() < pin.bottom()
+                && checkbox.bottom() > pin.top()
         );
         let (primary, other) = match planned.as_str() {
             GGUF => (gguf, loom),
             "gemma-4-E4B-it-Loom" => (loom, gguf),
             unexpected => panic!("unexpected fixture plan {unexpected}"),
         };
-        assert!((primary.center().y - lineup.center().y).abs() < px(1.));
+        assert!((primary.center().y - pin.center().y).abs() < px(1.));
         assert!(other.top() >= primary.bottom());
         for file in [
             gguf,
@@ -141,12 +135,12 @@ fn portable_keyboard_selects_without_cache_and_draws_accessibility_tree(cx: &mut
     let server = cpu_gpu_server();
     server.respond("/v1/models", Some(models()));
     let (_app, settings, cx) = open_portable(cx, server.management_connection(), &path);
-    expose(cx, "base-Chat-gemma-4-E4B-it");
+    expose(cx, "favorite-Chat-gemma-4-E4B-it");
     let focused = |cx: &mut VisualTestContext| {
         cx.update(|w, _| {
-            gpui::base::test_support::snapshots(w)
-                .iter()
-                .any(|el| el.label() == Some("Chat: gemma-4-E4B-it") && el.focused() == Some(true))
+            gpui::base::test_support::snapshots(w).iter().any(|el| {
+                el.label() == Some("Assistant lineup: gemma-4-E4B-it") && el.focused() == Some(true)
+            })
         })
     };
     for _ in 0..100 {
@@ -171,8 +165,8 @@ fn portable_keyboard_selects_without_cache_and_draws_accessibility_tree(cx: &mut
     cx.simulate_event(gpui::KeyUpEvent { keystroke });
     cx.run_until_parked();
     settings.read_with(cx, |s, _| {
-        assert_eq!(s.draft.chat.logical_model.as_ref().unwrap().as_str(), BASE);
-        assert!(s.draft.logical_lineup.is_empty());
+        assert!(s.draft.chat.logical_model.is_none());
+        assert_eq!(s.draft.logical_lineup[0].as_str(), BASE);
     });
     cx.simulate_accessibility_activation();
     cx.update(|w, cx| w.draw(cx).clear(cx));
@@ -181,13 +175,15 @@ fn portable_keyboard_selects_without_cache_and_draws_accessibility_tree(cx: &mut
         let selected = nodes
             .iter()
             .filter(|el| {
-                el.role() == Some(gpui::Role::RadioButton)
-                    && el.label().is_some_and(|label| label.starts_with("Chat: "))
+                el.role() == Some(gpui::Role::CheckBox)
+                    && el
+                        .label()
+                        .is_some_and(|label| label.starts_with("Assistant lineup: "))
                     && el.checked() == Some(true)
             })
             .map(|el| el.label().unwrap())
             .collect::<Vec<_>>();
-        assert_eq!(selected, ["Chat: gemma-4-E4B-it"]);
+        assert_eq!(selected, ["Assistant lineup: gemma-4-E4B-it"]);
     });
     assert!(server.pulls().is_empty());
     assert_eq!(server.request_count("/v1/install"), 0);
@@ -212,12 +208,12 @@ fn portable_picker_lineup_refresh_discard_and_restart(cx: &mut TestAppContext) {
         let labels = cx.update(|window, _| {
             gpui::base::test_support::snapshots(window)
                 .into_iter()
-                .filter(|node| node.label() == Some("Chat: gemma-4-E4B-it"))
+                .filter(|node| node.label() == Some("Assistant lineup: gemma-4-E4B-it"))
                 .collect::<Vec<_>>()
         });
         assert_eq!(labels.len(), 1);
-        assert_eq!(labels[0].role(), Some(gpui::Role::RadioButton));
-        assert_eq!(labels[0].checked(), Some(true));
+        assert_eq!(labels[0].role(), Some(gpui::Role::CheckBox));
+        assert_eq!(labels[0].checked(), Some(false));
         press(cx, "favorite-Chat-registration:A");
         press(cx, "favorite-Chat-gemma-4-E4B-it");
         press(cx, "favorite-Up-1");

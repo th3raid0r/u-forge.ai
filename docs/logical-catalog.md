@@ -20,8 +20,11 @@ preference. Reproject after discovery rather than retaining a candidate index.
 
 ## Settings inventory contract
 
-Each logical model has one selection control and, for chat, one Auto lineup
-control. Neither action downloads weights. Keep their columns independent of
+Chat checkboxes edit the ordered Assistant lineup. They never set or clear a
+pin. **Set default** pins one logical model independently of membership; **Use
+Auto** releases that logical pin without removing favorites or legacy constraints.
+Embedding and reranking each use single-choice controls. None of these clicks
+download weights. Keep the columns independent of
 name length and artifact count. Show download state in a separate column;
 when a model has multiple implementations, list the exact registration beside
 each file action. A downloaded registration is not a promise that the active
