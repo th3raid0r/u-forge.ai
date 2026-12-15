@@ -419,6 +419,9 @@ impl LemonadeProvider {
         const UNAVAILABLE: InferenceError = InferenceError::CapabilityUnavailable {
             capability: "independent resident embedding companion",
         };
+        if self.client.connection().placement.is_none() {
+            return Err(UNAVAILABLE);
+        }
         if selected.recipe == "llamacpp"
             && !matches!(
                 selected.backend.as_deref(),
@@ -439,7 +442,7 @@ impl LemonadeProvider {
         let connection = self.client.connection().clone();
         connection
             .serving_admission()
-            .run_embedding_sequence(EmbeddingOrigin::AdHoc, cancellation, move |session| {
+            .run_embedding_sequence(EmbeddingOrigin::Bulk, cancellation, move |session| {
                 Box::pin(async move {
                     let first = session
                         .prepare(async { Ok(primary.resident_claim().await) })

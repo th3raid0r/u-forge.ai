@@ -1,4 +1,4 @@
-//! Bounded ingress for ordinary Lemonade. A producer may hand off one batch,
+//! Bounded ingress for ordinary Lemonade. A producer may hand off one bulk window,
 //! one ad-hoc request and one search stage (including rerank) process-wide.
 //! These are demand bounds, not execution slots. In particular search never
 //! waits on a local worker before the serving owner's queue deadline starts.
@@ -28,6 +28,7 @@ const MAX_DOCUMENT_BYTES: usize = 2 * 1024 * 1024;
 pub(super) struct RetrievalRoutes {
     pub(super) search_admission: crate::config::SearchAdmission,
     pub(super) embedding: Option<Route<LemonadeProvider>>,
+    pub(super) companion: Option<Arc<crate::lemonade::SelectedModel>>,
     pub(super) rerank: Option<Route<LemonadeRerankProvider>>,
 }
 
@@ -90,6 +91,42 @@ fn unavailable<T>(
 }
 
 impl Route<LemonadeProvider> {
+    /// At most one cold activation attempt per producer, only when there
+    /// really is a second batch. Recheck both live claims on subsequent
+    /// windows; the owner still revalidates every physical attempt.
+    pub(super) async fn companion(
+        &self,
+        candidate: Option<&crate::lemonade::SelectedModel>,
+        cached: &mut Option<Self>,
+        cancellation: &super::CancellationToken,
+    ) -> Option<Self> {
+        if let Some(route) = cached {
+            let (first, second) = tokio::join!(
+                self.provider.resident_claim(),
+                route.provider.resident_claim()
+            );
+            return (!first.conflicts_with(&second)).then(|| route.clone());
+        }
+        let selected = candidate?;
+        match self
+            .provider
+            .activate_companion(selected, cancellation)
+            .await
+        {
+            Ok(provider) => {
+                *cached = Some(Self {
+                    executor: self.executor.clone(),
+                    provider: Arc::new(provider),
+                });
+                cached.clone()
+            }
+            Err(error) => {
+                tracing::debug!(%error, "No independent embedding companion; staying serial");
+                None
+            }
+        }
+    }
+
     pub(super) fn submit(&self, job: EmbedJob) {
         let provider = self.provider.clone();
         match job {

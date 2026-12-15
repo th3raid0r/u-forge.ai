@@ -40,11 +40,9 @@ impl crate::config::BackgroundIndexing {
 // lanes and reranking. Contention degrades without building a predispatch queue.
 pub(super) static ADMITTED_SEARCH_DEMAND: Semaphore = Semaphore::const_new(1);
 
-// Lemonade exposes only a server-exclusive fabric claim; neither recipe slots
-// nor endpoint aliases prove independent capacity. Until routing can prove
-// disjoint compatible pools, all bulk producers share a single submission slot,
-// across standard/HQ queues and rebuilds. Unknown adapters get the same bound.
-// This does not govern interactive jobs or establish backend quiescence.
+// One producer window across standard/HQ and rebuilds, retained by every
+// submitted job through retries. Only a proven companion can widen it to two.
+// Physical admission and transport settlement remain the serving owner's job.
 static BULK_EMBEDDING_DEMAND: Semaphore = Semaphore::const_new(1);
 
 async fn acquire_bulk_embedding_demand(
@@ -312,33 +310,74 @@ impl InferenceQueue {
         let _mode = self.begin_bulk_publication()?;
         let mut vectors = Vec::with_capacity(texts.size_hint().0);
         let mut texts = texts.peekable();
+        let size = self.indexing.batch_size();
+        let primary = self.retrieval.embedding.as_ref();
+        let mut candidate = self.retrieval.companion.as_deref();
+        let mut cached = None;
         while texts.peek().is_some() {
-            let demand =
-                acquire_bulk_embedding_demand(&self.embed_dispatcher, &cancellation).await?;
+            let demand = Arc::new(
+                acquire_bulk_embedding_demand(&self.embed_dispatcher, &cancellation).await?,
+            );
             cancellation.admit_bulk_batch()?;
-            let texts = texts.by_ref().take(self.indexing.batch_size()).collect();
-            let batch = submit_one_shot(
-                self.has_embedding(),
-                "embedding",
-                cancellation.clone(),
-                Arc::clone(&self.metrics),
-                |context, response| EmbedJob::Batch {
-                    context: context.with_bulk_embedding_demand(demand),
-                    texts,
-                    response,
-                },
-                |job| {
-                    if let Some(route) = &self.retrieval.embedding {
-                        route.submit(job);
-                    } else {
-                        self.embed_dispatcher.submit(job);
-                    }
-                },
-            )
-            .await?;
-            vectors.extend(batch);
+            let first = texts.by_ref().take(size).collect();
+            let companion = if let Some(route) = primary
+                && texts.peek().is_some()
+                && (candidate.is_some() || cached.is_some())
+            {
+                tokio::select! {
+                    biased;
+                    _ = cancellation.cancelled() => return Err(cancellation.error()),
+                    route = route.companion(candidate.take(), &mut cached, &cancellation) => route,
+                }
+            } else {
+                None
+            };
+            cancellation.admit_bulk_batch()?;
+            let submit =
+                |texts, route: Option<&super::retrieval::Route<crate::LemonadeProvider>>, token| {
+                    submit_one_shot(
+                        self.has_embedding(),
+                        "embedding",
+                        token,
+                        Arc::clone(&self.metrics),
+                        |context, response| EmbedJob::Batch {
+                            context: context.with_bulk_embedding_demand(demand.clone()),
+                            texts,
+                            response,
+                        },
+                        |job| match route {
+                            Some(route) => route.submit(job),
+                            None => self.embed_dispatcher.submit(job),
+                        },
+                    )
+                };
+            if let Some(other) = companion {
+                // Cancelling a failed pair must not cancel the parent (e.g.
+                // optional HQ work). Physical requests which have crossed the
+                // wire still drain under the serving owner's retained guards.
+                let pair = CancellationToken::new();
+                let left = submit(first, primary, pair.clone());
+                let right = submit(
+                    texts.by_ref().take(size).collect(),
+                    Some(&other),
+                    pair.clone(),
+                );
+                let result = tokio::select! {
+                    biased;
+                    _ = cancellation.cancelled() => Err(cancellation.error()),
+                    result = async { tokio::try_join!(left, right) } => result,
+                };
+                if result.is_err() {
+                    pair.cancel();
+                }
+                let (left, right) = result?;
+                vectors.extend(left);
+                vectors.extend(right);
+            } else {
+                vectors.extend(submit(first, primary, cancellation.clone()).await?);
+            }
         }
-        cancellation.check_cancelled()?;
+        cancellation.admit_bulk_batch()?;
         Ok(vectors)
     }
 
