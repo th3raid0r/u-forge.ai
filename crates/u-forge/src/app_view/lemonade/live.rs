@@ -31,6 +31,7 @@ impl AppView {
         self.demand_token.supersede();
         self.demand_token = CancellationToken::new();
         self.profile_revision = self.profile_revision.wrapping_add(1);
+        self.profile_review = Some(self.chat_catalog().cloned().unwrap_or_default());
         if self.profile_pending {
             return;
         }
@@ -88,7 +89,8 @@ impl AppView {
             return;
         };
         let revision = self.profile_revision;
-        let demand = self.demand(connection.clone());
+        let mut demand = self.demand(connection.clone());
+        demand.reviewed = self.profile_review.clone();
         let requested = self.live_config();
         let runtime = self.state.tokio_rt.clone();
         let graph = self.state.graph.clone();
@@ -176,6 +178,7 @@ impl AppView {
 
     fn commit_live_config(&mut self, cx: &mut Context<Self>) {
         self.profile_pending = false;
+        self.profile_review = None;
         let config = self.live_config();
         self.state.apply_inference_config(config);
         self.search_panel.update(cx, |panel, cx| {

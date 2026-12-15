@@ -204,6 +204,8 @@ pub struct AppView {
     active_routes: Option<lemonade::Routes>,
     pending_sweep: Option<bool>,
     profile_pending: bool,
+    // Snapshot at durable Save, before an in-flight turn can delay management.
+    profile_review: Option<LemonadeServerCatalog>,
     cpu_launch: Option<cpu_routing::CpuLaunch>,
     cpu_chat: Option<Arc<u_forge_core::lemonade::cpu_chat::CpuChat>>,
     cpu_status: String,
@@ -1383,6 +1385,7 @@ impl AppView {
             active_routes: None,
             pending_sweep: None,
             profile_pending: false,
+            profile_review: None,
             lemonade_init_started: std::time::Instant::now(),
             cpu_launch: None,
             cpu_chat: None,

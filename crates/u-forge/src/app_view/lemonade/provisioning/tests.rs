@@ -364,6 +364,7 @@ impl Fixture {
     }
     fn demand(&self) -> Demand {
         Demand {
+            reviewed: None,
             connection: self.connection.clone(),
             events: tokio::sync::broadcast::channel(16).0,
             lock: self.lock.clone(),
@@ -1331,6 +1332,52 @@ async fn prefer_ready_matches_cold_picker_and_managed_demand_without_install_or_
     assert_eq!(
         prepare_lemonade_chat(f.connection.clone(), &acquired.catalog, &config)
             .provider
+            .unwrap()
+            .model,
+        CPU_CHAT
+    );
+}
+
+#[tokio::test]
+async fn portable_management_rejects_unreviewed_named_artifact_before_pull() {
+    let f = Fixture::new(LemonadeOwnership::Embedded).await;
+    {
+        let mut state = f.state.lock();
+        state.backend = "installed";
+        state.gguf = Some(GgufSetup {
+            bge_cached: true,
+            vulkan: None,
+        });
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = chat_only_config(dir.path());
+    config.chat.gpu.model = None;
+    config.chat.preferred_device = u_forge_core::ChatDevice::Auto;
+    let mut reviewed = SetupSession::discover(&f.connection).await.unwrap();
+    config.chat.logical_model = Some(
+        reviewed
+            .logical_id_for(Capability::TextGeneration, CPU_CHAT)
+            .unwrap(),
+    );
+    let mut confirmed = f.demand();
+    confirmed.reviewed = Some(reviewed.clone());
+    reviewed
+        .models
+        .iter_mut()
+        .find(|m| m.id == CPU_CHAT)
+        .unwrap()
+        .checkpoints
+        .insert("projector".into(), "different".into());
+    let mut stale = f.demand();
+    stale.reviewed = Some(reviewed);
+    let refused = stale.reconcile(&config).await.unwrap();
+    assert!(!refused.issues.is_empty() && f.paths().is_empty());
+    let ready = confirmed.reconcile(&config).await.unwrap();
+    assert!(ready.changed, "{:?}", ready.issues);
+    assert_eq!(f.paths(), ["/v1/pull"]);
+    assert_eq!(
+        prepare_lemonade_chat(f.connection.clone(), &ready.catalog, &config)
+            .profile
             .unwrap()
             .model,
         CPU_CHAT

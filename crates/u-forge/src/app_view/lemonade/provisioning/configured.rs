@@ -16,6 +16,7 @@ pub(in crate::app_view::lemonade) struct Inventory {
 
 #[derive(Clone)]
 pub(in crate::app_view::lemonade) struct Demand {
+    pub reviewed: Option<LemonadeServerCatalog>,
     pub connection: Arc<LemonadeConnection>,
     pub events: tokio::sync::broadcast::Sender<ManagementProgressEvent>,
     pub lock: Arc<tokio::sync::Mutex<()>>,
@@ -43,6 +44,7 @@ impl Demand {
         let mut session =
             SetupSession::start(self.connection, self.events, self.lock, false).await?;
         session.cancellation = Some(self.cancellation);
+        let reviewed = self.reviewed.unwrap_or_else(|| session.catalog.clone());
         let mut changed = false;
         let mut issues = Vec::new();
         let roles = SetupRoles::from_config(config, LemonadeOwnership::Embedded);
@@ -103,7 +105,9 @@ impl Demand {
                 {
                     registrations.push(row.clone());
                 }
-                session.exact_component(config, lane, &selection).await
+                session
+                    .exact_component(config, lane, &selection, &reviewed)
+                    .await
             } else if roles.includes(role, config.embedding.high_quality_embedding) {
                 session.configured_component(&component, config).await
             } else {
@@ -118,7 +122,7 @@ impl Demand {
             }
         }
         session.check_current()?;
-        match session.configured_chat(config).await {
+        match session.configured_chat(config, &reviewed).await {
             Ok(updated) => changed |= updated,
             Err(reason) => issues.push(format!("Chat: {reason}")),
         }
@@ -144,7 +148,11 @@ impl Demand {
 }
 
 impl SetupSession {
-    async fn configured_chat(&mut self, config: &AppConfig) -> Result<bool> {
+    async fn configured_chat(
+        &mut self,
+        config: &AppConfig,
+        reviewed: &LemonadeServerCatalog,
+    ) -> Result<bool> {
         // Ready only still predicts a serving choice. Never enter the
         // management path for it, even if inventory changes during a job.
         if config.workload.auto_chat.effective(&config.chat) == AutoChat::ReadyOnly {
@@ -161,6 +169,21 @@ impl SetupSession {
         let target = SetupChatTarget::capture(&self.catalog, &profile.model)?;
         let backend = self.choose_backend(&target.recipe, &[profile.backend().to_owned()])?;
         let installing = backend.needs_install();
+        if installing
+            || self
+                .catalog
+                .models
+                .iter()
+                .any(|m| m.id == target.id && !m.downloaded)
+        {
+            ensure!(
+                reviewed.base_url == self.catalog.base_url
+                    && ChatProfiles::acquisition_target(reviewed, config).as_ref()
+                        == Some(&profile)
+                    && SetupChatTarget::capture(reviewed, &target.id)? == target,
+                "Chat download or engine changed. Review Backend Settings before acquisition."
+            );
+        }
         let installed = self.install_choice(backend, false).await?;
         if installing && config.chat.unpinned_auto() {
             // Installing (or joining an install) can make a downloaded
@@ -197,6 +220,7 @@ impl SetupSession {
         config: &AppConfig,
         lane: Option<EmbeddingTarget>,
         selection: &ExactSelection,
+        reviewed: &LemonadeServerCatalog,
     ) -> Result<bool> {
         let (_, backend) =
             configured_registration(&self.catalog, config, lane).ok_or_else(|| {
@@ -210,6 +234,17 @@ impl SetupSession {
             .find(|m| &m.id == id)
             .cloned()
             .ok_or_else(|| anyhow!("Unknown registration"))?;
+        if !expected.downloaded || backend.needs_install() {
+            ensure!(
+                reviewed.base_url == self.catalog.base_url
+                    && configured_registration(reviewed, config, lane).is_some_and(
+                        |(choice, old)| &choice == selection && old.backend == backend.backend
+                    )
+                    && SetupChatTarget::capture(reviewed, id)?
+                        == SetupChatTarget::capture(&self.catalog, id)?,
+                "Selected retrieval artifact or backend changed. Recheck inventory."
+            );
+        }
         let installed = self.install_choice(backend.clone(), false).await?;
         let verify = |session: &Self| -> Result<bool> {
             session.check_current()?;

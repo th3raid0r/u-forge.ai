@@ -1204,6 +1204,7 @@ impl AppView {
 
     fn demand(&self, connection: Arc<LemonadeConnection>) -> Demand {
         Demand {
+            reviewed: Some(self.chat_catalog().cloned().unwrap_or_default()),
             connection,
             events: self.state.management_events.clone(),
             lock: self.state.management_lock.clone(),
