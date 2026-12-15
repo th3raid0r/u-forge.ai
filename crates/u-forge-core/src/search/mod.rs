@@ -413,9 +413,10 @@ pub async fn search_hybrid_response(
     .await
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SearchCaller {
     User,
+    UserHighQuality,
     Unbound,
 }
 

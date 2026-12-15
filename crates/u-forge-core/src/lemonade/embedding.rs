@@ -432,8 +432,18 @@ impl LemonadeProvider {
         cancellation: &CancellationToken,
     ) -> InferenceResult<Vec<Vec<f32>>> {
         let mut provider = self.clone();
+        let shape = match (origin, texts.as_slice(), &provider.profile) {
+            #[cfg(target_os = "linux")]
+            _ if provider.identity.is_some() => None,
+            (EmbeddingOrigin::Search(_), [query], Some(profile)) => profile.search_shape(
+                crate::queue::admission::SearchStage::Semantic,
+                query.len(),
+                &[],
+            ),
+            _ => None,
+        };
         let ((data, registration), texts, expected) = serving
-            .run_embedding_sequence(origin, cancellation, move |session| {
+            .run_retrieval_sequence(origin, shape, cancellation, move |session| {
                 Box::pin(async move {
                     let expected = provider.activate_profile(session).await?;
                     let response = provider

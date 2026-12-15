@@ -61,11 +61,24 @@ enum Work {
     Search(SearchAdmission),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SearchPolicy {
+    pub wait: SearchAdmission,
+    pub caller: crate::search::SearchCaller,
+}
+
+impl SearchPolicy {
+    pub(crate) const UNBOUND: Self = Self {
+        wait: SearchAdmission::Bounded,
+        caller: crate::search::SearchCaller::Unbound,
+    };
+}
+
 /// The typed embedding producer determines policy before a worker sees inputs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EmbeddingOrigin {
     AdHoc,
-    Search(SearchAdmission),
+    Search(SearchPolicy),
     Bulk,
 }
 
@@ -560,7 +573,7 @@ impl FabricAdmission {
     ) -> InferenceResult<ExclusiveAttempt> {
         let work = match origin {
             EmbeddingOrigin::AdHoc => Work::Exclusive,
-            EmbeddingOrigin::Search(policy) => Work::Search(policy),
+            EmbeddingOrigin::Search(policy) => Work::Search(policy.wait),
             EmbeddingOrigin::Bulk => Work::BulkEmbedding,
         };
         self.acquire(Claims::Lemonade(claim), work, cancellation, None)

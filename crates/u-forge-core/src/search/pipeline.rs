@@ -389,7 +389,16 @@ async fn retrieve_semantic(
     // identity and cancellation still gate even enqueueing the query.
     retrieve_semantic_with(request, semantic_lane, space, async {
         queue
-            .submit_search_embedding(request.query, request.cancellation.clone(), request.caller)
+            .submit_search_embedding(
+                request.query,
+                request.cancellation.clone(),
+                match (request.caller, semantic_lane) {
+                    (SearchCaller::User, SemanticLane::HighQuality) => {
+                        SearchCaller::UserHighQuality
+                    }
+                    (caller, _) => caller,
+                },
+            )
             .await
     })
     .await

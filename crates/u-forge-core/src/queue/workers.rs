@@ -511,7 +511,7 @@ pub(super) fn spawn_admitted_search(
             |cancellation| {
                 worker.single(
                     &query,
-                    EmbeddingOrigin::Search(crate::config::SearchAdmission::Bounded),
+                    EmbeddingOrigin::Search(super::admission::SearchPolicy::UNBOUND),
                     cancellation,
                 )
             },

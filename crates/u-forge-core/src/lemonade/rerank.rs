@@ -162,7 +162,7 @@ impl LemonadeRerankProvider {
                 documents,
                 top_n,
                 &CancellationToken::new(),
-                crate::config::SearchAdmission::Bounded,
+                crate::queue::admission::SearchPolicy::UNBOUND,
             )
             .await?)
     }
@@ -173,7 +173,7 @@ impl LemonadeRerankProvider {
         documents: Vec<String>,
         top_n: Option<usize>,
         cancellation: &CancellationToken,
-        policy: crate::config::SearchAdmission,
+        policy: crate::queue::admission::SearchPolicy,
     ) -> InferenceResult<Vec<RerankDocument>> {
         let mut body = serde_json::json!({
             "model":     self.model,
@@ -207,14 +207,20 @@ impl LemonadeRerankProvider {
         }
 
         let mut provider = self.clone();
-        // Reuse non-overlapping search admission. Never
-        // wait indefinitely on a reservation retained by an awaiting tool.
+        let shape = provider.profile.as_ref().and_then(|profile| {
+            profile.search_shape(
+                crate::queue::admission::SearchStage::Rerank,
+                query.len(),
+                &documents,
+            )
+        });
         let response: InferenceResult<RerankResponse> = self
             .client
             .connection()
             .serving_admission()
-            .run_embedding_sequence(
+            .run_retrieval_sequence(
                 EmbeddingOrigin::Search(policy),
+                shape,
                 cancellation,
                 move |session| {
                     Box::pin(async move {

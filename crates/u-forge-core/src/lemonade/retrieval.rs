@@ -112,6 +112,28 @@ impl SelectedModel {
 }
 
 impl RetrievalProfile {
+    /// Only an explicitly selected, revalidatable registration can be warm.
+    /// No-load, alias-inferred and attested-reload paths remain exclusive.
+    pub(super) fn search_shape(
+        &self,
+        stage: crate::queue::admission::SearchStage,
+        query_bytes: usize,
+        documents: &[String],
+    ) -> Option<crate::queue::admission::SearchShape> {
+        (matches!(self.origin, Origin::Selected)
+            && !self.high_quality
+            && self.key.device.is_some()
+            && self.key.load_options.ctx_size.is_some()
+            && self.key.checkpoint.is_some())
+        .then(|| crate::queue::admission::SearchShape {
+            stage,
+            profile: self.key.clone(),
+            query_bytes,
+            documents: documents.len(),
+            document_bytes: documents.iter().map(String::len).sum(),
+        })
+    }
+
     pub(super) fn selected(selected: &SelectedModel, mut options: ModelLoadOptions) -> Self {
         let space = selected.registered_space();
         if space.is_some() {
@@ -270,6 +292,12 @@ impl RetrievalProfile {
                     .await?
             }
         };
+        if session.warm_only()
+            && (target.names.public != model
+                || !live.as_ref().is_some_and(|health| health.status == "ok"))
+        {
+            return Err(InferenceError::FabricBusy);
+        }
         let reply = target.names.wire;
         if let Origin::Direct { wire } = &self.origin
             && *wire != reply
@@ -308,6 +336,14 @@ impl RetrievalProfile {
         {
             tracing::debug!(model, "Reusing live retrieval profile");
             return Ok(reply);
+        }
+        if session.warm_only() {
+            tracing::debug!(
+                model,
+                fallback = true,
+                "Cold retrieval cannot overlap a stream"
+            );
+            return Err(InferenceError::FabricBusy);
         }
         let body = LoadRequest::for_recipe(model, &key.recipe, &key.load_options);
         exchange(session, "load", TimeoutClass::ModelActivation, async {
@@ -430,10 +466,13 @@ pub(super) async fn exchange<T: Send, U>(
         .exchange(|_| async move {
             let started = Instant::now();
             let response = request.await;
+            let elapsed = started.elapsed().as_micros() as u64;
+            let activation = matches!(class, TimeoutClass::ModelActivation);
             tracing::debug!(
                 operation,
                 success = response.is_ok(),
-                service_us = started.elapsed().as_micros() as u64,
+                activation_us = if activation { elapsed } else { 0 },
+                service_us = if activation { 0 } else { elapsed },
                 "Lemonade retrieval exchange"
             );
             match response {

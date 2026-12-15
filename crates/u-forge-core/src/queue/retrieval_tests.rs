@@ -555,7 +555,7 @@ async fn retained_claim_degrades_both_search_callers_once_without_losing_fts() {
         }
         let after = queue.stats().counters;
         match caller {
-            User => {
+            User | crate::search::SearchCaller::UserHighQuality => {
                 assert_eq!(start.elapsed(), Duration::ZERO);
                 assert_eq!(after.unavailable, before.unavailable + 1);
             }
@@ -1754,7 +1754,7 @@ async fn refused_automatic_load_on_model_routes_never_runs_bulk_fallback_or_fenc
         vec!["doc".into()],
         None,
         &token,
-        crate::config::SearchAdmission::Bounded,
+        super::admission::SearchPolicy::UNBOUND,
     ));
     assert!(futures::poll!(&mut rerank).is_pending());
     missing("POST /v1/rerank", "user.rank").await;
