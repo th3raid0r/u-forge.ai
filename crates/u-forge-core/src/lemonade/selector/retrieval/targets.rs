@@ -110,6 +110,14 @@ pub fn automatic_backend(
     row: &crate::lemonade::CatalogModel,
 ) -> Option<SetupBackendChoice> {
     let classes = match capability {
+        Capability::Embedding
+            if config
+                .models
+                .high_quality_embedding_models
+                .contains(&row.id) =>
+        {
+            return None;
+        }
         Capability::Embedding => configured_embedding_eligibility(
             config,
             EmbeddingTarget::Standard,
