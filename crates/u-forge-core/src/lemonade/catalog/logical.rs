@@ -3,8 +3,9 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use super::{CatalogModel, LemonadeServerCatalog};
+use super::{CatalogModel, InstalledBackend, LemonadeServerCatalog};
 use crate::lemonade::Capability;
+use crate::lemonade::topology::TargetEligibility;
 
 /// Persist this string independently of the display label and exact route constraints.
 /// Unknown saved IDs can be retained even when discovery returns no match.
@@ -42,6 +43,26 @@ pub struct LogicalCandidate<'a> {
     /// Original server row. Only `model.id` is the wire registration.
     pub model: &'a CatalogModel,
     pub evidence: IdentityEvidence,
+    pub capability: Capability,
+    catalog: &'a LemonadeServerCatalog,
+}
+
+impl<'a> LogicalCandidate<'a> {
+    /// Alternative loads of this registration, not distinct workers.
+    pub fn backends(&self) -> impl Iterator<Item = &'a InstalledBackend> {
+        self.catalog
+            .backends
+            .iter()
+            .filter(|backend| backend.recipe == self.model.recipe)
+    }
+
+    /// Delegate device requirements, availability and placement to the same
+    /// topology view as execution. No backend is chosen by the projection.
+    pub fn assess(&self, backend: &'a str) -> TargetEligibility<'a> {
+        self.catalog
+            .topology()
+            .assess(&self.model.id, self.capability, backend)
+    }
 }
 
 // Pinned Lemonade server_models.json. Never infer equivalence by splitting a
@@ -56,6 +77,20 @@ struct Equivalent {
 const QWEN: &str = "Qwen4-35B-A3B";
 const GEMMA: &str = "gemma-4-E4B-it";
 const QWEN_GGUF: &str = "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL";
+const EMBEDDING: &[Equivalent] = &[
+    Equivalent {
+        logical: "embeddinggemma-300M",
+        recipe: "flm",
+        registration: "embed-gemma-300m-FLM",
+        checkpoint: "embed-gemma:300m",
+    },
+    Equivalent {
+        logical: "embeddinggemma-300M",
+        recipe: "llamacpp",
+        registration: "ggml-org/embeddinggemma-300M-GGUF",
+        checkpoint: "ggml-org/embeddinggemma-300M-GGUF:Q8_0",
+    },
+];
 const CHAT: &[Equivalent] = &[
     Equivalent {
         logical: QWEN,
@@ -76,6 +111,24 @@ const CHAT: &[Equivalent] = &[
         checkpoint: "loom-fun/Qwen-Qwen4-35B-A3B-loom",
     },
     Equivalent {
+        logical: QWEN,
+        recipe: "loom",
+        registration: "Qwen4-35B-A3B-UD-Q4_K_XL-Loom",
+        checkpoint: "loom-fun/Qwen4-35B-A3B-UD-Q4_K_XL-loom",
+    },
+    Equivalent {
+        logical: QWEN,
+        recipe: "loom",
+        registration: "Qwen4-35B-A3B-UD-Q6_K_XL-Loom",
+        checkpoint: "loom-fun/Qwen4-35B-A3B-UD-Q6_K_XL-loom",
+    },
+    Equivalent {
+        logical: QWEN,
+        recipe: "loom",
+        registration: "Qwen4-35B-A3B-UD-Q8_K_XL-Loom",
+        checkpoint: "loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom",
+    },
+    Equivalent {
         logical: GEMMA,
         recipe: "loom",
         registration: "gemma-4-E4B-it-Loom",
@@ -93,7 +146,20 @@ fn identity(
     model: &CatalogModel,
     capability: Capability,
 ) -> (LogicalModelId, &str, IdentityEvidence) {
+    let main = model.checkpoints.get("main").map(String::as_str);
+    let checkpoint = if model.checkpoint.is_empty() {
+        main.unwrap_or_default()
+    } else {
+        &model.checkpoint
+    };
+    let conflicting = main.is_some_and(|value| value != checkpoint)
+        || model
+            .source
+            .as_deref()
+            .is_some_and(|s| !matches!(s, "huggingface" | "modelscope"));
     let equivalents = match capability {
+        _ if conflicting => &[],
+        Capability::Embedding => EMBEDDING,
         Capability::TextGeneration => CHAT,
         _ => &[],
     };
@@ -101,9 +167,12 @@ fn identity(
         .iter()
         .filter(|entry| entry.recipe == model.recipe)
     {
-        let evidence = if model.checkpoint == entry.checkpoint {
+        let evidence = if checkpoint == entry.checkpoint {
             IdentityEvidence::KnownCheckpoint
-        } else if model.checkpoint.is_empty() && model.id == entry.registration {
+        } else if checkpoint.is_empty()
+            && capability == Capability::TextGeneration
+            && model.id == entry.registration
+        {
             IdentityEvidence::KnownRegistration
         } else {
             continue;
@@ -136,6 +205,10 @@ impl LemonadeServerCatalog {
             if model.id.is_empty()
                 || duplicates.contains(&model.id)
                 || self.diagnostics.blocked_acquisitions.contains(&model.id)
+                || model.recipe.starts_with("collection.")
+                || ["router", "collection", "classifier", "cloud"]
+                    .iter()
+                    .any(|label| model.labels.contains(*label))
                 || matches!(
                     model.recipe.as_str(),
                     "router" | "omni" | "collection" | "cloud"
@@ -150,7 +223,12 @@ impl LemonadeServerCatalog {
                 display_name,
                 candidates: Vec::new(),
             });
-            choice.candidates.push(LogicalCandidate { model, evidence });
+            choice.candidates.push(LogicalCandidate {
+                model,
+                evidence,
+                capability,
+                catalog: self,
+            });
         }
         for choice in choices.values_mut() {
             choice
