@@ -136,9 +136,11 @@ weights and edge metadata are not included. For recovery, use the
 ### Choose a chat model
 
 1. Open **File → Backend Settings…** and choose **Performance** or **Power
-   saver**. Each starts with six models, largest first. Power saver starts
-   with FLM. Checked models appear first. Uncheck one to make room, or use
-   **Up**, **Down** and **Remove** to change the order.
+   saver**. Performance starts with six models, largest first. Power saver
+   starts with six FLM models, smallest first. Checked models appear first,
+   then models with downloaded files. Use **Up**, **Down** and **Remove**
+   to edit the order, or **Restore defaults** to reset just this profile’s
+   lineup, logical pin and backend choices. Save to apply.
 2. Use a model’s **Backend** menu to choose an eligible implementation or
    **Auto** for this profile. **Save** keeps both profiles’ edits. Auto checks
    device capacity and readiness; the list isn't a batch download.

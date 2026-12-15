@@ -21,11 +21,18 @@ preference. Reproject after discovery rather than retaining a candidate index.
 ## Settings inventory contract
 
 Chat checkboxes edit the active profile’s ordered Assistant lineup. Checked
-rows lead the filtered inventory in lineup order. The **Backend** menu chooses
+rows lead the filtered inventory in lineup order, followed by groups with
+any downloaded file, then the remaining catalog. A checked registration
+stays exact even if it now shares a row with other files. **Restore defaults**
+resets the current profile’s chat lineup, logical pin and backend overrides
+in the draft only. The **Backend** menu chooses
 an implementation for this model in this profile; Auto removes the constraint.
 **Pin this model** sets a logical pin independently of membership; **Use Auto**
 releases that pin without removing favorites or legacy constraints.
-Embedding and reranking each use single-choice controls. None of these clicks
+Embedding and reranking each use single-choice controls.
+`Qwen3-Embedding-4B-GGUF` belongs in High Quality, not Standard. Listing it
+does not add it to Auto or change the stored index’s width or identity.
+None of these clicks
 download weights. Keep the columns independent of
 name length and artifact count. Show download state in a separate column;
 when a model has multiple implementations, list the exact registration beside
@@ -62,8 +69,8 @@ backends = { "Qwen3.5-4B" = "flm" }
 Use `AppConfig::chat_picker()` or `BackendProfiles::picker(mode)` to include
 the factory lineup. When no picker, logical pin, shared lineup or exact lineup
 is present, six size tiers are offered. Performance uses Auto for Gufo, Loom
-and llama.cpp alternatives. Power saver requests FLM for six identities with
-FLM handles. These are curated choices from the pinned catalog, not a
+and llama.cpp alternatives, largest first. Power saver requests FLM from
+Qwen3.5-0.8B up to Qwen3.6-35B-A3B, smallest first. These are curated choices from the pinned catalog, not a
 benchmark or evidence of local availability. Missing registrations, oversized
 artifacts and incompatible backends cannot win. A missing ID in discovery stays selected. Omit a field for
 Auto **only when there is no legacy constraint**. Never persist a capacity

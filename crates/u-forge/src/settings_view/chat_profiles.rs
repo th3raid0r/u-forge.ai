@@ -34,6 +34,7 @@ pub(super) struct Chooser {
     lineup_input: gpui::Entity<TextFieldView>,
     refreshing: bool,
     baseline: BackendProfiles,
+    restored: Vec<ManualRoutingPreference>,
     rows: Vec<inventory::Row>,
     inventories: [inventory::Inventory; 4],
     applied: Vec<(ManualRoutingPreference, inventory::Row)>,
@@ -67,12 +68,14 @@ impl Chooser {
             ]
             .map(|role| inventory::Inventory::new(role, cx)),
             baseline: config.backend_profiles(),
+            restored: Vec::new(),
         }
     }
 
     pub(super) fn mark_saved(&mut self, config: &AppConfig) {
         self.saved = config.chat.clone();
         self.baseline = config.backend_profiles();
+        self.restored.clear();
         self.applied.clear();
         self.remote_applied.clear();
     }
@@ -270,6 +273,13 @@ impl SettingsView {
         for mode in [Performance, PowerSaver] {
             let old = self.chooser.baseline.picker(mode);
             let new = pair.picker(mode);
+            // A factory tier may not be advertised on this machine. Restoring
+            // it doesn't assert availability; ordinary additions still recheck.
+            let factory = if self.chooser.restored.contains(&mode) {
+                u_forge_core::config::ChatPicker::factory(mode)
+            } else {
+                Default::default()
+            };
             if new.chat != old.chat
                 && let Some(id) = new.chat
             {
@@ -278,11 +288,13 @@ impl SettingsView {
             additions.extend(
                 new.lineup
                     .into_iter()
-                    .filter(|id| !old.lineup.contains(id))
+                    .filter(|id| !old.lineup.contains(id) && !factory.lineup.contains(id))
                     .map(|id| (TextGeneration, id)),
             );
             for (id, backend) in new.backends {
-                if old.backends.get(&id) != Some(&backend) {
+                if old.backends.get(&id) != Some(&backend)
+                    && factory.backends.get(&id) != Some(&backend)
+                {
                     overrides.push((mode, id, backend));
                 }
             }

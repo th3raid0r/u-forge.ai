@@ -77,6 +77,102 @@ fn qwen_embedding_4b_is_only_in_the_high_quality_picker(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn grouped_backend_edits_keep_the_exact_favorite(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    profile(&path);
+    let config = AppConfig::load(&path).unwrap();
+    let mut pair = config.backend_profiles();
+    let exact = format!("registration:{GGUF}");
+    *pair.picker_mut(Performance) = serde_json::from_value(json!({"lineup":[exact]})).unwrap();
+    config.persist_backend_profiles(&pair).unwrap();
+    let server = loom_server();
+    server.respond("/v1/models", Some(models()));
+    let (_app, settings, cx) = open_portable(cx, server.management_connection(), &path);
+    expose(cx, "chat-inventory");
+    press(cx, "backend-Chat-registration:Gemma-4-E4B-it-GGUF");
+    crate::ui::click_control(cx, "CPU");
+    cx.run_until_parked();
+    settings.read_with(cx, |s, _| {
+        let picker = s.draft.chat_picker();
+        assert_eq!(picker.lineup[0].as_str(), exact);
+        assert_eq!(
+            picker.backends[&picker.lineup[0]],
+            u_forge_core::config::ChatBackend::Cpu
+        );
+    });
+}
+
+#[gpui::test]
+fn grouped_flm_checkbox_and_restore_defaults_are_profile_drafts(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    profile(&path);
+    let config = AppConfig::load(&path).unwrap();
+    let mut pair = config.backend_profiles();
+    let performance = pair.picker(Performance);
+    let saver = pair.picker(PowerSaver);
+    for mode in [Performance, PowerSaver] {
+        *pair.picker_mut(mode) = serde_json::from_value(json!({
+            "chat": BASE, "lineup": [BASE, "registration:gemma4-it-e4b-FLM"],
+            "backends": {(BASE): "cpu", "registration:gemma4-it-e4b-FLM": "flm"}
+        }))
+        .unwrap();
+    }
+    config.persist_backend_profiles(&pair).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let server = cpu_gpu_server();
+    let mut rows = models();
+    rows["data"].as_array_mut().unwrap().push(json!({
+        "id":"gemma4-it-e4b-FLM","recipe":"flm","checkpoint":"gemma4-it:e4b",
+        "labels":["chat"],"downloaded":true
+    }));
+    server.respond("/v1/models", Some(rows));
+    let (_app, settings, cx) = open_portable(cx, server.management_connection(), &path);
+    expose(cx, "chat-inventory");
+    assert!(
+        cx.debug_bounds("favorite-Chat-registration:gemma4-it-e4b-FLM")
+            .is_none()
+    );
+    assert!(
+        cx.debug_bounds("artifact-Chat-gemma-4-E4B-it-gemma4-it-e4b-FLM")
+            .is_some()
+    );
+    assert!(cx.debug_bounds("provision-profile").is_none());
+    assert!(cx.debug_bounds("settings-save").is_some());
+    for (key, remaining) in [
+        ("backend-Chat-gemma-4-E4B-it", 1),
+        ("backend-Chat-registration:gemma4-it-e4b-FLM", 0),
+    ] {
+        press(cx, key);
+        crate::ui::click_control(cx, "Auto");
+        cx.run_until_parked();
+        settings.read_with(cx, |s, _| {
+            let picker = s.draft.chat_picker();
+            assert_eq!(picker.backends.len(), remaining);
+            assert_eq!(picker.lineup.len(), 2);
+        });
+    }
+    press(cx, "favorite-Chat-gemma-4-E4B-it");
+    assert!(settings.read_with(cx, |s, _| s.draft.chat_picker().lineup.is_empty()));
+    press(cx, "restore-chat-defaults");
+    settings.read_with(cx, |s, _| {
+        assert_eq!(s.draft.chat_picker(), performance);
+        assert_eq!(s.draft.backend_profiles().power_saver, pair.power_saver);
+    });
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    click(cx, "settings-save");
+    assert_eq!(AppConfig::load(&path).unwrap().chat_picker(), performance);
+    press(cx, "policy-saver");
+    press(cx, "restore-chat-defaults");
+    click(cx, "settings-save");
+    let saved = AppConfig::load(&path).unwrap();
+    assert_eq!(saved.chat_picker(), saver);
+    assert_eq!(saved.backend_profiles().picker(Performance), performance);
+    assert!(server.pulls().is_empty());
+}
+
+#[gpui::test]
 fn fresh_chat_profiles_start_with_six_independent_tiers(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("u-forge.toml");

@@ -56,7 +56,11 @@ impl ChatPicker {
                 ..Self::default()
             };
         }
-        // Catalog identities, not wire IDs. Largest first within each device;
+        Self::factory(mode)
+    }
+
+    pub fn factory(mode: Mode) -> Self {
+        // Catalog identities, not wire IDs. Saver prefers smaller models;
         // selection still checks the actual artifact, context and available memory.
         let tiers = match mode {
             Mode::Performance => [
@@ -68,16 +72,15 @@ impl ChatPicker {
                 "Qwen3.5-0.8B",
             ],
             Mode::PowerSaver => [
-                "Qwen3.6-35B-A3B",
-                "gemma-4-12B-it",
-                "Qwen3.5-9B",
-                "Qwen3.5-4B",
-                "Qwen3.5-2B",
                 "Qwen3.5-0.8B",
+                "Qwen3.5-2B",
+                "Qwen3.5-4B",
+                "Qwen3.5-9B",
+                "gemma-4-12B-it",
+                "Qwen3.6-35B-A3B",
             ],
         };
         let mut picker = Self {
-            chat,
             lineup: tiers.map(|s| LogicalModelId(s.into())).into(),
             ..Self::default()
         };

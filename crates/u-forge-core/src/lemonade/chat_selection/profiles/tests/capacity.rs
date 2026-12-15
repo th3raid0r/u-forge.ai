@@ -78,12 +78,12 @@ fn fresh_tiers_resolve_pinned_packages_and_skip_oversized_models() {
     // Reverse inventory order so neither setup nor activation can just
     // take the first fitting file. Check logical IDs against catalog evidence.
     let saver = [
-        "qwen3.6-moe:35b-a3b",
-        "gemma4-it:12b",
-        "qwen3.5:9b",
-        "qwen3.5:4b",
-        "qwen3.5:2b",
         "qwen3.5:0.8b",
+        "qwen3.5:2b",
+        "qwen3.5:4b",
+        "qwen3.5:9b",
+        "gemma4-it:12b",
+        "qwen3.6-moe:35b-a3b",
     ];
     let performance = [
         "Qwen4-35B-A3B",
@@ -116,14 +116,17 @@ fn fresh_tiers_resolve_pinned_packages_and_skip_oversized_models() {
             };
             c.models.push(CatalogModel {
                 checkpoint: checkpoint.into(),
-                size_gb: Some([24., 16., 8., 5., 2., 1.][i]),
+                size_gb: Some(
+                    [24., 16., 8., 5., 2., 1.][if mode == PowerSaver { 5 - i } else { i }],
+                ),
                 ..model(&wire, recipe)
             });
             assert_eq!(logical(&c, &wire), picker.lineup[i]);
         }
         c.memory_gb = 14.;
         let ready = choice(&c, &cfg, None);
-        assert_eq!(ready.logical, picker.lineup[2]);
+        let preferred = &picker.lineup[if mode == PowerSaver { 0 } else { 2 }];
+        assert_eq!(&ready.logical, preferred);
         assert_eq!(
             ready.backend(),
             if mode == PowerSaver { "npu" } else { "cuda" }
@@ -133,7 +136,7 @@ fn fresh_tiers_resolve_pinned_packages_and_skip_oversized_models() {
         }
         let cold = ChatProfiles::from_catalog(&c, &cfg);
         assert!(cold.choices().is_empty());
-        assert_eq!(cold.configured_target().unwrap().logical, picker.lineup[2]);
+        assert_eq!(&cold.configured_target().unwrap().logical, preferred);
         if mode == PowerSaver {
             // A cached GPU-only row isn't a runnable choice in Saver.
             c.models.push(CatalogModel {
@@ -151,10 +154,7 @@ fn fresh_tiers_resolve_pinned_packages_and_skip_oversized_models() {
             let deferred = ChatProfiles::from_catalog(&c, &cfg);
             assert!(deferred.choices().iter().any(|p| p.model == LOOM));
             assert!(deferred.resolve(mode, &cfg.chat).profile.is_none());
-            assert_eq!(
-                deferred.configured_target().unwrap().logical,
-                picker.lineup[2]
-            );
+            assert_eq!(&deferred.configured_target().unwrap().logical, preferred);
         }
     }
 }
@@ -244,9 +244,10 @@ fn saved_registration_is_exact_even_after_a_custom_row_joins_a_group() {
         .insert(saved.clone(), ChatBackend::Cpu);
     let scoped = pair.project(&cfg);
     let rows = c.picker_models(chat, &scoped.chat_picker().lineup);
-    assert_eq!(rows[0].id, saved);
-    assert_eq!(rows[0].candidates.len(), 1);
-    assert_eq!(rows[0].candidates[0].model.id, wire);
+    assert_eq!(rows[0].id, logical(&c, GUFO));
+    assert!(rows[0].represents(&saved));
+    assert!(rows[0].candidates.iter().any(|file| file.model.id == wire));
+    assert!(rows[0].candidates.iter().any(|file| file.model.id == GUFO));
     assert_eq!(
         rows.iter()
             .flat_map(|row| &row.candidates)
