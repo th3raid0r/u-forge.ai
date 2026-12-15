@@ -243,10 +243,10 @@ impl AppView {
             EmbeddingTarget::Standard => "standard",
             EmbeddingTarget::HighQuality => "high-quality",
         };
-        let modal = cx.new(|cx| ConfirmationModal::new(
+        let modal = cx.new(|_| ConfirmationModal::new(
             "Rebuild semantic index?".into(),
             format!("Replace the {lane} index with {model}? The old vectors remain until the complete replacement is ready. Nodes, chunks and keyword search are preserved."),
-            "Rebuild Index".into(), focus, cx,
+            "Rebuild Index".into(), focus,
         ).non_destructive());
         let mut request = Some(repair);
         let accepted = cx.subscribe(&modal, move |view, _, _: &ConfirmationAccepted, cx| {

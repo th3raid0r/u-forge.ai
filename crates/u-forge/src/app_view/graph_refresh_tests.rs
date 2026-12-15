@@ -310,6 +310,63 @@ fn command_popups_shield_background_and_dispatch_once(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn clear_data_requires_explicit_activation_and_contains_focus(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let node = fixture.add_node(0);
+    let snapshot = build_snapshot(&fixture.graph).unwrap();
+    cx.update(|cx| {
+        UiTheme::init(cx);
+        cx.bind_keys(crate::actions::action_key_bindings(cx));
+    });
+    let view = cx.new(|cx| fixture.create(snapshot, cx));
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui::component::Root::new(view.clone(), window, cx));
+    cx.run_until_parked();
+    for action in ["keyboard", "outside", "Cancel", "Clear Data"] {
+        crate::ui::click_control(cx, "File");
+        crate::ui::click_control(cx, "Clear Data");
+        assert!(view.read_with(cx, |app, _| app.confirmation.is_some()));
+        let focused = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, _| {
+                gpui::base::test_support::snapshots(window)
+                    .into_iter()
+                    .find(|el| {
+                        el.focused() == Some(true)
+                            && matches!(el.label(), Some("Cancel" | "Clear Data"))
+                    })
+                    .and_then(|el| el.label().map(str::to_owned))
+            })
+        };
+        assert_eq!(focused(cx).as_deref(), Some("Cancel"));
+        cx.simulate_keystrokes("f6 shift-f6 shift-tab");
+        assert_eq!(focused(cx).as_deref(), Some("Clear Data"));
+        cx.simulate_keystrokes("tab");
+        assert_eq!(focused(cx).as_deref(), Some("Cancel"));
+        match action {
+            "keyboard" => {
+                cx.simulate_keystrokes("enter");
+                assert!(view.read_with(cx, |app, _| app.confirmation.is_some()));
+                cx.simulate_event(gpui::KeyUpEvent {
+                    keystroke: gpui::Keystroke::parse("enter").unwrap(),
+                });
+            }
+            "outside" => crate::ui::click_control(cx, "World"),
+            label => crate::ui::click_control(cx, label),
+        }
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let app = view.read(cx);
+            assert!(app.confirmation.is_none(), "{action}");
+            assert!(app.file_menu_button_focus.is_focused(window));
+        });
+        assert_eq!(
+            fixture.graph.get_object(node.id).unwrap().is_none(),
+            action == "Clear Data"
+        );
+    }
+}
+
+#[gpui::test]
 fn root_traversal_skips_clipped_docks_and_contains_dialogs(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let snapshot = build_snapshot(&fixture.graph).unwrap();

@@ -38,15 +38,10 @@ impl AppView {
         }
         message.push('\n');
         message.push_str(&preview.changes().join("\n"));
-        let modal = cx.new(|cx| {
-            let modal = ConfirmationModal::new(
-                title.into(),
-                message,
-                "Apply definitions".into(),
-                focus,
-                cx,
-            )
-            .with_cancel_label("Decline");
+        let modal = cx.new(|_| {
+            let modal =
+                ConfirmationModal::new(title.into(), message, "Apply definitions".into(), focus)
+                    .with_cancel_label("Decline");
             if blocked { modal.cancel_only() } else { modal }
         });
         let cancelled = cx.subscribe(&modal, |this, _, _: &ConfirmationCancelled, cx| {

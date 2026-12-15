@@ -3,6 +3,10 @@ use crate::actions::{
     ActionTone, ContextActionId, ContextActionState, ContextScope, context_descriptors,
 };
 use gpui::component::menu::{PopupMenu, PopupMenuItem};
+use gpui::{
+    Context, DismissEvent, Entity, FocusHandle, Focusable, Pixels, Point, Subscription, Window,
+    anchored, deferred, div, prelude::*,
+};
 
 pub(crate) fn context_items(
     mut menu: PopupMenu,
@@ -31,10 +35,6 @@ pub(crate) fn context_items(
     }
     menu
 }
-use gpui::{
-    Context, DismissEvent, Entity, FocusHandle, Focusable, Pixels, Point, Subscription, Window,
-    anchored, deferred, div, prelude::*,
-};
 
 pub(crate) struct Popup {
     menu: Entity<PopupMenu>,

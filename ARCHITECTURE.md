@@ -786,6 +786,16 @@ the F6 region cycle and restores the previous descendant on dock reopen.
 Clipped panels stay mounted but invisible to traversal. Workspace actions
 are not installed behind a blocking modal.
 
+File/View, World, Details tabs, field and Assistant commands use Component
+PopupMenu. `ui::popup` retains the invocation point, dispatch focus and
+pointer shield; Component owns rows, navigation and dismissal. Resolve
+World and Details context commands against the clicked object, not the
+current tab or cursor. Chat snapshots selected text before further deltas.
+`ConfirmationModal` opens a Component dialog through Root, closes its own
+dialog ID once and returns focus to the caller. Cancel is first; only
+explicit button activation can accept or choose a third outcome. Path and
+world setup remain separate forms.
+
 `editable::TextFieldView` retains a Base input or textarea per field
 (Search, Details including lists and relationship filters, composer, Settings
 and inventory, path picker and world setup). The app owns validation, draft

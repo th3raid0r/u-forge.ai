@@ -700,7 +700,7 @@ impl AppView {
         }
 
         let return_focus = settings.read(cx).focus_handle(cx);
-        let modal = cx.new(|cx| {
+        let modal = cx.new(|_| {
             ConfirmationModal::new(
                 "Save settings before closing?".to_string(),
                 format!(
@@ -709,7 +709,6 @@ impl AppView {
                 ),
                 "Save Settings".to_string(),
                 return_focus,
-                cx,
             )
             .with_alternative("Discard")
             .non_destructive()
@@ -1074,7 +1073,7 @@ impl AppView {
         let return_focus = window
             .focused(cx)
             .unwrap_or_else(|| self.graph_canvas.read(cx).focus_handle(cx));
-        let modal = cx.new(|cx| {
+        let modal = cx.new(|_| {
             ConfirmationModal::new(
                 "Downloads are still running".to_string(),
                 format!(
@@ -1082,7 +1081,6 @@ impl AppView {
                 ),
                 "Quit Anyway".to_string(),
                 return_focus,
-                cx,
             )
             .with_cancel_label("Stay")
         });
@@ -1646,13 +1644,12 @@ impl AppView {
         return_focus: FocusHandle,
         cx: &mut Context<Self>,
     ) {
-        let modal = cx.new(|cx| {
+        let modal = cx.new(|_| {
             ConfirmationModal::new(
                 title.to_string(),
                 message.to_string(),
                 confirm_label.to_string(),
                 return_focus,
-                cx,
             )
         });
         let accepted = cx.subscribe(&modal, |this, _modal, _event: &ConfirmationAccepted, cx| {
@@ -1682,13 +1679,12 @@ impl AppView {
 
     fn open_dirty_tab_confirmation(&mut self, index: usize, cx: &mut Context<Self>) {
         let return_focus = self.node_editor.read(cx).focus_handle(cx);
-        let modal = cx.new(|cx| {
+        let modal = cx.new(|_| {
             ConfirmationModal::new(
                 "Save changes before closing?".to_string(),
                 "This Details tab has unsaved changes.".to_string(),
                 "Save Changes".to_string(),
                 return_focus,
-                cx,
             )
             .with_alternative("Don't Save")
             .non_destructive()
