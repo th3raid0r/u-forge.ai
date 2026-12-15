@@ -212,8 +212,10 @@ and stored identity before choosing at most one standard probe. Only a
 compatible attested standard queue can be followed by HQ. The ordinary
 desktop uses these queues for indexing, search and Assistant tools. Setup
 does not require downloads for deferred routes. The Backend Settings tab
-owns profile and service controls. Its model rows separate draft selection
-from cache management: only the selection target edits a profile. The sibling
+owns profile and service controls. Its ordinary radios edit shared logical
+IDs; advanced controls edit exact per-mode constraints. The ordered shared
+lineup ranks ready Auto routes only. A shared-only edit participates in the
+same durable Save and admission drain as a mode switch. The sibling
 download control requests an exact registration via the root management
 session, without saving or activating a profile. A check represents refreshed
 disk inventory, not serving readiness. Application Settings shares

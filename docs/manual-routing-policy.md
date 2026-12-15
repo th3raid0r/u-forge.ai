@@ -21,11 +21,13 @@ The **top-level** `manual_routing_preference`
 is a separate isolated CPU pilot and still takes precedence.
 
 - **Mode vs pin.** A mode ranks eligible profiles at startup and on Save, not on
-  every turn. Choosing a model sets a specific device and pin, not the mode.
-  An imported Auto pin constrains the model, not the device. Only an exact
-  GPU choice permits GPU use in Power saver. **Auto** clears that override
-  and any legacy Auto pin, restoring the lane's own device preference.
-  Switching modes restores each draft, including Vendor/Vulkan.
+  every turn. A shared base selection filters eligible registrations; it grants
+  no device or remote permission. Only an explicit GPU override permits GPU
+  use in Power saver. That mode prioritizes battery life: absent a suitable
+  NPU, ordinary chat uses CPU even when a discrete GPU is available.
+  **Auto** clears the shared selection. Release legacy registrations and
+  device constraints separately. Switching modes restores each draft,
+  including Vendor/Vulkan.
 - **Availability vs readiness.** You can select a registration before its
   weights are cached; only downloaded models with confirmed device and
   backend evidence qualify for activation. Refresh expired inventory before saving a
@@ -34,7 +36,7 @@ is a separate isolated CPU pilot and still takes precedence.
   compatible model or use the download arrow on its row. Backend Settings distinguishes
   the catalog choice from the model you consent to provision. It won't provision
   a substitute for a missing pin. Recheck expired choices before saving.
-  Setup checks the requested registration (ID, recipe and checkpoint) again
+  Setup checks ID, recipe, checkpoint, named artifacts and origin again
   after discovery, even when a different fallback can run. Downloading a
   model does not prove it can run. A slow retrieval startup does not expire
   the Assistant selection made at discovery, but a newer catalog can revoke
@@ -189,9 +191,13 @@ projected `logical_standard`, `logical_high_quality` and `logical_reranking`.
 Repair may relax the stored-space check, not the logical identity. The
 explicit-input APIs remain available for previews.
 
-This is core resolution only. The desktop load guard stays in place until
-Settings, management and activation can use portable selections end to end
-(#276). No change to retrieval scheduling or companion admission (#112).
+Desktop startup and live handoff use these projected inputs. Managed
+retrieval preflight uses `configured_registration` for a selected lane,
+without persisting the predicted device. Missing or conflicting pins never
+trigger bootstrap downloads. On Save the active mode and shared choices
+participate in the drain decision; a lineup-only edit can change Auto.
+The prediction is distinct from the Assistant profile and from confirmed
+retrieval activation. No change to companion admission (#112).
 
 Unpinned Auto chat in Performance prefers `Qwen4-35B-A3B-Gufo` only when an
 eligible target is classified as combined GPU + XDNA. Both a supported AMD GPU

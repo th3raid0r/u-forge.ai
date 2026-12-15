@@ -136,19 +136,28 @@ weights and edge metadata are not included. For recovery, use the
 ### Choose a chat model
 
 Open **File → Backend Settings…** or click the Assistant’s model name for
-model choices, service status and downloads. Edit two independent profiles
-for Assistant chat and tools, indexing, search and reranking:
+model choices, service status and downloads. Pick a base model once for chat,
+standard embeddings, HQ embeddings or reranking. The choice follows you
+between power profiles and GPU runtimes. Enablement stays separate. **Auto**
+removes the shared preference, not imported exact pins. Review and release
+those constraints separately; **Advanced: exact registrations and devices**
+is for deliberate per-mode overrides. A missing saved model stays selected
+even offline. Keyword search and graph editing need no model.
 
-- **Performance** (default) prefers compatible GPU, then NPU, then CPU.
-- **Power saver** prefers NPU, then CPU in Auto. Selecting a specific GPU
-  target shows a power warning. Gufo needs both a compatible GPU and XDNA.
+- **Performance** prefers compatible GPU, then NPU, then CPU. Auto may
+  recommend a smaller model to fit GPU memory. A pinned model stays pinned.
+- **Power saver** prioritizes battery life. If no suitable NPU qualifies,
+  Auto uses CPU even with an available GPU. An explicit GPU override can
+  increase power consumption. Gufo requires both a compatible GPU and XDNA.
+- **Vendor / Vulkan** changes GPU policy, not the model. Compare **Predicted**
+  with **This session** before saving. A prediction is not a load guarantee.
 
-Switch between profiles to edit both before saving. **Save** writes both
-and applies only the one in view. **Discard** restores both and their saved
-mode. Switching drafts alone never changes the session or starts downloads.
-Choose a model and device in its row, or **Auto** to clear the override.
-Enablement is separate. Missing saved choices stay visible until replaced or
-rediscovered. **Refresh** checks choices without installing anything.
+**Save** writes both profiles and applies the one in view after current work
+finishes. **Discard** restores both and the saved mode. Editing and **Refresh**
+do not install anything. Hover over an artifact's download arrow to review
+its registration, engine and checkpoint. Downloading caches that artifact
+without changing your choice. Managed startup, Save and subsequent use can
+acquire configured models; external management requires explicit confirmation.
 
 In **Backend Settings**, choose **Activity** separately for Performance and
 Power saver. The buttons change just two settings in the current draft:
@@ -172,10 +181,8 @@ hardware settings or permission to use remote chat.
   engine explicitly, or change Auto chat. This is not a global offline mode:
   explicit choices and other jobs such as indexing may still need downloads.
   Auto preview predicts a route, not whether a model is loaded or serving.
-- **Auto lineup** saves up to six exact local chat model IDs per power
-  profile. Enter an ID and choose **Add**, even offline. Use **Up**, **Down**
-  and **Remove** to edit the order, or **Clear lineup** to restore normal
-  Auto. Save to apply. For unpinned Auto, the first runnable favorite on
+- **Auto lineup** saves up to six shared local favorites. Use **Add to lineup**
+  beside a model, then **Up**, **Down** or **Remove**. Save to apply. For unpinned Auto, the first runnable favorite on
   each device precedes its usual model order. Device priority still wins:
   a CPU favorite cannot displace a preferred GPU route. Unavailable entries
   stay saved for later refreshes and never request an install or pull.
