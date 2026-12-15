@@ -817,7 +817,10 @@ World and Search on the left, Assistant on the right, and Details at the
 bottom. `DockState` owns open/active state, sizes, zoom, focus intent, and the
 canonical placement contract; versioned state is persisted beside the graph at
 `<db_path>/workspace-ui.json`. See `app_view/`, `dock_state.rs`, and
-`panel_contracts.rs` for the composition boundaries.
+`panel_contracts.rs` for the composition boundaries. Kit's standalone resize handles
+provide drag bands without owning docking. Component StatusBar pins workspace
+actions around the readouts. In Backend Settings each model inventory shares
+one scroll handle between filter reset, paging, wheel input and the Kit thumb.
 
 The World panel is a grouped virtual list over the current graph snapshot.
 Selection opens a preview Details tab; editing pins it, and new objects remain

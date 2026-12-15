@@ -159,9 +159,16 @@ Remaining boundaries, not templates for new widgets:
   picker open without loading that session. Replace the custom row when an
   upstream picker supports independent, non-dismissing item actions and
   virtualized session loading (`history_trigger_and_delete_do_not_load_a_conversation`).
-- Status messages are noninteractive, truncated Label layouts; status actions
-  are Buttons. `status_button_dispatches_once_and_transfers_focus_to_the_visible_dock`
-  covers native dispatch. Keep chrome and streaming text separate as below.
+- Clip each standalone `resize_handle` to its reserved seam; omit the band
+  when hidden or zoomed. Keep drag coordinates relative to the body or
+  workspace (`dock_seams_drag_clamp_persist_and_reset`).
+- StatusBar pins action Buttons around truncated Label readouts. Use a
+  minimum height: rem-sized Buttons can exceed the interface metric
+  (`narrow_status_bar_keeps_scaled_actions_reachable`).
+- Inventory uses `Scrollbar::vertical` in Always mode beside the rows. Keep
+  the explicit wheel boundary until built-in nested scrolling consumes
+  usable deltas without also moving Settings and passes on exhausted deltas
+  (`inline_inventory_scrolls_and_never_selects_on_download`).
 
 ## Editable fields
 
