@@ -140,7 +140,9 @@ impl UiTheme {
         }
     }
 
+    /// Install Base globals and key bindings once, before application bindings.
     pub fn init(cx: &mut App) {
+        gpui_base::init(cx);
         cx.set_global(Self::default());
     }
 
