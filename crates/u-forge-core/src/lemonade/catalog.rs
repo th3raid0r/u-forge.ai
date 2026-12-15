@@ -77,7 +77,7 @@ pub struct CatalogModel {
     /// Registry or local origin as reported (not a trust or compatibility assertion).
     pub source: Option<String>,
     pub registry_source: Option<String>,
-    /// Effective context at discovery, not necessarily the model ceiling.
+    /// Loaded or configured context, falling back to the model ceiling.
     pub context_length: Option<usize>,
     /// Optional minimum residency hint, distinct from download size or free memory.
     pub min_resident_gb: Option<f64>,
@@ -828,6 +828,83 @@ mod tests {
     type Reply = (&'static str, &'static str);
 
     const MISSING: Reply = ("404 Not Found", "{}");
+
+    // Sanitized 2026.50.10 responses. Discovery reports a million-token
+    // capability, not a request to reserve a million tokens of KV.
+    #[tokio::test]
+    async fn projected_artifact_and_device_evidence_comes_from_discovery_for_gufo() {
+        use crate::lemonade::{
+            Capability, ModelSelector, chat_selection::ChatProfiles, selector::Fit,
+        };
+        use crate::routing_policy::ManualRoutingPreference::Performance;
+
+        let models = (
+            "200 OK",
+            r#"{"data":[{
+                "id":"Qwen4-35B-A3B-Gufo","recipe":"gufo","downloaded":true,
+                "labels":["chat","reasoning","tool-calling","vision","mtp"],
+                "checkpoint":"unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL",
+                "checkpoints":{"main":"unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL",
+                               "mmproj":"unsloth/Qwen4-35B-A3B-GGUF:mmproj-BF16.gguf"},
+                "size":34.6,"context_length":1048576,"max_context_window":1048576,"recipe_options":{}
+            }]}"#,
+        );
+        let system = (
+            "200 OK",
+            r#"{"Physical Memory":"125.08 GB","devices":{
+                "cpu":{"available":true},"amd_npu":{"available":true,"family":"XDNA2"},
+                "amd_gpu":[{"family":"gfx1151","available":true,"integrated":true,
+                            "vram_gb":0.5,"virtual_mem_gb":124.0}]},
+                "recipes":{"gufo":{"backends":{"rocm":{"devices":["amd_gpu"],"state":"installed"}}}}
+            }"#,
+        );
+        let catalog = discover_with_replies(models, system, MISSING)
+            .await
+            .unwrap();
+        let mut cfg = crate::AppConfig::default();
+        cfg.chat.routing_preference = Some(Performance);
+        let id = "Qwen4-35B-A3B-Gufo";
+        let logical = catalog
+            .logical_id_for(Capability::TextGeneration, id)
+            .unwrap();
+        assert_eq!(logical.as_str(), "Qwen4-35B-A3B");
+        for profiles in [
+            ChatProfiles::from_catalog(&catalog, &cfg),
+            ChatProfiles::for_logical(&catalog, &cfg, Some(&logical), &[], false),
+        ] {
+            let selection = profiles.resolve(Performance, &cfg.chat);
+            let profile = selection.profile.expect(selection.reason);
+            assert_eq!(profile.model, id);
+            assert_eq!(profile.backend(), "rocm");
+            assert_eq!(profile.fit, Fit::Estimated);
+            assert_eq!(profiles.preview(&cfg.chat).profile, Some(profile));
+            let selector = ModelSelector::new(&catalog, &cfg.models, &cfg.embedding);
+            assert_eq!(
+                profile
+                    .selected_model(&selector)
+                    .unwrap()
+                    .load_opts
+                    .ctx_size,
+                None
+            );
+        }
+
+        // Even when requested explicitly, a universal KV estimate cannot
+        // establish that this architecture and cache format won't fit.
+        cfg.models
+            .load_params
+            .entry(id.into())
+            .or_default()
+            .ctx_size = Some(1_048_576);
+        let profiles = ChatProfiles::for_logical(&catalog, &cfg, Some(&logical), &[], false);
+        let selected = profiles.resolve(Performance, &cfg.chat);
+        let profile = selected.profile.expect(selected.reason);
+        assert_eq!(profile.fit, Fit::Unknown);
+        assert!(profiles.insufficient_capacity().is_empty());
+        let selector = ModelSelector::new(&catalog, &cfg.models, &cfg.embedding);
+        let model = profile.selected_model(&selector).unwrap();
+        assert_eq!(model.load_opts.ctx_size, Some(1_048_576));
+    }
 
     #[tokio::test]
     async fn projected_artifact_and_device_evidence_comes_from_discovery() {

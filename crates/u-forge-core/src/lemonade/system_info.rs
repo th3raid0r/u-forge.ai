@@ -22,6 +22,8 @@ pub struct SystemDeviceInfo {
     pub family: String,
     #[serde(default)]
     pub vram_gb: Option<f64>,
+    /// Shared GPU aperture (Linux AMD GTT), not additional physical RAM.
+    pub virtual_mem_gb: Option<f64>,
     #[serde(default)]
     pub name: String,
     pub integrated: Option<bool>,

@@ -118,6 +118,76 @@ fn capacity_context_lineup_and_identity_apply_before_ranking() {
 }
 
 #[test]
+fn shared_gpu_capacity_is_bounded_by_both_host_and_aperture() {
+    let mut c = machine(true, true, Some(0.5));
+    let cfg = config();
+    let qwen = logical(&c, QWEN);
+    let observe = |c: &mut LemonadeServerCatalog, integrated, shared: f64, host| {
+        let raw = json!({"devices":{
+            "cpu":{"available":true},
+            "amd_npu":{"available":true,"family":"XDNA2"},
+            "amd_gpu":[{"available":true,"family":"gfx1151","integrated":integrated,
+                        "vram_gb":0.5,"virtual_mem_gb":shared}]
+        }});
+        c.memory_gb = host;
+        c.amd_devices = AmdDevices::from_system_info(&raw);
+        c.topology_observation = TopologyObservation::from_system_info(&raw, &c.amd_devices)
+            .with_context(LemonadeOwnership::Embedded, Instant::now());
+    };
+    observe(&mut c, true, 12., 64.);
+    assert_eq!(choice(&c, &cfg, Some(&qwen)).backend(), "cpu");
+    observe(&mut c, false, 124., 64.);
+    assert_eq!(choice(&c, &cfg, Some(&qwen)).backend(), "cpu");
+    observe(&mut c, true, 124., 16.);
+    let denied = ChatProfiles::for_logical(&c, &cfg, Some(&qwen), &[], false);
+    assert!(denied.configured_target().is_none());
+    observe(&mut c, true, 124., 0.);
+    assert_eq!(choice(&c, &cfg, Some(&qwen)).fit, Fit::Unknown);
+    observe(&mut c, true, 124., 64.);
+    assert_eq!(choice(&c, &cfg, Some(&qwen)).model, GUFO);
+    let mut saver = cfg;
+    saver.chat.routing_preference = Some(PowerSaver);
+    assert_eq!(choice(&c, &saver, Some(&qwen)).backend(), "cpu");
+}
+
+#[test]
+fn automatic_context_is_not_an_explicit_request_for_the_ceiling() {
+    let mut c = machine(false, false, Some(32.));
+    c.memory_gb = 64.;
+    let mut cfg = config();
+    let qwen = logical(&c, QWEN);
+    c.models[1].max_context_window = Some(65536);
+    c.models[1].context_length = Some(65536);
+    let fit = |c: &LemonadeServerCatalog, cfg: &AppConfig| {
+        let profile = choice(c, cfg, Some(&qwen));
+        assert_eq!(profile.backend(), "cuda");
+        profile.fit
+    };
+    assert_eq!(fit(&c, &cfg), Fit::Estimated);
+    c.models[1].context_length = Some(49152);
+    assert_eq!(fit(&c, &cfg), Fit::Unknown);
+    c.models[1].context_length = Some(65536);
+    c.models[1].recipe_options = json!({"ctx_size":65536});
+    assert_eq!(fit(&c, &cfg), Fit::Unknown);
+
+    let set_context = |cfg: &mut AppConfig, tokens| {
+        cfg.models
+            .load_params
+            .entry(QWEN.into())
+            .or_default()
+            .ctx_size = Some(tokens);
+    };
+    set_context(&mut cfg, 4096);
+    assert_eq!(fit(&c, &cfg), Fit::Estimated);
+    c.models[1].recipe_options = json!({});
+    set_context(&mut cfg, 65536);
+    assert_eq!(fit(&c, &cfg), Fit::Unknown);
+    assert_eq!(choice(&c, &cfg, None).model, GEMMA);
+    c.models[1].min_resident_gb = Some(40.);
+    assert_eq!(choice(&c, &cfg, Some(&qwen)).backend(), "cpu");
+}
+
+#[test]
 fn legacy_pin_and_changed_load_do_not_substitute_or_rebind() {
     let mut cfg = config();
     let mut c = machine(false, false, Some(12.));

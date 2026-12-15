@@ -23,28 +23,21 @@ fn positive(value: f64) -> bool {
     value.is_finite() && value > 0.
 }
 
-/// One exact artifact at the context the load builder will request. Reserve
-/// 1 GiB scratch plus 256 KiB/token for chat KV and 10% of the device. The
-/// server's minimum (if present) is a floor, not another copy of the weights.
-fn estimate(row: &CatalogModel, capability: Capability, configured: Option<usize>) -> Option<f64> {
-    let minimum = row
-        .min_resident_gb
-        .filter(|v| positive(*v))
-        .unwrap_or_default();
-    let context = if capability == Capability::TextGeneration {
-        let requested = configured
-            .filter(|_| row.recipe != "loom")
-            .or(row.context_length)
-            .or_else(|| row.recipe_options["ctx_size"].as_u64()?.try_into().ok())
-            .filter(|n| *n > 0)
-            .unwrap_or(8192);
-        requested.min(row.max_context_window.unwrap_or(usize::MAX))
-    } else {
-        0
-    };
-    row.size_gb
-        .filter(|v| positive(*v))
-        .map(|size| (size + 1. + context as f64 / 4096.).max(minimum))
+// Lemonade's ModelJson::resolve_context_length falls back to the model
+// ceiling. A matching value alone doesn't establish a KV allocation.
+fn chat_context(row: &CatalogModel, configured: Option<usize>) -> usize {
+    let ceiling = row.max_context_window.filter(|n| *n > 0);
+    let effective = row.context_length.filter(|n| *n > 0 && Some(*n) != ceiling);
+    let recipe = row.recipe_options["ctx_size"]
+        .as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|n| *n > 0);
+    configured
+        .filter(|n| *n > 0 && row.recipe != "loom")
+        .or(effective)
+        .or(recipe)
+        .unwrap_or(8192)
+        .min(ceiling.unwrap_or(usize::MAX))
 }
 
 /// Without an adapter selector an optimistic choice of the biggest matching
@@ -60,7 +53,15 @@ pub(crate) fn assess_fit(
     let Some(target) = &report.target else {
         return Fit::WrongDevice;
     };
-    let required = estimate(row, capability, configured);
+    let size = row.size_gb.filter(|v| positive(*v));
+    let minimum = row
+        .min_resident_gb
+        .filter(|v| positive(*v))
+        .unwrap_or_default();
+    let chat = capability == Capability::TextGeneration;
+    // The server minimum is a floor, not another copy of the weights.
+    // Preserve the existing non-chat scratch reservation.
+    let floor = size.map_or(minimum, |gb| minimum.max(if chat { gb } else { gb + 1. }));
     let mut result = Fit::WrongDevice;
     for (device, info) in catalog.topology().device_inventory() {
         if !target.candidate_devices.contains(&device) {
@@ -88,7 +89,19 @@ pub(crate) fn assess_fit(
                     .fabric
                     .is_some_and(|f| f.memory == MemoryFabric::HostRam)
                 {
-                    Some(catalog.memory_gb)
+                    // GTT limits access to host RAM; it is not extra RAM.
+                    // A small aperture can rule out a route even when host
+                    // capacity is unknown, but cannot prove it fits alone.
+                    match info.virtual_mem_gb.filter(|v| positive(*v)) {
+                        Some(shared) if positive(catalog.memory_gb) => {
+                            Some(shared.min(catalog.memory_gb))
+                        }
+                        Some(shared) => {
+                            result = Fit::Unknown;
+                            Some(shared)
+                        }
+                        None => Some(catalog.memory_gb),
+                    }
                 } else {
                     info.vram_gb
                 }
@@ -99,13 +112,25 @@ pub(crate) fn assess_fit(
             result = Fit::Unknown;
             continue;
         };
-        if required
-            .or(row.min_resident_gb)
-            .is_some_and(|need| need > total * 0.9)
-        {
+        let budget = total * 0.9;
+        if floor > budget {
+            tracing::debug!(
+                model = %row.id,
+                backend = target.backend,
+                required_gib = floor,
+                budget_gib = budget,
+                "Artifact exceeds capacity budget before load; choose another model or device"
+            );
             return Fit::Insufficient;
         }
-        if required.is_none() {
+        let Some(size) = size else {
+            result = Fit::Unknown;
+            continue;
+        };
+        // Ranking only: discovery doesn't describe attention layers, KV
+        // heads, cache precision or allocation strategy. Low headroom isn't
+        // proof of insufficient memory, even for an explicit context.
+        if chat && size + 1. + chat_context(row, configured) as f64 / 4096. > budget {
             result = Fit::Unknown;
         } else if result == Fit::WrongDevice {
             result = Fit::Estimated;
