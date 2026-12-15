@@ -1,16 +1,13 @@
 //! Retain Base editors across panel/tab switches. Only presentation and application
 //! events live here; Base owns the document, selection, input handler and layout.
-use crate::ui::{
-    components::{ContextMenu, MenuItem},
-    theme::UiTheme,
-};
+use crate::ui::{popup::Popup, theme::UiTheme};
 use gpui::base::input::{
     self, InputBaseState, InputEvent, InputModeKind, InputState, TextareaState,
 };
 use gpui::component::input::{Input, Textarea};
 use gpui::{
-    App, Context, Entity, EntityInputHandler, FocusHandle, Focusable, Pixels, Point, SharedString,
-    Subscription, Window, anchored, deferred, div, prelude::*, px,
+    App, Context, Entity, EntityInputHandler, FocusHandle, Focusable, SharedString, Subscription,
+    Window, div, prelude::*,
 };
 #[cfg(test)]
 mod tests;
@@ -42,7 +39,7 @@ pub(crate) struct TextFieldView {
     editor: Option<Editor>,
     focus: FocusHandle,
     events: Option<Subscription>,
-    menu: Option<(Point<Pixels>, FocusHandle)>,
+    menu: Option<Popup>,
 }
 
 impl Focusable for TextFieldView {
@@ -102,8 +99,7 @@ impl TextFieldView {
         if requested {
             self.focus.focus(window, cx);
         }
-        // Component installs a native menu each frame. Keep our in-window
-        // edit menu until the menu migration, never open both.
+        // One in-window popup, not a second native menu over it.
         state.update(cx, |s, _| s.set_context_menu_enabled(false));
         self.events = Some(cx.subscribe(
             state,
@@ -200,11 +196,6 @@ impl TextFieldView {
             None => false,
         }
     }
-
-    fn dismiss(&mut self, cx: &mut Context<Self>) {
-        self.menu = None;
-        cx.notify();
-    }
 }
 
 impl Render for TextFieldView {
@@ -219,7 +210,6 @@ impl Render for TextFieldView {
                 .text_size(theme.typography.body)
                 .into_any_element(),
         };
-        let focus = self.focus.clone();
         div()
             .id(("field", cx.entity_id()))
             .debug_selector(|| "editable-field".into())
@@ -230,10 +220,18 @@ impl Render for TextFieldView {
                 gpui::MouseButton::Right,
                 cx.listener(|field, event: &gpui::MouseUpEvent, window, cx| {
                     cx.stop_propagation();
-                    let focus = cx.focus_handle();
-                    focus.focus(window, cx);
-                    field.menu = Some((event.position, focus));
-                    cx.notify();
+                    field.menu = Some(Popup::open(
+                        event.position,
+                        field.focus.clone(),
+                        window,
+                        cx,
+                        |field| &mut field.menu,
+                        |menu| {
+                            menu.accessibility_label("Edit")
+                                .menu("Copy", Box::new(input::Copy))
+                                .menu("Paste", Box::new(input::Paste))
+                        },
+                    ));
                 }),
             )
             .when(self.picker, |el| {
@@ -257,35 +255,8 @@ impl Render for TextFieldView {
             // them here so the platform fallback cannot insert a second LF.
             .on_action(|_: &input::Enter, _, cx| cx.stop_propagation())
             .child(editor)
-            .when_some(self.menu.clone(), |field, (position, menu_focus)| {
-                let mut body = div()
-                    .debug_selector(|| "field-edit-actions".into())
-                    .w(px(120.));
-                for (label, action) in [
-                    ("Copy", Box::new(input::Copy) as Box<dyn gpui::Action>),
-                    ("Paste", Box::new(input::Paste)),
-                ] {
-                    let field = cx.weak_entity();
-                    let target = focus.clone();
-                    body =
-                        body.child(MenuItem::new(label, label).on_click(move |_, window, cx| {
-                            cx.stop_propagation();
-                            field.update(cx, Self::dismiss).ok();
-                            target.focus(window, cx);
-                            target.dispatch_action(action.as_ref(), window, cx);
-                        }));
-                }
-                let owner = cx.weak_entity();
-                field.child(deferred(
-                    anchored().position(position).child(
-                        ContextMenu::new("field-edit-menu", body)
-                            .focus_handle(menu_focus)
-                            .return_focus(focus)
-                            .on_dismiss(move |_, cx| {
-                                owner.update(cx, Self::dismiss).ok();
-                            }),
-                    ),
-                ))
+            .when_some(self.menu.as_ref(), |field, menu| {
+                field.child(menu.layer(window))
             })
     }
 }

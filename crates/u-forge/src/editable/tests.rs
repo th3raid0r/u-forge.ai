@@ -1,5 +1,6 @@
 use super::*;
 use gpui::TestAppContext;
+use gpui::px;
 
 #[gpui::test]
 fn retained_textarea_replaces_selection_and_obeys_both_submit_modes(cx: &mut TestAppContext) {
