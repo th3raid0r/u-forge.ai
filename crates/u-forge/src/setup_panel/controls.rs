@@ -457,10 +457,7 @@ impl SetupPanel {
                             .text_color(theme.colors.text_muted)
                             .text_size(theme.typography.caption)
                             .id(format!("help-{}-{}", row.recipe, row.backend))
-                            .tooltip({
-                                let text = steps;
-                                move |window, cx| Tooltip::new(text.clone()).build(window, cx)
-                            })
+                            .tooltip({ move |window, cx| Tooltip::new(steps).build(window, cx) })
                             .child(format!("{} {hint}", row.message)),
                     );
                 }

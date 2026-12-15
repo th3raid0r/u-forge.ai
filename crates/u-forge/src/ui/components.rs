@@ -8,7 +8,6 @@ use gpui::{
     MouseDownEvent, ParentElement, RenderOnce, SharedString, Window, div, prelude::*, px,
 };
 
-use super::icons::{Icon, IconName, IconSize};
 use super::theme::UiTheme;
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -65,13 +64,8 @@ pub enum StatusTone {
 pub struct StatusItem {
     id: ElementId,
     label: SharedString,
-    icon: Option<IconName>,
-    show_label: bool,
-    active: bool,
     tone: StatusTone,
     tooltip: Option<SharedString>,
-    focus_handle: Option<FocusHandle>,
-    on_click: Option<ClickHandler>,
 }
 
 impl StatusItem {
@@ -79,29 +73,9 @@ impl StatusItem {
         Self {
             id: id.into(),
             label: label.into(),
-            icon: None,
-            show_label: true,
-            active: false,
             tone: StatusTone::Normal,
             tooltip: None,
-            focus_handle: None,
-            on_click: None,
         }
-    }
-
-    pub fn active(mut self, active: bool) -> Self {
-        self.active = active;
-        self
-    }
-
-    pub fn icon(mut self, icon: IconName) -> Self {
-        self.icon = Some(icon);
-        self
-    }
-
-    pub fn icon_only(mut self) -> Self {
-        self.show_label = false;
-        self
     }
 
     pub fn tone(mut self, tone: StatusTone) -> Self {
@@ -113,31 +87,7 @@ impl StatusItem {
         self.tooltip = Some(tooltip.into());
         self
     }
-
-    pub fn focus_handle(mut self, focus_handle: FocusHandle) -> Self {
-        self.focus_handle = Some(focus_handle);
-        self
-    }
-
-    pub fn on_click(
-        mut self,
-        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_click = Some(Rc::new(handler));
-        self
-    }
-
-    pub fn action(mut self, action: impl Action) -> Self {
-        self.on_click = Some(action_handler(action));
-        self
-    }
-
-    pub fn boxed_action(mut self, action: Box<dyn Action>) -> Self {
-        self.on_click = Some(boxed_action_handler(action));
-        self
-    }
 }
-
 impl RenderOnce for StatusItem {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = *UiTheme::get(cx);
@@ -160,23 +110,7 @@ impl RenderOnce for StatusItem {
             .truncate()
             .text_size(theme.typography.chrome)
             .text_color(color)
-            .when(self.active, |item| item.bg(theme.colors.selected))
-            .children(
-                self.icon
-                    .map(|icon| Icon::new(icon, IconSize::Small, color)),
-            )
-            .when(self.show_label, |item| item.child(self.label));
-        if let Some(handler) = self.on_click {
-            item = match self.focus_handle {
-                Some(focus_handle) => item.track_focus(&focus_handle),
-                None => item.tab_index(0),
-            }
-            .cursor_pointer()
-            .hover(move |style| style.bg(theme.colors.selected))
-            .active(move |style| style.bg(theme.colors.border))
-            .focus_visible(move |style| style.border_1().border_color(theme.colors.focus))
-            .on_click(move |event, window, cx| handler(event, window, cx));
-        }
+            .child(Label::new(self.label));
         if let Some(tooltip) = self.tooltip {
             item = item.tooltip({
                 let text = tooltip;

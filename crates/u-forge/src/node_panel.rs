@@ -1,8 +1,13 @@
-use gpui::component::tooltip::Tooltip;
+use gpui::{
+    assets::IconName,
+    component::{
+        Sizable,
+        button::{Button, ButtonVariants},
+    },
+};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
-use crate::ui::graph_colors::node_type_color;
 use gpui::{
     Anchor, App, Context, Entity, FocusHandle, Focusable, ListAlignment, ListState, MouseButton,
     MouseDownEvent, Pixels, Point, Window, anchored, deferred, div, list, point, prelude::*, px,
@@ -17,7 +22,7 @@ use crate::actions::{
 };
 use crate::selection_model::SelectionModel;
 use crate::ui::components::{ContextMenu, LabelTone, MenuItem};
-use crate::ui::icons::{Icon, IconName, IconSize};
+
 use crate::ui::theme::UiTheme;
 use crate::{
     WorldActivateRow, WorldDeleteRow, WorldNextRow, WorldOpenContextMenu, WorldPreviousRow,
@@ -347,75 +352,39 @@ impl Render for NodePanel {
                             .text_base()
                             .when(cursor_index == Some(index), |row| row.bg(rgba(0x45475a66)))
                             .child(
-                                div()
-                                    .id(("world-group-toggle", index))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.0))
-                                    .min_w_0()
-                                    .text_color(rgb(node_type_color(&type_name)))
-                                    .cursor_pointer()
-                                    .tooltip({
-                                        let text = toggle_tooltip;
-                                        move |window, cx| {
-                                            Tooltip::new(text.clone()).build(window, cx)
-                                        }
+                                Button::new(("world-group-toggle", index))
+                                    .ghost()
+                                    .xsmall()
+                                    .tooltip(toggle_tooltip)
+                                    .aria_expanded(!collapsed)
+                                    .icon(if collapsed {
+                                        IconName::ChevronRight
+                                    } else {
+                                        IconName::ChevronDown
                                     })
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        move |_event: &MouseDownEvent, _window, cx: &mut App| {
-                                            toggle_entity.update(cx, |panel, cx| {
-                                                panel.cursor_index = Some(index);
-                                                panel.toggle_group(&toggle_name);
-                                                cx.notify();
-                                            });
-                                        },
-                                    )
-                                    .child(Icon::new(
-                                        if collapsed {
-                                            IconName::ChevronRight
-                                        } else {
-                                            IconName::ChevronDown
-                                        },
-                                        IconSize::Small,
-                                        rgb(node_type_color(&type_name)),
-                                    ))
-                                    .child(format!("{type_name} ({count})")),
+                                    .label(format!("{type_name} ({count})"))
+                                    .on_click(move |_, _, cx| {
+                                        toggle_entity.update(cx, |panel, cx| {
+                                            panel.cursor_index = Some(index);
+                                            panel.toggle_group(&toggle_name);
+                                            cx.notify();
+                                        });
+                                    }),
                             )
                             .child(
-                                div()
-                                    .id(("world-group-add", index))
-                                    .flex()
-                                    .items_center()
-                                    .h(px(20.0))
-                                    .px_2()
-                                    .rounded(px(3.0))
-                                    .text_xs()
-                                    .text_color(rgba(0xa6e3a1ff))
-                                    .cursor_pointer()
-                                    .tooltip({
-                                        let text = add_tooltip;
-                                        move |window, cx| {
-                                            Tooltip::new(text.clone()).build(window, cx)
-                                        }
-                                    })
-                                    .hover(|style| style.bg(rgba(0xa6e3a122)))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        move |_event: &MouseDownEvent, _window, cx: &mut App| {
-                                            add_entity.update(cx, |panel, cx| {
-                                                panel.collapsed.remove(&add_name);
-                                                panel.rebuild_visible_rows();
-                                                cx.emit(CreateNodeRequest(add_name.clone()));
-                                                cx.notify();
-                                            });
-                                        },
-                                    )
-                                    .child(Icon::new(
-                                        IconName::Plus,
-                                        IconSize::Small,
-                                        rgba(0xa6e3a1ff),
-                                    )),
+                                Button::new(("world-group-add", index))
+                                    .ghost()
+                                    .xsmall()
+                                    .tooltip(add_tooltip)
+                                    .icon(IconName::Plus)
+                                    .on_click(move |_, _, cx| {
+                                        add_entity.update(cx, |panel, cx| {
+                                            panel.collapsed.remove(&add_name);
+                                            panel.rebuild_visible_rows();
+                                            cx.emit(CreateNodeRequest(add_name.clone()));
+                                            cx.notify();
+                                        });
+                                    }),
                             )
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -500,39 +469,17 @@ impl Render for NodePanel {
                             )
                             .child(div().min_w_0().overflow_hidden().child(display_name(&name)))
                             .child(
-                                div()
-                                    .id(("world-item-delete", index))
-                                    .flex()
-                                    .items_center()
-                                    .h(px(18.0))
-                                    .px_1()
-                                    .rounded(px(3.0))
-                                    .text_xs()
-                                    .text_color(rgba(0xf38ba8aa))
-                                    .cursor_pointer()
-                                    .tooltip({
-                                        let text = delete_tooltip;
-                                        move |window, cx| {
-                                            Tooltip::new(text.clone()).build(window, cx)
-                                        }
-                                    })
-                                    .hover(|style| {
-                                        style.bg(rgba(0xf38ba822)).text_color(rgba(0xf38ba8ff))
-                                    })
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        move |_event: &MouseDownEvent, _window, cx: &mut App| {
-                                            cx.stop_propagation();
-                                            delete_entity.update(cx, |_panel, cx| {
-                                                cx.emit(DeleteNodeRequest(node_id));
-                                            });
-                                        },
-                                    )
-                                    .child(Icon::new(
-                                        IconName::Trash,
-                                        IconSize::Small,
-                                        rgba(0xf38ba8ff),
-                                    )),
+                                Button::new(("world-item-delete", index))
+                                    .ghost()
+                                    .xsmall()
+                                    .tooltip(delete_tooltip)
+                                    .icon(IconName::Trash)
+                                    .on_click(move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        delete_entity.update(cx, |_panel, cx| {
+                                            cx.emit(DeleteNodeRequest(node_id));
+                                        });
+                                    }),
                             )
                             .into_any_element()
                     }

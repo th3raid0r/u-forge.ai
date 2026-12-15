@@ -4,17 +4,22 @@
 //! deltas update only the target entity, so the parent `ChatPanel`'s header,
 //! input field, dropdowns, and sibling messages don't re-render per token.
 
-use gpui::component::tooltip::Tooltip;
 use gpui::{
-    App, Context, Entity, Hsla, IntoElement, MouseButton, MouseDownEvent, ParentElement, Render,
-    SharedString, Styled, Window, div, prelude::*, px, rgb, rgba,
+    App, Context, Entity, Hsla, IntoElement, ParentElement, Render, SharedString, Styled, Window,
+    div, prelude::*, px, rgb, rgba,
+};
+use gpui::{
+    assets::IconName,
+    component::{
+        Sizable,
+        button::{Button, ButtonVariants},
+    },
 };
 use tracing::trace_span;
 
 use crate::chat_history::{StoredChatMessage, StoredRole, StoredToolCall};
 mod body;
 
-use crate::ui::icons::{Icon, IconName, IconSize};
 use body::MessageBody;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -305,34 +310,18 @@ impl ChatMessageView {
             .py_1()
             .bg(rgb(0x181825))
             .child(
-                div()
-                    .id("thinking-hdr")
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(4.0))
-                    .cursor_pointer()
-                    .tooltip({
-                        let text = if collapsed {
-                            "Expand thinking"
-                        } else {
-                            "Collapse thinking"
-                        };
-                        move |window, cx| Tooltip::new(text.clone()).build(window, cx)
+                Button::new("thinking-hdr")
+                    .ghost()
+                    .small()
+                    .icon(chevron)
+                    .aria_expanded(!collapsed)
+                    .tooltip(if collapsed {
+                        "Expand thinking"
+                    } else {
+                        "Collapse thinking"
                     })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _: &MouseDownEvent, _window, cx| {
-                            this.toggle_collapsed(cx);
-                        }),
-                    )
-                    .child(Icon::new(chevron, IconSize::Small, rgba(0xf9e2afff)))
-                    .child(
-                        div()
-                            .text_base()
-                            .text_color(rgba(0xf9e2afff))
-                            .child("Thinking"),
-                    ),
+                    .label("Thinking")
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_collapsed(cx))),
             );
 
         if !collapsed {
@@ -373,41 +362,20 @@ impl ChatMessageView {
             .border_l_1()
             .border_color(rgba(0xcba6f7aa))
             .child(
-                div()
-                    .id("tc-hdr")
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(4.0))
-                    .cursor_pointer()
-                    .tooltip({
-                        let text = if collapsed {
-                            "Expand tool details"
-                        } else {
-                            "Collapse tool details"
-                        };
-                        move |window, cx| Tooltip::new(text.clone()).build(window, cx)
+                Button::new("tc-hdr")
+                    .ghost()
+                    .small()
+                    .icon(chevron)
+                    .aria_expanded(!collapsed)
+                    .tooltip(if collapsed {
+                        "Expand tool details"
+                    } else {
+                        "Collapse tool details"
                     })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _: &MouseDownEvent, _window, cx| {
-                            this.toggle_collapsed(cx);
-                        }),
-                    )
-                    .child(Icon::new(chevron, IconSize::Small, rgba(0xcba6f7ff)))
-                    .child(Icon::new(IconName::Tool, IconSize::Small, rgba(0xcba6f7ff)))
-                    .child(
-                        div()
-                            .text_base()
-                            .text_color(rgba(0xcba6f7ff))
-                            .child(self.text.clone()),
-                    )
-                    .when(has_result, |row| {
-                        row.child(Icon::new(
-                            IconName::Check,
-                            IconSize::Small,
-                            rgba(0xa6e3a188),
-                        ))
+                    .label(self.text.clone())
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_collapsed(cx)))
+                    .when(has_result, |button| {
+                        button.child(gpui::component::Icon::new(IconName::Check).small())
                     }),
             );
 

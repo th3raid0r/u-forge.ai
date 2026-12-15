@@ -111,7 +111,7 @@ fn window_control_button(
         .focus_visible(move |style| style.border_1().border_color(theme.colors.focus))
         .tooltip({
             let text = spec.label;
-            move |window, cx| Tooltip::new(text.clone()).build(window, cx)
+            move |window, cx| Tooltip::new(text).build(window, cx)
         })
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             focus_on_press.focus(window, cx);

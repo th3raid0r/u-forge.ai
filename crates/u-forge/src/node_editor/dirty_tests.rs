@@ -10,17 +10,7 @@ mod foundation;
 #[path = "../../../u-forge-core/tests/support/pairs.rs"]
 mod pairs;
 
-fn click_tab(cx: &mut VisualTestContext, name: &str) {
-    let bounds = cx.update(|window, _| {
-        gpui::base::test_support::snapshots(window)
-            .into_iter()
-            .find(|el| el.label() == Some(name))
-            .unwrap_or_else(|| panic!("missing {name}"))
-            .bounds()
-    });
-    cx.simulate_click(bounds.center(), Modifiers::none());
-    cx.run_until_parked();
-}
+use crate::ui::click_control;
 
 fn click(cx: &mut VisualTestContext, selector: &'static str) {
     let bounds = cx
@@ -68,7 +58,7 @@ fn hardin_id_field_moves_in_one_save_and_reopens_offline(cx: &mut TestAppContext
     click(cx, "choose-located_in");
     assert!(cx.debug_bounds("candidate-2").is_none());
     click(cx, "candidate-0");
-    click_tab(cx, "Properties");
+    click_control(cx, "Properties");
     click(cx, "resolve-located_in");
     panel.update(cx, |panel, cx| {
         assert_eq!(panel.tabs[0].edited_edges[0].to, Some(vault.id));
@@ -86,7 +76,7 @@ fn hardin_id_field_moves_in_one_save_and_reopens_offline(cx: &mut TestAppContext
     panel.update(cx, |panel, cx| panel.open_or_focus_tab(vault.id, cx));
     cx.run_until_parked();
     assert!(cx.debug_bounds("inverse-hosts").is_some());
-    click_tab(cx, "Relationships");
+    click_control(cx, "Relationships");
     assert!(cx.debug_bounds("inverse-hosts").is_some());
     vault.name = "Chroniclevault".into();
     graph.update_object(vault.clone()).unwrap();
@@ -227,13 +217,13 @@ fn defer_resolution_after_removing_confirmed_target(cx: &mut TestAppContext) {
     cx.simulate_input("Mayor");
     click(cx, "choose-located_in");
     click(cx, "candidate-0");
-    click_tab(cx, "Properties");
+    click_control(cx, "Properties");
     click(cx, "resolve-located_in");
     assert_eq!(
         panel.read_with(cx, |p, _| p.tabs[0].baseline.confirmations().len()),
         1
     );
-    click_tab(cx, "Relationships");
+    click_control(cx, "Relationships");
     click(cx, "remove-edge-0");
     panel.update(cx, |panel, cx| {
         assert!(panel.tabs[0].edited_edges.is_empty());
@@ -385,7 +375,7 @@ fn details_list_commits_once_on_enter_and_ignores_whitespace(cx: &mut TestAppCon
         .unwrap();
     let (panel, cx) = open_panel(graph, id, cx);
     for value in ["   ", " new "] {
-        click(cx, "arr-add-tags");
+        click_control(cx, "Add to tags");
         let input = panel.read_with(cx, |p, _| p.array_add_field.as_ref().unwrap().1.clone());
         assert!(
             cx.update(|window, cx| input.focus_handle(cx).is_focused(window)),

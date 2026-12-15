@@ -1,5 +1,5 @@
 use gpui::component::{
-    Disableable, Selectable,
+    Disableable, Selectable, Sizable,
     button::{Button, ButtonVariants},
     tab::{Tab, TabBar},
     tooltip::Tooltip,
@@ -652,45 +652,27 @@ impl Render for NodeEditorPanel {
                                     .text_color(rgba(0xcdd6f4ff))
                                     .child(item_label)
                                     .child(
-                                        div()
-                                            .id(SharedString::from(format!(
-                                                "arr-rm-{}-{}",
-                                                spec.key, item_idx
-                                            )))
-                                            .text_base()
-                                            .text_color(rgba(0xf38ba8ff))
-                                            .cursor_pointer()
-                                            .tooltip(|window, cx| {
-                                                Tooltip::new("Remove this list item")
-                                                    .build(window, cx)
-                                            })
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(
-                                                    move |this, _: &MouseDownEvent, _window, cx| {
-                                                        if let Some(tab_idx) = this.active_tab
-                                                            && let Some(t) =
-                                                                this.tabs.get_mut(tab_idx)
-                                                        {
-                                                            if let Some(arr) = t
-                                                                .edited_values
-                                                                .get_mut(&key_rm)
-                                                                .and_then(|v| v.as_array_mut())
-                                                                && item_idx < arr.len()
-                                                            {
-                                                                arr.remove(item_idx);
-                                                            }
-                                                            t.recompute_dirty();
-                                                        }
-                                                        cx.notify();
-                                                    },
-                                                ),
-                                            )
-                                            .child(Icon::new(
-                                                IconName::MinusCircle,
-                                                IconSize::Small,
-                                                rgba(0xf38ba8ff),
-                                            )),
+                                        Button::new(format!("arr-rm-{}-{}", spec.key, item_idx))
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(gpui::assets::IconName::CircleMinus)
+                                            .tooltip("Remove this list item")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if let Some(tab_idx) = this.active_tab
+                                                    && let Some(t) = this.tabs.get_mut(tab_idx)
+                                                {
+                                                    if let Some(arr) = t
+                                                        .edited_values
+                                                        .get_mut(&key_rm)
+                                                        .and_then(|v| v.as_array_mut())
+                                                        && item_idx < arr.len()
+                                                    {
+                                                        arr.remove(item_idx);
+                                                    }
+                                                    t.recompute_dirty();
+                                                }
+                                                cx.notify();
+                                            })),
                                     ),
                             );
                         }
@@ -716,46 +698,26 @@ impl Render for NodeEditorPanel {
                         } else {
                             let key_add = key.clone();
                             array_div = array_div.child(
-                                div()
-                                    .id(SharedString::from(format!("arr-add-{}", spec.key)))
-                                    .debug_selector(|| format!("arr-add-{}", spec.key))
-                                    .flex()
-                                    .items_center()
-                                    .px(px(6.0))
-                                    .h(px(22.0))
-                                    .bg(rgba(0x89b4fa33))
-                                    .rounded(px(3.0))
-                                    .text_base()
-                                    .text_color(rgb(0x89b4fa))
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                                            // Create an inline text field for adding a new item.
-                                            let k = key_add.clone();
-                                            let entity = cx.new(|cx| {
-                                                TextFieldView::new(false, "new item", cx)
-                                            });
-                                            window.prevent_default();
-                                            entity.read(cx).focus_handle(cx).focus(window, cx);
-                                            // Subscribe: on Enter, commit the value.
-                                            let sub = cx.subscribe(&entity, {
-                                                move |this: &mut Self,
-                                                          _tf,
-                                                          _event: &TextSubmit,
-                                                          cx| {
-                                                        this.commit_array_add(cx);
-                                                    }
-                                            });
-                                            this.array_add_field = Some((k, entity, sub));
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .child(Icon::new(
-                                        IconName::Plus,
-                                        IconSize::Small,
-                                        rgba(0x89b4faff),
-                                    )),
+                                Button::new(format!("arr-add-{}", spec.key))
+                                    .xsmall()
+                                    .icon(gpui::assets::IconName::Plus)
+                                    .tooltip(format!("Add to {}", spec.key))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        // Create an inline text field for adding a new item.
+                                        let k = key_add.clone();
+                                        let entity =
+                                            cx.new(|cx| TextFieldView::new(false, "new item", cx));
+                                        window.prevent_default();
+                                        entity.read(cx).focus_handle(cx).focus(window, cx);
+                                        // Subscribe: on Enter, commit the value.
+                                        let sub = cx.subscribe(&entity, {
+                                            move |this: &mut Self, _tf, _event: &TextSubmit, cx| {
+                                                this.commit_array_add(cx);
+                                            }
+                                        });
+                                        this.array_add_field = Some((k, entity, sub));
+                                        cx.notify();
+                                    })),
                             );
                         }
 
@@ -1118,31 +1080,14 @@ impl NodeEditorPanel {
                 .child(to_label);
 
             // Delete button
-            let delete_btn = div()
-                .id(SharedString::from(format!("edge-del-{}", ei)))
-                .debug_selector(|| format!("remove-edge-{ei}"))
-                .flex()
-                .items_center()
-                .justify_center()
-                .w(px(22.0))
-                .h(px(22.0))
-                .rounded(px(3.0))
-                .cursor_pointer()
-                .text_base()
-                .text_color(rgba(0xf38ba8aa))
-                .tooltip(|w, cx| Tooltip::new("Remove this relationship").build(w, cx))
-                .hover(|style| style.bg(rgba(0xf38ba822)).text_color(rgba(0xf38ba8ff)))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
-                        this.remove_edge_row(ei, cx);
-                    }),
-                )
-                .child(Icon::new(
-                    IconName::MinusCircle,
-                    IconSize::Medium,
-                    rgba(0xf38ba8ff),
-                ));
+            let delete_btn = div().debug_selector(|| format!("remove-edge-{ei}")).child(
+                Button::new(format!("edge-del-{ei}"))
+                    .ghost()
+                    .xsmall()
+                    .icon(gpui::assets::IconName::CircleMinus)
+                    .tooltip("Remove this relationship")
+                    .on_click(cx.listener(move |this, _, _, cx| this.remove_edge_row(ei, cx))),
+            );
 
             // Assemble the edge row — no dropdown inline; overlay is rendered
             // after the add button so it paints on top.
@@ -1162,31 +1107,10 @@ impl NodeEditorPanel {
         }
 
         // ── "+ Add Relationship" button ──────────────────────────────────
-        let mut add_btn = div()
-            .id("edge-add-btn")
-            .flex()
-            .items_center()
-            .gap(px(4.0))
-            .h(theme.metrics.control_height)
-            .px(px(8.0))
-            .bg(rgba(0x89b4fa1a))
-            .rounded(px(4.0))
-            .text_base()
-            .text_color(rgb(0x89b4fa))
-            .cursor_pointer()
-            .hover(|style: gpui::StyleRefinement| style.bg(rgba(0x89b4fa33)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, _window, cx| {
-                    this.add_edge_row(cx);
-                }),
-            )
-            .child(Icon::new(
-                IconName::Plus,
-                IconSize::Medium,
-                rgba(0x89b4faff),
-            ))
-            .child("Add Relationship");
+        let mut add_btn = Button::new("edge-add-btn")
+            .label("Add Relationship")
+            .icon(gpui::assets::IconName::Plus)
+            .on_click(cx.listener(|this, _, _, cx| this.add_edge_row(cx)));
         // Shrink to content width instead of stretching to fill the column.
         add_btn.style().align_self = Some(gpui::AlignItems::Start);
         section = section.child(add_btn);

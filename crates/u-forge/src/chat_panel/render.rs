@@ -2,6 +2,12 @@
 //! execution and persistence state transitions.
 
 use super::*;
+use gpui::assets::IconName as Glyph;
+use gpui::component::{
+    Disableable, Sizable,
+    button::{Button, ButtonVariants},
+    checkbox::Checkbox,
+};
 
 impl ChatPanel {
     /// Build the virtualized history dropdown without allocating off-screen rows.
@@ -103,35 +109,16 @@ impl ChatPanel {
                             )),
                     )
                     .child(
-                        div()
-                            .id(("hist-del", ix))
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .w(px(18.0))
-                            .h(px(18.0))
-                            .rounded(px(2.0))
-                            .text_sm()
-                            .text_color(rgba(0xf38ba8aa))
-                            .cursor_pointer()
-                            .hover(|s| s.text_color(rgba(0xf38ba8ff)).bg(rgba(0x45475a66)))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                move |_: &MouseDownEvent, _window, cx: &mut App| {
-                                    entity_del.update(cx, |this, cx| {
-                                        this.delete_session(&sid_del, cx);
-                                    });
-                                },
-                            )
-                            .tooltip(|window, cx| {
-                                Tooltip::new("Delete conversation").build(window, cx)
-                            })
-                            .child(Icon::new(
-                                IconName::Trash,
-                                IconSize::Small,
-                                rgba(0xf38ba8ff),
-                            )),
+                        Button::new(("hist-del", ix))
+                            .ghost()
+                            .xsmall()
+                            .icon(Glyph::Trash)
+                            .tooltip("Delete conversation")
+                            .on_click(move |_, _, cx| {
+                                entity_del.update(cx, |this, cx| {
+                                    this.delete_session(&sid_del, cx);
+                                });
+                            }),
                     )
                     .into_any_element()
             },
@@ -139,11 +126,7 @@ impl ChatPanel {
     }
 
     /// Build message rows at the parent render site so actions need no per-message subscriptions.
-    fn build_message_list(
-        &self,
-        theme: UiTheme,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + Styled + use<> {
+    fn build_message_list(&self, cx: &mut Context<Self>) -> impl IntoElement + Styled + use<> {
         let list_entity = cx.entity().clone();
         list(self.list_state.clone(), move |ix, _window, cx: &mut App| {
             let _span = tracing::trace_span!("chat_panel::list_item", ix).entered();
@@ -212,81 +195,49 @@ impl ChatPanel {
 
                 if can_retry {
                     action_bar = action_bar.child(
-                        div()
-                            .id(("retry", ix))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(theme.metrics.control_height_small)
-                            .text_base()
-                            .text_color(rgba(0x6c708688))
-                            .cursor_pointer()
-                            .hover(|s| s.text_color(rgba(0xcdd6f4ff)))
-                            .on_mouse_down(MouseButton::Left, move |_, _, cx: &mut App| {
+                        Button::new(("retry", ix))
+                            .ghost()
+                            .xsmall()
+                            .icon(Glyph::RefreshCw)
+                            .tooltip("Try this response again")
+                            .on_click(move |_, _, cx| {
                                 retry_entity.update(cx, |this, cx| {
                                     this.retry_message(msg_entity_id, cx);
                                 });
-                            })
-                            .tooltip(|window, cx| {
-                                Tooltip::new("Try this response again").build(window, cx)
-                            })
-                            .child(Icon::new(
-                                IconName::Refresh,
-                                IconSize::Small,
-                                rgba(0xa6adc8ff),
-                            )),
+                            }),
                     );
                 }
 
                 // Copy button — always shown in the action bar.
                 action_bar = action_bar.child(
-                    div()
-                        .id(("copy", ix))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(theme.metrics.control_height_small)
-                        .text_base()
-                        .text_color(rgba(0x6c708688))
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(rgba(0xcdd6f4ff)))
-                        .on_mouse_down(MouseButton::Left, move |_, _, cx: &mut App| {
+                    Button::new(("copy", ix))
+                        .ghost()
+                        .xsmall()
+                        .icon(Glyph::Copy)
+                        .tooltip("Copy message")
+                        .on_click(move |_, _, cx| {
                             let text = msg_for_copy.read(cx).copy_text_for_context(cx);
                             cx.write_to_clipboard(ClipboardItem::new_string(text));
                             copy_entity.update(cx, |panel, cx| {
                                 panel.context_menu = None;
                                 cx.notify();
                             });
-                        })
-                        .tooltip(|window, cx| Tooltip::new("Copy message").build(window, cx))
-                        .child(Icon::new(IconName::Copy, IconSize::Small, rgba(0xa6adc8ff))),
+                        }),
                 );
 
                 if show_delete {
                     action_bar = action_bar.child(
-                        div()
-                            .id(("del", ix))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(theme.metrics.control_height_small)
-                            .rounded(px(2.0))
-                            .text_base()
-                            .text_color(rgba(0xf38ba8aa))
-                            .cursor_pointer()
-                            .hover(|s| s.text_color(rgba(0xf38ba8ff)).bg(rgba(0x45475a66)))
-                            .on_mouse_down(MouseButton::Left, move |_, _, cx: &mut App| {
+                        Button::new(("del", ix))
+                            .ghost()
+                            .xsmall()
+                            .icon(Glyph::Trash)
+                            .tooltip("Delete message")
+                            .on_click(move |_, _, cx| {
                                 del_entity.update(cx, |this, cx| {
                                     let last = this.messages.len().saturating_sub(1);
                                     this.delete_message_at(last, cx);
                                 });
-                            })
-                            .tooltip(|window, cx| Tooltip::new("Delete message").build(window, cx))
-                            .child(Icon::new(
-                                IconName::Trash,
-                                IconSize::Small,
-                                rgba(0xf38ba8ff),
-                            )),
+                            }),
                     );
                 }
 
@@ -337,7 +288,7 @@ impl Render for ChatPanel {
         // buffer) are rendered, so long chat histories don't slow down layout.
         // Each item is its own `Entity<ChatMessageView>` — streaming token
         // deltas only invalidate the target entity, not this panel.
-        let list_el = self.build_message_list(theme, cx);
+        let list_el = self.build_message_list(cx);
 
         // ── Context menu state (captured before root building) ────────────────
         let ctx_pos = self.context_menu.as_ref().map(|m| m.position);
@@ -432,40 +383,7 @@ impl Render for ChatPanel {
                                     .child(history_label),
                             )
                             .child(
-                                div()
-                                    .id("new-chat-btn")
-                                    .flex()
-                                    .flex_none()
-                                    .items_center()
-                                    .justify_center()
-                                    .px_2()
-                                    .h(theme.metrics.control_height_small)
-                                    .bg(rgb(0xa6e3a1))
-                                    .rounded(px(3.0))
-                                    .text_sm()
-                                    .text_color(if controls_locked {
-                                        rgba(0x6c7086ff)
-                                    } else {
-                                        rgba(0x1e1e2eff)
-                                    })
-                                    .tooltip(|window,cx| Tooltip::new("Start a new conversation").build(window,cx))
-                                    .when(!controls_locked, |button| {
-                                        button.cursor_pointer().on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _: &MouseDownEvent, _window, cx| {
-                                                this.new_session(cx);
-                                            }),
-                                        )
-                                    })
-                                    .child(Icon::new(
-                                        IconName::Plus,
-                                        IconSize::Medium,
-                                        if controls_locked {
-                                            rgba(0x6c7086ff)
-                                        } else {
-                                            rgba(0x1e1e2eff)
-                                        },
-                                    )),
+                                Button::new("new-chat-btn").small().icon(Glyph::Plus).tooltip("Start a new conversation").disabled(controls_locked).on_click(cx.listener(|this,_,_,cx|this.new_session(cx))),
                             )
                             .child({
                                 let mut spacer = div();
@@ -473,64 +391,17 @@ impl Render for ChatPanel {
                                 spacer
                             })
                             .child(
-                                div()
-                                    .id("assistant-options-btn")
-                                    .flex()
-                                    .flex_none()
-                                    .items_center()
-                                    .justify_center()
-                                    .px_2()
-                                    .h(theme.metrics.control_height_small)
-                                    .rounded(px(3.0))
-                                    .text_color(rgba(0xa6adc8ff))
-                                    .cursor_pointer()
-                                    .tooltip(|window,cx| Tooltip::new("More Assistant actions").build(window,cx))
-                                    .hover(|style| style.bg(rgba(0x45475a88)))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _: &MouseDownEvent, _window, cx| {
+                                Button::new("assistant-options-btn").ghost().small().icon(Glyph::Ellipsis).tooltip("More Assistant actions").aria_expanded(self.toolbar_menu_open).on_click(cx.listener(|this,_,_,cx|{
                                             this.toolbar_menu_open = !this.toolbar_menu_open;
                                             this.history_dropdown_open = false;
 
                                             cx.notify();
-                                        }),
-                                    )
-                                    .child(Icon::new(
-                                        IconName::MoreHorizontal,
-                                        IconSize::Medium,
-                                        rgba(0xa6adc8ff),
-                                    )),
+                                        })),
                             )
                             .child(
-                                div()
-                                    .id("assistant-zoom-btn")
-                                    .flex()
-                                    .flex_none()
-                                    .items_center()
-                                    .justify_center()
-                                    .px_2()
-                                    .h(theme.metrics.control_height_small)
-                                    .rounded(px(3.0))
-                                    .text_sm()
-                                    .text_color(rgba(0xa6adc8ff))
-                                    .cursor_pointer()
-                                    .tooltip({let text=if self.zoomed {
-                                        "Restore Assistant panel"
-                                    } else {
-                                        "Maximize Assistant panel"
-                                    };move |window,cx|Tooltip::new(text.clone()).build(window,cx)})
-                                    .hover(|style| style.bg(rgba(0x45475a88)))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|_this, _: &MouseDownEvent, _window, cx| {
+                                Button::new("assistant-zoom-btn").ghost().small().icon(if self.zoomed {Glyph::Minimize}else{Glyph::Maximize}).tooltip(if self.zoomed {"Restore Assistant panel"}else{"Maximize Assistant panel"}).on_click(cx.listener(|_this,_,_,cx|{
                                             cx.emit(ToggleAssistantZoomRequested);
-                                        }),
-                                    )
-                                    .child(Icon::new(
-                                        IconName::Maximize,
-                                        IconSize::Medium,
-                                        rgba(0xa6adc8ff),
-                                    )),
+                                        })),
                             ),
                     )
                     .when(history_dropdown_open, |header| {
@@ -715,43 +586,11 @@ impl Render for ChatPanel {
                     .py_1()
                     .gap(px(4.0))
                     .child(
-                        div()
-                            .id("submit-toggle-row")
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .id("enter-toggle").debug_selector(|| "enter-toggle".into())
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .w(px(14.0))
-                                    .h(px(14.0))
-                                    .border_1()
-                                    .border_color(rgb(0x45475a))
-                                    .rounded(px(2.0))
-                                    .cursor_pointer()
-                                    .when(enter_to_submit, |el| el.bg(rgba(0x89b4faff)))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _: &MouseDownEvent, _window, cx| {
-                                            this.enter_to_submit = !this.enter_to_submit;
-                                            this.input_field.update(cx, |field, cx| {
-                                                field.set_submit_on_enter(this.enter_to_submit,cx);
-                                            });
-                                            cx.notify();
-                                        }),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgba(0x6c7086ff))
-                                    .child("Enter to submit"),
-                            )
-                            .tooltip({let text=COMPOSER_SHORTCUTS;move |window,cx|Tooltip::new(text.clone()).build(window,cx)}),
+                        div().debug_selector(||"enter-toggle".into()).child(Checkbox::new("enter-toggle").label("Enter to submit").checked(enter_to_submit).tooltip(COMPOSER_SHORTCUTS).on_change(cx.listener(|this,checked:&bool,_,cx|{
+this.enter_to_submit=*checked;
+this.input_field.update(cx,|field,cx|field.set_submit_on_enter(*checked,cx));
+cx.notify();
+}))),
                     )
                     .child(
                         div()
@@ -794,72 +633,23 @@ impl Render for ChatPanel {
                                 } else {
                                     BtnState::Send
                                 };
-                                let (label, bg, fg) = match btn_state {
-                                    BtnState::Connect => {
-                                        ("Connect", rgb(0xf9e2af_u32), rgba(0x1e1e2eff_u32))
-                                    }
-                                    BtnState::Unavailable => {
-                                        ("Unavailable", rgb(0x45475a_u32), rgba(0x6c7086ff_u32))
-                                    }
-                                    BtnState::Connecting => {
-                                        ("Connecting…", rgb(0x45475a_u32), rgba(0x6c7086ff_u32))
-                                    }
-                                    BtnState::Reloading => {
-                                        ("Loading…", rgb(0x45475a_u32), rgba(0x6c7086ff_u32))
-                                    }
-                                    BtnState::Send => {
-                                        ("Send", rgb(0x89b4fa_u32), rgba(0x1e1e2eff_u32))
-                                    }
-                                    BtnState::Stop => {
-                                        ("Stop", rgb(0xf38ba8_u32), rgba(0x1e1e2eff_u32))
-                                    }
-                                };
-                                let button_child = if matches!(btn_state, BtnState::Send) {
-                                    Icon::new(IconName::Send, IconSize::Large, fg)
-                                        .rotate_degrees(90.0)
-                                        .into_any_element()
-                                } else {
-                                    div().child(label).into_any_element()
-                                };
-                                div()
-                                    .id("send-btn").debug_selector(|| "send-btn".into())
-                                    .flex()
-                                    .flex_none()
-                                    .items_center()
-                                    .justify_center()
-                                    .w(theme.metrics.control_height_small * 2.0)
-                                    .h(theme.metrics.control_height)
-                                    .bg(bg)
-                                    .rounded(px(3.0))
-                                    .text_base()
-                                    .text_color(fg)
-                                    .cursor_pointer()
-                                    .tooltip({let text=match btn_state {
-                                        BtnState::Connect => "Connect the Assistant",
-                                        BtnState::Unavailable => {
-                                            "Restart to requalify native CPU chat"
-                                        }
-                                        BtnState::Connecting => "Connecting the Assistant",
-                                        BtnState::Reloading => "Loading the selected model",
-                                        BtnState::Send => COMPOSER_SHORTCUTS,
-                                        BtnState::Stop => "Stop response",
-                                    };move |window,cx|Tooltip::new(text.clone()).build(window,cx)})
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(
-                                            move |this, _: &MouseDownEvent, _window, cx| {
-                                                match btn_state {
-                                                    BtnState::Connect => cx.emit(ConnectRequested),
-                                                    BtnState::Unavailable
-                                                    | BtnState::Connecting
-                                                    | BtnState::Reloading => {}
-                                                    BtnState::Send => this.do_send(cx),
-                                                    BtnState::Stop => this.stop_stream(cx),
-                                                }
-                                            },
-                                        ),
-                                    )
-                                    .child(button_child)
+                                let button = Button::new("send-btn");
+let button = match btn_state {
+BtnState::Connect => button.label("Connect").tooltip("Connect the Assistant"),
+BtnState::Unavailable => button.label("Unavailable").tooltip("Restart to requalify native CPU chat").disabled(true),
+BtnState::Connecting => button.label("Connecting…").disabled(true),
+BtnState::Reloading => button.label("Loading…").disabled(true),
+BtnState::Send => button.primary().icon(Glyph::Send).accessibility_label("Send").tooltip(COMPOSER_SHORTCUTS),
+BtnState::Stop => button.danger().label("Stop").tooltip("Stop response"),
+};
+div().flex_none().debug_selector(||"send-btn".into()).child(button.on_click(cx.listener(move |this,_,_,cx|{
+match btn_state {
+BtnState::Connect=>cx.emit(ConnectRequested),
+BtnState::Unavailable|BtnState::Connecting|BtnState::Reloading=>{},
+BtnState::Send=>this.do_send(cx),
+BtnState::Stop=>this.stop_stream(cx),
+}
+})))
                             }),
                     )
                     .when_some(connect_error, |el, err| {
@@ -965,7 +755,7 @@ impl Render for ChatPanel {
                                                 "Disable thinking"
                                             } else {
                                                 "Enable thinking"
-                                            };move |window,cx|Tooltip::new(text.clone()).build(window,cx)})
+                                            };move |window,cx|Tooltip::new(text).build(window,cx)})
                                             .when(!controls_locked && reasoning_capable, |toggle| {
                                                 toggle.cursor_pointer().on_mouse_down(
                                                     MouseButton::Left,

@@ -1,4 +1,5 @@
 use gpui::component::{
+    Disableable, Selectable, Sizable,
     button::{Button, ButtonVariants},
     tab::{Tab, TabBar},
 };
@@ -110,29 +111,25 @@ fn action_menu_entries(
     entries
 }
 
-fn status_action_item(action_descriptor: &ActionDescriptor, context: &ActionContext) -> StatusItem {
+fn status_action_item(action_descriptor: &ActionDescriptor, context: &ActionContext) -> Button {
     let placement = action_descriptor
         .status
         .expect("status descriptors must have a status placement");
     let selected = action_descriptor.is_selected(context);
-    let mut item = StatusItem::new(placement.element_id, placement.label)
-        .active(selected)
+    let action = action_descriptor.action();
+    Button::new(placement.element_id)
+        .ghost()
+        .xsmall()
+        .selected(selected)
+        .toggled(selected)
+        .disabled(!action_descriptor.is_enabled(context))
+        .accessibility_label(placement.label)
         .tooltip(action_descriptor.display_tooltip())
-        .boxed_action(action_descriptor.action());
-    if let Some(icon) = placement.icon {
-        item = item.icon(icon);
-    }
-    if placement.icon_only {
-        item = item.icon_only();
-    }
-    if action_descriptor.id == ActionId::TogglePerfOverlay {
-        item = item.tone(if selected {
-            StatusTone::Success
-        } else {
-            StatusTone::Muted
-        });
-    }
-    item
+        .when_some(placement.icon, |button, icon| {
+            button.icon(gpui::component::Icon::default().path(icon.path()))
+        })
+        .when(!placement.icon_only, |button| button.label(placement.label))
+        .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
 }
 
 impl Render for AppView {
