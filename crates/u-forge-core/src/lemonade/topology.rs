@@ -416,7 +416,9 @@ impl<'a> LemonadeTopology<'a> {
         self.device_inventory().map(|(device, _)| device).collect()
     }
 
-    fn device_inventory(&self) -> impl Iterator<Item = (InventoryDevice, &SystemDeviceInfo)> {
+    /// Fresh catalog inventory with the original per-device capacity report.
+    /// Reported VRAM is not a free-memory measurement or proof of placement.
+    pub fn device_inventory(&self) -> impl Iterator<Item = (InventoryDevice, &SystemDeviceInfo)> {
         let fresh = self.inventory_status() == InventoryStatus::Reported;
         let server = self.server();
         let reported = &self.catalog.topology_observation.devices;
@@ -606,7 +608,7 @@ impl<'a> LemonadeTopology<'a> {
     }
 }
 
-fn supports(model: &CatalogModel, capability: Capability) -> bool {
+pub(super) fn supports(model: &CatalogModel, capability: Capability) -> bool {
     let has = |label: &str| model.labels.contains(label);
     match capability {
         Capability::Embedding => has("embeddings"),

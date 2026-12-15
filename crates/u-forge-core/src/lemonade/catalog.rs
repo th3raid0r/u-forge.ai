@@ -19,7 +19,9 @@ use super::health::LemonadeHealth;
 use super::system_info::AmdDevices;
 use super::topology::{LemonadeTopology, TopologyObservation};
 
+mod logical;
 mod remote;
+pub use logical::{IdentityEvidence, LogicalCandidate, LogicalModel, LogicalModelId};
 pub use remote::RemoteRoute;
 
 // ── Wire-format helpers ───────────────────────────────────────────────────────
@@ -70,6 +72,15 @@ pub struct CatalogModel {
     pub size_gb: Option<f64>,
     /// Checkpoint path or identifier, when reported by the server.
     pub checkpoint: String,
+    /// Named artifacts including any projector, draft model and quantized main weights.
+    pub checkpoints: HashMap<String, String>,
+    /// Registry or local origin as reported (not a trust or compatibility assertion).
+    pub source: Option<String>,
+    pub registry_source: Option<String>,
+    /// Effective context at discovery, not necessarily the model ceiling.
+    pub context_length: Option<usize>,
+    /// Optional minimum residency hint, distinct from download size or free memory.
+    pub min_resident_gb: Option<f64>,
     /// Maximum context accepted by this model, when the server can determine it.
     pub max_context_window: Option<usize>,
     /// Per-model recipe defaults returned by Lemonade.
@@ -369,7 +380,36 @@ impl LemonadeServerCatalog {
                 recipe: m.recipe,
                 labels: m.labels.into_iter().collect(),
                 downloaded: m.downloaded.unwrap_or(false),
-                size_gb: m.size,
+                size_gb: m.size.filter(|size| *size > 0.0),
+                checkpoints: m
+                    .extra
+                    .get("checkpoints")
+                    .and_then(|v| v.as_object())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
+                    .collect(),
+                source: m
+                    .extra
+                    .get("source")
+                    .and_then(|v| v.as_str())
+                    .map(String::from),
+                registry_source: m
+                    .extra
+                    .get("registry_source")
+                    .and_then(|v| v.as_str())
+                    .map(String::from),
+                context_length: m
+                    .extra
+                    .get("context_length")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|v| usize::try_from(v).ok())
+                    .filter(|v| *v > 0),
+                min_resident_gb: m
+                    .extra
+                    .get("min_resident_gb")
+                    .and_then(|v| v.as_f64())
+                    .filter(|v| *v > 0.0),
                 checkpoint: m.checkpoint,
                 max_context_window: m.max_context_window,
                 recipe_options: m.recipe_options,
@@ -784,6 +824,68 @@ mod tests {
     type Reply = (&'static str, &'static str);
 
     const MISSING: Reply = ("404 Not Found", "{}");
+
+    #[tokio::test]
+    async fn projected_artifact_and_device_evidence_comes_from_discovery() {
+        let models = (
+            "200 OK",
+            r#"{"data":[
+            {"id":"user.main","recipe":"llamacpp","labels":["chat"],"source":"huggingface",
+             "registry_source":"huggingface","downloaded":true,"size":5.97,
+             "checkpoints":{"main":"unsloth/gemma-4-E4B-it-GGUF:Q4_K_M","mmproj":"projector"},
+             "min_resident_gb":6.8,"context_length":4096,"max_context_window":32768,
+             "recipe_options":{"ctx_size":4096}},
+            {"id":"router","recipe":"llamacpp","labels":["chat"],"routing":{"version":1}},
+            {"id":"other","recipe":"llamacpp","labels":["chat"],"components":["user.main"]}
+        ]}"#,
+        );
+        let system = (
+            "200 OK",
+            r#"{
+            "Physical Memory":"64 GB",
+            "devices":{"nvidia_gpu":[{"name":"fixture","available":true,"vram_gb":12.0,"integrated":false}]},
+            "recipes":{"llamacpp":{"backends":{
+                "cpu":{"devices":["cpu"],"state":"installed"},
+                "vulkan":{"devices":["nvidia_gpu"],"state":"installable"},
+                "cuda":{"devices":["nvidia_gpu"],"state":"installed"}
+            }}}
+        }"#,
+        );
+        let catalog = discover_with_replies(models, system, MISSING)
+            .await
+            .unwrap();
+        let choices = catalog.logical_models(crate::lemonade::Capability::TextGeneration);
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0].id.as_str(), "gemma-4-E4B-it");
+        assert_eq!(choices[0].candidates.len(), 1);
+        let candidate = &choices[0].candidates[0];
+        let row = candidate.model;
+        assert_eq!(row.id, "user.main");
+        assert_eq!(row.source.as_deref(), Some("huggingface"));
+        assert_eq!(row.registry_source.as_deref(), Some("huggingface"));
+        assert_eq!(row.checkpoints["mmproj"], "projector");
+        assert_eq!(row.size_gb, Some(5.97));
+        assert_eq!(row.min_resident_gb, Some(6.8));
+        assert_eq!(row.context_length, Some(4096));
+        assert_eq!(row.max_context_window, Some(32768));
+        assert_eq!(row.recipe_options["ctx_size"], 4096);
+        assert_eq!(candidate.backends().count(), 3);
+        assert_eq!(
+            candidate.assess("vulkan").backend_state,
+            BackendState::Installable
+        );
+        assert_eq!(catalog.memory_gb, 64.);
+        assert_eq!(
+            catalog
+                .topology()
+                .device_inventory()
+                .next()
+                .unwrap()
+                .1
+                .vram_gb,
+            Some(12.)
+        );
+    }
 
     #[tokio::test]
     async fn cold_discovery_keeps_builtin_models_without_optional_endpoints() {
