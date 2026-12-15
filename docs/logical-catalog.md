@@ -111,8 +111,17 @@ and the [Setup pull specifications](../crates/u-forge-core/src/lemonade/manageme
 | ID | Recognized artifacts (not an engine support list) |
 | --- | --- |
 | `Qwen4-35B-A3B` | Gufo and llama.cpp with the pinned Unsloth artifact, Loom and Halogen |
-| `gemma-4-E4B-it` | Loom, llama.cpp GGUF Q4_K_M and RyzenAI NPU |
+| `gemma-4-E4B-it` | Loom, llama.cpp GGUF Q4_K_M, RyzenAI NPU and FLM `gemma4-it:e4b` |
 | `embeddinggemma-300M` | FLM `embed-gemma:300m` and llama.cpp `ggml-org/embeddinggemma-300M-GGUF:Q8_0` |
+
+The dynamic Lemonade row `gemma4-it-e4b-FLM` reports recipe `flm` and
+main checkpoint `gemma4-it:e4b`. [FastFlowLM's catalog](https://github.com/FastFlowLM/FastFlowLM/blob/521bcbe47d9b10564810b51aa2c4df94942205f9/src/model_list.json#L475-L521)
+maps that key to `FastFlowLM/Gemma4-E4B-IT-NPU2` at `flm_1.0.16`. Its
+[model card](https://huggingface.co/FastFlowLM/Gemma4-E4B-IT-NPU2/blob/flm_1.0.16/README.md)
+identifies `google/gemma-4-E4B-it` as the base. Require the checkpoint, not
+just the registration. Flash, E2B and 12B are separate. Previously saved
+`registration:gemma4-it-e4b-FLM` choices still refer only to that exact
+registration, not every implementation of the base model.
 
 An exact recipe and main checkpoint can identify an equivalent registration
 under another name. With no checkpoint, only explicitly listed built-in chat
