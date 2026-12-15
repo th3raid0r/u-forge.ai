@@ -728,19 +728,6 @@ impl Render for SettingsView {
                     v.draft.lemonade.max_loaded_models =
                         v.draft.lemonade.max_loaded_models.saturating_add(1)
                 }),
-            ))
-            .child(toggle(
-                "GPU runtime",
-                "settings-gpu-runtime",
-                format!("{:?}", self.draft.models.default_gpu_runtime),
-                self.draft.models.default_gpu_runtime == GpuRuntimePreference::Vulkan,
-                Box::new(|v| {
-                    v.draft.models.default_gpu_runtime = match v.draft.models.default_gpu_runtime {
-                        GpuRuntimePreference::Vendor => GpuRuntimePreference::Vulkan,
-                        GpuRuntimePreference::Vulkan => GpuRuntimePreference::Vendor,
-                    };
-                    v.rebuild_chat_choices();
-                }),
             ));
 
         let assistant = div()

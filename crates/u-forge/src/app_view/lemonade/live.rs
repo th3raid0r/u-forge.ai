@@ -9,7 +9,9 @@ pub(in crate::app_view) fn profile_changed(old: &AppConfig, new: &AppConfig) -> 
     let mut previous = BackendProfile::capture(old);
     let requested = BackendProfile::capture(new);
     previous.max_loaded_models = requested.max_loaded_models;
-    old.chat.mode() != new.chat.mode() || previous != requested
+    old.chat.mode() != new.chat.mode()
+        || previous != requested
+        || old.backend_profiles().logical != new.backend_profiles().logical
 }
 
 impl AppView {

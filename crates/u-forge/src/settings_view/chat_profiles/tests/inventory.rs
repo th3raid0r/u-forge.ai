@@ -3,6 +3,7 @@ use gpui::{Bounds, Pixels, ScrollDelta, ScrollEvent, point, size};
 use serde_json::json;
 
 mod migration;
+mod portable;
 mod workload;
 
 fn wheel(cx: &mut VisualTestContext, position: gpui::Point<Pixels>, dy: f32) {

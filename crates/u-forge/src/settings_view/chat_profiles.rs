@@ -416,6 +416,26 @@ impl SettingsView {
                     .items_center()
                     .gap_2()
                     .children(policy_buttons)
+                    .children(
+                        [
+                            ("runtime-vendor", GpuRuntimePreference::Vendor),
+                            ("runtime-vulkan", GpuRuntimePreference::Vulkan),
+                        ]
+                        .into_iter()
+                        .map(|(id, runtime)| {
+                            div().debug_selector(move || id.into()).child(
+                                gpui::component::radio::Radio::new(id)
+                                    .label(format!("{runtime:?}"))
+                                    .accessibility_label(format!("GPU runtime: {runtime:?}"))
+                                    .checked(self.draft.models.default_gpu_runtime == runtime)
+                                    .on_change(cx.listener(move |view, _, _, cx| {
+                                        view.draft.models.default_gpu_runtime = runtime;
+                                        view.rebuild_chat_choices();
+                                        view.mark_dirty(cx);
+                                    })),
+                            )
+                        }),
+                    )
                     .child(
                         div().debug_selector(|| "local-models-only".into()).child(
                             gpui::component::switch::Switch::new("local-models-only")
