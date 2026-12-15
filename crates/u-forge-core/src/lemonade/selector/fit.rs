@@ -23,7 +23,24 @@ fn positive(value: f64) -> bool {
     value.is_finite() && value > 0.
 }
 
-/// One exact artifact at the context the load builder will request. Reserve
+// Lemonade's ModelJson::resolve_context_length falls back to the model
+// ceiling. A matching value alone doesn't establish a KV allocation.
+fn chat_context(row: &CatalogModel, configured: Option<usize>) -> usize {
+    let ceiling = row.max_context_window.filter(|n| *n > 0);
+    let effective = row.context_length.filter(|n| *n > 0 && Some(*n) != ceiling);
+    let recipe = row.recipe_options["ctx_size"]
+        .as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|n| *n > 0);
+    configured
+        .filter(|n| *n > 0 && row.recipe != "loom")
+        .or(effective)
+        .or(recipe)
+        .unwrap_or(8192)
+        .min(ceiling.unwrap_or(usize::MAX))
+}
+
+/// One exact artifact at the requested or estimated context. Reserve
 /// 1 GiB scratch plus 256 KiB/token for chat KV and 10% of the device. The
 /// server's minimum (if present) is a floor, not another copy of the weights.
 fn estimate(row: &CatalogModel, capability: Capability, configured: Option<usize>) -> Option<f64> {
@@ -32,13 +49,7 @@ fn estimate(row: &CatalogModel, capability: Capability, configured: Option<usize
         .filter(|v| positive(*v))
         .unwrap_or_default();
     let context = if capability == Capability::TextGeneration {
-        let requested = configured
-            .filter(|_| row.recipe != "loom")
-            .or(row.context_length)
-            .or_else(|| row.recipe_options["ctx_size"].as_u64()?.try_into().ok())
-            .filter(|n| *n > 0)
-            .unwrap_or(8192);
-        requested.min(row.max_context_window.unwrap_or(usize::MAX))
+        chat_context(row, configured)
     } else {
         0
     };

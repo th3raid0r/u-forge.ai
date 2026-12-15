@@ -118,6 +118,38 @@ fn capacity_context_lineup_and_identity_apply_before_ranking() {
 }
 
 #[test]
+fn automatic_context_is_not_an_explicit_request_for_the_ceiling() {
+    let mut c = machine(false, false, Some(32.));
+    c.memory_gb = 64.;
+    let mut cfg = config();
+    let qwen = logical(&c, QWEN);
+    c.models[1].max_context_window = Some(65536);
+    c.models[1].context_length = Some(65536);
+    let backend = |c: &LemonadeServerCatalog, cfg: &AppConfig| {
+        choice(c, cfg, Some(&qwen)).backend().to_owned()
+    };
+    assert_eq!(backend(&c, &cfg), "cuda");
+    c.models[1].context_length = Some(49152);
+    assert_eq!(backend(&c, &cfg), "cpu");
+    c.models[1].context_length = Some(65536);
+    c.models[1].recipe_options = json!({"ctx_size":65536});
+    assert_eq!(backend(&c, &cfg), "cpu");
+
+    let set_context = |cfg: &mut AppConfig, tokens| {
+        cfg.models
+            .load_params
+            .entry(QWEN.into())
+            .or_default()
+            .ctx_size = Some(tokens);
+    };
+    set_context(&mut cfg, 4096);
+    assert_eq!(backend(&c, &cfg), "cuda");
+    c.models[1].recipe_options = json!({});
+    set_context(&mut cfg, 65536);
+    assert_eq!(backend(&c, &cfg), "cpu");
+}
+
+#[test]
 fn legacy_pin_and_changed_load_do_not_substitute_or_rebind() {
     let mut cfg = config();
     let mut c = machine(false, false, Some(12.));

@@ -77,7 +77,7 @@ pub struct CatalogModel {
     /// Registry or local origin as reported (not a trust or compatibility assertion).
     pub source: Option<String>,
     pub registry_source: Option<String>,
-    /// Effective context at discovery, not necessarily the model ceiling.
+    /// Loaded or configured context, falling back to the model ceiling.
     pub context_length: Option<usize>,
     /// Optional minimum residency hint, distinct from download size or free memory.
     pub min_resident_gb: Option<f64>,

@@ -173,9 +173,15 @@ Power saver does not test-load or warm a GPU to compare alternatives.
 estimate, not a free-memory reading. Compare each exact artifact's reported
 size plus 1 GiB scratch and, for chat, 256 KiB/token of KV allowance against
 90% of reported capacity. Use the larger of this estimate and the reported
-minimum residency. Use configured context capped at the model ceiling, or
-reported effective/default context (8192 tokens for estimation if absent).
-Loom uses its own context. This calculation does not change load options.
+minimum residency. Use the requested positive `ctx_size` (except for Loom,
+which owns its context), then a distinct positive `context_length`, then a
+positive `recipe_options.ctx_size`. Cap the estimate at the model ceiling.
+[Lemonade's models response](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/server/services/model_json.cpp#L31-L55)
+can report `max_context_window` as `context_length` before any load. Equality
+alone does not establish an allocation. With no stronger evidence, estimate
+8192 tokens, not the entire window. This allowance is not sent to the server:
+[Lemonade resolves automatic context at load](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/include/lemon/auto_tune.h#L527-L604)
+and actual memory use may differ.
 Treat reported GB as GiB for this heuristic. CPU, XDNA and known shared-memory
 GPUs use host capacity; other GPUs use their own VRAM only. Never sum budgets
 or assume the largest adapter is addressable. Missing capacity or artifact
