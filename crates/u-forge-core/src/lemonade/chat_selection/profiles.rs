@@ -26,6 +26,8 @@ pub struct ChatProfile {
     pub model: String,
     pub logical: LogicalModelId,
     pub fit: Fit,
+    load_options: crate::ModelLoadOptions,
+    tool_capable: bool,
     recipe: String,
     backend: String,
     checkpoint: String,
@@ -35,9 +37,12 @@ impl ChatProfile {
     /// Materialize the exact load profile, not just the GGUF registration:
     /// Auto and CPU can expose the same model with different backends.
     pub fn selected_model(&self, selector: &ModelSelector<'_>) -> Option<SelectedModel> {
-        selector
-            .confirmed_chat(self)
-            .filter(|model| model.recipe == self.recipe && model.checkpoint == self.checkpoint)
+        selector.confirmed_chat(self).filter(|model| {
+            model.recipe == self.recipe
+                && model.checkpoint == self.checkpoint
+                && model.load_opts == self.load_options
+                && model.tool_capable == self.tool_capable
+        })
     }
 
     pub fn recipe(&self) -> &str {
@@ -75,7 +80,7 @@ struct Intent<'a> {
 #[derive(Default)]
 pub struct ChatProfiles {
     logical_constraint: bool,
-    insufficient: Vec<String>,
+    insufficient: Vec<(String, RouteClass)>,
     auto_chat: AutoChat,
     choices: Vec<ChatProfile>,
     // Full activation identities, never just IDs: a ready CPU registration
@@ -287,6 +292,7 @@ impl ChatProfiles {
         phase: ChatPhase,
     ) -> Self {
         let mut candidates = Self::default();
+        let selector = ModelSelector::new(catalog, &config.models, &config.embedding);
         for model in crate::lemonade::setup_chat_models(catalog) {
             if model.id.trim().is_empty()
                 || (phase == ChatPhase::Setup && model.checkpoint.trim().is_empty())
@@ -344,16 +350,17 @@ impl ChatProfiles {
                 {
                     continue;
                 }
+                let load_options = selector.load_options_for(model);
                 let fit = assess_fit(
                     catalog,
                     model,
                     Capability::TextGeneration,
-                    config.models.load_options_for(&model.id).ctx_size,
+                    load_options.ctx_size,
                     class,
                     &report,
                 );
                 if fit == Fit::Insufficient {
-                    candidates.insufficient.push(model.id.clone());
+                    candidates.insufficient.push((model.id.clone(), class));
                 }
                 if !fit.possible() {
                     continue;
@@ -361,6 +368,8 @@ impl ChatProfiles {
                 candidates.choices.push(ChatProfile {
                     class,
                     logical: logical.clone(),
+                    load_options,
+                    tool_capable: model.supports_tool_calling(),
                     fit,
                     model: model.id.clone(),
                     recipe: model.recipe.clone(),
@@ -379,6 +388,9 @@ impl ChatProfiles {
                 _ => 2,
             };
             (
+                // Inventory positions back the legacy picker. Compare fit
+                // within a class, not against CPU as if it were known to fit.
+                p.class == RouteClass::Cpu,
                 gpu && p.fit == Fit::Unknown,
                 gpu && vulkan && p.backend != "vulkan",
                 family,
@@ -401,6 +413,12 @@ impl ChatProfiles {
             )
         });
         candidates
+    }
+
+    /// Ready registrations rejected on estimated capacity, not evidence
+    /// that the runtime attempted or refused a load.
+    pub fn insufficient_capacity(&self) -> &[(String, RouteClass)] {
+        &self.insufficient
     }
 
     pub fn choices(&self) -> &[ChatProfile] {
@@ -434,7 +452,7 @@ impl ChatProfiles {
         let intent = BackendChat::from(chat);
         let exact = intent.selection();
         if let Some(pin) = intent.legacy_auto_pin()
-            && (self.logical_constraint || self.insufficient.iter().any(|id| id == pin))
+            && (self.logical_constraint || self.insufficient.iter().any(|(id, _)| id == pin))
             && !self.choices.iter().any(|p| p.model == pin)
         {
             return ChatSelection {
@@ -561,11 +579,20 @@ impl ChatProfiles {
             _ if profile.is_some_and(|p| lineup.contains(p)) => {
                 "First runnable lineup choice on this device."
             }
+            _ if !mode.defers_gpu()
+                && profile.is_some_and(|p| p.class == RouteClass::Cpu)
+                && self
+                    .insufficient
+                    .iter()
+                    .any(|(id, _)| Some(id.as_str()) == profile.map(|p| p.model.as_str())) =>
+            {
+                "GPU memory estimate exceeded; using the same model on CPU."
+            }
             (_, _, SelectionReason::CompatibleFallback) => {
                 "Higher-priority devices have no eligible model."
             }
-            _ if !self.insufficient.is_empty() => {
-                "Larger or preferred route exceeds estimated device memory."
+            _ if !mode.defers_gpu() && !self.insufficient.is_empty() => {
+                "Other candidates exceed estimated device memory."
             }
             _ => "Automatic selection.",
         });

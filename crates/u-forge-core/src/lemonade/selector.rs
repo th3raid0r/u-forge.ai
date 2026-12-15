@@ -353,15 +353,21 @@ impl<'a> ModelSelector<'a> {
                 .logical_id_for(super::Capability::TextGeneration, &row.id)
                 .as_ref()
                 != Some(&profile.logical)
-            || !assess_fit(
+            || (row.recipe == "llamacpp"
+                && profile.class == crate::routing_policy::RouteClass::Gpu
+                && !self
+                    .config
+                    .gpu_backend_preference(self.catalog)
+                    .iter()
+                    .any(|backend| backend == profile.backend()))
+            || assess_fit(
                 self.catalog,
                 row,
                 super::Capability::TextGeneration,
                 self.load_options_for(row).ctx_size,
                 profile.class,
                 &report,
-            )
-            .possible()
+            ) != profile.fit
         {
             return None;
         }
@@ -442,7 +448,7 @@ impl<'a> ModelSelector<'a> {
 
     /// Resolve configured load options without asking Lemonade to exceed the
     /// selected model's advertised capability.
-    fn load_options_for(&self, model: &CatalogModel) -> ModelLoadOptions {
+    pub(super) fn load_options_for(&self, model: &CatalogModel) -> ModelLoadOptions {
         let mut options = self.config.load_options_for(&model.id);
         if let (Some(configured), Some(maximum)) = (options.ctx_size, model.max_context_window) {
             options.ctx_size = Some(configured.min(maximum));

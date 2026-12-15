@@ -115,6 +115,50 @@ fn capacity_context_lineup_and_identity_apply_before_ranking() {
 }
 
 #[test]
+fn legacy_pin_and_changed_load_do_not_substitute_or_rebind() {
+    let mut cfg = config();
+    let mut c = machine(false, false, Some(12.));
+    cfg.chat.gpu.model = Some(QWEN.into());
+    let selected = choice(&c, &cfg, None);
+    assert_eq!(selected.model, QWEN);
+    assert_eq!(selected.backend(), "cpu");
+    cfg.models
+        .load_params
+        .entry(QWEN.into())
+        .or_default()
+        .ctx_size = Some(4096);
+    assert!(
+        selected
+            .selected_model(&ModelSelector::new(&c, &cfg.models, &cfg.embedding))
+            .is_none()
+    );
+    c.memory_gb = 16.;
+    let profiles = ChatProfiles::from_catalog(&c, &cfg);
+    assert!(profiles.resolve(Performance, &cfg.chat).profile.is_none());
+    assert!(profiles.configured_target().is_none());
+    assert!(
+        profiles
+            .insufficient_capacity()
+            .contains(&(QWEN.into(), RouteClass::Cpu))
+    );
+}
+
+#[test]
+fn unsupported_loom_does_not_disqualify_a_smaller_artifact() {
+    let mut c = machine(true, false, Some(12.));
+    let raw = json!({"devices":{
+        "cpu":{"available":true},
+        "amd_gpu":[{"available":true,"integrated":false,"family":"gfx1201","vram_gb":12.}]
+    }});
+    c.amd_devices = AmdDevices::from_system_info(&raw);
+    c.topology_observation = TopologyObservation::from_system_info(&raw, &c.amd_devices)
+        .with_context(LemonadeOwnership::Embedded, Instant::now());
+    let p = choice(&c, &config(), None);
+    assert_eq!(p.model, GEMMA);
+    assert_eq!(p.backend(), "rocm");
+}
+
+#[test]
 fn vendor_mismatch_and_stale_snapshots_never_rebind_the_old_choice() {
     let cfg = config();
     let mut c = machine(false, false, Some(12.));
