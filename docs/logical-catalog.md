@@ -107,16 +107,42 @@ cannot restore released pins. This procedure changes no world or model cache.
 
 ## Evidence
 
-The [equivalence table](../crates/u-forge-core/src/lemonade/catalog/logical.rs)
-uses the pinned [Lemonade 2026.50.10 `server_models.json`](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/resources/server_models.json), the
-[models response contract](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/server/services/model_json.cpp)
-and the [Setup pull specifications](../crates/u-forge-core/src/lemonade/management.rs).
+The [chat projection](../crates/u-forge-core/src/lemonade/catalog/logical/chat.rs)
+uses a [compact pin](../crates/u-forge-core/src/lemonade/catalog/logical/chat.tsv)
+derived from [Lemonade 2026.50.10](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/resources/server_models.json).
+The [models response](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/server/services/model_json.cpp)
+has no universal model ID. The index is built once from embedded data, never
+from installed siblings, network requests or files in the build directory.
 
-| ID | Recognized artifacts (not an engine support list) |
-| --- | --- |
-| `Qwen4-35B-A3B` | Gufo and llama.cpp with the pinned Unsloth artifact, Loom and Halogen |
-| `gemma-4-E4B-it` | Loom, llama.cpp GGUF Q4_K_M, RyzenAI NPU and FLM `gemma4-it:e4b` |
-| `embeddinggemma-300M` | FLM `embed-gemma:300m` and llama.cpp `ggml-org/embeddinggemma-300M-GGUF:Q8_0` |
+1. Match the recipe and **entire main checkpoint**, including the file or
+   quantization selector. This also recognizes custom aliases of a known
+   artifact. An exact shared main can disambiguate abbreviated or test names;
+   the repository alone cannot (DeepSeek Flash and Flash Vision).
+2. For these trusted rows, remove only the recipe's anchored packaging
+   suffix, including quantization and draft tags. Preserve the pinned display
+   spelling as the ID, including `Qwen4-35B-A3B` and `gemma-4-E4B-it`.
+   Only those two original groups retain the missing-checkpoint exception
+   for an exact built-in recipe and registration.
+3. Beyond the pin, require agreement between a non-custom registration and
+   a recognized GGUF, Loom or RyzenAI publisher and package, or the FLM
+   `family:variant` handle and its corresponding wire spelling. Normalize
+   explicit tuning and version syntax, not omitted training. For example,
+   `gemma4-it:e2b` matches `gemma-4-E2B-it`, but `llama3.2:3b` never implies
+   Instruct. For FLM, check the original wire **before** following a pinned
+   `base_model` link. Otherwise only trailing MTP, DFlash or DFlash2 tags
+   identify draft implementations. Ordinary Flash, SG, Thinking, VL, size
+   and revision remain significant. An unseen
+   family uses its normalized lowercase key until added to the pin; review
+   persisted ID compatibility when refreshing the data.
+4. Conflicting main fields, a mismatched built-in registration or local
+   source cannot establish equivalence. Unproven registrations use
+   `registration:` followed by the exact ID. Never parse this namespace
+   to construct requests. Duplicate IDs, indirect routes and collections
+   remain in `catalog.models` for diagnostics, not direct candidates.
+
+Embedding equivalence remains independent: only the FLM `embed-gemma:300m`
+and llama.cpp `ggml-org/embeddinggemma-300M-GGUF:Q8_0` recipe/artifact pairs
+identify `embeddinggemma-300M`. See the [Setup pull specifications](../crates/u-forge-core/src/lemonade/management.rs).
 
 The dynamic Lemonade row `gemma4-it-e4b-FLM` reports recipe `flm` and
 main checkpoint `gemma4-it:e4b`. [FastFlowLM's catalog](https://github.com/FastFlowLM/FastFlowLM/blob/521bcbe47d9b10564810b51aa2c4df94942205f9/src/model_list.json#L475-L521)
@@ -129,14 +155,38 @@ still match only the exact registration in the discovered candidates, not
 every implementation of the base model. This applies to both pins and lineup
 entries without adding a second inventory row.
 
-An exact recipe and main checkpoint can identify an equivalent registration
-under another name. With no checkpoint, only explicitly listed built-in chat
-IDs with the matching recipe qualify. A conflicting main artifact or local-file
-source is not equivalent. Other registrations use `registration:` followed by
-the entire exact ID; no suffix, size, tuning or revision is stripped. Do not
-parse this namespace to construct requests. Missing capability labels do not
-imply chat. Duplicate wire IDs, indirect routes and collections are not direct
-candidates; the original rows remain in `catalog.models` for diagnostics.
+The [FLM projection](../crates/u-forge-core/src/lemonade/catalog/logical/flm-bases.tsv)
+contains all nine direct `base_model` links in that FastFlowLM revision.
+For instance, `gemma4-mtp:e4b` and `gemma4e-mtp-flash:e4b` both declare
+`gemma4-it:e4b`; `gemma4e-flash:e4b` does not. Resolve one exact link, then
+normalize the target as an ordinary handle (`qwen3.8-dflash2:27b` points to
+`qwen3.8-mtp:27b`). No base registration needs to be installed. Do not infer
+missing tuning for other sizes or treat the pin as proof of availability.
+
+### Refresh chat evidence
+
+From the repository root with `pin` pointing to the pinned release's
+`resources/server_models.json`, regenerate **only upstream metadata**, not
+logical names or a local installation's registrations:
+
+```sh
+jq -r 'to_entries[] | select(.value.labels | index("chat")) |
+  [.value.recipe, .key, (.value.checkpoints.main // .value.checkpoint)] | @tsv' \
+  "$pin" > crates/u-forge-core/src/lemonade/catalog/logical/chat.tsv
+```
+
+With `flm_pin` pointing to [the pinned model_list.json](https://github.com/FastFlowLM/FastFlowLM/blob/521bcbe47d9b10564810b51aa2c4df94942205f9/src/model_list.json), regenerate FLM links separately:
+
+```sh
+jq -r '.models | to_entries[] | .key as $family | .value | to_entries[] |
+  select(.value.base_model) | [($family + ":" + .key), .value.base_model] | @tsv' \
+  "$flm_pin" | LC_ALL=C sort > crates/u-forge-core/src/lemonade/catalog/logical/flm-bases.tsv
+```
+
+Check for new chains (the current pin has none) and changed target semantics.
+Review the diff and run `make test-ci`. The pin fixture currently checks
+257 chat rows, 253 direct candidates and 136 identities, including singleton
+and reverse-order projections. Investigate changes before updating counts.
 
 `candidate.backends()` lists alternative loads, not workers. `candidate.assess(backend)`
 uses the existing [topology](lemonade-topology.md), including Gufo's simultaneous

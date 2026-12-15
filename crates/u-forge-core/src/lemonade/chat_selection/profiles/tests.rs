@@ -646,19 +646,29 @@ fn portable_gemma_switches_engines_but_old_flm_choices_stay_exact() {
 fn dynamic_gemma_does_not_accept_lookalikes_or_reused_registrations() {
     let chat = Capability::TextGeneration;
     let mut catalog = gemma_catalog();
-    for (id, checkpoint) in [
-        ("gemma4e-flash-e4b-FLM", "gemma4e-flash:e4b"),
-        ("gemma4-it-e2b-FLM", "gemma4-it:e2b"),
-        ("gemma4-it-12b-FLM", "gemma4-it:12b"),
-        ("user.gemma4-it-e4b-FLM", "other"),
+    for (id, checkpoint, expected) in [
+        (
+            "gemma4e-flash-e4b-FLM",
+            "gemma4e-flash:e4b",
+            "gemma4e-flash-e4b",
+        ),
+        ("gemma4-it-e2b-FLM", "gemma4-it:e2b", "gemma-4-E2B-it"),
+        ("gemma4-it-12b-FLM", "gemma4-it:12b", "gemma-4-12B-it"),
+        (
+            "user.gemma4-it-e4b-FLM",
+            "other",
+            "registration:user.gemma4-it-e4b-FLM",
+        ),
     ] {
         let mut row = model(id, "flm");
         row.checkpoint = checkpoint.into();
         catalog.models.push(row);
-        assert_eq!(
-            catalog.logical_id_for(chat, id).unwrap().as_str(),
-            format!("registration:{id}")
-        );
+        assert_eq!(catalog.logical_id_for(chat, id).unwrap().as_str(), expected);
+        let exact = catalog
+            .logical_model(chat, &format!("registration:{id}"))
+            .unwrap();
+        assert_eq!(exact.candidates.len(), 1);
+        assert_eq!(exact.candidates[0].model.id, id);
     }
     let original = catalog.models[1].clone();
     let saved = catalog.logical_model(chat, OLD).unwrap().id;

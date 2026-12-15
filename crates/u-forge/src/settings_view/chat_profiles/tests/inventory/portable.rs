@@ -118,6 +118,11 @@ fn portable_inventory_keeps_columns_aligned_and_file_actions_separate(cx: &mut T
         press(cx, "artifact-Chat-gemma-4-E4B-it-Gemma-4-E4B-it-GGUF");
         assert!(!settings.read_with(cx, |s, _| s.is_dirty()));
     }
+    // Exact registration searches find the logical row without hiding siblings.
+    press(cx, "chat-filter");
+    cx.simulate_input(GGUF);
+    expose(cx, "artifact-Chat-gemma-4-E4B-it-gemma-4-E4B-it-Loom");
+    assert!(cx.debug_bounds("base-Chat-registration:A").is_none());
     press(cx, "favorite-Chat-gemma-4-E4B-it");
     settings.read_with(cx, |s, _| {
         assert!(s.draft.chat.logical_model.is_none());
