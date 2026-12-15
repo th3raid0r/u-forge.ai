@@ -316,6 +316,22 @@ fn status_button_dispatches_once_and_transfers_focus_to_the_visible_dock(cx: &mu
         assert!(app.dock_state.is_panel_active(PanelId::Search));
         assert!(app.region_contains_focus(FocusRegion::Panel(PanelId::Search), window, cx));
     });
+    cx.simulate_keystrokes("ctrl-shift-m");
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+    let persisted = view.read_with(cx, |app, _| DockState::load(&app.workspace_state_path));
+    assert_eq!(persisted.zoomed_panel(), Some(PanelId::Search));
+    assert_eq!(
+        cx.debug_bounds("sidebar-resize-handle").unwrap().size.width,
+        gpui::px(0.)
+    );
+    cx.simulate_keystrokes("ctrl-shift-m");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.debug_bounds("sidebar-resize-handle").unwrap().size.width,
+        gpui::px(crate::dock_state::RESIZE_HANDLE_SIZE)
+    );
 }
 
 #[gpui::test]
