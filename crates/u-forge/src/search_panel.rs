@@ -13,8 +13,10 @@ use u_forge_core::{
     search::search_user_hybrid_response_with_cancellation,
 };
 
+use crate::editable::{TextFieldView, TextSubmit};
 use crate::selection_model::SelectionModel;
-use crate::text_field::{TextFieldView, TextSubmit};
+#[cfg(test)]
+mod query_tests;
 use crate::ui::components::{Button, ButtonStyle, Label, LabelSize, LabelTone, Tab, Tooltip};
 use crate::ui::theme::UiTheme;
 
@@ -360,6 +362,11 @@ impl SearchPanel {
     }
 
     #[cfg(test)]
+    pub(crate) fn query_editor(&self) -> Entity<TextFieldView> {
+        self.query_field.clone()
+    }
+
+    #[cfg(test)]
     pub(crate) fn submit_test_query(&mut self, query: &str, cx: &mut Context<Self>) {
         self.mode = SearchMode::Hybrid;
         self.query_field
@@ -399,7 +406,7 @@ impl SearchPanel {
 
     /// Execute a search using the current query and mode.
     pub(crate) fn do_search(&mut self, cx: &mut Context<Self>) {
-        let query = self.query_field.read(cx).content.clone();
+        let query = self.query_field.read(cx).value(cx).to_string();
         self.cancel_pending_demand();
         if query.trim().is_empty() {
             return;
@@ -424,7 +431,7 @@ impl SearchPanel {
     pub(crate) fn resume_pending_search(&mut self, cx: &mut Context<Self>) {
         if let Some((query, mode)) = self.pending_query.take() {
             self.searching = false;
-            if mode == self.mode && self.query_field.read(cx).content == query {
+            if mode == self.mode && self.query_field.read(cx).value(cx).as_ref() == query {
                 self.dispatch_search(query, cx);
             }
             cx.notify();

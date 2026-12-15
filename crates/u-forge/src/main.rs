@@ -78,7 +78,7 @@ fn main() {
                 weak.update(cx, |view, cx| view.should_close_window(window, cx))
                     .unwrap_or(true)
             });
-            view
+            cx.new(|cx| gpui_base::Root::new(view, window, cx))
         });
         // Keep startup timing and failure reporting tied to the first window,
         // not just to enqueueing the asynchronous request.

@@ -49,13 +49,16 @@ GPUI 0.3.0 checks bounds, content mask, text style and opacity during prepaint. 
 
 The companion to `.cached()`. Do NOT use `if panel_open { body.child(panel) }` — removing an element from the tree for a frame GC's its element_state including the `.cached()` key, so the next mount is cold.
 
-Instead, keep the panel always in the tree and vary only the **outer** container's visible width:
+Keep the panel in the tree. Clip the **outer** container and set it
+`.invisible()` when closed or obscured by zoom. A zero-sized clip alone
+still paints tab stops. Do not use `.hidden()` (display: none).
 
 ```rust
 // Outer: variable width, overflow_hidden, relative (anchor for absolute child).
 div()
     .relative().flex_none()
     .w(px(if open { width } else { 0.0 }))
+    .when(!open, |dock| dock.invisible())
     .h_full()
     .overflow_hidden()
     .child(
@@ -114,21 +117,38 @@ Window-space: window_pos = screen + bounds.origin
 
 ---
 
-## TextFieldView — canvas-based text rendering
+## Editable fields
 
-`TextFieldView` renders text via `shape_line`/`shape_text` + `paint()` on a `canvas` element — **not** as a `SharedString` child of a div.
+Initialize Base once via `UiTheme::init` before application bindings. Wrap
+the desktop (and traversal fixtures) in `gpui_base::Root`. Check the locked
+graph before upgrades: one official GPUI runtime, both Linux backends.
+Use `editable::TextFieldView`, not a custom canvas editor. Keep the entity
+with the draft. Accept Base's caret reset and textarea growth; don't put
+a fixed pixel cap around a row limit. Use `insert_at_cursor` with a window
+for real edits, not for loading data.
 
-**Why not div child?** When text is placed as a div child, GPUI's own text layout system owns the glyph positions and there is no public API to query those positions from outside the div's render tree. Any cursor overlay div with hardcoded pixel offsets drifts as soon as font, DPI, or font-size varies. This was the root cause of all five cursor/click bugs encountered during development.
+Local exceptions and their removal conditions:
+- `set_content` stages a silent assignment until mount because Base needs a
+  window. Drop staging when all callers have one or Base supports windowless
+  assignment. Test immediate reads, no dirty event and no submit.
+- The relationship picker owns Up/Down while filtering; other fields keep
+  normal navigation. Remove interception when a picker owns both filter
+  and highlight. Test pointer open, filter, arrows and Enter choice.
+- Base emits PressEnter even on newline. Forward only submit gestures,
+  consume propagated Enter to prevent fallback LF, and suppress Enter
+  during preedit. Remove these guards when upstream provides a consumed,
+  composition-safe submit event. Test the toggle, both modifier keys, one
+  send and no extra LF. Never invert Shift+Enter.
+- Keep the themed edit menu until Base supplies an equivalent one. Dispatch
+  Base copy/paste to the originating field and suppress the outer menu.
+  Test right-click, Escape, focus return and paste.
 
-**Correct approach (same as Zed's `EditorElement`):**
-1. `window.text_system().shape_line(text, font_size, &[run], None)` (single-line) or `shape_text(text, font_size, &[run], Some(wrap_width), None)` (multiline)
-2. `shaped.paint(origin, line_height, TextAlign::Left, None, window, cx)` to draw glyphs
-3. `ShapedLine::x_for_index` / `WrappedLineLayout::position_for_index(byte_idx, line_h)` for pixel-exact cursor position
-4. `ShapedLine::closest_index_for_x` / `WrappedLineLayout::closest_index_for_position(point, line_h)` for click-to-cursor
+## MessageBody — read-only chat
 
-Key metrics: font size = `window.rem_size() * 1.0` (matches `text_base()` = 1.0 rem); line height = `font_size * 1.618` (GPUI's `phi()` default). The hardcoded 16px that was there before was wrong.
-
-Single-line mode: `wrap_width = None`, track `h_scroll_offset: f32`, mouse click adds `h_scroll_offset` to `local_x` before hit-testing. Multiline: `wrap_width = Some(inner_w)`, grows up to 120 px cap, `overflow_hidden()` clips.
+`chat_message/body.rs` shares wrapped layouts for selection, hit testing and
+paint. The list owns scrolling. Keep this separate until a read-only
+replacement preserves streaming selection, message-local copy, wrapping
+and idle behavior without a blinking caret.
 
 ---
 
@@ -213,7 +233,7 @@ on_click(move |_, window, cx| {
 })
 ```
 
-This applies to any closure that reads from a child entity whose notifications do not propagate to the parent. In the chat panel, `TextFieldView` selection changes notify only `TextFieldView` — not `ChatPanel` — so any render-time capture of selection-dependent state from `ChatMessageView` will be stale.
+This applies to any closure that reads from a child entity whose notifications do not propagate to the parent. In the chat panel, `MessageBody` selection changes notify only `MessageBody` — not `ChatPanel` — so any render-time capture of selection-dependent state from `ChatMessageView` will be stale.
 
 ---
 
@@ -225,7 +245,7 @@ Use `deferred()` to float a modal above all sibling panels. The backdrop is a fu
 // In Render impl — append after the main content tree
 deferred(
     div()
-        .id("modal-backdrop")
+        .focus_trap("modal-backdrop", &self.focus)
         .absolute().top_0().left_0()
         .w_full().h_full()
         .occlude()
@@ -236,11 +256,15 @@ deferred(
 ```
 
 The backdrop must call `.occlude()` so its hitbox blocks hover, clicks, and
-scroll handling from reaching controls behind the modal.
+scroll handling from reaching controls behind the modal. Import Base's
+`FocusTrapElement`, focus a descendant on open and restore the caller on
+dismissal. Root contains Tab, not workspace shortcuts: omit workspace
+action handlers while blocked until all such actions respect modal scope.
+Test forward and reverse traversal, F6 and Escape with the real bindings.
 
 Dialog structure: fixed-width `div` (~520 px) with a dark title bar row, a body row (inputs), and a footer row (Cancel + Confirm). Keep the entity stored as `Option<(Kind, Entity<Modal>)>` in `AppView`; drop (set to `None`) on cancel or confirm.
 
-`PathPickerModal` (`src/path_picker.rs`) is the canonical example — reusable in-app file/folder picker that pre-populates a `TextFieldView` from a configured path and offers a "…" browse button that calls `cx.prompt_for_paths()`.
+`PathPickerModal` (`src/path_picker.rs`) is the canonical example — reusable in-app file/folder picker that pre-populates a `TextFieldView` from a configured path and offers a browse button that calls `cx.prompt_for_paths()`.
 
 ```rust
 // Conditionally render the modal
