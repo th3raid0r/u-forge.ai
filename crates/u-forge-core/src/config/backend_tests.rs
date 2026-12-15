@@ -14,6 +14,129 @@ fn load(source: &str) -> (tempfile::TempDir, PathBuf, AppConfig) {
 }
 
 #[test]
+fn shared_models_round_trip_offline_without_becoming_device_pins() {
+    let (_dir, path, app) = load("");
+    let mut draft = app.backend_profiles();
+    draft.logical = toml::from_str(
+        r#"
+        chat = "Qwen4-35B-A3B"
+        standard = "embeddinggemma-300M"
+        high_quality = "registration:custom.HQ"
+        reranking = "registration:rank"
+        lineup = ["gemma-4-E4B-it", "registration:missing", "Qwen4-35B-A3B"]
+    "#,
+    )
+    .unwrap();
+    draft.performance.embedding.high_quality_embedding = false;
+    let mut baseline = app;
+    for mode in [Performance, PowerSaver, Performance] {
+        draft.active = mode;
+        let projected = draft.project(&baseline);
+        assert_eq!(projected.backend_profiles(), draft);
+        assert!(!projected.chat.unpinned_auto());
+        assert_eq!(
+            AutoChat::ReadyOnly.effective(&projected.chat),
+            AutoChat::Recommended
+        );
+        assert_eq!(draft.get(mode).chat.selection(), None);
+        baseline.persist_backend_profiles(&draft).unwrap();
+        baseline = AppConfig::load(&path).unwrap();
+        assert_eq!(baseline.backend_profiles(), draft);
+    }
+    let text = fs::read_to_string(&path).unwrap();
+    assert_eq!(text.matches("[backend.logical]").count(), 1);
+    assert!(!text.contains("-Gufo"));
+    draft.logical.chat = None;
+    assert!(draft.project(&baseline).chat.unpinned_auto());
+    draft.logical.lineup.push(draft.logical.lineup[0].clone());
+    assert!(baseline.persist_backend_profiles(&draft).is_err());
+    assert_eq!(fs::read_to_string(path).unwrap(), text);
+}
+
+#[test]
+fn shared_choices_participate_in_every_inference_writer_baseline() {
+    let (_dir, path, app) = load(SAVER);
+    let mut draft = app.backend_profiles();
+    let old = app.persist_backend_profiles(&draft).unwrap();
+    AppConfig::load_desktop_profile(&path).unwrap();
+    draft.logical =
+        toml::from_str(r#"lineup = ["registration:missing", "Qwen4-35B-A3B"]"#).unwrap();
+    let saved = old.persist_backend_profiles(&draft).unwrap();
+    // An interrupted writer's sibling is not published configuration.
+    fs::write(
+        path.with_file_name(".u-forge.toml.tmp-interrupted"),
+        "[backend",
+    )
+    .unwrap();
+    assert_eq!(AppConfig::load(&path).unwrap().backend_profiles(), draft);
+    assert!(AppConfig::load_desktop_profile(&path).is_err());
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(
+        old.persist_backend_profiles(&old.backend_profiles())
+            .is_err()
+    );
+    assert!(old.persist_settings(&old).is_err());
+    assert!(old.persist_retrieval_settings(4, 5, true).is_err());
+    assert!(
+        old.persist_lemonade_setup(true, ChatDevice::Auto, None, ReasoningControl::Request)
+            .is_err()
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+
+    saved.persist_retrieval_settings(8, 9, true).unwrap();
+    let retrieval = AppConfig::load(&path).unwrap();
+    assert_eq!(retrieval.backend_profiles().logical, draft.logical);
+    retrieval
+        .persist_lemonade_setup(false, ChatDevice::Auto, None, ReasoningControl::Request)
+        .unwrap();
+    let setup = AppConfig::load(&path).unwrap();
+    assert_eq!(setup.backend_profiles().logical, draft.logical);
+    let mut edit = setup.clone();
+    edit.ui.font_size = 22.0;
+    setup.persist_settings(&edit).unwrap();
+    let current = AppConfig::load(&path).unwrap();
+    assert_eq!(current.backend_profiles().logical, draft.logical);
+    let mut next = current.backend_profiles();
+    next.logical = toml::from_str(r#"standard = "embeddinggemma-300M""#).unwrap();
+    let before_clear = current.persist_backend_profiles(&next).unwrap();
+    let original = fs::read_to_string(&path).unwrap();
+    assert!(current.persist_backend_profiles(&next).is_err());
+    next.performance.chat.cpu.seed = Some(u64::MAX);
+    next.logical = LogicalModels::default();
+    assert!(before_clear.persist_backend_profiles(&next).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    next.performance.chat.cpu.seed = None;
+    before_clear.persist_backend_profiles(&next).unwrap();
+    let cleared = AppConfig::load_desktop_profile(&path).unwrap();
+    assert_eq!(cleared.backend_profiles(), next);
+    assert!(
+        !fs::read_to_string(&path)
+            .unwrap()
+            .contains("[backend.logical]")
+    );
+}
+
+#[test]
+fn invalid_shared_settings_fail_closed_on_open() {
+    let (_dir, path, app) = load("");
+    app.persist_backend_profiles(&app.backend_profiles())
+        .unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    for invalid in [
+        "chat = ' '",
+        "lineup = ['a', 'b', 'a']",
+        "lineup = ['a','b','c','d','e','f','g']",
+        "lineup = [' bad']",
+        "worker = 'gpu'",
+    ] {
+        let changed = format!("{text}\n[backend.logical]\n{invalid}\n");
+        fs::write(&path, &changed).unwrap();
+        assert!(AppConfig::load(&path).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), changed);
+    }
+}
+
+#[test]
 fn remote_chat_requires_independent_consent_even_with_a_retained_pin() {
     let (_dir, path, app) = load(SAVER);
     let mut pair = app.backend_profiles();
