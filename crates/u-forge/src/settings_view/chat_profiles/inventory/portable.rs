@@ -436,9 +436,12 @@ impl SettingsView {
                 })
                 .collect();
             if candidates.is_empty()
-                || !query
-                    .split_whitespace()
-                    .all(|term| model.display_name.to_lowercase().contains(term))
+                || !query.split_whitespace().all(|term| {
+                    model.display_name.to_lowercase().contains(term)
+                        || candidates
+                            .iter()
+                            .any(|file| file.model.id.to_lowercase().contains(term))
+                })
             {
                 continue;
             }

@@ -154,6 +154,18 @@ fn corroborated<'a>(recipe: &str, wire: &'a str, main: &str) -> Option<(String, 
     if recipe == "flm" {
         return flm(wire, main);
     }
+    // Some discovery rows append the selector after GGUF. Only remove
+    // that suffix if the checkpoint independently names the same selector.
+    let wire = if recipe == "llamacpp"
+        && let Some((_, quant)) = wire.rsplit_once("-GGUF-")
+    {
+        if main.rsplit_once(':')?.1 != quant || QUANT.find(quant)?.start() != 0 {
+            return None;
+        }
+        wire.strip_suffix(quant)?.strip_suffix('-')?
+    } else {
+        wire
+    };
     let stem = unpack(recipe, wire)?;
     if !STEM.is_match(stem) {
         return None;

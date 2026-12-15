@@ -165,7 +165,11 @@ impl LemonadeServerCatalog {
             });
             // New packages may spell the same model differently. Keep the
             // display independent of discovery order, just like the ID.
-            choice.display_name = choice.display_name.min(display_name);
+            // Prefer a plain spelling over a longer draft-tagged alias.
+            if (display_name.len(), display_name) < (choice.display_name.len(), choice.display_name)
+            {
+                choice.display_name = display_name;
+            }
             choice.candidates.push(LogicalCandidate {
                 model,
                 evidence,

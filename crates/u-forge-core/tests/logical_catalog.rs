@@ -179,6 +179,38 @@ fn unseen_chat_families_require_independent_wire_and_artifact_agreement() {
 }
 
 #[test]
+fn trailing_gguf_selector_must_agree_with_checkpoint() {
+    let snapshot = catalog(vec![
+        chat(
+            "Julia-1-GGUF-Q8_0",
+            "llamacpp",
+            "ggml-org/Julia-1-GGUF:Q8_0",
+        ),
+        chat("Julia-1-GGUF", "llamacpp", "ggml-org/Julia-1-GGUF:Q4_K_M"),
+        chat(
+            "Julia-1-GGUF-Q5_K_M",
+            "llamacpp",
+            "ggml-org/Julia-1-GGUF:Q8_0",
+        ),
+    ]);
+    let group = snapshot.logical_model(Chat, "julia1").unwrap();
+    assert_eq!(group.candidates.len(), 2);
+    assert_eq!(group.display_name, "Julia-1");
+    let exact = snapshot
+        .logical_model(Chat, "registration:Julia-1-GGUF-Q8_0")
+        .unwrap();
+    assert_eq!(exact.candidates.len(), 1);
+    assert_eq!(exact.candidates[0].model.id, "Julia-1-GGUF-Q8_0");
+    assert_eq!(
+        snapshot
+            .logical_id_for(Chat, "Julia-1-GGUF-Q5_K_M")
+            .unwrap()
+            .as_str(),
+        "registration:Julia-1-GGUF-Q5_K_M"
+    );
+}
+
+#[test]
 fn lookalikes_and_disagreeing_artifacts_are_not_evidence() {
     let wire = "Family-4-E2B-it-GGUF";
     let main = "unsloth/Family-4-E2B-it-GGUF:Q4_K_M";
