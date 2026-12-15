@@ -1002,6 +1002,88 @@ async fn saver_gufo_needs_explicit_target_and_xdna_before_pull_or_activation() {
 }
 
 #[tokio::test]
+async fn automatic_retrieval_provisions_and_serves_on_the_same_concrete_backend() {
+    use u_forge_core::{
+        ChunkType, ObjectBuilder,
+        routing_policy::ManualRoutingPreference::{Performance, PowerSaver},
+    };
+    for (gpu, mode, backend) in [
+        (true, Performance, "vulkan"),
+        (true, PowerSaver, "cpu"),
+        (false, Performance, "cpu"),
+    ] {
+        let f = Fixture::new(LemonadeOwnership::Embedded).await;
+        f.state.lock().retrieval = Some(Retrieval {
+            gpu,
+            ..Default::default()
+        });
+        let tmp = tempfile::tempdir().unwrap();
+        let graph = KnowledgeGraph::new(tmp.path()).unwrap();
+        let id = ObjectBuilder::character("Mayor".into())
+            .add_to_graph(&graph)
+            .unwrap();
+        graph
+            .add_text_chunks(vec![(id, "Seldon Vault".into(), ChunkType::Description)])
+            .unwrap();
+        let mut fresh = AppConfig::load(std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../defaults/config/u-forge.toml"
+        )))
+        .unwrap();
+        let catalog = LemonadeServerCatalog::discover_with_connection(f.connection.clone())
+            .await
+            .unwrap();
+        assert!(fresh.initialize_hardware_profile(&catalog));
+        let mut pair = fresh.backend_profiles();
+        pair.active = mode;
+        pair.get_mut(mode).embedding.high_quality_embedding = false;
+        let config = pair.project(&fresh);
+        let ready = f.demand().reconcile(&config).await.unwrap();
+        assert!(ready.issues.is_empty(), "{:?}", ready.issues);
+        assert_eq!(f.paths(), vec!["/v1/pull"; 2]);
+        let chat = prepare_lemonade_chat(f.connection.clone(), &ready.catalog, &config);
+        let activation = activate_lemonade_capabilities(
+            chat,
+            ready.catalog,
+            Arc::new(config),
+            &graph,
+            StartupTimeline::default(),
+        )
+        .await
+        .unwrap();
+        let queue = &activation.queue;
+        EmbeddingPlan::embed_all()
+            .execute(&graph, queue, None, |_| {})
+            .await;
+        assert_eq!(graph.get_stats().unwrap().embedded_count, 1);
+        assert_eq!(queue.embed("Mayor").await.unwrap().len(), 768);
+        assert_eq!(
+            queue
+                .rerank("Mayor", vec!["Vault".into()], None)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        let state = f.state.lock();
+        for id in [STANDARD, RERANK] {
+            assert!(
+                state
+                    .posts
+                    .iter()
+                    .any(|(p, b)| p == "/v1/load" && b["model_name"] == id)
+            );
+        }
+        for (path, body) in &state.posts {
+            if path == "/v1/load" {
+                assert_eq!(body["llamacpp_backend"], backend);
+                assert_ne!(body["model_name"], HQ);
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn cold_then_enable_hq_and_resume_missing_only_index() {
     use u_forge_core::{ChunkType, LlamaCppDevice, ObjectBuilder};
     let f = Fixture::new(LemonadeOwnership::Embedded).await;

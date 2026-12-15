@@ -195,9 +195,16 @@ llamacpp_device = 'disabled'
             let imported = draft(cx);
             assert_eq!(imported.active, PowerSaver);
             assert_eq!(imported.power_saver.chat.npu.temperature, Some(0.6));
+            // Only the newly created profile gets portable placement.
+            // The legacy saver above keeps its disabled lane.
+            let mut fresh = AppConfig::default().backend_profiles().performance;
+            fresh.embedding.standard.npu_enabled = true;
+            fresh.embedding.standard.llamacpp_device = u_forge_core::LlamaCppDevice::Auto;
+            fresh.reranking.llamacpp_device = u_forge_core::LlamaCppDevice::Auto;
+            assert_eq!(imported.performance, fresh);
             assert_eq!(
-                imported.performance,
-                AppConfig::default().backend_profiles().performance
+                imported.power_saver.embedding.standard.llamacpp_device,
+                u_forge_core::LlamaCppDevice::Disabled
             );
             assert_eq!(std::fs::read_to_string(&path).unwrap(), legacy);
             assert_eq!(imported.power_saver.chat.selection().unwrap().model, NPU);

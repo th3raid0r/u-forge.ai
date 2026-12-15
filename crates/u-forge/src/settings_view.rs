@@ -391,14 +391,6 @@ impl SettingsView {
     }
 }
 
-fn enabled_lane(mode: u_forge_core::routing_policy::ManualRoutingPreference) -> LlamaCppDevice {
-    if mode.defers_gpu() {
-        LlamaCppDevice::Cpu
-    } else {
-        LlamaCppDevice::Gpu
-    }
-}
-
 impl Render for SettingsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *UiTheme::get(cx);
@@ -609,7 +601,7 @@ impl Render for SettingsView {
                 Box::new(|view| {
                     let lane = &mut view.draft.embedding.standard.llamacpp_device;
                     *lane = if *lane == LlamaCppDevice::Disabled {
-                        enabled_lane(view.draft.chat.mode())
+                        LlamaCppDevice::Auto
                     } else {
                         LlamaCppDevice::Disabled
                     };
@@ -662,7 +654,7 @@ impl Render for SettingsView {
                     if v.draft.chat.rerank
                         && v.draft.reranking.llamacpp_device == LlamaCppDevice::Disabled
                     {
-                        v.draft.reranking.llamacpp_device = enabled_lane(v.draft.chat.mode());
+                        v.draft.reranking.llamacpp_device = LlamaCppDevice::Auto;
                     }
                 }),
             ))

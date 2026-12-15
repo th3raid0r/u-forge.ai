@@ -39,15 +39,15 @@ cpu_weight = 10
 npu_weight = 100
 
 [embedding.standard]
-npu_enabled = false
-llamacpp_device = "cpu"
+npu_enabled = true
+llamacpp_device = "auto"
 
 [embedding.high_quality]
 npu_enabled = false
 llamacpp_device = "disabled"
 
 [reranking]
-llamacpp_device = "cpu"
+llamacpp_device = "auto"
 
 [models]
 default_gpu_runtime = "vendor"

@@ -92,6 +92,7 @@ async fn cached_qwen_hq_typed_smoke() -> anyhow::Result<()> {
         "../../../../../../defaults/config/u-forge.toml"
     ))?;
     config.embedding.high_quality_embedding = true;
+    config.embedding.standard.llamacpp_device = LlamaCppDevice::Cpu;
     config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Gpu;
     config.models.default_gpu_runtime = GpuRuntimePreference::Vulkan;
     let tmp = tempfile::tempdir()?;
@@ -256,6 +257,99 @@ fn exact_saver_routes_survive_confirmation_without_authorizing_other_targets() {
             choices.contains(&choice(gemma, Gpu)),
             matches!(change, 1..=3)
         );
+    }
+}
+
+#[test]
+fn fresh_placement_follows_power_and_eligible_devices_across_both_profiles() {
+    let tmp = tempfile::tempdir().unwrap();
+    let graph = KnowledgeGraph::new(tmp.path()).unwrap();
+    let (mut catalog, _) = fixture();
+    let gguf = "ggml-org/embeddinggemma-300M-GGUF";
+    catalog.models[0].id = "embed-gemma-300m-FLM".into();
+    catalog.models[0].checkpoint = "embed-gemma:300m".into();
+    catalog.models[1].id = gguf.into();
+    catalog.models[1].checkpoint = format!("{gguf}:Q8_0");
+    catalog.models[5].checkpoint = "rank:Q8_0".into();
+    let mut config = AppConfig::parse_profile(include_str!(
+        "../../../../../../defaults/config/u-forge.toml"
+    ))
+    .unwrap();
+    assert!(config.initialize_hardware_profile(&catalog));
+    let mut pair = config.backend_profiles();
+    pair.logical.standard = Some(catalog.logical_id_for(Capability::Embedding, gguf).unwrap());
+    pair.logical.reranking = Some(
+        catalog
+            .logical_id_for(Capability::Reranking, "rank")
+            .unwrap(),
+    );
+    for (gpu, npu, mode, expected, rank) in [
+        (true, true, Performance, RouteClass::Gpu, "rocm"),
+        (true, true, PowerSaver, RouteClass::Npu, "cpu"),
+        (true, false, PowerSaver, RouteClass::Cpu, "cpu"),
+        (false, true, Performance, RouteClass::Npu, "cpu"),
+        (false, false, Performance, RouteClass::Cpu, "cpu"),
+    ] {
+        let mut snapshot = catalog.clone();
+        snapshot.backends.retain(|b| match b.backend.as_str() {
+            "npu" => npu,
+            "cpu" => true,
+            _ => gpu,
+        });
+        pair.active = mode;
+        let projected = pair.project(&config);
+        let plan = RetrievalPlan::for_startup(&snapshot, &projected, &graph).unwrap();
+        assert_eq!(embedding_class(&plan.standard.unwrap()), Some(expected));
+        assert_eq!(plan.rerank.unwrap().backend.as_deref(), Some(rank));
+        let (choice, _) =
+            configured_registration(&snapshot, &projected, Some(EmbeddingTarget::Standard))
+                .unwrap();
+        assert_eq!(choice.target, expected.execution_target());
+        assert_eq!(
+            configured_registration(&snapshot, &projected, None)
+                .unwrap()
+                .1
+                .backend,
+            rank
+        );
+    }
+}
+
+#[test]
+fn automatic_retrieval_rejects_an_undersized_discrete_gpu_before_provisioning() {
+    let tmp = tempfile::tempdir().unwrap();
+    let graph = KnowledgeGraph::new(tmp.path()).unwrap();
+    let (mut catalog, mut config) = fixture();
+    let raw = json!({"devices":{
+        "cpu":{"available":true,"family":"x86_64"},
+        "amd_gpu":[{"available":true,"integrated":false,"family":"gfx1201","vram_gb":4.}]
+    }});
+    catalog.amd_devices = AmdDevices::from_system_info(&raw);
+    catalog.topology_observation =
+        TopologyObservation::from_system_info(&raw, &catalog.amd_devices)
+            .with_context(LemonadeOwnership::Embedded, Instant::now());
+    catalog.memory_gb = 32.;
+    let gguf = "ggml-org/embeddinggemma-300M-GGUF";
+    catalog.models[1].id = gguf.into();
+    catalog.models[1].checkpoint = format!("{gguf}:Q8_0");
+    catalog.models[5].checkpoint = "rank:Q8_0".into();
+    config.embedding.standard.llamacpp_device = LlamaCppDevice::Auto;
+    config.reranking.llamacpp_device = LlamaCppDevice::Auto;
+    config.logical_standard = catalog.logical_id_for(Capability::Embedding, gguf);
+    config.logical_reranking = catalog.logical_id_for(Capability::Reranking, "rank");
+    for (size, backend) in [(1., "vulkan"), (5., "cpu")] {
+        catalog.models[1].size_gb = Some(size);
+        catalog.models[5].size_gb = Some(size);
+        let plan = RetrievalPlan::for_startup(&catalog, &config, &graph).unwrap();
+        for (lane, model) in [
+            (Some(EmbeddingTarget::Standard), plan.standard.unwrap()),
+            (None, plan.rerank.unwrap()),
+        ] {
+            let (choice, provision) = configured_registration(&catalog, &config, lane).unwrap();
+            assert_eq!(choice.model, model.model_id);
+            assert_eq!(provision.backend, backend);
+            assert_eq!(model.backend.as_deref(), Some(backend));
+        }
     }
 }
 

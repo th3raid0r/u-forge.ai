@@ -101,6 +101,43 @@ fn registration_backend(
     })
 }
 
+/// Resolve one bootstrap registration, without treating its ID as a pin.
+/// The caller owns consent for the component, including any alias creation.
+pub fn automatic_backend(
+    catalog: &LemonadeServerCatalog,
+    config: &AppConfig,
+    capability: Capability,
+    row: &crate::lemonade::CatalogModel,
+) -> Option<SetupBackendChoice> {
+    let classes = match capability {
+        Capability::Embedding
+            if config
+                .models
+                .high_quality_embedding_models
+                .contains(&row.id) =>
+        {
+            return None;
+        }
+        Capability::Embedding => configured_embedding_eligibility(
+            config,
+            EmbeddingTarget::Standard,
+            catalog.topology().ownership(),
+        )
+        .classes(&row.recipe),
+        Capability::Reranking => {
+            ordinary_classes(config.reranking.llamacpp_device, config.chat.mode())
+        }
+        _ => return None,
+    };
+    classes.iter().find_map(|class| {
+        let choice = ExactSelection {
+            model: row.id.clone(),
+            target: class.execution_target(),
+        };
+        registration_backend(catalog, config, capability, &choice)
+    })
+}
+
 /// Predict a single management target without granting the permissions of
 /// an exact pin to a portable selection. None is not permission to bootstrap.
 pub fn configured_registration(
@@ -140,7 +177,7 @@ pub fn configured_registration(
     let mut options = Vec::new();
     for candidate in candidates {
         let row = candidate.model;
-        let class = match lane {
+        let classes = match lane {
             Some(target) => {
                 if config
                     .models
@@ -158,36 +195,29 @@ pub fn configured_registration(
                     target,
                     catalog.topology().ownership(),
                 );
-                match row.recipe.as_str() {
-                    "flm" if eligible.npu => RouteClass::Npu,
-                    "llamacpp" => match eligible.llamacpp {
-                        Ok(class) => class,
-                        Err(_) => continue,
-                    },
-                    _ => continue,
-                }
+                eligible.classes(&row.recipe)
             }
-            None if config.chat.rerank => match config.reranking.llamacpp_device {
-                LlamaCppDevice::Cpu => RouteClass::Cpu,
-                LlamaCppDevice::Gpu => RouteClass::Gpu,
-                LlamaCppDevice::Disabled => continue,
-            },
+            None if config.chat.rerank => {
+                ordinary_classes(config.reranking.llamacpp_device, config.chat.mode())
+            }
             None => continue,
         };
-        let choice = ExactSelection {
-            model: row.id.clone(),
-            target: class.execution_target(),
-        };
-        if let Some(backend) = registration_backend(catalog, config, capability, &choice) {
-            options.push((
-                EligibleRoute {
-                    class,
-                    model_id: &row.id,
-                    target_id: &row.id,
-                },
-                choice,
-                backend,
-            ));
+        for &class in classes {
+            let choice = ExactSelection {
+                model: row.id.clone(),
+                target: class.execution_target(),
+            };
+            if let Some(backend) = registration_backend(catalog, config, capability, &choice) {
+                options.push((
+                    EligibleRoute {
+                        class,
+                        model_id: &row.id,
+                        target_id: &row.id,
+                    },
+                    choice,
+                    backend,
+                ));
+            }
         }
     }
     let routes = options
@@ -206,7 +236,7 @@ pub fn configured_registration(
     };
     options
         .into_iter()
-        .find(|(route, _, _)| route == &target)
+        .find(|(route, _, _)| route.class == target.class)
         .map(|(_, choice, backend)| (choice, backend))
 }
 

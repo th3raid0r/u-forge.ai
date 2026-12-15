@@ -104,7 +104,10 @@ impl Demand {
         let mut components = initial_setup_components();
         // Performance prefers a configured GPU to NPU, both modes prefer NPU
         // to CPU. Only try the other enabled standard route on failure.
-        if config.embedding.standard.llamacpp_device == LlamaCppDevice::Cpu {
+        if config.embedding.standard.llamacpp_device == LlamaCppDevice::Cpu
+            || (config.embedding.standard.llamacpp_device == LlamaCppDevice::Auto
+                && crate::setup_panel::prefer_npu(&components, config, &session.catalog))
+        {
             components.sort_by_key(|c| c.role != SetupRole::NpuEmbedding);
         }
         let mut standard = false;

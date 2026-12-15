@@ -318,7 +318,15 @@ impl AppConfig {
             .inactive_backend
             .as_deref()
             .cloned()
-            .unwrap_or_else(|| BackendProfile::capture(&Self::default()));
+            .unwrap_or_else(|| {
+                // Only a newly created profile opts into automatic placement.
+                // Deserialization defaults retain the old device semantics.
+                let mut fresh = Self::default();
+                fresh.embedding.standard.npu_enabled = true;
+                fresh.embedding.standard.llamacpp_device = LlamaCppDevice::Auto;
+                fresh.reranking.llamacpp_device = LlamaCppDevice::Auto;
+                BackendProfile::capture(&fresh)
+            });
         let (performance, power_saver) = match active {
             Mode::Performance => (current, other),
             Mode::PowerSaver => (other, current),
