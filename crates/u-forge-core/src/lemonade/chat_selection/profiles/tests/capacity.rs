@@ -71,6 +71,73 @@ fn choice(c: &LemonadeServerCatalog, cfg: &AppConfig, id: Option<&LogicalModelId
 }
 
 #[test]
+fn fresh_tiers_resolve_pinned_packages_and_skip_oversized_models() {
+    let gguf = include_str!("../../../catalog/logical/chat.tsv");
+    let mut c = machine(false, true, Some(14.));
+    c.models.clear();
+    // Reverse inventory order so neither setup nor activation can just
+    // take the first fitting file. Check logical IDs against catalog evidence.
+    let saver = [
+        "qwen3.6-moe:35b-a3b",
+        "gemma4-it:12b",
+        "qwen3.5:9b",
+        "qwen3.5:4b",
+        "qwen3.5:2b",
+        "qwen3.5:0.8b",
+    ];
+    let performance = [
+        "Qwen4-35B-A3B",
+        "Gemma-4-26B-A4B-it",
+        "Gemma-4-12B-it",
+        "Gemma-4-E4B-it",
+        "Qwen3.5-4B",
+        "Qwen3.5-0.8B",
+    ];
+    for mode in [Performance, PowerSaver] {
+        let mut cfg = config();
+        cfg.chat.routing_preference = Some(mode);
+        let picker = cfg.chat_picker();
+        assert_eq!(picker.lineup.len(), 6);
+        c.models.clear();
+        for i in (0..6).rev() {
+            let (wire, recipe, checkpoint) = if mode == PowerSaver {
+                (
+                    format!("{}-FLM", saver[i].replace(':', "-")),
+                    "flm",
+                    saver[i],
+                )
+            } else {
+                let wire = format!("{}-GGUF", performance[i]);
+                let checkpoint = gguf
+                    .lines()
+                    .find_map(|line| line.strip_prefix(&format!("llamacpp\t{wire}\t")))
+                    .unwrap();
+                (wire, "llamacpp", checkpoint)
+            };
+            c.models.push(CatalogModel {
+                checkpoint: checkpoint.into(),
+                size_gb: Some([24., 16., 8., 5., 2., 1.][i]),
+                ..model(&wire, recipe)
+            });
+            assert_eq!(logical(&c, &wire), picker.lineup[i]);
+        }
+        c.memory_gb = 14.;
+        let ready = choice(&c, &cfg, None);
+        assert_eq!(ready.logical, picker.lineup[2]);
+        assert_eq!(
+            ready.backend(),
+            if mode == PowerSaver { "npu" } else { "cuda" }
+        );
+        for m in &mut c.models {
+            m.downloaded = false;
+        }
+        let cold = ChatProfiles::from_catalog(&c, &cfg);
+        assert!(cold.choices().is_empty());
+        assert_eq!(cold.configured_target().unwrap().logical, picker.lineup[2]);
+    }
+}
+
+#[test]
 fn capacity_context_lineup_and_identity_apply_before_ranking() {
     let mut cfg = config();
     let mut c = machine(false, false, Some(12.));

@@ -21,11 +21,11 @@ The **top-level** `manual_routing_preference`
 is a separate isolated CPU pilot and still takes precedence.
 
 - **Mode vs pin.** A mode ranks eligible profiles at startup and on Save, not on
-  every turn. A shared base selection filters eligible registrations; it grants
+  every turn. A profile’s chat pin filters eligible registrations; it grants
   no device or remote permission. Only an explicit GPU override permits GPU
   use in Power saver. That mode prioritizes battery life: absent a suitable
   NPU, ordinary chat uses CPU even when a discrete GPU is available.
-  **Use Auto** clears the shared chat default. Release legacy registrations and
+  **Use Auto** clears this profile’s chat default. Release legacy registrations and
   device constraints separately. Switching modes restores each draft,
   including Vendor/Vulkan.
 - **Assistant switching.** Check up to six chat models in Backend Settings
@@ -33,7 +33,7 @@ is a separate isolated CPU pilot and still takes precedence.
   the default or choose **Auto**. Both require a runnable route under the
   current constraints. Finish active turns and queued sends, wait for profile
   changes and save or discard Backend Settings drafts first. Change remote
-  selections in Settings. An empty shared lineup opens Settings instead;
+  selections in Settings. An explicitly empty lineup opens Settings instead;
   it does not release a legacy pin.
 - **Availability vs readiness.** You can select a registration before its
   weights are cached; only downloaded models with confirmed device and
@@ -152,9 +152,11 @@ compatible route. Selection does not establish readiness or activation.
 `make test-model-policy` runs the offline resolver and recording-service
 fixtures skipped by `make test-ci`. It does not require an accelerator.
 
-`ChatProfiles::from_catalog` reads the projected `chat.logical_model` and
-`logical_lineup` from `AppConfig`. With neither set, Auto and legacy profile
-settings still apply. Project the active backend again after a mode switch;
+`ChatProfiles::from_catalog` reads `AppConfig::chat_picker()` for the active
+lineup, pin and per-row backend constraints. Ready favorites precede other
+models, subject to device policy and capacity. Without a runnable inventory,
+managed setup can rank its single eligible acquisition by that order. Empty
+or wholly unavailable lists retain ordinary recommendation fallback. Project the active backend again after a mode switch;
 do not save the resulting registration as a pin.
 `ChatProfiles::for_logical(catalog, config, model, lineup, require_tools)` uses
 that same resolver with borrowed [logical IDs](logical-catalog.md). A model

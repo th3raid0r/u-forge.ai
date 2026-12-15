@@ -821,7 +821,7 @@ impl SetupPanel {
                     id.as_str(),
                 )
                 .map_or(id.as_str(), |m| m.display_name);
-            diagnostic.push_str(&format!(" Shared choice: {name}."));
+            diagnostic.push_str(&format!(" Profile choice: {name}."));
         }
         self.chat_diagnostic = Some(diagnostic);
         self.backend_groups = backend_groups(

@@ -392,7 +392,7 @@ impl SettingsView {
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *UiTheme::get(cx);
         if let Some(status) = &self.cpu_status {
             let section = self.cpu_routing.as_ref().and_then(|(session, changes)| {
@@ -1231,6 +1231,12 @@ impl Render for SettingsView {
             .text_size(theme.typography.label)
             .text_color(theme.colors.text)
             .child(body)
+            .children(
+                self.chooser
+                    .backend_menu
+                    .as_ref()
+                    .map(|menu| menu.layer(window)),
+            )
             .child(
                 div()
                     .flex_none()

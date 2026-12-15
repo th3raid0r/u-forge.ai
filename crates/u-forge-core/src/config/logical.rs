@@ -1,7 +1,173 @@
-//! Shared model intent. Neither projection nor persistence consults discovery.
+//! Portable model intent. Neither projection nor persistence consults discovery.
 use super::*;
 use crate::lemonade::{Capability, LemonadeServerCatalog};
 use crate::routing_policy::ManualRoutingPreference as Mode;
+
+/// An explicit implementation, never a device grant or evidence of readiness.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatBackend {
+    Flm,
+    Gufo,
+    Loom,
+    Cpu,
+    Cuda,
+    Rocm,
+    Vulkan,
+    Metal,
+}
+
+impl ChatBackend {
+    pub fn from_route(recipe: &str, backend: &str) -> Option<Self> {
+        Some(match (recipe, backend) {
+            ("flm", "npu") => Self::Flm,
+            ("gufo", "rocm") => Self::Gufo,
+            ("loom", "hrx") => Self::Loom,
+            ("llamacpp", "cpu") => Self::Cpu,
+            ("llamacpp", "cuda") => Self::Cuda,
+            ("llamacpp", "rocm") => Self::Rocm,
+            ("llamacpp", "vulkan") => Self::Vulkan,
+            ("llamacpp", "metal") => Self::Metal,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatPicker {
+    pub chat: Option<LogicalModelId>,
+    pub lineup: Vec<LogicalModelId>,
+    #[serde(default)]
+    pub backends: std::collections::BTreeMap<LogicalModelId, ChatBackend>,
+}
+
+impl ChatPicker {
+    fn inherited(
+        mode: Mode,
+        chat: Option<LogicalModelId>,
+        saved: &[LogicalModelId],
+        exact: &ChatLineup,
+    ) -> Self {
+        if chat.is_some() || !saved.is_empty() || !exact.ids().is_empty() {
+            return Self {
+                chat,
+                lineup: saved.to_vec(),
+                ..Self::default()
+            };
+        }
+        // Catalog identities, not wire IDs. Largest first within each device;
+        // selection still checks the actual artifact, context and available memory.
+        let tiers = match mode {
+            Mode::Performance => [
+                "Qwen4-35B-A3B",
+                "gemma-4-26B-A4B-it",
+                "gemma-4-12B-it",
+                "gemma-4-E4B-it",
+                "Qwen3.5-4B",
+                "Qwen3.5-0.8B",
+            ],
+            Mode::PowerSaver => [
+                "Qwen3.6-35B-A3B",
+                "gemma-4-12B-it",
+                "Qwen3.5-9B",
+                "Qwen3.5-4B",
+                "Qwen3.5-2B",
+                "Qwen3.5-0.8B",
+            ],
+        };
+        let mut picker = Self {
+            chat,
+            lineup: tiers.map(|s| LogicalModelId(s.into())).into(),
+            ..Self::default()
+        };
+        if mode == Mode::PowerSaver {
+            picker.backends = picker
+                .lineup
+                .iter()
+                .cloned()
+                .map(|id| (id, ChatBackend::Flm))
+                .collect();
+        }
+        picker
+    }
+}
+
+impl AppConfig {
+    pub fn chat_picker(&self) -> ChatPicker {
+        match &self.chat_backends {
+            Some(backends) => ChatPicker {
+                chat: self.chat.logical_model.clone(),
+                lineup: self.logical_lineup.clone(),
+                backends: backends.clone(),
+            },
+            None => ChatPicker::inherited(
+                self.chat.mode(),
+                self.chat.logical_model.clone(),
+                &self.logical_lineup,
+                &self.models.chat_lineup,
+            ),
+        }
+    }
+}
+
+impl BackendProfiles {
+    pub fn picker(&self, mode: Mode) -> ChatPicker {
+        let profile = self.get(mode);
+        profile.picker.clone().unwrap_or_else(|| {
+            ChatPicker::inherited(
+                mode,
+                self.logical.chat.clone(),
+                &self.logical.lineup,
+                &profile.models.chat_lineup,
+            )
+        })
+    }
+
+    /// Split old shared intent on the first edit, not on open. An explicitly
+    /// cleared list must remain empty, including after Save and restart.
+    pub fn picker_mut(&mut self, mode: Mode) -> &mut ChatPicker {
+        if self.get(mode).picker.is_none() {
+            self.performance.picker = Some(self.picker(Mode::Performance));
+            self.power_saver.picker = Some(self.picker(Mode::PowerSaver));
+            self.logical.chat = None;
+            self.logical.lineup.clear();
+        }
+        self.get_mut(mode).picker.as_mut().unwrap()
+    }
+
+    pub(super) fn validate_models(&self) -> Result<()> {
+        self.logical.validate()?;
+        match (&self.performance.picker, &self.power_saver.picker) {
+            (None, None) => Ok(()),
+            (Some(a), Some(b)) if self.logical.chat.is_none() && self.logical.lineup.is_empty() => {
+                for picker in [a, b] {
+                    LogicalModels {
+                        chat: picker.chat.clone(),
+                        lineup: picker.lineup.clone(),
+                        ..Default::default()
+                    }
+                    .validate()?;
+                    for id in picker.backends.keys() {
+                        validate_id(id)?;
+                    }
+                }
+                Ok(())
+            }
+            _ => bail!(
+                "Expected two independent chat pickers or a legacy shared choice, not mixed ownership"
+            ),
+        }
+    }
+}
+
+fn validate_id(model: &LogicalModelId) -> Result<()> {
+    let id = model.as_str();
+    if id.is_empty() || id.trim() != id || id.contains(char::is_control) {
+        bail!("Expected a non-empty logical model ID without surrounding whitespace or controls");
+    }
+    Ok(())
+}
 
 /// A legacy choice is scoped to one mode and, for chat, one slot. Auto's
 /// model-only pin occupies the GPU slot but does not imply GPU permission.
@@ -19,15 +185,6 @@ impl LegacyModelSlot {
             Self::Chat(_) => Capability::TextGeneration,
             Self::Standard | Self::HighQuality => Capability::Embedding,
             Self::Reranking => Capability::Reranking,
-        }
-    }
-
-    fn shared(self, models: &mut LogicalModels) -> &mut Option<LogicalModelId> {
-        match self {
-            Self::Chat(_) => &mut models.chat,
-            Self::Standard => &mut models.standard,
-            Self::HighQuality => &mut models.high_quality,
-            Self::Reranking => &mut models.reranking,
         }
     }
 }
@@ -99,11 +256,21 @@ impl BackendProfiles {
             .context(
                 "Missing or ambiguous legacy registration; keep the pin or choose a replacement",
             )?;
-        let shared = slot.shared(&mut self.logical);
-        if shared.as_ref().is_some_and(|saved| saved != &id) {
-            bail!("A different shared model is already selected");
+        let current = match slot {
+            LegacyModelSlot::Chat(_) => self.picker(mode).chat,
+            LegacyModelSlot::Standard => self.logical.standard.clone(),
+            LegacyModelSlot::HighQuality => self.logical.high_quality.clone(),
+            LegacyModelSlot::Reranking => self.logical.reranking.clone(),
+        };
+        if current.is_some_and(|saved| saved != id) {
+            bail!("A different model is already selected");
         }
-        *shared = Some(id);
+        *match slot {
+            LegacyModelSlot::Chat(_) => &mut self.picker_mut(mode).chat,
+            LegacyModelSlot::Standard => &mut self.logical.standard,
+            LegacyModelSlot::HighQuality => &mut self.logical.high_quality,
+            LegacyModelSlot::Reranking => &mut self.logical.reranking,
+        } = Some(id);
         self.get_mut(mode).release_legacy_model(slot);
         Ok(())
     }
@@ -129,10 +296,11 @@ impl BackendProfiles {
         if lineup.is_empty() {
             bail!("No legacy lineup to convert");
         }
-        if !self.logical.lineup.is_empty() && self.logical.lineup != lineup {
-            bail!("A different shared lineup is already selected");
+        let current = self.picker(mode);
+        if !current.lineup.is_empty() && current.lineup != lineup {
+            bail!("A different lineup is already selected in this profile");
         }
-        self.logical.lineup = lineup;
+        self.picker_mut(mode).lineup = lineup;
         self.get_mut(mode).models.chat_lineup = ChatLineup::default();
         Ok(())
     }
@@ -166,12 +334,7 @@ impl LogicalModels {
         .flatten()
         .chain(&self.lineup)
         {
-            let id = model.as_str();
-            if id.is_empty() || id.trim() != id || id.contains(char::is_control) {
-                bail!(
-                    "Expected a non-empty logical model ID without surrounding whitespace or controls"
-                );
-            }
+            validate_id(model)?;
         }
         if self.lineup.len() > ChatLineup::LIMIT {
             bail!("Auto chat lineup is full");
@@ -186,11 +349,19 @@ impl LogicalModels {
 
     pub(super) fn capture(config: &AppConfig) -> Self {
         Self {
-            chat: config.chat.logical_model.clone(),
+            chat: config
+                .chat
+                .logical_model
+                .clone()
+                .filter(|_| config.chat_backends.is_none()),
             standard: config.logical_standard.clone(),
             high_quality: config.logical_high_quality.clone(),
             reranking: config.logical_reranking.clone(),
-            lineup: config.logical_lineup.clone(),
+            lineup: if config.chat_backends.is_none() {
+                config.logical_lineup.clone()
+            } else {
+                Vec::new()
+            },
         }
     }
 

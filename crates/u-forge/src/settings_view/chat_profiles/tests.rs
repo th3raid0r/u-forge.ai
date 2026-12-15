@@ -631,7 +631,16 @@ fn assistant_model_control_opens_backend_without_switching_the_session(cx: &mut 
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("u-forge.toml");
     let server = FakeLemonade::configured();
-    let (app, settings, cx) = open(cx, &server, &path);
+    std::fs::write(
+        &path,
+        "[lemonade]\nhardware_profile_initialized=true\n[chat.gpu]\nmodel='old'\n",
+    )
+    .unwrap();
+    let config = AppConfig::load(&path).unwrap();
+    let mut pair = config.backend_profiles();
+    pair.picker_mut(pair.active).lineup.clear();
+    config.persist_backend_profiles(&pair).unwrap();
+    let (app, settings, cx) = open_existing(cx, &server, &path);
     let before = std::fs::read(&path).unwrap();
     cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
     cx.run_until_parked();

@@ -13,7 +13,7 @@ use crate::lemonade::topology::TargetEligibility;
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
 #[serde(transparent)]
-pub struct LogicalModelId(String);
+pub struct LogicalModelId(pub(crate) String);
 
 impl LogicalModelId {
     pub fn as_str(&self) -> &str {

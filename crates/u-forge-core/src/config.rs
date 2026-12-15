@@ -56,7 +56,7 @@ mod backend_file;
 #[path = "config/logical.rs"]
 mod logical;
 use crate::lemonade::catalog::LogicalModelId;
-pub use logical::{LegacyModelSlot, LogicalModels};
+pub use logical::{ChatBackend, ChatPicker, LegacyModelSlot, LogicalModels};
 #[cfg(test)]
 #[path = "config/backend_tests.rs"]
 mod backend_tests;
@@ -1271,6 +1271,9 @@ pub struct AppConfig {
     pub logical_reranking: Option<LogicalModelId>,
     #[serde(skip)]
     pub logical_lineup: Vec<LogicalModelId>,
+    /// Some (including an empty map) denotes independent profile ownership.
+    #[serde(skip)]
+    pub chat_backends: Option<std::collections::BTreeMap<LogicalModelId, ChatBackend>>,
 
     /// Present only after projection from an explicit backend pair.
     #[serde(skip)]
@@ -1364,7 +1367,7 @@ impl AppConfig {
         if let Some(pair) = pair {
             backend_file::reject_mixed_profile(&document)?;
             let profiles: BackendProfiles = pair.try_into()?;
-            profiles.logical.validate()?;
+            profiles.validate_models()?;
             return Ok(profiles.project(&config));
         }
         if !config.lemonade.hardware_profile_initialized {

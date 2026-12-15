@@ -20,6 +20,7 @@ pub(crate) struct RefreshChatProfiles;
 impl EventEmitter<RefreshChatProfiles> for SettingsView {}
 
 pub(super) struct Chooser {
+    pub(super) backend_menu: Option<crate::ui::popup::Popup>,
     saved: ChatConfig,
     pub(super) exact_controls: bool,
     session_mode: Option<ManualRoutingPreference>,
@@ -43,6 +44,7 @@ pub(super) struct Chooser {
 impl Chooser {
     pub(super) fn new(config: &AppConfig, cx: &mut Context<SettingsView>) -> Self {
         Self {
+            backend_menu: None,
             saved: config.chat.clone(),
             exact_controls: false,
             session_mode: config.chat.routing_preference,
@@ -264,24 +266,37 @@ impl SettingsView {
         let saved = &self.chooser.baseline.logical;
         let proposed = &pair.logical;
         let changed = [
-            (TextGeneration, &proposed.chat, &saved.chat),
             (Embedding, &proposed.standard, &saved.standard),
             (Embedding, &proposed.high_quality, &saved.high_quality),
             (Reranking, &proposed.reranking, &saved.reranking),
         ];
-        let mut additions = changed
+        let mut additions: Vec<_> = changed
             .into_iter()
             .filter(|(_, id, prior)| id != prior)
-            .filter_map(|(cap, id, _)| id.as_ref().map(|id| (cap, id)))
-            .chain(
-                proposed
-                    .lineup
-                    .iter()
-                    .filter(|id| !saved.lineup.contains(id))
+            .filter_map(|(cap, id, _)| id.clone().map(|id| (cap, id)))
+            .collect();
+        let mut overrides = Vec::new();
+        for mode in [Performance, PowerSaver] {
+            let old = self.chooser.baseline.picker(mode);
+            let new = pair.picker(mode);
+            if new.chat != old.chat
+                && let Some(id) = new.chat
+            {
+                additions.push((TextGeneration, id));
+            }
+            additions.extend(
+                new.lineup
+                    .into_iter()
+                    .filter(|id| !old.lineup.contains(id))
                     .map(|id| (TextGeneration, id)),
-            )
-            .peekable();
-        let new_choice = additions.peek().is_some();
+            );
+            for (id, backend) in new.backends {
+                if old.backends.get(&id) != Some(&backend) {
+                    overrides.push((mode, id, backend));
+                }
+            }
+        }
+        let new_choice = !additions.is_empty() || !overrides.is_empty();
         // Auto and previously saved overrides can be edited offline. If an
         // online preview went stale during a switch, request a fresh preview.
         let preview = switch && (self.chooser.catalog.is_some() || self.chooser.refreshing);
@@ -292,7 +307,9 @@ impl SettingsView {
         {
             let catalog = catalog.ok_or(stale)?;
             if self.chooser.refreshing
-                || additions.any(|(cap, id)| catalog.logical_model(cap, id.as_str()).is_none())
+                || additions
+                    .into_iter()
+                    .any(|(cap, id)| catalog.logical_model(cap, id.as_str()).is_none())
                 || catalog.topology().inventory_status() == InventoryStatus::Stale
                 || !self
                     .chooser
@@ -301,6 +318,15 @@ impl SettingsView {
                     .is_some_and(|c| c.base_url == catalog.base_url)
             {
                 return Err(stale);
+            }
+            for (mode, id, backend) in overrides {
+                let mut projected = pair.clone();
+                projected.active = mode;
+                if !Self::backend_options(catalog, &projected.project(&self.draft), &id)
+                    .contains(&backend)
+                {
+                    return Err(stale);
+                }
             }
             if self
                 .chooser

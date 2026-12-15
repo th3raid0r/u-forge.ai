@@ -4,6 +4,13 @@ use u_forge_core::config::ChatLineup;
 
 impl SettingsView {
     fn set_lineup(&mut self, lineup: ChatLineup, cx: &mut Context<Self>) {
+        // Freeze an empty logical list before clearing the last exact entry;
+        // removing a saved list isn't a request to install the factory presets.
+        if lineup.ids().is_empty() {
+            let mut pair = self.draft.backend_profiles();
+            pair.picker_mut(pair.active);
+            self.draft = pair.project(&self.draft);
+        }
         self.draft.models.chat_lineup = lineup;
         self.rebuild_chat_choices();
         self.mark_dirty(cx);
