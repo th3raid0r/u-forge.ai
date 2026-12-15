@@ -238,26 +238,27 @@ impl State {
     }
 
     /// Under the same lock as ordinary admission: require exactly one
-    /// conflicting holder and never step ahead of an older conflicting ticket.
+    /// conflicting holder. An older bulk ticket blocked by this same stream
+    /// still owns its place at the next boundary; don't consume its bypass.
     fn try_burst(&mut self, id: Ticket) -> Option<Burst> {
         let waiter = &self.waiting[&id];
         let shape = waiter.shape.as_ref()?;
-        if self
-            .waiting
-            .range(..id)
-            .any(|(_, older)| older.claims.conflicts(&waiter.claims))
-        {
-            return None;
-        }
         let mut conflicts = self
             .active
-            .iter_mut()
+            .iter()
             .filter(|(_, e)| e.claims.conflicts(&waiter.claims));
         let (&stream, entry) = conflicts.next()?;
         let Activity::Running(turn) = entry.activity else {
             return None;
         };
-        if conflicts.next().is_some() || different_scope(&entry.claims, &waiter.claims) {
+        if conflicts.next().is_some()
+            || self.has_burst(stream)
+            || different_scope(&entry.claims, &waiter.claims)
+            || self.waiting.range(..id).any(|(_, older)| {
+                older.claims.conflicts(&waiter.claims)
+                    && !(older.work == Work::BulkEmbedding && older.claims.conflicts(&entry.claims))
+            })
+        {
             return None;
         }
         let estimate = entry
@@ -265,12 +266,15 @@ impl State {
             .iter()
             .find(|e| e.current() && shape.fits(&e.envelope))?
             .clone();
-        entry.charge(estimate.added_stall).then_some(Burst {
-            armed: false,
-            stream,
-            turn,
-            estimate,
-        })
+        self.active
+            .get_mut(&stream)?
+            .charge(estimate.added_stall)
+            .then_some(Burst {
+                armed: false,
+                stream,
+                turn,
+                estimate,
+            })
     }
 
     fn try_admit(&mut self, id: Ticket) -> InferenceResult<Admission> {
@@ -388,31 +392,50 @@ impl AdmissionGate {
 #[derive(Clone, Default)]
 pub(crate) struct FabricAdmission(Arc<Owner>);
 
+pub(crate) struct StreamingTurn {
+    owner: FabricAdmission,
+    id: Ticket,
+    turn: Ticket,
+}
+
+impl StreamingTurn {
+    pub(crate) fn bind_estimates(&self, estimates: Vec<WarmEstimate>) -> bool {
+        let mut state = self.owner.0.state.lock();
+        let Some(entry) = state.active.get_mut(&self.id) else {
+            return false;
+        };
+        if entry.activity != Activity::Running(self.turn) || entry.streaming_model.is_none() {
+            return false;
+        }
+        entry.estimates = estimates;
+        drop(state);
+        self.owner.0.changed.notify_waiters();
+        true
+    }
+}
+
 impl FabricAdmission {
     #[cfg(any(test, all(target_os = "linux", feature = "native-search-fixture")))]
     pub(crate) fn pending_count(&self) -> usize {
         self.0.state.lock().waiting.len()
     }
 
-    /// Attach matched evidence only to the currently streaming turn. No
-    /// configured source means an empty set (the ordinary desktop default).
-    pub(crate) fn bind_estimates(
-        &self,
-        claim: &FabricClaim,
-        model: &str,
-        estimates: Vec<WarmEstimate>,
-    ) -> bool {
-        let mut state = self.0.state.lock();
-        let Some(stream) = state.active.values_mut().find(|entry| {
+    /// Snapshot before collecting evidence. Never publish a late observation
+    /// to a replacement turn, even at the same model and endpoint.
+    pub(crate) fn streaming_turn(&self, claim: &FabricClaim, model: &str) -> Option<StreamingTurn> {
+        let state = self.0.state.lock();
+        let (&id, stream) = state.active.iter().find(|(_, entry)| {
             matches!(&entry.claims, Claims::Lemonade(current) if current == claim)
                 && entry.streaming_model.as_deref() == Some(model)
-        }) else {
-            return false;
+        })?;
+        let Activity::Running(turn) = stream.activity else {
+            return None;
         };
-        stream.estimates = estimates;
-        drop(state);
-        self.0.changed.notify_waiters();
-        true
+        Some(StreamingTurn {
+            owner: self.clone(),
+            id,
+            turn,
+        })
     }
 
     async fn acquire(

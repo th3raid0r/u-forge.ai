@@ -941,12 +941,12 @@ async fn competing_search_enters_held_stream_without_load_or_fresh_allowances() 
         job.stream.recv().await.unwrap().unwrap(),
         StreamToken::Content("first".into())
     );
+    let turn = serving
+        .owner()
+        .streaming_turn(&serving.claim(), "writer")
+        .unwrap();
     let bind = |ms| {
-        assert!(serving.owner().bind_estimates(
-            &serving.claim(),
-            "writer",
-            vec![warm_estimate(Semantic, ms), warm_estimate(Rerank, 25)]
-        ))
+        assert!(turn.bind_estimates(vec![warm_estimate(Semantic, ms), warm_estimate(Rerank, 25)]))
     };
     let query =
         |text, caller| embeddings.submit_search_embedding(text, CancellationToken::new(), caller);
@@ -977,13 +977,14 @@ async fn competing_search_enters_held_stream_without_load_or_fresh_allowances() 
         SearchCaller::User,
     ))
     .await;
-    let cancelled = embeddings.submit_embed("singleton");
-    service.waiting().await;
-    cancelled.cancel();
-    assert!(matches!(cancelled.await, Err(InferenceError::Cancelled)));
-    while serving.owner().pending_count() != 0 {
-        tokio::task::yield_now().await;
-    }
+    // A one-item indexing batch cannot use the matching shape. The older
+    // ticket does not stop a bounded stage during the held stream.
+    let bulk_token = CancellationToken::new();
+    let mut singleton = Box::pin(
+        embeddings
+            .embed_bulk_with_cancellation(std::iter::once("term".to_owned()), bulk_token.clone()),
+    );
+    drive_bulk_until(&mut singleton, service.waiting()).await;
 
     // Losing residency after the grant spends 5 ms but cannot trigger a load.
     let cold = query("term", SearchCaller::User);
@@ -1009,6 +1010,8 @@ async fn competing_search_enters_held_stream_without_load_or_fresh_allowances() 
     assert!(futures::poll!(&mut job.completion).is_pending());
     post.vector("embed", 2.0).await;
     assert_eq!(semantic.await.unwrap(), vec![2.0]);
+    bulk_token.cancel();
+    assert!(matches!(singleton.await, Err(InferenceError::Cancelled)));
     let ranked = rerank();
     service.next("GET /v1/health").await.reply(warm).await;
     let post = service.next("POST /v1/rerank").await;
@@ -1018,7 +1021,9 @@ async fn competing_search_enters_held_stream_without_load_or_fresh_allowances() 
     assert_eq!(ranked.await.unwrap()[0].score, 0.75);
     assert!(futures::poll!(&mut job.completion).is_pending());
     bind(1);
-    denied(query("one too many", SearchCaller::User)).await;
+    for _ in 0..4 {
+        denied(query("one too many", SearchCaller::User)).await;
+    }
     stream.socket.write_all(end.as_bytes()).await.unwrap();
     job.completion.await.unwrap();
     assert_eq!(embeddings.stats().counters.retries, 0);

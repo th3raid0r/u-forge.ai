@@ -108,10 +108,12 @@ async fn burst_grant_is_atomic_revocable_and_stays_charged_during_drain() {
         expires: Instant::now() + Duration::from_secs(30),
         invalidated: CancellationToken::new(),
     };
-    let bind = |estimate| owner.bind_estimates(&claim("shared"), "chat", vec![estimate]);
+    let snapshot = || owner.streaming_turn(&claim("shared"), "chat");
+    let bind = |estimate| snapshot().is_some_and(|turn| turn.bind_estimates(vec![estimate]));
     assert!(!bind(estimate.clone()));
     wire.streaming(Some("chat"));
     assert!(bind(estimate.clone()));
+    let old = snapshot().unwrap();
     assert!(stage("alias", semantic_shape()).await.is_err());
     assert!(
         stage(
@@ -146,6 +148,7 @@ async fn burst_grant_is_atomic_revocable_and_stays_charged_during_drain() {
     chat.wait_for_burst().await.unwrap();
     let (next, wire) = chat.begin_dispatch().unwrap();
     wire.streaming(Some("chat"));
+    assert!(!old.bind_estimates(vec![]));
     assert!(bind(WarmEstimate {
         envelope: semantic_shape(),
         added_stall: Duration::from_millis(1),

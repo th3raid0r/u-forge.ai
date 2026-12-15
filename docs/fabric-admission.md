@@ -66,6 +66,9 @@ one conflict table. A complete claim is granted or not granted under one short
 state lock. The lock is never held across I/O. FIFO applies among conflicting
 waiters except that pending generation may pass each older bulk waiter once
 at a released batch/attempt boundary. It cannot preempt an active attempt.
+A budgeted search can pass bulk already blocked by its stream, not other
+conflicting waiters. It neither consumes nor renews the generation bypass.
+Once that stream ends, ordinary ordering applies again.
 Grants that consume a bulk bypass wake waiters after unlocking: a different,
 now-ineligible generation may no longer be holding up disjoint bulk work.
 Verified disjoint claim sets can progress independently in fixtures; there is
@@ -533,17 +536,39 @@ unwired entry against private cached CPU inputs; it is not a UI or overlap proof
 ## Added-stream-stall policy
 
 The 25 ms per-operation and 50 ms semantic-plus-rerank limits are estimates
-of **added stream stall**, not provider timeouts. The current executable
-allowance for conflicting user-search overlap is **zero**. When a calibrated
-path is considered, in addition to the 25/50 ms per-stage/per-search bounds,
-cap the cumulative charge across **all** callers at 50 ms per retained chat
-reservation. Allow at most one overlapping stage at a time, and do not reset
-the allowance on the next query, retry, turn, or pause. A charge must include
-expected retries and any activation; require matched warm route/shape evidence,
-measured input/candidate caps, and unchanged residency. Missing or stale evidence
-means wait/degrade, not an assumed zero estimate. An awaited child is not an
-interruption of its own confirmed-paused stream; this gives it no authority to
-interrupt other streams. See the [paired baseline](inference-fabric.md#calibrate-the-user-search-interruption-budget).
+of **added stream stall**, not provider timeouts. Ordinary local chat and Rig
+open the window on a nonempty text or reasoning delta, not at admission or
+first byte. Finish, cancellation drain or settlement closes it. This does not
+release the reservation. A subsequent exchange waits for an outstanding
+search to drain; uncertainty still fences the claim.
+
+The serving owner accepts a trusted, turn-specific set of `WarmEstimate`s
+through `streaming_turn` and `bind_estimates`. Capture the turn before
+collecting evidence. Match the exact chat claim and model, server scope,
+retrieval profile and stage. The issuer must bound the whole warm operation,
+set expiry and invalidate on any worker or residency change (even on the
+same port). A health response alone is not that proof. **No live source is
+installed by default.** Without current evidence, or with more than one
+conflicting holder, search waits or degrades as before. Settings never
+provide an estimate or priority.
+
+Only an independent standard semantic query and rerank can qualify, each
+once per pipeline, within the supplied envelope and hard limits of 1,024
+query bytes and 20 documents totaling 16 KiB. HQ, retries, indexing (even
+one item), unbound tools and cold activation get no overlapping grant.
+Revalidate the selected registration and live profile under admission;
+decline rather than load. Check evidence and turn again at the single POST
+arm. Charge a positive estimate of at most 25 ms atomically at grant, with
+no refund for cancellation or lost residency. Allow one stage at a time,
+up to **50 ms across all callers per retained reservation**. Another query,
+turn, pause or evidence update does not reset the ledger. A confirmed
+awaited child borrows only its own paused reservation, not this allowance.
+
+The loopback test `competing_search_enters_held_stream` records both POSTs
+before SSE completion, refuses cold activation and checks exhaustion with
+injected charges. Admission logs report queue wait, policy, claim, active
+count and estimated stall; exchange logs separate activation and service.
+None of these durations measures added stall. See the [paired baseline](inference-fabric.md#calibrate-the-user-search-interruption-budget).
 
 ## Deferred integration
 
@@ -551,7 +576,7 @@ The ordinary deployment remains one execution domain. The [matched CPU
 backfill baseline](https://github.com/th3raid0r/u-forge.ai/issues/112#issuecomment-7682799062)
 compares dispatch paths, not simultaneous hardware. Two independent gates remain:
 
-- **Overlapping search:** qualify an exact route and workload against the
+- **Live overlapping search:** qualify an exact route and workload against the
   added-stall policy above. Separate admission wait, activation and service
   time. A stage that waited until chat ended or returned only lexical hits
   is not a successful overlap sample.
