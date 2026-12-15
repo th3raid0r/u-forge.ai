@@ -23,6 +23,33 @@ fn catalog(models: Vec<CatalogModel>) -> LemonadeServerCatalog {
 }
 
 #[test]
+fn portable_chat_identity_does_not_require_sibling_registrations() {
+    for model in [
+        chat("Qwen3-4B-GGUF", "llamacpp", "unsloth/Qwen3-4B-GGUF:Q4_0"),
+        chat(
+            "Qwen3-4B-HRX",
+            "llamacpp-hrx",
+            "unsloth/Qwen3-4B-GGUF:Qwen3-4B-Q4_0.gguf",
+        ),
+        chat("Qwen3-4B-Loom", "loom", "loom-fun/ggml-org-Qwen3-4B-loom"),
+        chat("Qwen3-4B-NPU", "ryzenai-llm", "amd/Qwen3-4B_rai_1.9.0_npu"),
+    ] {
+        let wire = model.id.clone();
+        let snapshot = catalog(vec![model]);
+        assert_eq!(
+            snapshot.logical_id_for(Chat, &wire).unwrap().as_str(),
+            "Qwen3-4B"
+        );
+        assert_eq!(
+            snapshot.logical_model(Chat, "Qwen3-4B").unwrap().candidates[0]
+                .model
+                .id,
+            wire
+        );
+    }
+}
+
+#[test]
 fn embedding_equivalence_requires_the_supported_recipe_and_artifact() {
     let embedding = |id, recipe, checkpoint| CatalogModel {
         labels: ["embeddings".into()].into(),
