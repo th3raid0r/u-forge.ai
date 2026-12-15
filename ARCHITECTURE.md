@@ -800,7 +800,11 @@ current tab or cursor. Chat snapshots selected text before further deltas.
 `ConfirmationModal` opens a Component dialog through Root, closes its own
 dialog ID once and returns focus to the caller. Cancel is first; only
 explicit button activation can accept or choose a third outcome. Path and
-world setup remain separate forms.
+world setup use `FormDialog` to mount their own Component Root dialogs.
+Root owns backdrop shielding, traversal and Escape. The forms retain path
+editing and native Browse, reject stale responses, and require explicit
+actions for Preview, Next and Create. World setup keeps one dialog across
+both pages; releasing the form after creation also closes its dialog.
 
 `editable::TextFieldView` retains a Base input or textarea per field
 (Search, Details including lists and relationship labels, composer, Settings
@@ -914,7 +918,7 @@ The File menu exposes Save Changes, Save All, Backend Settings…, Import
 Schema…, Import Data…, Export Data…, Clear Schema, and Clear Data. Availability
 comes from the shared action descriptors rather than menu-local conditions.
 
-"Import Schema…", "Import Data…", and "Export Data…" each open `PathPickerModal` (`src/path_picker.rs`) — a custom in-app dialog (see `.rulesdir/gpui-patterns.mdc` — "Modal overlay") pre-populated from `AppConfig`. On confirm, the chosen path is used directly; there is no separate "Choose…" step.
+"Import Schema…", "Import Data…", and "Export Data…" each open `PathPickerModal` (`src/path_picker.rs`) — a Component dialog (see `.rulesdir/gpui-patterns.mdc` — "Modal overlay") pre-populated from `AppConfig`. On confirm, the chosen path is used directly; there is no separate "Choose…" step.
 
 `AppState.schema_loaded: bool` — initialized from the DB at startup (true if any non-default schema exists), set to `true` on successful schema import, `false` on `clear_schemas()`. Drives menu grey-out:
 - "Import Data…" — greyed when `!schema_loaded`

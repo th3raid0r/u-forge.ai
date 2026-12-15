@@ -320,41 +320,23 @@ request. Check `clear_data_requires_explicit_activation_and_contains_focus`,
 `confirmation_claims_focus_and_escape_restores_the_caller` and Settings
 Save/Discard via actual clicks, not just emitted events.
 
-For the remaining picker and world setup forms, use `deferred()` to float a modal above all sibling panels.
+For the path picker and world setup use `FormDialog` to mount one Component
+Root dialog per form entity. Let Root trap Tab, shield the workspace, handle
+Escape and restore focus. Do not install workspace shortcuts (including F6)
+while blocked. Keep backdrop dismissal off: an outside press must neither
+discard edits nor activate the workspace. Use a plain title for the accessible
+name, a named Browse button, and explicit footer actions, never implicit OK.
+On page changes focus the new field and invalidate outstanding Browse work.
+Close only the owned ID, including when async completion drops the entity.
 
-```rust
-// In Render impl — append after the main content tree
-deferred(
-    div()
-        .focus_trap("modal-backdrop", &self.focus)
-        .absolute().top_0().left_0()
-        .w_full().h_full()
-        .occlude()
-        .flex().items_center().justify_center()
-        .bg(rgba(0x0000008c))
-        .child(dialog_div),
-)
-```
-
-The backdrop must call `.occlude()` so its hitbox blocks hover, clicks, and
-scroll handling from reaching controls behind the modal. Import Base's
-`FocusTrapElement`, focus a descendant on open and restore the caller on
-dismissal. Root contains Tab, not workspace shortcuts: omit workspace
-action handlers while blocked until all such actions respect modal scope.
-Test forward and reverse traversal, F6 and Escape with the real bindings.
-
-Dialog structure: fixed-width `div` (~520 px) with a dark title bar row, a body row (inputs), and a footer row (Cancel + Confirm). Keep the entity stored as `Option<(Kind, Entity<Modal>)>` in `AppView`; drop (set to `None`) on cancel or confirm.
-
-`PathPickerModal` (`src/path_picker.rs`) is the canonical example — reusable in-app file/folder picker that pre-populates a `TextFieldView` from a configured path and offers a browse button that calls `cx.prompt_for_paths()`.
-
-```rust
-// Conditionally render the modal
-.when(self.path_picker.is_some(), |root| {
-    root.child(self.path_picker.as_ref().unwrap().1.clone())
-})
-```
-
-**Why not the native picker alone:** `cx.prompt_for_paths(PathPromptOptions { … })` on Linux (ashpd XDG portal) has no initial-directory parameter. The custom modal pre-populates a path field from config and lets the user edit it directly, then optionally invoke the native picker to browse from scratch.
+Linux `prompt_for_paths` has no initial directory argument. Keep the editable
+prefill and optional native Browse until a replacement also supports editing,
+Preview previous and late-result rejection. Keep validation, page navigation
+and busy state in the application, not the shell. Regressions:
+`root_traversal_skips_clipped_docks_and_contains_dialogs`,
+`picker_only_confirms_the_edited_path_on_explicit_activation`,
+`preview_previous_rejects_late_browse_and_never_confirms` and
+`setup_validates_and_keeps_creation_explicit_across_pages`.
 
 ---
 
