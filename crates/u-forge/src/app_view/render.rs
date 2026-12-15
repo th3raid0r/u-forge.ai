@@ -111,7 +111,11 @@ fn action_menu_entries(
     entries
 }
 
-fn status_action_item(action_descriptor: &ActionDescriptor, context: &ActionContext) -> Button {
+fn status_action_item(
+    action_descriptor: &ActionDescriptor,
+    context: &ActionContext,
+    target: gpui::FocusHandle,
+) -> Button {
     let placement = action_descriptor
         .status
         .expect("status descriptors must have a status placement");
@@ -129,7 +133,7 @@ fn status_action_item(action_descriptor: &ActionDescriptor, context: &ActionCont
             button.icon(gpui::component::Icon::default().path(icon.path()))
         })
         .when(!placement.icon_only, |button| button.label(placement.label))
-        .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+        .on_click(move |_, window, cx| target.dispatch_action(action.as_ref(), window, cx))
 }
 
 impl Render for AppView {
@@ -199,6 +203,7 @@ impl Render for AppView {
 
         let app_root = div()
             .id("app-root")
+            .track_focus(&self.workspace_actions)
             .flex()
             .flex_col()
             .size_full()
@@ -991,11 +996,15 @@ impl Render for AppView {
                             .flex_none()
                             .gap(px(2.0))
                             .px_1()
-                            .children(
-                                status_descriptors(StatusSide::Left, &action_context).map(
-                                    |descriptor| status_action_item(descriptor, &action_context),
-                                ),
-                            ),
+                            .children(status_descriptors(StatusSide::Left, &action_context).map(
+                                |descriptor| {
+                                    status_action_item(
+                                        descriptor,
+                                        &action_context,
+                                        self.workspace_actions.clone(),
+                                    )
+                                },
+                            )),
                     )
                     .child({
                         let data_status = self.state.data_status.clone();
@@ -1106,11 +1115,15 @@ impl Render for AppView {
                             .flex_none()
                             .gap(px(2.0))
                             .px_1()
-                            .children(
-                                status_descriptors(StatusSide::Right, &action_context).map(
-                                    |descriptor| status_action_item(descriptor, &action_context),
-                                ),
-                            ),
+                            .children(status_descriptors(StatusSide::Right, &action_context).map(
+                                |descriptor| {
+                                    status_action_item(
+                                        descriptor,
+                                        &action_context,
+                                        self.workspace_actions.clone(),
+                                    )
+                                },
+                            )),
                     ),
             )
             // ── File dropdown overlay ─────────────────────────────────────────

@@ -215,6 +215,37 @@ fn failed_lag_rebuild_keeps_scene_and_retries_on_rename(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn status_button_dispatches_once_and_transfers_focus_to_the_visible_dock(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let snapshot = build_snapshot(&fixture.graph).unwrap();
+    cx.update(|cx| {
+        UiTheme::init(cx);
+        cx.bind_keys(crate::actions::action_key_bindings(cx));
+    });
+    let view = cx.new(|cx| fixture.create(snapshot, cx));
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui::component::Root::new(view.clone(), window, cx));
+    cx.run_until_parked();
+    view.update(cx, |app, cx| {
+        app.dock_state.activate_panel(PanelId::Search);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    crate::ui::click_control(cx, "World");
+    cx.update(|window, cx| {
+        let app = view.read(cx);
+        assert!(app.dock_state.is_panel_active(PanelId::World));
+        assert!(app.region_contains_focus(FocusRegion::Panel(PanelId::World), window, cx));
+    });
+    crate::ui::click_control(cx, "Search");
+    cx.update(|window, cx| {
+        let app = view.read(cx);
+        assert!(app.dock_state.is_panel_active(PanelId::Search));
+        assert!(app.region_contains_focus(FocusRegion::Panel(PanelId::Search), window, cx));
+    });
+}
+
+#[gpui::test]
 fn root_traversal_skips_clipped_docks_and_contains_dialogs(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let snapshot = build_snapshot(&fixture.graph).unwrap();

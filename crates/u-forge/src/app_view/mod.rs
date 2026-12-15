@@ -215,6 +215,8 @@ pub struct AppView {
     // ── UI layout state ───────────────────────────────────────────────────────
     pub(crate) file_menu_open: bool,
     pub(crate) view_menu_open: bool,
+    // Route native toolbar actions even before the first workspace focus.
+    workspace_actions: FocusHandle,
     pub(crate) file_menu_button_focus: FocusHandle,
     pub(crate) view_menu_button_focus: FocusHandle,
     pub(crate) file_menu_focus: FocusHandle,
@@ -1390,6 +1392,7 @@ impl AppView {
             selection,
             file_menu_open: false,
             view_menu_open: false,
+            workspace_actions: cx.focus_handle(),
             file_menu_button_focus: cx.focus_handle().tab_stop(true),
             view_menu_button_focus: cx.focus_handle().tab_stop(true),
             file_menu_focus: cx.focus_handle(),

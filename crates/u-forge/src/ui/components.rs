@@ -615,7 +615,8 @@ mod tests {
                 .child(
                     Button::new("disabled-button")
                         .label("Disabled")
-                        .disabled(true),
+                        .disabled(true)
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(Activate), cx)),
                 )
                 .child(
                     Button::new("action-button")
@@ -676,8 +677,7 @@ mod tests {
         });
         cx.run_until_parked();
 
-        // Disabled controls are omitted from tab order, so the first tab stop
-        // is the enabled action-backed button.
+        // The dialog and menu are separate focus scopes. Target this action explicitly.
         cx.update(|window, app| {
             harness.read(app).action_focus.clone().focus(window, app);
             window.refresh();
@@ -726,6 +726,15 @@ mod tests {
         );
         assert_eq!(menu_dismissals.get(), 2);
         assert_eq!(dialog_dismissals.get(), 1);
+        let disabled = cx.update(|window, _| {
+            gpui::base::test_support::snapshots(window)
+                .into_iter()
+                .find(|el| el.label() == Some("Disabled"))
+                .unwrap()
+        });
+        assert_eq!(disabled.disabled(), Some(true));
+        cx.simulate_click(disabled.bounds().center(), Modifiers::none());
+        assert_eq!(activations.get(), 1);
     }
 
     #[gpui::test]

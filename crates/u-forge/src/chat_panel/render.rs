@@ -315,6 +315,80 @@ impl Render for ChatPanel {
             cx.notify();
         });
 
+        let new_chat = Button::new("new-chat-btn")
+            .small()
+            .icon(Glyph::Plus)
+            .tooltip("Start a new conversation")
+            .disabled(controls_locked)
+            .on_click(cx.listener(|this, _, _, cx| this.new_session(cx)));
+        let options = Button::new("assistant-options-btn")
+            .ghost()
+            .small()
+            .icon(Glyph::Ellipsis)
+            .tooltip("More Assistant actions")
+            .aria_expanded(self.toolbar_menu_open)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.toolbar_menu_open = !this.toolbar_menu_open;
+                this.history_dropdown_open = false;
+
+                cx.notify();
+            }));
+        let zoom = Button::new("assistant-zoom-btn")
+            .ghost()
+            .small()
+            .icon(if self.zoomed {
+                Glyph::Minimize
+            } else {
+                Glyph::Maximize
+            })
+            .tooltip(if self.zoomed {
+                "Restore Assistant panel"
+            } else {
+                "Maximize Assistant panel"
+            })
+            .on_click(cx.listener(|_this, _, _, cx| {
+                cx.emit(ToggleAssistantZoomRequested);
+            }));
+
+        let enter_toggle = Checkbox::new("enter-toggle")
+            .label("Enter to submit")
+            .checked(enter_to_submit)
+            .tooltip(COMPOSER_SHORTCUTS)
+            .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                this.enter_to_submit = *checked;
+                this.input_field
+                    .update(cx, |field, cx| field.set_submit_on_enter(*checked, cx));
+                cx.notify();
+            }));
+        let button = Button::new("send-btn");
+        let send_button = if streaming {
+            button
+                .danger()
+                .label("Stop")
+                .tooltip("Stop response")
+                .on_click(cx.listener(|this, _, _, cx| this.stop_stream(cx)))
+        } else if profile_reloading {
+            button.label("Loading…").disabled(true)
+        } else if connecting {
+            button.label("Connecting…").disabled(true)
+        } else if !has_provider && cpu_only {
+            button
+                .label("Unavailable")
+                .tooltip("Restart to requalify native CPU chat")
+                .disabled(true)
+        } else if !has_provider && !self.managed_demand {
+            button
+                .label("Connect")
+                .tooltip("Connect the Assistant")
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(ConnectRequested)))
+        } else {
+            button
+                .primary()
+                .icon(Glyph::Send)
+                .accessibility_label("Send")
+                .tooltip(COMPOSER_SHORTCUTS)
+                .on_click(cx.listener(|this, _, _, cx| this.do_send(cx)))
+        };
         let root = div()
             .id("chat-panel")
             .key_context("AssistantPanel")
@@ -383,7 +457,7 @@ impl Render for ChatPanel {
                                     .child(history_label),
                             )
                             .child(
-                                Button::new("new-chat-btn").small().icon(Glyph::Plus).tooltip("Start a new conversation").disabled(controls_locked).on_click(cx.listener(|this,_,_,cx|this.new_session(cx))),
+                                new_chat,
                             )
                             .child({
                                 let mut spacer = div();
@@ -391,17 +465,10 @@ impl Render for ChatPanel {
                                 spacer
                             })
                             .child(
-                                Button::new("assistant-options-btn").ghost().small().icon(Glyph::Ellipsis).tooltip("More Assistant actions").aria_expanded(self.toolbar_menu_open).on_click(cx.listener(|this,_,_,cx|{
-                                            this.toolbar_menu_open = !this.toolbar_menu_open;
-                                            this.history_dropdown_open = false;
-
-                                            cx.notify();
-                                        })),
+                                options,
                             )
                             .child(
-                                Button::new("assistant-zoom-btn").ghost().small().icon(if self.zoomed {Glyph::Minimize}else{Glyph::Maximize}).tooltip(if self.zoomed {"Restore Assistant panel"}else{"Maximize Assistant panel"}).on_click(cx.listener(|_this,_,_,cx|{
-                                            cx.emit(ToggleAssistantZoomRequested);
-                                        })),
+                                zoom,
                             ),
                     )
                     .when(history_dropdown_open, |header| {
@@ -586,11 +653,7 @@ impl Render for ChatPanel {
                     .py_1()
                     .gap(px(4.0))
                     .child(
-                        div().debug_selector(||"enter-toggle".into()).child(Checkbox::new("enter-toggle").label("Enter to submit").checked(enter_to_submit).tooltip(COMPOSER_SHORTCUTS).on_change(cx.listener(|this,checked:&bool,_,cx|{
-this.enter_to_submit=*checked;
-this.input_field.update(cx,|field,cx|field.set_submit_on_enter(*checked,cx));
-cx.notify();
-}))),
+                        div().debug_selector(|| "enter-toggle".into()).child(enter_toggle),
                     )
                     .child(
                         div()
@@ -610,47 +673,7 @@ cx.notify();
                                 field_container.style().flex_basis = Some(relative(0.).into());
                                 field_container
                             })
-                            .child({
-                                #[derive(Clone, Copy)]
-                                enum BtnState {
-                                    Connect,
-                                    Unavailable,
-                                    Connecting,
-                                    Reloading,
-                                    Send,
-                                    Stop,
-                                }
-                                let btn_state = if streaming {
-                                    BtnState::Stop
-                                } else if profile_reloading {
-                                    BtnState::Reloading
-                                } else if connecting {
-                                    BtnState::Connecting
-                                } else if !has_provider && cpu_only {
-                                    BtnState::Unavailable
-                                } else if !has_provider && !self.managed_demand {
-                                    BtnState::Connect
-                                } else {
-                                    BtnState::Send
-                                };
-                                let button = Button::new("send-btn");
-let button = match btn_state {
-BtnState::Connect => button.label("Connect").tooltip("Connect the Assistant"),
-BtnState::Unavailable => button.label("Unavailable").tooltip("Restart to requalify native CPU chat").disabled(true),
-BtnState::Connecting => button.label("Connecting…").disabled(true),
-BtnState::Reloading => button.label("Loading…").disabled(true),
-BtnState::Send => button.primary().icon(Glyph::Send).accessibility_label("Send").tooltip(COMPOSER_SHORTCUTS),
-BtnState::Stop => button.danger().label("Stop").tooltip("Stop response"),
-};
-div().flex_none().debug_selector(||"send-btn".into()).child(button.on_click(cx.listener(move |this,_,_,cx|{
-match btn_state {
-BtnState::Connect=>cx.emit(ConnectRequested),
-BtnState::Unavailable|BtnState::Connecting|BtnState::Reloading=>{},
-BtnState::Send=>this.do_send(cx),
-BtnState::Stop=>this.stop_stream(cx),
-}
-})))
-                            }),
+                            .child(div().flex_none().debug_selector(|| "send-btn".into()).child(send_button)),
                     )
                     .when_some(connect_error, |el, err| {
                         el.child(

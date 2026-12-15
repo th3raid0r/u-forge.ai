@@ -1705,6 +1705,7 @@ mod tests {
                 "ctrl-enter"
             }),
             None,
+            None,
         ]
         .into_iter()
         .enumerate()
@@ -1727,9 +1728,21 @@ mod tests {
             if let Some(key) = key {
                 cx.simulate_keystrokes(key);
                 assert!(submits.try_recv().is_ok());
+            } else if turn == 2 {
+                crate::ui::click_control(cx, "Send");
             } else {
-                let position = cx.debug_bounds("send-btn").unwrap().center();
-                cx.simulate_click(position, Modifiers::default());
+                cx.simulate_keystrokes("tab");
+                assert!(cx.update(|window, _| {
+                    gpui::base::test_support::snapshots(window)
+                        .iter()
+                        .any(|el| el.label() == Some("Send") && el.focused() == Some(true))
+                }));
+                cx.simulate_keystrokes("space");
+                assert!(panel.read_with(cx, |p, _| p.queued_send.is_none()));
+                cx.simulate_event(gpui::KeyUpEvent {
+                    keystroke: gpui::Keystroke::parse("space").unwrap(),
+                });
+                cx.run_until_parked();
             }
             assert!(submits.try_recv().is_err());
             panel.update(cx, |p, cx| {
