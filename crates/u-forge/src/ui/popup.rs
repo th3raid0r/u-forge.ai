@@ -1,5 +1,36 @@
 //! Keep a Component popup alive at a window-coordinate invocation point.
-use gpui::component::menu::PopupMenu;
+use crate::actions::{
+    ActionTone, ContextActionId, ContextActionState, ContextScope, context_descriptors,
+};
+use gpui::component::menu::{PopupMenu, PopupMenuItem};
+
+pub(crate) fn context_items(
+    mut menu: PopupMenu,
+    scope: ContextScope,
+    state: ContextActionState,
+    pinned: bool,
+    run: impl Fn(ContextActionId, &mut gpui::App) + Clone + 'static,
+) -> PopupMenu {
+    let mut section = None;
+    for descriptor in context_descriptors(scope) {
+        if section.is_some_and(|prev| prev != descriptor.section) {
+            menu = menu.separator();
+        }
+        section = Some(descriptor.section);
+        let label = descriptor
+            .alternate_label
+            .filter(|_| pinned)
+            .unwrap_or(descriptor.label);
+        let run = run.clone();
+        menu = menu.item(
+            PopupMenuItem::new(label)
+                .disabled(!descriptor.is_enabled(&state))
+                .when(descriptor.tone == ActionTone::Danger, |item| item.danger())
+                .on_click(move |_, _, cx| run(descriptor.id, cx)),
+        );
+    }
+    menu
+}
 use gpui::{
     Context, DismissEvent, Entity, FocusHandle, Focusable, Pixels, Point, Subscription, Window,
     anchored, deferred, div, prelude::*,
@@ -9,6 +40,7 @@ pub(crate) struct Popup {
     menu: Entity<PopupMenu>,
     position: Point<Pixels>,
     _dismiss: Subscription,
+    _blur: Subscription,
 }
 
 impl Popup {
@@ -25,12 +57,19 @@ impl Popup {
             *slot(owner) = None;
             cx.notify();
         });
-        menu.focus_handle(cx).focus(window, cx);
+        let focus = menu.focus_handle(cx);
+        // Tab, F6 or another command can transfer focus without a pointer press.
+        let blur = cx.on_blur(&focus, window, move |owner, _, cx| {
+            *slot(owner) = None;
+            cx.notify();
+        });
+        focus.focus(window, cx);
         cx.notify();
         Self {
             menu,
             position,
             _dismiss: dismiss,
+            _blur: blur,
         }
     }
 

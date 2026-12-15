@@ -213,14 +213,11 @@ pub struct AppView {
     #[allow(dead_code)]
     pub(crate) selection: Entity<SelectionModel>,
     // ── UI layout state ───────────────────────────────────────────────────────
-    pub(crate) file_menu_open: bool,
-    pub(crate) view_menu_open: bool,
+    menu: Option<crate::ui::popup::Popup>,
     // Route native toolbar actions even before the first workspace focus.
     workspace_actions: FocusHandle,
     pub(crate) file_menu_button_focus: FocusHandle,
     pub(crate) view_menu_button_focus: FocusHandle,
-    pub(crate) file_menu_focus: FocusHandle,
-    pub(crate) view_menu_focus: FocusHandle,
     /// Bottom-left window coordinates measured from the File/View buttons.
     pub(crate) menu_anchors: Rc<Cell<[Point<Pixels>; 2]>>,
     pub(crate) window_control_focus: WindowControlFocusHandles,
@@ -1390,13 +1387,10 @@ impl AppView {
             cpu_external,
             startup,
             selection,
-            file_menu_open: false,
-            view_menu_open: false,
+            menu: None,
             workspace_actions: cx.focus_handle(),
             file_menu_button_focus: cx.focus_handle().tab_stop(true),
             view_menu_button_focus: cx.focus_handle().tab_stop(true),
-            file_menu_focus: cx.focus_handle(),
-            view_menu_focus: cx.focus_handle(),
             menu_anchors: Rc::new(Cell::new([
                 point(px(0.0), px(0.0)),
                 point(px(0.0), px(0.0)),

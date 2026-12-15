@@ -246,6 +246,70 @@ fn status_button_dispatches_once_and_transfers_focus_to_the_visible_dock(cx: &mu
 }
 
 #[gpui::test]
+fn command_popups_shield_background_and_dispatch_once(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let node = fixture.add_node(0);
+    let snapshot = build_snapshot(&fixture.graph).unwrap();
+    cx.update(|cx| {
+        UiTheme::init(cx);
+        cx.bind_keys(crate::actions::action_key_bindings(cx));
+    });
+    let view = cx.new(|cx| fixture.create(snapshot, cx));
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui::component::Root::new(view.clone(), window, cx));
+    view.update(cx, |app, cx| {
+        app.dock_state.activate_panel(PanelId::Search);
+        app.selection
+            .update(cx, |s, cx| s.select_by_id(Some(node.id), cx));
+        app.dock_state.activate_panel(PanelId::Details);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    crate::ui::click_control(cx, "File");
+    let save = cx.update(|window, _| {
+        gpui::base::test_support::snapshots(window)
+            .into_iter()
+            .find(|el| el.label() == Some("Save Changes"))
+            .unwrap()
+    });
+    assert_eq!(save.disabled(), Some(true));
+    cx.simulate_click(save.bounds().center(), Default::default());
+    assert!(view.read_with(cx, |app, _| app.menu.is_some()));
+    // Click the status toggle through the backdrop. Only dismissal is allowed.
+    crate::ui::click_control(cx, "World");
+    view.read_with(cx, |app, _| {
+        assert!(app.menu.is_none());
+        assert!(app.dock_state.is_panel_active(PanelId::Search));
+    });
+    cx.update(|window, cx| assert!(view.read(cx).file_menu_button_focus.is_focused(window)));
+    crate::ui::click_control(cx, "View");
+    cx.simulate_keystrokes("down enter");
+    view.read_with(cx, |app, _| {
+        assert!(app.menu.is_none());
+        assert!(app.dock_state.is_panel_active(PanelId::World));
+    });
+
+    let tab = cx.debug_bounds("details-tab-0").unwrap().center();
+    let pinned = view.read_with(cx, |app, cx| app.node_editor.read(cx).tabs[0].pinned);
+    cx.simulate_mouse_down(tab, gpui::MouseButton::Right, Default::default());
+    cx.simulate_mouse_up(tab, gpui::MouseButton::Right, Default::default());
+    cx.run_until_parked();
+    crate::ui::click_control(
+        cx,
+        if pinned {
+            "Allow Preview Replacement"
+        } else {
+            "Keep Open"
+        },
+    );
+    view.read_with(cx, |app, cx| {
+        let tab = &app.node_editor.read(cx).tabs[0];
+        assert_eq!(tab.node_id, node.id);
+        assert_ne!(tab.pinned, pinned);
+    });
+}
+
+#[gpui::test]
 fn root_traversal_skips_clipped_docks_and_contains_dialogs(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let snapshot = build_snapshot(&fixture.graph).unwrap();
