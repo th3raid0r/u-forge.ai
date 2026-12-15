@@ -137,8 +137,13 @@ large rem text. Update `UiTheme::set_sizes` at settings boundaries, not
 for the accessible name; override it for glyphs and shortcut-only hints.
 Use `Tooltip::new(...).build(...)` on non-button targets. Exercise controls
 at their Base snapshot bounds (`ui::click_control`), not a wider layout row.
-Keep list shortcuts scoped to list focus. Row selection on mouse-down must
-not also fire under a nested button (`delete_click_does_not_also_select_the_row`).
+Inside GPUI `list`, use Component `ListItem` for hover and selection styling.
+Kit 1.0's standalone item needs explicit role, accessible name and, for
+selectable rows, `aria_selected` alongside `selected`. Keep list shortcuts
+scoped to list focus and put Delete in a sibling suffix, not under a title's
+mouse-down handler (`delete_click_does_not_also_select_the_row`). Search
+right-click copies the full citation without selecting; World context actions
+target the pressed ObjectId, not the last keyboard cursor.
 
 Use labeled Component Checkboxes for Details Booleans and Assistant thinking.
 Apply the requested value, not an inversion captured at render time. Check
@@ -154,11 +159,11 @@ Remaining boundaries, not templates for new widgets:
   click, validation markers and scroll-to-active by index. Keep the strip
   until TabBar can carry these independent pointer targets and scroll index. Check
   `details_retains_draft_and_selection_across_tabs` and `tab_reordering_preserves_the_active_item`.
-- Assistant history uses a Button trigger, but the virtualized row has a
-  load-by-ID title and an independent Delete button. Delete must leave the
-  picker open without loading that session. Replace the custom row when an
-  upstream picker supports independent, non-dismissing item actions and
-  virtualized session loading (`history_trigger_and_delete_do_not_load_a_conversation`).
+- Assistant history uses session-keyed `ListItem`s with separate Load and
+  Delete Buttons. Keep the picker until an upstream equivalent supports
+  virtualized loading and independent, non-dismissing delete. Check
+  `history_trigger_and_delete_do_not_load_a_conversation` and
+  `history_rows_load_by_id_and_guard_busy_actions`.
 - Status messages are noninteractive, truncated Label layouts; status actions
   are Buttons. `status_button_dispatches_once_and_transfers_focus_to_the_visible_dock`
   covers native dispatch. Keep chrome and streaming text separate as below.
