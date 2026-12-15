@@ -1,3 +1,4 @@
+mod capacity;
 use super::*;
 use crate::lemonade::{
     CatalogModel, InstalledBackend, LemonadeOwnership, system_info::AmdDevices,

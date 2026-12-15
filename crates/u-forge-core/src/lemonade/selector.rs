@@ -11,7 +11,10 @@
 
 use std::collections::HashSet;
 
+mod fit;
 pub mod retrieval;
+pub use fit::Fit;
+pub(crate) use fit::assess_fit;
 
 use crate::config::{EmbeddingDeviceConfig, LlamaCppDevice, ModelConfig};
 use crate::lemonade::catalog::{CatalogModel, LemonadeServerCatalog};
@@ -326,6 +329,44 @@ impl<'a> ModelSelector<'a> {
             }
         }
         models
+    }
+
+    /// Recheck the exact assessed backend instead of letting the generic
+    /// picker choose a different implementation on the same registration.
+    pub(super) fn confirmed_chat(
+        &self,
+        profile: &super::chat_selection::ChatProfile,
+    ) -> Option<SelectedModel> {
+        let row = self
+            .catalog
+            .models
+            .iter()
+            .find(|row| row.id == profile.model)?;
+        let report = self.catalog.topology().assess(
+            &row.id,
+            super::Capability::TextGeneration,
+            profile.backend(),
+        );
+        if !report.confirms_class(profile.class)
+            || self
+                .catalog
+                .logical_id_for(super::Capability::TextGeneration, &row.id)
+                .as_ref()
+                != Some(&profile.logical)
+            || !assess_fit(
+                self.catalog,
+                row,
+                super::Capability::TextGeneration,
+                self.load_options_for(row).ctx_size,
+                profile.class,
+                &report,
+            )
+            .possible()
+        {
+            return None;
+        }
+        let backend = (row.recipe == "llamacpp").then(|| profile.backend().to_owned());
+        Some(self.materialize(row, backend, QualityTier::NotApplicable, vec![]))
     }
 
     /// Returns the TTS model (recipe `"kokoro"` or label `"tts"`).

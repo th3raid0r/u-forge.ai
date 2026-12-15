@@ -1,0 +1,142 @@
+mod wire;
+use super::*;
+use crate::GpuRuntimePreference::{Vendor, Vulkan};
+use crate::lemonade::chat_selection::{GUFO, LOOM};
+
+const QWEN: &str = "Qwen4-35B-A3B-GGUF";
+const GEMMA: &str = "Gemma-4-E4B-it-GGUF";
+
+fn machine(amd: bool, xdna: bool, vram: Option<f64>) -> LemonadeServerCatalog {
+    let gpu = if amd { "amd_gpu" } else { "nvidia_gpu" };
+    let raw = json!({"devices": {
+        "cpu":{"available":true},
+        (gpu): [{"family": if amd { "gfx1151" } else { "ampere" }, "available":true, "integrated":amd, "vram_gb":vram}],
+        "amd_npu":{"available":xdna,"family":"XDNA2"}
+    }});
+    let mut c = fixture(true, true, xdna);
+    c.amd_devices = AmdDevices::from_system_info(&raw);
+    c.topology_observation = TopologyObservation::from_system_info(&raw, &c.amd_devices)
+        .with_context(LemonadeOwnership::Embedded, Instant::now());
+    c.memory_gb = 64.;
+    c.backends[1].devices = vec![gpu.into()];
+    c.backends.push(InstalledBackend {
+        backend: if amd { "rocm" } else { "cuda" }.into(),
+        ..c.backends[1].clone()
+    });
+    let qwen = "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL";
+    c.models = [
+        (
+            GEMMA,
+            "llamacpp",
+            "unsloth/gemma-4-E4B-it-GGUF:Q4_K_M",
+            5.97,
+        ),
+        (QWEN, "llamacpp", qwen, 22.),
+        (LOOM, "loom", "loom-fun/unsloth-gemma-4-E4B-it-loom", 8.),
+        (GUFO, "gufo", qwen, 22.),
+    ]
+    .into_iter()
+    .map(|(id, recipe, checkpoint, size)| CatalogModel {
+        checkpoint: checkpoint.into(),
+        size_gb: Some(size),
+        ..model(id, recipe)
+    })
+    .collect();
+    c
+}
+
+fn config() -> AppConfig {
+    let mut config = AppConfig::default();
+    config.chat.routing_preference = Some(Performance);
+    config.models.load_params.clear();
+    config
+}
+
+fn logical(c: &LemonadeServerCatalog, id: &str) -> LogicalModelId {
+    c.logical_id_for(Capability::TextGeneration, id).unwrap()
+}
+
+fn choice(c: &LemonadeServerCatalog, cfg: &AppConfig, id: Option<&LogicalModelId>) -> ChatProfile {
+    let profiles = ChatProfiles::for_logical(c, cfg, id, &[], false);
+    let selected = profiles
+        .resolve(cfg.chat.mode(), &cfg.chat)
+        .profile
+        .unwrap();
+    assert_eq!(profiles.configured_target(), Some(selected));
+    assert_eq!(profiles.preview(&cfg.chat).profile, Some(selected));
+    selected.clone()
+}
+
+#[test]
+fn capacity_context_lineup_and_identity_apply_before_ranking() {
+    let mut cfg = config();
+    let mut c = machine(false, false, Some(12.));
+    let qwen = logical(&c, QWEN);
+    let gemma = logical(&c, GEMMA);
+    let check =
+        |c: &LemonadeServerCatalog, cfg: &AppConfig, id: Option<&LogicalModelId>, name, backend| {
+            let p = choice(c, cfg, id);
+            assert_eq!(p.model, name);
+            assert_eq!(p.backend(), backend);
+            assert_eq!(p.fit, Fit::Estimated);
+        };
+    check(&c, &cfg, None, GEMMA, "cuda");
+    check(&c, &cfg, Some(&qwen), QWEN, "cpu");
+    cfg.models.default_gpu_runtime = Vulkan;
+    check(&c, &cfg, None, GEMMA, "vulkan");
+    cfg.models.default_gpu_runtime = Vendor;
+    c.memory_gb = 16.;
+    let denied = ChatProfiles::for_logical(&c, &cfg, Some(&qwen), &[], false);
+    assert!(denied.configured_target().is_none());
+    assert!(
+        denied
+            .resolve(Performance, &cfg.chat)
+            .reason
+            .contains("memory")
+    );
+    c = machine(false, false, Some(32.));
+    check(&c, &cfg, None, QWEN, "cuda");
+    let ordered = ChatProfiles::for_logical(&c, &cfg, None, &[gemma, qwen], false);
+    assert_eq!(ordered.configured_target().unwrap().model, GEMMA);
+    cfg.models
+        .load_params
+        .entry(QWEN.into())
+        .or_default()
+        .ctx_size = Some(65536);
+    check(&c, &cfg, None, GEMMA, "cuda");
+    c.models[1].max_context_window = Some(4096);
+    check(&c, &cfg, None, QWEN, "cuda");
+    c.models[1].min_resident_gb = Some(40.);
+    check(&c, &cfg, None, GEMMA, "cuda");
+    let c = machine(false, false, None);
+    assert_eq!(choice(&c, &cfg, None).fit, Fit::Unknown);
+    let c = machine(true, true, Some(1.));
+    check(&c, &config(), None, GUFO, "rocm");
+}
+
+#[test]
+fn vendor_mismatch_and_stale_snapshots_never_rebind_the_old_choice() {
+    let cfg = config();
+    let mut c = machine(false, false, Some(12.));
+    let chosen = choice(&c, &cfg, None);
+    c.backends.last_mut().unwrap().devices = vec!["amd_gpu".into()];
+    assert_eq!(choice(&c, &cfg, None).backend(), "vulkan");
+    assert!(
+        chosen
+            .selected_model(&ModelSelector::new(&c, &cfg.models, &cfg.embedding))
+            .is_none()
+    );
+    c.topology_observation = c.topology_observation.with_context(
+        LemonadeOwnership::Embedded,
+        Instant::now() - Duration::from_secs(86400),
+    );
+    let stale = ChatProfiles::from_catalog(&c, &cfg);
+    assert!(stale.choices().is_empty());
+    assert!(stale.configured_target().is_none());
+    assert!(
+        stale
+            .resolve(Performance, &cfg.chat)
+            .reason
+            .contains("Refresh")
+    );
+}
