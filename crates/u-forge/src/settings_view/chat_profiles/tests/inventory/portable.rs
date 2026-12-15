@@ -105,6 +105,148 @@ fn portable_picker_lineup_refresh_discard_and_restart(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn portable_cache_rechecks_artifact_without_editing_a_legacy_draft(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    let before = "[lemonade]\nhardware_profile_initialized=true\n[chat]\nrouting_preference='performance'\npreferred_device='cpu'\n[chat.cpu]\nmodel='A'\n[chat.npu]\nmodel='dormant'\n";
+    std::fs::write(&path, before).unwrap();
+    let server = cpu_gpu_server();
+    server.respond(
+        "/v1/system-info",
+        Some(json!({
+            "devices":{"cpu":{"available":true},"amd_gpu":[{"available":true,"family":"gfx1151"}]},
+            "recipes":{
+                "llamacpp":{"backends":{"cpu":{"state":"installed","devices":["cpu"]}}},
+                "loom":{"backends":{"hrx":{"state":"installed","devices":["amd_gpu"]}}}
+            }
+        })),
+    );
+    server.respond("/v1/models", Some(models()));
+    let (_app, settings, cx) = open_portable(cx, server.management_connection(), &path);
+    let artifact = "artifact-Chat-gemma-4-E4B-it-gemma-4-E4B-it-Loom";
+    press(cx, artifact);
+    let mut replacement = models();
+    replacement["data"][1]["checkpoints"] =
+        json!({"main":"loom-fun/unsloth-gemma-4-E4B-it-loom","projector":"new"});
+    server.respond("/v1/models", Some(replacement.clone()));
+    press(cx, artifact);
+    assert!(server.pulls().is_empty());
+    replacement["data"][1]["downloaded"] = json!(true);
+    server.complete_next_pull(replacement);
+    press(cx, artifact);
+    press(cx, artifact);
+    assert_eq!(server.pulls(), ["gemma-4-E4B-it-Loom"]);
+    assert!(!settings.read_with(cx, |s, _| s.is_dirty()));
+    press(cx, "base-Chat-gemma-4-E4B-it");
+    settings.read_with(cx, |s, _| {
+        assert_eq!(s.draft.chat.cpu.model.as_deref(), Some("A"));
+        assert!(s.chooser.profiles.preview(&s.draft.chat).profile.is_none());
+    });
+    press(cx, "release-Performance-Chat(Cpu)");
+    settings.read_with(cx, |s, _| {
+        assert!(s.draft.chat.cpu.model.is_none());
+        assert_eq!(s.draft.chat.preferred_device, ChatDevice::Cpu);
+        assert_eq!(s.draft.chat.npu.model.as_deref(), Some("dormant"));
+        assert_eq!(
+            s.chooser
+                .profiles
+                .preview(&s.draft.chat)
+                .profile
+                .unwrap()
+                .model,
+            GGUF
+        );
+    });
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    server.respond("/v1/models", Some(json!({"data":[]})));
+    press(cx, "refresh-chat-profiles");
+    click(cx, "settings-save");
+    assert!(settings.read_with(cx, |s, _| s.is_dirty()));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    assert_eq!(server.pulls(), ["gemma-4-E4B-it-Loom"]);
+}
+
+#[gpui::test]
+fn portable_engine_matrix_preserves_the_shared_choice(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    profile(&path);
+    let server = FakeLemonade::configured();
+    let qwen = "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL";
+    let mut inventory = models();
+    inventory["data"][0]["size"] = json!(5.97);
+    inventory["data"][1]["size"] = json!(8.0);
+    inventory["data"][1]["downloaded"] = json!(true);
+    let rows = inventory["data"].as_array_mut().unwrap();
+    rows.truncate(2);
+    for (name, recipe) in [
+        ("Qwen4-35B-A3B-Gufo", "gufo"),
+        ("Qwen4-35B-A3B-GGUF", "llamacpp"),
+    ] {
+        rows.push(json!({"id":name,"recipe":recipe,"checkpoint":qwen,"labels":["chat"],"size":22.0,"downloaded":true}));
+    }
+    server.respond("/v1/models", Some(inventory));
+    let hardware = |amd: bool, vram: f64| {
+        let gpu = if amd { "amd_gpu" } else { "nvidia_gpu" };
+        let vendor = if amd { "rocm" } else { "cuda" };
+        let engine = json!({"state":"installed","devices":[gpu]});
+        server.respond("/v1/system-info",Some(json!({
+            "Physical Memory":"64 GB",
+            "devices":{"cpu":{"available":true},(gpu):[{"family":if amd{"gfx1151"}else{"ampere"},"available":true,"integrated":amd,"vram_gb":vram}],
+                "amd_npu":{"available":amd,"family":"XDNA2"}},
+            "recipes":{"llamacpp":{"backends":{"cpu":{"state":"installed","devices":["cpu"]},(vendor):engine,"vulkan":engine}},
+                "gufo":{"backends":{"rocm":engine}},"loom":{"backends":{"hrx":engine}}}
+        })));
+    };
+    hardware(true, 64.);
+    let (app, settings, cx) = open_portable(cx, server.connection(), &path);
+    let check = |cx: &mut VisualTestContext, base: &str, recipe: &str, backend: &str| {
+        settings.read_with(cx, |s, _| {
+            let p = s.chooser.profiles.preview(&s.draft.chat).profile.unwrap();
+            assert_eq!(p.logical.as_str(), base);
+            assert_eq!((p.recipe(), p.backend()), (recipe, backend));
+        });
+    };
+    press(cx, "base-Chat-Qwen4-35B-A3B");
+    check(cx, "Qwen4-35B-A3B", "gufo", "rocm");
+    press(cx, "base-Chat-gemma-4-E4B-it");
+    check(cx, BASE, "loom", "hrx");
+    press(cx, "runtime-vulkan");
+    check(cx, BASE, "llamacpp", "vulkan");
+    press(cx, "runtime-vendor");
+    check(cx, BASE, "loom", "hrx");
+    hardware(false, 12.);
+    press(cx, "refresh-chat-profiles");
+    check(cx, BASE, "llamacpp", "cuda");
+    press(cx, "runtime-vulkan");
+    check(cx, BASE, "llamacpp", "vulkan");
+    press(cx, "runtime-vendor");
+    press(cx, "base-Chat-Qwen4-35B-A3B");
+    check(cx, "Qwen4-35B-A3B", "llamacpp", "cpu");
+    press(cx, "base-Chat-auto");
+    check(cx, BASE, "llamacpp", "cuda");
+    assert!(settings.read_with(cx, |s, _| s.draft.chat.unpinned_auto()));
+    press(cx, "base-Chat-gemma-4-E4B-it");
+    hardware(false, 2.);
+    press(cx, "refresh-chat-profiles");
+    check(cx, BASE, "llamacpp", "cpu");
+    assert!(settings.read_with(cx, |s, _| {
+        !s.chooser.profiles.insufficient_capacity().is_empty()
+    }));
+    assert!(app.read_with(cx, |a, _| a.state.app_config.chat.logical_model.is_none()));
+    assert!(server.pulls().is_empty());
+    click(cx, "settings-save");
+    assert_eq!(
+        app.read_with(cx, |a, cx| a
+            .chat_panel
+            .read(cx)
+            .selected_chat_route()
+            .unwrap()),
+        format!("CPU · {GGUF}")
+    );
+}
+
+#[gpui::test]
 fn portable_save_drains_turn_and_activates_preview_without_repinning(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("u-forge.toml");

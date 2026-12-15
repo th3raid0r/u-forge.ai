@@ -87,6 +87,22 @@ impl Chooser {
     }
 }
 
+fn pending_artifact(catalog: &LemonadeServerCatalog, registration: &str) -> Option<String> {
+    let row = catalog
+        .models
+        .iter()
+        .find(|m| m.id == registration && !m.downloaded)?;
+    let target = SetupChatTarget::capture(catalog, &row.id).ok()?;
+    let action = if catalog.topology().ownership()
+        == Some(u_forge_core::lemonade::LemonadeOwnership::Embedded)
+    {
+        "Managed acquisition may download"
+    } else {
+        "External download requires confirmation"
+    };
+    Some(format!("{action}: {}", target.description()))
+}
+
 fn mode_name(mode: Option<ManualRoutingPreference>) -> &'static str {
     mode.unwrap_or(Performance).label()
 }
@@ -232,14 +248,45 @@ impl SettingsView {
         }
         let stale = "Model choices changed or expired. Recheck and select again.";
         let pair = self.draft.backend_profiles();
+        // A new choice must still be listed by this service. An unchanged
+        // pin or a reordered favorite, by contrast, can be retained offline.
+        use u_forge_core::lemonade::Capability::{Embedding, Reranking, TextGeneration};
+        let saved = &self.chooser.baseline.logical;
+        let proposed = &pair.logical;
+        let changed = [
+            (TextGeneration, &proposed.chat, &saved.chat),
+            (Embedding, &proposed.standard, &saved.standard),
+            (Embedding, &proposed.high_quality, &saved.high_quality),
+            (Reranking, &proposed.reranking, &saved.reranking),
+        ];
+        let mut additions = changed
+            .into_iter()
+            .filter(|(_, id, prior)| id != prior)
+            .filter_map(|(cap, id, _)| id.as_ref().map(|id| (cap, id)))
+            .chain(
+                proposed
+                    .lineup
+                    .iter()
+                    .filter(|id| !saved.lineup.contains(id))
+                    .map(|id| (TextGeneration, id)),
+            )
+            .peekable();
+        let new_choice = additions.peek().is_some();
         // Auto and previously saved overrides can be edited offline. If an
         // online preview went stale during a switch, request a fresh preview.
         let preview = !provisioning
-            && pair.active != current.chat.mode()
+            && (new_choice
+                || pair.active != current.chat.mode()
+                || self.draft.models.default_gpu_runtime != current.models.default_gpu_runtime)
             && (self.chooser.catalog.is_some() || self.chooser.refreshing);
-        if preview || !self.chooser.applied.is_empty() || !self.chooser.remote_applied.is_empty() {
+        if new_choice
+            || preview
+            || !self.chooser.applied.is_empty()
+            || !self.chooser.remote_applied.is_empty()
+        {
             let catalog = catalog.ok_or(stale)?;
             if self.chooser.refreshing
+                || additions.any(|(cap, id)| catalog.logical_model(cap, id.as_str()).is_none())
                 || catalog.topology().inventory_status() == InventoryStatus::Stale
                 || !self
                     .chooser
@@ -503,6 +550,12 @@ impl SettingsView {
                 },
             );
             section = section.child(format!("Predicted: {route}. {}", selection.reason));
+            if let Some(target) = profiles.configured_target()
+                && let Some(catalog) = &self.chooser.catalog
+                && let Some(artifact) = pending_artifact(catalog, &target.model)
+            {
+                section = section.child(artifact);
+            }
             if chat.mode() == PowerSaver {
                 section = section.child("Power saver prioritizes battery life. Without a suitable NPU, Auto uses CPU even with a GPU available.");
             }

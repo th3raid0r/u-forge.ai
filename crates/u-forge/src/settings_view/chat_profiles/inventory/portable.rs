@@ -125,10 +125,58 @@ impl SettingsView {
                     continue;
                 };
                 let key = format!("release-{mode:?}-{slot:?}");
-                section=section.child(div().flex().flex_wrap().gap_2().child(format!("{} · {slot:?}: {pin} restricts portability. Conflicting active pins can block this model.",mode.label())).child(div().debug_selector({let key=key.clone(); move||key.clone()}).child(Button::new(key).label("Release exact pin").on_click(cx.listener(move|view,_,_,cx|{
-                    view.chooser.applied.retain(|(m,r)|*m!=mode||r.role!=role);
-                    view.edit_portable(|p|p.get_mut(mode).release_legacy_model(slot),cx);
-                })))));
+                let message = format!(
+                    "{} · {slot:?}: {pin} restricts portability. A conflicting active pin can block the shared choice.",
+                    mode.label()
+                );
+                let release = Button::new(key.clone())
+                    .label("Release exact pin")
+                    .accessibility_label(format!("Release {} {slot:?} pin {pin}", mode.label()))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.chooser
+                            .applied
+                            .retain(|(m, r)| *m != mode || r.role != role);
+                        view.edit_portable(|p| p.get_mut(mode).release_legacy_model(slot), cx);
+                    }));
+                let mut row = div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(message)
+                    .child(div().debug_selector(move || key.clone()).child(release));
+                if let Some(id) = catalog.and_then(|c| c.logical_id_for(capability(role), pin))
+                    && shared(&self.draft, role).is_none_or(|saved| saved == &id)
+                {
+                    let label = format!("Use {} across modes", name(catalog, role, &id));
+                    let pin = pin.to_owned();
+                    let promote = Button::new(format!("promote-{mode:?}-{slot:?}"))
+                        .label(label)
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            let mut next = view.draft.backend_profiles();
+                            let Some(c) = view.chooser.catalog.as_ref() else {
+                                return;
+                            };
+                            if next.get(mode).legacy_model(slot) != Some(&pin)
+                                || c.logical_id_for(capability(role), &pin).as_ref() != Some(&id)
+                            {
+                                view.set_error(
+                                    "Registration changed. Recheck before converting.".into(),
+                                    cx,
+                                );
+                                return;
+                            }
+                            if let Err(error) = next.promote_legacy_model(mode, slot, c) {
+                                view.set_error(error.to_string(), cx);
+                                return;
+                            }
+                            view.chooser
+                                .applied
+                                .retain(|(m, r)| *m != mode || r.role != role);
+                            view.edit_portable(|p| *p = next, cx);
+                        }));
+                    row = row.child(promote);
+                }
+                section = section.child(row);
             }
             if role == SetupRole::Chat {
                 if profile.chat.preferred_device != ChatDevice::Auto {
@@ -171,7 +219,18 @@ impl SettingsView {
                 SetupRole::HighQualityEmbedding => Some(EmbeddingTarget::HighQuality),
                 _ => None,
             };
-            section=section.child(catalog.and_then(|c|configured_registration(c,&self.draft,lane)).map_or_else(||"No provisionable route: check enablement, device, capacity, exact constraints and inventory.".into(),|(target,backend)|format!("Management preview: {} · {} / {} · {:?}. Activation also checks the stored index.",target.model,backend.recipe,backend.backend,target.target)));
+            let proposal = catalog.and_then(|c| configured_registration(c, &self.draft, lane));
+            if let Some((target, backend)) = proposal {
+                let details = format!(
+                    "Management preview: {} · {} / {} · {:?}. Activation also checks the stored index.",
+                    target.model, backend.recipe, backend.backend, target.target
+                );
+                section = section
+                    .child(details)
+                    .children(catalog.and_then(|c| pending_artifact(c, &target.model)));
+            } else {
+                section=section.child("No provisionable route. Check lane enablement, device, capacity, exact constraints and inventory.");
+            }
         }
         section.into_any_element()
     }
@@ -268,6 +327,9 @@ impl SettingsView {
                         continue;
                     }
                     let target = if role == SetupRole::Chat {
+                        if target.validate(catalog).is_err() {
+                            continue;
+                        }
                         CacheTarget::Chat(target)
                     } else {
                         CacheTarget::Registration(target, m.labels.clone())
@@ -291,7 +353,8 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let ids = &self.draft.logical_lineup;
-        let mut section=div().flex().flex_col().gap_1().child("Auto lineup · ready local favorites only, in order. A model pin pauses Auto. Add favorites below.");
+        let help = "Auto lineup · ready local favorites only, in order. A model pin pauses Auto. Add favorites below.";
+        let mut section = div().flex().flex_col().gap_1().child(help);
         for (i, id) in ids.iter().enumerate() {
             let label = name(self.chooser.catalog.as_ref(), SetupRole::Chat, id);
             let mut row = div()
@@ -343,12 +406,22 @@ impl SettingsView {
         }
         let mode = self.draft.chat.mode();
         if !self.draft.models.chat_lineup.ids().is_empty() {
-            section=section.child("This mode has an exact lineup. Shared favorites take precedence; clear them to restore it.").child(Button::new("promote-lineup").label("Convert exact lineup").on_click(cx.listener(move|view,_,_,cx|{
-                let Some(c)=view.chooser.catalog.as_ref() else {view.set_error("Recheck inventory before converting.".into(),cx);return;};
-                let mut pair=view.draft.backend_profiles();
-                if let Err(e)=pair.promote_legacy_lineup(mode,c){view.set_error(e.to_string(),cx);return;}
-                view.edit_portable(|p|*p=pair,cx);
-            })));
+            let convert = Button::new("promote-lineup")
+                .label("Convert exact lineup")
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    let Some(c) = view.chooser.catalog.as_ref() else {
+                        view.set_error("Recheck inventory before converting.".into(), cx);
+                        return;
+                    };
+                    let mut pair = view.draft.backend_profiles();
+                    if let Err(error) = pair.promote_legacy_lineup(mode, c) {
+                        view.set_error(error.to_string(), cx);
+                        return;
+                    }
+                    view.edit_portable(|p| *p = pair, cx);
+                }));
+            let help = "This mode has an exact lineup. Shared favorites take precedence; clear them to restore it.";
+            section = section.child(help).child(convert);
         }
         section.into_any_element()
     }

@@ -52,6 +52,16 @@ impl SetupChatTarget {
         })
     }
 
+    pub(crate) fn description(&self) -> String {
+        let mut text = format!("{} · {} · {}", self.id, self.recipe, self.checkpoint);
+        for (name, artifact) in &self.artifacts {
+            if artifact != &self.checkpoint {
+                text.push_str(&format!(" · {name}: {artifact}"));
+            }
+        }
+        text
+    }
+
     pub(crate) fn validate(&self, catalog: &LemonadeServerCatalog) -> anyhow::Result<()> {
         anyhow::ensure!(
             &Self::capture(catalog, &self.id)? == self,
@@ -111,10 +121,9 @@ pub(crate) enum CacheTarget {
 impl CacheTarget {
     fn description(&self) -> String {
         match self {
-            Self::Chat(t) | Self::Registration(t, _) | Self::Component(_, Some(t)) => format!(
-                "{} · {} · {} · {:?}",
-                t.id, t.recipe, t.checkpoint, t.artifacts
-            ),
+            Self::Chat(t) | Self::Registration(t, _) | Self::Component(_, Some(t)) => {
+                t.description()
+            }
             Self::Component(component, None) => format!(
                 "{} · {} · {}",
                 component.model_id,
@@ -735,6 +744,18 @@ impl SetupPanel {
         } else if self.selected_chat.is_none() {
             diagnostic.push_str(" Select a model or change modes.");
         }
+        if let Some(id) = chat.logical_model.as_ref()
+            && eligible.is_none()
+        {
+            let name = self
+                .catalog
+                .logical_model(
+                    u_forge_core::lemonade::Capability::TextGeneration,
+                    id.as_str(),
+                )
+                .map_or(id.as_str(), |m| m.display_name);
+            diagnostic.push_str(&format!(" Shared choice: {name}."));
+        }
         self.chat_diagnostic = Some(diagnostic);
         self.backend_groups = backend_groups(
             &self.catalog,
@@ -1157,7 +1178,7 @@ fn component_rows(
     roles: SetupRoles,
     high_quality_embedding: bool,
 ) -> Vec<ComponentRow> {
-    initial_setup_components()
+    let mut rows: Vec<_> = initial_setup_components()
         .into_iter()
         .filter(|component| roles.includes_default(config, component.role, high_quality_embedding))
         .map(|component| {
@@ -1194,7 +1215,66 @@ fn component_rows(
                 },
             }
         })
-        .collect()
+        .collect();
+    // Selected lanes do not bootstrap components, but still participate in
+    // Setup readiness and engine relevance. A deferred/disabled lane does not.
+    for (label, enabled, lane, logical) in [
+        (
+            "Standard",
+            roles.standard_llamacpp || roles.standard_npu,
+            Some(EmbeddingTarget::Standard),
+            config.logical_standard.as_ref(),
+        ),
+        (
+            "HQ",
+            high_quality_embedding && roles.hq_llamacpp,
+            Some(EmbeddingTarget::HighQuality),
+            config.logical_high_quality.as_ref(),
+        ),
+        (
+            "Reranking",
+            roles.reranking,
+            None,
+            config.logical_reranking.as_ref(),
+        ),
+    ] {
+        let Some(id) = logical.filter(|_| enabled) else {
+            continue;
+        };
+        let proposal = u_forge_core::lemonade::selector::retrieval::configured_registration(
+            catalog, config, lane,
+        );
+        let state = match &proposal {
+            None => SetupComponentState::Missing,
+            Some((choice, _))
+                if catalog
+                    .models
+                    .iter()
+                    .any(|m| m.id == choice.model && m.downloaded) =>
+            {
+                SetupComponentState::Ready
+            }
+            _ => SetupComponentState::NeedsDownload,
+        };
+        let backend_ready = proposal.as_ref().is_some_and(|(_, b)| !b.needs_install());
+        let capability = if lane.is_some() {
+            u_forge_core::lemonade::Capability::Embedding
+        } else {
+            u_forge_core::lemonade::Capability::Reranking
+        };
+        let name = catalog
+            .logical_model(capability, id.as_str())
+            .map_or(id.as_str(), |m| m.display_name);
+        rows.push(ComponentRow {
+            label: format!("{label}: {name}"),
+            status: state_text(&state),
+            state,
+            backend_ready,
+            target: proposal.map(|(_, backend)| backend),
+            skipped: false,
+        });
+    }
+    rows
 }
 
 impl DownloadJob {

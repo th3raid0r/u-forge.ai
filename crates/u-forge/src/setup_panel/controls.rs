@@ -149,7 +149,13 @@ impl SetupPanel {
             .models
             .iter()
             .find(|m| component.matches_model_id(&m.id));
-        let observed = model.and_then(|m| SetupChatTarget::capture(&self.catalog, &m.id).ok());
+        let observed = match model {
+            Some(model) => match SetupChatTarget::capture(&self.catalog, &model.id) {
+                Ok(target) => Some(target),
+                Err(reason) => return div().child(reason.to_string()).into_any_element(),
+            },
+            None => None,
+        };
         let state = component_state(&self.catalog, &component);
         let enabled = self.roles.includes(role, self.high_quality_embedding);
         let label = component.model_id;
@@ -364,15 +370,12 @@ impl SetupPanel {
                     .justify_between()
                     .child(Label::new("Engines").text_size(theme.typography.body))
                     .child(
-                        Button::new("all-engines")
-                            .label(if self.show_all_backends {
-                                "Relevant only"
-                            } else {
-                                "Show all"
-                            })
-                            .on_click(move |_, _, cx| {
+                        gpui::component::switch::Switch::new("all-engines")
+                            .label("Show all engines")
+                            .checked(self.show_all_backends)
+                            .on_change(move |checked, _, cx| {
                                 toggle.update(cx, |p, cx| {
-                                    p.show_all_backends = !p.show_all_backends;
+                                    p.show_all_backends = *checked;
                                     cx.notify();
                                 })
                             }),
@@ -520,6 +523,14 @@ impl SetupPanel {
                 section =
                     section.child(div().text_color(theme.colors.warning).child(error.clone()));
             }
+        }
+        if let Some(choice) = self.selected_model()
+            && let Ok(target) = SetupChatTarget::capture(&self.catalog, &choice.id)
+        {
+            section = section.child(format!(
+                "Setup chat artifact: {}",
+                CacheTarget::Chat(target).description()
+            ));
         }
         let button = Button::new("provision-profile").label("Save & install chat + Auto components")
             .disabled(self.busy)
