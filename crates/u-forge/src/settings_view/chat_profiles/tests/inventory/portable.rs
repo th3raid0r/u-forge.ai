@@ -38,7 +38,10 @@ fn empty_profile(path: &std::path::Path) {
     config.persist_backend_profiles(&pair).unwrap();
 }
 
-fn pin_model(cx: &mut VisualTestContext, key: &'static str) {
+pub(in crate::settings_view::chat_profiles::tests) fn pin_model(
+    cx: &mut VisualTestContext,
+    key: &'static str,
+) {
     press(cx, key);
     crate::ui::click_control(cx, "Pin this model");
     cx.run_until_parked();
@@ -566,14 +569,18 @@ fn portable_save_rechecks_local_pin_after_ordinary_remote_release(cx: &mut TestA
     };
     inventory(true);
     let (_, settings, cx) = open_existing(cx, &server, &path);
-    press(cx, "select-B");
-    press(cx, "exact-controls");
+    press(cx, "release-Performance-Chat(Cpu)");
+    pin_model(cx, "backend-Chat-registration:B");
+    press(cx, "advanced-details");
     press(cx, "local-models-only");
     press(cx, "remote-chat-lab.Qwen3-GGUF");
     press(cx, "local-Performance");
     settings.read_with(cx, |s, _| {
         assert!(s.draft.chat.remote_chat.is_none());
-        assert_eq!(s.draft.chat.cpu.model.as_deref(), Some("B"));
+        assert_eq!(
+            s.draft.chat_picker().chat.unwrap().as_str(),
+            "registration:B"
+        );
     });
     inventory(false);
     press(cx, "refresh-chat-profiles");
@@ -657,12 +664,12 @@ fn portable_save_refreshes_expired_workload_proposal_before_acquisition(cx: &mut
 }
 
 #[gpui::test]
-fn portable_mixed_exact_and_dormant_edits(cx: &mut TestAppContext) {
+fn portable_mixed_favorite_and_dormant_edits(cx: &mut TestAppContext) {
     for action in [
         "release-Performance-Chat(Npu)",
         "promote-Performance-Chat(Npu)",
     ] {
-        for exact_first in [true, false] {
+        for favorite_first in [true, false] {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("u-forge.toml");
             let before = "[lemonade]\nhardware_profile_initialized=true\n[chat]\nrouting_preference='performance'\npreferred_device='cpu'\n[chat.cpu]\nmodel='A'\n[chat.npu]\nmodel='A'\n";
@@ -679,17 +686,24 @@ fn portable_mixed_exact_and_dormant_edits(cx: &mut TestAppContext) {
             };
             inventory(true);
             let (_app, settings, window) = open_portable(cx, server.connection(), &path);
-            if !exact_first {
+            if !favorite_first {
                 press(window, action);
             }
-            press(window, "exact-controls");
-            press(window, "select-B");
-            press(window, "exact-controls");
-            if exact_first {
+            press(window, "advanced-details");
+            press(window, "favorite-Remove-0");
+            press(window, "favorite-Chat-registration:B");
+            press(window, "advanced-details");
+            if favorite_first {
                 press(window, action);
             }
             settings.read_with(window, |s, _| {
-                assert_eq!(s.draft.chat.cpu.model.as_deref(), Some("B"));
+                assert!(
+                    s.draft
+                        .chat_picker()
+                        .lineup
+                        .iter()
+                        .any(|id| id.as_str() == "registration:B")
+                );
                 assert!(s.draft.chat.npu.model.is_none());
             });
             inventory(false);
@@ -701,7 +715,13 @@ fn portable_mixed_exact_and_dormant_edits(cx: &mut TestAppContext) {
             press(window, "refresh-chat-profiles");
             click(window, "settings-save");
             let saved = AppConfig::load(&path).unwrap();
-            assert_eq!(saved.chat.cpu.model.as_deref(), Some("B"));
+            assert!(
+                saved
+                    .chat_picker()
+                    .lineup
+                    .iter()
+                    .any(|id| id.as_str() == "registration:B")
+            );
             assert!(saved.chat.npu.model.is_none());
             assert_eq!(
                 saved.chat.logical_model.is_some(),

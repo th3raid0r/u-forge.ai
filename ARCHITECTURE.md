@@ -215,7 +215,8 @@ does not require downloads for deferred routes. The Backend Settings tab
 owns profile and service controls. Chat checkboxes edit the active profile’s Assistant
 lineup, not its pin. Each row’s Backend menu constrains that model alone.
 Auto prefers eligible lineup models in device and capacity order. Standard embeddings, HQ embeddings and reranking each use a single
-logical choice; advanced controls edit exact per-mode constraints. Shared edits
+logical choice. Advanced shows execution details and engine switches without
+replacing the grouped inventory or its lineup editor. Shared edits
 use the same durable Save and admission drain as a mode switch. The **Download**
 button requests an exact registration via the root management session, without
 saving or activating a profile. **Downloaded** reflects disk inventory, not

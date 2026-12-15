@@ -9,14 +9,14 @@ use u_forge_core::{
     },
 };
 
-fn capability(role: SetupRole) -> Capability {
+pub(super) fn capability(role: SetupRole) -> Capability {
     match role {
         SetupRole::Chat => Capability::TextGeneration,
         SetupRole::Reranking => Capability::Reranking,
         _ => Capability::Embedding,
     }
 }
-fn shared(config: &AppConfig, role: SetupRole) -> Option<&LogicalModelId> {
+pub(super) fn shared(config: &AppConfig, role: SetupRole) -> Option<&LogicalModelId> {
     match role {
         SetupRole::Chat => config.chat.logical_model.as_ref(),
         SetupRole::Reranking => config.logical_reranking.as_ref(),
@@ -73,20 +73,6 @@ pub(super) fn headings(role: SetupRole, theme: &UiTheme) -> gpui::Div {
 }
 
 impl SettingsView {
-    fn forget_pin(&mut self, mode: ManualRoutingPreference, role: SetupRole, slot: Slot) {
-        // Advanced restores inactive slots from this per-draft baseline, not
-        // from the last transient picker choice. Don't restore a released pin.
-        self.chooser
-            .baseline
-            .get_mut(mode)
-            .release_legacy_model(slot);
-        self.chooser.applied.retain(|(m, row)| {
-            *m != mode
-                || row.role != role
-                || matches!(slot, Slot::Chat(target) if target != row.choice.target)
-        });
-    }
-
     fn edit_portable(&mut self, edit: impl FnOnce(&mut BackendProfiles), cx: &mut Context<Self>) {
         let mut pair = self.draft.backend_profiles();
         edit(&mut pair);
@@ -372,7 +358,6 @@ impl SettingsView {
                     .label("Release exact pin")
                     .accessibility_label(format!("Release {} {slot:?} pin {pin}", mode.label()))
                     .on_click(cx.listener(move |view, _, _, cx| {
-                        view.forget_pin(mode, role, slot);
                         view.edit_portable(|p| p.get_mut(mode).release_legacy_model(slot), cx);
                     }));
                 let mut row = div()
@@ -406,7 +391,6 @@ impl SettingsView {
                                 view.set_error(error.to_string(), cx);
                                 return;
                             }
-                            view.forget_pin(mode, role, slot);
                             view.edit_portable(|p| *p = next, cx);
                         }));
                     row = row.child(
@@ -624,6 +608,16 @@ impl SettingsView {
                         .text_color(theme.colors.text_muted)
                         .child(file.model.id.clone()),
                 );
+            }
+            if role == SetupRole::Chat
+                && self.chooser.advanced_details
+                && let Some(file) = primary
+                && self
+                    .service
+                    .as_ref()
+                    .is_some_and(|s| s.read(cx).recommended(&file.model.id))
+            {
+                name = name.child("Recommended · tools and reasoning");
             }
             let mut item = inventory_row().child(name);
             if role == SetupRole::Chat {

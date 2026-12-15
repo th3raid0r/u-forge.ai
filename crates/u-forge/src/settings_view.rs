@@ -596,7 +596,7 @@ impl Render for SettingsView {
                     .text_size(theme.typography.body)
                     .child(Label::new("Standard embeddings")),
             )
-            .when(self.chooser.exact_controls, |section| {
+            .when(self.chooser.advanced_details, |section| {
                 section
                     .child(toggle(
                         "Standard NPU (FLM)",
@@ -638,7 +638,7 @@ impl Render for SettingsView {
                         ),
                     )
             })
-            .when(!self.chooser.exact_controls, |section| {
+            .when(!self.chooser.advanced_details, |section| {
                 let section = if self.draft.selections.standard.is_some() {
                     section.child(pin_notice)
                 } else {
@@ -701,7 +701,7 @@ impl Render for SettingsView {
                     .child(Label::new("Reranking")),
             )
             .child(
-                if !self.chooser.exact_controls
+                if !self.chooser.advanced_details
                     && self.draft.reranking.llamacpp_device == LlamaCppDevice::Disabled
                 {
                     placement("rerank-enable", "Enable automatic placement", |draft| {
@@ -730,7 +730,7 @@ impl Render for SettingsView {
                     )
                 },
             )
-            .when(!self.chooser.exact_controls, |section| {
+            .when(!self.chooser.advanced_details, |section| {
                 let device = self.draft.reranking.llamacpp_device;
                 section
                     .when(self.draft.selections.reranking.is_some(), |section| {

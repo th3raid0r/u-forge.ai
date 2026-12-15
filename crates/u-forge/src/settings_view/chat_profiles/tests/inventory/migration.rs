@@ -23,36 +23,6 @@ fn dual_server() -> FakeLemonade {
     server
 }
 
-fn select(
-    settings: &Entity<SettingsView>,
-    cx: &mut VisualTestContext,
-    model: &str,
-    device: ChatDevice,
-) {
-    let index = settings.read_with(cx, |s, _| {
-        s.chat_choices()
-            .unwrap()
-            .choices()
-            .iter()
-            .position(|p| p.model == model && p.device() == device)
-            .unwrap()
-    });
-    let buttons = [
-        "chat-model-0",
-        "chat-model-1",
-        "chat-model-2",
-        "chat-model-3",
-    ];
-    press(cx, buttons[index]);
-    settings.read_with(cx, |s, _| {
-        assert_eq!(s.draft.chat.preferred_device, device);
-        assert_eq!(
-            s.draft.chat.active_device_config().model.as_deref(),
-            Some(model)
-        );
-    });
-}
-
 fn dispatch(
     app: &Entity<AppView>,
     cx: &mut VisualTestContext,
@@ -97,7 +67,7 @@ fn two_model_server() -> FakeLemonade {
 
 #[gpui::test]
 fn saver_auto_forgets_superseded_chat_choices(cx: &mut TestAppContext) {
-    for (cpu_slot, save_exact) in [("", false), ("model = 'A'", false), ("", true)] {
+    for (cpu_slot, save_pin) in [("", false), ("model = 'A'", false), ("", true)] {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("u-forge.toml");
         std::fs::write(
@@ -125,26 +95,29 @@ llamacpp_device = 'disabled'
         let mut expected = read();
         {
             let server = two_model_server();
-            let (app, settings, cx) = open_existing(cx, &server, &path);
+            let (app, _settings, cx) = open_existing(cx, &server, &path);
             dispatch(&app, cx, &server, "A", read());
-            select(&settings, cx, "B", ChatDevice::Cpu);
+            pin_model(cx, "backend-Chat-registration:B");
             press(cx, "settings-expert");
             press(cx, "settings-cpu-temp-plus");
-            if save_exact {
+            if save_pin {
                 click(cx, "settings-save");
                 dispatch(&app, cx, &server, "B", read());
                 press(cx, "policy-performance");
                 press(cx, "policy-saver");
             }
-            select(&settings, cx, "A", ChatDevice::Gpu);
-            assert!(cx.debug_bounds("chat-power-warning").is_some());
-            if save_exact {
+            pin_model(cx, "backend-Chat-registration:A");
+            if save_pin {
                 click(cx, "settings-save");
-                assert_eq!(read().power_saver.chat.preferred_device, ChatDevice::Gpu);
+                assert_eq!(
+                    read().picker(PowerSaver).chat.unwrap().as_str(),
+                    "registration:A"
+                );
             }
-            press(cx, "chat-auto");
+            press(cx, "base-Chat-auto");
             click(cx, "settings-save");
             dispatch(&app, cx, &server, "A", read());
+            expected.picker_mut(PowerSaver).chat = None;
             expected.power_saver.chat.cpu.temperature = Some(0.5);
             assert_eq!(read(), expected);
         }
@@ -208,12 +181,11 @@ llamacpp_device = 'disabled'
             );
             assert_eq!(std::fs::read_to_string(&path).unwrap(), legacy);
             assert_eq!(imported.power_saver.chat.selection().unwrap().model, NPU);
-            press(cx, "chat-auto");
-            select(&settings, cx, NPU, ChatDevice::Npu);
+            assert!(cx.debug_bounds("release-PowerSaver-Chat(Npu)").is_some());
             press(cx, "settings-expert");
             press(cx, "settings-npu-temp-plus");
             press(cx, "settings-standard-npu");
-            let saver = draft(cx).power_saver;
+            let mut saver = draft(cx).power_saver;
             assert_eq!(saver.chat.selection().unwrap().target, ExecutionTarget::Npu);
             assert!(saver.chat.npu.temperature.unwrap() > 0.6);
             assert!(saver.embedding.standard.npu_enabled);
@@ -224,15 +196,17 @@ llamacpp_device = 'disabled'
             let before = std::fs::read(&path).unwrap();
             press(cx, "policy-performance");
             assert_eq!(draft(cx).performance, imported.performance);
-            select(&settings, cx, GPU, ChatDevice::Gpu);
+            pin_model(cx, "backend-Chat-registration:Desktop-GGUF");
+            // The first picker edit materializes both inherited lineups.
+            saver.picker = Some(imported.picker(PowerSaver));
             press(cx, "settings-gpu-temp-plus");
             if draft(cx).performance.embedding.standard.npu_enabled {
                 press(cx, "settings-standard-npu");
             }
             let performance = draft(cx).performance;
             assert_eq!(
-                performance.chat.selection().unwrap().target,
-                ExecutionTarget::Gpu
+                draft(cx).picker(Performance).chat.unwrap().as_str(),
+                "registration:Desktop-GGUF"
             );
             assert!(performance.chat.gpu.temperature.is_some());
             assert_ne!(performance.chat.gpu.temperature, saver.chat.npu.temperature);

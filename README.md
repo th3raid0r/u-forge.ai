@@ -154,8 +154,9 @@ weights and edge metadata are not included. For recovery, use the
 
 Checking or removing a favorite never changes the default. In Backend Settings,
 **Pin this model** in the Backend menu pins a model even outside the lineup.
-**Use Auto** clears this profile’s default, not legacy exact pins. Review those separately under
-**Advanced: execution details and overrides**.
+**Use Auto** clears this profile’s default, not legacy exact pins. Use **Release
+exact pin** beside an imported constraint to remove it. Advanced shows route
+details and engine switches without changing the model list.
 
 Choose one model each for standard embeddings, HQ embeddings and reranking.
 Shared choices follow you across power profiles and GPU runtimes. Enablement
@@ -169,7 +170,7 @@ limits for that role in this profile only. Exact model pins still apply. If all
 devices are disabled, **Enable automatic placement** turns the lane on. The
 **Rerank results** switch otherwise keeps the existing device policy. For
 individual Standard engine switches, open **Advanced: execution details and
-overrides**.
+engines**.
 
 - **Performance** prefers compatible GPU, then NPU, then CPU. Auto may
   recommend a smaller model to fit GPU memory. A pinned model stays pinned.
