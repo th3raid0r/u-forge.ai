@@ -266,6 +266,7 @@ impl SetupPanel {
         let wrapper = div()
             .flex_none()
             .flex()
+            .flex_col()
             .items_center()
             .gap(px(theme.metrics.space_1));
         let hit = div().flex_none().debug_selector({
@@ -278,7 +279,8 @@ impl SetupPanel {
                     hit.child(
                         Button::new(id)
                             .ghost()
-                            .icon(gpui::assets::IconName::Check)
+                            .label("Downloaded")
+                            .accessibility_label(format!("Downloaded · {name}"))
                             .tooltip(format!("Downloaded · {name}"))
                             .disabled(true),
                     ),
@@ -293,12 +295,13 @@ impl SetupPanel {
                 .or_else(|| job?.progress.map(|p| format!("{p:.0}%")))
                 .unwrap_or_else(|| "Downloading…".into());
             return wrapper
-                .child(progress)
+                .child(div().max_w(px(120.)).truncate().child(progress))
                 .child(
                     hit.child(
                         Button::new(id)
                             .ghost()
-                            .icon(gpui::assets::IconName::Close)
+                            .label("Cancel")
+                            .accessibility_label(format!("Cancel download · {name}"))
                             .tooltip(format!("Cancel download · {name}"))
                             .on_click(move |_, _, cx| {
                                 cx.stop_propagation();
@@ -327,16 +330,12 @@ impl SetupPanel {
             "Download"
         };
         wrapper
-            .when(confirm || show_retry, |row| row.child(action))
             .child(
                 hit.child(
                     Button::new(id)
                         .ghost()
-                        .icon(if show_retry {
-                            gpui::assets::IconName::RefreshCw
-                        } else {
-                            gpui::assets::IconName::Download
-                        })
+                        .label(action)
+                        .accessibility_label(format!("{action} · {name}"))
                         .tooltip(format!("{action} · {}", target.description()))
                         .disabled(
                             self.busy

@@ -357,7 +357,21 @@ fn portable_cache_rechecks_artifact_without_editing_a_legacy_draft(cx: &mut Test
     server.respond("/v1/models", Some(models()));
     let (_app, settings, cx) = open_portable(cx, server.management_connection(), &path);
     let artifact = "artifact-Chat-gemma-4-E4B-it-gemma-4-E4B-it-Loom";
+    let expect_action = |cx: &mut VisualTestContext, action: &str| {
+        cx.update(|w, _| {
+            let label = format!("{action} · gemma-4-E4B-it-Loom");
+            assert!(
+                gpui::base::test_support::snapshots(w)
+                    .iter()
+                    .any(|node| node.label() == Some(label.as_str())),
+                "missing {label}"
+            );
+        });
+    };
+    expose(cx, artifact);
+    expect_action(cx, "Download");
     press(cx, artifact);
+    expect_action(cx, "Confirm");
     let mut replacement = models();
     replacement["data"][1]["checkpoints"] =
         json!({"main":"loom-fun/unsloth-gemma-4-E4B-it-loom","projector":"new"});
@@ -369,6 +383,7 @@ fn portable_cache_rechecks_artifact_without_editing_a_legacy_draft(cx: &mut Test
     press(cx, artifact);
     press(cx, artifact);
     assert_eq!(server.pulls(), ["gemma-4-E4B-it-Loom"]);
+    expect_action(cx, "Downloaded");
     assert!(!settings.read_with(cx, |s, _| s.is_dirty()));
     press(cx, "base-Chat-gemma-4-E4B-it");
     settings.read_with(cx, |s, _| {
