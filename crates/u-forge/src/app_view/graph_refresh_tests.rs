@@ -282,6 +282,28 @@ fn command_popups_shield_background_and_dispatch_once(cx: &mut TestAppContext) {
         assert!(app.dock_state.is_panel_active(PanelId::Search));
     });
     cx.update(|window, cx| assert!(view.read(cx).file_menu_button_focus.is_focused(window)));
+
+    // Make sure the Search field extends past File's popup. Dismissing
+    // the menu can expose the field before the same gesture ends.
+    cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));
+    view.update(cx, |app, cx| {
+        app.dock_state
+            .resize_horizontal(crate::panel_contracts::DockPosition::Left, 640., 1600.);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let query = view.read_with(cx, |app, cx| app.search_panel.read(cx).query_editor());
+    let input = query.read_with(cx, |field, cx| field.line().read(cx).input_bounds());
+    let position = input.center() + gpui::point(input.size.width / 4., gpui::px(0.));
+    crate::ui::click_control(cx, "File");
+    cx.simulate_mouse_down(position, gpui::MouseButton::Right, Default::default());
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |app, _| app.menu.is_none()));
+    cx.simulate_mouse_up(position, gpui::MouseButton::Right, Default::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("command-popup").is_none());
+    cx.update(|window, cx| assert!(view.read(cx).file_menu_button_focus.is_focused(window)));
+
     crate::ui::click_control(cx, "View");
     cx.simulate_keystrokes("down enter");
     view.read_with(cx, |app, _| {

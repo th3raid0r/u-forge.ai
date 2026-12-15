@@ -215,10 +215,10 @@ impl Render for TextFieldView {
             .debug_selector(|| "editable-field".into())
             .w_full()
             .min_w_0()
-            .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_mouse_up(
+            // A release can reach this field after its press dismissed another popup.
+            .on_mouse_down(
                 gpui::MouseButton::Right,
-                cx.listener(|field, event: &gpui::MouseUpEvent, window, cx| {
+                cx.listener(|field, event: &gpui::MouseDownEvent, window, cx| {
                     cx.stop_propagation();
                     field.menu = Some(Popup::open(
                         event.position,
