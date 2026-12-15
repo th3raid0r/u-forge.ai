@@ -11,7 +11,10 @@
 
 use std::collections::HashSet;
 
+mod fit;
 pub mod retrieval;
+pub use fit::Fit;
+pub(crate) use fit::assess_fit;
 
 use crate::config::{EmbeddingDeviceConfig, LlamaCppDevice, ModelConfig};
 use crate::lemonade::catalog::{CatalogModel, LemonadeServerCatalog};
@@ -328,6 +331,50 @@ impl<'a> ModelSelector<'a> {
         models
     }
 
+    /// Recheck the exact assessed backend instead of letting the generic
+    /// picker choose a different implementation on the same registration.
+    pub(super) fn confirmed_chat(
+        &self,
+        profile: &super::chat_selection::ChatProfile,
+    ) -> Option<SelectedModel> {
+        let row = self
+            .catalog
+            .models
+            .iter()
+            .find(|row| row.id == profile.model)?;
+        let report = self.catalog.topology().assess(
+            &row.id,
+            super::Capability::TextGeneration,
+            profile.backend(),
+        );
+        if !report.confirms_class(profile.class)
+            || self
+                .catalog
+                .logical_id_for(super::Capability::TextGeneration, &row.id)
+                .as_ref()
+                != Some(&profile.logical)
+            || (row.recipe == "llamacpp"
+                && profile.class == crate::routing_policy::RouteClass::Gpu
+                && !self
+                    .config
+                    .gpu_backend_preference(self.catalog)
+                    .iter()
+                    .any(|backend| backend == profile.backend()))
+            || assess_fit(
+                self.catalog,
+                row,
+                super::Capability::TextGeneration,
+                self.load_options_for(row).ctx_size,
+                profile.class,
+                &report,
+            ) != profile.fit
+        {
+            return None;
+        }
+        let backend = (row.recipe == "llamacpp").then(|| profile.backend().to_owned());
+        Some(self.materialize(row, backend, QualityTier::NotApplicable, vec![]))
+    }
+
     /// Returns the TTS model (recipe `"kokoro"` or label `"tts"`).
     ///
     /// TTS has no backend parameter — the kokoro recipe is always CPU.
@@ -401,7 +448,7 @@ impl<'a> ModelSelector<'a> {
 
     /// Resolve configured load options without asking Lemonade to exceed the
     /// selected model's advertised capability.
-    fn load_options_for(&self, model: &CatalogModel) -> ModelLoadOptions {
+    pub(super) fn load_options_for(&self, model: &CatalogModel) -> ModelLoadOptions {
         let mut options = self.config.load_options_for(&model.id);
         if let (Some(configured), Some(maximum)) = (options.ctx_size, model.max_context_window) {
             options.ctx_size = Some(configured.min(maximum));

@@ -91,10 +91,7 @@ fn registration_backend(
     }
     let selector = ModelSelector::new(catalog, &config.models, &config.embedding);
     backends.into_iter().find_map(|backend| {
-        if !catalog
-            .topology()
-            .assess(&row.id, capability, &backend)
-            .can_provision(class)
+        if !selector.can_provision_retrieval(row, capability, &backend, class)
             || (capability == Capability::Embedding
                 && !selector.supports_embedding_registration(row, &backend, tier))
         {

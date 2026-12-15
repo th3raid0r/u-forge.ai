@@ -10,6 +10,7 @@ mod profiles;
 pub use profiles::{ChatProfile, ChatProfiles, ChatSelection};
 
 pub(crate) const GUFO: &str = "Qwen4-35B-A3B-Gufo";
+#[cfg(test)]
 const LOOM: &str = "gemma-4-E4B-it-Loom";
 
 /// Recipe-level compatibility before Setup resolves a specific backend.
@@ -94,62 +95,35 @@ impl ChatPhase {
 }
 
 #[derive(Default)]
-pub struct ChatRecommendation {
-    pub model: Option<&'static str>,
+pub struct ChatRecommendation<'a> {
+    pub model: Option<&'a str>,
     pub diagnostic: Option<String>,
 }
 
-pub fn recommend_chat(
-    catalog: &LemonadeServerCatalog,
+/// Default-policy recommendation for callers without a profile. Configured
+/// callers use ChatProfiles so context, lineup and mode are also represented.
+pub fn recommend_chat<'a>(
+    catalog: &'a LemonadeServerCatalog,
     phase: ChatPhase,
     device: &ChatDevice,
     explicit: Option<&str>,
-) -> ChatRecommendation {
-    let mut result = ChatRecommendation::default();
-    if explicit.is_some()
-        || !matches!(device, ChatDevice::Auto | ChatDevice::Gpu)
-        || !catalog.amd_devices.gpus.iter().any(|g| g.available)
-    {
-        return result;
+) -> ChatRecommendation<'a> {
+    if explicit.is_some() {
+        return ChatRecommendation::default();
     }
-    let mut missing = Vec::new();
-    for (recipe, id) in [("gufo", GUFO), ("loom", LOOM)] {
-        if recipe == "gufo" && !catalog.amd_devices.has_xdna() {
-            continue;
-        }
-        if !phase.amd_recipe_ready(catalog, recipe) {
-            missing.push(format!("{recipe} backend unavailable for this GPU"));
-        } else if let Some(model) = catalog
-            .models
-            .iter()
-            .find(|m| m.id == id && m.recipe == recipe && m.labels.contains("chat"))
-        {
-            if phase == ChatPhase::Setup || model.downloaded {
-                result.model = Some(id);
-                break;
-            }
-            missing.push(format!("{id} is not downloaded"));
-        } else {
-            let install_hint = if phase == ChatPhase::Setup
-                && recipe == "gufo"
-                && catalog.backends.iter().any(|b| {
-                    b.recipe == "gufo"
-                        && b.backend == "rocm"
-                        && b.lifecycle_state() == BackendState::Installable
-                }) {
-                ". Install gufo:rocm on the Backends page to expose its guest catalog (model download is separate)"
-            } else {
-                ""
-            };
-            missing.push(format!("{id} is not in the chat catalog{install_hint}"));
-        }
+    let mut config = crate::AppConfig::default();
+    config.initialize_hardware_profile(catalog);
+    config.chat.preferred_device = device.clone();
+    let profiles = match phase {
+        ChatPhase::Activation => ChatProfiles::from_catalog(catalog, &config),
+        ChatPhase::Setup => ChatProfiles::provisionable(catalog, &config),
+    };
+    let selection = profiles.resolve(config.chat.mode(), &config.chat);
+    ChatRecommendation {
+        model: selection
+            .profile
+            .and_then(|profile| catalog.models.iter().find(|m| m.id == profile.model))
+            .map(|row| row.id.as_str()),
+        diagnostic: Some(selection.reason.into()),
     }
-    if !missing.is_empty() {
-        result.diagnostic = Some(format!(
-            "{}; falling back to {}",
-            missing.join("; "),
-            result.model.unwrap_or("available chat choices")
-        ));
-    }
-    result
 }
