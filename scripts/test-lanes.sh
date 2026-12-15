@@ -47,6 +47,8 @@ while IFS= read -r entry; do
         app_view::graph_refresh_tests::*|ingest::embedding::tests::*|\
         queue::dispatch::tests::bulk_demand_*|queue::retrieval_tests::a_waiting_generation_*|\
         *::exact_saver_retrieval_pulls_only_selected_ids_and_dispatches_on_selected_backend|\
+        *::portable_retrieval_pulls_only_selected_ids_and_dispatches_on_enabled_backend|\
+        *::automatic_retrieval_provisions_and_serves_on_the_same_concrete_backend|\
         *::desktop_reactivates_evicted_weights_and_resumes_pending_search|\
         *::shared_profile_replaces_verified_queues_live_and_rechecks_on_restart|\
         *::live_profile_drives_reload_external_detection_and_serialization|\
