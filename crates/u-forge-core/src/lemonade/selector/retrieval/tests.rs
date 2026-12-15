@@ -316,6 +316,44 @@ fn fresh_placement_follows_power_and_eligible_devices_across_both_profiles() {
 }
 
 #[test]
+fn automatic_retrieval_rejects_an_undersized_discrete_gpu_before_provisioning() {
+    let tmp = tempfile::tempdir().unwrap();
+    let graph = KnowledgeGraph::new(tmp.path()).unwrap();
+    let (mut catalog, mut config) = fixture();
+    let raw = json!({"devices":{
+        "cpu":{"available":true,"family":"x86_64"},
+        "amd_gpu":[{"available":true,"integrated":false,"family":"gfx1201","vram_gb":4.}]
+    }});
+    catalog.amd_devices = AmdDevices::from_system_info(&raw);
+    catalog.topology_observation =
+        TopologyObservation::from_system_info(&raw, &catalog.amd_devices)
+            .with_context(LemonadeOwnership::Embedded, Instant::now());
+    catalog.memory_gb = 32.;
+    let gguf = "ggml-org/embeddinggemma-300M-GGUF";
+    catalog.models[1].id = gguf.into();
+    catalog.models[1].checkpoint = format!("{gguf}:Q8_0");
+    catalog.models[5].checkpoint = "rank:Q8_0".into();
+    config.embedding.standard.llamacpp_device = LlamaCppDevice::Auto;
+    config.reranking.llamacpp_device = LlamaCppDevice::Auto;
+    config.logical_standard = catalog.logical_id_for(Capability::Embedding, gguf);
+    config.logical_reranking = catalog.logical_id_for(Capability::Reranking, "rank");
+    for (size, backend) in [(1., "vulkan"), (5., "cpu")] {
+        catalog.models[1].size_gb = Some(size);
+        catalog.models[5].size_gb = Some(size);
+        let plan = RetrievalPlan::for_startup(&catalog, &config, &graph).unwrap();
+        for (lane, model) in [
+            (Some(EmbeddingTarget::Standard), plan.standard.unwrap()),
+            (None, plan.rerank.unwrap()),
+        ] {
+            let (choice, provision) = configured_registration(&catalog, &config, lane).unwrap();
+            assert_eq!(choice.model, model.model_id);
+            assert_eq!(provision.backend, backend);
+            assert_eq!(model.backend.as_deref(), Some(backend));
+        }
+    }
+}
+
+#[test]
 fn shared_standard_identity_preserves_only_eligible_companions() {
     let tmp = tempfile::tempdir().unwrap();
     let graph = KnowledgeGraph::new(tmp.path()).unwrap();
