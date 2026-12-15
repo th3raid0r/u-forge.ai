@@ -40,24 +40,6 @@ fn chat_context(row: &CatalogModel, configured: Option<usize>) -> usize {
         .min(ceiling.unwrap_or(usize::MAX))
 }
 
-/// One exact artifact at the requested or estimated context. Reserve
-/// 1 GiB scratch plus 256 KiB/token for chat KV and 10% of the device. The
-/// server's minimum (if present) is a floor, not another copy of the weights.
-fn estimate(row: &CatalogModel, capability: Capability, configured: Option<usize>) -> Option<f64> {
-    let minimum = row
-        .min_resident_gb
-        .filter(|v| positive(*v))
-        .unwrap_or_default();
-    let context = if capability == Capability::TextGeneration {
-        chat_context(row, configured)
-    } else {
-        0
-    };
-    row.size_gb
-        .filter(|v| positive(*v))
-        .map(|size| (size + 1. + context as f64 / 4096.).max(minimum))
-}
-
 /// Without an adapter selector an optimistic choice of the biggest matching
 /// GPU isn't justified. Check every possible device; never sum their budgets.
 pub(crate) fn assess_fit(
@@ -71,7 +53,15 @@ pub(crate) fn assess_fit(
     let Some(target) = &report.target else {
         return Fit::WrongDevice;
     };
-    let required = estimate(row, capability, configured);
+    let size = row.size_gb.filter(|v| positive(*v));
+    let minimum = row
+        .min_resident_gb
+        .filter(|v| positive(*v))
+        .unwrap_or_default();
+    let chat = capability == Capability::TextGeneration;
+    // The server minimum is a floor, not another copy of the weights.
+    // Preserve the existing non-chat scratch reservation.
+    let floor = size.map_or(minimum, |gb| minimum.max(if chat { gb } else { gb + 1. }));
     let mut result = Fit::WrongDevice;
     for (device, info) in catalog.topology().device_inventory() {
         if !target.candidate_devices.contains(&device) {
@@ -122,19 +112,25 @@ pub(crate) fn assess_fit(
             result = Fit::Unknown;
             continue;
         };
-        if let Some(need) = required.or(row.min_resident_gb)
-            && need > total * 0.9
-        {
+        let budget = total * 0.9;
+        if floor > budget {
             tracing::debug!(
                 model = %row.id,
                 backend = target.backend,
-                estimated_gib = need,
-                budget_gib = total * 0.9,
-                "Capacity estimate exceeded before load; reduce context or choose another device"
+                required_gib = floor,
+                budget_gib = budget,
+                "Artifact exceeds capacity budget before load; choose another model or device"
             );
             return Fit::Insufficient;
         }
-        if required.is_none() {
+        let Some(size) = size else {
+            result = Fit::Unknown;
+            continue;
+        };
+        // Ranking only: discovery doesn't describe attention layers, KV
+        // heads, cache precision or allocation strategy. Low headroom isn't
+        // proof of insufficient memory, even for an explicit context.
+        if chat && size + 1. + chat_context(row, configured) as f64 / 4096. > budget {
             result = Fit::Unknown;
         } else if result == Fit::WrongDevice {
             result = Fit::Estimated;

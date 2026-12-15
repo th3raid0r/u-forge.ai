@@ -888,6 +888,22 @@ mod tests {
                 None
             );
         }
+
+        // Even when requested explicitly, a universal KV estimate cannot
+        // establish that this architecture and cache format won't fit.
+        cfg.models
+            .load_params
+            .entry(id.into())
+            .or_default()
+            .ctx_size = Some(1_048_576);
+        let profiles = ChatProfiles::for_logical(&catalog, &cfg, Some(&logical), &[], false);
+        let selected = profiles.resolve(Performance, &cfg.chat);
+        let profile = selected.profile.expect(selected.reason);
+        assert_eq!(profile.fit, Fit::Unknown);
+        assert!(profiles.insufficient_capacity().is_empty());
+        let selector = ModelSelector::new(&catalog, &cfg.models, &cfg.embedding);
+        let model = profile.selected_model(&selector).unwrap();
+        assert_eq!(model.load_opts.ctx_size, Some(1_048_576));
     }
 
     #[tokio::test]

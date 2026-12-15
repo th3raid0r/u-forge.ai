@@ -158,15 +158,17 @@ fn automatic_context_is_not_an_explicit_request_for_the_ceiling() {
     let qwen = logical(&c, QWEN);
     c.models[1].max_context_window = Some(65536);
     c.models[1].context_length = Some(65536);
-    let backend = |c: &LemonadeServerCatalog, cfg: &AppConfig| {
-        choice(c, cfg, Some(&qwen)).backend().to_owned()
+    let fit = |c: &LemonadeServerCatalog, cfg: &AppConfig| {
+        let profile = choice(c, cfg, Some(&qwen));
+        assert_eq!(profile.backend(), "cuda");
+        profile.fit
     };
-    assert_eq!(backend(&c, &cfg), "cuda");
+    assert_eq!(fit(&c, &cfg), Fit::Estimated);
     c.models[1].context_length = Some(49152);
-    assert_eq!(backend(&c, &cfg), "cpu");
+    assert_eq!(fit(&c, &cfg), Fit::Unknown);
     c.models[1].context_length = Some(65536);
     c.models[1].recipe_options = json!({"ctx_size":65536});
-    assert_eq!(backend(&c, &cfg), "cpu");
+    assert_eq!(fit(&c, &cfg), Fit::Unknown);
 
     let set_context = |cfg: &mut AppConfig, tokens| {
         cfg.models
@@ -176,10 +178,13 @@ fn automatic_context_is_not_an_explicit_request_for_the_ceiling() {
             .ctx_size = Some(tokens);
     };
     set_context(&mut cfg, 4096);
-    assert_eq!(backend(&c, &cfg), "cuda");
+    assert_eq!(fit(&c, &cfg), Fit::Estimated);
     c.models[1].recipe_options = json!({});
     set_context(&mut cfg, 65536);
-    assert_eq!(backend(&c, &cfg), "cpu");
+    assert_eq!(fit(&c, &cfg), Fit::Unknown);
+    assert_eq!(choice(&c, &cfg, None).model, GEMMA);
+    c.models[1].min_resident_gb = Some(40.);
+    assert_eq!(choice(&c, &cfg, Some(&qwen)).backend(), "cpu");
 }
 
 #[test]

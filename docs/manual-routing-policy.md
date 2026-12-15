@@ -170,10 +170,18 @@ An oversized selected model can still use a fitting CPU implementation of
 Power saver does not test-load or warm a GPU to compare alternatives.
 
 [Fit](../crates/u-forge-core/src/lemonade/selector/fit.rs) is a screening
-estimate, not a free-memory reading. Compare each exact artifact's reported
-size plus 1 GiB scratch and, for chat, 256 KiB/token of KV allowance against
-90% of reported capacity. Use the larger of this estimate and the reported
-minimum residency. Use the requested positive `ctx_size` (except for Loom,
+estimate, not a free-memory reading. Compare the larger of the artifact
+size and reported minimum residency against 90% of capacity (non-chat
+reserves an additional 1 GiB alongside the artifact). For chat, 1 GiB
+scratch and 1 GiB per 4096 tokens are **ranking allowances only**. If only
+these allowances exceed the budget, fit is `Unknown`, not `Insufficient`.
+A better-supported fit can win Auto, but the route remains eligible.
+Actual KV depends on attention layers, head dimensions, cache precision
+and the engine's allocation strategy. For example, [Gufo's Qwen4 layout](https://github.com/gufo-org/gufo/blob/v0.40.0/src/models/qwen4_35b_a3b/kernels/rocm/executor.cpp#L2053-L2107)
+uses fixed recurrent state and half-precision K/V rows for attention layers,
+plus index and optional draft state. Catalog size alone cannot predict it.
+
+Use the requested positive `ctx_size` (except for Loom,
 which owns its context), then a distinct positive `context_length`, then a
 positive `recipe_options.ctx_size`. Cap the estimate at the model ceiling.
 [Lemonade's models response](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/server/services/model_json.cpp#L31-L55)
