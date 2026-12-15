@@ -225,9 +225,8 @@ impl RegistrationState {
             });
         }
         // Resolve identity over the *whole* cohort before selecting a route.
-        // No ordinary registrations prove independent capacity: take the
-        // first eligible service in selector order, never enqueue to a
-        // background worker.
+        // Registrations alone never prove capacity. Keep one primary;
+        // only the resolver's separate cold companion may widen bulk demand.
         if let Some(service) = self
             .embed_specs
             .iter_mut()
