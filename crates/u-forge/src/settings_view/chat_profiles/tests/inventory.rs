@@ -6,6 +6,110 @@ mod migration;
 mod portable;
 mod workload;
 
+#[gpui::test]
+fn power_profile_placement_is_explicit_and_scoped(cx: &mut TestAppContext) {
+    use u_forge_core::LlamaCppDevice::{Auto, Disabled};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    std::fs::write(
+        &path,
+        r#"
+[lemonade]
+hardware_profile_initialized = true
+[chat]
+rerank = true
+[embedding.standard]
+npu_enabled = false
+llamacpp_device = 'cpu'
+[reranking]
+llamacpp_device = 'gpu'
+"#,
+    )
+    .unwrap();
+    let server = cpu_gpu_server();
+    let (_app, settings, cx) = open_portable(cx, server.connection(), &path);
+    let original = AppConfig::load(&path).unwrap();
+    let draft =
+        |cx: &mut VisualTestContext| settings.read_with(cx, |s, _| s.draft.backend_profiles());
+    let mut expected = original.backend_profiles();
+    assert!(cx.debug_bounds("settings-standard-npu").is_none());
+    assert!(cx.debug_bounds("settings-standard-llama").is_none());
+    press(cx, "exact-controls");
+    expose(cx, "settings-standard-npu");
+    expose(cx, "settings-standard-llama");
+    press(cx, "exact-controls");
+    press(cx, "policy-saver");
+    press(cx, "policy-performance");
+    assert_eq!(draft(cx), expected);
+
+    press(cx, "standard-follow");
+    expected.performance.embedding.standard.npu_enabled = true;
+    expected.performance.embedding.standard.llamacpp_device = Auto;
+    assert_eq!(draft(cx), expected);
+    press(cx, "standard-disable");
+    let disabled = draft(cx).performance.embedding.standard;
+    assert!(!disabled.npu_enabled);
+    assert_eq!(disabled.llamacpp_device, Disabled);
+    press(cx, "standard-enable");
+    assert_eq!(draft(cx), expected);
+    press(cx, "rerank-follow");
+    assert_eq!(
+        AppConfig::load(&path).unwrap().backend_profiles(),
+        original.backend_profiles()
+    );
+    settings.update(cx, |s, cx| s.discard(&original, cx));
+    assert_eq!(draft(cx), original.backend_profiles());
+
+    press(cx, "rerank-follow");
+    press(cx, "standard-follow");
+    expected.performance.reranking.llamacpp_device = Auto;
+    assert_eq!(draft(cx), expected);
+    click(cx, "settings-save");
+    assert_eq!(AppConfig::load(&path).unwrap().backend_profiles(), expected);
+}
+
+#[gpui::test]
+fn power_profile_placement_keeps_exact_pins_and_disabled_roles(cx: &mut TestAppContext) {
+    use u_forge_core::{
+        LlamaCppDevice::{Auto, Disabled},
+        config::{ExactSelection, ExecutionTarget},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    std::fs::write(&path, "[lemonade]\nhardware_profile_initialized=true\n").unwrap();
+    let config = AppConfig::load(&path).unwrap();
+    let mut expected = config.backend_profiles();
+    let profile = &mut expected.performance;
+    profile.selections.standard = Some(ExactSelection {
+        model: "Pinned".into(),
+        target: ExecutionTarget::Cpu,
+    });
+    profile.embedding.standard.npu_enabled = false;
+    profile.embedding.standard.llamacpp_device = u_forge_core::LlamaCppDevice::Cpu;
+    profile.reranking.llamacpp_device = Disabled;
+    profile.chat.rerank = true;
+    config.persist_backend_profiles(&expected).unwrap();
+
+    let server = cpu_gpu_server();
+    server.respond("/v1/models", Some(json!({"data":[
+        {"id":"Rank","recipe":"llamacpp","labels":["reranking"],"checkpoint":"rank","downloaded":false}
+    ]})));
+    let (_app, settings, cx) = open_portable(cx, server.connection(), &path);
+    let draft =
+        |cx: &mut VisualTestContext| settings.read_with(cx, |s, _| s.draft.backend_profiles());
+    assert_eq!(draft(cx), expected);
+    press(cx, "base-Reranking-registration:Rank");
+    assert_eq!(draft(cx).performance, expected.performance);
+    expected = draft(cx);
+    press(cx, "standard-follow");
+    expected.performance.embedding.standard.npu_enabled = true;
+    expected.performance.embedding.standard.llamacpp_device = Auto;
+    assert_eq!(draft(cx), expected);
+    press(cx, "rerank-enable");
+    expected.performance.reranking.llamacpp_device = Auto;
+    assert_eq!(draft(cx), expected);
+}
+
 fn wheel(cx: &mut VisualTestContext, position: gpui::Point<Pixels>, dy: f32) {
     cx.simulate_event(ScrollEvent {
         position,
