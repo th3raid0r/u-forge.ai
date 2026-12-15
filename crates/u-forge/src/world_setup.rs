@@ -4,16 +4,21 @@
 use gpui::component::button::{Button, ButtonVariants};
 use std::path::PathBuf;
 
+use gpui::component::{
+    Disableable,
+    dialog::{Dialog, DialogFooter},
+};
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, Render, Subscription,
-    Task, Window, deferred, div, prelude::*, px, rgb, rgba,
+    Context, Entity, EventEmitter, Focusable, Render, Subscription, Task, Window, div, prelude::*,
+    px,
 };
 use u_forge_core::SchemaIngestion;
 
-use crate::editable::{TextChanged, TextFieldView};
-
-use crate::ui::theme::UiTheme;
-use gpui::base::FocusTrapElement as _;
+use crate::{
+    editable::{TextChanged, TextFieldView},
+    form_dialog::FormDialog,
+    path_picker::path_row,
+};
 
 #[derive(Debug, Clone)]
 pub(crate) struct WorldCreateRequested {
@@ -21,6 +26,7 @@ pub(crate) struct WorldCreateRequested {
     pub data_file: Option<PathBuf>,
 }
 
+#[derive(Clone)]
 pub(crate) struct WorldSetupClosed;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,7 +39,7 @@ pub(crate) struct WorldSetupModal {
     page: WorldSetupPage,
     schema_dir: Entity<TextFieldView>,
     data_file: Entity<TextFieldView>,
-    focus: FocusHandle,
+    pub(crate) dialog: FormDialog,
     focused_page: Option<WorldSetupPage>,
     status: String,
     busy: bool,
@@ -44,12 +50,6 @@ pub(crate) struct WorldSetupModal {
 
 impl EventEmitter<WorldCreateRequested> for WorldSetupModal {}
 impl EventEmitter<WorldSetupClosed> for WorldSetupModal {}
-
-impl Focusable for WorldSetupModal {
-    fn focus_handle(&self, _cx: &App) -> FocusHandle {
-        self.focus.clone()
-    }
-}
 
 impl WorldSetupModal {
     pub(crate) fn new(schema_dir: &str, data_file: &str, cx: &mut Context<Self>) -> Self {
@@ -74,7 +74,7 @@ impl WorldSetupModal {
             page: WorldSetupPage::Schema,
             schema_dir,
             data_file,
-            focus: cx.focus_handle(),
+            dialog: FormDialog::default(),
             focused_page: None,
             status: "Choose the schema that defines your world.".to_string(),
             busy: false,
@@ -111,6 +111,11 @@ impl WorldSetupModal {
         cx.notify();
     }
 
+    fn invalidate_browse(&mut self) {
+        self.browse_generation = self.browse_generation.wrapping_add(1);
+        self.browse_task = None;
+    }
+
     fn browse(&mut self, cx: &mut Context<Self>) {
         let schema = self.page == WorldSetupPage::Schema;
         let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
@@ -119,7 +124,7 @@ impl WorldSetupModal {
             multiple: false,
             prompt: None,
         });
-        self.browse_generation = self.browse_generation.wrapping_add(1);
+        self.invalidate_browse();
         let generation = self.browse_generation;
         let field = if schema {
             self.schema_dir.clone()
@@ -150,6 +155,7 @@ impl WorldSetupModal {
         let path = PathBuf::from(self.schema_dir.read(cx).value(cx).trim());
         match SchemaIngestion::load_schemas_from_directory(&path, "onboarding", "1.0.0") {
             Ok(_) => {
+                self.invalidate_browse();
                 self.page = WorldSetupPage::Data;
                 self.status =
                     "Optionally choose initial JSONL data, or start with the schema alone."
@@ -174,37 +180,66 @@ impl WorldSetupModal {
             cx.notify();
             return;
         }
+        self.invalidate_browse();
+        self.busy = true;
+        cx.notify();
         cx.emit(WorldCreateRequested {
             schema_dir,
             data_file,
         });
     }
-}
 
-impl Render for WorldSetupModal {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = *UiTheme::get(cx);
-        let schema_page = self.page == WorldSetupPage::Schema;
-        let field = if schema_page {
-            self.schema_dir.clone()
-        } else {
-            self.data_file.clone()
-        };
-
-        if self.focused_page.is_none() {
-            let previous = window.focused(cx);
-            cx.on_release_in(window, move |_, window, cx| {
-                if let Some(previous) = previous {
-                    previous.focus(window, cx);
-                }
-            })
-            .detach();
+    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog.close(window, cx) {
+            self.invalidate_browse();
+            cx.emit(WorldSetupClosed);
         }
+    }
+
+    fn build(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) -> Dialog {
+        let schema_page = self.page == WorldSetupPage::Schema;
+        let (field, title, label) = if schema_page {
+            (
+                &self.schema_dir,
+                "Create your world · 1 of 2",
+                "Schema directory",
+            )
+        } else {
+            (
+                &self.data_file,
+                "Create your world · 2 of 2",
+                "Initial data file (optional)",
+            )
+        };
         if self.focused_page != Some(self.page) {
             self.focused_page = Some(self.page);
             field.focus_handle(cx).focus(window, cx);
         }
 
+        let mut body = div().flex().flex_col().gap_3().child(label).child(path_row(
+            field.clone(),
+            cx.listener(|this, _, _, cx| this.browse(cx)),
+        ));
+        let mut footer = DialogFooter::new();
+        if !schema_page {
+            body = body.child(
+                Button::new("world-setup-skip-data")
+                    .label("Start without initial data")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.invalidate_browse();
+                        this.data_file
+                            .update(cx, |field, cx| field.set_content("", cx));
+                    })),
+            );
+            footer = footer.child(Button::new("world-setup-back").label("Back").on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.invalidate_browse();
+                    this.page = WorldSetupPage::Schema;
+                    this.status = "Choose the schema that defines your world.".to_string();
+                    cx.notify();
+                }),
+            ));
+        }
         let primary_label = if self.busy {
             "Creating…"
         } else if schema_page {
@@ -212,147 +247,149 @@ impl Render for WorldSetupModal {
         } else {
             "Create"
         };
-        let title = if schema_page {
-            "Create your world · 1 of 2"
-        } else {
-            "Create your world · 2 of 2"
-        };
-
-        deferred(
-            div()
-                .focus_trap("world-setup-backdrop", &self.focus)
-                .key_context("Dialog")
-                .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
-                    if event.keystroke.key == "escape" {
-                        cx.emit(WorldSetupClosed);
-                        cx.stop_propagation();
-                    }
-                }))
-                .absolute()
-                .inset_0()
-                .w_full()
-                .h_full()
-                .occlude()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(theme.colors.overlay)
-                .child(
-                    div()
-                        .id("world-setup-dialog")
-                        .w(px(600.0))
-                        .bg(rgb(0x313244))
-                        .border_1()
-                        .border_color(rgb(0x45475a))
-                        .rounded(px(6.0))
-                        .child(
-                            div()
-                                .h(px(42.0))
-                                .px_4()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .bg(rgb(0x1e1e2e))
-                                .child(title)
-                                .child(
-                                    Button::new("world-setup-close")
-                                        .ghost()
-                                        .icon(gpui::assets::IconName::Close)
-                                        .tooltip("Close for now; a schema is still required")
-                                        .on_click(
-                                            cx.listener(|_, _, _, cx| cx.emit(WorldSetupClosed)),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .p_4()
-                                .flex()
-                                .flex_col()
-                                .gap(px(12.0))
-                                .child(if schema_page {
-                                    "Schema directory"
-                                } else {
-                                    "Initial data file (optional)"
-                                })
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_row()
-                                        .gap(px(8.0))
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .border_1()
-                                                .border_color(rgb(0x45475a))
-                                                .rounded(px(4.0))
-                                                .child(field),
-                                        )
-                                        .child(
-                                            Button::new("world-setup-browse")
-                                                .ghost()
-                                                .icon(gpui::assets::IconName::FolderOpen)
-                                                .tooltip("Browse for a path")
-                                                .on_click(
-                                                    cx.listener(|this, _, _, cx| this.browse(cx)),
-                                                ),
-                                        ),
-                                )
-                                .when(!schema_page, |content| {
-                                    content.child(
-                                        Button::new("world-setup-skip-data")
-                                            .label("Start without initial data")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.data_file.update(cx, |field, cx| {
-                                                    field.set_content("", cx)
-                                                });
-                                            })),
-                                    )
-                                })
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgba(0xa6adc8ff))
-                                        .child(self.status.clone()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .h(px(50.0))
-                                .px_4()
-                                .flex()
-                                .items_center()
-                                .justify_end()
-                                .gap(px(8.0))
-                                .border_t_1()
-                                .border_color(rgb(0x45475a))
-                                .when(!schema_page, |footer| {
-                                    footer.child(
-                                        Button::new("world-setup-back").label("Back").on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                this.page = WorldSetupPage::Schema;
-                                                this.status =
-                                                    "Choose the schema that defines your world."
-                                                        .to_string();
-                                                cx.notify();
-                                            }),
-                                        ),
-                                    )
-                                })
-                                .child(
-                                    Button::new("world-setup-primary")
-                                        .label(primary_label)
-                                        .primary()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if schema_page {
-                                                this.next(cx);
-                                            } else {
-                                                this.create(cx);
-                                            }
-                                        })),
-                                ),
-                        ),
+        dialog
+            .title(title)
+            .w(px(600.))
+            .child(body.child(div().text_sm().child(self.status.clone())))
+            .footer(
+                footer.child(
+                    Button::new("world-setup-primary")
+                        .label(primary_label)
+                        .primary()
+                        .disabled(self.busy)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.busy || schema_page != (this.page == WorldSetupPage::Schema) {
+                                return;
+                            }
+                            if schema_page {
+                                this.next(cx);
+                            } else {
+                                this.create(cx);
+                            }
+                        })),
                 ),
-        )
+            )
+    }
+}
+
+impl Render for WorldSetupModal {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.dialog.mount(
+            window,
+            cx,
+            |this| &mut this.dialog,
+            Self::build,
+            Self::cancel,
+        );
+        gpui::Empty
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::{click_control, theme::UiTheme};
+    use gpui::{TestAppContext, VisualTestContext, base::test_support::snapshots};
+
+    #[gpui::test]
+    fn setup_validates_and_keeps_creation_explicit_across_pages(cx: &mut TestAppContext) {
+        cx.update(UiTheme::init);
+        let schema =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../defaults/schemas/Sine Nomine");
+        let setup = cx.new(|cx| WorldSetupModal::new("missing-schema", "missing-data", cx));
+        let mut requests = cx.events::<WorldCreateRequested, _>(&setup);
+        let mut closed = cx.events::<WorldSetupClosed, _>(&setup);
+        let (_, cx) =
+            cx.add_window_view(|window, cx| gpui::base::Root::new(setup.clone(), window, cx));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let check_page =
+            |cx: &mut VisualTestContext, page| {
+                cx.update(|window, cx| {
+                    let modal = setup.read(cx);
+                    assert_eq!(modal.page, page);
+                    let (field, title) = match page {
+                        WorldSetupPage::Schema => (&modal.schema_dir, "Create your world · 1 of 2"),
+                        WorldSetupPage::Data => (&modal.data_file, "Create your world · 2 of 2"),
+                    };
+                    assert!(field.focus_handle(cx).is_focused(window));
+                    assert!(snapshots(window).iter().any(|el| el.role()
+                        == Some(gpui::Role::Dialog)
+                        && el.label() == Some(title)));
+                });
+            };
+        check_page(cx, WorldSetupPage::Schema);
+        click_control(cx, "Next");
+        assert!(setup.read_with(cx, |form, _| {
+            form.status.starts_with("Schema validation failed")
+        }));
+        click_control(cx, "Browse for a path");
+        cx.simulate_path_prompt_response(|options| {
+            assert!(options.directories && !options.files);
+            Some(vec![schema.clone()])
+        });
+        cx.run_until_parked();
+        click_control(cx, "Next");
+        check_page(cx, WorldSetupPage::Data);
+        for key in ["tab", "shift-tab"] {
+            for step in 1..=6 {
+                cx.simulate_keystrokes(key);
+                cx.update(|window, cx| {
+                    let form = setup.read(cx);
+                    assert!(
+                        form.dialog
+                            .scope
+                            .as_ref()
+                            .unwrap()
+                            .contains_focused(window, cx)
+                    );
+                    assert_eq!(
+                        form.data_file.focus_handle(cx).is_focused(window),
+                        step == 6
+                    );
+                });
+            }
+        }
+        cx.simulate_keystrokes("enter");
+        assert!(requests.try_recv().is_err());
+        click_control(cx, "Create");
+        assert!(setup.read_with(cx, |form, _| {
+            form.status.starts_with("Initial data file does not exist")
+        }));
+        click_control(cx, "Browse for a path");
+        click_control(cx, "Back");
+        check_page(cx, WorldSetupPage::Schema);
+        cx.simulate_path_prompt_response(|options| {
+            assert!(options.files && !options.directories);
+            Some(vec!["stale".into()])
+        });
+        cx.run_until_parked();
+        click_control(cx, "Next");
+        check_page(cx, WorldSetupPage::Data);
+        assert_eq!(
+            setup.read_with(cx, |form, cx| form.data_file.read(cx).value(cx).to_string()),
+            "missing-data"
+        );
+        click_control(cx, "Start without initial data");
+        assert!(requests.try_recv().is_err());
+        click_control(cx, "Create");
+        let request = requests.try_recv().unwrap();
+        assert_eq!(request.schema_dir, schema);
+        assert!(request.data_file.is_none());
+        cx.update(|window, _| {
+            assert!(
+                snapshots(window)
+                    .iter()
+                    .any(|el| el.label() == Some("Creating…") && el.disabled() == Some(true))
+            )
+        });
+        click_control(cx, "Creating…");
+        assert!(requests.try_recv().is_err());
+        setup.update(cx, |form, cx| form.set_busy(false, "Try again", cx));
+        cx.run_until_parked();
+        click_control(cx, "Close");
+        assert!(closed.try_recv().is_ok());
+        assert!(closed.try_recv().is_err());
+        assert!(requests.try_recv().is_err());
     }
 }

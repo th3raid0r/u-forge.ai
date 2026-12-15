@@ -651,7 +651,7 @@ fn root_traversal_skips_clipped_docks_and_contains_dialogs(cx: &mut TestAppConte
     let (scope, input) = view.read_with(cx, |app, cx| {
         let picker = &app.path_picker.as_ref().unwrap().1;
         (
-            picker.focus_handle(cx),
+            picker.read(cx).dialog.scope.clone().unwrap(),
             picker.read(cx).path_field.focus_handle(cx),
         )
     });
@@ -665,6 +665,9 @@ fn root_traversal_skips_clipped_docks_and_contains_dialogs(cx: &mut TestAppConte
     }
     cx.simulate_keystrokes("f6 shift-f6");
     assert_eq!(focused(cx), input);
+    cx.simulate_keystrokes("enter");
+    crate::ui::click_control(cx, "File");
+    assert!(view.read_with(cx, |app, _| app.path_picker.is_some() && app.menu.is_none()));
     cx.simulate_keystrokes("escape");
     assert!(view.read_with(cx, |app, _| app.path_picker.is_none()));
     assert_eq!(focused(cx), caller);
@@ -675,7 +678,14 @@ fn root_traversal_skips_clipped_docks_and_contains_dialogs(cx: &mut TestAppConte
     });
     cx.run_until_parked();
     let scope = view.read_with(cx, |app, cx| {
-        app.world_setup.as_ref().unwrap().focus_handle(cx)
+        app.world_setup
+            .as_ref()
+            .unwrap()
+            .read(cx)
+            .dialog
+            .scope
+            .clone()
+            .unwrap()
     });
     let field = focused(cx);
     for key in ["tab", "shift-tab"] {
@@ -685,9 +695,32 @@ fn root_traversal_skips_clipped_docks_and_contains_dialogs(cx: &mut TestAppConte
         }
         assert_eq!(focused(cx), field);
     }
+    cx.simulate_keystrokes("f6 shift-f6 enter");
+    assert_eq!(focused(cx), field);
+    crate::ui::click_control(cx, "File");
+    assert!(view.read_with(cx, |app, _| app.world_setup.is_some() && app.menu.is_none()));
     cx.simulate_keystrokes("escape");
     assert!(view.read_with(cx, |app, _| app.world_setup.is_none()));
     assert_eq!(focused(cx), caller);
+
+    // Successful creation drops the owner without an Escape or Close event.
+    view.update(cx, |app, cx| app.open_world_setup(cx));
+    cx.run_until_parked();
+    assert_ne!(focused(cx), caller);
+    view.update(cx, |app, cx| {
+        app.world_setup = None;
+        app._world_setup_subs.clear();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(focused(cx), caller);
+    cx.update(|window, _| {
+        assert!(
+            !gpui::base::test_support::snapshots(window)
+                .iter()
+                .any(|el| el.role() == Some(gpui::Role::Dialog))
+        );
+    });
 }
 
 #[gpui::test]

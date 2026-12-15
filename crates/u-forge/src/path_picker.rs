@@ -1,15 +1,9 @@
 use gpui::component::button::{Button, ButtonVariants};
 use std::path::PathBuf;
 
-use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, Task, Window,
-    deferred, div, prelude::*, px, rgb, rgba,
-};
-
-use crate::editable::TextFieldView;
-
-use crate::ui::theme::UiTheme;
-use gpui::base::FocusTrapElement as _;
+use crate::{editable::TextFieldView, form_dialog::FormDialog};
+use gpui::component::dialog::{Dialog, DialogFooter};
+use gpui::{Context, Entity, EventEmitter, FocusHandle, Task, Window, div, prelude::*, px};
 
 // ── Picker mode & kind ────────────────────────────────────────────────────────
 
@@ -27,8 +21,10 @@ pub(crate) enum PathPickerKind {
 
 // ── Events ────────────────────────────────────────────────────────────────────
 
+#[derive(Clone)]
 pub(crate) struct PathConfirmed(pub(crate) PathBuf);
 pub(crate) struct PathCancelled;
+#[derive(Clone)]
 pub(crate) struct PreviousRequested;
 
 // ── PathPickerModal ───────────────────────────────────────────────────────────
@@ -39,7 +35,7 @@ pub(crate) struct PathPickerModal {
     title: String,
     confirm_label: String,
     pub(crate) path_field: Entity<TextFieldView>,
-    focus: FocusHandle,
+    pub(crate) dialog: FormDialog,
     return_focus: FocusHandle,
     browse_generation: u64,
     browse_task: Option<Task<()>>,
@@ -48,12 +44,6 @@ pub(crate) struct PathPickerModal {
 impl EventEmitter<PreviousRequested> for PathPickerModal {}
 impl EventEmitter<PathConfirmed> for PathPickerModal {}
 impl EventEmitter<PathCancelled> for PathPickerModal {}
-
-impl Focusable for PathPickerModal {
-    fn focus_handle(&self, _cx: &App) -> FocusHandle {
-        self.focus.clone()
-    }
-}
 
 impl PathPickerModal {
     pub(crate) fn new(
@@ -76,7 +66,7 @@ impl PathPickerModal {
             title: title.to_string(),
             confirm_label: confirm_label.to_string(),
             path_field,
-            focus: cx.focus_handle(),
+            dialog: FormDialog::default(),
             return_focus,
             browse_generation: 0,
             browse_task: None,
@@ -118,140 +108,201 @@ impl PathPickerModal {
         }));
     }
 
-    fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.invalidate_browse();
-        let path = PathBuf::from(self.path_field.read(cx).value(cx).to_string());
+    fn finish<E: 'static>(&mut self, event: E, window: &mut Window, cx: &mut Context<Self>)
+    where
+        Self: EventEmitter<E>,
+    {
+        if !self.dialog.close(window, cx) {
+            return;
+        }
+        self.browse_generation = self.browse_generation.wrapping_add(1);
+        self.browse_task = None;
         self.return_focus.focus(window, cx);
-        cx.emit(PathConfirmed(path));
+        cx.emit(event);
     }
 
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.invalidate_browse();
-        self.return_focus.focus(window, cx);
-        cx.emit(PathCancelled);
+        self.finish(PathCancelled, window, cx);
     }
 
-    fn invalidate_browse(&mut self) {
-        self.browse_generation = self.browse_generation.wrapping_add(1);
-        self.browse_task = None;
+    fn build(&mut self, dialog: Dialog, _: &mut Window, cx: &mut Context<Self>) -> Dialog {
+        let mut footer = DialogFooter::new();
+        if self.offer_previous {
+            footer = footer.child(
+                Button::new("preview-previous")
+                    .label("Preview previous")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.finish(PreviousRequested, window, cx)
+                    })),
+            );
+        }
+        dialog
+            .title(self.title.clone())
+            .w(px(520.))
+            .close_button(false)
+            .child(path_row(
+                self.path_field.clone(),
+                cx.listener(|this, _, _, cx| this.browse(cx)),
+            ))
+            .footer(
+                footer
+                    .child(
+                        Button::new("path-picker-cancel")
+                            .label("Cancel")
+                            .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))),
+                    )
+                    .child(
+                        Button::new("path-picker-confirm")
+                            .label(self.confirm_label.clone())
+                            .primary()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let path =
+                                    PathBuf::from(this.path_field.read(cx).value(cx).to_string());
+                                this.finish(PathConfirmed(path), window, cx);
+                            })),
+                    ),
+            )
     }
 }
 
-// ── Render ────────────────────────────────────────────────────────────────────
+pub(crate) fn path_row(
+    field: Entity<TextFieldView>,
+    browse: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(div().flex_1().min_w_0().child(field))
+        .child(
+            Button::new("browse-path")
+                .ghost()
+                .icon(gpui::assets::IconName::FolderOpen)
+                .accessibility_label("Browse for a path")
+                .tooltip("Browse for a path")
+                .on_click(browse),
+        )
+}
 
 impl Render for PathPickerModal {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = *UiTheme::get(cx);
-        let title = self.title.clone();
-        let confirm_label = self.confirm_label.clone();
-        let path_field = self.path_field.clone();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.dialog.mount(
+            window,
+            cx,
+            |this| &mut this.dialog,
+            Self::build,
+            Self::cancel,
+        );
+        gpui::Empty
+    }
+}
 
-        // Full-screen semi-transparent backdrop rendered last (via deferred) so
-        // it sits above all other content.
-        deferred(
-            div()
-                .focus_trap("path-picker-backdrop", &self.focus)
-                .key_context("Dialog")
-                .absolute()
-                .top_0()
-                .left_0()
-                .w_full()
-                .h_full()
-                .occlude()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(theme.colors.overlay)
-                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "escape" {
-                        this.cancel(window, cx);
-                        cx.stop_propagation();
-                    }
-                }))
-                .child(
-                    div()
-                        .id("path-picker-dialog")
-                        .w(px(520.0))
-                        .bg(rgb(0x313244))
-                        .border_1()
-                        .border_color(rgb(0x45475a))
-                        .rounded(px(6.0))
-                        // ── title bar ────────────────────────────────────────
-                        .child(
-                            div()
-                                .px_3()
-                                .h(px(36.0))
-                                .flex()
-                                .items_center()
-                                .bg(rgb(0x1e1e2e))
-                                .border_b_1()
-                                .border_color(rgb(0x45475a))
-                                .text_color(rgba(0xcdd6f4ff))
-                                .text_sm()
-                                .child(title),
-                        )
-                        // ── path row ──────────────────────────────────────────
-                        .child(
-                            div()
-                                .px_3()
-                                .h(px(52.0))
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(
-                                    // text field takes all but the browse button
-                                    div()
-                                        .w(px(428.0))
-                                        .border_1()
-                                        .border_color(rgb(0x45475a))
-                                        .rounded(px(4.0))
-                                        .child(path_field),
-                                )
-                                .child(
-                                    Button::new("path-picker-browse")
-                                        .ghost()
-                                        .icon(gpui::assets::IconName::FolderOpen)
-                                        .tooltip("Browse for a path")
-                                        .on_click(cx.listener(|this, _, _, cx| this.browse(cx))),
-                                ),
-                        )
-                        // ── footer ────────────────────────────────────────────
-                        .child(
-                            div()
-                                .px_3()
-                                .h(px(48.0))
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .justify_end()
-                                .gap(px(8.0))
-                                .border_t_1()
-                                .border_color(rgb(0x45475a))
-                                .when(self.offer_previous, |row| {
-                                    row.child(
-                                        Button::new("preview-previous")
-                                            .label("Preview previous")
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.invalidate_browse();
-                                                this.return_focus.focus(window, cx);
-                                                cx.emit(PreviousRequested);
-                                            })),
-                                    )
-                                })
-                                .child(Button::new("path-picker-cancel").label("Cancel").on_click(
-                                    cx.listener(|this, _, window, cx| this.cancel(window, cx)),
-                                ))
-                                .child(
-                                    Button::new("path-picker-confirm")
-                                        .label(confirm_label)
-                                        .primary()
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.confirm(window, cx)
-                                        })),
-                                ),
-                        ),
-                ),
-        )
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::{click_control, theme::UiTheme};
+    use gpui::{Focusable, TestAppContext};
+
+    #[gpui::test]
+    fn picker_only_confirms_the_edited_path_on_explicit_activation(cx: &mut TestAppContext) {
+        cx.update(UiTheme::init);
+        let picker = cx.new(|cx| {
+            PathPickerModal::new(
+                PickerMode::File,
+                "Choose data",
+                "Import",
+                "old",
+                cx.focus_handle(),
+                cx,
+            )
+        });
+        let mut confirmed = cx.events::<PathConfirmed, _>(&picker);
+        let (_, cx) =
+            cx.add_window_view(|window, cx| gpui::base::Root::new(picker.clone(), window, cx));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(
+                picker
+                    .read(cx)
+                    .path_field
+                    .focus_handle(cx)
+                    .is_focused(window)
+            );
+            assert!(
+                gpui::base::test_support::snapshots(window)
+                    .iter()
+                    .any(|el| el.role() == Some(gpui::Role::Dialog)
+                        && el.label() == Some("Choose data"))
+            );
+        });
+        click_control(cx, "Browse for a path");
+        cx.simulate_path_prompt_response(|options| {
+            assert!(options.files && !options.directories && !options.multiple);
+            Some(vec!["new".into()])
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            picker
+                .read(cx)
+                .path_field
+                .focus_handle(cx)
+                .focus(window, cx)
+        });
+        cx.simulate_keystrokes("end");
+        cx.simulate_input(".jsonl");
+        cx.simulate_keystrokes("enter");
+        assert!(confirmed.try_recv().is_err());
+        cx.simulate_keystrokes("shift-tab enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        cx.run_until_parked();
+        assert_eq!(confirmed.try_recv().unwrap().0, PathBuf::from("new.jsonl"));
+        assert!(confirmed.try_recv().is_err());
+        cx.update(|window, cx| assert!(picker.read(cx).return_focus.is_focused(window)));
+    }
+
+    #[gpui::test]
+    fn preview_previous_rejects_late_browse_and_never_confirms(cx: &mut TestAppContext) {
+        cx.update(UiTheme::init);
+        let picker = cx.new(|cx| {
+            let mut picker = PathPickerModal::new(
+                PickerMode::Directory,
+                "Choose schema",
+                "Preview",
+                "prefilled",
+                cx.focus_handle(),
+                cx,
+            );
+            picker.offer_previous = true;
+            picker
+        });
+        let mut previous = cx.events::<PreviousRequested, _>(&picker);
+        let mut confirmed = cx.events::<PathConfirmed, _>(&picker);
+        let (_, cx) =
+            cx.add_window_view(|window, cx| gpui::base::Root::new(picker.clone(), window, cx));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let value = |cx: &mut gpui::VisualTestContext| {
+            picker.read_with(cx, |picker, cx| {
+                picker.path_field.read(cx).value(cx).to_string()
+            })
+        };
+        assert_eq!(value(cx), "prefilled");
+        cx.simulate_keystrokes("enter");
+        click_control(cx, "Browse for a path");
+        assert!(cx.did_prompt_for_paths());
+        click_control(cx, "Preview previous");
+        cx.simulate_path_prompt_response(|options| {
+            assert!(options.directories && !options.files && !options.multiple);
+            Some(vec!["late".into()])
+        });
+        cx.run_until_parked();
+        assert_eq!(value(cx), "prefilled");
+        assert!(previous.try_recv().is_ok());
+        assert!(previous.try_recv().is_err());
+        assert!(confirmed.try_recv().is_err());
+        cx.update(|window, cx| assert!(picker.read(cx).return_focus.is_focused(window)));
     }
 }
