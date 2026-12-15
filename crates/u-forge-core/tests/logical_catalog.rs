@@ -87,6 +87,131 @@ fn pinned_chat_catalog_groups_only_packaging_and_preserves_every_direct_route() 
 }
 
 #[test]
+fn flm_handles_keep_model_variants_but_not_prefetch_implementations() {
+    for (main, expected) in [
+        ("qwen3:4b", "Qwen3-4B"),
+        ("qwen3.5:4b", "Qwen3.5-4B"),
+        ("qwen3.6-moe:35b-a3b", "Qwen3.6-35B-A3B"),
+        ("qwen3.8-mtp:27b", "Qwen3.8-27B"),
+        ("qwen3.8-dflash2:27b", "Qwen3.8-27B"),
+        ("qwen3vl-it:4b", "Qwen3-VL-4B-Instruct"),
+        ("gemma4-it:e2b", "gemma-4-E2B-it"),
+        ("gemma4-it:e4b", "gemma-4-E4B-it"),
+        ("gemma4-it:12b", "gemma-4-12B-it"),
+        ("llama3.2:3b", "Llama-3.2-3B"),
+        ("lfm3:1.7b", "LFM3-1.7B"),
+        ("gpt-oss:20b", "gpt-oss-20b"),
+    ] {
+        let wire = format!("{}-FLM", main.replace(':', "-"));
+        let snapshot = catalog(vec![chat(&wire, "flm", main)]);
+        assert_eq!(
+            snapshot.logical_id_for(Chat, &wire).unwrap().as_str(),
+            expected,
+            "{main}"
+        );
+    }
+}
+
+#[test]
+fn unseen_chat_families_require_independent_wire_and_artifact_agreement() {
+    let packages = [
+        chat(
+            "Family-4-E2B-it-GGUF",
+            "llamacpp",
+            "unsloth/Family-4-E2B-it-GGUF:Q4_K_M",
+        ),
+        chat(
+            "Family-4-E2B-it-MTP-Gufo",
+            "gufo",
+            "unsloth/Family-4-E2B-it-MTP-GGUF:Family-4-E2B-it-Q4_K_M.gguf",
+        ),
+        chat(
+            "Family-4-E2B-it-HRX",
+            "llamacpp-hrx",
+            "bartowski/Family-4-E2B-it-GGUF:Family-4-E2B-it-Q8_0.gguf",
+        ),
+        chat(
+            "Family-4-E2B-it-UD-Q6_K_XL-Loom",
+            "loom",
+            "loom-fun/unsloth-Family-4-E2B-it-UD-Q6_K_XL-loom",
+        ),
+        chat(
+            "Family-4-E2B-it-NPU",
+            "ryzenai-llm",
+            "amd/family-4-e2b-it_rai_1.9.0_npu",
+        ),
+        chat("family4-it-e2b-FLM", "flm", "family4-it:e2b"),
+        chat(
+            "family4-it-dflash2-e2b-FLM",
+            "flm",
+            "family4-it-dflash2:e2b",
+        ),
+    ];
+    let snapshot = catalog(packages.to_vec());
+    let choices = snapshot.logical_models(Chat);
+    assert_eq!(choices.len(), 1);
+    let choice = &choices[0];
+    assert!(!choice.id.as_str().starts_with("registration:"));
+    for model in packages {
+        let wire = model.id.clone();
+        assert_eq!(
+            catalog(vec![model]).logical_id_for(Chat, &wire).unwrap(),
+            choice.id
+        );
+    }
+    let variants = [
+        "family4:e2b",
+        "family4-it:e4b",
+        "family4-tk:e2b",
+        "family4-flash:e2b",
+        "family4-vl-it:e2b",
+        "family4-sg:e2b",
+        "family4.1-it:e2b",
+    ];
+    let snapshot = catalog(
+        variants
+            .iter()
+            .map(|main| chat(&format!("{}-FLM", main.replace(':', "-")), "flm", main))
+            .collect(),
+    );
+    assert_eq!(snapshot.logical_models(Chat).len(), variants.len());
+    assert!(snapshot.logical_model(Chat, choice.id.as_str()).is_none());
+}
+
+#[test]
+fn lookalikes_and_disagreeing_artifacts_are_not_evidence() {
+    let wire = "Family-4-E2B-it-GGUF";
+    let main = "unsloth/Family-4-E2B-it-GGUF:Q4_K_M";
+    for model in [
+        chat(wire, "llamacpp", ""),
+        chat(wire, "gufo", main),
+        chat(wire, "llamacpp", "other/Family-4-E2B-it-GGUF:Q4_K_M"),
+        chat(wire, "llamacpp", "unsloth/Family-4-E4B-it-GGUF:Q4_K_M"),
+        chat(
+            wire,
+            "llamacpp",
+            "unsloth/Family-4-E2B-it-GGUF:Vision-Q4_K_M.gguf",
+        ),
+        chat("user.Family-4-E2B-it-GGUF", "llamacpp", main),
+        chat("family4-it-e2b-FLM", "flm", "family4:e2b"),
+        chat("user.family4-it-e2b-FLM", "flm", "family4-it:e2b"),
+        chat("Qwen3-4B-GGUF", "llamacpp", "unsloth/Qwen3-8B-GGUF:Q4_1"),
+        CatalogModel {
+            source: Some("local".into()),
+            ..chat(wire, "llamacpp", main)
+        },
+    ] {
+        let snapshot = catalog(vec![model]);
+        assert_eq!(
+            snapshot.logical_models(Chat)[0].candidates[0].evidence,
+            IdentityEvidence::RegistrationOnly,
+            "{:?}",
+            snapshot.models[0]
+        );
+    }
+}
+
+#[test]
 fn portable_chat_identity_does_not_require_sibling_registrations() {
     for model in [
         chat("Qwen3-4B-GGUF", "llamacpp", "unsloth/Qwen3-4B-GGUF:Q4_0"),

@@ -20,9 +20,12 @@ fn rows() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
 fn unpack<'a>(recipe: &str, wire: &'a str) -> Option<&'a str> {
     static PACKAGE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
-        r"(?i)(?:-(?:MTP|Hybrid-Q2Q4|IQ2XXS|MXFP4?|FP(?:8|16)|(?:UD-)?Q[1-8]K?(?:[_-](?:K|M|S|XL|XS|0|1))*))*-",
-        r"(?<engine>GGUF|HRX|Gufo|Loom|NPU|Halogen|DS4|ROCmFP4(?:-STRIX)?(?:-MTP)?|vLLM(?:-(?:high|low)conc)?)$"
-    )).unwrap()
+            r"(?i)(?:-(?:MTP|DFlash2?|Hybrid-Q2Q4|IQ2XXS|MXFP4?|FP(?:8|16)|",
+            r"(?:UD-)?Q[1-8]K?(?:[_-](?:K|M|S|XL|XS|0|1))*))*-",
+            r"(?<engine>GGUF|HRX|Gufo|Loom|NPU|Halogen|DS4|",
+            r"ROCmFP4(?:-STRIX)?(?:-MTP)?|vLLM(?:-(?:high|low)conc)?)$"
+        ))
+        .unwrap()
     });
     let package = PACKAGE.captures(wire)?;
     let expected = match recipe {
@@ -41,10 +44,14 @@ fn unpack<'a>(recipe: &str, wire: &'a str) -> Option<&'a str> {
 fn key(name: &str) -> String {
     // First family/version separator only (Qwen-2.5 vs Qwen2.5). Keep
     // decimals, sizes, revisions, training and modality in their original order.
-    static VERSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^([a-z]+)-([0-9])").unwrap());
-    VERSION
-        .replace(&name.to_ascii_lowercase(), "$1$2")
-        .into_owned()
+    static VERSION: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^([a-z]+)-([0-9]+(?:\.[0-9]+)*)(-|$)").unwrap());
+    let lower = name.to_ascii_lowercase();
+    let version = VERSION.replace(&lower, "$1$2$3");
+    if let Some(base) = version.strip_suffix("-instruct") {
+        return format!("{base}-it");
+    }
+    version.into_owned()
 }
 
 #[derive(Default)]
@@ -78,14 +85,124 @@ static INDEX: LazyLock<Index> = LazyLock::new(|| {
         let spelling = index.spelling.entry(key(stem)).or_insert(stem);
         *spelling = (*spelling).max(stem);
     }
+    for name in index.by_artifact.values_mut() {
+        *name = index.spelling[&key(name)];
+    }
     index
 });
+
+// FLM publishes a family:variant handle, not a repository. Require the
+// corresponding wire spelling before interpreting the handle's token order.
+fn flm<'a>(wire: &'a str, main: &str) -> Option<(String, &'a str)> {
+    static HANDLE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^[a-z][a-z0-9.]*(?:-[a-z0-9.]+)*:[a-z0-9.]+(?:-[a-z0-9.]+)*$").unwrap()
+    });
+    static ACTIVE_SIZE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^[0-9]+(?:\.[0-9]+)?b-a[0-9]+(?:\.[0-9]+)?b$").unwrap());
+    static VL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([0-9])vl$").unwrap());
+    let display = wire.strip_suffix("-FLM")?;
+    if !HANDLE.is_match(main) || !display.eq_ignore_ascii_case(&main.replace(':', "-")) {
+        return None;
+    }
+    let lower = main.to_ascii_lowercase();
+    let (family, size) = lower.split_once(':')?;
+    let family = family
+        .split('-')
+        .filter(|part| !matches!(*part, "mtp" | "dflash2" | "dflash"))
+        .collect::<Vec<_>>()
+        .join("-");
+    let family = family.as_str();
+    if family.is_empty() {
+        return None;
+    }
+    let size = without_draft(size);
+    let (family, tuning) = if let Some(base) = family.strip_suffix("-it") {
+        (base, "-it")
+    } else if let Some(base) = family.strip_suffix("-tk") {
+        (base, "-thinking")
+    } else if ACTIVE_SIZE.is_match(size) {
+        (family.strip_suffix("-moe").unwrap_or(family), "")
+    } else {
+        (family, "")
+    };
+    let family = VL.replace(family, "$1-vl");
+    Some((key(&format!("{family}-{size}{tuning}")), display))
+}
+
+fn without_draft(name: &str) -> &str {
+    ["-mtp", "-dflash2", "-dflash"]
+        .into_iter()
+        .find_map(|tag| name.strip_suffix(tag))
+        .unwrap_or(name)
+}
+
+// New registrations need independent agreement from a recognized publisher,
+// package and wire. Do not generalize arbitrary files in multi-model repos.
+fn corroborated<'a>(recipe: &str, wire: &'a str, main: &str) -> Option<(String, &'a str)> {
+    static STEM: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^[a-zA-Z][a-zA-Z0-9]*(?:[-.][a-zA-Z0-9]+)*$").unwrap());
+    static QUANT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(?:^|-)(?:UD-)?(?:I?Q[1-8](?:_(?:0|1|K|M|S|XS|XXS|XL))*|MXFP4|BF16|F16)(?:\.gguf)?$")
+            .unwrap()
+    });
+    static RAI: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(?:-mobius-int4)?_rai_[0-9]+(?:\.[0-9]+)*_npu$").unwrap()
+    });
+    if wire.starts_with("user.") {
+        return None;
+    }
+    if recipe == "flm" {
+        return flm(wire, main);
+    }
+    let stem = unpack(recipe, wire)?;
+    if !STEM.is_match(stem) {
+        return None;
+    }
+    let (owner, package) = main.split_once('/')?;
+    let package = package.to_ascii_lowercase();
+    let artifact = match (recipe, owner) {
+        (
+            "llamacpp" | "llamacpp-hrx" | "gufo",
+            "unsloth" | "ggml-org" | "bartowski" | "lmstudio-community",
+        ) => {
+            let (repo, file) = package.split_once(':')?;
+            let quant = QUANT.find(file)?;
+            let repo = repo.strip_suffix("-gguf")?;
+            if quant.start() != 0
+                && (!file.ends_with(".gguf")
+                    || key(without_draft(&file[..quant.start()])) != key(without_draft(repo)))
+            {
+                return None;
+            }
+            repo
+        }
+        ("loom", "loom-fun") => {
+            let repo = package.strip_suffix("-loom")?;
+            let repo = ["unsloth-", "ggml-org-", "bartowski-", "lmstudio-community-"]
+                .into_iter()
+                .find_map(|prefix| repo.strip_prefix(prefix))
+                .unwrap_or(repo);
+            QUANT.find(repo).map_or(repo, |q| &repo[..q.start()])
+        }
+        ("ryzenai-llm", "amd") => &package[..RAI.find(&package)?.start()],
+        _ => return None,
+    };
+    let identity = key(stem);
+    (identity == key(without_draft(artifact))).then_some((identity, stem))
+}
 
 pub(super) fn identify<'a>(
     model: &'a CatalogModel,
     checkpoint: &str,
 ) -> Option<(LogicalModelId, &'a str, IdentityEvidence)> {
     let recipe = model.recipe.as_str();
+    if model
+        .registry_source
+        .as_deref()
+        .is_some_and(|s| !matches!(s, "huggingface" | "modelscope"))
+    {
+        return None;
+    }
     let (main, evidence) = match INDEX.by_wire.get(model.id.as_str()) {
         Some(&(expected, main)) if expected == recipe && checkpoint.is_empty() => {
             (main, IdentityEvidence::KnownRegistration)
@@ -93,8 +210,15 @@ pub(super) fn identify<'a>(
         Some(&pair) if pair != (recipe, checkpoint) => return None,
         _ => (checkpoint, IdentityEvidence::KnownCheckpoint),
     };
-    let stem = INDEX.by_artifact.get(&(recipe, main))?;
-    let name = INDEX.spelling[&key(stem)];
+    let name = if let Some(&name) = INDEX.by_artifact.get(&(recipe, main)) {
+        name
+    } else {
+        let (identity, display) = corroborated(recipe, &model.id, main)?;
+        let Some(&name) = INDEX.spelling.get(&identity) else {
+            return Some((LogicalModelId(identity), display, evidence));
+        };
+        name
+    };
     // Only preserve the pre-existing no-checkpoint contract. New identities
     // require affirmative artifact evidence, even for familiar wire names.
     if checkpoint.is_empty() && !matches!(name, "gemma-4-E4B-it" | "Qwen4-35B-A3B") {

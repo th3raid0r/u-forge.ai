@@ -147,6 +147,9 @@ impl LemonadeServerCatalog {
                 display_name,
                 candidates: Vec::new(),
             });
+            // New packages may spell the same model differently. Keep the
+            // display independent of discovery order, just like the ID.
+            choice.display_name = choice.display_name.min(display_name);
             choice.candidates.push(LogicalCandidate {
                 model,
                 evidence,
