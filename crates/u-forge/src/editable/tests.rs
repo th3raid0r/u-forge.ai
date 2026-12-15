@@ -126,25 +126,6 @@ fn preedit_enter_does_not_submit_or_replace_marked_text(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn picker_accepts_focus_before_mount_and_routes_arrows(cx: &mut TestAppContext) {
-    cx.update(UiTheme::init);
-    let (field, cx) = cx.add_window_view(|window, cx| {
-        let mut f = TextFieldView::new(false, "Filter", cx);
-        f.picker = true;
-        f.focus_handle(cx).focus(window, cx);
-        f
-    });
-    let mut arrows = cx.events::<TextArrowKey, _>(&field);
-    let mut submits = cx.events::<TextSubmit, _>(&field);
-    cx.simulate_input("Vault");
-    cx.simulate_keystrokes("down up enter");
-    assert!(arrows.try_recv().unwrap().0);
-    assert!(!arrows.try_recv().unwrap().0);
-    assert!(submits.try_recv().is_ok());
-    assert_eq!(field.read_with(cx, |f, cx| f.value(cx)), "Vault");
-}
-
-#[gpui::test]
 fn editable_text_field_window_launches_paints_and_closes(cx: &mut TestAppContext) {
     cx.update(UiTheme::init);
     let (_field, cx) = cx.add_window_view(|window, cx| {

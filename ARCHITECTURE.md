@@ -797,7 +797,7 @@ explicit button activation can accept or choose a third outcome. Path and
 world setup remain separate forms.
 
 `editable::TextFieldView` retains a Base input or textarea per field
-(Search, Details including lists and relationship filters, composer, Settings
+(Search, Details including lists and relationship labels, composer, Settings
 and inventory, path picker and world setup). The app owns validation, draft
 identity, picker choices and submission. Component Input and Textarea render
 those same state entities, without a second value or selection. Base owns
@@ -817,6 +817,14 @@ The World panel is a grouped virtual list over the current graph snapshot.
 Selection opens a preview Details tab; editing pins it, and new objects remain
 in-memory drafts until explicit save. Details owns pinned tabs, dirty state,
 relationship validation, reorder/close behavior, and Save Changes/Save All.
+
+Details uses Component Select for enum values and searchable relationship
+targets on both subtabs. The visible controls belong to the active tab;
+switching tabs drops their subscriptions, not the draft. A relationship
+choice carries an ObjectId, not a name or row number. Confirm checks the
+current snapshot and the tab's bound target type before updating the edge
+draft. Filtering, navigation and Escape never create a relationship.
+Confirming original evidence remains a separate decision.
 
 The Details save unit is **one tab**, never one field or an entire workspace.
 Capture `begin_patch` (including incident edges) or `begin_create` when opening

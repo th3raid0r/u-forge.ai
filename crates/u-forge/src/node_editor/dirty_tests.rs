@@ -55,10 +55,9 @@ fn hardin_id_field_moves_in_one_save_and_reopens_offline(cx: &mut TestAppContext
         panel.open_or_focus_tab(id, cx);
     });
     cx.run_until_parked();
-    click(cx, "choose-located_in");
-    assert!(cx.debug_bounds("candidate-2").is_none());
-    click(cx, "candidate-0");
-    click_control(cx, "Properties");
+    click_control(cx, "Choose location by ID (located_in)");
+    assert_eq!(candidates(cx).len(), 2);
+    click_control(cx, &format!("{VAULT} · location [{}]", vault.id));
     click(cx, "resolve-located_in");
     panel.update(cx, |panel, cx| {
         assert_eq!(panel.tabs[0].edited_edges[0].to, Some(vault.id));
@@ -167,6 +166,20 @@ fn details_retains_draft_and_selection_across_tabs(cx: &mut TestAppContext) {
     });
 }
 
+fn candidates(cx: &mut VisualTestContext) -> Vec<String> {
+    cx.update(|window, _| {
+        let mut rows = gpui::base::test_support::snapshots(window)
+            .into_iter()
+            .filter(|row| row.role() == Some(gpui::Role::ListItem) && row.visible())
+            .collect::<Vec<_>>();
+        // The registry is unordered. Keyboard navigation follows visual order.
+        rows.sort_by_key(|row| row.bounds().top());
+        rows.into_iter()
+            .filter_map(|row| row.label().map(str::to_owned))
+            .collect()
+    })
+}
+
 #[gpui::test]
 fn relationship_picker_receives_filter_and_keyboard_choice(cx: &mut TestAppContext) {
     let temp = TempDir::new().unwrap();
@@ -180,22 +193,123 @@ fn relationship_picker_receives_filter_and_keyboard_choice(cx: &mut TestAppConte
     );
     let id = graph.find_by_name("npc", foundation::HARDIN).unwrap()[0].id;
     let (panel, cx) = open_panel(graph, id, cx);
-    click(cx, "choose-located_in");
+    click_control(cx, "Choose location by ID (located_in)");
+    cx.simulate_keystrokes("down up escape");
+    panel.read_with(cx, |p, _| assert!(!p.has_dirty_tabs()));
     cx.simulate_keystrokes("down");
-    panel.read_with(cx, |p, _| {
-        assert_eq!(p.edge_node_dropdown.as_ref().unwrap().highlighted_idx, 1)
-    });
     cx.simulate_input("vault");
-    panel.read_with(cx, |p, _| {
-        let dd = p.edge_node_dropdown.as_ref().unwrap();
-        assert_eq!(dd.filter_text, "vault");
-        assert_eq!(dd.highlighted_idx, 0);
-    });
+    cx.run_until_parked();
+    assert_eq!(candidates(cx).len(), 1);
     cx.simulate_keystrokes("enter");
     panel.read_with(cx, |p, _| {
-        assert!(p.edge_node_dropdown.is_none());
+        assert!(p.has_dirty_tabs());
         assert_eq!(p.tabs[0].edited_edges[0].to_name, foundation::VAULT);
     });
+}
+
+fn refresh_objects(panel: &Entity<NodeEditorPanel>, cx: &mut VisualTestContext) {
+    panel.update(cx, |p, cx| {
+        *p.snapshot.write() = u_forge_graph_view::build_snapshot(&p.graph).unwrap();
+        cx.notify();
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn relationship_picker_tracks_ids_across_filter_refresh_removal_and_tabs(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(temp.path()).unwrap());
+    graph
+        .get_schema_manager()
+        .save_schema(&pairs::rules(temp.path(), "Bell", "one").unwrap())
+        .unwrap();
+    let add = |kind: &str, name: &str| {
+        graph
+            .add_object(ObjectMetadata::new(kind.into(), name.into()))
+            .unwrap()
+    };
+    let oath = add("Oath", "First");
+    let other = add("Oath", "Second");
+    let a = add("Bell", "Echo");
+    let b = add("Bell", "Echo");
+    let (panel, cx) = open_panel(graph.clone(), oath, cx);
+    const FIELD: &str = "Choose Bell by ID (binds)";
+    click_control(cx, FIELD);
+    cx.simulate_input("Echo");
+    cx.simulate_keystrokes("escape");
+    panel.read_with(cx, |p, _| {
+        assert!(p.tabs[0].edited_edges.is_empty());
+        assert!(!p.has_dirty_tabs());
+    });
+
+    cx.simulate_keystrokes("down");
+    cx.simulate_input("Echo");
+    cx.run_until_parked();
+    let titles = candidates(cx);
+    assert_eq!(titles.len(), 2);
+    let (removed, chosen) = if a.to_string() < b.to_string() {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    assert_eq!(
+        titles,
+        [removed, chosen].map(|id| format!("Echo · Bell [{id}]"))
+    );
+    cx.simulate_keystrokes("down");
+    let mut renamed = graph.get_object(chosen).unwrap().unwrap();
+    renamed.name = "Alpha".into();
+    graph.update_object(renamed).unwrap();
+    refresh_objects(&panel, cx);
+    cx.simulate_keystrokes("enter");
+    panel.read_with(cx, |p, _| {
+        assert_eq!(p.tabs[0].edited_edges.len(), 1);
+        assert_eq!(p.tabs[0].edited_edges[0].to, Some(chosen));
+        assert_eq!(p.tabs[0].edited_edges[0].to_name, "Alpha");
+        assert!(p.tabs[0].dirty);
+    });
+
+    click_control(cx, "Relationships");
+    click_control(cx, "Relationship 1 target");
+    cx.simulate_input(&removed.to_string());
+    cx.run_until_parked();
+    assert_eq!(candidates(cx), [format!("Echo · Bell [{removed}]")]);
+    graph.delete_object(removed).unwrap();
+    add("Bell", "Echo");
+    refresh_objects(&panel, cx);
+    click_control(cx, &format!("Echo · Bell [{removed}]"));
+    panel.read_with(cx, |p, _| {
+        assert_eq!(p.tabs[0].edited_edges[0].to, Some(chosen))
+    });
+
+    click_control(cx, "Relationship 1 target");
+    assert!(
+        candidates(cx)
+            .iter()
+            .all(|title| !title.contains(&removed.to_string()))
+    );
+    cx.simulate_input("Echo");
+    panel.update(cx, |p, cx| {
+        p.open_or_focus_tab(other, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(candidates(cx).is_empty());
+    cx.simulate_keystrokes("enter");
+    panel.update(cx, |p, cx| {
+        assert_eq!(p.active_tab, Some(1));
+        assert!(!p.tabs[1].dirty);
+        assert!(p.tabs[1].edited_edges.is_empty());
+        assert_eq!(p.tabs[0].edited_edges[0].to, Some(chosen));
+        p.activate_tab(0, cx);
+    });
+    cx.run_until_parked();
+    click_control(cx, "Relationship 1 target");
+    click_control(cx, &format!("Alpha · Bell [{chosen}]"));
+    panel.update(cx, |p, cx| {
+        assert_eq!(p.save_active_tab(cx).saved_ids, [oath])
+    });
+    assert_eq!(graph.get_relationships(oath).unwrap()[0].to, chosen);
 }
 
 #[gpui::test]
@@ -215,9 +329,9 @@ fn defer_resolution_after_removing_confirmed_target(cx: &mut TestAppContext) {
     });
     cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("Mayor");
-    click(cx, "choose-located_in");
-    click(cx, "candidate-0");
-    click_control(cx, "Properties");
+    click_control(cx, "Choose location by ID (located_in)");
+    let first = candidates(cx).remove(0);
+    click_control(cx, &first);
     click(cx, "resolve-located_in");
     assert_eq!(
         panel.read_with(cx, |p, _| p.tabs[0].baseline.confirmations().len()),
@@ -254,9 +368,10 @@ fn oath_id_picker_and_atomic_rejected_replacement_keep_draft(cx: &mut TestAppCon
     let bell = add("Bell");
     let door = add("Door");
     let (panel, cx) = open_panel(graph.clone(), oath, cx);
-    click(cx, "choose-binds");
-    assert!(cx.debug_bounds("candidate-1").is_none());
-    click(cx, "candidate-0");
+    click_control(cx, "Choose Bell by ID (binds)");
+    let title = format!("Bell · Bell [{bell}]");
+    assert_eq!(candidates(cx), [title.clone()]);
+    click_control(cx, &title);
     panel.update(cx, |panel, cx| {
         assert_eq!(panel.save_active_tab(cx).saved_ids, [oath]);
         let tab = &mut panel.tabs[0];
@@ -271,6 +386,61 @@ fn oath_id_picker_and_atomic_rejected_replacement_keep_draft(cx: &mut TestAppCon
         assert_eq!(graph.get_object(oath).unwrap().unwrap().name, "Oath");
         panel.tabs[0].edited_edges[0].to = Some(bell);
         assert_eq!(panel.save_active_tab(cx).saved_ids, [oath]);
+    });
+}
+
+#[gpui::test]
+fn enum_select_commits_only_confirmed_values(cx: &mut TestAppContext) {
+    let (_temp, panel, cx) = open_bound_service(cx);
+    click_control(cx, "status");
+    cx.simulate_keystrokes("down escape");
+    panel.read_with(cx, |p, _| assert!(!p.has_dirty_tabs()));
+    let trigger = panel.read_with(cx, |p, cx| p.enum_fields["status"].0.focus_handle(cx));
+    cx.update(|window, _| assert!(trigger.is_focused(window)));
+    cx.simulate_keystrokes("tab");
+    cx.update(|window, _| assert!(!trigger.is_focused(window)));
+    cx.simulate_keystrokes("shift-tab");
+    cx.update(|window, _| assert!(trigger.is_focused(window)));
+    cx.simulate_keystrokes("down down enter");
+    panel.read_with(cx, |p, _| {
+        assert_eq!(p.tabs[0].edited_values["status"], json!("final"));
+        assert!(p.has_dirty_tabs());
+    });
+    click_control(cx, "status");
+    click_control(cx, "draft");
+    panel.read_with(cx, |p, _| assert!(!p.has_dirty_tabs()));
+}
+
+#[gpui::test]
+fn enum_selection_belongs_to_the_visible_draft(cx: &mut TestAppContext) {
+    let (_temp, panel, cx) = open_bound_service(cx);
+    click_control(cx, "status");
+    cx.simulate_keystrokes("down");
+    let draft = ObjectMetadata::new("Service".into(), "Second".into())
+        .with_schema("archive".into())
+        .with_json_property("status".into(), json!("draft"));
+    let draft_id = draft.id;
+    panel.update(cx, |p, cx| {
+        p.tabs[0].pinned = true;
+        p.open_new_draft(draft, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(candidates(cx).is_empty());
+    click_control(cx, "status");
+    click_control(cx, "final");
+    panel.update(cx, |p, cx| {
+        assert!(!p.tabs[0].dirty);
+        assert_eq!(p.tabs[0].edited_values["status"], json!("draft"));
+        assert_eq!(p.tabs[1].node_id, draft_id);
+        assert!(p.tabs[1].dirty);
+        assert_eq!(p.tabs[1].edited_values["status"], json!("final"));
+        assert!(p.graph.get_object(draft_id).unwrap().is_none());
+        assert_eq!(p.save_active_tab(cx).saved_ids, [draft_id]);
+        assert_eq!(
+            p.graph.get_object(draft_id).unwrap().unwrap().properties["status"],
+            json!("final")
+        );
     });
 }
 
@@ -296,6 +466,13 @@ fn open_bound_service(
         schema.add_object_type(
             "Service".into(),
             ObjectTypeSchema::new("Service".into(), String::new())
+                .with_property(
+                    "status".into(),
+                    PropertySchema::new(
+                        PropertyType::Enum(vec!["draft".into(), "final".into()]),
+                        "Status".into(),
+                    ),
+                )
                 .with_property("tags".into(), tags)
                 .with_property("description".into(), description),
         );
@@ -303,6 +480,7 @@ fn open_bound_service(
     }
     let service = ObjectMetadata::new("Service".into(), "Search".into())
         .with_schema("archive".into())
+        .with_json_property("status".into(), json!("draft"))
         .with_json_property("tags".into(), json!("blue"))
         .with_json_property("description".into(), json!(false));
     let id = service.id;
@@ -411,7 +589,11 @@ fn bound_scalar_tags_save_reopen_and_revert(cx: &mut TestAppContext) {
     };
 
     replace_tags("green", cx);
-    save_and_reopen(&panel, json!({"tags": "green", "description": false}), cx);
+    save_and_reopen(
+        &panel,
+        json!({"status": "draft", "tags": "green", "description": false}),
+        cx,
+    );
     replace_tags("blue", cx);
     panel.read_with(cx, |panel, _| assert!(panel.has_dirty_tabs()));
     replace_tags("green", cx);
@@ -433,7 +615,11 @@ fn bound_boolean_description_save_reopen_and_revert(cx: &mut TestAppContext) {
     panel.read_with(cx, |panel, _| {
         assert_eq!(panel.tabs[0].edited_values["description"], true)
     });
-    save_and_reopen(&panel, json!({"tags": "blue", "description": true}), cx);
+    save_and_reopen(
+        &panel,
+        json!({"status": "draft", "tags": "blue", "description": true}),
+        cx,
+    );
     toggle(cx);
     panel.read_with(cx, |panel, _| assert!(panel.has_dirty_tabs()));
     toggle(cx);
@@ -449,12 +635,14 @@ fn open_panel(
         u_forge_graph_view::build_snapshot(&graph).unwrap(),
     ));
     cx.update(UiTheme::init);
-    let (panel, cx) = cx.add_window_view(|_, cx| {
+    let panel = cx.new(|cx| {
         let selection = cx.new(|_| SelectionModel::new(snapshot.clone()));
         let mut panel = NodeEditorPanel::new(snapshot, selection, graph, cx);
         panel.open_or_focus_tab(id, cx);
         panel
     });
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui::component::Root::new(panel.clone(), window, cx));
     cx.run_until_parked();
     (panel, cx)
 }
