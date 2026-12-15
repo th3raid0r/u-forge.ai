@@ -829,6 +829,67 @@ mod tests {
 
     const MISSING: Reply = ("404 Not Found", "{}");
 
+    // Sanitized 2026.50.10 responses. Discovery reports a million-token
+    // capability, not a request to reserve a million tokens of KV.
+    #[tokio::test]
+    async fn projected_artifact_and_device_evidence_comes_from_discovery_for_gufo() {
+        use crate::lemonade::{
+            Capability, ModelSelector, chat_selection::ChatProfiles, selector::Fit,
+        };
+        use crate::routing_policy::ManualRoutingPreference::Performance;
+
+        let models = (
+            "200 OK",
+            r#"{"data":[{
+                "id":"Qwen4-35B-A3B-Gufo","recipe":"gufo","downloaded":true,
+                "labels":["chat","reasoning","tool-calling","vision","mtp"],
+                "checkpoint":"unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL",
+                "checkpoints":{"main":"unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL",
+                               "mmproj":"unsloth/Qwen4-35B-A3B-GGUF:mmproj-BF16.gguf"},
+                "size":34.6,"context_length":1048576,"max_context_window":1048576,"recipe_options":{}
+            }]}"#,
+        );
+        let system = (
+            "200 OK",
+            r#"{"Physical Memory":"125.08 GB","devices":{
+                "cpu":{"available":true},"amd_npu":{"available":true,"family":"XDNA2"},
+                "amd_gpu":[{"family":"gfx1151","available":true,"integrated":true,
+                            "vram_gb":0.5,"virtual_mem_gb":124.0}]},
+                "recipes":{"gufo":{"backends":{"rocm":{"devices":["amd_gpu"],"state":"installed"}}}}
+            }"#,
+        );
+        let catalog = discover_with_replies(models, system, MISSING)
+            .await
+            .unwrap();
+        let mut cfg = crate::AppConfig::default();
+        cfg.chat.routing_preference = Some(Performance);
+        let id = "Qwen4-35B-A3B-Gufo";
+        let logical = catalog
+            .logical_id_for(Capability::TextGeneration, id)
+            .unwrap();
+        assert_eq!(logical.as_str(), "Qwen4-35B-A3B");
+        for profiles in [
+            ChatProfiles::from_catalog(&catalog, &cfg),
+            ChatProfiles::for_logical(&catalog, &cfg, Some(&logical), &[], false),
+        ] {
+            let selection = profiles.resolve(Performance, &cfg.chat);
+            let profile = selection.profile.expect(selection.reason);
+            assert_eq!(profile.model, id);
+            assert_eq!(profile.backend(), "rocm");
+            assert_eq!(profile.fit, Fit::Estimated);
+            assert_eq!(profiles.preview(&cfg.chat).profile, Some(profile));
+            let selector = ModelSelector::new(&catalog, &cfg.models, &cfg.embedding);
+            assert_eq!(
+                profile
+                    .selected_model(&selector)
+                    .unwrap()
+                    .load_opts
+                    .ctx_size,
+                None
+            );
+        }
+    }
+
     #[tokio::test]
     async fn projected_artifact_and_device_evidence_comes_from_discovery() {
         let models = (
