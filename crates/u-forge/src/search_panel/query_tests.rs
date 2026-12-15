@@ -6,9 +6,17 @@ use parking_lot::RwLock;
 use std::sync::Arc;
 use u_forge_core::KnowledgeGraph;
 
-#[gpui::test]
-fn search_edits_compose_and_submit_only_on_enter(cx: &mut gpui::TestAppContext) {
-    cx.update(UiTheme::init);
+fn search_window(
+    cx: &mut gpui::TestAppContext,
+) -> (
+    tempfile::TempDir,
+    Entity<SearchPanel>,
+    &mut gpui::VisualTestContext,
+) {
+    cx.update(|cx| {
+        UiTheme::init(cx);
+        cx.bind_keys(crate::actions::action_key_bindings(cx));
+    });
     let dir = tempfile::tempdir().unwrap();
     let graph = Arc::new(KnowledgeGraph::new(dir.path()).unwrap());
     let snapshot = Arc::new(RwLock::new(
@@ -16,11 +24,154 @@ fn search_edits_compose_and_submit_only_on_enter(cx: &mut gpui::TestAppContext) 
     ));
     let selection = cx.new(|_| SelectionModel::new(snapshot));
     let runtime = Arc::new(tokio::runtime::Runtime::new().unwrap());
-    let (panel, cx) = cx.add_window_view(|_, cx| {
+    let panel = cx.new(|cx| {
         let mut panel = SearchPanel::new(selection, graph, Default::default(), runtime, cx);
         panel.managed_demand = true;
         panel
     });
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui::component::Root::new(panel.clone(), window, cx));
+    cx.run_until_parked();
+    (dir, panel, cx)
+}
+
+// GPUI's native click is completed on key-up; simulate_keystrokes sends only key-down.
+fn activate(cx: &mut gpui::VisualTestContext, key: &str) {
+    let keystroke =
+        cx.update(|_, cx| gpui::Keystroke::parse_with_os(key, cx.platform_info().os).unwrap());
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn component_search_controls(cx: &mut gpui::TestAppContext) {
+    let (_dir, panel, cx) = search_window(cx);
+    cx.simulate_accessibility_activation();
+    let tree: serde_json::Value = cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap()
+    });
+    let aria = |role: &str, name: &str| {
+        tree["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|node| &node["aria"])
+            .find(|node| node["role"] == role && node["label"] == name)
+            .unwrap_or_else(|| panic!("missing {role} {name}: {tree}"))
+    };
+    assert_eq!(aria("Tab", "Best Match")["selected"], true);
+    assert_eq!(aria("Tab", "Words")["selected"], false);
+    aria("Tab", "Meaning");
+    aria("Button", "Search the world");
+}
+
+fn control(
+    cx: &mut gpui::VisualTestContext,
+    name: &str,
+) -> gpui::base::test_support::ElementSnapshot {
+    cx.update(|window, _| {
+        gpui::base::test_support::snapshots(window)
+            .into_iter()
+            .find(|item| item.label() == Some(name))
+            .unwrap_or_else(|| panic!("missing {name}"))
+    })
+}
+
+#[gpui::test]
+fn words_search_returns_a_local_object_without_managed_demand(cx: &mut gpui::TestAppContext) {
+    use u_forge_core::{ChunkType, ObjectBuilder};
+
+    let (_dir, panel, cx) = search_window(cx);
+    let graph = panel.read_with(cx, |p, _| p.graph.clone());
+    let id = ObjectBuilder::character("Mayor".into())
+        .add_to_graph(&graph)
+        .unwrap();
+    graph
+        .add_text_chunk(id, "Seldon Vault".into(), ChunkType::Description)
+        .unwrap();
+    let mut events = cx.events::<SearchDemand, _>(&panel);
+    let words = control(cx, "Words");
+    cx.simulate_click(words.bounds().center(), Default::default());
+    let state = panel.read_with(cx, |p, cx| p.query_field.read(cx).line());
+    let position = state.read_with(cx, |s, _| s.input_bounds().center());
+    cx.simulate_click(position, Default::default());
+    cx.simulate_input("Vault");
+    let button = control(cx, "Search the world");
+    cx.simulate_click(button.bounds().center(), Default::default());
+    cx.run_until_parked();
+    assert!(events.try_recv().is_err());
+    assert!(panel.read_with(cx, |p, _| p.has_test_result(id)));
+}
+
+#[gpui::test]
+fn mode_and_search_activation_use_native_focus_and_clicks(cx: &mut gpui::TestAppContext) {
+    let (_dir, panel, cx) = search_window(cx);
+    let mode = |cx: &mut gpui::VisualTestContext| panel.read_with(cx, |panel, _| panel.mode);
+    let meaning = control(cx, "Meaning");
+    assert_eq!(meaning.disabled(), Some(true));
+    cx.simulate_click(meaning.bounds().center(), Default::default());
+    assert_eq!(mode(cx), SearchMode::Hybrid);
+    let words = control(cx, "Words");
+    cx.simulate_click(words.bounds().center(), Default::default());
+    assert_eq!(mode(cx), SearchMode::Fts5);
+
+    let state = panel.read_with(cx, |p, cx| p.query_field.read(cx).line());
+    let position = state.read_with(cx, |s, _| s.input_bounds().center());
+    cx.simulate_click(position, Default::default());
+    cx.simulate_input("Vault");
+    cx.simulate_keystrokes("shift-tab right");
+    assert_eq!(control(cx, "Best Match").focused(), Some(true));
+    assert_eq!(mode(cx), SearchMode::Fts5);
+    activate(cx, "enter");
+    assert_eq!(mode(cx), SearchMode::Hybrid);
+    cx.simulate_keystrokes("tab");
+    assert!(cx.update(|window, cx| state.focus_handle(cx).is_focused(window)));
+    cx.simulate_keystrokes("tab");
+    let button = control(cx, "Search the world");
+    assert_eq!(button.focused(), Some(true));
+    let mut events = cx.events::<SearchDemand, _>(&panel);
+    for key in [Some("enter"), Some("space"), None] {
+        if let Some(key) = key {
+            activate(cx, key);
+        } else {
+            cx.simulate_click(button.bounds().center(), Default::default());
+        }
+        cx.run_until_parked();
+        assert!(events.try_recv().is_ok());
+        assert!(events.try_recv().is_err());
+        panel.read_with(cx, |p, _| {
+            assert_eq!(p.pending_query, Some(("Vault".into(), SearchMode::Hybrid)))
+        });
+    }
+}
+
+#[gpui::test]
+fn root_preserves_text_and_interface_sizes(cx: &mut gpui::TestAppContext) {
+    let (_dir, _panel, cx) = search_window(cx);
+    for (interface, font) in [(14., 10.), (14., 28.), (32., 28.), (32., 10.)] {
+        cx.update(|window, cx| {
+            UiTheme::set_sizes(cx, interface, font);
+            window.refresh();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert_eq!(window.rem_size(), px(font));
+            assert_eq!(cx.theme().font_size, px(font));
+        });
+        let min_height = cx.update(|_, cx| UiTheme::get(cx).metrics.control_height);
+        assert!(control(cx, "Search the world").bounds().size.height >= min_height);
+    }
+}
+
+#[gpui::test]
+fn search_edits_compose_and_submit_only_on_enter(cx: &mut gpui::TestAppContext) {
+    let (_dir, panel, cx) = search_window(cx);
     let state = panel.read_with(cx, |p, cx| p.query_field.read(cx).line());
     let position = state.read_with(cx, |s, _| s.input_bounds().center());
     cx.simulate_click(position, Default::default());

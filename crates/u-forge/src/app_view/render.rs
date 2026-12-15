@@ -28,8 +28,8 @@ use crate::ui::components::{
 use crate::ui::icons::IconName;
 use crate::ui::theme::UiTheme;
 use crate::window_chrome::{
-    ClientWindowFrame, DecorationMode, FrameGeometry, FrameMetrics, WindowChromeAction,
-    WindowChromeActionHandler, WindowControlSide, WindowTitleBar,
+    DecorationMode, WindowChromeAction, WindowChromeActionHandler, WindowControlSide,
+    WindowTitleBar,
 };
 
 fn operation_status_tone(message: &str) -> StatusTone {
@@ -135,7 +135,6 @@ fn status_action_item(action_descriptor: &ActionDescriptor, context: &ActionCont
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        window.set_rem_size(px(self.ui_font_size));
         let theme = *UiTheme::get(cx);
         let [file_menu_position, view_menu_position] = self.menu_anchors.get();
 
@@ -1296,19 +1295,13 @@ impl Render for AppView {
                 )
             });
 
-        let decorations = window.window_decorations();
-        if DecorationMode::negotiated(decorations) == DecorationMode::Server {
+        // Component Root owns WindowBorder, including insets and resize hit testing.
+        if !DecorationMode::negotiated(window.window_decorations())
+            .show_title_bar(window.is_fullscreen())
+        {
             return app_root.into_any_element();
         }
-
-        let gpui::Decorations::Client { tiling } = decorations else {
-            unreachable!("client decoration mode must include tiling state");
-        };
         let maximized = window.is_maximized();
-        let fullscreen = window.is_fullscreen();
-        let metrics = FrameMetrics::for_interface_size(theme.interface_size);
-        let geometry = FrameGeometry::for_window(tiling, maximized, fullscreen, metrics);
-        window.set_client_inset(px(if fullscreen { 0.0 } else { metrics.inset }));
 
         let action_handler: WindowChromeActionHandler =
             Rc::new(|action, window, _cx| match action {
@@ -1320,18 +1313,21 @@ impl Render for AppView {
                 WindowChromeAction::Move => window.start_window_move(),
                 WindowChromeAction::ShowMenu(position) => window.show_window_menu(position),
             });
-        let title_bar = geometry.show_title_bar.then(|| {
-            WindowTitleBar::new(
-                WindowControlSide::from_left_preference(self.window_controls_left),
-                window.window_controls(),
-                maximized,
-                window.is_window_active(),
-                self.window_control_focus.clone(),
-                action_handler,
-            )
-        });
-
-        ClientWindowFrame::new(app_root.into_any_element(), geometry, title_bar).into_any_element()
+        let title_bar = WindowTitleBar::new(
+            WindowControlSide::from_left_preference(self.window_controls_left),
+            window.window_controls(),
+            maximized,
+            window.is_window_active(),
+            self.window_control_focus.clone(),
+            action_handler,
+        );
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(title_bar)
+            .child(div().flex_1().min_h_0().child(app_root))
+            .into_any_element()
     }
 }
 

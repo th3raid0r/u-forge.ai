@@ -4,8 +4,10 @@ globs: crates/u-forge/**/*.rs,crates/u-forge-graph-view/**/*.rs
 
 # GPUI Patterns for u-forge.ai
 
-The desktop uses Zed's `gpui` and `gpui_platform` 0.3.0 from crates.io.
-Start the app with `gpui_platform::application()`. Linux enables both Wayland
+Use the published `gpui-kit` dependency aliased as `gpui`, including in
+dev builds (Kit's `test-support`). Generated absolute `::gpui` paths must
+resolve to the same facade. Use `gpui::application()` with the combined
+local and Kit asset source. Linux enables both Wayland
 and X11 and renders through `gpui_renderer_wgpu`. Opening a window returns a
 task; dropping it before completion cancels the request.
 
@@ -117,11 +119,25 @@ Window-space: window_pos = screen + bounds.origin
 
 ---
 
+## Component controls
+
+Initialize Kit once via `UiTheme::init` before application bindings; never
+also initialize Component or Base. `gpui::open_window` adds Root already.
+Use one `gpui::component::Root` around interactive test fixtures. Check the
+locked graph before upgrades: one official GPUI runtime, both Linux backends.
+
+Prefer `gpui::component` controls directly (see `search_panel.rs`). Keep
+intent and data in the view. Use upstream names, focus and activation;
+provide an accessible label and only track a separate handle if the app
+needs to focus or restore it. Test actual roles, disabled state, pointer,
+Tab and complete key-down/up pairs for native clicks (`component_search_controls`).
+Use theme tokens and reserve minimum interface space rather than clipping
+large rem text. Update `UiTheme::set_sizes` at settings boundaries, not
+`window.set_rem_size` in render. Existing custom controls elsewhere are
+migration backlog under #286, not templates for new standard widgets.
+
 ## Editable fields
 
-Initialize Base once via `UiTheme::init` before application bindings. Wrap
-the desktop (and traversal fixtures) in `gpui_base::Root`. Check the locked
-graph before upgrades: one official GPUI runtime, both Linux backends.
 Use `editable::TextFieldView`, not a custom canvas editor. Keep the entity
 with the draft. Accept Base's caret reset and textarea growth; don't put
 a fixed pixel cap around a row limit. Use `insert_at_cursor` with a window
@@ -332,17 +348,16 @@ policy boundary. Never infer decoration mode from `XDG_CURRENT_DESKTOP`,
 session type, or compositor names; server-decorated windows must not receive a
 second title bar or changed workspace bounds.
 
-`window_chrome.rs` centralizes title-bar controls, hit-test roles, frame
-metrics, tiling-aware free edges/corners, and resize hit regions. Preserve
-these interaction rules:
+Component Root owns WindowBorder, platform insets and tiling-aware resize
+regions. Never nest another frame or write the inset from AppView. Keep
+`window_chrome.rs` for compositor controls until an upstream title bar
+supports the capability, placement and focus contract covered by its tests:
 
 - compositor-reported capabilities determine which native controls render;
 - drag, double-click maximize, and native context menu live on empty title-bar
   space, while controls stop propagation into that region;
-- resize hit regions exist only on untiled free edges/corners and sit behind
-  application controls;
-- fullscreen removes client chrome; maximized/tiled state removes affected
-  inset, radius, border, shadow, and resize geometry;
+- fullscreen removes the title bar; upstream suppresses visual padding and
+  resizing on tiled edges while keeping the platform inset stable for restore;
 - window-control focus handles stay outside the workspace F6/tab cycle but
   accept pointer focus and Enter/Space activation;
 - left/right control placement comes from persisted `[ui]` configuration and
