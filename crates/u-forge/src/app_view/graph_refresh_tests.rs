@@ -223,7 +223,7 @@ fn root_traversal_skips_clipped_docks_and_contains_dialogs(cx: &mut TestAppConte
         cx.bind_keys(crate::actions::action_key_bindings(cx));
     });
     let view = cx.new(|cx| fixture.create(snapshot, cx));
-    let (_, cx) = cx.add_window_view(|window, cx| gpui_base::Root::new(view.clone(), window, cx));
+    let (_, cx) = cx.add_window_view(|window, cx| gpui::base::Root::new(view.clone(), window, cx));
     cx.run_until_parked();
     let start = view.update_in(cx, |app, window, cx| {
         app.active_world_canvas_view = WorldCanvasViewId::Connections;

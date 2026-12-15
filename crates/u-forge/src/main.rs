@@ -36,7 +36,7 @@ fn main() {
     let graph = prepared.graph;
     let schema_mgr = prepared.schema_manager;
 
-    let application = gpui_platform::application().with_assets(Assets);
+    let application = gpui::platform::application().with_assets(Assets);
     application.run(move |cx: &mut App| {
         let launch_phase = startup.phase("gpui_application_start");
         UiTheme::init(cx);
@@ -78,7 +78,7 @@ fn main() {
                 weak.update(cx, |view, cx| view.should_close_window(window, cx))
                     .unwrap_or(true)
             });
-            cx.new(|cx| gpui_base::Root::new(view, window, cx))
+            cx.new(|cx| gpui::base::Root::new(view, window, cx))
         });
         // Keep startup timing and failure reporting tied to the first window,
         // not just to enqueueing the asynchronous request.

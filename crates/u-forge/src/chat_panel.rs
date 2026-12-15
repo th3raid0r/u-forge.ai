@@ -1364,7 +1364,7 @@ mod tests {
     #[test]
     fn cold_chat_scroll_back() {
         const SPACERS: usize = 40;
-        let platform = gpui_platform::current_platform(true);
+        let platform = gpui::platform::current_platform(true);
         let mut app = TestAppContext::build_with_text_system(
             gpui::TestDispatcher::new(0),
             None,
@@ -1678,7 +1678,7 @@ mod tests {
             panel
         });
         let (_, cx) =
-            cx.add_window_view(|window, cx| gpui_base::Root::new(panel.clone(), window, cx));
+            cx.add_window_view(|window, cx| gpui::base::Root::new(panel.clone(), window, cx));
         let field = panel.read_with(cx, |p, _| p.input_field.clone());
         let mut submits = cx.events::<TextSubmit, _>(&field);
         let area = field.update_in(cx, |f, window, cx| {

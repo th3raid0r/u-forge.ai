@@ -198,7 +198,7 @@ mod tests {
 
         let (_, cx) = cx.add_window_view(|window, cx| {
             modal.read(cx).return_focus.clone().focus(window, cx);
-            gpui_base::Root::new(modal.clone(), window, cx)
+            gpui::base::Root::new(modal.clone(), window, cx)
         });
         cx.update(|window, _app| window.refresh());
         cx.run_until_parked();

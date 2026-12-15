@@ -909,7 +909,7 @@ impl Dialog {
 impl RenderOnce for Dialog {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = *UiTheme::get(cx);
-        use gpui_base::FocusTrapElement as _;
+        use gpui::base::FocusTrapElement as _;
         let mut dialog = div()
             .id(self.id.clone())
             .key_context("Dialog")

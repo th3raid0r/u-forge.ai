@@ -1,7 +1,7 @@
 use super::*;
 use crate::selection_model::SelectionModel;
 use gpui::EntityInputHandler;
-use gpui_base::input::InputEvent;
+use gpui::base::input::InputEvent;
 use parking_lot::RwLock;
 use std::sync::Arc;
 use u_forge_core::KnowledgeGraph;
