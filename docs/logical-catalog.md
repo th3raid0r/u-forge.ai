@@ -55,7 +55,11 @@ Vendor / Vulkan. `project` exposes `chat.logical_model`, `logical_standard`,
 configuration. A missing ID in discovery stays selected. Omit a field for
 Auto **only when there is no legacy constraint**. Never persist a capacity
 recommendation, temporary fallback, backend, download or worker as an ID.
-The lineup only ranks unpinned Auto; it neither pins nor authorizes acquisition.
+The saved lineup supplies the [Assistant menu](../README.md#choose-a-chat-model)
+and ranks ready candidates for unpinned Auto. Membership neither pins a model
+nor authorizes acquisition. An empty logical lineup opens Backend Settings,
+even with a legacy pin. With a nonempty lineup, a current logical default
+outside it appears as a read-only **Current** entry.
 Explicit chat choices bypass the activity preset's Auto acquisition preferences,
 not the separate download, local-only or remote consent rules.
 

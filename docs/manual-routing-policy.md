@@ -25,16 +25,24 @@ is a separate isolated CPU pilot and still takes precedence.
   no device or remote permission. Only an explicit GPU override permits GPU
   use in Power saver. That mode prioritizes battery life: absent a suitable
   NPU, ordinary chat uses CPU even when a discrete GPU is available.
-  **Auto** clears the shared selection. Release legacy registrations and
+  **Use Auto** clears the shared chat default. Release legacy registrations and
   device constraints separately. Switching modes restores each draft,
   including Vendor/Vulkan.
+- **Assistant switching.** Check up to six chat models in Backend Settings
+  and **Save**. Click the Assistant model name to save a ready favorite as
+  the default or choose **Auto**. Both require a runnable route under the
+  current constraints. Finish active turns and queued sends, wait for profile
+  changes and save or discard Backend Settings drafts first. Change remote
+  selections in Settings. An empty shared lineup opens Settings instead;
+  it does not release a legacy pin.
 - **Availability vs readiness.** You can select a registration before its
   weights are cached; only downloaded models with confirmed device and
   backend evidence qualify for activation. Refresh expired inventory before saving a
   new selection. With no eligible route, existing manual profiles leave chat
   unavailable, without falling through to an unrestricted picker. Choose a
-  compatible model or use the download arrow on its row. Backend Settings distinguishes
-  the catalog choice from the model you consent to provision. It won't provision
+  compatible model or click **Download** beside the exact registration.
+  Backend Settings distinguishes the catalog choice from the model you
+  consent to provision. It won't provision
   a substitute for a missing pin. Recheck expired choices before saving.
   Setup checks ID, recipe, checkpoint, named artifacts and origin again
   after discovery, even when a different fallback can run. Downloading a

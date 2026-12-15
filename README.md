@@ -135,28 +135,41 @@ weights and edge metadata are not included. For recovery, use the
 
 ### Choose a chat model
 
-Open **File → Backend Settings…** or click the Assistant’s model name for
-model choices, service status and downloads. Pick a base model once for chat,
-standard embeddings, HQ embeddings or reranking. The choice follows you
-between power profiles and GPU runtimes. Enablement stays separate. **Auto**
-removes the shared preference, not imported exact pins. Review and release
-those constraints separately; **Advanced: exact registrations and devices**
-is for deliberate per-mode overrides. A missing saved model stays selected
-even offline. Keyword search and graph editing need no model.
+1. Open **File → Backend Settings…**. Check up to six chat models for the
+   **Assistant lineup**. Use **Up**, **Down** or **Remove**, then **Save**.
+2. Click the model name in the Assistant and choose a ready favorite or
+   **Auto**. This saves the chat default without downloading anything. With
+   an empty lineup, the button opens Backend Settings instead.
+3. If a choice is disabled, read the reason beside it. Wait for active turns,
+   queued sends and profile changes to finish. Save or discard pending Backend
+   Settings edits. Use **Manage models…** to check downloads, engines, device
+   restrictions or a remote selection.
+
+Checking or removing a favorite never changes the default. In Backend Settings,
+**Set default** pins a model even outside the lineup. **Use Auto** clears the
+shared default, not legacy exact pins. Review those separately under
+**Advanced: execution details and overrides**.
+
+Choose one model each for standard embeddings, HQ embeddings and reranking.
+Shared choices follow you across power profiles and GPU runtimes. Enablement
+is separate. New profiles use automatic placement for standard embeddings and
+reranking. Existing CPU or GPU settings stay explicit, even if they were once
+the default.
 
 - **Performance** prefers compatible GPU, then NPU, then CPU. Auto may
   recommend a smaller model to fit GPU memory. A pinned model stays pinned.
 - **Power saver** prioritizes battery life. If no suitable NPU qualifies,
   Auto uses CPU even with an available GPU. An explicit GPU override can
   increase power consumption. Gufo requires both a compatible GPU and XDNA.
-- **Vendor / Vulkan** changes GPU policy, not the model. Compare **Predicted**
-  with **This session** before saving. A prediction is not a load guarantee.
+- **GPU preference (if used)** lets you choose **Vendor** or **Vulkan**
+  without changing the model. Compare **Preview** with **Session** before
+  saving. A preview does not guarantee that the model will load.
 
 **Save** writes both profiles and applies the one in view after current work
 finishes. **Discard** restores both and the saved mode. Editing and **Refresh**
-do not install anything. Hover over an artifact's download arrow to review
-its registration, engine and checkpoint. Downloading caches that artifact
-without changing your choice. Managed startup, Save and subsequent use can
+do not install anything. Use **Download** beside the exact registration to cache
+its files without selecting, saving or activating it. **Downloaded** does not
+mean runnable. Managed startup, Save and subsequent use can
 acquire configured models; external management requires explicit confirmation.
 
 In **Backend Settings**, choose **Activity** separately for Performance and
@@ -181,24 +194,19 @@ hardware settings or permission to use remote chat.
   engine explicitly, or change Auto chat. This is not a global offline mode:
   explicit choices and other jobs such as indexing may still need downloads.
   Auto preview predicts a route, not whether a model is loaded or serving.
-- **Auto lineup** saves up to six shared local favorites. Use **Add to lineup**
-  beside a model, then **Up**, **Down** or **Remove**. Save to apply. For unpinned Auto, the first runnable favorite on
-  each device precedes its usual model order. Device priority still wins:
-  a CPU favorite cannot displace a preferred GPU route. Unavailable entries
-  stay saved for later refreshes and never request an install or pull.
-  Recommended may still acquire its usual target. Explicit choices, remote
-  chat and the existing model preference lists are unchanged.
+- For unpinned **Auto**, the first runnable favorite on each device precedes
+  its usual model order. Device priority still wins: a CPU favorite cannot
+  displace a preferred GPU route. Unavailable entries stay saved and never
+  request an install or pull. Recommended may still acquire its usual target.
 - **Background indexing** defaults to **Throughput** (up to 32 texts per
   request). **Balanced** uses up to 16 and **Responsive** up to 8. Smaller
   batches give chat more chances to take over between requests. This applies
   to standard and HQ indexing, not searches. It does not guarantee a shorter wait.
 
-Use a row’s download arrow to cache the model without selecting,
-saving or activating it. A check means downloaded, not necessarily runnable.
 **Recheck** refreshes service inventory and jobs. Install missing engines
 inline under **Engines**. External changes require confirmation.
-Under **Show expert settings**, choose Vendor or Vulkan, device limits and
-other advanced constraints. The separate **Settings** tab manages appearance,
+Use **Show expert settings** for the managed model limit and per-device
+sampling controls. The separate **Settings** tab manages appearance,
 paths, search results and Assistant behavior. Each tab saves its own edits.
 
 **Save** switches ordinary profiles after the current Assistant turn and
