@@ -56,10 +56,13 @@ mod backend_file;
 #[path = "config/logical.rs"]
 mod logical;
 use crate::lemonade::catalog::LogicalModelId;
-pub use logical::LogicalModels;
+pub use logical::{LegacyModelSlot, LogicalModels};
 #[cfg(test)]
 #[path = "config/backend_tests.rs"]
 mod backend_tests;
+#[cfg(test)]
+#[path = "config/logical_tests.rs"]
+mod logical_tests;
 pub use backend::{
     AutoChat, BackendChat, BackendProfile, BackendProfiles, BackendSelections, BackgroundIndexing,
     ChatLineup, ExactSelection, ExecutionTarget, RemoteChat, SearchAdmission, WorkloadPlan,
