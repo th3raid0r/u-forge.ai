@@ -97,7 +97,7 @@ impl ChatPanel {
         self.messages.clear();
         self.current_session_id = None;
         self.history_dropdown_open = false;
-        self.toolbar_menu_open = false;
+        self.toolbar_menu = None;
         self.reset_list_state();
         cx.notify();
     }

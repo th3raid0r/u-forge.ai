@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui::{
-    Context, Entity, FocusHandle, Focusable, Pixels, Point, ScrollHandle, Subscription, prelude::*,
+    Context, Entity, FocusHandle, Focusable, Pixels, ScrollHandle, Subscription, prelude::*,
 };
 use parking_lot::RwLock;
 use u_forge_core::{
@@ -101,13 +101,6 @@ impl EditorSaveResult {
     }
 }
 
-#[derive(Clone)]
-struct TabContextMenuState {
-    position: Point<Pixels>,
-    index: usize,
-    focus: FocusHandle,
-}
-
 // ── Node editor panel ─────────────────────────────────────────────────────────
 
 type EnumField = (
@@ -125,7 +118,7 @@ pub(crate) struct NodeEditorPanel {
     /// Keeps the active tab visible when tabs are opened, selected, or moved.
     tab_bar_scroll: ScrollHandle,
     /// Right-click actions for a Details tab.
-    tab_context_menu: Option<TabContextMenuState>,
+    tab_context_menu: Option<crate::ui::popup::Popup>,
     #[allow(dead_code)]
     selection: Entity<SelectionModel>,
     #[allow(dead_code)]

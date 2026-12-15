@@ -474,5 +474,27 @@ mod tests {
             assert_eq!(message.copy_text_for_context(cx), "Café 🧙");
             assert_eq!(message.text(), "Café 🧙 continued");
         });
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("old".into()));
+        let pos = cx.debug_bounds("message-body").unwrap().center();
+        cx.simulate_mouse_down(pos, gpui::MouseButton::Right, Default::default());
+        cx.simulate_mouse_up(pos, gpui::MouseButton::Right, Default::default());
+        message.update(cx, |message, cx| message.append_text(" again", cx));
+        cx.run_until_parked();
+        crate::ui::click_control(cx, "Copy");
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some("Café 🧙")
+        );
+        cx.update(|window, cx| {
+            assert!(
+                message
+                    .read(cx)
+                    .body
+                    .as_ref()
+                    .unwrap()
+                    .focus_handle(cx)
+                    .is_focused(window)
+            )
+        });
     }
 }

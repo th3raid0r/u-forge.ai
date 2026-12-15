@@ -9,9 +9,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{
-    Anchor, App, ClipboardItem, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
-    ListAlignment, ListState, MouseButton, MouseDownEvent, Pixels, Point, Window, anchored,
-    deferred, div, linear_color_stop, linear_gradient, list, prelude::*, px, relative, rgb, rgba,
+    App, ClipboardItem, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
+    ListAlignment, ListState, MouseButton, MouseDownEvent, Pixels, Point, Window, div,
+    linear_color_stop, linear_gradient, list, prelude::*, px, relative, rgb, rgba,
 };
 use u_forge_agent::{
     AgentParams, AgentRunRequest, GraphAgent, HistoryMessage, select_history_window,
@@ -49,10 +49,8 @@ impl EventEmitter<ToggleAssistantZoomRequested> for ChatPanel {}
 
 // ── ChatPanel ───────────────────────────────────────────────────────────────
 
-struct ContextMenuState {
-    position: Point<Pixels>,
-    text: String,
-}
+use crate::ui::popup::Popup;
+use gpui::component::menu::PopupMenuItem;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 enum ProfileReloadState {
@@ -144,8 +142,8 @@ pub(crate) struct ChatPanel {
     /// Index into `available_models` for the currently selected model.
     selected_model_idx: usize,
 
-    /// Whether the compact Assistant toolbar overflow menu is open.
-    toolbar_menu_open: bool,
+    options_focus: FocusHandle,
+    toolbar_menu: Option<Popup>,
     /// The active chat provider for direct streaming (None until Lemonade is discovered).
     chat_provider: Option<LemonadeChatProvider>,
     cpu_only: bool,
@@ -201,8 +199,7 @@ pub(crate) struct ChatPanel {
     hovered_history_ix: Option<usize>,
     /// CPU time (µs) spent building the element tree in the last render call.
     pub(crate) last_render_us: u64,
-    /// Active right-click context menu (position + text to copy).
-    context_menu: Option<ContextMenuState>,
+    context_menu: Option<Popup>,
 }
 
 /// One resolved Assistant profile, including the sampling settings for its device.
@@ -409,7 +406,8 @@ impl ChatPanel {
             available_models: Vec::new(),
             selected_model_idx: 0,
 
-            toolbar_menu_open: false,
+            options_focus: cx.focus_handle().tab_stop(true),
+            toolbar_menu: None,
             chat_provider: None,
             cpu_only: false,
             cpu_chat: None,
@@ -649,7 +647,7 @@ impl ChatPanel {
             return;
         };
 
-        self.toolbar_menu_open = false;
+        self.toolbar_menu = None;
         self.profile_reload_state = ProfileReloadState::Reloading;
         let tokio_rt = self.tokio_rt.clone();
         cx.notify();
@@ -982,7 +980,7 @@ impl ChatPanel {
         cx: &mut Context<Self>,
     ) {
         self.history_dropdown_open = false;
-        self.toolbar_menu_open = false;
+        self.toolbar_menu = None;
         if let Some(previous) = self.stream_cancellation.take() {
             previous.supersede();
             self.retired_runs.retain(|run| run.peek().is_none());

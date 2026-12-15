@@ -143,13 +143,9 @@ not also fire under a nested button (`delete_click_does_not_also_select_the_row`
 Remaining boundaries under #286, not templates for new widgets:
 - Details document tabs have separate pin and close targets, per-tab right
   click, validation markers and scroll-to-active by index. Keep the strip
-  until the menu migration can preserve those targets with TabBar. Check
+  until TabBar can carry these independent pointer targets and scroll index. Check
   `details_retains_draft_and_selection_across_tabs` and `tab_reordering_preserves_the_active_item`.
-- Menus and dialog shells keep their existing focus, outside press and
-  cancel contracts until their dedicated slices. Check
-  `root_traversal_skips_clipped_docks_and_contains_dialogs` and
-  `pointer_menu_occludes_underlying_mouse_down_dismissal`. Form switches
-  and Assistant model choices stay with forms/pickers; keep Save/Discard
+- Form switches and Assistant model choices remain separate. Keep Save/Discard
   and `model_selector_never_activates_an_unreviewed_profile` intact.
 - Status messages are noninteractive, truncated Label layouts; status actions
   are Buttons. `status_button_dispatches_once_and_transfers_focus_to_the_visible_dock`
@@ -172,7 +168,8 @@ Local exceptions and their removal conditions:
   one can move a pending choice. SelectState 1.0 exposes the list focus
   handle while open and the trigger otherwise. Drop that comparison when
   Select exposes open state or preserves the query and cursor by ID on
-  refresh. Check `relationship_picker_tracks_ids_across_filter_refresh_removal_and_tabs`,
+  refresh. Check `root_traversal_skips_clipped_docks_and_contains_dialogs`,
+  `relationship_picker_tracks_ids_across_filter_refresh_removal_and_tabs`,
   `relationship_picker_receives_filter_and_keyboard_choice` and
   `enum_select_commits_only_confirmed_values`.
 - Base emits PressEnter even on newline. Forward only submit gestures,
@@ -181,7 +178,9 @@ Local exceptions and their removal conditions:
   composition-safe submit event. Test the toggle, both modifier keys, one
   send and no extra LF. Never invert Shift+Enter.
 - Component installs a native menu handler every render. Disable it on the
-  retained state until the menu slice can replace the in-window edit menu.
+  retained state to avoid opening it alongside Component PopupMenu. Remove
+  this override when one upstream menu can handle nested targets and shield
+  outside clicks (`search_edits_compose_and_submit_only_on_enter`).
   Dispatch Base copy/paste to the originating field and suppress the outer menu.
   Test right-click, Escape, focus return and paste.
 
@@ -281,7 +280,19 @@ This applies to any closure that reads from a child entity whose notifications d
 
 ## Modal overlay — centered blocking dialog
 
-Use `deferred()` to float a modal above all sibling panels. The backdrop is a full-screen absolute div; `deferred()` ensures it paints after all siblings.
+For confirmations use Component Root and `WindowExt::open_dialog`. Root owns
+the backdrop, scrolling, Tab trap and Escape. `ConfirmationModal` bridges
+windowless requests to Root on first mount. Close by ID before emitting one
+typed outcome and restore the explicit caller (the opener may be a popup
+that no longer exists). Cancel is first; ignore implicit OK. A custom
+`DialogFooter` supports Save/Discard/Cancel and decline-only review. Keep
+this policy until upstream supports these distinct outcomes without default
+Enter consent. Use immediate close so an old surface cannot outlive its
+request. Check `clear_data_requires_explicit_activation_and_contains_focus`,
+`confirmation_claims_focus_and_escape_restores_the_caller` and Settings
+Save/Discard via actual clicks, not just emitted events.
+
+For the remaining picker and world setup forms, use `deferred()` to float a modal above all sibling panels.
 
 ```rust
 // In Render impl — append after the main content tree
@@ -319,50 +330,24 @@ Dialog structure: fixed-width `div` (~520 px) with a dark title bar row, a body 
 
 ---
 
-## Conditional menu item grey-out (no disabled widget)
+## Command menus
 
-For custom div-based items, build the base element outside an `if/else`, then conditionally attach interactivity.
+Use Component `PopupMenu` and `PopupMenuItem`. Set `action_context` to the
+return/dispatch handle. Use descriptors from `actions.rs` for workspace
+commands, including sections, disabled state, danger and selected state.
+Capture World and Details targets by ID, never resolve the active selection
+when a command fires. Snapshot streamed text at invocation; with no selection
+bubble to the message row. The Assistant history list remains a conversation
+picker, not a command menu.
 
-```rust
-.child({
-    let el = div()
-        .id("import-data-item")
-        .flex().items_center()
-        .h(px(28.0)).px_3().text_sm();
-    if has_schema {
-        el.text_color(rgba(0xcdd6f4ff))
-          .cursor_pointer()
-          .hover(|s| s.bg(rgba(0x45475a88)))
-          .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, window, cx| {
-              this.file_menu_open = false;
-              this.do_import_data_picker(window, cx);
-          }))
-    } else {
-        el.text_color(rgba(0xcdd6f450))   // 50% alpha — visually dimmed
-    }
-    .child("Import Data…")
-})
-```
-
-The disabled branch omits `.cursor_pointer()`, `.hover()`, and `.on_mouse_down()` — the item renders but accepts no clicks. Use `rgba(color, 0x50)` (50% alpha) for the dim text. Applied in `app_view/render.rs` for Import Data (greyed when `!schema_loaded`), Export Data (greyed when `node_count == 0`), Clear Schema (greyed when `!schema_loaded`), Clear Data (greyed when `node_count == 0`).
-
----
-
-## Context menu — deferred+anchored overlay with comprehensive dismissal
-
-Use the custom context menu pattern from `TextFieldView` and `ChatPanel`:
-
-1. Store `context_menu_pos: Option<Point<Pixels>>` in view state.
-2. On right-click (`on_mouse_down(MouseButton::Right, ...)`): set `context_menu_pos = Some(event.position)`, `cx.stop_propagation()`, `cx.notify()`.
-3. Render via `deferred(anchored().position(pos).child(menu_div))` inside the element tree. `deferred()` paints after all siblings so the menu floats above them.
-4. **Dismiss triggers — all four are required:**
-   - `on_mouse_down_out` (capture phase) — clears `context_menu_pos` before the click is processed elsewhere. Prevents stale menus when right-clicking a different field.
-   - Left-click inside the field — clears menu before handling the click.
-   - Focus loss (`on_focus_change` / focus-transition block in `render`) — clears menu.
-   - `Escape` key in `on_key_down` — clears menu, checked before Ctrl shortcuts.
-5. Menu item clicks must call `cx.stop_propagation()` after handling to prevent the click from re-triggering dismiss handlers.
-
-**Empty menu shortcut:** if there would be no visible items (e.g. read-only field with no selection → no Copy, no Paste), return early from the right-click handler WITHOUT calling `cx.stop_propagation()`. This lets outer containers (e.g. the chat row) receive the event and open their own menu.
+`ui::popup` holds the entity and dismissal subscription, anchors it in window
+coordinates and shields the viewport. PopupMenu occludes its rows but an
+outside press otherwise reaches underlying controls. Release on blur too:
+Tab/F6 can transfer focus without a click. Remove this host when upstream
+offers outside-press shielding and focus-loss cleanup for pointer and keyboard
+invocations. Exercise `command_popups_shield_background_and_dispatch_once`,
+`delete_click_does_not_also_select_the_row` and
+`streaming_keeps_read_only_selection_and_copy`.
 
 ---
 

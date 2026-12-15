@@ -1,13 +1,14 @@
 use gpui::component::button::{Button, ButtonVariants};
-use gpui::{
-    App, Context, EventEmitter, FocusHandle, Focusable, Render, Window, deferred, div, prelude::*,
+use gpui::component::{
+    WindowExt,
+    dialog::{Dialog, DialogEntrance, DialogFooter, DialogId},
 };
+use gpui::{Context, EventEmitter, FocusHandle, Render, WeakEntity, Window, prelude::*};
 
-use crate::ui::components::Dialog;
-use crate::ui::theme::UiTheme;
-
+#[derive(Clone)]
 pub(crate) struct ConfirmationAccepted;
 pub(crate) struct ConfirmationAlternative;
+#[derive(Clone)]
 pub(crate) struct ConfirmationCancelled;
 
 /// Modal confirmation with an owned focus scope and an explicit return target.
@@ -23,20 +24,14 @@ pub(crate) struct ConfirmationModal {
     alternative_label: Option<String>,
     destructive: bool,
     cancel_only: bool,
-    focus: FocusHandle,
     return_focus: FocusHandle,
-    focus_pending: bool,
+    pending: bool,
+    dialog: Option<DialogId>,
 }
 
 impl EventEmitter<ConfirmationAccepted> for ConfirmationModal {}
 impl EventEmitter<ConfirmationAlternative> for ConfirmationModal {}
 impl EventEmitter<ConfirmationCancelled> for ConfirmationModal {}
-
-impl Focusable for ConfirmationModal {
-    fn focus_handle(&self, _cx: &App) -> FocusHandle {
-        self.focus.clone()
-    }
-}
 
 impl ConfirmationModal {
     pub(crate) fn new(
@@ -44,7 +39,6 @@ impl ConfirmationModal {
         message: String,
         confirm_label: String,
         return_focus: FocusHandle,
-        cx: &mut Context<Self>,
     ) -> Self {
         Self {
             title,
@@ -54,9 +48,9 @@ impl ConfirmationModal {
             alternative_label: None,
             destructive: true,
             cancel_only: false,
-            focus: cx.focus_handle(),
             return_focus,
-            focus_pending: true,
+            pending: true,
+            dialog: None,
         }
     }
 
@@ -80,112 +74,123 @@ impl ConfirmationModal {
         self
     }
 
-    fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn finish<E: 'static>(&mut self, event: E, window: &mut Window, cx: &mut Context<Self>)
+    where
+        Self: EventEmitter<E>,
+    {
+        let Some(id) = self.dialog.take() else { return };
+        window.close_dialog_by_id(id, cx);
         self.return_focus.focus(window, cx);
-        cx.emit(ConfirmationAccepted);
+        cx.emit(event);
     }
 
-    fn choose_alternative(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.return_focus.focus(window, cx);
-        cx.emit(ConfirmationAlternative);
-    }
-
-    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.return_focus.focus(window, cx);
-        cx.emit(ConfirmationCancelled);
-    }
-}
-
-impl Render for ConfirmationModal {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = *UiTheme::get(cx);
-        if self.focus_pending {
-            self.focus_pending = false;
-            let focus = self.focus.clone();
-            window.defer(cx, move |window, cx| focus.focus(window, cx));
-        }
-
-        let accept = cx.weak_entity();
-        let cancel = cx.weak_entity();
-        let dismiss_cancel = cancel.clone();
-        let mut dialog = Dialog::new(
-            self.title.clone(),
-            div()
-                .id("confirmation-message")
-                .max_h(window.viewport_size().height * 0.55)
-                .overflow_y_scroll()
-                .text_size(theme.typography.label)
-                .text_color(theme.colors.text_muted)
-                .child(self.message.clone()),
-        )
-        .id("confirmation-dialog")
-        .focus_handle(self.focus.clone())
-        .return_focus(self.return_focus.clone())
-        .on_dismiss(move |window, cx| {
-            dismiss_cancel
-                .update(cx, |modal, cx| modal.cancel(window, cx))
-                .ok();
-        });
-
+    fn build(&self, dialog: Dialog, owner: WeakEntity<Self>) -> Dialog {
+        let cancel = owner.clone();
+        let mut footer = DialogFooter::new().child(
+            Button::new("confirmation-cancel")
+                .label(self.cancel_label.clone())
+                .on_click(move |_, window, cx| {
+                    cancel
+                        .update(cx, |this, cx| {
+                            this.finish(ConfirmationCancelled, window, cx)
+                        })
+                        .ok();
+                }),
+        );
         if let Some(label) = self.alternative_label.clone() {
-            let alternative = cx.weak_entity();
-            dialog = dialog.action(
+            let alternative = owner.clone();
+            footer = footer.child(
                 Button::new("confirmation-alternative")
                     .label(label)
                     .danger()
                     .on_click(move |_, window, cx| {
                         alternative
-                            .update(cx, |modal, cx| modal.choose_alternative(window, cx))
+                            .update(cx, |this, cx| {
+                                this.finish(ConfirmationAlternative, window, cx)
+                            })
                             .ok();
                     }),
             );
         }
-
-        dialog = dialog.action(
-            Button::new("confirmation-cancel")
-                .label(self.cancel_label.clone())
-                .on_click(move |_, window, cx| {
-                    cancel.update(cx, |modal, cx| modal.cancel(window, cx)).ok();
-                }),
-        );
         if !self.cancel_only {
-            dialog = dialog.action(
+            let accept = owner.clone();
+            footer = footer.child(
                 Button::new("confirmation-accept")
                     .label(self.confirm_label.clone())
-                    .map(|b| {
+                    .map(|button| {
                         if self.destructive {
-                            b.danger()
+                            button.danger()
                         } else {
-                            b.primary()
+                            button.primary()
                         }
                     })
                     .on_click(move |_, window, cx| {
-                        accept.update(cx, |modal, cx| modal.accept(window, cx)).ok();
+                        accept
+                            .update(cx, |this, cx| this.finish(ConfirmationAccepted, window, cx))
+                            .ok();
                     }),
             );
         }
+        dialog
+            .title(self.title.clone())
+            .child(self.message.clone())
+            .footer(footer)
+            .centered()
+            .entrance(DialogEntrance::None)
+            .close_button(false)
+            // Bare Enter must never authorize a destructive operation. Only
+            // activating an explicit footer button can emit its typed outcome.
+            .on_ok(|_, _, cx| {
+                // Base's dialog Confirm binding otherwise consumes Enter
+                // before the focused Button receives its key-down/up pair.
+                cx.propagate();
+                false
+            })
+            .on_cancel(move |_, window, cx| {
+                owner
+                    .update(cx, |this, cx| {
+                        this.finish(ConfirmationCancelled, window, cx)
+                    })
+                    .ok();
+                false // finish already closed this specific dialog
+            })
+    }
+}
 
-        deferred(
-            div()
-                .id("confirmation-backdrop")
-                .absolute()
-                .size_full()
-                .occlude()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(theme.colors.overlay)
-                .child(dialog),
-        )
+impl Render for ConfirmationModal {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.pending) {
+            let owner = cx.weak_entity();
+            window.defer(cx, move |window, cx| {
+                owner
+                    .update(cx, |this, cx| {
+                        let owner = cx.weak_entity();
+                        this.dialog = Some(window.open_dialog(cx, move |dialog, _, cx| {
+                            if let Some(modal) = owner.upgrade() {
+                                modal.read(cx).build(dialog, owner.clone())
+                            } else {
+                                dialog
+                            }
+                        }));
+                        cx.on_release_in(window, |modal, window, cx| {
+                            if let Some(id) = modal.dialog.take() {
+                                window.close_dialog_by_id(id, cx);
+                            }
+                        })
+                        .detach();
+                    })
+                    .ok();
+            });
+        }
+        gpui::Empty
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use gpui::{AppContext, TestAppContext};
-
-    use super::ConfirmationModal;
+    use super::*;
     use crate::ui::theme::UiTheme;
+    use gpui::{AppContext, TestAppContext};
 
     #[gpui::test]
     fn confirmation_claims_focus_and_escape_restores_the_caller(cx: &mut TestAppContext) {
@@ -197,28 +202,32 @@ mod tests {
                 "Continue?".into(),
                 "Continue".into(),
                 return_focus,
-                cx,
             )
         });
 
+        let mut cancelled = cx.events::<ConfirmationCancelled, _>(&modal);
+        let mut accepted = cx.events::<ConfirmationAccepted, _>(&modal);
         let (_, cx) = cx.add_window_view(|window, cx| {
             modal.read(cx).return_focus.clone().focus(window, cx);
             gpui::base::Root::new(modal.clone(), window, cx)
         });
         cx.update(|window, _app| window.refresh());
         cx.run_until_parked();
-        cx.update(|window, app| assert!(modal.read(app).focus.is_focused(window)));
+        let cancel = cx.update(|window, cx| window.focused(cx).unwrap());
 
         cx.simulate_keystrokes("tab");
         let first = cx.update(|window, cx| window.focused(cx).unwrap());
         cx.simulate_keystrokes("shift-tab");
-        cx.update(|window, cx| {
+        cx.update(|window, _| {
             assert!(!first.is_focused(window));
-            assert!(modal.read(cx).focus.contains_focused(window, cx));
+            assert!(cancel.is_focused(window));
         });
         cx.simulate_keystrokes("tab");
         cx.update(|window, _| assert!(first.is_focused(window)));
         cx.simulate_keystrokes("escape");
+        assert!(cancelled.try_recv().is_ok());
+        assert!(cancelled.try_recv().is_err());
+        assert!(accepted.try_recv().is_err());
         cx.update(|window, app| assert!(modal.read(app).return_focus.is_focused(window)));
     }
 }
