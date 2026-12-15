@@ -203,6 +203,109 @@ fn relationship_picker_receives_filter_and_keyboard_choice(cx: &mut TestAppConte
     });
 }
 
+fn refresh_objects(panel: &Entity<NodeEditorPanel>, cx: &mut VisualTestContext) {
+    panel.update(cx, |p, cx| {
+        *p.snapshot.write() = u_forge_graph_view::build_snapshot(&p.graph).unwrap();
+        cx.notify();
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn relationship_picker_tracks_ids_across_filter_refresh_removal_and_tabs(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let graph = Arc::new(KnowledgeGraph::new(temp.path()).unwrap());
+    graph
+        .get_schema_manager()
+        .save_schema(&pairs::rules(temp.path(), "Bell", "one").unwrap())
+        .unwrap();
+    let add = |kind: &str, name: &str| {
+        graph
+            .add_object(ObjectMetadata::new(kind.into(), name.into()))
+            .unwrap()
+    };
+    let oath = add("Oath", "First");
+    let other = add("Oath", "Second");
+    let a = add("Bell", "Echo");
+    let b = add("Bell", "Echo");
+    let (panel, cx) = open_panel(graph.clone(), oath, cx);
+    const FIELD: &str = "Choose Bell by ID (binds)";
+    click_control(cx, FIELD);
+    cx.simulate_input("Echo");
+    cx.simulate_keystrokes("escape");
+    panel.read_with(cx, |p, _| {
+        assert!(p.tabs[0].edited_edges.is_empty());
+        assert!(!p.has_dirty_tabs());
+    });
+
+    cx.simulate_keystrokes("down");
+    cx.simulate_input("Echo");
+    cx.run_until_parked();
+    let titles = candidates(cx);
+    assert_eq!(titles.len(), 2);
+    let chosen = if titles[1].contains(&a.to_string()) {
+        a
+    } else {
+        b
+    };
+    let removed = if chosen == a { b } else { a };
+    assert_eq!(titles[1], format!("Echo · Bell [{chosen}]"));
+    cx.simulate_keystrokes("down");
+    let mut renamed = graph.get_object(chosen).unwrap().unwrap();
+    renamed.name = "Alpha".into();
+    graph.update_object(renamed).unwrap();
+    refresh_objects(&panel, cx);
+    cx.simulate_keystrokes("enter");
+    panel.read_with(cx, |p, _| {
+        assert_eq!(p.tabs[0].edited_edges.len(), 1);
+        assert_eq!(p.tabs[0].edited_edges[0].to, Some(chosen));
+        assert_eq!(p.tabs[0].edited_edges[0].to_name, "Alpha");
+        assert!(p.tabs[0].dirty);
+    });
+
+    click_control(cx, "Relationships");
+    click_control(cx, "Relationship 1 target");
+    cx.simulate_input(&removed.to_string());
+    cx.run_until_parked();
+    assert_eq!(candidates(cx), [format!("Echo · Bell [{removed}]")]);
+    graph.delete_object(removed).unwrap();
+    add("Bell", "Echo");
+    refresh_objects(&panel, cx);
+    click_control(cx, &format!("Echo · Bell [{removed}]"));
+    panel.read_with(cx, |p, _| {
+        assert_eq!(p.tabs[0].edited_edges[0].to, Some(chosen))
+    });
+
+    click_control(cx, "Relationship 1 target");
+    assert!(
+        candidates(cx)
+            .iter()
+            .all(|title| !title.contains(&removed.to_string()))
+    );
+    cx.simulate_input("Echo");
+    panel.update(cx, |p, cx| {
+        p.open_or_focus_tab(other, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(candidates(cx).is_empty());
+    cx.simulate_keystrokes("enter");
+    panel.update(cx, |p, cx| {
+        assert_eq!(p.active_tab, Some(1));
+        assert!(!p.tabs[1].dirty);
+        assert!(p.tabs[1].edited_edges.is_empty());
+        assert_eq!(p.tabs[0].edited_edges[0].to, Some(chosen));
+        p.activate_tab(0, cx);
+    });
+    cx.run_until_parked();
+    click_control(cx, "Relationship 1 target");
+    click_control(cx, &format!("Alpha · Bell [{chosen}]"));
+    panel.update(cx, |p, cx| {
+        assert_eq!(p.save_active_tab(cx).saved_ids, [oath])
+    });
+    assert_eq!(graph.get_relationships(oath).unwrap()[0].to, chosen);
+}
+
 #[gpui::test]
 fn defer_resolution_after_removing_confirmed_target(cx: &mut TestAppContext) {
     let temp = TempDir::new().unwrap();
@@ -294,6 +397,39 @@ fn enum_select_commits_only_confirmed_values(cx: &mut TestAppContext) {
     click_control(cx, "status");
     click_control(cx, "draft");
     panel.read_with(cx, |p, _| assert!(!p.has_dirty_tabs()));
+}
+
+#[gpui::test]
+fn enum_selection_belongs_to_the_visible_draft(cx: &mut TestAppContext) {
+    let (_temp, panel, cx) = open_bound_service(cx);
+    click_control(cx, "status");
+    cx.simulate_keystrokes("down");
+    let draft = ObjectMetadata::new("Service".into(), "Second".into())
+        .with_schema("archive".into())
+        .with_json_property("status".into(), json!("draft"));
+    let draft_id = draft.id;
+    panel.update(cx, |p, cx| {
+        p.tabs[0].pinned = true;
+        p.open_new_draft(draft, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(candidates(cx).is_empty());
+    click_control(cx, "status");
+    click_control(cx, "final");
+    panel.update(cx, |p, cx| {
+        assert!(!p.tabs[0].dirty);
+        assert_eq!(p.tabs[0].edited_values["status"], json!("draft"));
+        assert_eq!(p.tabs[1].node_id, draft_id);
+        assert!(p.tabs[1].dirty);
+        assert_eq!(p.tabs[1].edited_values["status"], json!("final"));
+        assert!(p.graph.get_object(draft_id).unwrap().is_none());
+        assert_eq!(p.save_active_tab(cx).saved_ids, [draft_id]);
+        assert_eq!(
+            p.graph.get_object(draft_id).unwrap().unwrap().properties["status"],
+            json!("final")
+        );
+    });
 }
 
 fn open_bound_service(

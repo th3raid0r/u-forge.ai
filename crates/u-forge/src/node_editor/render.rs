@@ -489,6 +489,7 @@ impl Render for NodeEditorPanel {
                             )
                             .into_any_element()
                     }
+                    PropertyType::Enum(_) if active_subtab != SubTab::Properties => continue,
                     PropertyType::Enum(values) => {
                         use gpui::component::select::{Select, SelectEvent, SelectState};
                         let key = spec.key.clone();
@@ -526,9 +527,7 @@ impl Render for NodeEditorPanel {
                             } else {
                                 current.to_string()
                             });
-                        if active_subtab == SubTab::Properties {
-                            self.enum_fields.insert(key, (state, sub));
-                        }
+                        self.enum_fields.insert(key, (state, sub));
                         select.into_any_element()
                     }
                     PropertyType::Array(_) => {
@@ -901,27 +900,26 @@ impl NodeEditorPanel {
         );
 
         // ── Edge rows ─────────────────────────────────────────────────────
+        let snapshot = self.snapshot.read();
+        if has_edges {
+            self.object_fields.refresh(&snapshot);
+        }
         for ei in 0..edge_count {
             let tab = &self.tabs[active_idx];
             let edge = &tab.edited_edges[ei];
 
-            let snapshot = self.snapshot.read();
             if let Some(inverse) = tab.inverse_field(edge, &snapshot) {
                 section = section.child(div().h(theme.metrics.control_height).child(inverse));
                 continue;
             }
-            let to_btn = div()
-                .flex_1()
-                .min_w_0()
-                .child(super::relationships::ObjectField::select(
-                    &mut self.object_fields,
-                    super::relationships::Target::Edge(ei),
-                    Some(ei),
-                    tab,
-                    &snapshot,
-                    window,
-                    cx,
-                ));
+            let to_btn = div().flex_1().min_w_0().child(self.object_fields.select(
+                super::relationships::Target::Edge(ei),
+                Some(ei),
+                tab,
+                &snapshot,
+                window,
+                cx,
+            ));
 
             // Edge type text field
             let type_field = {

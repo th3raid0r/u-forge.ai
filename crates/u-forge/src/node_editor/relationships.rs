@@ -18,6 +18,7 @@ pub(super) enum Target {
 #[derive(Clone)]
 struct Candidate {
     id: ObjectId,
+    kind: SharedString,
     title: SharedString,
 }
 
@@ -32,15 +33,20 @@ impl SelectItem for Candidate {
 }
 
 type Objects = SearchableVec<Candidate>;
-pub(super) type ObjectFields = HashMap<Target, ObjectField>;
+#[derive(Default)]
+pub(super) struct ObjectFields {
+    fields: HashMap<Target, ObjectField>,
+    // Compare once in snapshot order; sort and format only on change.
+    source: Vec<(ObjectId, String, String)>,
+    choices: Vec<Candidate>,
+}
 
-pub(super) struct ObjectField {
+struct ObjectField {
     state: Entity<SelectState<Objects>>,
     trigger: FocusHandle,
     row: Option<usize>,
     required: Option<String>,
-    // Snapshot order, independent of the sorted/filtered list.
-    catalog: Vec<(ObjectId, String, String)>,
+    stale: bool,
     _events: [Subscription; 2],
 }
 
@@ -58,9 +64,42 @@ impl Target {
     }
 }
 
-impl ObjectField {
+impl ObjectFields {
+    pub(super) fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    pub(super) fn refresh(&mut self, snap: &GraphSnapshot) {
+        if snap
+            .nodes
+            .iter()
+            .map(|n| (n.id, &n.name, &n.object_type))
+            .eq(self.source.iter().map(|(id, name, kind)| (*id, name, kind)))
+        {
+            return;
+        }
+        self.source = snap
+            .nodes
+            .iter()
+            .map(|n| (n.id, n.name.clone(), n.object_type.clone()))
+            .collect();
+        let mut sorted = snap.nodes.iter().collect::<Vec<_>>();
+        sorted.sort_by_cached_key(|n| (n.name.to_lowercase(), n.id.to_string()));
+        self.choices = sorted
+            .into_iter()
+            .map(|n| Candidate {
+                id: n.id,
+                kind: n.object_type.clone().into(),
+                title: format!("{} · {} [{}]", n.name, n.object_type, n.id).into(),
+            })
+            .collect();
+        for field in self.fields.values_mut() {
+            field.stale = true;
+        }
+    }
+
     pub(super) fn select(
-        fields: &mut ObjectFields,
+        &mut self,
         target: Target,
         row: Option<usize>,
         tab: &super::EditorTab,
@@ -75,14 +114,14 @@ impl ObjectField {
             }
             Target::Edge(i) => format!("Relationship {} target", i + 1),
         };
-        let field = fields.entry(target.clone()).or_insert_with(|| {
+        let field = self.fields.entry(target.clone()).or_insert_with(|| {
             let state = cx.new(|cx| {
                 SelectState::new(Objects::new(Vec::new()), None, window, cx).searchable(true)
             });
             let trigger = state.focus_handle(cx);
             let confirm = cx.subscribe(&state, move |panel, source, event, cx| {
                 if let SelectEvent::Confirm(Some(id)) = event
-                    && let Some(field) = panel.object_fields.get(&target)
+                    && let Some(field) = panel.object_fields.fields.get(&target)
                     && field.state == source
                 {
                     panel.confirm_target(&target, field.row, *id, cx);
@@ -90,46 +129,33 @@ impl ObjectField {
                 cx.notify();
             });
             let dismiss = cx.subscribe(&state, |_, _, _: &DismissEvent, cx| cx.notify());
-            Self {
+            ObjectField {
                 state,
                 trigger,
                 row,
                 required: None,
-                catalog: Vec::new(),
+                stale: true,
                 _events: [confirm, dismiss],
             }
         });
         field.row = row;
         let edge = row.and_then(|i| tab.edited_edges.get(i));
-        let selected = edge.and_then(|e| e.to);
+        let selected = edge.and_then(|e| e.to).filter(|id| {
+            snap.id_to_idx
+                .get(id)
+                .is_some_and(|i| required.is_none_or(|kind| snap.nodes[*i].object_type == kind))
+        });
         // Select exposes the list's focus handle while open. Keep that menu's
         // ordering stable through refresh, then reconcile on dismissal.
         if field.trigger == field.state.focus_handle(cx) {
-            let nodes = snap
-                .nodes
-                .iter()
-                .filter(|n| required.is_none_or(|kind| n.object_type == kind));
-            if field.required.as_deref() != required
-                || !nodes
-                    .clone()
-                    .map(|n| (n.id, &n.name, &n.object_type))
-                    .eq(field
-                        .catalog
-                        .iter()
-                        .map(|(id, name, kind)| (*id, name, kind)))
-            {
+            if field.stale || field.required.as_deref() != required {
+                field.stale = false;
                 field.required = required.map(str::to_owned);
-                field.catalog = nodes
-                    .map(|n| (n.id, n.name.clone(), n.object_type.clone()))
-                    .collect();
-                let mut sorted = field.catalog.iter().collect::<Vec<_>>();
-                sorted.sort_by_cached_key(|(id, name, _)| (name.to_lowercase(), id.to_string()));
-                let items = sorted
-                    .into_iter()
-                    .map(|(id, name, kind)| Candidate {
-                        id: *id,
-                        title: format!("{name} · {kind} [{id}]").into(),
-                    })
+                let items = self
+                    .choices
+                    .iter()
+                    .filter(|item| required.is_none_or(|kind| item.kind == kind))
+                    .cloned()
                     .collect::<Vec<_>>();
                 field
                     .state
@@ -142,10 +168,9 @@ impl ObjectField {
                 });
             }
         }
-        let placeholder = match selected {
-            Some(id) => format!("{} [{id}]", edge.unwrap().to_name),
-            None => label.clone(),
-        };
+        let placeholder = edge
+            .and_then(|e| e.to.map(|id| format!("{} [{id}]", e.to_name)))
+            .unwrap_or_else(|| label.clone());
         Select::new(&field.state)
             .accessibility_label(label)
             .placeholder(placeholder)
@@ -242,9 +267,13 @@ impl NodeEditorPanel {
         let snap = self.snapshot.read();
         let lookup = |id: &ObjectId| snap.id_to_idx.get(id).map(|i| &snap.nodes[*i]);
         let mut rows = Vec::new();
-        for (label, field) in
-            ontology.id_fields(&tab.object_type, tab.baseline.node.schema_name.as_deref())
-        {
+        let mut fields = ontology
+            .id_fields(&tab.object_type, tab.baseline.node.schema_name.as_deref())
+            .peekable();
+        if fields.peek().is_some() {
+            self.object_fields.refresh(&snap);
+        }
+        for (label, field) in fields {
             let edges = tab
                 .edited_edges
                 .iter()
@@ -282,8 +311,7 @@ impl NodeEditorPanel {
             {
                 row = row.child(format!("Original evidence: {archive}"));
             }
-            row = row.child(ObjectField::select(
-                &mut self.object_fields,
+            row = row.child(self.object_fields.select(
                 Target::Field(label.to_owned()),
                 existing,
                 tab,
