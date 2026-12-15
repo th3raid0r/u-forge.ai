@@ -678,7 +678,14 @@ fn root_traversal_skips_clipped_docks_and_contains_dialogs(cx: &mut TestAppConte
     });
     cx.run_until_parked();
     let scope = view.read_with(cx, |app, cx| {
-        app.world_setup.as_ref().unwrap().focus_handle(cx)
+        app.world_setup
+            .as_ref()
+            .unwrap()
+            .read(cx)
+            .dialog
+            .scope
+            .clone()
+            .unwrap()
     });
     let field = focused(cx);
     for key in ["tab", "shift-tab"] {
@@ -695,6 +702,25 @@ fn root_traversal_skips_clipped_docks_and_contains_dialogs(cx: &mut TestAppConte
     cx.simulate_keystrokes("escape");
     assert!(view.read_with(cx, |app, _| app.world_setup.is_none()));
     assert_eq!(focused(cx), caller);
+
+    // Successful creation drops the owner without an Escape or Close event.
+    view.update(cx, |app, cx| app.open_world_setup(cx));
+    cx.run_until_parked();
+    assert_ne!(focused(cx), caller);
+    view.update(cx, |app, cx| {
+        app.world_setup = None;
+        app._world_setup_subs.clear();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(focused(cx), caller);
+    cx.update(|window, _| {
+        assert!(
+            !gpui::base::test_support::snapshots(window)
+                .iter()
+                .any(|el| el.role() == Some(gpui::Role::Dialog))
+        );
+    });
 }
 
 #[gpui::test]
