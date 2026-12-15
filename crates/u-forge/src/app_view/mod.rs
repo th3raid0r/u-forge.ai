@@ -2137,14 +2137,6 @@ impl AppView {
             cx.notify();
         });
 
-        // Focus the text field so the user can start typing immediately.
-        modal
-            .read(cx)
-            .path_field
-            .read(cx)
-            .focus_handle(cx)
-            .focus(window, cx);
-
         self.path_picker = Some((kind, modal));
         self._path_picker_subs = vec![confirm_sub, cancel_sub, previous_sub];
         cx.notify();

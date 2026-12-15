@@ -651,7 +651,7 @@ fn root_traversal_skips_clipped_docks_and_contains_dialogs(cx: &mut TestAppConte
     let (scope, input) = view.read_with(cx, |app, cx| {
         let picker = &app.path_picker.as_ref().unwrap().1;
         (
-            picker.focus_handle(cx),
+            picker.read(cx).dialog.scope.clone().unwrap(),
             picker.read(cx).path_field.focus_handle(cx),
         )
     });
