@@ -14,6 +14,47 @@ fn load(source: &str) -> (tempfile::TempDir, PathBuf, AppConfig) {
 }
 
 #[test]
+fn only_new_profiles_get_automatic_retrieval_placement() {
+    use LlamaCppDevice::{Auto, Cpu, Disabled, Gpu};
+    let factory = include_str!("../../../../defaults/config/u-forge.toml");
+    for (source, standard, rerank) in [
+        (factory.to_string(), Auto, Auto),
+        (
+            factory
+                .replace("llamacpp_device = \"auto\"", "llamacpp_device = \"cpu\"")
+                .replace("npu_enabled = true", "npu_enabled = false"),
+            Cpu,
+            Cpu,
+        ),
+        (
+            "[embedding.standard]\nllamacpp_device='gpu'\n[reranking]\nllamacpp_device='disabled'"
+                .into(),
+            Gpu,
+            Disabled,
+        ),
+    ] {
+        let (_dir, path, mut app) = load(&source);
+        app.initialize_hardware_profile(&Default::default());
+        let mut pair = app.backend_profiles();
+        assert_eq!(
+            pair.performance.embedding.standard.llamacpp_device,
+            standard
+        );
+        assert_eq!(pair.performance.reranking.llamacpp_device, rerank);
+        assert_eq!(pair.power_saver.embedding.standard.llamacpp_device, Auto);
+        assert_eq!(pair.power_saver.reranking.llamacpp_device, Auto);
+        for mode in [PowerSaver, Performance] {
+            pair.active = mode;
+            AppConfig::load(&path)
+                .unwrap()
+                .persist_backend_profiles(&pair)
+                .unwrap();
+            assert_eq!(AppConfig::load(&path).unwrap().backend_profiles(), pair);
+        }
+    }
+}
+
+#[test]
 fn shared_models_round_trip_offline_without_becoming_device_pins() {
     let (_dir, path, app) = load("");
     let mut draft = app.backend_profiles();

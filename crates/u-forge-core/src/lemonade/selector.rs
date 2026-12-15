@@ -479,7 +479,8 @@ impl<'a> ModelSelector<'a> {
     fn resolve_llamacpp_device(&self, device: LlamaCppDevice) -> Option<Option<String>> {
         match device {
             LlamaCppDevice::Disabled => None,
-            LlamaCppDevice::Cpu => Some(Some("cpu".to_string())),
+            // Mode-less legacy callers cannot authorize GPU use for Auto.
+            LlamaCppDevice::Auto | LlamaCppDevice::Cpu => Some(Some("cpu".to_string())),
             LlamaCppDevice::Gpu => Some(self.resolve_llamacpp_backend("llamacpp")),
         }
     }

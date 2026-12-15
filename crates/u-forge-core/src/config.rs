@@ -356,6 +356,8 @@ impl Default for LemonadeConfig {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum LlamaCppDevice {
+    /// Application policy only. Never sent as a Lemonade backend.
+    Auto,
     Disabled,
     #[default]
     Cpu,
@@ -1445,19 +1447,13 @@ impl AppConfig {
                     && candidate.lifecycle_state().is_setup_candidate()
             })
         };
-        let npu = catalog.backends.iter().any(|candidate| {
-            candidate.recipe == "flm"
-                && candidate.lifecycle_state().is_setup_candidate()
-                && (candidate.backend == "npu"
-                    || candidate.devices.iter().any(|device| device == "amd_npu"))
-        });
         let vendor_gpu = reported_vendor_gpu_backend(catalog).is_some();
         let vulkan_gpu = usable("llamacpp", "vulkan");
         let gpu = vendor_gpu || vulkan_gpu;
 
         self.embedding.standard = EmbeddingLaneConfig {
-            npu_enabled: npu,
-            llamacpp_device: LlamaCppDevice::Cpu,
+            npu_enabled: true,
+            llamacpp_device: LlamaCppDevice::Auto,
         };
         self.embedding.high_quality = EmbeddingLaneConfig {
             npu_enabled: false,
@@ -1469,7 +1465,7 @@ impl AppConfig {
         };
         self.embedding.high_quality_embedding = gpu;
         if self.reranking.llamacpp_device != LlamaCppDevice::Disabled {
-            self.reranking.llamacpp_device = LlamaCppDevice::Cpu;
+            self.reranking.llamacpp_device = LlamaCppDevice::Auto;
         }
         self.models.default_gpu_runtime = if vendor_gpu {
             GpuRuntimePreference::Vendor
@@ -2779,14 +2775,14 @@ cpu_enabled = false
         assert!(config.embedding.standard.npu_enabled);
         assert_eq!(
             config.embedding.standard.llamacpp_device,
-            LlamaCppDevice::Cpu
+            LlamaCppDevice::Auto
         );
         assert_eq!(
             config.embedding.high_quality.llamacpp_device,
             LlamaCppDevice::Gpu
         );
         assert!(config.embedding.high_quality_embedding);
-        assert_eq!(config.reranking.llamacpp_device, LlamaCppDevice::Cpu);
+        assert_eq!(config.reranking.llamacpp_device, LlamaCppDevice::Auto);
         assert_eq!(
             config.models.default_gpu_runtime,
             GpuRuntimePreference::Vendor
@@ -2809,7 +2805,7 @@ cpu_enabled = false
             GpuRuntimePreference::Vulkan
         );
         assert_eq!(config.chat.preferred_device, ChatDevice::Auto);
-        assert!(!config.embedding.standard.npu_enabled);
+        assert!(config.embedding.standard.npu_enabled);
     }
 
     #[test]

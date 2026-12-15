@@ -340,6 +340,29 @@ impl SetupRoles {
         }
     }
 
+    /// Manual setup and its preview should request only the preferred
+    /// standard implementation, not every recipe Auto could run.
+    pub(crate) fn default_components(
+        self,
+        config: &AppConfig,
+        catalog: &LemonadeServerCatalog,
+        hq: bool,
+    ) -> Vec<SetupComponent> {
+        let mut components: Vec<_> = initial_setup_components()
+            .into_iter()
+            .filter(|c| self.includes_default(config, c.role, hq))
+            .collect();
+        if config.embedding.standard.llamacpp_device == LlamaCppDevice::Auto {
+            let npu = prefer_npu(&components, config, catalog);
+            components.retain(|c| match c.role {
+                SetupRole::NpuEmbedding => npu,
+                SetupRole::StandardEmbedding => !npu,
+                _ => true,
+            });
+        }
+        components
+    }
+
     // Manual Setup installs the bootstrap components only for Auto lanes.
     // Exact retrieval choices have independent row actions and managed
     // acquisition; installing an unrelated default is never a substitute.
@@ -383,6 +406,23 @@ pub(crate) enum ComponentBackend {
 
 /// Use the same exact backend for the row and the management recheck.
 /// A downloaded GGUF can be present without its requested runtime.
+pub(crate) fn prefer_npu(
+    components: &[SetupComponent],
+    config: &AppConfig,
+    catalog: &LemonadeServerCatalog,
+) -> bool {
+    let selected = |role| {
+        components.iter().find(|c| c.role == role).and_then(|c| {
+            match component_backend(c, config, catalog) {
+                ComponentBackend::Selected(choice) => Some(choice),
+                _ => None,
+            }
+        })
+    };
+    selected(SetupRole::NpuEmbedding).is_some()
+        && selected(SetupRole::StandardEmbedding).is_none_or(|b| b.backend == "cpu")
+}
+
 pub(crate) fn component_backend(
     component: &SetupComponent,
     config: &AppConfig,
@@ -395,7 +435,36 @@ pub(crate) fn component_backend(
         SetupRole::NpuEmbedding => None,
         SetupRole::Chat => unreachable!("chat uses the profile resolver"),
     };
+    let registration = catalog
+        .models
+        .iter()
+        .find(|m| component.matches_model_id(&m.id));
+    if device == Some(LlamaCppDevice::Auto) && component.role != SetupRole::HighQualityEmbedding
+        || component.role == SetupRole::NpuEmbedding
+            && config.embedding.standard.llamacpp_device == LlamaCppDevice::Auto
+    {
+        use u_forge_core::lemonade::{Capability, selector::retrieval::automatic_backend};
+        let capability = if component.is_embedding() {
+            Capability::Embedding
+        } else {
+            Capability::Reranking
+        };
+        if let Some(row) = registration {
+            return match automatic_backend(catalog, config, capability, row) {
+                Some(choice) => ComponentBackend::Selected(choice),
+                None => ComponentBackend::Unavailable("No eligible retrieval backend".into()),
+            };
+        }
+        // Only the standard CPU component has a known bootstrap payload.
+        if component.role != SetupRole::StandardEmbedding {
+            return ComponentBackend::Unavailable("No eligible registration".into());
+        }
+    }
     let (recipe, preference) = match device {
+        Some(LlamaCppDevice::Auto) if component.role == SetupRole::HighQualityEmbedding => {
+            ("llamacpp", config.models.gpu_backend_preference(catalog))
+        }
+        Some(LlamaCppDevice::Auto) => ("llamacpp", vec!["cpu".into()]),
         Some(LlamaCppDevice::Gpu) => ("llamacpp", config.models.gpu_backend_preference(catalog)),
         Some(LlamaCppDevice::Cpu) => ("llamacpp", vec!["cpu".into()]),
         Some(LlamaCppDevice::Disabled) => {
@@ -403,10 +472,6 @@ pub(crate) fn component_backend(
         }
         None => ("flm", vec!["npu".into()]),
     };
-    let registration = catalog
-        .models
-        .iter()
-        .find(|m| component.matches_model_id(&m.id));
     // GPU reranking is optional. Without a registration there is no
     // catalog evidence for installing a GPU runtime on its behalf.
     let gpu_reranker =
@@ -1178,9 +1243,9 @@ fn component_rows(
     roles: SetupRoles,
     high_quality_embedding: bool,
 ) -> Vec<ComponentRow> {
-    let mut rows: Vec<_> = initial_setup_components()
+    let mut rows: Vec<_> = roles
+        .default_components(config, catalog, high_quality_embedding)
         .into_iter()
-        .filter(|component| roles.includes_default(config, component.role, high_quality_embedding))
         .map(|component| {
             let state = component_state(catalog, &component);
             let backend = component_backend(&component, config, catalog);

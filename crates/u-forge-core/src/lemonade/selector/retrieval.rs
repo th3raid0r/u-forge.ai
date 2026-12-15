@@ -2,7 +2,9 @@
 //! it cannot establish embedding identity or reserve runtime capacity.
 
 mod targets;
-pub use targets::{configured_backend, configured_registration, selection_targets};
+pub use targets::{
+    automatic_backend, configured_backend, configured_registration, selection_targets,
+};
 
 use super::{LlamaCppDevice, ModelSelector, QualityTier, SelectedModel, is_gpu_backend};
 use crate::{
@@ -229,9 +231,33 @@ impl RetrievalPlan {
 /// Permission to provision or consider a target, not evidence of a download,
 /// a confirmed device, or a serving provider.
 pub struct EmbeddingEligibility {
-    pub llamacpp: Result<RouteClass, Skip>,
+    pub llamacpp: Result<&'static [RouteClass], Skip>,
     pub npu: bool,
     owned_cpu: bool,
+}
+
+impl EmbeddingEligibility {
+    fn classes(&self, recipe: &str) -> &'static [RouteClass] {
+        match recipe {
+            "flm" if self.npu => &[RouteClass::Npu],
+            "llamacpp" => self.llamacpp.unwrap_or_default(),
+            _ => &[],
+        }
+    }
+}
+
+fn ordinary_classes(
+    device: LlamaCppDevice,
+    mode: ManualRoutingPreference,
+) -> &'static [RouteClass] {
+    use RouteClass::{Cpu, Gpu};
+    match device {
+        LlamaCppDevice::Disabled => &[],
+        LlamaCppDevice::Cpu => &[Cpu],
+        LlamaCppDevice::Gpu => &[Gpu],
+        LlamaCppDevice::Auto if mode.defers_gpu() => &[Cpu],
+        LlamaCppDevice::Auto => &[Gpu, Cpu],
+    }
 }
 
 pub fn embedding_eligibility(
@@ -274,18 +300,19 @@ fn eligible_devices(
         (LlamaCppDevice::Disabled, _) | (_, Some(ExecutionTarget::Npu)) => LlamaCppDevice::Disabled,
         (_, Some(ExecutionTarget::Cpu)) => LlamaCppDevice::Cpu,
         (_, Some(ExecutionTarget::Gpu)) => LlamaCppDevice::Gpu,
+        // HQ remains GPU-only by default; CPU HQ requires explicit configuration.
+        (LlamaCppDevice::Auto, None) if !standard => LlamaCppDevice::Gpu,
         (device, None) => device,
     };
     let owned_cpu = cfg!(target_os = "linux")
         && ownership == Some(LemonadeOwnership::Embedded)
-        && device == LlamaCppDevice::Cpu;
+        && matches!(device, LlamaCppDevice::Auto | LlamaCppDevice::Cpu);
     let llamacpp = match device {
         LlamaCppDevice::Disabled => Err(Skip::Disabled),
         LlamaCppDevice::Gpu if mode.defers_gpu() && exact.is_none() => Err(Skip::DeferredGpu),
         _ if ownership.is_none() => Err(Skip::NoAttestation),
         LlamaCppDevice::Cpu if !standard && !owned_cpu => Err(Skip::NoAttestation),
-        LlamaCppDevice::Cpu => Ok(RouteClass::Cpu),
-        LlamaCppDevice::Gpu => Ok(RouteClass::Gpu),
+        _ => Ok(ordinary_classes(device, mode)),
     };
     EmbeddingEligibility {
         llamacpp,
@@ -392,35 +419,29 @@ impl ModelSelector<'_> {
                 .collect()
         };
         for model in models {
-            let class = if model.recipe == "flm" && eligible.npu {
-                RouteClass::Npu
-            } else if model.recipe == "llamacpp"
-                && let Ok(class) = eligible.llamacpp
-            {
-                class
-            } else {
-                continue;
-            };
-            let Some(model) = self.ready_retrieval(model, Capability::Embedding, class, logical)
-            else {
-                continue;
-            };
-            if let Some(expected) = model.registered_space() {
-                if stored.as_ref().is_some_and(|space| {
-                    space != &expected
-                        && !(target == EmbeddingTarget::Standard && space.legacy_cpu_gemma())
-                }) {
+            for &class in eligible.classes(&model.recipe) {
+                let Some(model) =
+                    self.ready_retrieval(model.clone(), Capability::Embedding, class, logical)
+                else {
+                    continue;
+                };
+                if let Some(expected) = model.registered_space() {
+                    if stored.as_ref().is_some_and(|space| {
+                        space != &expected
+                            && !(target == EmbeddingTarget::Standard && space.legacy_cpu_gemma())
+                    }) {
+                        continue;
+                    }
+                } else if !eligible.owned_cpu
+                    || class != RouteClass::Cpu
+                    || stored
+                        .as_ref()
+                        .is_some_and(|space| space.model != model.model_id)
+                {
                     continue;
                 }
-            } else if !eligible.owned_cpu
-                || class != RouteClass::Cpu
-                || stored
-                    .as_ref()
-                    .is_some_and(|space| space.model != model.model_id)
-            {
-                continue;
+                candidates.push((class, model));
             }
-            candidates.push((class, model));
         }
         let routes: Vec<_> = candidates
             .iter()
@@ -596,17 +617,18 @@ impl ModelSelector<'_> {
             resolve(mode, RoutingRole::Ordinary, &model, class, Some(choice))?;
             return Ok(model);
         }
-        let class = match device {
-            LlamaCppDevice::Disabled => return Err(Skip::Disabled),
-            LlamaCppDevice::Gpu => RouteClass::Gpu,
-            LlamaCppDevice::Cpu => RouteClass::Cpu,
-        };
-        let model = self
-            .reranker_candidates(device)
-            .find_map(|model| self.ready_retrieval(model, Capability::Reranking, class, logical))
-            .ok_or(Skip::NoProfile)?;
-        resolve(mode, RoutingRole::Ordinary, &model, class, None)?;
-        Ok(model)
+        if device == LlamaCppDevice::Disabled {
+            return Err(Skip::Disabled);
+        }
+        for &class in ordinary_classes(device, mode) {
+            if let Some(model) = self.reranker_candidates(device).find_map(|model| {
+                self.ready_retrieval(model, Capability::Reranking, class, logical)
+            }) {
+                resolve(mode, RoutingRole::Ordinary, &model, class, None)?;
+                return Ok(model);
+            }
+        }
+        Err(Skip::NoProfile)
     }
 }
 

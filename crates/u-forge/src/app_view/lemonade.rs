@@ -1470,12 +1470,8 @@ async fn provision_lemonade(
         .validate_hq_request(request.high_quality_embedding)
         .map_err(anyhow::Error::msg)?;
     let mut jobs_started = 0usize;
-    let mut components = initial_setup_components()
-        .into_iter()
-        .filter(|component| {
-            roles.includes_default(&config, component.role, request.high_quality_embedding)
-        })
-        .collect::<Vec<_>>();
+    let mut components =
+        roles.default_components(&config, &session.catalog, request.high_quality_embedding);
     components.sort_by_key(|component| match component.role {
         SetupRole::StandardEmbedding => 0,
         SetupRole::HighQualityEmbedding => 1,
