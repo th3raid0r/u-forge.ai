@@ -53,6 +53,10 @@ mod routing_tests;
 mod backend;
 #[path = "config/backend_file.rs"]
 mod backend_file;
+#[path = "config/logical.rs"]
+mod logical;
+use crate::lemonade::catalog::LogicalModelId;
+pub use logical::LogicalModels;
 #[cfg(test)]
 #[path = "config/backend_tests.rs"]
 mod backend_tests;
@@ -881,6 +885,9 @@ impl Default for EffectiveAgentBudget {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChatConfig {
+    /// Shared across modes, projected here for Auto acquisition policy.
+    #[serde(skip)]
+    pub logical_model: Option<LogicalModelId>,
     #[serde(default = "default_true")]
     pub local_models_only: bool,
     #[serde(default)]
@@ -1046,6 +1053,7 @@ impl ChatConfig {
 impl Default for ChatConfig {
     fn default() -> Self {
         Self {
+            logical_model: None,
             local_models_only: true,
             remote_chat: None,
             preferred_device: ChatDevice::Auto,
@@ -1249,6 +1257,16 @@ impl Default for UiConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct AppConfig {
+    /// Shared model intent; the chat pin lives in ChatConfig for acquisition.
+    #[serde(skip)]
+    pub logical_standard: Option<LogicalModelId>,
+    #[serde(skip)]
+    pub logical_high_quality: Option<LogicalModelId>,
+    #[serde(skip)]
+    pub logical_reranking: Option<LogicalModelId>,
+    #[serde(skip)]
+    pub logical_lineup: Vec<LogicalModelId>,
+
     /// Present only after projection from an explicit backend pair.
     #[serde(skip)]
     pub inactive_backend: Option<Box<BackendProfile>>,
@@ -1341,6 +1359,7 @@ impl AppConfig {
         if let Some(pair) = pair {
             backend_file::reject_mixed_profile(&document)?;
             let profiles: BackendProfiles = pair.try_into()?;
+            profiles.logical.validate()?;
             return Ok(profiles.project(&config));
         }
         if !config.lemonade.hardware_profile_initialized {
@@ -1464,8 +1483,16 @@ impl AppConfig {
     pub fn load_user(packaged_defaults: &Path) -> Result<Self> {
         let paths = UserPaths::discover()?;
         paths.initialize(packaged_defaults)?;
-        Self::load(&paths.config_file)
-            .with_context(|| format!("loading user configuration {}", paths.config_file.display()))
+        let config = Self::load(&paths.config_file).with_context(|| {
+            format!("loading user configuration {}", paths.config_file.display())
+        })?;
+        // Until desktop activation resolves logical IDs, never launch these as Auto.
+        if !LogicalModels::capture(&config).is_empty() {
+            bail!(
+                "Portable model selections require a desktop build with logical model routing. Restore the pre-migration configuration to use this build."
+            );
+        }
+        Ok(config)
     }
 
     fn per_user_config_path() -> Option<PathBuf> {
@@ -1503,6 +1530,7 @@ impl AppConfig {
         if disk.manual_routing_preference != self.manual_routing_preference
             || disk.chat.routing_preference != self.chat.routing_preference
             || disk.inactive_backend != self.inactive_backend
+            || LogicalModels::capture(&disk) != LogicalModels::capture(self)
             || BackendProfile::capture(&disk) != BackendProfile::capture(self)
             || disk.lemonade.hardware_profile_initialized
                 != self.lemonade.hardware_profile_initialized
@@ -1717,6 +1745,7 @@ impl AppConfig {
         let mut desired = serialized.parse::<DocumentMut>()?;
         if self.inactive_backend.is_some()
             || settings.inactive_backend.is_some()
+            || !LogicalModels::capture(settings).is_empty()
             || settings.selections != BackendSelections::default()
             || settings.workload != WorkloadPlan::default()
         {

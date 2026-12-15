@@ -14,6 +14,46 @@ fn load(source: &str) -> (tempfile::TempDir, PathBuf, AppConfig) {
 }
 
 #[test]
+fn shared_models_round_trip_offline_without_becoming_device_pins() {
+    let (_dir, path, app) = load("");
+    let mut draft = app.backend_profiles();
+    draft.logical = toml::from_str(
+        r#"
+        chat = "Qwen4-35B-A3B"
+        standard = "embeddinggemma-300M"
+        high_quality = "registration:custom.HQ"
+        reranking = "registration:rank"
+        lineup = ["gemma-4-E4B-it", "registration:missing", "Qwen4-35B-A3B"]
+    "#,
+    )
+    .unwrap();
+    draft.performance.embedding.high_quality_embedding = false;
+    let mut baseline = app;
+    for mode in [Performance, PowerSaver, Performance] {
+        draft.active = mode;
+        let projected = draft.project(&baseline);
+        assert_eq!(projected.backend_profiles(), draft);
+        assert!(!projected.chat.unpinned_auto());
+        assert_eq!(
+            AutoChat::ReadyOnly.effective(&projected.chat),
+            AutoChat::Recommended
+        );
+        assert_eq!(draft.get(mode).chat.selection(), None);
+        baseline.persist_backend_profiles(&draft).unwrap();
+        baseline = AppConfig::load(&path).unwrap();
+        assert_eq!(baseline.backend_profiles(), draft);
+    }
+    let text = fs::read_to_string(&path).unwrap();
+    assert_eq!(text.matches("[backend.logical]").count(), 1);
+    assert!(!text.contains("-Gufo"));
+    draft.logical.chat = None;
+    assert!(draft.project(&baseline).chat.unpinned_auto());
+    draft.logical.lineup.push(draft.logical.lineup[0].clone());
+    assert!(baseline.persist_backend_profiles(&draft).is_err());
+    assert_eq!(fs::read_to_string(path).unwrap(), text);
+}
+
+#[test]
 fn remote_chat_requires_independent_consent_even_with_a_retained_pin() {
     let (_dir, path, app) = load(SAVER);
     let mut pair = app.backend_profiles();
