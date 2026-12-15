@@ -366,7 +366,7 @@ impl SetupSession {
                         && m.recipe == choice.recipe
                         && m.labels.contains(component.required_label.unwrap())
                         && (!component.is_embedding()
-                            || models.high_quality_embedding_models.contains(&m.id)
+                            || models.is_high_quality_embedding(&m.id)
                                 == (component.role == SetupRole::HighQualityEmbedding))
                 })
         };

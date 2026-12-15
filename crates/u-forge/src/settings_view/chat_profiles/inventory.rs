@@ -177,11 +177,7 @@ pub(super) fn rows(
             let role = match capability {
                 Capability::TextGeneration => SetupRole::Chat,
                 Capability::Reranking => SetupRole::Reranking,
-                _ if config
-                    .models
-                    .high_quality_embedding_models
-                    .contains(&choice.model) =>
-                {
+                _ if config.models.is_high_quality_embedding(&choice.model) => {
                     SetupRole::HighQualityEmbedding
                 }
                 _ => SetupRole::StandardEmbedding,

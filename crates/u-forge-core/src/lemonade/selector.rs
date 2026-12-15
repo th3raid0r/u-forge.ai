@@ -182,19 +182,22 @@ impl<'a> ModelSelector<'a> {
     ///   (e.g. embedgemma + nomic) in the same embedding index.
     pub fn select_embedding_models(&self) -> Vec<SelectedModel> {
         let mut seen = HashSet::new();
-        self.embedding_candidates()
+        self.embedding_candidates(false)
             .filter(|s| seen.insert((model_device_slot(s), s.quality_tier == QualityTier::High)))
             .collect()
     }
 
     // Check a persisted lane's model *before* slot deduplication. Keep
     // ordering, lane membership and device rules shared with Legacy.
-    fn embedding_candidates(&self) -> impl Iterator<Item = SelectedModel> + '_ {
+    fn embedding_candidates(&self, explicit: bool) -> impl Iterator<Item = SelectedModel> + '_ {
         let candidates = self.catalog.downloaded_models_with_label("embeddings");
         self.apply_preference_order(&candidates, &self.config.embedding_model_preferences)
             .into_iter()
-            .filter_map(|m| {
-                let quality_tier = if self.config.high_quality_embedding_models.contains(&m.id) {
+            .filter_map(move |m| {
+                let quality_tier = if self.config.is_high_quality_embedding(&m.id) {
+                    if !explicit && !self.config.high_quality_embedding_models.contains(&m.id) {
+                        return None;
+                    }
                     QualityTier::High
                 } else {
                     QualityTier::Standard
@@ -701,6 +704,27 @@ mod tests {
         let selector = ModelSelector::new(&catalog, &cfg, &emb);
 
         assert!(selector.select_embedding_models().is_empty());
+    }
+
+    #[test]
+    fn qwen_embedding_4b_is_hq_but_not_an_auto_candidate() {
+        let id = "Qwen3-Embedding-4B-GGUF";
+        let catalog = catalog_with(
+            vec![model(id, "llamacpp", &["embeddings"])],
+            vec![installed_backend("llamacpp", "rocm", &["amd_igpu"])],
+        );
+        let cfg = ModelConfig::default();
+        let emb = default_embedding_cfg();
+        let selector = ModelSelector::new(&catalog, &cfg, &emb);
+        assert!(selector.select_embedding_models().is_empty());
+        assert_eq!(
+            selector
+                .embedding_candidates(true)
+                .next()
+                .unwrap()
+                .quality_tier,
+            QualityTier::High
+        );
     }
 
     #[test]

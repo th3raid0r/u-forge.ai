@@ -625,6 +625,16 @@ pub struct ModelConfig {
 }
 
 impl ModelConfig {
+    /// Lane membership is not an automatic acquisition preference. The
+    /// smaller Qwen3 embedding is an explicit HQ choice, not a Standard model.
+    pub fn is_high_quality_embedding(&self, id: &str) -> bool {
+        id == "Qwen3-Embedding-4B-GGUF"
+            || self
+                .high_quality_embedding_models
+                .iter()
+                .any(|model| model == id)
+    }
+
     /// Ordered GPU backends for setup and activation. Vendor mode prefers a
     /// native runtime and permits Vulkan fallback; Vulkan mode is explicit.
     pub fn gpu_backend_preference(

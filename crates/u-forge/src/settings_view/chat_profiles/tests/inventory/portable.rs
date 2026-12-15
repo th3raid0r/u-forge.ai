@@ -45,6 +45,38 @@ fn pin_model(cx: &mut VisualTestContext, key: &'static str) {
 }
 
 #[gpui::test]
+fn qwen_embedding_4b_is_only_in_the_high_quality_picker(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    profile(&path);
+    let server = cpu_gpu_server();
+    let mut rows = models();
+    rows["data"].as_array_mut().unwrap().push(json!({
+        "id":"Qwen3-Embedding-4B-GGUF","recipe":"llamacpp","labels":["embeddings"],
+        "checkpoint":"Qwen/Qwen3-Embedding-4B-GGUF:Qwen3-Embedding-4B-Q8_0.gguf","downloaded":false
+    }));
+    server.respond("/v1/models", Some(rows));
+    let (_app, settings, cx) = open_portable(cx, server.management_connection(), &path);
+    expose(cx, "chat-inventory");
+    assert!(
+        cx.debug_bounds("base-StandardEmbedding-registration:Qwen3-Embedding-4B-GGUF")
+            .is_none()
+    );
+    press(
+        cx,
+        "base-HighQualityEmbedding-registration:Qwen3-Embedding-4B-GGUF",
+    );
+    settings.read_with(cx, |s, _| {
+        assert!(s.draft.logical_standard.is_none());
+        assert_eq!(
+            s.draft.logical_high_quality.as_ref().unwrap().as_str(),
+            "registration:Qwen3-Embedding-4B-GGUF"
+        );
+    });
+    assert!(server.pulls().is_empty());
+}
+
+#[gpui::test]
 fn fresh_chat_profiles_start_with_six_independent_tiers(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("u-forge.toml");

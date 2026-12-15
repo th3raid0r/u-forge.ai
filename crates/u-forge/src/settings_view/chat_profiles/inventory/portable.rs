@@ -539,8 +539,7 @@ impl SettingsView {
                         || self
                             .draft
                             .models
-                            .high_quality_embedding_models
-                            .contains(&candidate.model.id)
+                            .is_high_quality_embedding(&candidate.model.id)
                             == (role == SetupRole::HighQualityEmbedding)
                 })
                 .collect();
