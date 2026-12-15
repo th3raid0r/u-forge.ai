@@ -644,7 +644,14 @@ fn assistant_model_control_opens_backend_without_switching_the_session(cx: &mut 
         cx.notify();
     });
     cx.run_until_parked();
-    click(cx, "model-selector-btn");
+    let model = cx.update(|window, _| {
+        gpui::base::test_support::snapshots(window)
+            .into_iter()
+            .find(|el| el.label().is_some_and(|name| name.starts_with("Model: ")))
+            .unwrap()
+    });
+    cx.simulate_click(model.bounds().center(), gpui::Modifiers::none());
+    cx.run_until_parked();
     assert!(app.read_with(cx, |app, _| app.dock_state.zoomed_panel().is_none()));
     assert!(settings.read_with(cx, |s, _| s.backend && !s.is_dirty()));
     assert!(cx.debug_bounds("policy-performance").is_some());
