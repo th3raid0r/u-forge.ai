@@ -149,8 +149,13 @@ Use labeled Component Checkboxes for Details Booleans and Assistant thinking.
 Apply the requested value, not an inversion captured at render time. Check
 `bound_boolean_description_save_reopen_and_revert` and
 `thinking_preserves_preference_while_locked_or_unsupported`. The model Button
-only opens Backend Settings; disable it on native CPU. Preserve Save/Discard
-and `model_selector_never_activates_an_unreviewed_profile`. Keep evidence
+opens Backend Settings directly with no saved lineup; disable it on native CPU.
+Otherwise offer Auto, the saved logical models in order, and Manage models in
+`ui::popup`. Capture logical identities, not positions or engine names. Recheck
+eligibility, outstanding turns and backend edits at invocation. Change only the
+saved chat choice through the conflict-checked profile handoff; no implicit
+installation, new permissions or draft save. Keep
+`model_selector_never_activates_an_unreviewed_profile` for the empty case. Keep evidence
 confirmation separate from relationship selection. The link-style Button's
 caption can truncate: wrap the full name and ObjectId in a separate Label and
 include both in the accessible action name. Check
