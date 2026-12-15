@@ -48,11 +48,7 @@ impl Chooser {
             live_pending: false,
             catalog: None,
             profiles: ChatProfiles::default(),
-            lineup_input: cx.new(|cx| {
-                let mut field = TextFieldView::new(false, "Exact local chat model ID", cx);
-                field.focus = field.focus.tab_stop(true);
-                field
-            }),
+            lineup_input: cx.new(|cx| TextFieldView::new(false, "Exact local chat model ID", cx)),
             refreshing: false,
             applied: Vec::new(),
             remote_applied: vec![],

@@ -11,9 +11,10 @@ use gpui::{
 use tracing::trace_span;
 
 use crate::chat_history::{StoredChatMessage, StoredRole, StoredToolCall};
-use crate::text_field::TextFieldView;
+mod body;
 use crate::ui::components::Tooltip;
 use crate::ui::icons::{Icon, IconName, IconSize};
+use body::MessageBody;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChatMessageRole {
@@ -43,7 +44,7 @@ pub(crate) struct ChatMessageView {
     collapsed: bool,
     /// Read-only selectable body for User/Assistant/Thinking messages.
     /// ToolCall messages keep plain div rendering and have no body entity.
-    body: Option<Entity<TextFieldView>>,
+    body: Option<Entity<MessageBody>>,
 }
 
 impl ChatMessageView {
@@ -54,7 +55,7 @@ impl ChatMessageView {
         } else {
             Hsla::from(rgba(0xcdd6f4ff))
         };
-        let body = cx.new(|cx| TextFieldView::new_read_only(&text, body_color, cx));
+        let body = cx.new(|cx| MessageBody::new(&text, body_color, cx));
         Self {
             role,
             mutation_run: None,
@@ -104,7 +105,7 @@ impl ChatMessageView {
             } else {
                 Hsla::from(rgba(0xcdd6f4ff))
             };
-            Some(cx.new(|cx| TextFieldView::new_read_only(&msg.text, body_color, cx)))
+            Some(cx.new(|cx| MessageBody::new(&msg.text, body_color, cx)))
         } else {
             None
         };
@@ -462,5 +463,41 @@ impl Render for ChatMessageView {
             ChatMessageRole::Thinking => self.render_thinking(cx),
             _ => self.render_text(cx),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::theme::UiTheme;
+    use gpui::Focusable;
+
+    #[gpui::test]
+    fn streaming_keeps_read_only_selection_and_copy(cx: &mut gpui::TestAppContext) {
+        cx.update(UiTheme::init);
+        let message = cx
+            .new(|cx| ChatMessageView::new_text(ChatMessageRole::Assistant, "Café 🧙".into(), cx));
+        let (_, cx) =
+            cx.add_window_view(|window, cx| gpui_base::Root::new(message.clone(), window, cx));
+        cx.update(|window, cx| {
+            message
+                .read(cx)
+                .body
+                .as_ref()
+                .unwrap()
+                .focus_handle(cx)
+                .focus(window, cx);
+        });
+        cx.simulate_keystrokes("ctrl-a");
+        message.update(cx, |message, cx| message.append_text(" continued", cx));
+        cx.simulate_keystrokes("ctrl-c");
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some("Café 🧙")
+        );
+        message.read_with(cx, |message, cx| {
+            assert_eq!(message.copy_text_for_context(cx), "Café 🧙");
+            assert_eq!(message.text(), "Café 🧙 continued");
+        });
     }
 }

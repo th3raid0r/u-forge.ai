@@ -9,7 +9,7 @@ use gpui::{
 };
 use u_forge_core::SchemaIngestion;
 
-use crate::text_field::{TextChanged, TextFieldView};
+use crate::editable::{TextChanged, TextFieldView};
 use crate::ui::components::Tooltip;
 use crate::ui::icons::{Icon, IconName, IconSize};
 use crate::ui::theme::UiTheme;
@@ -144,7 +144,7 @@ impl WorldSetupModal {
     }
 
     fn next(&mut self, cx: &mut Context<Self>) {
-        let path = PathBuf::from(self.schema_dir.read(cx).content.trim());
+        let path = PathBuf::from(self.schema_dir.read(cx).value(cx).trim());
         match SchemaIngestion::load_schemas_from_directory(&path, "onboarding", "1.0.0") {
             Ok(_) => {
                 self.page = WorldSetupPage::Data;
@@ -161,8 +161,8 @@ impl WorldSetupModal {
         if self.busy {
             return;
         }
-        let schema_dir = PathBuf::from(self.schema_dir.read(cx).content.trim());
-        let data_text = self.data_file.read(cx).content.trim().to_string();
+        let schema_dir = PathBuf::from(self.schema_dir.read(cx).value(cx).trim());
+        let data_text = self.data_file.read(cx).value(cx).trim().to_string();
         let data_file = (!data_text.is_empty()).then(|| PathBuf::from(data_text));
         if let Some(path) = &data_file
             && !path.is_file()
