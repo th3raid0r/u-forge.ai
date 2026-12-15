@@ -161,8 +161,9 @@ the default.
 - **Power saver** prioritizes battery life. If no suitable NPU qualifies,
   Auto uses CPU even with an available GPU. An explicit GPU override can
   increase power consumption. Gufo requires both a compatible GPU and XDNA.
-- **Vendor / Vulkan** changes GPU policy, not the model. Compare **Predicted**
-  with **This session** before saving. A prediction is not a load guarantee.
+- **GPU preference (if used)** lets you choose **Vendor** or **Vulkan**
+  without changing the model. Compare **Preview** with **Session** before
+  saving. A preview does not guarantee that the model will load.
 
 **Save** writes both profiles and applies the one in view after current work
 finishes. **Discard** restores both and the saved mode. Editing and **Refresh**
@@ -204,8 +205,8 @@ hardware settings or permission to use remote chat.
 
 **Recheck** refreshes service inventory and jobs. Install missing engines
 inline under **Engines**. External changes require confirmation.
-Under **Show expert settings**, choose Vendor or Vulkan, device limits and
-other advanced constraints. The separate **Settings** tab manages appearance,
+Use **Show expert settings** for the managed model limit and per-device
+sampling controls. The separate **Settings** tab manages appearance,
 paths, search results and Assistant behavior. Each tab saves its own edits.
 
 **Save** switches ordinary profiles after the current Assistant turn and
