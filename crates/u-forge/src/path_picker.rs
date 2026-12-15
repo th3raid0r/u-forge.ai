@@ -1,14 +1,15 @@
 use std::path::PathBuf;
 
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton,
-    MouseDownEvent, Task, Window, deferred, div, prelude::*, px, rgb, rgba,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, Task, Window,
+    deferred, div, prelude::*, px, rgb, rgba,
 };
 
 use crate::editable::TextFieldView;
-use crate::ui::components::Tooltip;
-use crate::ui::icons::{Icon, IconName, IconSize};
+use crate::ui::components::{Button, ButtonStyle, IconButton};
+use crate::ui::icons::IconName;
 use crate::ui::theme::UiTheme;
+use gpui_base::FocusTrapElement as _;
 
 // ── Picker mode & kind ────────────────────────────────────────────────────────
 
@@ -149,9 +150,8 @@ impl Render for PathPickerModal {
         // it sits above all other content.
         deferred(
             div()
-                .id("path-picker-backdrop")
+                .focus_trap("path-picker-backdrop", &self.focus)
                 .key_context("Dialog")
-                .track_focus(&self.focus)
                 .absolute()
                 .top_0()
                 .left_0()
@@ -161,7 +161,7 @@ impl Render for PathPickerModal {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(rgba(0x0000008c))
+                .bg(theme.colors.overlay)
                 .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                     if event.keystroke.key == "escape" {
                         this.cancel(window, cx);
@@ -209,33 +209,12 @@ impl Render for PathPickerModal {
                                         .child(path_field),
                                 )
                                 .child(
-                                    div()
-                                        .id("path-picker-browse")
-                                        .h(theme.metrics.control_height)
-                                        .w(px(36.0))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .bg(rgb(0x45475a))
-                                        .border_1()
-                                        .border_color(rgb(0x585b70))
-                                        .rounded(px(4.0))
-                                        .text_color(rgba(0xcdd6f4ff))
-                                        .text_sm()
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(rgb(0x585b70)))
-                                        .tooltip(Tooltip::text("Browse for a path"))
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _: &MouseDownEvent, _window, cx| {
-                                                this.browse(cx);
-                                            }),
-                                        )
-                                        .child(Icon::new(
-                                            IconName::FolderOpen,
-                                            IconSize::Medium,
-                                            rgba(0xcdd6f4ff),
-                                        )),
+                                    IconButton::new(
+                                        "path-picker-browse",
+                                        IconName::FolderOpen,
+                                        "Browse for a path",
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| this.browse(cx))),
                                 ),
                         )
                         // ── footer ────────────────────────────────────────────
@@ -252,62 +231,23 @@ impl Render for PathPickerModal {
                                 .border_color(rgb(0x45475a))
                                 .when(self.offer_previous, |row| {
                                     row.child(
-                                        crate::ui::components::Button::new(
-                                            "preview-previous",
-                                            "Preview previous",
-                                        )
-                                        .on_click(
-                                            cx.listener(|this, _, window, cx| {
+                                        Button::new("preview-previous", "Preview previous")
+                                            .on_click(cx.listener(|this, _, window, cx| {
                                                 this.invalidate_browse();
                                                 this.return_focus.focus(window, cx);
                                                 cx.emit(PreviousRequested);
-                                            }),
-                                        ),
+                                            })),
                                     )
                                 })
+                                .child(Button::new("path-picker-cancel", "Cancel").on_click(
+                                    cx.listener(|this, _, window, cx| this.cancel(window, cx)),
+                                ))
                                 .child(
-                                    div()
-                                        .id("path-picker-cancel")
-                                        .h(theme.metrics.control_height)
-                                        .px_3()
-                                        .flex()
-                                        .items_center()
-                                        .bg(rgb(0x313244))
-                                        .border_1()
-                                        .border_color(rgb(0x45475a))
-                                        .rounded(px(4.0))
-                                        .text_color(rgba(0xcdd6f4ff))
-                                        .text_sm()
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(rgb(0x45475a)))
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                                                this.cancel(window, cx);
-                                            }),
-                                        )
-                                        .child("Cancel"),
-                                )
-                                .child(
-                                    div()
-                                        .id("path-picker-confirm")
-                                        .h(theme.metrics.control_height)
-                                        .px_3()
-                                        .flex()
-                                        .items_center()
-                                        .bg(rgb(0x89b4fa))
-                                        .rounded(px(4.0))
-                                        .text_color(rgba(0x1e1e2eff))
-                                        .text_sm()
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(rgb(0xa6d0fd)))
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                                                this.confirm(window, cx);
-                                            }),
-                                        )
-                                        .child(confirm_label),
+                                    Button::new("path-picker-confirm", confirm_label)
+                                        .style(ButtonStyle::Filled)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.confirm(window, cx)
+                                        })),
                                 ),
                         ),
                 ),

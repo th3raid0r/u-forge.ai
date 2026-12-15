@@ -4,15 +4,16 @@
 use std::path::PathBuf;
 
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, MouseButton, MouseDownEvent,
-    Render, Subscription, Task, Window, deferred, div, prelude::*, px, rgb, rgba,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, Render, Subscription,
+    Task, Window, deferred, div, prelude::*, px, rgb, rgba,
 };
 use u_forge_core::SchemaIngestion;
 
 use crate::editable::{TextChanged, TextFieldView};
-use crate::ui::components::Tooltip;
-use crate::ui::icons::{Icon, IconName, IconSize};
+use crate::ui::components::{Button, ButtonStyle, IconButton};
+use crate::ui::icons::IconName;
 use crate::ui::theme::UiTheme;
+use gpui_base::FocusTrapElement as _;
 
 #[derive(Debug, Clone)]
 pub(crate) struct WorldCreateRequested {
@@ -33,6 +34,7 @@ pub(crate) struct WorldSetupModal {
     schema_dir: Entity<TextFieldView>,
     data_file: Entity<TextFieldView>,
     focus: FocusHandle,
+    focused_page: Option<WorldSetupPage>,
     status: String,
     busy: bool,
     browse_generation: u64,
@@ -73,6 +75,7 @@ impl WorldSetupModal {
             schema_dir,
             data_file,
             focus: cx.focus_handle(),
+            focused_page: None,
             status: "Choose the schema that defines your world.".to_string(),
             busy: false,
             browse_generation: 0,
@@ -179,7 +182,7 @@ impl WorldSetupModal {
 }
 
 impl Render for WorldSetupModal {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *UiTheme::get(cx);
         let schema_page = self.page == WorldSetupPage::Schema;
         let field = if schema_page {
@@ -187,6 +190,20 @@ impl Render for WorldSetupModal {
         } else {
             self.data_file.clone()
         };
+
+        if self.focused_page.is_none() {
+            let previous = window.focused(cx);
+            cx.on_release_in(window, move |_, window, cx| {
+                if let Some(previous) = previous {
+                    previous.focus(window, cx);
+                }
+            })
+            .detach();
+        }
+        if self.focused_page != Some(self.page) {
+            self.focused_page = Some(self.page);
+            field.focus_handle(cx).focus(window, cx);
+        }
 
         let primary_label = if self.busy {
             "Creating…"
@@ -203,8 +220,14 @@ impl Render for WorldSetupModal {
 
         deferred(
             div()
-                .id("world-setup-backdrop")
-                .track_focus(&self.focus)
+                .focus_trap("world-setup-backdrop", &self.focus)
+                .key_context("Dialog")
+                .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" {
+                        cx.emit(WorldSetupClosed);
+                        cx.stop_propagation();
+                    }
+                }))
                 .absolute()
                 .inset_0()
                 .w_full()
@@ -213,7 +236,7 @@ impl Render for WorldSetupModal {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(rgba(0x0000008c))
+                .bg(theme.colors.overlay)
                 .child(
                     div()
                         .id("world-setup-dialog")
@@ -232,23 +255,12 @@ impl Render for WorldSetupModal {
                                 .bg(rgb(0x1e1e2e))
                                 .child(title)
                                 .child(
-                                    div()
-                                        .id("world-setup-close")
-                                        .cursor_pointer()
-                                        .tooltip(Tooltip::text(
-                                            "Close for now; a schema is still required",
-                                        ))
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|_, _: &MouseDownEvent, _, cx| {
-                                                cx.emit(WorldSetupClosed)
-                                            }),
-                                        )
-                                        .child(Icon::new(
-                                            IconName::Close,
-                                            IconSize::Medium,
-                                            rgba(0xcdd6f4ff),
-                                        )),
+                                    IconButton::new(
+                                        "world-setup-close",
+                                        IconName::Close,
+                                        "Close for now; a schema is still required",
+                                    )
+                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(WorldSetupClosed))),
                                 ),
                         )
                         .child(
@@ -276,43 +288,29 @@ impl Render for WorldSetupModal {
                                                 .child(field),
                                         )
                                         .child(
-                                            div()
-                                                .id("world-setup-browse")
-                                                .h(theme.metrics.control_height)
-                                                .w(px(38.0))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .bg(rgb(0x45475a))
-                                                .rounded(px(4.0))
-                                                .cursor_pointer()
-                                                .on_mouse_down(
-                                                    MouseButton::Left,
-                                                    cx.listener(|this, _, _, cx| this.browse(cx)),
-                                                )
-                                                .child(Icon::new(
-                                                    IconName::FolderOpen,
-                                                    IconSize::Medium,
-                                                    rgba(0xcdd6f4ff),
-                                                )),
+                                            IconButton::new(
+                                                "world-setup-browse",
+                                                IconName::FolderOpen,
+                                                "Browse for a path",
+                                            )
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| this.browse(cx)),
+                                            ),
                                         ),
                                 )
                                 .when(!schema_page, |content| {
                                     content.child(
-                                        div()
-                                            .id("world-setup-skip-data")
-                                            .text_sm()
-                                            .text_color(rgba(0x89b4faff))
-                                            .cursor_pointer()
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.data_file.update(cx, |field, cx| {
-                                                        field.set_content("", cx)
-                                                    });
-                                                }),
-                                            )
-                                            .child("Start without initial data"),
+                                        Button::new(
+                                            "world-setup-skip-data",
+                                            "Start without initial data",
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.data_file.update(cx, |field, cx| {
+                                                    field.set_content("", cx)
+                                                });
+                                            }),
+                                        ),
                                     )
                                 })
                                 .child(
@@ -333,50 +331,26 @@ impl Render for WorldSetupModal {
                                 .border_t_1()
                                 .border_color(rgb(0x45475a))
                                 .when(!schema_page, |footer| {
-                                    footer.child(
-                                        div()
-                                            .id("world-setup-back")
-                                            .h(theme.metrics.control_height)
-                                            .px_3()
-                                            .flex()
-                                            .items_center()
-                                            .bg(rgb(0x45475a))
-                                            .rounded(px(4.0))
-                                            .cursor_pointer()
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.page = WorldSetupPage::Schema;
-                                                    this.status = "Choose the schema that defines your world."
-                                                        .to_string();
-                                                    cx.notify();
-                                                }),
-                                            )
-                                            .child("Back"),
-                                    )
+                                    footer.child(Button::new("world-setup-back", "Back").on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.page = WorldSetupPage::Schema;
+                                            this.status =
+                                                "Choose the schema that defines your world."
+                                                    .to_string();
+                                            cx.notify();
+                                        }),
+                                    ))
                                 })
                                 .child(
-                                    div()
-                                        .id("world-setup-primary")
-                                        .h(theme.metrics.control_height)
-                                        .px_3()
-                                        .flex()
-                                        .items_center()
-                                        .bg(rgb(0x89b4fa))
-                                        .text_color(rgba(0x1e1e2eff))
-                                        .rounded(px(4.0))
-                                        .cursor_pointer()
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |this, _, _, cx| {
-                                                if schema_page {
-                                                    this.next(cx);
-                                                } else {
-                                                    this.create(cx);
-                                                }
-                                            }),
-                                        )
-                                        .child(primary_label),
+                                    Button::new("world-setup-primary", primary_label)
+                                        .style(ButtonStyle::Filled)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if schema_page {
+                                                this.next(cx);
+                                            } else {
+                                                this.create(cx);
+                                            }
+                                        })),
                                 ),
                         ),
                 ),

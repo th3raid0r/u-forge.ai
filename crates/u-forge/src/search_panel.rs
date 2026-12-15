@@ -362,6 +362,11 @@ impl SearchPanel {
     }
 
     #[cfg(test)]
+    pub(crate) fn query_editor(&self) -> Entity<TextFieldView> {
+        self.query_field.clone()
+    }
+
+    #[cfg(test)]
     pub(crate) fn submit_test_query(&mut self, query: &str, cx: &mut Context<Self>) {
         self.mode = SearchMode::Hybrid;
         self.query_field
