@@ -128,6 +128,71 @@ is changed. A device-only restriction is not consent to use GPU in Saver.
 Stable target IDs break ties within an automatic rank; CPU-only is a normal
 compatible route. Selection does not establish readiness or activation.
 
+### Logical selection and capacity
+
+`make test-model-policy` runs the offline resolver and recording-service
+fixtures skipped by `make test-ci`. It does not require an accelerator.
+
+`ChatProfiles::from_catalog` reads the projected `chat.logical_model` and
+`logical_lineup` from `AppConfig`. With neither set, Auto and legacy profile
+settings still apply. Project the active backend again after a mode switch;
+do not save the resulting registration as a pin.
+`ChatProfiles::for_logical(catalog, config, model, lineup, require_tools)` uses
+that same resolver with borrowed [logical IDs](logical-catalog.md). A model
+filters both ready and acquisition candidates, including compatible local
+registrations with another name. Missing is not Auto. Requiring tools excludes
+chat-only rows. A lineup, like the legacy lineup, is ordered preference among
+**ready** choices on the winning device, not permission to install a new engine.
+`None` does not cancel a legacy exact device/registration constraint. A portable
+ID never creates one, grants a Saver exception or authorizes remote access.
+
+`choices()` is an inventory, including inactive devices, not a dispatch list.
+Use `resolve` for ready selection and `configured_target` for the predicted
+managed operation. `preview` distinguishes those states. The selected profile
+retains logical and wire identities, class, recipe, backend and `fit`;
+`insufficient_capacity()` identifies excluded registrations and classes.
+`selected_model` rechecks fresh inventory, backend, checkpoint, load options
+and tool evidence. Rediscover and resolve again after management, changed
+settings or stale discovery. Never walk the inventory on load failure: a load
+refusal is an activation error, not evidence for another download or an
+invitation to retry. Runtime health and admission remain separate authorities.
+
+In Performance, rank GPU candidates with estimated fit ahead of uncertain
+ones. Prefer Qwen4-35B-A3B, then gemma-4-E4B-it among those defaults. Vendor
+prefers supported Gufo for Qwen and Loom for Gemma on AMD, and llama.cpp CUDA
+on NVIDIA. It permits llama.cpp Vulkan fallback. Vulkan prefers the explicit
+Vulkan implementation over AMD recipes and never selects CUDA/ROCm for
+llama.cpp. Fixed recipes use their own options, not llama.cpp backend flags.
+An oversized selected model can still use a fitting CPU implementation of
+**that model**, with explicit `cpu`, unless the saved device forbids it.
+Power saver does not test-load or warm a GPU to compare alternatives.
+
+[Fit](../crates/u-forge-core/src/lemonade/selector/fit.rs) is a screening
+estimate, not a free-memory reading. Compare each exact artifact's reported
+size plus 1 GiB scratch and, for chat, 256 KiB/token of KV allowance against
+90% of reported capacity. Use the larger of this estimate and the reported
+minimum residency. Use configured context capped at the model ceiling, or
+reported effective/default context (8192 tokens for estimation if absent).
+Loom uses its own context. This calculation does not change load options.
+Treat reported GB as GiB for this heuristic. CPU, XDNA and known shared-memory
+GPUs use host capacity; other GPUs use their own VRAM only. Never sum budgets
+or assume the largest adapter is addressable. Missing capacity or artifact
+size stays `Unknown` (a known minimum can still exclude a route). An unknown
+route remains usable if nothing better is known. Stale device evidence is
+not usable. No GPU residency, throughput, or battery measurement is implied.
+
+`RetrievalPlan::for_logical` and `for_logical_repair` accept `LogicalRetrieval`
+with optional `standard`, `high_quality` and `reranking` IDs. They filter
+before slot deduplication and keep device, exact selection, lane, stored-space
+and live attestation checks. Ordinary `for_startup` and `for_repair` use the
+projected `logical_standard`, `logical_high_quality` and `logical_reranking`.
+Repair may relax the stored-space check, not the logical identity. The
+explicit-input APIs remain available for previews.
+
+This is core resolution only. The desktop load guard stays in place until
+Settings, management and activation can use portable selections end to end
+(#276). No change to retrieval scheduling or companion admission (#112).
+
 Unpinned Auto chat in Performance prefers `Qwen4-35B-A3B-Gufo` only when an
 eligible target is classified as combined GPU + XDNA. Both a supported AMD GPU
 and XDNA must be available; FLM is not a prerequisite. Gufo in Saver needs

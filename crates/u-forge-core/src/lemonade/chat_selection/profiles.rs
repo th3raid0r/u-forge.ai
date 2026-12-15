@@ -2,13 +2,14 @@
 
 use std::collections::BTreeMap;
 
-use super::{ChatPhase, recommend_chat};
+use super::ChatPhase;
 use crate::{
     AppConfig, ChatConfig, ChatDevice,
     config::{AutoChat, BackendChat},
     lemonade::{
         BackendState, Capability, LemonadeServerCatalog, ModelSelector, SelectedModel,
-        selector::is_gpu_backend,
+        catalog::LogicalModelId,
+        selector::{Fit, assess_fit},
         topology::{DeviceKind, InventoryStatus},
     },
     routing_policy::{
@@ -23,6 +24,10 @@ use crate::{
 pub struct ChatProfile {
     pub class: RouteClass,
     pub model: String,
+    pub logical: LogicalModelId,
+    pub fit: Fit,
+    load_options: crate::ModelLoadOptions,
+    tool_capable: bool,
     recipe: String,
     backend: String,
     checkpoint: String,
@@ -32,15 +37,16 @@ impl ChatProfile {
     /// Materialize the exact load profile, not just the GGUF registration:
     /// Auto and CPU can expose the same model with different backends.
     pub fn selected_model(&self, selector: &ModelSelector<'_>) -> Option<SelectedModel> {
-        selector
-            .chat_picker_models(&self.device())
-            .into_iter()
-            .find(|model| {
-                model.model_id == self.model
-                    && model.recipe == self.recipe
-                    && model.checkpoint == self.checkpoint
-                    && (model.recipe != "llamacpp" || model.backend.as_ref() == Some(&self.backend))
-            })
+        selector.confirmed_chat(self).filter(|model| {
+            model.recipe == self.recipe
+                && model.checkpoint == self.checkpoint
+                && model.load_opts == self.load_options
+                && model.tool_capable == self.tool_capable
+        })
+    }
+
+    pub fn recipe(&self) -> &str {
+        &self.recipe
     }
 
     /// Exact recipe backend assessed by the catalog, for Setup preflight.
@@ -64,8 +70,17 @@ pub struct ChatSelection<'a> {
     pub reason: &'static str,
 }
 
+#[derive(Clone, Copy, Default)]
+struct Intent<'a> {
+    model: Option<&'a LogicalModelId>,
+    lineup: &'a [LogicalModelId],
+    require_tools: bool,
+}
+
 #[derive(Default)]
 pub struct ChatProfiles {
+    logical_constraint: bool,
+    insufficient: Vec<(String, RouteClass)>,
     auto_chat: AutoChat,
     choices: Vec<ChatProfile>,
     // Full activation identities, never just IDs: a ready CPU registration
@@ -134,70 +149,38 @@ impl FlmFailure {
 
 impl ChatProfiles {
     pub fn from_catalog(catalog: &LemonadeServerCatalog, config: &AppConfig) -> Self {
+        Self::for_logical(
+            catalog,
+            config,
+            config.chat.logical_model.as_ref(),
+            &config.logical_lineup,
+            false,
+        )
+    }
+
+    /// Constrain both serving and acquisition without manufacturing a device
+    /// pin (which would authorize GPU use in Power saver). A lineup orders
+    /// ready alternatives only, like the legacy registration lineup.
+    pub fn for_logical(
+        catalog: &LemonadeServerCatalog,
+        config: &AppConfig,
+        model: Option<&LogicalModelId>,
+        lineup: &[LogicalModelId],
+        require_tools: bool,
+    ) -> Self {
+        let intent = Intent {
+            model,
+            lineup,
+            require_tools,
+        };
         // A refresh can be the first successful system-info observation.
         // Match startup's one-time GPU policy for both preview and Save
         // without initializing the draft or persisting anything here.
         let mut effective = config.clone();
         effective.initialize_hardware_profile(catalog);
-        let selector = ModelSelector::new(catalog, &effective.models, &effective.embedding);
         let topology = catalog.topology();
-        let mut profiles = Vec::new();
-        // Resolve both ways, as at startup. An installed GPU must not hide
-        // a GGUF's explicit CPU option, nor imply the CPU engine exists.
-        for device in [ChatDevice::Auto, ChatDevice::Cpu] {
-            for model in selector.chat_picker_models(&device) {
-                let (class, backend) = match (model.recipe.as_str(), model.backend.as_deref()) {
-                    ("llamacpp", Some("cpu")) => (RouteClass::Cpu, "cpu"),
-                    ("llamacpp", Some(gpu)) if is_gpu_backend(Some(gpu)) => (RouteClass::Gpu, gpu),
-                    ("flm", _) => (RouteClass::Npu, "npu"),
-                    (recipe, _) => {
-                        let Some(backend) = super::amd_chat_backend(recipe) else {
-                            continue;
-                        };
-                        let class = if recipe == "gufo" {
-                            RouteClass::GpuWithXdna
-                        } else {
-                            RouteClass::Gpu
-                        };
-                        (class, backend)
-                    }
-                };
-                if (device == ChatDevice::Cpu) != (class == RouteClass::Cpu)
-                    || model.model_id.trim().is_empty()
-                    || catalog
-                        .diagnostics
-                        .blocked_acquisitions
-                        .contains(&model.model_id)
-                    || catalog
-                        .models
-                        .iter()
-                        .filter(|m| m.id == model.model_id)
-                        .count()
-                        != 1
-                {
-                    continue;
-                }
-                let report = topology.assess(&model.model_id, Capability::TextGeneration, backend);
-                // Topology accepts optional updates, never required ones.
-                // Only assess the backend the picker actually resolved above:
-                // optional CPU updates cannot force GGUF off an installed GPU.
-                if !report.confirms_class(class) {
-                    continue;
-                }
-                let profile = ChatProfile {
-                    class,
-                    model: model.model_id,
-                    recipe: model.recipe,
-                    backend: backend.to_owned(),
-                    checkpoint: model.checkpoint,
-                };
-                if !profiles.contains(&profile) {
-                    profiles.push(profile);
-                }
-            }
-        }
-        let preferred = recommend_chat(catalog, ChatPhase::Activation, &ChatDevice::Gpu, None);
-        profiles.sort_by_key(|profile| Some(profile.model.as_str()) != preferred.model);
+        let ready = Self::inventory(catalog, &effective, intent, ChatPhase::Activation);
+        let profiles = ready.choices;
         let inventory_failure = if catalog.diagnostics.system_info.is_some() {
             Some("Lemonade system-info failed. Reconnect to refresh inventory.")
         } else if topology.inventory_status() != InventoryStatus::Reported
@@ -216,15 +199,26 @@ impl ChatProfiles {
         let flm_failure = (!profiles.iter().any(|p| p.class == RouteClass::Npu))
             .then(|| FlmFailure::from_catalog(catalog, &flm_downloads));
         let mut result = Self {
-            lineup: config
-                .models
-                .chat_lineup
-                .ids()
-                .iter()
-                .flat_map(|id| profiles.iter().filter(move |p| &p.model == id))
-                .cloned()
-                .collect(),
+            lineup: if !intent.lineup.is_empty() {
+                intent
+                    .lineup
+                    .iter()
+                    .flat_map(|id| profiles.iter().filter(move |p| &p.logical == id))
+                    .cloned()
+                    .collect()
+            } else {
+                config
+                    .models
+                    .chat_lineup
+                    .ids()
+                    .iter()
+                    .flat_map(|id| profiles.iter().filter(move |p| &p.model == id))
+                    .cloned()
+                    .collect()
+            },
+            insufficient: ready.insufficient,
             choices: profiles,
+            logical_constraint: model.is_some(),
             auto_chat: config.workload.auto_chat,
             configured: None,
             managed: topology.ownership() == Some(crate::lemonade::LemonadeOwnership::Embedded),
@@ -233,7 +227,7 @@ impl ChatProfiles {
             flm_downloads,
         };
         if config.chat.remote_chat.is_none() {
-            result.configured = result.predict(catalog, config);
+            result.configured = result.predict(catalog, &effective, intent);
         }
         result
     }
@@ -267,7 +261,12 @@ impl ChatProfiles {
         Self::from_catalog(catalog, config).configured
     }
 
-    fn predict(&self, catalog: &LemonadeServerCatalog, config: &AppConfig) -> Option<ChatProfile> {
+    fn predict(
+        &self,
+        catalog: &LemonadeServerCatalog,
+        config: &AppConfig,
+        scope: Intent<'_>,
+    ) -> Option<ChatProfile> {
         let chat = &config.chat;
         let intent = BackendChat::from(chat);
         // Only unpinned Auto may trade a higher-ranked download or backend
@@ -280,7 +279,7 @@ impl ChatProfiles {
             }
         }
 
-        let mut candidates = Self::provisionable(catalog, config);
+        let mut candidates = Self::inventory(catalog, config, scope, ChatPhase::Setup);
         candidates.lineup.clone_from(&self.lineup);
         if let Some(pin) = intent.legacy_auto_pin() {
             candidates.choices.retain(|p| p.model == pin);
@@ -289,29 +288,29 @@ impl ChatProfiles {
     }
 
     pub(crate) fn provisionable(catalog: &LemonadeServerCatalog, config: &AppConfig) -> Self {
-        let chat = &config.chat;
-        let pin = chat.active_device_config().model.as_deref();
-        let preferred = recommend_chat(catalog, ChatPhase::Setup, &chat.preferred_device, pin);
-        let mut models = crate::lemonade::setup_chat_models(catalog);
-        models.sort_by_key(|m| {
-            (
-                Some(m.id.as_str()) != preferred.model,
-                config
-                    .models
-                    .llm_model_preferences
-                    .iter()
-                    .position(|id| id == &m.id)
-                    .unwrap_or(usize::MAX),
-                !m.downloaded,
-            )
-        });
+        Self::inventory(catalog, config, Intent::default(), ChatPhase::Setup)
+    }
+
+    fn inventory(
+        catalog: &LemonadeServerCatalog,
+        config: &AppConfig,
+        intent: Intent<'_>,
+        phase: ChatPhase,
+    ) -> Self {
         let mut candidates = Self::default();
-        for model in models {
+        let selector = ModelSelector::new(catalog, &config.models, &config.embedding);
+        for model in crate::lemonade::setup_chat_models(catalog) {
             if model.id.trim().is_empty()
-                || model.checkpoint.trim().is_empty()
-                || catalog.models.iter().filter(|m| m.id == model.id).count() != 1
-                || catalog.diagnostics.blocked_acquisitions.contains(&model.id)
+                || (phase == ChatPhase::Setup && model.checkpoint.trim().is_empty())
+                || (intent.require_tools && !model.supports_tool_calling())
             {
+                continue;
+            }
+            let Some(logical) = catalog.logical_id_for(Capability::TextGeneration, &model.id)
+            else {
+                continue;
+            };
+            if intent.model.is_some_and(|wanted| wanted != &logical) {
                 continue;
             }
             let backends = match model.recipe.as_str() {
@@ -326,6 +325,9 @@ impl ChatProfiles {
                     .map(str::to_owned)
                     .collect(),
             };
+            // llama.cpp GPU backends precede CPU. Only an eligible, fitting
+            // route for this very registration can displace the picker CPU.
+            let mut ready_gpu = false;
             for backend in backends {
                 let class = match backend.as_str() {
                     "cpu" => RouteClass::Cpu,
@@ -333,22 +335,100 @@ impl ChatProfiles {
                     _ if model.recipe == "gufo" => RouteClass::GpuWithXdna,
                     _ => RouteClass::Gpu,
                 };
-                if catalog
-                    .topology()
-                    .assess(&model.id, Capability::TextGeneration, &backend)
-                    .can_provision(class)
-                {
-                    candidates.choices.push(ChatProfile {
-                        class,
-                        model: model.id.clone(),
-                        recipe: model.recipe.clone(),
-                        backend,
-                        checkpoint: model.checkpoint.clone(),
-                    });
+                let report =
+                    catalog
+                        .topology()
+                        .assess(&model.id, Capability::TextGeneration, &backend);
+                let eligible = match phase {
+                    ChatPhase::Setup => report.can_provision(class),
+                    ChatPhase::Activation => report.confirms_class(class),
+                };
+                if !eligible {
+                    continue;
                 }
+                if phase == ChatPhase::Activation
+                    && class == RouteClass::Cpu
+                    && report.backend_state != BackendState::Installed
+                    && ready_gpu
+                    // Only legacy picker selections depend on its GPU
+                    // substitution. Auto and portable choices materialize
+                    // CPU directly; a fitting GPU may be forbidden in Saver.
+                    && !config.chat.unpinned_auto()
+                    && intent.model.is_none()
+                    && !intent.lineup.contains(&logical)
+                {
+                    continue;
+                }
+                let load_options = selector.load_options_for(model);
+                let fit = assess_fit(
+                    catalog,
+                    model,
+                    Capability::TextGeneration,
+                    load_options.ctx_size,
+                    class,
+                    &report,
+                );
+                if fit == Fit::Insufficient {
+                    candidates.insufficient.push((model.id.clone(), class));
+                }
+                if !fit.possible() {
+                    continue;
+                }
+                ready_gpu |= class == RouteClass::Gpu;
+                candidates.choices.push(ChatProfile {
+                    class,
+                    logical: logical.clone(),
+                    load_options,
+                    tool_capable: model.supports_tool_calling(),
+                    fit,
+                    model: model.id.clone(),
+                    recipe: model.recipe.clone(),
+                    backend,
+                    checkpoint: model.checkpoint.clone(),
+                });
             }
         }
+        // Stable sort: preserve backend preference and catalog order for ties.
+        candidates.choices.sort_by_key(|p| {
+            let gpu = p.device() == ChatDevice::Gpu;
+            let vulkan = config.models.default_gpu_runtime == crate::GpuRuntimePreference::Vulkan;
+            let family = match p.logical.as_str() {
+                "Qwen4-35B-A3B" if gpu => 0,
+                "gemma-4-E4B-it" if gpu => 1,
+                _ => 2,
+            };
+            (
+                // Inventory positions back the legacy picker. Compare fit
+                // within a class, not against CPU as if it were known to fit.
+                p.class == RouteClass::Cpu,
+                gpu && p.fit == Fit::Unknown,
+                gpu && vulkan && p.backend != "vulkan",
+                family,
+                match p.recipe.as_str() {
+                    "gufo" => 0,
+                    "loom" => 1,
+                    _ => 2,
+                },
+                config
+                    .models
+                    .llm_model_preferences
+                    .iter()
+                    .position(|id| id == &p.model)
+                    .unwrap_or(usize::MAX),
+                phase == ChatPhase::Setup
+                    && !catalog
+                        .models
+                        .iter()
+                        .any(|m| m.id == p.model && m.downloaded),
+            )
+        });
         candidates
+    }
+
+    /// Ready registrations rejected on estimated capacity, not evidence
+    /// that the runtime attempted or refused a load.
+    pub fn insufficient_capacity(&self) -> &[(String, RouteClass)] {
+        &self.insufficient
     }
 
     pub fn choices(&self) -> &[ChatProfile] {
@@ -381,6 +461,15 @@ impl ChatProfiles {
         }
         let intent = BackendChat::from(chat);
         let exact = intent.selection();
+        if let Some(pin) = intent.legacy_auto_pin()
+            && (self.logical_constraint || self.insufficient.iter().any(|(id, _)| id == pin))
+            && !self.choices.iter().any(|p| p.model == pin)
+        {
+            return ChatSelection {
+                profile: None,
+                reason: "Model pin unavailable for this selection. Check the registration and Downloads.",
+            };
+        }
         let mut selection = self.rank(
             mode,
             chat,
@@ -475,6 +564,8 @@ impl ChatProfiles {
                     RouteDecision::Deferred { .. } => {
                         "Power saver needs an eligible NPU or CPU chat model."
                     }
+                    _ if !self.insufficient.is_empty() => "Insufficient estimated device memory. Reduce context or choose another model or device.",
+                    _ if self.logical_constraint => "Selected model unavailable. Check supported engines, device, tool capability and Downloads.",
                     _ if preferences.model_pin.is_some() => "Pinned model unavailable on this device. Check Downloads or Backend Settings.",
                     _ => {
                         "No confirmed route. Refresh inventory or check downloaded models and installed backends."
@@ -498,8 +589,20 @@ impl ChatProfiles {
             _ if profile.is_some_and(|p| lineup.contains(p)) => {
                 "First runnable lineup choice on this device."
             }
+            _ if !mode.defers_gpu()
+                && profile.is_some_and(|p| p.class == RouteClass::Cpu)
+                && self
+                    .insufficient
+                    .iter()
+                    .any(|(id, _)| Some(id.as_str()) == profile.map(|p| p.model.as_str())) =>
+            {
+                "GPU memory estimate exceeded; using the same model on CPU."
+            }
             (_, _, SelectionReason::CompatibleFallback) => {
                 "Higher-priority devices have no eligible model."
+            }
+            _ if !mode.defers_gpu() && !self.insufficient.is_empty() => {
+                "Other candidates exceed estimated device memory."
             }
             _ => "Automatic selection.",
         });

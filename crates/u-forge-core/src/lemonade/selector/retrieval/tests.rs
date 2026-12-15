@@ -260,6 +260,48 @@ fn exact_saver_routes_survive_confirmation_without_authorizing_other_targets() {
 }
 
 #[test]
+fn shared_standard_identity_preserves_only_eligible_companions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let graph = KnowledgeGraph::new(tmp.path()).unwrap();
+    let (mut catalog, mut config) = fixture();
+    config.embedding.standard.llamacpp_device = LlamaCppDevice::Gpu;
+    let mut pair = config.backend_profiles();
+    let other = catalog
+        .logical_id_for(Capability::Embedding, "standard")
+        .unwrap();
+    catalog.models[0].id = "embed-gemma-300m-FLM".into();
+    catalog.models[0].checkpoint = "embed-gemma:300m".into();
+    let gguf = "ggml-org/embeddinggemma-300M-GGUF";
+    catalog.models[1].id = gguf.into();
+    catalog.models[1].checkpoint = format!("{gguf}:Q8_0");
+    pair.logical.standard = Some(catalog.logical_id_for(Capability::Embedding, gguf).unwrap());
+    let plan = |slots, cfg: &AppConfig| {
+        let mut snapshot = catalog.clone();
+        snapshot.max_models.insert("embedding".into(), slots);
+        RetrievalPlan::for_startup(&snapshot, cfg, &graph).unwrap()
+    };
+    let projected = pair.project(&config);
+    let dual = plan(2, &projected);
+    assert_eq!(dual.standard.unwrap().model_id, gguf);
+    assert_eq!(
+        dual.standard_companion.unwrap().model_id,
+        "embed-gemma-300m-FLM"
+    );
+    assert!(plan(1, &projected).standard_companion.is_none());
+    pair.performance.selections.standard = Some(ExactSelection {
+        model: gguf.into(),
+        target: ExecutionTarget::Gpu,
+    });
+    let pinned = plan(2, &pair.project(&config));
+    assert_eq!(pinned.standard.unwrap().model_id, gguf);
+    assert!(pinned.standard_companion.is_none());
+    pair.logical.standard = Some(other);
+    let conflict = plan(2, &pair.project(&config));
+    assert!(conflict.standard.is_err());
+    assert!(conflict.standard_companion.is_none());
+}
+
+#[test]
 fn standard_gemma_routes_only_supported_live_classes() {
     let tmp = tempfile::tempdir().unwrap();
     let graph = KnowledgeGraph::new(tmp.path()).unwrap();
@@ -361,6 +403,128 @@ fn saver_uses_confirmed_cpu_when_npu_weights_or_backend_are_missing_and_refuses_
     assert_eq!(plan.standard.unwrap_err(), Skip::NoProfile);
 }
 
+#[tokio::test]
+async fn direct_hq_build_rejects_shared_mismatch_before_contacting_server() {
+    use crate::lemonade::{LemonadeConnection, serving_admission::SHARED_OWNER_TEST};
+
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    let (mut catalog, mut config) = fixture();
+    catalog.max_models.insert("embedding".into(), 2);
+    config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Cpu;
+    let selector = ModelSelector::new(&catalog, &config.models, &config.embedding);
+    assert_eq!(selector.hq_candidate(&config).unwrap().model_id, "hq");
+    let mut pair = config.backend_profiles();
+    pair.logical.high_quality = Some(
+        catalog
+            .logical_id_for(Capability::Embedding, "standard")
+            .unwrap(),
+    );
+    let projected = pair.project(&config);
+    assert_eq!(
+        selector.hq_candidate(&projected).unwrap_err(),
+        Skip::NoProfile
+    );
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let connection = LemonadeConnection::with_credentials(
+        &format!("http://{}/v1", listener.local_addr().unwrap()),
+        LemonadeOwnership::Embedded,
+        None,
+        None,
+        Default::default(),
+    )
+    .unwrap();
+    let queue = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        crate::build_hq_embed_queue_with_connection(&catalog, &projected, connection.into()),
+    )
+    .await
+    .unwrap();
+    assert!(queue.is_none());
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn logical_lanes_filter_before_dedup_and_never_grant_a_saver_exception() {
+    let tmp = tempfile::tempdir().unwrap();
+    let graph = KnowledgeGraph::new(tmp.path()).unwrap();
+    let (mut catalog, mut config) = fixture();
+    config.embedding.standard.llamacpp_device = LlamaCppDevice::Cpu;
+    config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Cpu;
+    let mut extra = catalog.models.last().unwrap().clone();
+    extra.id = "other-rank".into();
+    catalog.models.push(extra);
+    let standard = catalog
+        .logical_id_for(Capability::Embedding, "standard")
+        .unwrap();
+    let hq = catalog.logical_id_for(Capability::Embedding, "hq").unwrap();
+    let rank = catalog
+        .logical_id_for(Capability::Reranking, "other-rank")
+        .unwrap();
+    let intent = LogicalRetrieval {
+        standard: Some(&standard),
+        high_quality: Some(&hq),
+        reranking: Some(&rank),
+    };
+    let plan = |cfg: &AppConfig, intent| {
+        RetrievalPlan::for_logical(&catalog, cfg, &graph, intent).unwrap()
+    };
+    let mut pair = config.backend_profiles();
+    pair.logical.standard = Some(standard.clone());
+    pair.logical.high_quality = Some(hq.clone());
+    pair.logical.reranking = Some(rank.clone());
+    let startup = |cfg: &AppConfig| RetrievalPlan::for_startup(&catalog, cfg, &graph).unwrap();
+    let projected = startup(&pair.project(&config));
+    assert_eq!(projected.standard.unwrap().model_id, "standard");
+    assert_eq!(projected.hq.unwrap().model_id, "hq");
+    assert_eq!(projected.rerank.unwrap().model_id, "other-rank");
+    pair.logical.high_quality = Some(standard.clone());
+    assert_eq!(
+        startup(&pair.project(&config)).hq.unwrap_err(),
+        Skip::NoProfile
+    );
+    pair.power_saver = pair.performance.clone();
+    pair.active = PowerSaver;
+    assert_eq!(
+        startup(&pair.project(&config)).rerank.unwrap_err(),
+        Skip::DeferredGpu
+    );
+    pair.power_saver.selections.reranking = Some(ExactSelection {
+        model: "rank".into(),
+        target: ExecutionTarget::Gpu,
+    });
+    assert_eq!(
+        startup(&pair.project(&config)).rerank.unwrap_err(),
+        Skip::NoProfile
+    );
+
+    let selected = plan(&config, intent);
+    assert_eq!(selected.standard.unwrap().model_id, "standard");
+    assert_eq!(selected.hq.unwrap().model_id, "hq");
+    assert_eq!(selected.rerank.unwrap().model_id, "other-rank");
+    config.chat.routing_preference = Some(PowerSaver);
+    assert_eq!(plan(&config, intent).rerank.unwrap_err(), Skip::DeferredGpu);
+    config.selections.reranking = Some(ExactSelection {
+        model: "rank".into(),
+        target: ExecutionTarget::Gpu,
+    });
+    assert_eq!(plan(&config, intent).rerank.unwrap_err(), Skip::NoProfile);
+    config.embedding.high_quality_embedding = false;
+    let denied = plan(
+        &config,
+        LogicalRetrieval {
+            standard: Some(&hq),
+            ..intent
+        },
+    );
+    assert_eq!(denied.hq.unwrap_err(), Skip::Disabled);
+    assert_eq!(denied.standard.unwrap_err(), Skip::NoProfile);
+}
+
 #[test]
 fn explicit_devices_no_legacy_cpu_substitution_or_gpu_wake() {
     let tmp = tempfile::tempdir().unwrap();
@@ -450,7 +614,12 @@ fn keep_bound_cpu_ahead_of_unverified_npu_and_newer_model_without_reindex() {
     config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Cpu;
     let resumed = RetrievalPlan::for_startup(&catalog, &config, &graph).unwrap();
     resumed.confirm_embedding(&graph, hq, Some(&extra)).unwrap();
+    let mut pair = config.backend_profiles();
+    pair.logical.standard = catalog.logical_id_for(Capability::Embedding, "standard");
+    let pinned = pair.project(&config);
     catalog.models.retain(|model| model.id != "standard");
+    let blocked = RetrievalPlan::for_repair(&catalog, &pinned, &graph, standard).unwrap();
+    assert_eq!(blocked.standard.unwrap_err(), Skip::NoProfile);
     let missing = RetrievalPlan::for_startup(&catalog, &config, &graph).unwrap();
     assert_eq!(missing.standard.unwrap_err(), Skip::Incompatible);
     let repair = RetrievalPlan::for_repair(&catalog, &config, &graph, standard).unwrap();

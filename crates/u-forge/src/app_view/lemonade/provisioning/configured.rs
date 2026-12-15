@@ -310,11 +310,9 @@ impl SetupSession {
                 );
             }
             ensure!(
-                self.catalog
-                    .topology()
-                    .assess(&model.id, capability, &choice.backend)
-                    .can_provision(class),
-                "No compatible device for {id}"
+                ModelSelector::new(&self.catalog, models, &config.embedding)
+                    .can_provision_retrieval(model, capability, &choice.backend, class),
+                "No compatible device with sufficient estimated memory for {id}"
             );
         } else {
             ensure!(

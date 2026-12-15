@@ -82,6 +82,7 @@ help:
 	@printf '%s\n' '  make test-flm-preparation        Check speech fixtures offline (requires ffmpeg)'
 	@printf '%s\n' '  make test-canvas  Test graph view and desktop canvas offline'
 	@printf '%s\n' '  make test-ci    Test in parallel without provisioning or Lemonade tests'
+	@printf '%s\n' '  make test-model-policy  Run offline catalog, routing and recorded chat fixtures'
 	@printf '%s\n' '  make test-backend-settings  Run offline GPUI, startup and provisioning fixtures'
 	@printf '%s\n' '  make check-lemonade-routes       Check the owned runtime pin (see BUILD.md)'
 	@printf '%s\n' '  make test-route-contract         Test pin comparison offline'
@@ -125,6 +126,10 @@ test: override export UFORGE_SPEECH_TEST_FILTER := $(if $(filter command line,$(
 test:
 	$(call run_silent,workspace test build,env -u UFORGE_SKIP_EMBEDDED_LEMONADE -u UFORGE_LEMOND_PATH UFORGE_REQUIRE_EMBEDDED_LEMONADE=1 $(CARGO) test --workspace --no-run)
 	@env -u UFORGE_LEMOND_PATH $(CARGO) run --quiet -p u-forge-core --example with_embedded_lemonade -- --prepare-speech $(MAKE) --no-print-directory _test-with-embedded-lemonade
+
+.PHONY: test-model-policy
+test-model-policy:
+	$(call run_tests,model policy,$(CI_OFFLINE_ENV) $(CARGO) test --offline --locked -p u-forge-core --lib -- lemonade::chat_selection:: lemonade::selector:: lemonade::provider_factory:: lemonade::catalog::tests::projected_artifact_and_device_evidence_comes_from_discovery)
 
 .PHONY: test-managed-demand
 test-managed-demand:
