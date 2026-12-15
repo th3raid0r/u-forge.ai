@@ -1,13 +1,14 @@
 use gpui::component::{
     Disableable, Selectable, Sizable,
     button::{Button, ButtonVariants},
+    resizable::resize_handle,
     tab::{Tab, TabBar},
 };
 use std::{rc::Rc, time::Instant};
 
 use gpui::{
-    AnyView, App, ClickEvent, Context, Render, StyleRefinement, Window, canvas, div, point,
-    prelude::*, px, relative,
+    AnyView, App, Axis, Context, Render, StyleRefinement, Window, canvas, div, point, prelude::*,
+    px, relative,
 };
 
 use crate::actions::{
@@ -95,6 +96,50 @@ fn menu_button(
                 },
             ));
         }))
+}
+
+// Clip Kit's straddling band to the reserved seam, not adjacent panel controls.
+fn dock_seam<T: Render + 'static>(
+    position: DockPosition,
+    visible: bool,
+    marker: fn() -> T,
+    cx: &Context<AppView>,
+) -> impl IntoElement {
+    let (id, axis) = match position {
+        DockPosition::Left => ("sidebar-resize-handle", Axis::Horizontal),
+        DockPosition::Right => ("right-panel-resize-handle", Axis::Horizontal),
+        DockPosition::Bottom => ("editor-canvas-resize-handle", Axis::Vertical),
+    };
+    let extent = px(if visible { RESIZE_HANDLE_SIZE } else { 0. });
+    let slot = div()
+        .debug_selector(move || id.into())
+        .relative()
+        .flex_none()
+        .overflow_hidden();
+    let slot = match axis {
+        Axis::Horizontal => slot.w(extent).h_full(),
+        Axis::Vertical => slot.h(extent).w_full(),
+    };
+    slot.when(visible, |slot| {
+        let anchor = div().absolute().size_full();
+        let anchor = match axis {
+            Axis::Horizontal => anchor.left(extent / 2.).top_0(),
+            Axis::Vertical => anchor.top(extent / 2.).left_0(),
+        };
+        slot.child(
+            anchor.child(
+                resize_handle(id, axis)
+                    .on_drag(marker(), move |_, _, _, cx| cx.new(|_| marker()))
+                    .on_click(cx.listener(move |view, event: &gpui::ClickEvent, _, cx| {
+                        if event.click_count() == 2 {
+                            view.dock_state.reset_size(position);
+                            view.schedule_workspace_persist(cx);
+                            cx.notify();
+                        }
+                    })),
+            ),
+        )
+    })
 }
 
 fn status_action_item(
@@ -442,11 +487,6 @@ impl Render for AppView {
                 } else {
                     0.0
                 };
-                let left_handle_width = if sidebar_open && !any_zoomed {
-                    RESIZE_HANDLE_SIZE
-                } else {
-                    0.0
-                };
                 body = body.child(
                     div()
                         .id("left-dock-container")
@@ -520,33 +560,12 @@ impl Render for AppView {
                         }),
                 );
 
-                let handle_reset = handle.clone();
-                let mut left_resize_handle = div()
-                    .id("sidebar-resize-handle")
-                    .flex_none()
-                    .w(px(left_handle_width))
-                    .h_full()
-                    .overflow_hidden();
-                if sidebar_open {
-                    left_resize_handle = left_resize_handle
-                        .cursor_col_resize()
-                        .hover(move |s: StyleRefinement| s.bg(theme.colors.selected))
-                        .on_drag(ResizeSidebar, |_, _, _, cx: &mut App| {
-                            cx.new(|_| ResizeSidebar)
-                        })
-                        .on_click(move |event: &ClickEvent, _window, cx: &mut App| {
-                            if event.click_count() == 2 {
-                                handle_reset
-                                    .update(cx, |view, cx| {
-                                        view.dock_state.reset_size(DockPosition::Left);
-                                        view.schedule_workspace_persist(cx);
-                                        cx.notify();
-                                    })
-                                    .ok();
-                            }
-                        });
-                }
-                body = body.child(left_resize_handle);
+                body = body.child(dock_seam(
+                    DockPosition::Left,
+                    sidebar_open && !any_zoomed,
+                    || ResizeSidebar,
+                    cx,
+                ));
 
                 // Main workspace: World Canvas with an optional bottom Details dock.
                 let handle_editor = handle.clone();
@@ -583,37 +602,12 @@ impl Render for AppView {
                     workspace.style().flex_shrink = Some(0.0);
                 }
 
-                // Details/World Canvas resize handle — zero-height when closed.
-                let handle_editor_reset = handle.clone();
-                let mut editor_canvas_handle = div()
-                    .id("editor-canvas-resize-handle")
-                    .flex_none()
-                    .w_full()
-                    .h(px(if details_open && !details_zoomed {
-                        RESIZE_HANDLE_SIZE
-                    } else {
-                        0.0
-                    }))
-                    .overflow_hidden();
-                if details_open && !details_zoomed {
-                    editor_canvas_handle = editor_canvas_handle
-                        .cursor_row_resize()
-                        .hover(move |s: StyleRefinement| s.bg(theme.colors.selected))
-                        .on_drag(ResizeEditorCanvas, |_, _, _, cx: &mut App| {
-                            cx.new(|_| ResizeEditorCanvas)
-                        })
-                        .on_click(move |event: &ClickEvent, _window, cx: &mut App| {
-                            if event.click_count() == 2 {
-                                handle_editor_reset
-                                    .update(cx, |view, cx| {
-                                        view.dock_state.reset_size(DockPosition::Bottom);
-                                        view.schedule_workspace_persist(cx);
-                                        cx.notify();
-                                    })
-                                    .ok();
-                            }
-                        });
-                }
+                let editor_canvas_handle = dock_seam(
+                    DockPosition::Bottom,
+                    details_open && !any_zoomed,
+                    || ResizeEditorCanvas,
+                    cx,
+                );
 
                 // World Canvas center views. Keep Connections mounted while
                 // Settings is active so graph viewport state is preserved.
@@ -815,41 +809,12 @@ impl Render for AppView {
                 } else {
                     0.0
                 };
-                let handle_w = if right_panel_open && !any_zoomed {
-                    RESIZE_HANDLE_SIZE
-                } else {
-                    0.0
-                };
-
-                // Resize handle — present but zero-width when closed so its
-                // mouse hitbox disappears.
-                let handle_right_reset = handle.clone();
-                let mut resize_handle = div()
-                    .id("right-panel-resize-handle")
-                    .flex_none()
-                    .w(px(handle_w))
-                    .h_full()
-                    .overflow_hidden();
-                if right_panel_open {
-                    resize_handle = resize_handle
-                        .cursor_col_resize()
-                        .hover(move |s: StyleRefinement| s.bg(theme.colors.selected))
-                        .on_drag(ResizeRightPanel, |_, _, _, cx: &mut App| {
-                            cx.new(|_| ResizeRightPanel)
-                        })
-                        .on_click(move |event: &ClickEvent, _window, cx: &mut App| {
-                            if event.click_count() == 2 {
-                                handle_right_reset
-                                    .update(cx, |view, cx| {
-                                        view.dock_state.reset_size(DockPosition::Right);
-                                        view.schedule_workspace_persist(cx);
-                                        cx.notify();
-                                    })
-                                    .ok();
-                            }
-                        });
-                }
-                body = body.child(resize_handle);
+                body = body.child(dock_seam(
+                    DockPosition::Right,
+                    right_panel_open && !any_zoomed,
+                    || ResizeRightPanel,
+                    cx,
+                ));
 
                 body = body.child({
                     let outer = div()
