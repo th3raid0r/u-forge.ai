@@ -262,6 +262,7 @@ impl ProviderFactory {
             batch_size: opts.batch_size,
             ubatch_size: opts.ubatch_size,
             llamacpp_backend: backend.map(String::from),
+            llamacpp_device: opts.llamacpp_device.clone(),
             llamacpp_args: opts.llamacpp_args.clone(),
         }
     }
@@ -389,6 +390,7 @@ mod tests {
             ctx_size: Some(8192),
             batch_size: Some(512),
             ubatch_size: Some(256),
+            llamacpp_device: None,
             llamacpp_args: Some("--some-flag".to_string()),
             llamacpp_backend: None,
         };

@@ -495,6 +495,42 @@ async fn combined_profile_reuses_only_complete_live_evidence() {
 }
 
 #[tokio::test]
+async fn exact_gemma_candidates_send_and_revalidate_the_selected_backend_and_device() {
+    // Candidate execution, not ranking: AMD Vendor (Loom) is covered above.
+    for (backend, selector) in [
+        ("cuda", Some("GPU-12345678-1234-1234-1234-123456789abc")),
+        ("vulkan", Some("Vulkan0")), // AMD
+        ("vulkan", Some("Vulkan1")), // NVIDIA
+        ("cpu", None),
+    ] {
+        let mut candidate = profile("Gemma-4-E4B-it-GGUF")
+            .with_checkpoint("org/Gemma-4-E4B-it-GGUF:Q4_K_M")
+            .with_backend_profile(
+                "llamacpp",
+                Some(backend.into()),
+                Some(if backend == "cpu" { "cpu" } else { "gpu" }.into()),
+            );
+        candidate.load_options.llamacpp_device = selector.map(str::to_owned);
+        let mut effective = json!({"llamacpp_backend":backend});
+        if let Some(device) = selector {
+            effective["llamacpp_device"] = json!(device);
+        }
+        let mut load = effective.clone();
+        load["model_name"] = json!(candidate.model_id);
+        let key = cold_then_warm(&candidate, load, effective).await;
+        if selector.is_some() {
+            let wrong = serde_json::from_value(json!({
+                "model_name":candidate.model_id,"checkpoint":candidate.checkpoint,
+                "recipe":"llamacpp","device":"gpu",
+                "recipe_options":{"llamacpp_backend":backend,"llamacpp_device":"other"}
+            }))
+            .unwrap();
+            assert!(!health_matches(&[wrong], &key));
+        }
+    }
+}
+
+#[tokio::test]
 async fn acknowledgement_is_not_proof_of_replacement() {
     timeout(WAIT, async {
         let requested = profile("A").with_backend_profile(

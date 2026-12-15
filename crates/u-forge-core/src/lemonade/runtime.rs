@@ -122,6 +122,7 @@ impl LemonadeRuntimeProfile {
 
         if self.recipe != "llamacpp" && !self.recipe.is_empty() {
             options.llamacpp_backend = None;
+            options.llamacpp_device = None;
             options.llamacpp_args = None;
         } else if reload_reasoning {
             let existing = options.llamacpp_args.as_deref().unwrap_or_default();
@@ -507,6 +508,11 @@ fn health_matches_named(models: &[LoadedModelEntry], name: &str, key: &LoadedPro
             key.backend.as_deref(),
             &loaded.recipe_options,
             &["llamacpp_backend", "backend"],
+        )
+        && option_matches(
+            key.load_options.llamacpp_device.as_deref(),
+            &loaded.recipe_options,
+            &["llamacpp_device"],
         )
         && llamacpp_args_match(key, &loaded.recipe_options)
 }

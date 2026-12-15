@@ -183,6 +183,7 @@ impl RetrievalProfile {
             options.llamacpp_args = build_llamacpp_args(&options);
         } else {
             options.llamacpp_backend = None;
+            options.llamacpp_device = None;
             options.llamacpp_args = None;
         }
         let backend = options.llamacpp_backend.clone();
