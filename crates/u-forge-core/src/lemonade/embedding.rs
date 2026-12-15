@@ -253,6 +253,7 @@ impl LemonadeProvider {
         &self,
         session: &mut OwnedTransport<'_, T>,
         texts: &[String],
+        claim: &FabricClaim,
         original: Option<&RetrievalRegistration>,
         expected: Option<&str>,
     ) -> InferenceResult<(Vec<Embedding>, RetrievalRegistration)> {
@@ -309,6 +310,11 @@ impl LemonadeProvider {
             return Err(InferenceError::CapabilityUnavailable {
                 capability: "unchanged retrieval registration",
             });
+        }
+        // Preparation performs an asynchronous registration lookup. Recheck the
+        // grant after it, including on every re-admitted fallback singleton.
+        if let FabricClaim::Resident(binding) = claim {
+            session.prepare(binding.verify(&self.client)).await?;
         }
         if let Some(trace) = &self.trace {
             trace.0.lock().request_items.push(texts.len());
@@ -472,10 +478,9 @@ impl LemonadeProvider {
     async fn activate_profile<T: Send>(
         &mut self,
         session: &mut OwnedTransport<'_, T>,
-        claim: FabricClaim,
+        claim: &FabricClaim,
     ) -> InferenceResult<Option<String>> {
-        if let FabricClaim::Resident(binding) = claim {
-            session.prepare(binding.verify(&self.client)).await?;
+        if matches!(claim, FabricClaim::Resident(_)) {
             return Ok(Some(self.model.clone()));
         }
         #[cfg(target_os = "linux")]
@@ -530,9 +535,9 @@ impl LemonadeProvider {
         let ((data, registration), texts, expected) = serving
             .run_retrieval_sequence(origin, shape, cancellation, move |session| {
                 Box::pin(async move {
-                    let expected = provider.activate_profile(session, claim).await?;
+                    let expected = provider.activate_profile(session, &claim).await?;
                     let response = provider
-                        .request(session, &texts, None, expected.as_deref())
+                        .request(session, &texts, &claim, None, expected.as_deref())
                         .await?;
                     Ok((response, texts, expected))
                 })
@@ -559,14 +564,20 @@ impl LemonadeProvider {
                 let (data, _) = serving
                     .run_embedding_sequence(EmbeddingOrigin::Bulk, cancellation, move |session| {
                         Box::pin(async move {
-                            let current = provider.activate_profile(session, claim).await?;
+                            let current = provider.activate_profile(session, &claim).await?;
                             if current != original {
                                 return Err(InferenceError::CapabilityUnavailable {
                                     capability: "unchanged retrieval registration",
                                 });
                             }
                             provider
-                                .request(session, &[text], Some(&target), current.as_deref())
+                                .request(
+                                    session,
+                                    &[text],
+                                    &claim,
+                                    Some(&target),
+                                    current.as_deref(),
+                                )
                                 .await
                         })
                     })

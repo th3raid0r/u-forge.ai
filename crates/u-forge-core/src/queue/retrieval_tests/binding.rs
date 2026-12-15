@@ -154,6 +154,118 @@ async fn build(
 }
 
 #[tokio::test]
+async fn bare_selected_load_requires_effective_health_before_probe() {
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    for (name, backend) in [
+        ("ggml-org/embeddinggemma-300M-GGUF", Some("cpu")),
+        ("ggml-org/embeddinggemma-300M-GGUF", Some("vulkan")),
+        (FLM, None),
+    ] {
+        let service = Service::new().await;
+        let mut selected = candidate(name, backend);
+        selected.load_opts.llamacpp_device = None;
+        let mut stale = resident(&selected);
+        stale["device"] = json!(if backend == Some("cpu") { "gpu" } else { "cpu" });
+        if backend.is_some() {
+            stale["recipe_options"]["llamacpp_backend"] = json!(if backend == Some("cpu") {
+                "vulkan"
+            } else {
+                "cpu"
+            });
+        }
+        let stale = health(&[stale]);
+        let build = ProviderFactory::build_with_connection(
+            &selected,
+            Capability::Embedding,
+            service.connection(),
+            1,
+            &[],
+        );
+        let (result, ()) = tokio::join!(build, async {
+            service
+                .next("GET /v1/health")
+                .await
+                .reply(stale.clone())
+                .await;
+            let load = service.next("POST /v1/load").await;
+            assert_eq!(load.body["model_name"], name);
+            assert_eq!(load.body["llamacpp_backend"], json!(backend));
+            load.reply(json!({"status":"success","model_name":name,"recipe":selected.recipe,"checkpoint":selected.checkpoint})).await;
+            service.next("GET /v1/health").await.reply(stale).await;
+        });
+        assert!(
+            result
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("verified effective retrieval load")
+        );
+        assert!(futures::poll!(Box::pin(service.0.accept())).is_pending());
+    }
+}
+
+#[tokio::test]
+async fn rediscovery_during_final_registration_get_revokes_batch_and_fallback() {
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    for fallback in [false, true] {
+        let service = Service::new().await;
+        let connection = Arc::new(
+            (*service.connection())
+                .clone()
+                .with_placement_probe(Arc::new(Probe)),
+        );
+        let mut rows = Vec::new();
+        let provider = build(
+            &service,
+            connection.clone(),
+            &candidate("user.gemma-cpu", Some("cpu")),
+            &mut rows,
+            None,
+        )
+        .await;
+        {
+            let mut metadata = service.1.lock();
+            metadata.insert("/v1/health".into(), health(&rows));
+            metadata.insert("/v1/models?show_all=true".into(), json!({"data":[]}));
+            metadata.insert("/v1/system-info".into(), json!({}));
+        }
+        let mut batch = Box::pin(provider.embed_batch(vec!["one".into(), "two".into()]));
+        let revoke = async {
+            if fallback {
+                let post = service.next("POST /v1/embeddings").await;
+                assert_eq!(post.body["input"], json!(["one", "two"]));
+                post.vector_values(&provider.model, vec![1.; 768]).await;
+            }
+            // The initial batch also discovers its claim. Each dispatch has
+            // two lookups: request preparation and binding verification.
+            let path = "/v1/models/user.gemma-cpu";
+            let row = service.metadata(path).unwrap();
+            for _ in 0..if fallback { 1 } else { 2 } {
+                service
+                    .next(&format!("GET {path}"))
+                    .await
+                    .reply(row.clone())
+                    .await;
+            }
+            let held = service.next(&format!("GET {path}")).await;
+            tokio::select! {
+                result = crate::lemonade::LemonadeServerCatalog::discover_with_connection(connection) => { result.unwrap(); },
+                _ = service.next("POST /v1/load") => panic!("unexpected dispatch during discovery"),
+            }
+            held.reply(row).await;
+        };
+        tokio::select! {
+            result = &mut batch => panic!("completed before revocation: {result:?}"),
+            _ = revoke => {}
+        }
+        tokio::select! {
+            result = batch => assert!(result.unwrap_err().to_string().contains("unchanged resident")),
+            _ = model_fixture::accept(&service.0, |path| service.metadata(path)) => panic!("revoked grant reached load or inference"),
+        }
+    }
+}
+
+#[tokio::test]
 async fn warm_chat_uses_its_claim_until_completion_and_rejects_a_rediscovered_lease() {
     use crate::lemonade::{
         ChatMessage, ChatRequest, LemonadeChatProvider, LemonadeRuntime, LemonadeRuntimeProfile,

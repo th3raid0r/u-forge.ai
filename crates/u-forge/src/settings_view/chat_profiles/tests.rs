@@ -1641,13 +1641,7 @@ fn shared_profile_replaces_verified_queues_live_and_rechecks_on_restart(cx: &mut
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("u-forge.toml");
     let server = FakeLemonade::configured();
-    server.respond(
-        "/v1/load",
-        Some(serde_json::json!({
-            "status":"success", "model_name":"ggml-org/embeddinggemma-300M-GGUF",
-            "recipe":"llamacpp", "checkpoint":"ggml-org/embeddinggemma-300M-GGUF:Q8_0"
-        })),
-    );
+    // Use the catalog-backed load responder so health reflects the selected options.
     let probe = |model: &str| {
         server.respond(
             "/v1/embeddings",

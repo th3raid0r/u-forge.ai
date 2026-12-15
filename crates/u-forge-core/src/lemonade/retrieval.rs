@@ -391,12 +391,7 @@ impl RetrievalProfile {
         })
         .await?;
         // A model acknowledgement contains no effective backend evidence.
-        if matches!(self.origin, Origin::Selected)
-            && key.device.is_some()
-            && (client.connection().placement.is_some()
-                || key.load_options.llamacpp_device.is_some()
-                || (self.space.is_some() && model.starts_with("user.")))
-        {
+        if matches!(self.origin, Origin::Selected) && key.device.is_some() {
             let health = session
                 .prepare(async {
                     super::LemonadeHealth::fetch_with_client(client)
