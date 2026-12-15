@@ -158,10 +158,11 @@ the default. Switching profiles or choosing a model does not lift those limits.
 
 To let the current power profile choose devices, select **Follow power profile**
 under Standard embeddings or Reranking, then **Save**. This replaces the device
-limits for that role in this profile only. Exact model pins still apply. If the
-lane is off, use **Enable automatic placement** to turn it on without choosing
-a device. For individual Standard engine switches, open **Advanced: execution
-details and overrides**.
+limits for that role in this profile only. Exact model pins still apply. If all
+devices are disabled, **Enable automatic placement** turns the lane on. The
+**Rerank results** switch otherwise keeps the existing device policy. For
+individual Standard engine switches, open **Advanced: execution details and
+overrides**.
 
 - **Performance** prefers compatible GPU, then NPU, then CPU. Auto may
   recommend a smaller model to fit GPU memory. A pinned model stays pinned.

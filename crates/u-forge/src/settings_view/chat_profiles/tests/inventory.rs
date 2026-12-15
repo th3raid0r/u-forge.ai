@@ -68,6 +68,48 @@ llamacpp_device = 'gpu'
     assert_eq!(AppConfig::load(&path).unwrap().backend_profiles(), expected);
 }
 
+#[gpui::test]
+fn power_profile_placement_keeps_exact_pins_and_disabled_roles(cx: &mut TestAppContext) {
+    use u_forge_core::{
+        LlamaCppDevice::{Auto, Disabled},
+        config::{ExactSelection, ExecutionTarget},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    std::fs::write(&path, "[lemonade]\nhardware_profile_initialized=true\n").unwrap();
+    let config = AppConfig::load(&path).unwrap();
+    let mut expected = config.backend_profiles();
+    let profile = &mut expected.performance;
+    profile.selections.standard = Some(ExactSelection {
+        model: "Pinned".into(),
+        target: ExecutionTarget::Cpu,
+    });
+    profile.embedding.standard.npu_enabled = false;
+    profile.embedding.standard.llamacpp_device = u_forge_core::LlamaCppDevice::Cpu;
+    profile.reranking.llamacpp_device = Disabled;
+    profile.chat.rerank = true;
+    config.persist_backend_profiles(&expected).unwrap();
+
+    let server = cpu_gpu_server();
+    server.respond("/v1/models", Some(json!({"data":[
+        {"id":"Rank","recipe":"llamacpp","labels":["reranking"],"checkpoint":"rank","downloaded":false}
+    ]})));
+    let (_app, settings, cx) = open_portable(cx, server.connection(), &path);
+    let draft =
+        |cx: &mut VisualTestContext| settings.read_with(cx, |s, _| s.draft.backend_profiles());
+    assert_eq!(draft(cx), expected);
+    press(cx, "base-Reranking-registration:Rank");
+    assert_eq!(draft(cx).performance, expected.performance);
+    expected = draft(cx);
+    press(cx, "standard-follow");
+    expected.performance.embedding.standard.npu_enabled = true;
+    expected.performance.embedding.standard.llamacpp_device = Auto;
+    assert_eq!(draft(cx), expected);
+    press(cx, "rerank-enable");
+    expected.performance.reranking.llamacpp_device = Auto;
+    assert_eq!(draft(cx), expected);
+}
+
 fn wheel(cx: &mut VisualTestContext, position: gpui::Point<Pixels>, dy: f32) {
     cx.simulate_event(ScrollEvent {
         position,
