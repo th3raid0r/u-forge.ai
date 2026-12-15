@@ -168,9 +168,13 @@ fn details_retains_draft_and_selection_across_tabs(cx: &mut TestAppContext) {
 
 fn candidates(cx: &mut VisualTestContext) -> Vec<String> {
     cx.update(|window, _| {
-        gpui::base::test_support::snapshots(window)
+        let mut rows = gpui::base::test_support::snapshots(window)
             .into_iter()
             .filter(|row| row.role() == Some(gpui::Role::ListItem) && row.visible())
+            .collect::<Vec<_>>();
+        // The registry is unordered. Keyboard navigation follows visual order.
+        rows.sort_by_key(|row| row.bounds().top());
+        rows.into_iter()
             .filter_map(|row| row.label().map(str::to_owned))
             .collect()
     })
@@ -243,13 +247,15 @@ fn relationship_picker_tracks_ids_across_filter_refresh_removal_and_tabs(cx: &mu
     cx.run_until_parked();
     let titles = candidates(cx);
     assert_eq!(titles.len(), 2);
-    let chosen = if titles[1].contains(&a.to_string()) {
-        a
+    let (removed, chosen) = if a.to_string() < b.to_string() {
+        (a, b)
     } else {
-        b
+        (b, a)
     };
-    let removed = if chosen == a { b } else { a };
-    assert_eq!(titles[1], format!("Echo · Bell [{chosen}]"));
+    assert_eq!(
+        titles,
+        [removed, chosen].map(|id| format!("Echo · Bell [{id}]"))
+    );
     cx.simulate_keystrokes("down");
     let mut renamed = graph.get_object(chosen).unwrap().unwrap();
     renamed.name = "Alpha".into();
@@ -389,6 +395,12 @@ fn enum_select_commits_only_confirmed_values(cx: &mut TestAppContext) {
     click_control(cx, "status");
     cx.simulate_keystrokes("down escape");
     panel.read_with(cx, |p, _| assert!(!p.has_dirty_tabs()));
+    let trigger = panel.read_with(cx, |p, cx| p.enum_fields["status"].0.focus_handle(cx));
+    cx.update(|window, _| assert!(trigger.is_focused(window)));
+    cx.simulate_keystrokes("tab");
+    cx.update(|window, _| assert!(!trigger.is_focused(window)));
+    cx.simulate_keystrokes("shift-tab");
+    cx.update(|window, _| assert!(trigger.is_focused(window)));
     cx.simulate_keystrokes("down down enter");
     panel.read_with(cx, |p, _| {
         assert_eq!(p.tabs[0].edited_values["status"], json!("final"));

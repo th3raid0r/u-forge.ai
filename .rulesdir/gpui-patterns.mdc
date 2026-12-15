@@ -145,11 +145,10 @@ Remaining boundaries under #286, not templates for new widgets:
   click, validation markers and scroll-to-active by index. Keep the strip
   until the menu migration can preserve those targets with TabBar. Check
   `details_retains_draft_and_selection_across_tabs` and `tab_reordering_preserves_the_active_item`.
-- Menus, dialog shells and picker rows keep their existing focus, outside
-  press, selected-object and cancel contracts until their dedicated slices.
-  Check `root_traversal_skips_clipped_docks_and_contains_dialogs`,
-  `pointer_menu_occludes_underlying_mouse_down_dismissal` and
-  `relationship_picker_receives_filter_and_keyboard_choice`. Form switches
+- Menus and dialog shells keep their existing focus, outside press and
+  cancel contracts until their dedicated slices. Check
+  `root_traversal_skips_clipped_docks_and_contains_dialogs` and
+  `pointer_menu_occludes_underlying_mouse_down_dismissal`. Form switches
   and Assistant model choices stay with forms/pickers; keep Save/Discard
   and `model_selector_never_activates_an_unreviewed_profile` intact.
 - Status messages are noninteractive, truncated Label layouts; status actions
@@ -167,9 +166,15 @@ Local exceptions and their removal conditions:
 - `set_content` stages a silent assignment until mount because Base needs a
   window. Drop staging when all callers have one or Base supports windowless
   assignment. Test immediate reads, no dirty event and no submit.
-- The relationship picker owns Up/Down while filtering; other fields keep
-  normal navigation. Remove interception when a picker owns both filter
-  and highlight. Test pointer open, filter, arrows and Enter choice.
+- Details uses Component Select, not a TextFieldView arrow override.
+  SearchableVec owns filtering and navigation. Keep an open menu's items
+  stable until dismissal: replacing a filtered delegate with an unfiltered
+  one can move a pending choice. SelectState 1.0 exposes the list focus
+  handle while open and the trigger otherwise. Drop that comparison when
+  Select exposes open state or preserves the query and cursor by ID on
+  refresh. Check `relationship_picker_tracks_ids_across_filter_refresh_removal_and_tabs`,
+  `relationship_picker_receives_filter_and_keyboard_choice` and
+  `enum_select_commits_only_confirmed_values`.
 - Base emits PressEnter even on newline. Forward only submit gestures,
   consume propagated Enter to prevent fallback LF, and suppress Enter
   during preedit. Remove these guards when upstream provides a consumed,
