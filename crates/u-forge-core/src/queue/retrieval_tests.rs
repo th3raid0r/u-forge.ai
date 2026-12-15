@@ -837,23 +837,12 @@ async fn query_waits_at_owner_not_behind_bulk_and_burst_demand_is_shared() {
     assert_eq!(stats.retries, 0);
 }
 
-#[tokio::test]
-async fn ordinary_chat_holds_the_batch_boundary_through_http_end_and_bounds_user_search() {
-    use crate::{
-        lemonade::{
-            BuiltProvider, ChatMessage, ChatRequest, CoordinatedChatProvider, LemonadeChatProvider,
-            LemonadeRuntime, LemonadeRuntimeProfile, ProviderSlot, StreamToken,
-        },
-        search::SearchCaller,
+fn writer_queue(connection: Arc<LemonadeConnection>) -> InferenceQueue {
+    use crate::lemonade::{
+        BuiltProvider, CoordinatedChatProvider, LemonadeChatProvider, LemonadeRuntime,
+        LemonadeRuntimeProfile, ProviderSlot,
     };
-    let _guard = SHARED_OWNER_TEST.lock().await;
-    let service = Service::new().await;
-    let embeddings = InferenceQueueBuilder::new()
-        .with_provider(service.embedding("standard").await)
-        .build();
-    let connection = service.connection();
-    let serving = connection.serving_admission();
-    let chat = InferenceQueueBuilder::new()
+    InferenceQueueBuilder::new()
         .with_provider(BuiltProvider {
             name: "writer".into(),
             capability: Capability::TextGeneration,
@@ -865,7 +854,191 @@ async fn ordinary_chat_holds_the_batch_boundary_through_http_end_and_bounds_user
                     .with_backend_profile("gufo", None, None),
             })),
         })
+        .build()
+}
+
+fn warm_estimate(stage: admission::SearchStage, millis: u64) -> admission::WarmEstimate {
+    use admission::{SearchShape, SearchStage, WarmEstimate};
+    let rank = stage == SearchStage::Rerank;
+    WarmEstimate {
+        envelope: SearchShape {
+            stage,
+            profile: crate::lemonade::LoadedProfileKey {
+                model_id: if rank { "rank" } else { "embed" }.into(),
+                recipe: if rank { "llamacpp" } else { "flm" }.into(),
+                device: Some(if rank { "gpu" } else { "npu" }.into()),
+                checkpoint: Some("weights".into()),
+                backend: rank.then(|| "vulkan".into()),
+                reasoning: None,
+                load_options: ModelLoadOptions {
+                    ctx_size: Some(2048),
+                    batch_size: Some(128),
+                    ubatch_size: Some(16),
+                    llamacpp_backend: rank.then(|| "vulkan".into()),
+                    llamacpp_args: rank
+                        .then(|| "--threads 6 --ubatch-size 8 --batch-size 128".into()),
+                },
+            },
+            query_bytes: 32,
+            documents: usize::from(rank),
+            document_bytes: if rank { 64 } else { 0 },
+        },
+        added_stall: Duration::from_millis(millis),
+        expires: tokio::time::Instant::now() + Duration::from_secs(60),
+        invalidated: CancellationToken::new(),
+    }
+}
+
+#[tokio::test]
+async fn competing_search_enters_held_stream_without_load_or_fresh_allowances() {
+    use crate::{
+        lemonade::{ChatMessage, ChatRequest, StreamToken},
+        search::SearchCaller,
+    };
+    use admission::SearchStage::{Rerank, Semantic};
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    let service = Service::new().await;
+    let serving = service.connection().serving_admission();
+    let warm = json!({"status":"ok","all_models_loaded":[
+        {"model_name":"writer","recipe":"gufo"},
+        {"model_name":"embed","checkpoint":"weights","recipe":"flm","device":"npu","recipe_options":{"ctx_size":2048}},
+        {"model_name":"rank","checkpoint":"weights","recipe":"llamacpp","device":"gpu",
+            "recipe_options":{"ctx_size":2048,"llamacpp_backend":"vulkan","llamacpp_args":"--threads 6 --ubatch-size 8 --batch-size 128"}}
+    ]});
+    let mut build = Box::pin(service.queue(Capability::Embedding, "embed", "flm"));
+    assert!(futures::poll!(&mut build).is_pending());
+    service
+        .next("GET /v1/health")
+        .await
+        .reply(warm.clone())
+        .await;
+    service
+        .next("POST /v1/embeddings")
+        .await
+        .vector("embed", 1.0)
+        .await;
+    let embeddings = build.await;
+    let rank = service
+        .queue(Capability::Reranking, "rank", "llamacpp")
+        .await;
+    let chat = writer_queue(service.connection());
+    let mut job = chat
+        .submit_generate_stream(ChatRequest::new(vec![ChatMessage::user("hello")]))
+        .unwrap();
+    service
+        .next("GET /v1/health")
+        .await
+        .reply(warm.clone())
+        .await;
+    let mut stream = service.next("POST /v1/chat/completions").await;
+    let first = "data: {\"choices\":[{\"delta\":{\"content\":\"first\"}}]}\n\n";
+    let end = "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    stream.socket.write_all(format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{first}",
+        first.len() + end.len()
+    ).as_bytes()).await.unwrap();
+    assert_eq!(
+        job.stream.recv().await.unwrap().unwrap(),
+        StreamToken::Content("first".into())
+    );
+    let bind = |ms| {
+        assert!(serving.owner().bind_estimates(
+            &serving.claim(),
+            "writer",
+            vec![warm_estimate(Semantic, ms), warm_estimate(Rerank, 25)]
+        ))
+    };
+    let query =
+        |text, caller| embeddings.submit_search_embedding(text, CancellationToken::new(), caller);
+    let rerank = || {
+        rank.submit_search_rerank(
+            "term",
+            vec!["doc".into()],
+            Some(1),
+            CancellationToken::new(),
+            SearchCaller::User,
+        )
+    };
+    let denied = async |job: InferenceJob<Vec<f32>>| {
+        tokio::time::pause();
+        tokio::select! {
+            _ = service.0.accept() => panic!("ineligible search entered service"),
+            result = job => assert!(matches!(result, Err(InferenceError::TimedOut { class: TimeoutClass::QueueWait }))),
+        }
+        tokio::time::resume();
+    };
+    bind(26);
+    denied(query("term", SearchCaller::User)).await;
+    bind(5);
+    denied(query("term", SearchCaller::UserHighQuality)).await;
+    denied(query("term", SearchCaller::Unbound)).await;
+    denied(query(
+        "012345678901234567890123456789012",
+        SearchCaller::User,
+    ))
+    .await;
+    let cancelled = embeddings.submit_embed("singleton");
+    service.waiting().await;
+    cancelled.cancel();
+    assert!(matches!(cancelled.await, Err(InferenceError::Cancelled)));
+    while serving.owner().pending_count() != 0 {
+        tokio::task::yield_now().await;
+    }
+
+    // Losing residency after the grant spends 5 ms but cannot trigger a load.
+    let cold = query("term", SearchCaller::User);
+    service
+        .next("GET /v1/health")
+        .await
+        .reply(json!({"status":"ok","all_models_loaded":[]}))
+        .await;
+    tokio::select! {
+        result = cold => assert!(matches!(result, Err(InferenceError::FabricBusy))),
+        _ = model_fixture::accept(&service.0, |path| service.metadata(path)) => panic!("cold search dispatched"),
+    }
+    bind(20);
+    let semantic = query("term", SearchCaller::User);
+    service
+        .next("GET /v1/health")
+        .await
+        .reply(warm.clone())
+        .await;
+    let post = service.next("POST /v1/embeddings").await;
+    assert_eq!(post.body["input"], json!(["term"]));
+    assert!(matches!(rerank().await, Err(InferenceError::FabricBusy)));
+    assert!(futures::poll!(&mut job.completion).is_pending());
+    post.vector("embed", 2.0).await;
+    assert_eq!(semantic.await.unwrap(), vec![2.0]);
+    let ranked = rerank();
+    service.next("GET /v1/health").await.reply(warm).await;
+    let post = service.next("POST /v1/rerank").await;
+    assert_eq!(post.body["documents"], json!(["doc"]));
+    post.reply(json!({"results":[{"index":0,"relevance_score":0.75}]}))
+        .await;
+    assert_eq!(ranked.await.unwrap()[0].score, 0.75);
+    assert!(futures::poll!(&mut job.completion).is_pending());
+    bind(1);
+    denied(query("one too many", SearchCaller::User)).await;
+    stream.socket.write_all(end.as_bytes()).await.unwrap();
+    job.completion.await.unwrap();
+    assert_eq!(embeddings.stats().counters.retries, 0);
+    assert_eq!(serving.owner().pending_count(), 0);
+}
+
+#[tokio::test]
+async fn ordinary_chat_holds_the_batch_boundary_through_http_end_and_bounds_user_search() {
+    use crate::{
+        lemonade::{ChatMessage, ChatRequest, StreamToken},
+        search::SearchCaller,
+    };
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    let service = Service::new().await;
+    let embeddings = InferenceQueueBuilder::new()
+        .with_provider(service.embedding("standard").await)
         .build();
+    let connection = service.connection();
+    let serving = connection.serving_admission();
+    let chat = writer_queue(connection);
     let query = |text| {
         embeddings.submit_search_embedding(text, CancellationToken::new(), SearchCaller::User)
     };
