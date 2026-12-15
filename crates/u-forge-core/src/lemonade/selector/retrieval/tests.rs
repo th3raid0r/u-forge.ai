@@ -355,6 +355,54 @@ fn saver_uses_confirmed_cpu_when_npu_weights_or_backend_are_missing_and_refuses_
 }
 
 #[test]
+fn logical_lanes_filter_before_dedup_and_never_grant_a_saver_exception() {
+    let tmp = tempfile::tempdir().unwrap();
+    let graph = KnowledgeGraph::new(tmp.path()).unwrap();
+    let (mut catalog, mut config) = fixture();
+    config.embedding.standard.llamacpp_device = LlamaCppDevice::Cpu;
+    config.embedding.high_quality.llamacpp_device = LlamaCppDevice::Cpu;
+    let mut extra = catalog.models.last().unwrap().clone();
+    extra.id = "other-rank".into();
+    catalog.models.push(extra);
+    let standard = catalog
+        .logical_id_for(Capability::Embedding, "standard")
+        .unwrap();
+    let hq = catalog.logical_id_for(Capability::Embedding, "hq").unwrap();
+    let rank = catalog
+        .logical_id_for(Capability::Reranking, "other-rank")
+        .unwrap();
+    let intent = LogicalRetrieval {
+        standard: Some(&standard),
+        high_quality: Some(&hq),
+        reranking: Some(&rank),
+    };
+    let plan = |cfg: &AppConfig, intent| {
+        RetrievalPlan::for_logical(&catalog, cfg, &graph, intent).unwrap()
+    };
+    let selected = plan(&config, intent);
+    assert_eq!(selected.standard.unwrap().model_id, "standard");
+    assert_eq!(selected.hq.unwrap().model_id, "hq");
+    assert_eq!(selected.rerank.unwrap().model_id, "other-rank");
+    config.chat.routing_preference = Some(PowerSaver);
+    assert_eq!(plan(&config, intent).rerank.unwrap_err(), Skip::DeferredGpu);
+    config.selections.reranking = Some(ExactSelection {
+        model: "rank".into(),
+        target: ExecutionTarget::Gpu,
+    });
+    assert_eq!(plan(&config, intent).rerank.unwrap_err(), Skip::NoProfile);
+    config.embedding.high_quality_embedding = false;
+    let denied = plan(
+        &config,
+        LogicalRetrieval {
+            standard: Some(&hq),
+            ..intent
+        },
+    );
+    assert_eq!(denied.hq.unwrap_err(), Skip::Disabled);
+    assert_eq!(denied.standard.unwrap_err(), Skip::NoProfile);
+}
+
+#[test]
 fn explicit_devices_no_legacy_cpu_substitution_or_gpu_wake() {
     let tmp = tempfile::tempdir().unwrap();
     let graph = KnowledgeGraph::new(tmp.path()).unwrap();

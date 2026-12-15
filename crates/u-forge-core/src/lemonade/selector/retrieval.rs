@@ -8,7 +8,7 @@ use super::{LlamaCppDevice, ModelSelector, QualityTier, SelectedModel, is_gpu_ba
 use crate::{
     AppConfig, EmbeddingLaneConfig, EmbeddingSpace, EmbeddingTarget, KnowledgeGraph,
     config::{BackendSelections, ExactSelection, ExecutionTarget},
-    lemonade::{Capability, LemonadeOwnership, LemonadeServerCatalog},
+    lemonade::{Capability, LemonadeOwnership, LemonadeServerCatalog, catalog::LogicalModelId},
     routing_policy::{
         EligibleRoute, ManualRoutingPreference, RouteClass, RouteDecision, RoutePreferences,
         RoutingRole, resolve_route,
@@ -36,6 +36,24 @@ impl Skip {
     }
 }
 
+/// Borrowed portable constraints. They never synthesize an exact target,
+/// which would also authorize GPU execution under Power saver.
+#[derive(Clone, Copy, Default)]
+pub struct LogicalRetrieval<'a> {
+    pub standard: Option<&'a LogicalModelId>,
+    pub high_quality: Option<&'a LogicalModelId>,
+    pub reranking: Option<&'a LogicalModelId>,
+}
+
+impl<'a> LogicalRetrieval<'a> {
+    fn embedding(self, target: EmbeddingTarget) -> Option<&'a LogicalModelId> {
+        match target {
+            EmbeddingTarget::Standard => self.standard,
+            EmbeddingTarget::HighQuality => self.high_quality,
+        }
+    }
+}
+
 /// At most one probe per lane. Neither a probe nor a successful load is
 /// sufficient for publication: call `confirm_embedding` with the live space.
 pub struct RetrievalPlan {
@@ -53,16 +71,35 @@ impl RetrievalPlan {
         config: &AppConfig,
         graph: &KnowledgeGraph,
     ) -> Option<Self> {
+        Self::for_logical(catalog, config, graph, LogicalRetrieval::default())
+    }
+
+    pub fn for_logical(
+        catalog: &LemonadeServerCatalog,
+        config: &AppConfig,
+        graph: &KnowledgeGraph,
+        logical: LogicalRetrieval<'_>,
+    ) -> Option<Self> {
         let mode = config.chat.retrieval_preference()?;
         let selector = ModelSelector::new(catalog, &config.models, &config.embedding);
-        let standard = selector.embedding_candidate(config, EmbeddingTarget::Standard, Some(graph));
+        let standard = selector.embedding_candidate(
+            config,
+            EmbeddingTarget::Standard,
+            Some(graph),
+            logical.standard,
+        );
         let hq = if config.embedding.high_quality_embedding {
-            selector.embedding_candidate(config, EmbeddingTarget::HighQuality, Some(graph))
+            selector.embedding_candidate(
+                config,
+                EmbeddingTarget::HighQuality,
+                Some(graph),
+                logical.high_quality,
+            )
         } else {
             Err(Skip::Disabled)
         };
         let rerank = if config.chat.rerank {
-            selector.routed_reranker(config)
+            selector.routed_reranker(config, logical.reranking)
         } else {
             Err(Skip::Disabled)
         };
@@ -84,14 +121,24 @@ impl RetrievalPlan {
         graph: &KnowledgeGraph,
         target: EmbeddingTarget,
     ) -> Option<Self> {
-        let mut plan = Self::for_startup(catalog, config, graph)?;
+        Self::for_logical_repair(catalog, config, graph, target, LogicalRetrieval::default())
+    }
+
+    pub fn for_logical_repair(
+        catalog: &LemonadeServerCatalog,
+        config: &AppConfig,
+        graph: &KnowledgeGraph,
+        target: EmbeddingTarget,
+        logical: LogicalRetrieval<'_>,
+    ) -> Option<Self> {
+        let mut plan = Self::for_logical(catalog, config, graph, logical)?;
         let selected = match target {
             EmbeddingTarget::Standard => &mut plan.standard,
             EmbeddingTarget::HighQuality => &mut plan.hq,
         };
         if matches!(selected, Err(Skip::Incompatible)) {
             *selected = ModelSelector::new(catalog, &config.models, &config.embedding)
-                .embedding_candidate(config, target, None);
+                .embedding_candidate(config, target, None, logical.embedding(target));
         }
         Some(plan)
     }
@@ -268,7 +315,7 @@ impl ModelSelector<'_> {
 
     /// Queue activation must apply the same policy before device deduplication.
     pub(crate) fn hq_candidate(&self, config: &AppConfig) -> Result<SelectedModel, Skip> {
-        self.embedding_candidate(config, EmbeddingTarget::HighQuality, None)
+        self.embedding_candidate(config, EmbeddingTarget::HighQuality, None, None)
     }
 
     fn embedding_candidate(
@@ -276,6 +323,7 @@ impl ModelSelector<'_> {
         config: &AppConfig,
         target: EmbeddingTarget,
         graph: Option<&KnowledgeGraph>,
+        logical: Option<&LogicalModelId>,
     ) -> Result<SelectedModel, Skip> {
         let mode = config.chat.mode();
         let exact = config.selections.embedding(target);
@@ -303,15 +351,17 @@ impl ModelSelector<'_> {
                 .collect()
         };
         for model in models {
-            if self
-                .catalog
-                .diagnostics
-                .blocked_acquisitions
-                .contains(&model.model_id)
+            let class = if model.recipe == "flm" && eligible.npu {
+                RouteClass::Npu
+            } else if model.recipe == "llamacpp"
+                && let Ok(class) = eligible.llamacpp
             {
+                class
+            } else {
                 continue;
-            }
-            let Some(class) = embedding_class(&model) else {
+            };
+            let Some(model) = self.ready_retrieval(model, Capability::Embedding, class, logical)
+            else {
                 continue;
             };
             if candidates.iter().any(|(seen, _)| *seen == class) {
@@ -332,31 +382,7 @@ impl ModelSelector<'_> {
             {
                 continue;
             }
-            let confirmed = match class {
-                RouteClass::Npu => {
-                    eligible.npu
-                        && self
-                            .catalog
-                            .models
-                            .iter()
-                            .filter(|m| m.id == model.model_id)
-                            .count()
-                            == 1
-                        && self
-                            .catalog
-                            .topology()
-                            .assess(&model.model_id, Capability::Embedding, "npu")
-                            .confirms_class(class)
-                }
-                RouteClass::Cpu | RouteClass::Gpu => eligible.llamacpp == Ok(class),
-                _ => false,
-            };
-            if confirmed
-                && (class == RouteClass::Npu
-                    || self.confirms_llama(&model, Capability::Embedding, class))
-            {
-                candidates.push((class, model));
-            }
+            candidates.push((class, model));
         }
         let routes: Vec<_> = candidates
             .iter()
@@ -412,15 +438,88 @@ impl ModelSelector<'_> {
         ))
     }
 
-    fn routed_reranker(&self, config: &AppConfig) -> Result<SelectedModel, Skip> {
+    /// The generic picker can fall back to CPU or choose an installed
+    /// backend with no matching device. Resolve again inside the permitted
+    /// class, before checking the concrete embedding profile.
+    fn ready_retrieval(
+        &self,
+        mut model: SelectedModel,
+        capability: Capability,
+        class: RouteClass,
+        logical: Option<&LogicalModelId>,
+    ) -> Option<SelectedModel> {
+        let id = self.catalog.logical_id_for(capability, &model.model_id)?;
+        if logical.is_some_and(|wanted| wanted != &id) || model.model_id.trim().is_empty() {
+            return None;
+        }
+        let row = self
+            .catalog
+            .models
+            .iter()
+            .find(|row| row.id == model.model_id)?;
+        let backends = match (model.recipe.as_str(), class) {
+            ("flm", RouteClass::Npu) if capability == Capability::Embedding => vec!["npu".into()],
+            ("llamacpp", RouteClass::Cpu) => vec!["cpu".into()],
+            ("llamacpp", RouteClass::Gpu) => self.config.gpu_backend_preference(self.catalog),
+            _ => return None,
+        };
+        let backend = backends.into_iter().find(|backend| {
+            let report = self.catalog.topology().assess(&row.id, capability, backend);
+            report.confirms_class(class)
+                && super::assess_fit(
+                    self.catalog,
+                    row,
+                    capability,
+                    model.load_opts.ctx_size,
+                    class,
+                    &report,
+                )
+                .possible()
+        })?;
+        model.backend = (model.recipe == "llamacpp").then_some(backend);
+        model.diagnostics = if class == RouteClass::Gpu {
+            self.backend_diagnostics(&row.recipe, model.backend.as_deref())
+        } else {
+            vec![]
+        };
+        Some(model)
+    }
+
+    /// Management preflight, not ready evidence or permission to create a registration.
+    pub fn can_provision_retrieval(
+        &self,
+        row: &crate::lemonade::CatalogModel,
+        capability: Capability,
+        backend: &str,
+        class: RouteClass,
+    ) -> bool {
+        let report = self.catalog.topology().assess(&row.id, capability, backend);
+        self.catalog.logical_id_for(capability, &row.id).is_some()
+            && report.can_provision(class)
+            && super::assess_fit(
+                self.catalog,
+                row,
+                capability,
+                self.load_options_for(row).ctx_size,
+                class,
+                &report,
+            )
+            .possible()
+    }
+
+    fn routed_reranker(
+        &self,
+        config: &AppConfig,
+        logical: Option<&LogicalModelId>,
+    ) -> Result<SelectedModel, Skip> {
         let mode = config.chat.mode();
         let device = config.reranking.llamacpp_device;
         if let Some(choice) = &config.selections.reranking {
             let model = self.exact_model(config, None, QualityTier::NotApplicable)?;
             let class = embedding_class(&model).ok_or(Skip::NoProfile)?;
-            if !self.confirms_llama(&model, Capability::Reranking, class) {
-                return Err(Skip::NoProfile);
-            }
+            let model = self
+                .ready_retrieval(model, Capability::Reranking, class, logical)
+                .ok_or(Skip::NoProfile)?;
             resolve(mode, RoutingRole::Ordinary, &model, class, Some(choice))?;
             return Ok(model);
         }
@@ -431,47 +530,10 @@ impl ModelSelector<'_> {
         };
         let model = self
             .reranker_candidates(device)
-            .find(|model| self.confirms_llama(model, Capability::Reranking, class))
+            .find_map(|model| self.ready_retrieval(model, Capability::Reranking, class, logical))
             .ok_or(Skip::NoProfile)?;
         resolve(mode, RoutingRole::Ordinary, &model, class, None)?;
         Ok(model)
-    }
-
-    fn confirms_llama(
-        &self,
-        model: &SelectedModel,
-        capability: Capability,
-        class: RouteClass,
-    ) -> bool {
-        let Some(backend) = model.backend.as_deref() else {
-            return false;
-        };
-        // Legacy selection can fall back to CPU when a GPU backend is missing.
-        // Here the device picker is a restriction, not fallback permission.
-        model.recipe == "llamacpp"
-            && !self
-                .catalog
-                .diagnostics
-                .blocked_acquisitions
-                .contains(&model.model_id)
-            && !model.model_id.trim().is_empty()
-            && self
-                .catalog
-                .models
-                .iter()
-                .filter(|m| m.id == model.model_id)
-                .count()
-                == 1
-            && match class {
-                RouteClass::Cpu => backend == "cpu",
-                RouteClass::Gpu => is_gpu_backend(Some(backend)),
-                _ => false,
-            }
-            && self
-                .catalog
-                .topology()
-                .assess(&model.model_id, capability, backend)
-                .confirms_class(class)
     }
 }
 
