@@ -8,6 +8,7 @@ use crate::{
     config::{AutoChat, BackendChat},
     lemonade::{
         BackendState, Capability, LemonadeServerCatalog, ModelSelector, SelectedModel,
+        catalog::LogicalModelId,
         selector::is_gpu_backend,
         topology::{DeviceKind, InventoryStatus},
     },
@@ -64,8 +65,29 @@ pub struct ChatSelection<'a> {
     pub reason: &'static str,
 }
 
+#[derive(Clone, Copy, Default)]
+struct Intent<'a> {
+    model: Option<&'a LogicalModelId>,
+    lineup: &'a [LogicalModelId],
+    require_tools: bool,
+}
+
+impl Intent<'_> {
+    fn accepts(&self, catalog: &LemonadeServerCatalog, id: &str) -> bool {
+        catalog
+            .logical_id_for(Capability::TextGeneration, id)
+            .is_some_and(|logical| self.model.is_none_or(|wanted| *wanted == logical))
+            && (!self.require_tools
+                || catalog
+                    .models
+                    .iter()
+                    .any(|m| m.id == id && m.supports_tool_calling()))
+    }
+}
+
 #[derive(Default)]
 pub struct ChatProfiles {
+    logical_constraint: bool,
     auto_chat: AutoChat,
     choices: Vec<ChatProfile>,
     // Full activation identities, never just IDs: a ready CPU registration
@@ -134,6 +156,24 @@ impl FlmFailure {
 
 impl ChatProfiles {
     pub fn from_catalog(catalog: &LemonadeServerCatalog, config: &AppConfig) -> Self {
+        Self::for_logical(catalog, config, None, &[], false)
+    }
+
+    /// Constrain both serving and acquisition without manufacturing a device
+    /// pin (which would authorize GPU use in Power saver). A lineup orders
+    /// ready alternatives only, like the legacy registration lineup.
+    pub fn for_logical(
+        catalog: &LemonadeServerCatalog,
+        config: &AppConfig,
+        model: Option<&LogicalModelId>,
+        lineup: &[LogicalModelId],
+        require_tools: bool,
+    ) -> Self {
+        let intent = Intent {
+            model,
+            lineup,
+            require_tools,
+        };
         // A refresh can be the first successful system-info observation.
         // Match startup's one-time GPU policy for both preview and Save
         // without initializing the draft or persisting anything here.
@@ -164,16 +204,7 @@ impl ChatProfiles {
                 };
                 if (device == ChatDevice::Cpu) != (class == RouteClass::Cpu)
                     || model.model_id.trim().is_empty()
-                    || catalog
-                        .diagnostics
-                        .blocked_acquisitions
-                        .contains(&model.model_id)
-                    || catalog
-                        .models
-                        .iter()
-                        .filter(|m| m.id == model.model_id)
-                        .count()
-                        != 1
+                    || !intent.accepts(catalog, &model.model_id)
                 {
                     continue;
                 }
@@ -216,15 +247,32 @@ impl ChatProfiles {
         let flm_failure = (!profiles.iter().any(|p| p.class == RouteClass::Npu))
             .then(|| FlmFailure::from_catalog(catalog, &flm_downloads));
         let mut result = Self {
-            lineup: config
-                .models
-                .chat_lineup
-                .ids()
-                .iter()
-                .flat_map(|id| profiles.iter().filter(move |p| &p.model == id))
-                .cloned()
-                .collect(),
+            lineup: if !intent.lineup.is_empty() {
+                intent
+                    .lineup
+                    .iter()
+                    .flat_map(|id| {
+                        profiles.iter().filter(move |p| {
+                            catalog
+                                .logical_id_for(Capability::TextGeneration, &p.model)
+                                .as_ref()
+                                == Some(id)
+                        })
+                    })
+                    .cloned()
+                    .collect()
+            } else {
+                config
+                    .models
+                    .chat_lineup
+                    .ids()
+                    .iter()
+                    .flat_map(|id| profiles.iter().filter(move |p| &p.model == id))
+                    .cloned()
+                    .collect()
+            },
             choices: profiles,
+            logical_constraint: model.is_some(),
             auto_chat: config.workload.auto_chat,
             configured: None,
             managed: topology.ownership() == Some(crate::lemonade::LemonadeOwnership::Embedded),
@@ -233,7 +281,7 @@ impl ChatProfiles {
             flm_downloads,
         };
         if config.chat.remote_chat.is_none() {
-            result.configured = result.predict(catalog, config);
+            result.configured = result.predict(catalog, &effective, intent);
         }
         result
     }
@@ -267,7 +315,12 @@ impl ChatProfiles {
         Self::from_catalog(catalog, config).configured
     }
 
-    fn predict(&self, catalog: &LemonadeServerCatalog, config: &AppConfig) -> Option<ChatProfile> {
+    fn predict(
+        &self,
+        catalog: &LemonadeServerCatalog,
+        config: &AppConfig,
+        scope: Intent<'_>,
+    ) -> Option<ChatProfile> {
         let chat = &config.chat;
         let intent = BackendChat::from(chat);
         // Only unpinned Auto may trade a higher-ranked download or backend
@@ -281,6 +334,9 @@ impl ChatProfiles {
         }
 
         let mut candidates = Self::provisionable(catalog, config);
+        candidates
+            .choices
+            .retain(|p| scope.accepts(catalog, &p.model));
         candidates.lineup.clone_from(&self.lineup);
         if let Some(pin) = intent.legacy_auto_pin() {
             candidates.choices.retain(|p| p.model == pin);
@@ -381,6 +437,15 @@ impl ChatProfiles {
         }
         let intent = BackendChat::from(chat);
         let exact = intent.selection();
+        if self.logical_constraint
+            && let Some(pin) = intent.legacy_auto_pin()
+            && !self.choices.iter().any(|p| p.model == pin)
+        {
+            return ChatSelection {
+                profile: None,
+                reason: "Model pin unavailable for this selection. Check the registration and Downloads.",
+            };
+        }
         let mut selection = self.rank(
             mode,
             chat,
@@ -475,6 +540,7 @@ impl ChatProfiles {
                     RouteDecision::Deferred { .. } => {
                         "Power saver needs an eligible NPU or CPU chat model."
                     }
+                    _ if self.logical_constraint => "Selected model unavailable. Check supported engines, device, tool capability and Downloads.",
                     _ if preferences.model_pin.is_some() => "Pinned model unavailable on this device. Check Downloads or Backend Settings.",
                     _ => {
                         "No confirmed route. Refresh inventory or check downloaded models and installed backends."

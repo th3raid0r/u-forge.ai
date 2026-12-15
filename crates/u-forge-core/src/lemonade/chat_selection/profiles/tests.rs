@@ -560,6 +560,44 @@ fn lineup_ranks_only_ready_routes_inside_the_winning_device() {
 }
 
 #[test]
+fn logical_choice_narrows_serving_and_acquisition_without_authorizing_gpu() {
+    let mut catalog = fixture(true, true, false);
+    let mut gemma = model("Gemma-4-E4B-it-GGUF", "llamacpp");
+    gemma.checkpoint = "unsloth/gemma-4-E4B-it-GGUF:Q4_K_M".into();
+    catalog.models.push(gemma);
+    let id = catalog
+        .logical_id_for(Capability::TextGeneration, "Gemma-4-E4B-it-GGUF")
+        .unwrap();
+    let mut config = AppConfig::default();
+    config.chat.routing_preference = Some(PowerSaver);
+    let resolve = |catalog: &LemonadeServerCatalog, tools| {
+        ChatProfiles::for_logical(catalog, &config, Some(&id), &[], tools)
+    };
+    let profiles = resolve(&catalog, false);
+    let choice = profiles.resolve(PowerSaver, &config.chat).profile.unwrap();
+    assert_eq!(choice.model, "Gemma-4-E4B-it-GGUF");
+    assert_eq!(choice.backend(), "cpu");
+    assert_eq!(profiles.configured_target(), Some(choice));
+    assert!(resolve(&catalog, true).choices().is_empty());
+    assert!(resolve(&catalog, true).configured_target().is_none());
+    catalog
+        .models
+        .last_mut()
+        .unwrap()
+        .labels
+        .insert("tool-calling".into());
+    assert!(resolve(&catalog, true).configured_target().is_some());
+    catalog.models.last_mut().unwrap().downloaded = false;
+    let pending = resolve(&catalog, true);
+    assert!(pending.choices().is_empty());
+    assert_eq!(pending.configured_target().unwrap().backend(), "cpu");
+    catalog.models.pop();
+    let missing = resolve(&catalog, false);
+    assert!(missing.resolve(Performance, &config.chat).profile.is_none());
+    assert!(missing.configured_target().is_none());
+}
+
+#[test]
 fn no_guesses_from_weights_slots_or_expired_inventory() {
     let config = AppConfig::default();
     let empty = |catalog| {
