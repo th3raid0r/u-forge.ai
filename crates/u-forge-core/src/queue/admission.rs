@@ -79,7 +79,7 @@ enum Admission {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Activity {
     Reserved,
-    Running,
+    Running(Ticket),
     Paused,
     Fenced(Ticket),
 }
@@ -87,6 +87,24 @@ enum Activity {
 struct Entry {
     claims: Claims,
     activity: Activity,
+    // A retained reservation can span many wire requests. Only an actual
+    // token opens the window; neither another turn nor a pause refunds it.
+    streaming_model: Option<String>,
+    charged: Duration,
+}
+
+impl Entry {
+    fn charge(&mut self, estimate: Duration) -> bool {
+        if self.streaming_model.is_none()
+            || estimate.is_zero()
+            || estimate > Duration::from_millis(25)
+            || self.charged + estimate > Duration::from_millis(50)
+        {
+            return false;
+        }
+        self.charged += estimate;
+        true
+    }
 }
 
 #[derive(Default)]
@@ -111,6 +129,8 @@ impl State {
             Entry {
                 claims,
                 activity: Activity::Reserved,
+                streaming_model: None,
+                charged: Duration::ZERO,
             },
         );
     }
@@ -686,6 +706,20 @@ pub(crate) struct AttemptRecovery {
 }
 
 impl AttemptRecovery {
+    /// A semantic event is evidence of streaming, never of quiescence.
+    /// A late event cannot reopen a settled or replacement exchange.
+    pub(crate) fn streaming(&self, model: Option<&str>) {
+        let mut state = self.owner.0.state.lock();
+        if let Some(entry) = state.active.get_mut(&self.lease_id)
+            && entry.activity == Activity::Running(self.attempt_id)
+            && entry.streaming_model.as_deref() != model
+        {
+            entry.streaming_model = model.map(str::to_owned);
+            drop(state);
+            self.owner.0.changed.notify_waiters();
+        }
+    }
+
     pub(crate) fn is_fenced(&self) -> bool {
         self.owner
             .0
@@ -739,14 +773,10 @@ struct Lease {
 
 impl Lease {
     fn change(&self, activity: Activity) {
-        self.owner
-            .0
-            .state
-            .lock()
-            .active
-            .get_mut(&self.id)
-            .expect("live lease")
-            .activity = activity;
+        let mut state = self.owner.0.state.lock();
+        let entry = state.active.get_mut(&self.id).expect("live lease");
+        entry.activity = activity;
+        entry.streaming_model = None;
     }
 
     async fn run<T, Fut>(
@@ -831,7 +861,7 @@ impl<L: Borrow<Lease>> Execution<L> {
             .active
             .get_mut(&lease_id)
             .expect("live lease")
-            .activity = Activity::Running;
+            .activity = Activity::Running(attempt_id);
         drop(state);
         (
             Self {

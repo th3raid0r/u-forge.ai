@@ -35,6 +35,43 @@ fn verified(ids: &[&str]) -> Claims {
     )
 }
 
+#[tokio::test]
+async fn only_current_stream_can_open_the_retained_budget() {
+    let owner = FabricAdmission::default();
+    let mut chat = owner
+        .admit_generation(claim("chat"), &CancellationToken::new())
+        .await
+        .unwrap();
+    let id = chat.0.id;
+    let charge = |ms| {
+        owner
+            .0
+            .state
+            .lock()
+            .active
+            .get_mut(&id)
+            .unwrap()
+            .charge(Duration::from_millis(ms))
+    };
+    let (turn, first) = chat.begin_dispatch().unwrap();
+    assert!(!charge(1));
+    first.streaming(Some("chat"));
+    assert!(!charge(0));
+    assert!(!charge(26));
+    assert!(charge(25));
+    first.streaming(None);
+    assert!(!charge(1));
+    turn.confirm_chat_terminal();
+    drop(chat.try_awaited_chat_search().unwrap());
+    let (turn, second) = chat.begin_dispatch().unwrap();
+    first.streaming(Some("chat"));
+    assert!(!charge(1));
+    second.streaming(Some("chat"));
+    assert!(charge(25));
+    assert!(!charge(1));
+    turn.confirm_quiescent();
+}
+
 fn done() -> AttemptOutcome<()> {
     AttemptOutcome::Quiescent(Ok(()))
 }
