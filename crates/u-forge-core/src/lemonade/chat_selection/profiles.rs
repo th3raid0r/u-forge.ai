@@ -319,6 +319,9 @@ impl ChatProfiles {
                     .map(str::to_owned)
                     .collect(),
             };
+            // llama.cpp GPU backends precede CPU. Only an eligible, fitting
+            // route for this very registration can displace the picker CPU.
+            let mut ready_gpu = false;
             for backend in backends {
                 let class = match backend.as_str() {
                     "cpu" => RouteClass::Cpu,
@@ -337,16 +340,14 @@ impl ChatProfiles {
                 if !eligible {
                     continue;
                 }
-                // Keep the picker's optional-update CPU restriction when
-                // an installed GPU would otherwise handle this registration.
                 if phase == ChatPhase::Activation
                     && class == RouteClass::Cpu
                     && report.backend_state != BackendState::Installed
-                    && config
-                        .models
-                        .gpu_backend_preference(catalog)
-                        .iter()
-                        .any(|b| catalog.has_installed_backend("llamacpp", b))
+                    && ready_gpu
+                    // Portable choices materialize CPU directly, including
+                    // when Saver excludes an otherwise ready GPU.
+                    && intent.model.is_none()
+                    && !intent.lineup.contains(&logical)
                 {
                     continue;
                 }
@@ -365,6 +366,7 @@ impl ChatProfiles {
                 if !fit.possible() {
                     continue;
                 }
+                ready_gpu |= class == RouteClass::Gpu;
                 candidates.choices.push(ChatProfile {
                     class,
                     logical: logical.clone(),

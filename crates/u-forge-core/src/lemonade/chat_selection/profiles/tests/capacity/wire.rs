@@ -150,6 +150,17 @@ async fn preview_matches_exact_activation_and_completion() {
         exercise(&nvidia, &cfg, None, GEMMA, "cuda", false).await;
         exercise(&nvidia, &cfg, Some(&qwen), QWEN, "cpu", false).await;
         exercise(&nvidia, &cfg, None, GEMMA, "cuda", true).await;
+        let mut update = nvidia.clone();
+        update
+            .backends
+            .iter_mut()
+            .find(|b| b.backend == "cpu")
+            .unwrap()
+            .state = "update_available".into();
+        exercise(&update, &cfg, Some(&qwen), QWEN, "cpu", false).await;
+        cfg.chat.routing_preference = Some(PowerSaver);
+        exercise(&update, &cfg, Some(&gemma), GEMMA, "cpu", false).await;
+        cfg.chat.routing_preference = Some(Performance);
         let amd = machine(true, true, None);
         exercise(&amd, &cfg, None, GUFO, "rocm", false).await;
         let no_xdna = machine(true, false, None);
