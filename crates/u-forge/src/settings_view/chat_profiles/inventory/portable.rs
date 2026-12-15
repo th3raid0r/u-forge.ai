@@ -45,6 +45,20 @@ fn name(catalog: Option<&LemonadeServerCatalog>, role: SetupRole, id: &LogicalMo
         )
 }
 impl SettingsView {
+    fn forget_pin(&mut self, mode: ManualRoutingPreference, role: SetupRole, slot: Slot) {
+        // Advanced restores inactive slots from this per-draft baseline, not
+        // from the last transient picker choice. Don't restore a released pin.
+        self.chooser
+            .baseline
+            .get_mut(mode)
+            .release_legacy_model(slot);
+        self.chooser.applied.retain(|(m, row)| {
+            *m != mode
+                || row.role != role
+                || matches!(slot, Slot::Chat(target) if target != row.choice.target)
+        });
+    }
+
     fn edit_portable(&mut self, edit: impl FnOnce(&mut BackendProfiles), cx: &mut Context<Self>) {
         let mut pair = self.draft.backend_profiles();
         edit(&mut pair);
@@ -133,9 +147,7 @@ impl SettingsView {
                     .label("Release exact pin")
                     .accessibility_label(format!("Release {} {slot:?} pin {pin}", mode.label()))
                     .on_click(cx.listener(move |view, _, _, cx| {
-                        view.chooser
-                            .applied
-                            .retain(|(m, r)| *m != mode || r.role != role);
+                        view.forget_pin(mode, role, slot);
                         view.edit_portable(|p| p.get_mut(mode).release_legacy_model(slot), cx);
                     }));
                 let mut row = div()
@@ -169,12 +181,14 @@ impl SettingsView {
                                 view.set_error(error.to_string(), cx);
                                 return;
                             }
-                            view.chooser
-                                .applied
-                                .retain(|(m, r)| *m != mode || r.role != role);
+                            view.forget_pin(mode, role, slot);
                             view.edit_portable(|p| *p = next, cx);
                         }));
-                    row = row.child(promote);
+                    row = row.child(
+                        div()
+                            .debug_selector(move || format!("promote-{mode:?}-{slot:?}"))
+                            .child(promote),
+                    );
                 }
                 section = section.child(row);
             }

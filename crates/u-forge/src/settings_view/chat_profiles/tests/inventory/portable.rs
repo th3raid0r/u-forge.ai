@@ -165,6 +165,62 @@ fn portable_picker_lineup_refresh_discard_and_restart(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn portable_mixed_exact_and_dormant_edits(cx: &mut TestAppContext) {
+    for action in [
+        "release-Performance-Chat(Npu)",
+        "promote-Performance-Chat(Npu)",
+    ] {
+        for exact_first in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("u-forge.toml");
+            let before = "[lemonade]\nhardware_profile_initialized=true\n[chat]\nrouting_preference='performance'\npreferred_device='cpu'\n[chat.cpu]\nmodel='A'\n[chat.npu]\nmodel='A'\n";
+            std::fs::write(&path, before).unwrap();
+            let server = FakeLemonade::configured();
+            let inventory = |include_b| {
+                let mut rows = vec![
+                    json!({"id":"A","recipe":"llamacpp","labels":["chat"],"checkpoint":"a","downloaded":true}),
+                ];
+                if include_b {
+                    rows.push(json!({"id":"B","recipe":"llamacpp","labels":["chat"],"checkpoint":"b","downloaded":false}));
+                }
+                server.respond("/v1/models", Some(json!({"data":rows})));
+            };
+            inventory(true);
+            let (_app, settings, window) = open_portable(cx, server.connection(), &path);
+            if !exact_first {
+                press(window, action);
+            }
+            press(window, "exact-controls");
+            press(window, "select-B");
+            press(window, "exact-controls");
+            if exact_first {
+                press(window, action);
+            }
+            settings.read_with(window, |s, _| {
+                assert_eq!(s.draft.chat.cpu.model.as_deref(), Some("B"));
+                assert!(s.draft.chat.npu.model.is_none());
+            });
+            inventory(false);
+            press(window, "refresh-chat-profiles");
+            click(window, "settings-save");
+            assert!(settings.read_with(window, |s, _| s.is_dirty()));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+            inventory(true);
+            press(window, "refresh-chat-profiles");
+            click(window, "settings-save");
+            let saved = AppConfig::load(&path).unwrap();
+            assert_eq!(saved.chat.cpu.model.as_deref(), Some("B"));
+            assert!(saved.chat.npu.model.is_none());
+            assert_eq!(
+                saved.chat.logical_model.is_some(),
+                action.starts_with("promote")
+            );
+            assert!(server.pulls().is_empty());
+        }
+    }
+}
+
+#[gpui::test]
 fn portable_cache_rechecks_artifact_without_editing_a_legacy_draft(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("u-forge.toml");
