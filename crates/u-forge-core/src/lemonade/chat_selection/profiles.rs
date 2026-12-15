@@ -308,7 +308,10 @@ impl ChatProfiles {
         candidates.lineup.clone_from(&self.lineup);
         // With no runnable rows, use the same order for the one managed
         // recommendation. Never let an installable sibling borrow ready rank.
-        if self.profile_lineup && self.choices.is_empty() {
+        if self.profile_lineup
+            && chat.unpinned_auto()
+            && self.resolve(chat.mode(), chat).profile.is_none()
+        {
             candidates.lineup = ordered(&candidates.choices, scope.lineup);
         }
         if let Some(pin) = intent.legacy_auto_pin() {
@@ -351,7 +354,12 @@ impl ChatProfiles {
             let requested = intent
                 .backends
                 .filter(|_| config.chat.unpinned_auto() || intent.model.is_some())
-                .and_then(|map| map.get(intent.model.unwrap_or(&logical)));
+                .and_then(|map| {
+                    let id = intent
+                        .model
+                        .unwrap_or_else(|| logical.picker_id(intent.lineup, model));
+                    map.get(id)
+                });
             let backends = match model.recipe.as_str() {
                 "llamacpp" => {
                     let mut choices = config.models.gpu_backend_preference(catalog);

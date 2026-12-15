@@ -5,15 +5,17 @@ use super::*;
 mod assistant;
 
 fn profile_changed(old: &AppConfig, new: &AppConfig) -> bool {
-    use u_forge_core::config::BackendProfile;
-
-    // The inactive draft and managed server capacity never enter a live handoff.
-    let mut previous = BackendProfile::capture(old);
-    let requested = BackendProfile::capture(new);
+    // Compare effective intent, not whether this is the first edit of a
+    // legacy shared picker. Inactive edits and restart-only limits don't drain.
+    let active = |config: &AppConfig| {
+        let mut pair = config.backend_profiles();
+        pair.picker_mut(pair.active);
+        (pair.get(pair.active).clone(), pair.logical)
+    };
+    let (mut previous, old_shared) = active(old);
+    let (requested, new_shared) = active(new);
     previous.max_loaded_models = requested.max_loaded_models;
-    old.chat.mode() != new.chat.mode()
-        || previous != requested
-        || old.backend_profiles().logical != new.backend_profiles().logical
+    old.chat.mode() != new.chat.mode() || previous != requested || old_shared != new_shared
 }
 
 impl AppView {
@@ -268,6 +270,20 @@ impl AppView {
 mod tests {
     use super::*;
     use u_forge_core::config::{ExactSelection, ExecutionTarget};
+
+    #[test]
+    fn splitting_shared_favorites_to_edit_the_inactive_mode_does_not_drain() {
+        use u_forge_core::routing_policy::ManualRoutingPreference::{Performance, PowerSaver};
+        let app = AppConfig::default();
+        let mut pair = app.backend_profiles();
+        pair.logical.lineup = pair.picker(Performance).lineup;
+        pair.logical.chat = Some(pair.logical.lineup[0].clone());
+        let before = pair.project(&app);
+        pair.picker_mut(PowerSaver).lineup.reverse();
+        assert!(!profile_changed(&before, &pair.project(&app)));
+        pair.picker_mut(Performance).lineup.reverse();
+        assert!(profile_changed(&before, &pair.project(&app)));
+    }
 
     #[test]
     fn only_effective_live_profile_changes_require_handoff() {

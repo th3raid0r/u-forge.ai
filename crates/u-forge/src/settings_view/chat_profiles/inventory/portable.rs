@@ -525,19 +525,12 @@ impl SettingsView {
             return (items, false);
         };
         let picker = self.draft.chat_picker();
-        let mut models = catalog.logical_models(capability(role));
-        models.sort_by_key(|model| {
-            if role == SetupRole::Chat {
-                picker
-                    .lineup
-                    .iter()
-                    .position(|id| id == &model.id)
-                    .unwrap_or(usize::MAX)
-            } else {
-                usize::from(shared(&self.draft, role) != Some(&model.id))
-            }
-        });
-        for model in models {
+        let enabled = if role == SetupRole::Chat {
+            picker.lineup.as_slice()
+        } else {
+            shared(&self.draft, role).map_or(&[][..], std::slice::from_ref)
+        };
+        for model in catalog.picker_models(capability(role), enabled) {
             let mut candidates: Vec<_> = model
                 .candidates
                 .iter()

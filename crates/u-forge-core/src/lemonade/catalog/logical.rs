@@ -20,6 +20,18 @@ impl LogicalModelId {
         &self.0
     }
 
+    /// Keep an enabled exact registration separate when newer evidence
+    /// joins its siblings. The canonical identity still validates execution.
+    pub(crate) fn picker_id<'a>(&'a self, enabled: &'a [Self], model: &CatalogModel) -> &'a Self {
+        enabled
+            .iter()
+            .find(|id| {
+                id.as_str().starts_with(REGISTRATION)
+                    && self.matches_chat_choice(id.as_str(), &model.id, &model.recipe)
+            })
+            .unwrap_or(self)
+    }
+
     /// Match only previously validated candidates. A registration-scoped
     /// choice stays exact even if discovery now groups it with siblings.
     pub(crate) fn matches_chat_choice(&self, saved: &str, wire: &str, recipe: &str) -> bool {
@@ -146,6 +158,16 @@ impl LemonadeServerCatalog {
     /// One choice per logical identity, including unavailable weights. Sorting
     /// is for reproducibility, not a recommendation or fallback order.
     pub fn logical_models(&self, capability: Capability) -> Vec<LogicalModel<'_>> {
+        self.picker_models(capability, &[])
+    }
+
+    /// Enabled rows first, in profile order. Do not duplicate file actions
+    /// or broaden a registration-scoped favorite to an entire model family.
+    pub fn picker_models(
+        &self,
+        capability: Capability,
+        enabled: &[LogicalModelId],
+    ) -> Vec<LogicalModel<'_>> {
         let mut seen = HashSet::new();
         let duplicates: HashSet<_> = self
             .models
@@ -157,7 +179,14 @@ impl LemonadeServerCatalog {
             if duplicates.contains(&model.id) || !self.direct_candidate(model, capability) {
                 continue;
             }
-            let (id, display_name, evidence) = identity(model, capability);
+            let (mut id, mut display_name, evidence) = identity(model, capability);
+            if capability == Capability::TextGeneration {
+                let saved = id.picker_id(enabled, model);
+                if saved != &id {
+                    display_name = &model.id;
+                    id = saved.clone();
+                }
+            }
             let choice = choices.entry(id.clone()).or_insert_with(|| LogicalModel {
                 id,
                 display_name,
@@ -182,7 +211,16 @@ impl LemonadeServerCatalog {
                 .candidates
                 .sort_by_key(|candidate| &candidate.model.id);
         }
-        choices.into_values().collect()
+        let mut rows: Vec<_> = choices.into_values().collect();
+        if !enabled.is_empty() {
+            rows.sort_by_key(|row| {
+                enabled
+                    .iter()
+                    .position(|id| id == &row.id)
+                    .unwrap_or(usize::MAX)
+            });
+        }
+        rows
     }
 
     /// Missing is not Auto. Keep the saved ID for later discovery.

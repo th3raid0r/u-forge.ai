@@ -134,6 +134,28 @@ fn fresh_tiers_resolve_pinned_packages_and_skip_oversized_models() {
         let cold = ChatProfiles::from_catalog(&c, &cfg);
         assert!(cold.choices().is_empty());
         assert_eq!(cold.configured_target().unwrap().logical, picker.lineup[2]);
+        if mode == PowerSaver {
+            // A cached GPU-only row isn't a runnable choice in Saver.
+            c.models.push(CatalogModel {
+                checkpoint: "loom-fun/unsloth-gemma-4-E4B-it-loom".into(),
+                size_gb: Some(5.),
+                ..model(LOOM, "loom")
+            });
+            let raw = json!({"devices": {
+                "amd_gpu": [{"family":"gfx1151", "available":true, "integrated":true}],
+                "amd_npu": {"family":"XDNA2","available":true}
+            }});
+            c.amd_devices = AmdDevices::from_system_info(&raw);
+            c.topology_observation = TopologyObservation::from_system_info(&raw, &c.amd_devices)
+                .with_context(LemonadeOwnership::Embedded, Instant::now());
+            let deferred = ChatProfiles::from_catalog(&c, &cfg);
+            assert!(deferred.choices().iter().any(|p| p.model == LOOM));
+            assert!(deferred.resolve(mode, &cfg.chat).profile.is_none());
+            assert_eq!(
+                deferred.configured_target().unwrap().logical,
+                picker.lineup[2]
+            );
+        }
     }
 }
 
@@ -216,6 +238,24 @@ fn saved_registration_is_exact_even_after_a_custom_row_joins_a_group() {
         wire
     );
     assert!(profiles.lineup.iter().all(|p| p.model == wire));
+    let mut pair = cfg.backend_profiles();
+    pair.picker_mut(Performance)
+        .backends
+        .insert(saved.clone(), ChatBackend::Cpu);
+    let scoped = pair.project(&cfg);
+    let rows = c.picker_models(chat, &scoped.chat_picker().lineup);
+    assert_eq!(rows[0].id, saved);
+    assert_eq!(rows[0].candidates.len(), 1);
+    assert_eq!(rows[0].candidates[0].model.id, wire);
+    assert_eq!(
+        rows.iter()
+            .flat_map(|row| &row.candidates)
+            .filter(|file| file.model.id == wire)
+            .count(),
+        1
+    );
+    let cpu = choice(&c, &scoped, None);
+    assert_eq!((cpu.model.as_str(), cpu.backend()), (wire, "cpu"));
     cfg.chat.logical_model = Some(saved.clone());
     let selected = choice(&c, &cfg, None);
     assert!(selected.matches_choice(&saved));
