@@ -78,6 +78,26 @@ fn inline_inventory_scrolls_and_never_selects_on_download(cx: &mut TestAppContex
             select.top() >= list.top() && select.bottom() <= list.bottom(),
             "select {select:?}, list {list:?}"
         );
+        // Drag the live thumb across row height, then release over a cache action.
+        let thumb = point(
+            list.right() - gpui::component::scroll::Scrollbar::width() / 2.,
+            list.top() + px(12.),
+        );
+        assert!(download.right() < thumb.x);
+        let left = gpui::MouseButton::Left;
+        let mods = gpui::Modifiers::none();
+        cx.simulate_mouse_move(thumb, None, mods);
+        cx.simulate_mouse_down(thumb, left, mods);
+        let end = point(thumb.x, download.center().y);
+        cx.simulate_mouse_move(end, Some(left), mods);
+        cx.simulate_mouse_up(download.center(), left, mods);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("select-B").unwrap().top() < select.top());
+        assert_eq!(cx.debug_bounds("chat-inventory").unwrap(), list);
+        assert!(server.pulls().is_empty());
+        assert!(!settings.read_with(cx, |s, _| s.is_dirty()));
+        wheel(cx, list.center(), 4000.);
+        assert_eq!(cx.debug_bounds("select-B").unwrap(), select);
         wheel(cx, select.center(), -96.);
         assert_eq!(cx.debug_bounds("chat-inventory").unwrap(), list);
         assert!(cx.debug_bounds("select-B").unwrap().top() < select.top());

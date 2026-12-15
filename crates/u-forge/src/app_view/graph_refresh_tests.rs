@@ -215,6 +215,79 @@ fn failed_lag_rebuild_keeps_scene_and_retries_on_rename(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn dock_seams_drag_clamp_persist_and_reset(cx: &mut TestAppContext) {
+    use crate::panel_contracts::PanelDescriptor;
+    use gpui::{Modifiers, MouseButton, point, px, size};
+
+    let fixture = Fixture::new();
+    let view = fixture.start(build_snapshot(&fixture.graph).unwrap(), cx);
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui::component::Root::new(view.clone(), window, cx));
+    cx.simulate_resize(size(px(1600.), px(900.)));
+    let path = view.update(cx, |app, cx| {
+        app.dock_state.activate_panel(PanelId::Assistant);
+        app.dock_state.activate_panel(PanelId::Details);
+        cx.notify();
+        app.workspace_state_path.clone()
+    });
+    let seams = [
+        (
+            "sidebar-resize-handle",
+            PanelId::World,
+            point(px(-150.), px(0.)),
+        ),
+        (
+            "right-panel-resize-handle",
+            PanelId::Assistant,
+            point(px(150.), px(0.)),
+        ),
+        (
+            "editor-canvas-resize-handle",
+            PanelId::Details,
+            point(px(0.), px(150.)),
+        ),
+    ];
+    for (id, panel, delta) in seams {
+        cx.run_until_parked();
+        let start = cx.debug_bounds(id).unwrap().center();
+        let left = MouseButton::Left;
+        let mods = Modifiers::default();
+        cx.simulate_mouse_down(start, left, mods);
+        for end in [start + delta / 4., start + delta] {
+            cx.simulate_mouse_move(end, Some(left), mods);
+        }
+        cx.simulate_mouse_up(start + delta, left, mods);
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(300));
+        cx.run_until_parked();
+        let limits = PanelDescriptor::for_panel(panel);
+        assert_eq!(
+            DockState::load(&path).size(panel.position()),
+            limits.min_size,
+            "{id}"
+        );
+        let position = cx.debug_bounds(id).unwrap().center();
+        cx.simulate_event(gpui::MouseDownEvent {
+            position,
+            button: left,
+            click_count: 2,
+            ..Default::default()
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            position,
+            button: left,
+            click_count: 2,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |app, _| app.dock_state.size(panel.position())),
+            limits.default_size
+        );
+    }
+}
+
+#[gpui::test]
 fn status_button_dispatches_once_and_transfers_focus_to_the_visible_dock(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let snapshot = build_snapshot(&fixture.graph).unwrap();
@@ -243,6 +316,64 @@ fn status_button_dispatches_once_and_transfers_focus_to_the_visible_dock(cx: &mu
         assert!(app.dock_state.is_panel_active(PanelId::Search));
         assert!(app.region_contains_focus(FocusRegion::Panel(PanelId::Search), window, cx));
     });
+    cx.simulate_keystrokes("ctrl-shift-m");
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+    let persisted = view.read_with(cx, |app, _| DockState::load(&app.workspace_state_path));
+    assert_eq!(persisted.zoomed_panel(), Some(PanelId::Search));
+    assert_eq!(
+        cx.debug_bounds("sidebar-resize-handle").unwrap().size.width,
+        gpui::px(0.)
+    );
+    cx.simulate_keystrokes("ctrl-shift-m");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.debug_bounds("sidebar-resize-handle").unwrap().size.width,
+        gpui::px(crate::dock_state::RESIZE_HANDLE_SIZE)
+    );
+}
+
+#[gpui::test]
+fn narrow_status_bar_keeps_scaled_actions_reachable(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let view = fixture.start(build_snapshot(&fixture.graph).unwrap(), cx);
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui::component::Root::new(view.clone(), window, cx));
+    cx.simulate_resize(gpui::size(gpui::px(640.), gpui::px(600.)));
+    for (scale, font) in [(14., 10.), (32., 28.), (14., 28.)] {
+        cx.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                app.show_advanced_controls = true;
+                cx.notify();
+            });
+            UiTheme::set_sizes(cx, scale, font);
+            window.refresh();
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| {
+            let controls = gpui::base::test_support::snapshots(window);
+            let mut last = gpui::px(0.);
+            for name in ["World", "Search", "Details", "Assistant", "Perf"] {
+                let bounds = controls
+                    .iter()
+                    .find(|el| el.label() == Some(name))
+                    .unwrap_or_else(|| panic!("missing {name}"))
+                    .bounds();
+                assert!(
+                    bounds.left() >= last
+                        && bounds.right() <= gpui::px(640.)
+                        && bounds.bottom() <= gpui::px(600.)
+                        && bounds.top() >= gpui::px(530.),
+                    "{name} at {scale}: {bounds:?}"
+                );
+                last = bounds.right();
+            }
+        });
+        let before = view.read_with(cx, |app, _| app.perf_enabled);
+        crate::ui::click_control(cx, "Perf");
+        assert_ne!(view.read_with(cx, |app, _| app.perf_enabled), before);
+    }
 }
 
 #[gpui::test]
