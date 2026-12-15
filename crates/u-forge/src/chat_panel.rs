@@ -2,6 +2,7 @@ mod history;
 mod render;
 mod run;
 
+use gpui::component::tooltip::Tooltip;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -30,7 +31,7 @@ use crate::chat_history::{ChatHistoryStore, ChatSessionSummary, StoredChatMessag
 use crate::chat_message::{ChatMessageRole, ChatMessageView};
 use crate::editable::{TextFieldView, TextSubmit};
 use crate::selection_model::SelectionModel;
-use crate::ui::components::Tooltip;
+
 use crate::ui::icons::{Icon, IconName, IconSize};
 use crate::ui::theme::UiTheme;
 

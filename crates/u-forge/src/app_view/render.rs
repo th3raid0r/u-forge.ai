@@ -1,3 +1,7 @@
+use gpui::component::{
+    button::{Button, ButtonVariants},
+    tooltip::Tooltip,
+};
 use std::{rc::Rc, time::Instant};
 
 use gpui::{
@@ -22,10 +26,8 @@ use crate::dock_state::RESIZE_HANDLE_SIZE;
 use crate::panel_contracts::{DockPosition, PanelId, WorldCanvasViewId};
 use crate::search_panel::SearchPanelStatus;
 use crate::startup::StartupMilestone;
-use crate::ui::components::{
-    IconButton, LabelTone, Menu, MenuItem, StatusItem, StatusTone, Tooltip,
-};
-use crate::ui::icons::IconName;
+use crate::ui::components::{LabelTone, Menu, MenuItem, StatusItem, StatusTone};
+
 use crate::ui::theme::UiTheme;
 use crate::window_chrome::{
     DecorationMode, WindowChromeAction, WindowChromeActionHandler, WindowControlSide,
@@ -727,7 +729,9 @@ impl Render for AppView {
                     .when(connections_active, |tab| {
                         tab.border_b_2().border_color(theme.colors.accent)
                     })
-                    .tooltip(Tooltip::text("Show relationships between world items"))
+                    .tooltip(|window, cx| {
+                        Tooltip::new("Show relationships between world items").build(window, cx)
+                    })
                     .on_click(move |_, window, cx| {
                         open_connections
                             .update(cx, |view, cx| view.show_connections(window, cx))
@@ -747,19 +751,18 @@ impl Render for AppView {
                         .settings_view
                         .as_ref()
                         .is_some_and(|settings| settings.read(cx).dirty_for(backend));
-                    let settings_close = IconButton::new(
-                        if backend {
-                            "backend-tab-close"
-                        } else {
-                            "settings-tab-close"
-                        },
-                        IconName::TabClose,
-                        if settings_dirty {
-                            "Close Settings — unsaved changes will require confirmation"
-                        } else {
-                            "Close Settings"
-                        },
-                    )
+                    let settings_close = Button::new(if backend {
+                        "backend-tab-close"
+                    } else {
+                        "settings-tab-close"
+                    })
+                    .ghost()
+                    .icon(gpui::assets::IconName::X)
+                    .tooltip(if settings_dirty {
+                        "Close Settings — unsaved changes will require confirmation"
+                    } else {
+                        "Close Settings"
+                    })
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
                         close_settings_tab
@@ -809,7 +812,10 @@ impl Render for AppView {
                                 theme.colors.accent
                             })
                         })
-                        .tooltip(Tooltip::text(page.title()))
+                        .tooltip({
+                            let text = page.title();
+                            move |window, cx| Tooltip::new(text.clone()).build(window, cx)
+                        })
                         .on_click(move |_, window, cx| {
                             open_settings
                                 .update(cx, |view, cx| view.open_preferences(backend, window, cx))

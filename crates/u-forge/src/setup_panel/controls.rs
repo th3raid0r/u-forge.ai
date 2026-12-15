@@ -1,10 +1,11 @@
 //! Stateless Settings row builders. No second view, draft or scroll owner.
 use super::*;
 use crate::startup::StartupMilestone;
-use crate::ui::{
-    components::{Button, IconButton, Tooltip},
-    icons::IconName,
-    theme::UiTheme,
+use crate::ui::theme::UiTheme;
+use gpui::component::{
+    Disableable,
+    button::{Button, ButtonVariants},
+    tooltip::Tooltip,
 };
 use gpui::{AnyElement, Entity, canvas, div, prelude::*, px};
 
@@ -85,17 +86,23 @@ impl SetupPanel {
             .gap(px(theme.metrics.space_2))
             .child(div().flex_1().child(label))
             .when(!self.has_schema, |row| {
-                row.child(div().debug_selector(|| "setup-offline".into()).child(
-                    Button::new("setup-offline", "Continue offline").on_click(move |_, _, cx| {
-                        offline.update(cx, |_, cx| cx.emit(SetupClosed::ContinueOffline))
-                    }),
-                ))
+                row.child(
+                    div().debug_selector(|| "setup-offline".into()).child(
+                        Button::new("setup-offline")
+                            .label("Continue offline")
+                            .on_click(move |_, _, cx| {
+                                offline.update(cx, |_, cx| cx.emit(SetupClosed::ContinueOffline))
+                            }),
+                    ),
+                )
             })
             .child(
                 div().debug_selector(|| "service-recheck".into()).child(
-                    Button::new("service-recheck", "Recheck").on_click(move |_, _, cx| {
-                        recheck.update(cx, |_, cx| cx.emit(SetupRecheck))
-                    }),
+                    Button::new("service-recheck")
+                        .label("Recheck")
+                        .on_click(move |_, _, cx| {
+                            recheck.update(cx, |_, cx| cx.emit(SetupRecheck))
+                        }),
                 ),
             )
             .when_some(capture_status(&self.catalog), |row, status| {
@@ -262,8 +269,11 @@ impl SetupPanel {
             return wrapper
                 .child(
                     hit.child(
-                        IconButton::new(id, IconName::Check, format!("Downloaded · {name}"))
-                            .color(theme.colors.success),
+                        Button::new(id)
+                            .ghost()
+                            .icon(gpui::assets::IconName::Check)
+                            .tooltip(format!("Downloaded · {name}"))
+                            .disabled(true),
                     ),
                 )
                 .into_any_element();
@@ -279,7 +289,10 @@ impl SetupPanel {
                 .child(progress)
                 .child(
                     hit.child(
-                        IconButton::new(id, IconName::Close, format!("Cancel download · {name}"))
+                        Button::new(id)
+                            .ghost()
+                            .icon(gpui::assets::IconName::Close)
+                            .tooltip(format!("Cancel download · {name}"))
                             .on_click(move |_, _, cx| {
                                 cx.stop_propagation();
                                 service.update(cx, |p, cx| {
@@ -310,27 +323,25 @@ impl SetupPanel {
             .when(confirm || show_retry, |row| row.child(action))
             .child(
                 hit.child(
-                    IconButton::new(
-                        id,
-                        if show_retry {
-                            IconName::Refresh
+                    Button::new(id)
+                        .ghost()
+                        .icon(if show_retry {
+                            gpui::assets::IconName::RefreshCw
                         } else {
-                            IconName::Download
-                        },
-                        format!("{action} · {name}"),
-                    )
-                    .color(theme.colors.accent)
-                    .disabled(
-                        self.busy
-                            || self.manual_target.is_some()
-                            || self.catalog.base_url.is_empty(),
-                    )
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        service.update(cx, |panel, cx| {
-                            panel.request_cache(target.clone(), retry, cx)
-                        });
-                    }),
+                            gpui::assets::IconName::Download
+                        })
+                        .tooltip(format!("{action} · {name}"))
+                        .disabled(
+                            self.busy
+                                || self.manual_target.is_some()
+                                || self.catalog.base_url.is_empty(),
+                        )
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            service.update(cx, |panel, cx| {
+                                panel.request_cache(target.clone(), retry, cx)
+                            });
+                        }),
                 ),
             )
             .into_any_element()
@@ -352,20 +363,18 @@ impl SetupPanel {
                     .justify_between()
                     .child(div().text_size(theme.typography.body).child("Engines"))
                     .child(
-                        Button::new(
-                            "all-engines",
-                            if self.show_all_backends {
+                        Button::new("all-engines")
+                            .label(if self.show_all_backends {
                                 "Relevant only"
                             } else {
                                 "Show all"
-                            },
-                        )
-                        .on_click(move |_, _, cx| {
-                            toggle.update(cx, |p, cx| {
-                                p.show_all_backends = !p.show_all_backends;
-                                cx.notify();
                             })
-                        }),
+                            .on_click(move |_, _, cx| {
+                                toggle.update(cx, |p, cx| {
+                                    p.show_all_backends = !p.show_all_backends;
+                                    cx.notify();
+                                })
+                            }),
                     ),
             );
         for group in &self.backend_groups {
@@ -398,10 +407,13 @@ impl SetupPanel {
                                 .id(format!("{id}-label"))
                                 .min_w_0()
                                 .flex_1()
-                                .tooltip(Tooltip::text(format!(
-                                    "{} · {} · {details}",
-                                    group.summary, row.description
-                                )))
+                                .tooltip({
+                                    let text = format!(
+                                        "{} · {} · {details}",
+                                        group.summary, row.description
+                                    );
+                                    move |window, cx| Tooltip::new(text.clone()).build(window, cx)
+                                })
                                 .child(format!(
                                     "{} · {}",
                                     group.title,
@@ -416,7 +428,8 @@ impl SetupPanel {
                                         move || id.clone()
                                     })
                                     .child(
-                                        Button::new(id, row.control_label())
+                                        Button::new(id)
+                                            .label(row.control_label())
                                             .disabled(self.busy)
                                             .on_click(move |_, _, cx| {
                                                 install.update(cx, |panel, cx| {
@@ -444,7 +457,10 @@ impl SetupPanel {
                             .text_color(theme.colors.text_muted)
                             .text_size(theme.typography.caption)
                             .id(format!("help-{}-{}", row.recipe, row.backend))
-                            .tooltip(Tooltip::text(steps))
+                            .tooltip({
+                                let text = steps;
+                                move |window, cx| Tooltip::new(text.clone()).build(window, cx)
+                            })
                             .child(format!("{} {hint}", row.message)),
                     );
                 }
@@ -464,12 +480,15 @@ impl SetupPanel {
                         .min_w_0()
                         .flex_1()
                         .truncate()
-                        .tooltip(Tooltip::text(format!(
-                            "{} · {} / {} bytes",
-                            job.file.as_deref().unwrap_or(&job.label),
-                            job.bytes_downloaded.unwrap_or_default(),
-                            job.bytes_total.unwrap_or_default()
-                        )))
+                        .tooltip({
+                            let text = format!(
+                                "{} · {} / {} bytes",
+                                job.file.as_deref().unwrap_or(&job.label),
+                                job.bytes_downloaded.unwrap_or_default(),
+                                job.bytes_total.unwrap_or_default()
+                            );
+                            move |window, cx| Tooltip::new(text.clone()).build(window, cx)
+                        })
                         .child(format!("{} · {}", job.label, job.status)),
                 );
             for operation in [
@@ -489,13 +508,13 @@ impl SetupPanel {
                 let target = service.clone();
                 let job_id = job.id.clone();
                 row = row.child(
-                    Button::new(format!("job-{label}-{job_id}"), label).on_click(
-                        move |_, _, cx| {
+                    Button::new(format!("job-{label}-{job_id}"))
+                        .label(label)
+                        .on_click(move |_, _, cx| {
                             target.update(cx, |panel, cx| {
                                 panel.request_download_operation(job_id.clone(), operation, cx)
                             })
-                        },
-                    ),
+                        }),
                 );
             }
             section = section.child(row);
@@ -504,7 +523,7 @@ impl SetupPanel {
                     section.child(div().text_color(theme.colors.warning).child(error.clone()));
             }
         }
-        let button = Button::new("provision-profile", "Save & install chat + Auto components")
+        let button = Button::new("provision-profile").label("Save & install chat + Auto components")
             .disabled(self.busy)
             .tooltip(
                 "Restart to activate. For explicit retrieval models use their download buttons or managed Save.",

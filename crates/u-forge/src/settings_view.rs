@@ -3,6 +3,10 @@
 //! Both save paths validate the same draft [`AppConfig`]. The view never
 //! renders serialized configuration text.
 
+use gpui::component::{
+    Disableable, Selectable,
+    button::{Button, ButtonVariants},
+};
 use std::path::PathBuf;
 
 use gpui::{
@@ -15,7 +19,7 @@ use u_forge_core::{
 };
 
 use crate::editable::{TextChanged, TextFieldView};
-use crate::ui::components::{Button, ButtonStyle};
+
 use crate::ui::theme::UiTheme;
 use u_forge_core::routing_activation::{RoutingControl, RoutingPhase};
 
@@ -432,60 +436,64 @@ impl Render for SettingsView {
                 .child(div().flex_grow(1.).child(label))
                 .child(control)
         };
-        let stepper = |id: &'static str,
-                       value: String,
-                       minus: Box<dyn Fn(&mut SettingsView)>,
-                       plus: Box<dyn Fn(&mut SettingsView)>| {
-            let decrease = handle.clone();
-            let increase = handle.clone();
-            div()
-                .flex()
-                .items_center()
-                .gap(px(theme.metrics.space_2))
-                .child(
-                    Button::new(format!("{id}-minus"), "−").on_click(move |_, _, cx| {
-                        decrease
-                            .update(cx, |view, cx| {
-                                minus(view);
-                                view.mark_dirty(cx);
-                            })
-                            .ok();
-                    }),
-                )
-                .child(div().min_w(px(72.0)).text_center().child(value))
-                .child(div().debug_selector(move || format!("{id}-plus")).child(
-                    Button::new(format!("{id}-plus"), "+").on_click(move |_, _, cx| {
-                        increase
-                            .update(cx, |view, cx| {
-                                plus(view);
-                                view.mark_dirty(cx);
-                            })
-                            .ok();
-                    }),
-                ))
-                .into_any_element()
-        };
-        let toggle = |id: &'static str,
-                      label: String,
-                      selected: bool,
-                      mutate: Box<dyn Fn(&mut SettingsView)>| {
-            let target = handle.clone();
-            div()
-                .debug_selector(move || id.into())
-                .child(
-                    Button::new(id, label)
-                        .selected(selected)
-                        .on_click(move |_, _, cx| {
+        let stepper =
+            |id: &'static str,
+             value: String,
+             minus: Box<dyn Fn(&mut SettingsView)>,
+             plus: Box<dyn Fn(&mut SettingsView)>| {
+                let decrease = handle.clone();
+                let increase = handle.clone();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(theme.metrics.space_2))
+                    .child(Button::new(format!("{id}-minus")).label("−").on_click(
+                        move |_, _, cx| {
+                            decrease
+                                .update(cx, |view, cx| {
+                                    minus(view);
+                                    view.mark_dirty(cx);
+                                })
+                                .ok();
+                        },
+                    ))
+                    .child(div().min_w(px(72.0)).text_center().child(value))
+                    .child(
+                        div().debug_selector(move || format!("{id}-plus")).child(
+                            Button::new(format!("{id}-plus")).label("+").on_click(
+                                move |_, _, cx| {
+                                    increase
+                                        .update(cx, |view, cx| {
+                                            plus(view);
+                                            view.mark_dirty(cx);
+                                        })
+                                        .ok();
+                                },
+                            ),
+                        ),
+                    )
+                    .into_any_element()
+            };
+        let toggle =
+            |id: &'static str,
+             label: String,
+             selected: bool,
+             mutate: Box<dyn Fn(&mut SettingsView)>| {
+                let target = handle.clone();
+                div()
+                    .debug_selector(move || id.into())
+                    .child(Button::new(id).label(label).selected(selected).on_click(
+                        move |_, _, cx| {
                             target
                                 .update(cx, |view, cx| {
                                     mutate(view);
                                     view.mark_dirty(cx);
                                 })
                                 .ok();
-                        }),
-                )
-                .into_any_element()
-        };
+                        },
+                    ))
+                    .into_any_element()
+            };
         let appearance = div()
             .flex()
             .flex_col()
@@ -818,63 +826,57 @@ impl Render for SettingsView {
 
         let expert_toggle = {
             let target = handle.clone();
-            Button::new(
-                "settings-expert",
-                if self.show_expert {
+            Button::new("settings-expert")
+                .label(if self.show_expert {
                     "Hide expert settings"
                 } else {
                     "Show expert settings"
-                },
-            )
-            .selected(self.show_expert)
-            .on_click(move |_, _, cx| {
-                target
-                    .update(cx, |view, cx| {
-                        view.show_expert = !view.show_expert;
-                        cx.notify();
-                    })
-                    .ok();
-            })
+                })
+                .selected(self.show_expert)
+                .on_click(move |_, _, cx| {
+                    target
+                        .update(cx, |view, cx| {
+                            view.show_expert = !view.show_expert;
+                            cx.notify();
+                        })
+                        .ok();
+                })
         };
         let save = {
             let target = handle.clone();
-            Button::new(
-                "settings-save",
-                if self.is_dirty() { "Save" } else { "Saved" },
-            )
-            .style(ButtonStyle::Filled)
-            .disabled(!self.is_dirty())
-            .on_click(move |_, _, cx| {
-                target
-                    .update(cx, |_, cx| cx.emit(SettingsSaveRequested))
-                    .ok();
-            })
+            Button::new("settings-save")
+                .label(if self.is_dirty() { "Save" } else { "Saved" })
+                .primary()
+                .disabled(!self.is_dirty())
+                .on_click(move |_, _, cx| {
+                    target
+                        .update(cx, |_, cx| cx.emit(SettingsSaveRequested))
+                        .ok();
+                })
         };
         let rebuild_standard = {
             let target = handle.clone();
-            Button::new(
-                "settings-rebuild-standard",
-                "Rebuild standard semantic index",
-            )
-            .on_click(move |_, _, cx| {
-                target
-                    .update(cx, |_view, cx| {
-                        cx.emit(SettingsRebuildRequested(EmbeddingTarget::Standard))
-                    })
-                    .ok();
-            })
+            Button::new("settings-rebuild-standard")
+                .label("Rebuild standard semantic index")
+                .on_click(move |_, _, cx| {
+                    target
+                        .update(cx, |_view, cx| {
+                            cx.emit(SettingsRebuildRequested(EmbeddingTarget::Standard))
+                        })
+                        .ok();
+                })
         };
         let rebuild_hq = {
             let target = handle.clone();
-            Button::new("settings-rebuild-hq", "Rebuild HQ semantic index").on_click(
-                move |_, _, cx| {
+            Button::new("settings-rebuild-hq")
+                .label("Rebuild HQ semantic index")
+                .on_click(move |_, _, cx| {
                     target
                         .update(cx, |_view, cx| {
                             cx.emit(SettingsRebuildRequested(EmbeddingTarget::HighQuality))
                         })
                         .ok();
-                },
-            )
+                })
         };
 
         let body = div()

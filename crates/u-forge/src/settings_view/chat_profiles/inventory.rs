@@ -110,7 +110,8 @@ impl Inventory {
                         move || format!("{id}-clear")
                     })
                     .child(
-                        Button::new(format!("{id}-clear"), "Clear")
+                        Button::new(format!("{id}-clear"))
+                            .label("Clear")
                             .disabled(filter.read(cx).value(cx).is_empty())
                             .on_click(cx.listener(move |_, _, window, cx| {
                                 filter.update(cx, |field, cx| field.set_content("", cx));
@@ -393,7 +394,8 @@ impl SettingsView {
                 move || id.clone()
             })
             .child(
-                Button::new(id, if active { "Selected" } else { "Select" })
+                Button::new(id)
+                    .label(if active { "Selected" } else { "Select" })
                     .selected(active)
                     .tooltip(tip)
                     .on_click(
@@ -627,7 +629,8 @@ impl SettingsView {
                                 move || id.clone()
                             })
                             .child(
-                                Button::new(id, if active { "Selected" } else { "Select" })
+                                Button::new(id)
+                                    .label(if active { "Selected" } else { "Select" })
                                     .selected(active)
                                     .tooltip(label)
                                     .on_click(cx.listener(move |view, _, _, cx| {

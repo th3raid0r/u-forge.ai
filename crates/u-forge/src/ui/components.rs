@@ -1,15 +1,11 @@
-//! Small, application-owned GPUI primitives.
-//!
-//! These components intentionally encode u-forge's interaction states without
-//! depending on Zed's UI crate. More specialized controls compose these rather
-//! than restyling raw `div` elements independently.
-
+//! Transitional menu, dialog and workspace status surfaces.
+use gpui::component::label::Label;
+use gpui::component::tooltip::Tooltip;
 use std::rc::Rc;
 
 use gpui::{
-    Action, AnyElement, AnyView, App, ClickEvent, ElementId, FocusHandle, IntoElement,
-    KeyDownEvent, MouseDownEvent, ParentElement, Render, RenderOnce, SharedString, Window, div,
-    prelude::*, px,
+    Action, AnyElement, App, ClickEvent, ElementId, FocusHandle, IntoElement, KeyDownEvent,
+    MouseDownEvent, ParentElement, RenderOnce, SharedString, Window, div, prelude::*, px,
 };
 
 use super::icons::{Icon, IconName, IconSize};
@@ -37,12 +33,6 @@ pub enum LabelTone {
     Danger,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LabelSize {
-    Small,
-    Normal,
-}
-
 fn label_tone_color(tone: LabelTone, theme: UiTheme) -> gpui::Rgba {
     match tone {
         LabelTone::Primary => theme.colors.text,
@@ -59,289 +49,6 @@ fn menu_item_hover_background(selected: bool, theme: UiTheme) -> gpui::Rgba {
         theme.colors.border
     } else {
         theme.colors.selected
-    }
-}
-
-#[derive(IntoElement)]
-pub struct Label {
-    text: SharedString,
-    tone: LabelTone,
-    size: LabelSize,
-}
-
-impl Label {
-    pub fn new(text: impl Into<SharedString>) -> Self {
-        Self {
-            text: text.into(),
-            tone: LabelTone::Primary,
-            size: LabelSize::Normal,
-        }
-    }
-
-    pub fn tone(mut self, tone: LabelTone) -> Self {
-        self.tone = tone;
-        self
-    }
-
-    pub fn size(mut self, size: LabelSize) -> Self {
-        self.size = size;
-        self
-    }
-}
-
-impl RenderOnce for Label {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = *UiTheme::get(cx);
-        div()
-            .text_color(label_tone_color(self.tone, theme))
-            .map(|label| match self.size {
-                LabelSize::Small => label.text_size(theme.typography.caption),
-                LabelSize::Normal => label.text_size(theme.typography.label),
-            })
-            .child(self.text)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ButtonStyle {
-    Ghost,
-    Filled,
-    Danger,
-}
-
-#[derive(IntoElement)]
-pub struct Button {
-    id: ElementId,
-    label: SharedString,
-    style: ButtonStyle,
-    disabled: bool,
-    selected: bool,
-    tooltip: Option<SharedString>,
-    focus_handle: Option<FocusHandle>,
-    on_click: Option<ClickHandler>,
-}
-
-impl Button {
-    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
-        Self {
-            id: id.into(),
-            label: label.into(),
-            style: ButtonStyle::Ghost,
-            disabled: false,
-            selected: false,
-            tooltip: None,
-            focus_handle: None,
-            on_click: None,
-        }
-    }
-
-    pub fn style(mut self, style: ButtonStyle) -> Self {
-        self.style = style;
-        self
-    }
-
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
-    }
-
-    pub fn selected(mut self, selected: bool) -> Self {
-        self.selected = selected;
-        self
-    }
-
-    pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
-        self.tooltip = Some(tooltip.into());
-        self
-    }
-
-    pub fn focus_handle(mut self, focus_handle: FocusHandle) -> Self {
-        self.focus_handle = Some(focus_handle);
-        self
-    }
-
-    pub fn on_click(
-        mut self,
-        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_click = Some(Rc::new(handler));
-        self
-    }
-
-    pub fn action(mut self, action: impl Action) -> Self {
-        self.on_click = Some(action_handler(action));
-        self
-    }
-
-    pub fn boxed_action(mut self, action: Box<dyn Action>) -> Self {
-        self.on_click = Some(boxed_action_handler(action));
-        self
-    }
-}
-
-impl RenderOnce for Button {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = *UiTheme::get(cx);
-        let mut button = div()
-            .id(self.id)
-            .flex()
-            .items_center()
-            .justify_center()
-            .h(theme.metrics.control_height)
-            .px(px(theme.metrics.space_4))
-            .rounded(px(theme.metrics.radius_small))
-            .text_size(theme.typography.label)
-            .text_color(if self.disabled {
-                theme.colors.text_disabled
-            } else if self.style == ButtonStyle::Filled {
-                theme.colors.text_inverse
-            } else if self.style == ButtonStyle::Danger {
-                theme.colors.danger
-            } else {
-                theme.colors.text
-            })
-            .bg(if self.selected {
-                theme.colors.selected
-            } else if self.style == ButtonStyle::Filled {
-                theme.colors.accent
-            } else {
-                theme.colors.panel_surface
-            })
-            .child(self.label);
-
-        if !self.disabled
-            && let Some(handler) = self.on_click
-        {
-            button = match self.focus_handle {
-                Some(focus_handle) => button.track_focus(&focus_handle),
-                None => button.tab_index(0),
-            }
-            .cursor_pointer()
-            .hover(move |style| style.bg(theme.colors.selected))
-            .active(move |style| style.bg(theme.colors.border))
-            .focus_visible(move |style| style.border_1().border_color(theme.colors.focus));
-            button = button.on_click(move |event, window, cx| handler(event, window, cx));
-        }
-        if let Some(tooltip) = self.tooltip {
-            button = button.tooltip(Tooltip::text(tooltip));
-        }
-        button
-    }
-}
-
-#[derive(IntoElement)]
-pub struct IconButton {
-    id: ElementId,
-    icon: IconName,
-    accessible_label: SharedString,
-    disabled: bool,
-    selected: bool,
-    color: Option<gpui::Rgba>,
-    rotation_degrees: f32,
-    focus_handle: Option<FocusHandle>,
-    on_click: Option<ClickHandler>,
-}
-
-impl IconButton {
-    pub fn new(
-        id: impl Into<ElementId>,
-        icon: IconName,
-        accessible_label: impl Into<SharedString>,
-    ) -> Self {
-        Self {
-            id: id.into(),
-            icon,
-            accessible_label: accessible_label.into(),
-            disabled: false,
-            selected: false,
-            color: None,
-            rotation_degrees: 0.0,
-            focus_handle: None,
-            on_click: None,
-        }
-    }
-
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
-    }
-
-    pub fn selected(mut self, selected: bool) -> Self {
-        self.selected = selected;
-        self
-    }
-
-    pub fn color(mut self, color: gpui::Rgba) -> Self {
-        self.color = Some(color);
-        self
-    }
-
-    pub fn rotate_degrees(mut self, degrees: f32) -> Self {
-        self.rotation_degrees = degrees;
-        self
-    }
-
-    pub fn focus_handle(mut self, focus_handle: FocusHandle) -> Self {
-        self.focus_handle = Some(focus_handle);
-        self
-    }
-
-    pub fn on_click(
-        mut self,
-        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_click = Some(Rc::new(handler));
-        self
-    }
-
-    pub fn action(mut self, action: impl Action) -> Self {
-        self.on_click = Some(action_handler(action));
-        self
-    }
-
-    pub fn boxed_action(mut self, action: Box<dyn Action>) -> Self {
-        self.on_click = Some(boxed_action_handler(action));
-        self
-    }
-}
-
-impl RenderOnce for IconButton {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = *UiTheme::get(cx);
-        let color = if self.disabled {
-            theme.colors.text_disabled
-        } else if self.selected {
-            theme.colors.accent
-        } else {
-            self.color.unwrap_or(theme.colors.text_muted)
-        };
-        let mut button = div()
-            .id(self.id)
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(theme.metrics.control_height_small)
-            .rounded(px(theme.metrics.radius_small))
-            .when(self.selected, |button| button.bg(theme.colors.selected))
-            .child(
-                Icon::new(self.icon, IconSize::Medium, color).rotate_degrees(self.rotation_degrees),
-            )
-            .tooltip(Tooltip::text(self.accessible_label));
-        if !self.disabled
-            && let Some(handler) = self.on_click
-        {
-            button = match self.focus_handle {
-                Some(focus_handle) => button.track_focus(&focus_handle),
-                None => button.tab_index(0),
-            }
-            .cursor_pointer()
-            .hover(move |style| style.bg(theme.colors.selected))
-            .active(move |style| style.bg(theme.colors.border))
-            .focus_visible(move |style| style.border_1().border_color(theme.colors.focus));
-            button = button.on_click(move |event, window, cx| handler(event, window, cx));
-        }
-        button
     }
 }
 
@@ -471,39 +178,12 @@ impl RenderOnce for StatusItem {
             .on_click(move |event, window, cx| handler(event, window, cx));
         }
         if let Some(tooltip) = self.tooltip {
-            item = item.tooltip(Tooltip::text(tooltip));
+            item = item.tooltip({
+                let text = tooltip;
+                move |window, cx| Tooltip::new(text.clone()).build(window, cx)
+            });
         }
         item
-    }
-}
-
-pub struct Tooltip {
-    text: SharedString,
-}
-
-impl Tooltip {
-    pub fn text(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
-        let text = text.into();
-        move |_window, cx| cx.new(|_| Self { text: text.clone() }).into()
-    }
-}
-
-impl Render for Tooltip {
-    fn render(&mut self, _window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
-        let theme = *UiTheme::get(cx);
-        div().pl_2().pt_2().child(
-            div()
-                .max_w(px(320.0))
-                .px_2()
-                .py_1()
-                .rounded(px(theme.metrics.radius_small))
-                .bg(theme.colors.elevated_surface)
-                .border_1()
-                .border_color(theme.colors.border)
-                .text_size(theme.typography.caption)
-                .text_color(theme.colors.text)
-                .child(self.text.clone()),
-        )
     }
 }
 
@@ -784,7 +464,10 @@ impl RenderOnce for MenuItem {
             .on_click(move |event, window, cx| handler(event, window, cx));
         }
         if let Some(tooltip) = self.tooltip {
-            item = item.tooltip(Tooltip::text(tooltip));
+            item = item.tooltip({
+                let text = tooltip;
+                move |window, cx| Tooltip::new(text.clone()).build(window, cx)
+            });
         }
         item
     }
@@ -905,8 +588,9 @@ mod tests {
         prelude::*, px,
     };
 
-    use super::{Button, Dialog, Menu, MenuItem, menu_item_hover_background};
+    use super::{Dialog, Menu, MenuItem, menu_item_hover_background};
     use crate::ui::theme::UiTheme;
+    use gpui::component::{Disableable, button::Button};
 
     actions!(component_tests, [Activate]);
 
@@ -994,11 +678,16 @@ mod tests {
                 .on_action(cx.listener(|this, _: &Activate, _window, _cx| {
                     this.activations.set(this.activations.get() + 1);
                 }))
-                .child(Button::new("disabled-button", "Disabled").disabled(true))
                 .child(
-                    Button::new("action-button", "Action")
-                        .focus_handle(self.action_focus.clone())
-                        .action(Activate),
+                    Button::new("disabled-button")
+                        .label("Disabled")
+                        .disabled(true),
+                )
+                .child(
+                    Button::new("action-button")
+                        .label("Action")
+                        .track_focus(&self.action_focus)
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(Activate), cx)),
                 )
                 .child(
                     Menu::new(
@@ -1016,8 +705,9 @@ mod tests {
                         .focus_handle(self.dialog_scope_focus.clone())
                         .return_focus(self.action_focus.clone())
                         .action(
-                            Button::new("dialog-action", "Dialog action")
-                                .focus_handle(self.dialog_focus.clone())
+                            Button::new("dialog-action")
+                                .label("Dialog action")
+                                .track_focus(&self.dialog_focus)
                                 .on_click(|_, _, _| {}),
                         )
                         .on_dismiss(move |_, _| dialog_dismissals.set(dialog_dismissals.get() + 1)),

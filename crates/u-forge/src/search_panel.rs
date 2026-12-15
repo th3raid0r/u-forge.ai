@@ -1,3 +1,4 @@
+use gpui::component::tooltip::Tooltip;
 use std::sync::Arc;
 
 use crate::ui::graph_colors::node_type_color;
@@ -17,8 +18,8 @@ use crate::editable::{TextFieldView, TextSubmit};
 use crate::selection_model::SelectionModel;
 #[cfg(test)]
 mod query_tests;
-use crate::ui::components::{Label, LabelSize, LabelTone, Tooltip};
 use crate::ui::theme::UiTheme;
+use gpui::component::label::Label;
 use gpui::component::{
     ActiveTheme, IconName,
     button::{Button, ButtonVariants},
@@ -755,8 +756,8 @@ impl Render for SearchPanel {
                     .px_3()
                     .child(
                         Label::new("Searching…")
-                            .size(LabelSize::Small)
-                            .tone(LabelTone::Muted),
+                            .text_sm()
+                            .text_color(theme.colors.text_muted),
                     ),
             );
         } else if let Some(err) = &self.error {
@@ -769,11 +770,7 @@ impl Render for SearchPanel {
                     .items_center()
                     .h(px(22.0))
                     .px_3()
-                    .child(
-                        Label::new(err)
-                            .size(LabelSize::Small)
-                            .tone(LabelTone::Danger),
-                    ),
+                    .child(Label::new(err).text_sm().text_color(theme.colors.danger)),
             );
         } else if self.empty {
             panel = panel.child(
@@ -786,8 +783,8 @@ impl Render for SearchPanel {
                     .px_3()
                     .child(
                         Label::new("No matches. Try fewer or different words.")
-                            .size(LabelSize::Small)
-                            .tone(LabelTone::Muted),
+                            .text_sm()
+                            .text_color(theme.colors.text_muted),
                     ),
             );
         } else if let Some(hint) = &self.degradation_hint {
@@ -806,10 +803,13 @@ impl Render for SearchPanel {
                     .px_3()
                     .child(
                         Label::new(hint.clone())
-                            .size(LabelSize::Small)
-                            .tone(LabelTone::Warning),
+                            .text_sm()
+                            .text_color(theme.colors.warning),
                     )
-                    .tooltip(Tooltip::text(detail)),
+                    .tooltip({
+                        let text = detail;
+                        move |window, cx| Tooltip::new(text.clone()).build(window, cx)
+                    }),
             );
         }
 
@@ -872,7 +872,11 @@ impl Render for SearchPanel {
                     )
                     .child(display_name)
                     .when_some(result.evidence, |row, evidence| {
-                        row.tooltip(Tooltip::text(evidence.tooltip)).on_mouse_down(
+                        row.tooltip({
+                            let text = evidence.tooltip;
+                            move |window, cx| Tooltip::new(text.clone()).build(window, cx)
+                        })
+                        .on_mouse_down(
                             MouseButton::Right,
                             move |_, _, cx| {
                                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(

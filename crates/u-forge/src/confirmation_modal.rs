@@ -1,8 +1,9 @@
+use gpui::component::button::{Button, ButtonVariants};
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, Render, Window, deferred, div, prelude::*,
 };
 
-use crate::ui::components::{Button, ButtonStyle, Dialog};
+use crate::ui::components::Dialog;
 use crate::ui::theme::UiTheme;
 
 pub(crate) struct ConfirmationAccepted;
@@ -129,8 +130,9 @@ impl Render for ConfirmationModal {
         if let Some(label) = self.alternative_label.clone() {
             let alternative = cx.weak_entity();
             dialog = dialog.action(
-                Button::new("confirmation-alternative", label)
-                    .style(ButtonStyle::Danger)
+                Button::new("confirmation-alternative")
+                    .label(label)
+                    .danger()
                     .on_click(move |_, window, cx| {
                         alternative
                             .update(cx, |modal, cx| modal.choose_alternative(window, cx))
@@ -140,19 +142,22 @@ impl Render for ConfirmationModal {
         }
 
         dialog = dialog.action(
-            Button::new("confirmation-cancel", self.cancel_label.clone()).on_click(
-                move |_, window, cx| {
+            Button::new("confirmation-cancel")
+                .label(self.cancel_label.clone())
+                .on_click(move |_, window, cx| {
                     cancel.update(cx, |modal, cx| modal.cancel(window, cx)).ok();
-                },
-            ),
+                }),
         );
         if !self.cancel_only {
             dialog = dialog.action(
-                Button::new("confirmation-accept", self.confirm_label.clone())
-                    .style(if self.destructive {
-                        ButtonStyle::Danger
-                    } else {
-                        ButtonStyle::Filled
+                Button::new("confirmation-accept")
+                    .label(self.confirm_label.clone())
+                    .map(|b| {
+                        if self.destructive {
+                            b.danger()
+                        } else {
+                            b.primary()
+                        }
                     })
                     .on_click(move |_, window, cx| {
                         accept.update(cx, |modal, cx| modal.accept(window, cx)).ok();

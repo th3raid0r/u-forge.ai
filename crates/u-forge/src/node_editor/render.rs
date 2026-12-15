@@ -1,3 +1,8 @@
+use gpui::component::{
+    Disableable, Selectable,
+    button::{Button, ButtonVariants},
+    tooltip::Tooltip,
+};
 use gpui::{
     Anchor, Context, Focusable, MouseButton, MouseDownEvent, Render, SharedString, Window,
     anchored, canvas, deferred, div, prelude::*, px, relative, rgb, rgba,
@@ -8,7 +13,7 @@ use crate::actions::{
     descriptor,
 };
 use crate::editable::{TextFieldView, TextSubmit};
-use crate::ui::components::{ContextMenu, IconButton, LabelTone, MenuItem, Tooltip};
+use crate::ui::components::{ContextMenu, LabelTone, MenuItem};
 use crate::ui::icons::{Icon, IconName, IconSize};
 use crate::ui::theme::UiTheme;
 
@@ -165,7 +170,10 @@ impl Render for NodeEditorPanel {
                 } else {
                     rgb(0x181825)
                 })
-                .tooltip(Tooltip::text(tab_tooltip))
+                .tooltip({
+                    let text = tab_tooltip;
+                    move |window, cx| Tooltip::new(text.clone()).build(window, cx)
+                })
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -188,14 +196,14 @@ impl Render for NodeEditorPanel {
             // Pinned and preview tabs use distinct glyphs. The tooltip explains
             // the replacement behavior without spending tab width on labels.
             let pin_panel = cx.weak_entity();
-            let pin_btn = IconButton::new(
-                ("tab-pin", i),
-                if is_pinned {
-                    IconName::TabPinFilled
+            let pin_btn = Button::new(("tab-pin", i))
+                .ghost()
+                .icon(if is_pinned {
+                    gpui::assets::IconName::PinOff
                 } else {
-                    IconName::TabPinOutline
-                },
-                if is_pinned {
+                    gpui::assets::IconName::Pin
+                })
+                .tooltip(if is_pinned {
                     if is_dirty {
                         "Kept open while it has unsaved changes"
                     } else {
@@ -203,21 +211,20 @@ impl Render for NodeEditorPanel {
                     }
                 } else {
                     "Preview tab — click to keep it open"
-                },
-            )
-            .disabled(is_dirty)
-            .selected(is_pinned)
-            .on_click(move |_, _, cx| {
-                cx.stop_propagation();
-                pin_panel
-                    .update(cx, |this, cx| {
-                        if let Some(tab) = this.tabs.get_mut(i) {
-                            tab.pinned = !tab.pinned;
-                        }
-                        cx.notify();
-                    })
-                    .ok();
-            });
+                })
+                .disabled(is_dirty)
+                .selected(is_pinned)
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    pin_panel
+                        .update(cx, |this, cx| {
+                            if let Some(tab) = this.tabs.get_mut(i) {
+                                tab.pinned = !tab.pinned;
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                });
 
             // Tab name — click to activate
             let name_el = div()
@@ -235,29 +242,28 @@ impl Render for NodeEditorPanel {
 
             // Close button
             let close_panel = cx.weak_entity();
-            let close_btn = IconButton::new(
-                ("tab-close", i),
-                IconName::TabClose,
-                if is_dirty {
+            let close_btn = Button::new(("tab-close", i))
+                .ghost()
+                .icon(gpui::assets::IconName::X)
+                .tooltip(if is_dirty {
                     "Close tab — unsaved changes will require confirmation".to_string()
                 } else {
                     descriptor(ActionId::DetailsCloseTab).display_tooltip()
-                },
-            )
-            .on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                close_panel
-                    .update(cx, |this, cx| {
-                        if is_dirty {
-                            cx.emit(CloseDirtyTabRequested(i));
-                        } else {
-                            this.close_tab(i, cx);
-                            cx.notify();
-                        }
-                        this.focus.focus(window, cx);
-                    })
-                    .ok();
-            });
+                })
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    close_panel
+                        .update(cx, |this, cx| {
+                            if is_dirty {
+                                cx.emit(CloseDirtyTabRequested(i));
+                            } else {
+                                this.close_tab(i, cx);
+                                cx.notify();
+                            }
+                            this.focus.focus(window, cx);
+                        })
+                        .ok();
+                });
 
             tab_el = tab_el.child(pin_btn).child(name_el);
 
@@ -280,23 +286,23 @@ impl Render for NodeEditorPanel {
         let dirty = self.has_dirty_tabs();
         let active_dirty = self.tabs.get(active_idx).is_some_and(|tab| tab.dirty);
         let save_active_descriptor = descriptor(ActionId::SaveActiveItem);
-        let save_active = IconButton::new(
-            "details-save-active",
-            IconName::FloppyDisc,
-            save_active_descriptor.display_tooltip(),
-        )
-        .disabled(!active_dirty)
-        .color(rgba(0xa6e3a1ff))
-        .boxed_action(save_active_descriptor.action());
+        let save_active = Button::new("details-save-active")
+            .ghost()
+            .icon(gpui::assets::IconName::Save)
+            .tooltip(save_active_descriptor.display_tooltip())
+            .disabled(!active_dirty)
+            .on_click(move |_, window, cx| {
+                window.dispatch_action(save_active_descriptor.action(), cx)
+            });
         let save_all_descriptor = descriptor(ActionId::SaveAllItems);
-        let save_all = IconButton::new(
-            "details-save-all",
-            IconName::SaveAll,
-            save_all_descriptor.display_tooltip(),
-        )
-        .disabled(!dirty)
-        .color(rgba(0xa6e3a1ff))
-        .boxed_action(save_all_descriptor.action());
+        let save_all = Button::new("details-save-all")
+            .ghost()
+            .icon(gpui::assets::IconName::SaveAll)
+            .tooltip(save_all_descriptor.display_tooltip())
+            .disabled(!dirty)
+            .on_click(move |_, window, cx| {
+                window.dispatch_action(save_all_descriptor.action(), cx)
+            });
         tab_bar = tab_bar.child(tab_strip);
         tab_bar = tab_bar.child(save_active);
         tab_bar = tab_bar.child(save_all);
@@ -317,7 +323,10 @@ impl Render for NodeEditorPanel {
                 .px(px(8.0))
                 .text_color(theme.colors.danger)
                 .truncate()
-                .tooltip(Tooltip::text(message.clone()))
+                .tooltip({
+                    let text = message.clone();
+                    move |window, cx| Tooltip::new(text.clone()).build(window, cx)
+                })
                 .child(message);
             (outer.child(warning), detail_tab_height + subtab_bar_height)
         } else {
@@ -716,7 +725,10 @@ impl Render for NodeEditorPanel {
                                             .text_base()
                                             .text_color(rgba(0xf38ba8ff))
                                             .cursor_pointer()
-                                            .tooltip(Tooltip::text("Remove this list item"))
+                                            .tooltip(|window, cx| {
+                                                Tooltip::new("Remove this list item")
+                                                    .build(window, cx)
+                                            })
                                             .on_mouse_down(
                                                 MouseButton::Left,
                                                 cx.listener(
@@ -1221,7 +1233,7 @@ impl NodeEditorPanel {
                 .cursor_pointer()
                 .text_base()
                 .text_color(rgba(0xf38ba8aa))
-                .tooltip(Tooltip::text("Remove this relationship"))
+                .tooltip(|w, cx| Tooltip::new("Remove this relationship").build(w, cx))
                 .hover(|style| style.bg(rgba(0xf38ba822)).text_color(rgba(0xf38ba8ff)))
                 .on_mouse_down(
                     MouseButton::Left,
@@ -1390,7 +1402,10 @@ impl NodeEditorPanel {
                                 this.select_edge_node(cand_id, cand_name_for_select.clone(), cx);
                             }),
                         )
-                        .tooltip(Tooltip::text(format!("{cand_name} [{cand_id}]")))
+                        .tooltip({
+                            let text = format!("{cand_name} [{cand_id}]");
+                            move |w, cx| Tooltip::new(text.clone()).build(w, cx)
+                        })
                         .child(display_name)
                         .child(
                             div()

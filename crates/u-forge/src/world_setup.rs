@@ -1,6 +1,7 @@
 //! Fresh-world schema and optional data selection shown while AI prerequisites
 //! continue provisioning in the background.
 
+use gpui::component::button::{Button, ButtonVariants};
 use std::path::PathBuf;
 
 use gpui::{
@@ -10,8 +11,7 @@ use gpui::{
 use u_forge_core::SchemaIngestion;
 
 use crate::editable::{TextChanged, TextFieldView};
-use crate::ui::components::{Button, ButtonStyle, IconButton};
-use crate::ui::icons::IconName;
+
 use crate::ui::theme::UiTheme;
 use gpui::base::FocusTrapElement as _;
 
@@ -255,12 +255,13 @@ impl Render for WorldSetupModal {
                                 .bg(rgb(0x1e1e2e))
                                 .child(title)
                                 .child(
-                                    IconButton::new(
-                                        "world-setup-close",
-                                        IconName::Close,
-                                        "Close for now; a schema is still required",
-                                    )
-                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(WorldSetupClosed))),
+                                    Button::new("world-setup-close")
+                                        .ghost()
+                                        .icon(gpui::assets::IconName::Close)
+                                        .tooltip("Close for now; a schema is still required")
+                                        .on_click(
+                                            cx.listener(|_, _, _, cx| cx.emit(WorldSetupClosed)),
+                                        ),
                                 ),
                         )
                         .child(
@@ -288,29 +289,24 @@ impl Render for WorldSetupModal {
                                                 .child(field),
                                         )
                                         .child(
-                                            IconButton::new(
-                                                "world-setup-browse",
-                                                IconName::FolderOpen,
-                                                "Browse for a path",
-                                            )
-                                            .on_click(
-                                                cx.listener(|this, _, _, cx| this.browse(cx)),
-                                            ),
+                                            Button::new("world-setup-browse")
+                                                .ghost()
+                                                .icon(gpui::assets::IconName::FolderOpen)
+                                                .tooltip("Browse for a path")
+                                                .on_click(
+                                                    cx.listener(|this, _, _, cx| this.browse(cx)),
+                                                ),
                                         ),
                                 )
                                 .when(!schema_page, |content| {
                                     content.child(
-                                        Button::new(
-                                            "world-setup-skip-data",
-                                            "Start without initial data",
-                                        )
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| {
+                                        Button::new("world-setup-skip-data")
+                                            .label("Start without initial data")
+                                            .on_click(cx.listener(|this, _, _, cx| {
                                                 this.data_file.update(cx, |field, cx| {
                                                     field.set_content("", cx)
                                                 });
-                                            }),
-                                        ),
+                                            })),
                                     )
                                 })
                                 .child(
@@ -331,19 +327,22 @@ impl Render for WorldSetupModal {
                                 .border_t_1()
                                 .border_color(rgb(0x45475a))
                                 .when(!schema_page, |footer| {
-                                    footer.child(Button::new("world-setup-back", "Back").on_click(
-                                        cx.listener(|this, _, _, cx| {
-                                            this.page = WorldSetupPage::Schema;
-                                            this.status =
-                                                "Choose the schema that defines your world."
-                                                    .to_string();
-                                            cx.notify();
-                                        }),
-                                    ))
+                                    footer.child(
+                                        Button::new("world-setup-back").label("Back").on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.page = WorldSetupPage::Schema;
+                                                this.status =
+                                                    "Choose the schema that defines your world."
+                                                        .to_string();
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
                                 })
                                 .child(
-                                    Button::new("world-setup-primary", primary_label)
-                                        .style(ButtonStyle::Filled)
+                                    Button::new("world-setup-primary")
+                                        .label(primary_label)
+                                        .primary()
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             if schema_page {
                                                 this.next(cx);

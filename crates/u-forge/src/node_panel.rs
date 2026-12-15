@@ -1,3 +1,4 @@
+use gpui::component::tooltip::Tooltip;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
@@ -15,7 +16,7 @@ use crate::actions::{
     ActionTone, ContextActionId, ContextActionState, ContextScope, context_descriptors,
 };
 use crate::selection_model::SelectionModel;
-use crate::ui::components::{ContextMenu, LabelTone, MenuItem, Tooltip};
+use crate::ui::components::{ContextMenu, LabelTone, MenuItem};
 use crate::ui::icons::{Icon, IconName, IconSize};
 use crate::ui::theme::UiTheme;
 use crate::{
@@ -354,7 +355,12 @@ impl Render for NodePanel {
                                     .min_w_0()
                                     .text_color(rgb(node_type_color(&type_name)))
                                     .cursor_pointer()
-                                    .tooltip(Tooltip::text(toggle_tooltip))
+                                    .tooltip({
+                                        let text = toggle_tooltip;
+                                        move |window, cx| {
+                                            Tooltip::new(text.clone()).build(window, cx)
+                                        }
+                                    })
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         move |_event: &MouseDownEvent, _window, cx: &mut App| {
@@ -387,7 +393,12 @@ impl Render for NodePanel {
                                     .text_xs()
                                     .text_color(rgba(0xa6e3a1ff))
                                     .cursor_pointer()
-                                    .tooltip(Tooltip::text(add_tooltip))
+                                    .tooltip({
+                                        let text = add_tooltip;
+                                        move |window, cx| {
+                                            Tooltip::new(text.clone()).build(window, cx)
+                                        }
+                                    })
                                     .hover(|style| style.bg(rgba(0xa6e3a122)))
                                     .on_mouse_down(
                                         MouseButton::Left,
@@ -499,7 +510,12 @@ impl Render for NodePanel {
                                     .text_xs()
                                     .text_color(rgba(0xf38ba8aa))
                                     .cursor_pointer()
-                                    .tooltip(Tooltip::text(delete_tooltip))
+                                    .tooltip({
+                                        let text = delete_tooltip;
+                                        move |window, cx| {
+                                            Tooltip::new(text.clone()).build(window, cx)
+                                        }
+                                    })
                                     .hover(|style| {
                                         style.bg(rgba(0xf38ba822)).text_color(rgba(0xf38ba8ff))
                                     })

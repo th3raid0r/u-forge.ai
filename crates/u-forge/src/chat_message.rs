@@ -4,6 +4,7 @@
 //! deltas update only the target entity, so the parent `ChatPanel`'s header,
 //! input field, dropdowns, and sibling messages don't re-render per token.
 
+use gpui::component::tooltip::Tooltip;
 use gpui::{
     App, Context, Entity, Hsla, IntoElement, MouseButton, MouseDownEvent, ParentElement, Render,
     SharedString, Styled, Window, div, prelude::*, px, rgb, rgba,
@@ -12,7 +13,7 @@ use tracing::trace_span;
 
 use crate::chat_history::{StoredChatMessage, StoredRole, StoredToolCall};
 mod body;
-use crate::ui::components::Tooltip;
+
 use crate::ui::icons::{Icon, IconName, IconSize};
 use body::MessageBody;
 
@@ -311,11 +312,14 @@ impl ChatMessageView {
                     .items_center()
                     .gap(px(4.0))
                     .cursor_pointer()
-                    .tooltip(Tooltip::text(if collapsed {
-                        "Expand thinking"
-                    } else {
-                        "Collapse thinking"
-                    }))
+                    .tooltip({
+                        let text = if collapsed {
+                            "Expand thinking"
+                        } else {
+                            "Collapse thinking"
+                        };
+                        move |window, cx| Tooltip::new(text.clone()).build(window, cx)
+                    })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _: &MouseDownEvent, _window, cx| {
@@ -376,11 +380,14 @@ impl ChatMessageView {
                     .items_center()
                     .gap(px(4.0))
                     .cursor_pointer()
-                    .tooltip(Tooltip::text(if collapsed {
-                        "Expand tool details"
-                    } else {
-                        "Collapse tool details"
-                    }))
+                    .tooltip({
+                        let text = if collapsed {
+                            "Expand tool details"
+                        } else {
+                            "Collapse tool details"
+                        };
+                        move |window, cx| Tooltip::new(text.clone()).build(window, cx)
+                    })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _: &MouseDownEvent, _window, cx| {

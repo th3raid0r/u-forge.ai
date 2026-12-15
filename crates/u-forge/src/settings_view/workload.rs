@@ -99,7 +99,8 @@ fn choice<T: Copy + Eq + 'static, const N: usize>(
         .child(label)
         .children(options.into_iter().map(|(id, title, value)| {
             div().debug_selector(move || id.into()).child(
-                Button::new(id, title)
+                Button::new(id)
+                    .label(title)
                     .selected(current == value)
                     .on_click(cx.listener(move |view, _, _, cx| {
                         if current != value {

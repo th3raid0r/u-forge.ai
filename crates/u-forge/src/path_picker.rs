@@ -1,3 +1,4 @@
+use gpui::component::button::{Button, ButtonVariants};
 use std::path::PathBuf;
 
 use gpui::{
@@ -6,8 +7,7 @@ use gpui::{
 };
 
 use crate::editable::TextFieldView;
-use crate::ui::components::{Button, ButtonStyle, IconButton};
-use crate::ui::icons::IconName;
+
 use crate::ui::theme::UiTheme;
 use gpui::base::FocusTrapElement as _;
 
@@ -209,12 +209,11 @@ impl Render for PathPickerModal {
                                         .child(path_field),
                                 )
                                 .child(
-                                    IconButton::new(
-                                        "path-picker-browse",
-                                        IconName::FolderOpen,
-                                        "Browse for a path",
-                                    )
-                                    .on_click(cx.listener(|this, _, _, cx| this.browse(cx))),
+                                    Button::new("path-picker-browse")
+                                        .ghost()
+                                        .icon(gpui::assets::IconName::FolderOpen)
+                                        .tooltip("Browse for a path")
+                                        .on_click(cx.listener(|this, _, _, cx| this.browse(cx))),
                                 ),
                         )
                         // ── footer ────────────────────────────────────────────
@@ -231,7 +230,8 @@ impl Render for PathPickerModal {
                                 .border_color(rgb(0x45475a))
                                 .when(self.offer_previous, |row| {
                                     row.child(
-                                        Button::new("preview-previous", "Preview previous")
+                                        Button::new("preview-previous")
+                                            .label("Preview previous")
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.invalidate_browse();
                                                 this.return_focus.focus(window, cx);
@@ -239,12 +239,13 @@ impl Render for PathPickerModal {
                                             })),
                                     )
                                 })
-                                .child(Button::new("path-picker-cancel", "Cancel").on_click(
+                                .child(Button::new("path-picker-cancel").label("Cancel").on_click(
                                     cx.listener(|this, _, window, cx| this.cancel(window, cx)),
                                 ))
                                 .child(
-                                    Button::new("path-picker-confirm", confirm_label)
-                                        .style(ButtonStyle::Filled)
+                                    Button::new("path-picker-confirm")
+                                        .label(confirm_label)
+                                        .primary()
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.confirm(window, cx)
                                         })),

@@ -124,7 +124,9 @@ impl ChatPanel {
                                     });
                                 },
                             )
-                            .tooltip(Tooltip::text("Delete conversation"))
+                            .tooltip(|window, cx| {
+                                Tooltip::new("Delete conversation").build(window, cx)
+                            })
                             .child(Icon::new(
                                 IconName::Trash,
                                 IconSize::Small,
@@ -225,7 +227,9 @@ impl ChatPanel {
                                     this.retry_message(msg_entity_id, cx);
                                 });
                             })
-                            .tooltip(Tooltip::text("Try this response again"))
+                            .tooltip(|window, cx| {
+                                Tooltip::new("Try this response again").build(window, cx)
+                            })
                             .child(Icon::new(
                                 IconName::Refresh,
                                 IconSize::Small,
@@ -254,7 +258,7 @@ impl ChatPanel {
                                 cx.notify();
                             });
                         })
-                        .tooltip(Tooltip::text("Copy message"))
+                        .tooltip(|window, cx| Tooltip::new("Copy message").build(window, cx))
                         .child(Icon::new(IconName::Copy, IconSize::Small, rgba(0xa6adc8ff))),
                 );
 
@@ -277,7 +281,7 @@ impl ChatPanel {
                                     this.delete_message_at(last, cx);
                                 });
                             })
-                            .tooltip(Tooltip::text("Delete message"))
+                            .tooltip(|window, cx| Tooltip::new("Delete message").build(window, cx))
                             .child(Icon::new(
                                 IconName::Trash,
                                 IconSize::Small,
@@ -444,7 +448,7 @@ impl Render for ChatPanel {
                                     } else {
                                         rgba(0x1e1e2eff)
                                     })
-                                    .tooltip(Tooltip::text("Start a new conversation"))
+                                    .tooltip(|window,cx| Tooltip::new("Start a new conversation").build(window,cx))
                                     .when(!controls_locked, |button| {
                                         button.cursor_pointer().on_mouse_down(
                                             MouseButton::Left,
@@ -480,7 +484,7 @@ impl Render for ChatPanel {
                                     .rounded(px(3.0))
                                     .text_color(rgba(0xa6adc8ff))
                                     .cursor_pointer()
-                                    .tooltip(Tooltip::text("More Assistant actions"))
+                                    .tooltip(|window,cx| Tooltip::new("More Assistant actions").build(window,cx))
                                     .hover(|style| style.bg(rgba(0x45475a88)))
                                     .on_mouse_down(
                                         MouseButton::Left,
@@ -510,11 +514,11 @@ impl Render for ChatPanel {
                                     .text_sm()
                                     .text_color(rgba(0xa6adc8ff))
                                     .cursor_pointer()
-                                    .tooltip(Tooltip::text(if self.zoomed {
+                                    .tooltip({let text=if self.zoomed {
                                         "Restore Assistant panel"
                                     } else {
                                         "Maximize Assistant panel"
-                                    }))
+                                    };move |window,cx|Tooltip::new(text.clone()).build(window,cx)})
                                     .hover(|style| style.bg(rgba(0x45475a88)))
                                     .on_mouse_down(
                                         MouseButton::Left,
@@ -747,7 +751,7 @@ impl Render for ChatPanel {
                                     .text_color(rgba(0x6c7086ff))
                                     .child("Enter to submit"),
                             )
-                            .tooltip(Tooltip::text(COMPOSER_SHORTCUTS)),
+                            .tooltip({let text=COMPOSER_SHORTCUTS;move |window,cx|Tooltip::new(text.clone()).build(window,cx)}),
                     )
                     .child(
                         div()
@@ -830,7 +834,7 @@ impl Render for ChatPanel {
                                     .text_base()
                                     .text_color(fg)
                                     .cursor_pointer()
-                                    .tooltip(Tooltip::text(match btn_state {
+                                    .tooltip({let text=match btn_state {
                                         BtnState::Connect => "Connect the Assistant",
                                         BtnState::Unavailable => {
                                             "Restart to requalify native CPU chat"
@@ -839,7 +843,7 @@ impl Render for ChatPanel {
                                         BtnState::Reloading => "Loading the selected model",
                                         BtnState::Send => COMPOSER_SHORTCUTS,
                                         BtnState::Stop => "Stop response",
-                                    }))
+                                    };move |window,cx|Tooltip::new(text.clone()).build(window,cx)})
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(
@@ -918,7 +922,7 @@ impl Render for ChatPanel {
                                             .text_sm()
                                             .text_color(if cpu_only {rgba(0x6c7086ff)}else{rgba(0xcdd6f4ff)})
                                             .when(!cpu_only, |toggle| {
-                                                toggle.cursor_pointer().tooltip(Tooltip::text("Choose a model in Backend Settings")).on_mouse_down(
+                                                toggle.cursor_pointer().tooltip(|window,cx| Tooltip::new("Choose a model in Backend Settings").build(window,cx)).on_mouse_down(
                                                     MouseButton::Left,
                                                     cx.listener(|this, _: &MouseDownEvent, window, cx| {
                                                         cx.stop_propagation();
@@ -953,7 +957,7 @@ impl Render for ChatPanel {
                                             } else {
                                                 rgba(0x6c7086ff)
                                             })
-                                            .tooltip(Tooltip::text(if cpu_only {
+                                            .tooltip({let text=if cpu_only {
                                                 "Thinking is unavailable in native CPU chat"
                                             } else if !reasoning_capable {
                                                 "Thinking follows this model's default"
@@ -961,7 +965,7 @@ impl Render for ChatPanel {
                                                 "Disable thinking"
                                             } else {
                                                 "Enable thinking"
-                                            }))
+                                            };move |window,cx|Tooltip::new(text.clone()).build(window,cx)})
                                             .when(!controls_locked && reasoning_capable, |toggle| {
                                                 toggle.cursor_pointer().on_mouse_down(
                                                     MouseButton::Left,
