@@ -52,6 +52,49 @@ fn retained_textarea_replaces_selection_and_obeys_both_submit_modes(cx: &mut Tes
 }
 
 #[gpui::test]
+fn wrapped_caret_stays_within_field_at_supported_scales(cx: &mut TestAppContext) {
+    struct Form(Entity<TextFieldView>);
+    impl Render for Form {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(240.)).flex().flex_col().child(self.0.clone())
+        }
+    }
+
+    cx.update(UiTheme::init);
+    for (interface, font) in [(14., 10.), (16., 16.), (14., 28.), (32., 28.)] {
+        cx.update(|cx| UiTheme::set_interface_size(cx, interface));
+        for multiline in [false, true] {
+            let field = cx.new(|cx| TextFieldView::new(multiline, "Test", cx));
+            let (_, cx) = cx.add_window_view(|window, cx| {
+                window.set_rem_size(px(font));
+                field.focus_handle(cx).focus(window, cx);
+                Form(field.clone())
+            });
+            let initial = cx.debug_bounds("editable-field").unwrap();
+            cx.simulate_input(&"Foundations and empires ".repeat(16));
+            let bounds = cx.debug_bounds("editable-field").unwrap();
+            if multiline {
+                assert!(bounds.size.height > initial.size.height);
+            }
+            field.read_with(cx, |field, cx| {
+                let caret = match field.editor.as_ref().unwrap() {
+                    Editor::Line(s) => s.read(cx).prepaint_caret_geometry(),
+                    Editor::Area(s) => s.read(cx).prepaint_caret_geometry(),
+                }
+                .unwrap()
+                .cursor_bounds();
+                assert!(
+                    bounds.contains(&caret.center())
+                        && caret.top() >= bounds.top()
+                        && caret.bottom() <= bounds.bottom(),
+                    "interface={interface} font={font} multiline={multiline}: {caret:?} outside {bounds:?}"
+                );
+            });
+        }
+    }
+}
+
+#[gpui::test]
 fn preedit_enter_does_not_submit_or_replace_marked_text(cx: &mut TestAppContext) {
     cx.update(UiTheme::init);
     let (field, cx) = cx.add_window_view(|_, cx| TextFieldView::new(true, "Message", cx));
@@ -59,10 +102,7 @@ fn preedit_enter_does_not_submit_or_replace_marked_text(cx: &mut TestAppContext)
     let state = field.update_in(cx, |field, window, cx| {
         field.set_submit_on_enter(true, cx);
         field.focus_handle(cx).focus(window, cx);
-        let Some(Editor::Area(state)) = &field.editor else {
-            panic!()
-        };
-        state.clone()
+        field.area()
     });
     for committed in ["", "日"] {
         state.update_in(cx, |s, window, cx| {

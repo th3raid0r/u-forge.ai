@@ -196,6 +196,14 @@ impl TextFieldView {
         state.clone()
     }
 
+    #[cfg(test)]
+    pub(crate) fn area(&self) -> Entity<TextareaState> {
+        let Some(Editor::Area(state)) = &self.editor else {
+            panic!("expected mounted textarea")
+        };
+        state.clone()
+    }
+
     pub(crate) fn is_composing(&self, cx: &App) -> bool {
         match &self.editor {
             Some(Editor::Line(s)) => s.read(cx).is_composing(),
@@ -235,19 +243,15 @@ impl Render for TextFieldView {
         let focus = self.focus.clone();
         div()
             .id(("field", cx.entity_id()))
+            .debug_selector(|| "editable-field".into())
             .w_full()
             .min_w_0()
             .flex()
             .items_center()
-            .map(|el| {
-                if self.multiline {
-                    el.min_h(theme.metrics.control_height)
-                        .max_h(px(120.))
-                        .py(px(4.))
-                } else {
-                    el.h(theme.metrics.control_height)
-                }
-            })
+            // Base's row limit already bounds growth. A pixel cap can
+            // clip the last line before the editor starts scrolling.
+            .min_h(theme.metrics.control_height)
+            .when(self.multiline, |el| el.py(px(4.)))
             .overflow_hidden()
             .px(px(6.))
             .bg(colors.elevated_surface)

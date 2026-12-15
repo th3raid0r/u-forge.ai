@@ -1671,13 +1671,31 @@ mod tests {
         cx.update(UiTheme::init);
         let dir = tempfile::tempdir().unwrap();
         let runtime = Arc::new(tokio::runtime::Runtime::new().unwrap());
-        let (panel, cx) = cx.add_window_view(|_, cx| {
+        use gpui::EntityInputHandler as _;
+        let panel = cx.new(|cx| {
             let mut panel = ChatPanel::new("Test".into(), dir.path(), runtime, false, cx);
             panel.managed_demand = true;
             panel
         });
+        let (_, cx) =
+            cx.add_window_view(|window, cx| gpui_base::Root::new(panel.clone(), window, cx));
         let field = panel.read_with(cx, |p, _| p.input_field.clone());
         let mut submits = cx.events::<TextSubmit, _>(&field);
+        let area = field.update_in(cx, |f, window, cx| {
+            f.focus_handle(cx).focus(window, cx);
+            f.area()
+        });
+        area.update_in(cx, |s, window, cx| {
+            s.replace_and_mark_text_in_range(None, "に", Some(1..1), window, cx);
+        });
+        cx.simulate_keystrokes("enter");
+        let position = cx.debug_bounds("send-btn").unwrap().center();
+        cx.simulate_click(position, Modifiers::default());
+        assert!(submits.try_recv().is_err());
+        assert!(panel.read_with(cx, |p, _| p.messages.is_empty() && p.queued_send.is_none()));
+        area.update_in(cx, |s, window, cx| {
+            s.replace_text_in_range(None, "", window, cx)
+        });
         for (turn, key) in [
             Some("enter"),
             Some(if cfg!(target_os = "macos") {
