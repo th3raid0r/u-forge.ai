@@ -157,7 +157,7 @@ impl Route<LemonadeProvider> {
 }
 
 impl Route<LemonadeRerankProvider> {
-    pub(super) fn submit(&self, job: RerankJob, policy: crate::config::SearchAdmission) {
+    pub(super) fn submit(&self, job: RerankJob, policy: super::admission::SearchPolicy) {
         let RerankJob {
             context,
             response,

@@ -35,6 +35,130 @@ fn verified(ids: &[&str]) -> Claims {
     )
 }
 
+#[tokio::test]
+async fn only_current_stream_can_open_the_retained_budget() {
+    let owner = FabricAdmission::default();
+    let mut chat = owner
+        .admit_generation(claim("chat"), &CancellationToken::new())
+        .await
+        .unwrap();
+    let id = chat.0.id;
+    let charge = |ms| {
+        owner
+            .0
+            .state
+            .lock()
+            .active
+            .get_mut(&id)
+            .unwrap()
+            .charge(Duration::from_millis(ms))
+    };
+    let (turn, first) = chat.begin_dispatch().unwrap();
+    assert!(!charge(1));
+    first.streaming(Some("chat"));
+    assert!(!charge(0));
+    assert!(!charge(26));
+    assert!(charge(25));
+    first.streaming(None);
+    assert!(!charge(1));
+    turn.confirm_chat_terminal();
+    drop(chat.try_awaited_chat_search().unwrap());
+    let (turn, second) = chat.begin_dispatch().unwrap();
+    first.streaming(Some("chat"));
+    assert!(!charge(1));
+    second.streaming(Some("chat"));
+    assert!(charge(25));
+    assert!(!charge(1));
+    turn.confirm_quiescent();
+}
+
+fn semantic_shape() -> SearchShape {
+    SearchShape {
+        stage: SearchStage::Semantic,
+        profile: crate::lemonade::LoadedProfileKey {
+            model_id: "embed".into(),
+            checkpoint: Some("weights".into()),
+            recipe: "flm".into(),
+            backend: None,
+            device: Some("npu".into()),
+            load_options: Default::default(),
+            reasoning: None,
+        },
+        query_bytes: 32,
+        documents: 0,
+        document_bytes: 0,
+    }
+}
+
+#[tokio::test]
+async fn burst_grant_is_atomic_revocable_and_stays_charged_during_drain() {
+    let owner = FabricAdmission::default();
+    let token = CancellationToken::new();
+    let mut chat = owner
+        .admit_generation(claim("shared"), &token)
+        .await
+        .unwrap();
+    let (turn, wire) = chat.begin_dispatch().unwrap();
+    let stage = |name: &'static str, shape| {
+        owner.admit_search_stage(claim(name), SearchAdmission::Immediate, shape, &token)
+    };
+    let estimate = WarmEstimate {
+        envelope: semantic_shape(),
+        added_stall: Duration::from_millis(25),
+        expires: Instant::now() + Duration::from_secs(30),
+        invalidated: CancellationToken::new(),
+    };
+    let snapshot = || owner.streaming_turn(&claim("shared"), "chat");
+    let bind = |estimate| snapshot().is_some_and(|turn| turn.bind_estimates(vec![estimate]));
+    assert!(!bind(estimate.clone()));
+    wire.streaming(Some("chat"));
+    assert!(bind(estimate.clone()));
+    let old = snapshot().unwrap();
+    assert!(stage("alias", semantic_shape()).await.is_err());
+    assert!(
+        stage(
+            "shared",
+            SearchShape {
+                query_bytes: 33,
+                ..semantic_shape()
+            }
+        )
+        .await
+        .is_err()
+    );
+    let mut first = stage("shared", semantic_shape()).await.unwrap();
+    assert!(stage("shared", semantic_shape()).await.is_err());
+    estimate.invalidated.cancel();
+    assert!(matches!(
+        first.begin_dispatch(),
+        Err(InferenceError::FabricBusy)
+    ));
+    drop(first);
+    assert!(bind(WarmEstimate {
+        invalidated: CancellationToken::new(),
+        ..estimate
+    }));
+    let mut second = stage("shared", semantic_shape()).await.unwrap();
+    let (post, _) = second.begin_dispatch().unwrap();
+    turn.confirm_quiescent();
+    assert!(poll!(Box::pin(chat.wait_for_burst())).is_pending());
+    post.confirm_quiescent();
+    assert!(second.begin_dispatch().is_err());
+    drop(second);
+    chat.wait_for_burst().await.unwrap();
+    let (next, wire) = chat.begin_dispatch().unwrap();
+    wire.streaming(Some("chat"));
+    assert!(!old.bind_estimates(vec![]));
+    assert!(bind(WarmEstimate {
+        envelope: semantic_shape(),
+        added_stall: Duration::from_millis(1),
+        expires: Instant::now() + Duration::from_secs(30),
+        invalidated: CancellationToken::new()
+    }));
+    assert!(stage("shared", semantic_shape()).await.is_err());
+    next.confirm_quiescent();
+}
+
 fn done() -> AttemptOutcome<()> {
     AttemptOutcome::Quiescent(Ok(()))
 }

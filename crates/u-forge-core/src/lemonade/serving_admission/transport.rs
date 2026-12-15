@@ -19,6 +19,7 @@ use crate::{
         CancellationToken, InferenceError, InferenceResult,
         admission::{
             AdmissionGate, AttemptRecovery, AwaitedChatSearch, EmbeddingOrigin, ExclusiveAttempt,
+            SearchShape,
         },
     },
     routing_activation::{
@@ -150,13 +151,26 @@ impl ServingAdmission {
         + Send
         + 'static,
     ) -> InferenceResult<T> {
-        self.run_owned_transport(Some(origin), cancellation, policy, drive, None)
+        self.run_owned_transport(Some((origin, None)), cancellation, policy, drive, None)
+            .await
+    }
+
+    pub(in crate::lemonade) async fn run_retrieval_sequence<T: Send + 'static>(
+        &self,
+        origin: EmbeddingOrigin,
+        shape: Option<SearchShape>,
+        cancellation: &CancellationToken,
+        drive: impl for<'a> FnOnce(&'a mut OwnedTransport<'_, T>) -> BoxFuture<'a, InferenceResult<T>>
+        + Send
+        + 'static,
+    ) -> InferenceResult<T> {
+        self.run_owned_transport(Some((origin, shape)), cancellation, None, drive, None)
             .await
     }
 
     async fn run_owned_transport<T: Send + 'static>(
         &self,
-        embedding: Option<EmbeddingOrigin>,
+        embedding: Option<(EmbeddingOrigin, Option<SearchShape>)>,
         cancellation: &CancellationToken,
         policy: Option<PolicyDispatch>,
         drive: impl for<'a> FnOnce(&'a mut OwnedTransport<'_, T>) -> BoxFuture<'a, InferenceResult<T>>
@@ -176,21 +190,32 @@ impl ServingAdmission {
         // generation, owns physical execution. Receiver drop must not abort it.
         let task = async move {
             let started = Instant::now();
+            let origin = embedding.as_ref().map(|(origin, _)| *origin);
             let admission = tokio::select! {
                 biased;
                 _ = finished.closed() => return,
                 admission = async {
                     match (embedding, gate.as_ref()) {
-                        (Some(origin), _) => serving.owner().admit_embedding(serving.claim(), origin, &driver_token).await,
+                        (Some((EmbeddingOrigin::Search(intent), Some(shape))), _) if intent.caller == crate::search::SearchCaller::User =>
+                            serving.owner().admit_search_stage(serving.claim(), intent.wait, shape, &driver_token).await,
+                        (Some((origin, _)), _) => serving.owner().admit_embedding(serving.claim(), origin, &driver_token).await,
                         (None, Some(gate)) => serving.owner().admit_exclusive_with_gate(serving.claim(), &driver_token, Some(gate)).await,
                         (None, None) => serving.owner().admit_exclusive(serving.claim(), &driver_token).await,
                     }
                 } => admission,
             };
-            if let Some(origin) = embedding {
+            if let Some(origin) = origin {
+                let cost = admission.as_ref().ok().and_then(ExclusiveAttempt::burst_cost);
+                let reason = match (&admission, cost) {
+                    (Err(_), _) => "unavailable",
+                    (_, Some(_)) => "matched_warm_stage",
+                    _ => "uncontended",
+                };
                 tracing::debug!(?origin, fabric = ?serving.claim().limitation(), target = serving.claim().server().api_base(),
-                    active_on_grant = u8::from(admission.is_ok()), wait_us = started.elapsed().as_micros() as u64,
-                    "Lemonade embedding admission");
+                    active_on_grant = u8::from(admission.is_ok()) + u8::from(cost.is_some()),
+                    wait_us = started.elapsed().as_micros() as u64, reason,
+                    estimated_stall_us = cost.map(|c| c.as_micros() as u64),
+                    fallback = admission.is_err(), "Lemonade retrieval admission");
             }
             let mut attempt = match admission {
                 Ok(attempt) => attempt,
@@ -321,6 +346,11 @@ impl ServiceSession {
             _ = cancellation.cancelled() => return Err(cancellation.error()),
             attempt = self.attempt.clone().lock_owned() => attempt,
         };
+        tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return Err(cancellation.error()),
+            result = attempt.wait_for_burst() => result?,
+        }
         let (finished, result) = oneshot::channel();
         let mut control = TransportControl {
             finished,
@@ -384,6 +414,10 @@ impl<T> AwaitedChatTransport<'_, T> {
 }
 
 impl<T> OwnedTransport<'_, T> {
+    pub(in crate::lemonade) fn warm_only(&self) -> bool {
+        self.attempt.burst_cost().is_some()
+    }
+
     pub(crate) fn awaiting_policy_handoff(&self) -> bool {
         self.control.policy.is_some()
     }
@@ -526,6 +560,7 @@ impl<T> OwnedTransport<'_, T> {
                         Ok(outcome) => outcome,
                         Err(error) => {
                             discard_output.cancel();
+                            execution.stop_streaming();
                             match tokio::time::timeout(DRAIN_LIMIT, wire).await {
                                 Ok(outcome) => outcome,
                                 Err(_) => WireOutcome::Uncertain(error),

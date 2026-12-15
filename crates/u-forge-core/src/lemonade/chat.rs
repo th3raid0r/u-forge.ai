@@ -605,7 +605,7 @@ impl LemonadeChatProvider {
             let client = self.client.clone();
             session
                 .request(cancellation, move |wire| async move {
-                    stream_response(&client, &body, publisher, wire).await
+                    stream_response(&client, &body, publisher, wire, None).await
                 })
                 .await?;
             return Ok(());
@@ -622,7 +622,7 @@ impl LemonadeChatProvider {
         session
             .request(cancellation, move |wire| async move {
                 let body = provider.stream_body(&req);
-                stream_response(&provider.client, &body, publisher, wire).await
+                stream_response(&provider.client, &body, publisher, wire, Some(body.model)).await
             })
             .await?;
         Ok(())
@@ -743,6 +743,7 @@ async fn stream_response(
     body: &impl Serialize,
     publisher: StreamPublisher,
     wire: OnWire,
+    local_model: Option<&str>,
 ) -> Result<()> {
     let timeouts = client.connection().timeouts();
     let first_token_deadline = tokio::time::Instant::now() + timeouts.first_token;
@@ -813,10 +814,19 @@ async fn stream_response(
                                     !finished && !reason.is_empty(),
                                     "Invalid final chat choice"
                                 );
+                                wire.recovery.streaming(None);
                                 finished = true;
                             }
                             StreamToken::Usage(_) => {}
-                            _ => anyhow::ensure!(!finished, "Chat data after final choice"),
+                            StreamToken::Content(text) | StreamToken::Thinking(text) => {
+                                anyhow::ensure!(!finished, "Chat data after final choice");
+                                if publish
+                                    && !text.is_empty()
+                                    && !wire.discard_output.is_cancelled()
+                                {
+                                    wire.recovery.streaming(local_model);
+                                }
+                            }
                         }
                         if publish && !matches!(publisher, StreamPublisher::Agent(_)) {
                             publish = tokio::select! {
@@ -1286,6 +1296,7 @@ mod tests {
                         &serde_json::json!({"stream":true}),
                         StreamPublisher::Agent(tx),
                         wire,
+                        None,
                     )
                     .await
                 })
