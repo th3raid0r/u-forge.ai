@@ -157,14 +157,14 @@ impl SettingsView {
     }
 
     pub(in crate::settings_view::chat_profiles) fn backend_options(
-        catalog: &LemonadeServerCatalog,
-        config: &AppConfig,
+        routes: &ChatProfiles,
+        mode: ManualRoutingPreference,
         id: &LogicalModelId,
     ) -> Vec<ChatBackend> {
         let mut options = Vec::new();
-        for route in ChatProfiles::provisionable(catalog, config).choices() {
+        for route in routes.choices() {
             if route.matches_choice(id)
-                && !(config.chat.mode().defers_gpu() && route.device() == ChatDevice::Gpu)
+                && !(mode.defers_gpu() && route.device() == ChatDevice::Gpu)
                 && let Some(choice) = ChatBackend::from_route(route.recipe(), route.backend())
                 && !options.contains(&choice)
             {
@@ -205,10 +205,8 @@ impl SettingsView {
             ))
             .on_click(
                 cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
-                    let Some(catalog) = &view.chooser.catalog else {
-                        return;
-                    };
-                    let choices = Self::backend_options(catalog, &view.draft, &id);
+                    view.recheck_expired_catalog(cx);
+                    let choices = Self::backend_options(&view.chooser.menu_profiles, mode, &id);
                     let items = std::iter::once(None)
                         .chain(choices.into_iter().map(Some))
                         .map(|choice| {
@@ -758,7 +756,21 @@ impl SettingsView {
                     view.edit_portable(|p| *p = pair, cx);
                 }));
             let help = "This mode has an exact lineup. Profile favorites take precedence; clear them to restore it.";
-            section = section.child(help).child(convert);
+            let release = Button::new("release-lineup")
+                .label("Release exact lineup")
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.edit_portable(
+                        |pair| {
+                            // Preserve empty favorites instead of seeding factory tiers.
+                            pair.picker_mut(mode);
+                            pair.get_mut(mode).models.chat_lineup = ChatLineup::default();
+                        },
+                        cx,
+                    );
+                }));
+            section = section
+                .child(help)
+                .child(div().flex().gap_2().child(convert).child(release));
         }
         section.into_any_element()
     }

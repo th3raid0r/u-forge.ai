@@ -819,6 +819,28 @@ fn selecting_after_inventory_expiry_rechecks_without_manual_refresh(cx: &mut Tes
 }
 
 #[gpui::test]
+fn idle_backend_menu_rechecks_without_a_draft_edit(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = FakeLemonade::configured();
+    let (app, settings, cx) = open(cx, &server, &path);
+    let reads = server.request_count("/v1/models?show_all=true");
+    expire_inventory(&app, &settings, cx);
+    press(cx, GEMMA);
+    assert_eq!(server.request_count("/v1/models?show_all=true"), reads + 1);
+    assert!(!settings.read_with(cx, |s, _| s.is_dirty()));
+    click_control(cx, "CPU");
+    assert!(settings.read_with(cx, |s, _| {
+        s.draft
+            .chat_picker()
+            .backends
+            .values()
+            .any(|b| *b == u_forge_core::config::ChatBackend::Cpu)
+    }));
+    assert!(server.pulls().is_empty());
+}
+
+#[gpui::test]
 fn stale_edit_keeps_grouped_rows_until_the_refresh_completes(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("u-forge.toml");
@@ -849,6 +871,7 @@ fn settings_confirms_inventory_loss_without_flashing_empty_rows(cx: &mut TestApp
     for (endpoint, reply) in [
         ("/v1/models", None),
         ("/v1/system-info", None),
+        ("/v1/system-info", Some(json!({}))),
         ("/v1/models", Some(json!({"data":[]}))),
     ] {
         let before = reads();

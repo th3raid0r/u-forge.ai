@@ -928,6 +928,16 @@ fn saver_gpu_then_auto_reopens_with_cpu_retrieval(cx: &mut TestAppContext) {
     };
     press(cx, "settings-expert");
     press(cx, "settings-cpu-temp-plus");
+    server.respond(
+        "/v1/system-info",
+        Some(json!({
+            "devices":{"cpu":{"available":true}},
+            "recipes":{"llamacpp":{"backends":{"cpu":{"state":"installed","devices":["cpu"]}}}}
+        })),
+    );
+    press(cx, "refresh-chat-profiles");
+    assert!(cx.debug_bounds("StandardEmbedding-missing").is_some());
+    assert!(cx.debug_bounds("Reranking-missing").is_some());
     assert!(cx.debug_bounds("StandardEmbedding-power-warning").is_some());
     press(cx, "release-PowerSaver-Standard");
     assert!(cx.debug_bounds("Reranking-power-warning").is_some());
@@ -1073,6 +1083,35 @@ fn lineup_only_save_replaces_the_live_chat_and_clear_restores_auto(cx: &mut Test
             .chat_picker()
             .lineup
             .is_empty()
+    );
+    assert!(server.pulls().is_empty());
+}
+
+#[gpui::test]
+fn missing_imported_lineup_can_be_released_without_conversion(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("u-forge.toml");
+    std::fs::write(&path, "[lemonade]\nhardware_profile_initialized=true\n").unwrap();
+    let config = AppConfig::load(&path).unwrap();
+    let mut pair = config.backend_profiles();
+    pair.performance.models.chat_lineup = vec!["Missing".to_owned()].try_into().unwrap();
+    config.persist_backend_profiles(&pair).unwrap();
+    let server = FakeLemonade::configured();
+    let (_, settings, cx) = open_portable(cx, server.connection(), &path);
+    click_control(cx, "Release exact lineup");
+    assert!(settings.read_with(cx, |s, _| s.is_dirty()
+        && s.draft.models.chat_lineup.ids().is_empty()));
+    assert_eq!(
+        AppConfig::load(&path).unwrap().models.chat_lineup.ids(),
+        ["Missing"]
+    );
+    click(cx, "settings-save");
+    let saved = AppConfig::load(&path).unwrap();
+    assert!(saved.models.chat_lineup.ids().is_empty());
+    assert!(saved.chat_picker().lineup.is_empty());
+    assert_eq!(
+        saved.backend_profiles().picker(PowerSaver),
+        pair.picker(PowerSaver)
     );
     assert!(server.pulls().is_empty());
 }

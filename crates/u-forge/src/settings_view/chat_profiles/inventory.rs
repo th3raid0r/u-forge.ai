@@ -213,7 +213,12 @@ impl SettingsView {
         {
             let listed = self.chooser.catalog.as_ref().is_some_and(|catalog| {
                 if let Some(choice) = &choice {
-                    catalog.models.iter().any(|m| m.id == choice.model)
+                    u_forge_core::lemonade::selector::retrieval::selection_targets(
+                        catalog,
+                        &self.draft,
+                        portable::capability(role),
+                    )
+                    .contains(choice)
                 } else {
                     catalog
                         .logical_model(portable::capability(role), &target)

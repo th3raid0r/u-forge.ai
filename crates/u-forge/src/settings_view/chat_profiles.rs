@@ -30,6 +30,7 @@ pub(super) struct Chooser {
     live_pending: bool,
     pub(super) catalog: Option<LemonadeServerCatalog>,
     profiles: ChatProfiles,
+    menu_profiles: ChatProfiles,
     refreshing: bool,
     baseline: BackendProfiles,
     restored: Vec<ManualRoutingPreference>,
@@ -51,6 +52,7 @@ impl Chooser {
             live_pending: false,
             catalog: None,
             profiles: ChatProfiles::default(),
+            menu_profiles: ChatProfiles::default(),
             refreshing: false,
             remote_applied: vec![],
             inventories: [
@@ -313,9 +315,8 @@ impl SettingsView {
             for (mode, id, backend) in overrides {
                 let mut projected = pair.clone();
                 projected.active = mode;
-                if !Self::backend_options(catalog, &projected.project(&self.draft), &id)
-                    .contains(&backend)
-                {
+                let routes = ChatProfiles::provisionable(catalog, &projected.project(&self.draft));
+                if !Self::backend_options(&routes, mode, &id).contains(&backend) {
                     return Err(stale);
                 }
             }
@@ -349,6 +350,15 @@ impl SettingsView {
 
     pub(super) fn rebuild_chat_choices(&mut self) {
         let chooser = &mut self.chooser;
+        // Menu contents are a display projection, not permission to Save.
+        // Preserve them across idle expiry while the interaction rechecks.
+        if let Some(catalog) = &chooser.catalog {
+            if !catalog.topology_observation.is_stale() {
+                chooser.menu_profiles = ChatProfiles::provisionable(catalog, &self.draft);
+            }
+        } else {
+            chooser.menu_profiles = ChatProfiles::default();
+        }
         chooser.profiles = chooser
             .catalog
             .as_ref()

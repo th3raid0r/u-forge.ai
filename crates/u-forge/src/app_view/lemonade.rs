@@ -20,6 +20,7 @@ use u_forge_core::{
         catalog::RemoteRoute,
         chat_selection::ChatProfile,
         selector::retrieval::{RetrievalPlan, Skip},
+        topology::InventoryStatus,
     },
 };
 
@@ -96,7 +97,10 @@ pub(super) async fn read_inventory(
 ) -> anyhow::Result<LemonadeServerCatalog> {
     let first = LemonadeServerCatalog::discover_with_connection(connection.clone()).await;
     if first.as_ref().is_ok_and(|catalog| {
-        catalog.diagnostics.system_info.is_none() && (!expect_models || !catalog.models.is_empty())
+        catalog.diagnostics.system_info.is_none()
+            && !(catalog.backends.is_empty()
+                && catalog.topology().inventory_status() == InventoryStatus::Missing)
+            && (!expect_models || !catalog.models.is_empty())
     }) {
         return first;
     }

@@ -181,6 +181,8 @@ fn overlapping_refresh_only_revokes_an_unsent_turn_for_changed_inventory(
     for change in [
         "new timestamp",
         "capture policy",
+        "description",
+        "backend state",
         "model order",
         "replacement",
         "blocked",
@@ -212,6 +214,8 @@ fn overlapping_refresh_only_revokes_an_unsent_turn_for_changed_inventory(
             );
             match change {
                 "capture policy" => newer.diagnostics.capture_policy.telemetry = Some(true),
+                "description" => newer.backends[0].description = "New display text".into(),
+                "backend state" => newer.backends[0].state = "unsupported".into(),
                 "model order" => newer.models.swap(0, 1),
                 "replacement" => {
                     newer
@@ -235,7 +239,7 @@ fn overlapping_refresh_only_revokes_an_unsent_turn_for_changed_inventory(
                 }
                 _ => {}
             }
-            let replaced = matches!(change, "replacement" | "blocked");
+            let replaced = matches!(change, "replacement" | "blocked" | "backend state");
             view.publish_catalog(newer, cx);
             view.finish_demand(
                 Inventory {

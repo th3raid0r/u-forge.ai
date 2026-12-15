@@ -154,7 +154,7 @@ impl RecipeMetadata {
 }
 
 /// A recipe/backend combination reported by `GET /api/v1/system-info`.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct InstalledBackend {
     /// Recipe name, e.g. `"llamacpp"`, `"flm"`, `"whispercpp"`, `"kokoro"`.
     pub recipe: String,
@@ -172,6 +172,16 @@ pub struct InstalledBackend {
 }
 
 impl InstalledBackend {
+    // Description, message and suggested action are server display text.
+    fn same_routing_state(&self, other: &Self) -> bool {
+        self.recipe == other.recipe
+            && self.backend == other.backend
+            && self.devices == other.devices
+            && self.state == other.state
+            && self.format == other.format
+            && self.version == other.version
+    }
+
     pub fn lifecycle_state(&self) -> BackendState {
         BackendState::from_reported(&self.state)
     }
@@ -283,7 +293,12 @@ impl LemonadeServerCatalog {
             && self
                 .topology_observation
                 .same_devices(&other.topology_observation)
-            && self.backends == other.backends
+            && self.backends.len() == other.backends.len()
+            && self
+                .backends
+                .iter()
+                .zip(&other.backends)
+                .all(|(a, b)| a.same_routing_state(b))
             && self.remote_chats == other.remote_chats
             && self.diagnostics.blocked_acquisitions == other.diagnostics.blocked_acquisitions
             && self.diagnostics.system_info == other.diagnostics.system_info
