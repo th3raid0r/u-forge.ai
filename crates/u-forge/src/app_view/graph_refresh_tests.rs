@@ -665,6 +665,9 @@ fn root_traversal_skips_clipped_docks_and_contains_dialogs(cx: &mut TestAppConte
     }
     cx.simulate_keystrokes("f6 shift-f6");
     assert_eq!(focused(cx), input);
+    cx.simulate_keystrokes("enter");
+    crate::ui::click_control(cx, "File");
+    assert!(view.read_with(cx, |app, _| app.path_picker.is_some() && app.menu.is_none()));
     cx.simulate_keystrokes("escape");
     assert!(view.read_with(cx, |app, _| app.path_picker.is_none()));
     assert_eq!(focused(cx), caller);
@@ -685,6 +688,10 @@ fn root_traversal_skips_clipped_docks_and_contains_dialogs(cx: &mut TestAppConte
         }
         assert_eq!(focused(cx), field);
     }
+    cx.simulate_keystrokes("f6 shift-f6 enter");
+    assert_eq!(focused(cx), field);
+    crate::ui::click_control(cx, "File");
+    assert!(view.read_with(cx, |app, _| app.world_setup.is_some() && app.menu.is_none()));
     cx.simulate_keystrokes("escape");
     assert!(view.read_with(cx, |app, _| app.world_setup.is_none()));
     assert_eq!(focused(cx), caller);

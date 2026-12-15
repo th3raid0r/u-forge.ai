@@ -27,8 +27,10 @@ pub(crate) enum PathPickerKind {
 
 // ── Events ────────────────────────────────────────────────────────────────────
 
+#[derive(Clone)]
 pub(crate) struct PathConfirmed(pub(crate) PathBuf);
 pub(crate) struct PathCancelled;
+#[derive(Clone)]
 pub(crate) struct PreviousRequested;
 
 // ── PathPickerModal ───────────────────────────────────────────────────────────
@@ -212,6 +214,7 @@ impl Render for PathPickerModal {
                                     Button::new("path-picker-browse")
                                         .ghost()
                                         .icon(gpui::assets::IconName::FolderOpen)
+                                        .accessibility_label("Browse for a path")
                                         .tooltip("Browse for a path")
                                         .on_click(cx.listener(|this, _, _, cx| this.browse(cx))),
                                 ),
@@ -253,5 +256,61 @@ impl Render for PathPickerModal {
                         ),
                 ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::{click_control, theme::UiTheme};
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn preview_previous_rejects_late_browse_and_never_confirms(cx: &mut TestAppContext) {
+        cx.update(UiTheme::init);
+        let picker = cx.new(|cx| {
+            let mut picker = PathPickerModal::new(
+                PickerMode::Directory,
+                "Choose schema",
+                "Preview",
+                "prefilled",
+                cx.focus_handle(),
+                cx,
+            );
+            picker.offer_previous = true;
+            picker
+        });
+        let mut previous = cx.events::<PreviousRequested, _>(&picker);
+        let mut confirmed = cx.events::<PathConfirmed, _>(&picker);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            picker
+                .read(cx)
+                .path_field
+                .focus_handle(cx)
+                .focus(window, cx);
+            gpui::base::Root::new(picker.clone(), window, cx)
+        });
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let value = |cx: &mut gpui::VisualTestContext| {
+            picker.read_with(cx, |picker, cx| {
+                picker.path_field.read(cx).value(cx).to_string()
+            })
+        };
+        assert_eq!(value(cx), "prefilled");
+        cx.simulate_keystrokes("enter");
+        click_control(cx, "Browse for a path");
+        assert!(cx.did_prompt_for_paths());
+        click_control(cx, "Preview previous");
+        cx.simulate_path_prompt_response(|options| {
+            assert!(options.directories && !options.files && !options.multiple);
+            Some(vec!["late".into()])
+        });
+        cx.run_until_parked();
+        assert_eq!(value(cx), "prefilled");
+        assert!(previous.try_recv().is_ok());
+        assert!(previous.try_recv().is_err());
+        assert!(confirmed.try_recv().is_err());
+        cx.update(|window, cx| assert!(picker.read(cx).return_focus.is_focused(window)));
     }
 }
