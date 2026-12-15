@@ -147,6 +147,83 @@ async fn unproven_pools_never_submit_a_second_job_while_the_first_runs() {
     }
 }
 
+#[tokio::test]
+async fn losing_a_worker_narrows_the_next_window_without_reload() {
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    let service = Service::new().await;
+    let other = candidate(GPU, Some("vulkan"));
+    let queue = queue(&service, &other, Some(Arc::new(Probe)), 2).await;
+    // One input never probes the alternate.
+    let mut tiny = Box::pin(queue.embed_many(vec!["chunk 0".into()]));
+    let only = drive_bulk_until(&mut tiny, service.next(POST)).await;
+    assert_eq!(only.body, json!({"model":CPU,"input":["chunk 0"]}));
+    answer(only).await;
+    tiny.await.unwrap();
+
+    let mut bulk = Box::pin(queue.embed_many((0..97).map(|i| format!("chunk {i}")).collect()));
+    let (left, right) = drive_bulk_until(&mut bulk, pair(&service, GPU)).await;
+    service.1.lock().insert(
+        "/v1/health".into(),
+        health(&[resident(&candidate(CPU, Some("cpu")))]),
+    );
+    answer(right).await;
+    answer(left).await;
+    for (start, end) in [(64, 96), (96, 97)] {
+        let next = drive_bulk_until(&mut bulk, service.next(POST)).await;
+        let inputs = (start..end)
+            .map(|i| format!("chunk {i}"))
+            .collect::<Vec<_>>();
+        assert_eq!(next.body, json!({"model":CPU,"input":inputs}));
+        answer(next).await;
+    }
+    assert_eq!(bulk.await.unwrap(), (0..97).map(vector).collect::<Vec<_>>());
+}
+
+#[tokio::test]
+async fn superseding_rechunk_preserves_old_projection_during_pair_drain() {
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    let service = Service::new().await;
+    let queue = queue(
+        &service,
+        &candidate(GPU, Some("vulkan")),
+        Some(Arc::new(Probe)),
+        2,
+    )
+    .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let graph = KnowledgeGraph::new(tmp.path()).unwrap();
+    let node = ObjectBuilder::location("Harbor".into())
+        .with_description("reef ".repeat(50_000))
+        .add_to_graph(&graph)
+        .unwrap();
+    let old = graph
+        .add_text_chunk(node, "Original beacon".into(), ChunkType::Description)
+        .unwrap()[0];
+    graph
+        .upsert_chunk_embedding(queue.embedding_space().unwrap(), old, &vector(0))
+        .unwrap();
+    let token = CancellationToken::new();
+    let mut bulk = Box::pin(crate::ingest::rechunk_and_embed_with_cancellation(
+        &graph,
+        &queue,
+        None,
+        node,
+        token.clone(),
+    ));
+    let (left, right) = drive_bulk_until(&mut bulk, pair(&service, GPU)).await;
+    token.supersede();
+    assert!(matches!(
+        bulk.await.unwrap_err().downcast_ref(),
+        Some(InferenceError::Superseded)
+    ));
+    right.vector_values(GPU, vector(1)).await;
+    left.vector_values(CPU, vector(2)).await;
+    service.connection().wait_for_serving_drain().await.unwrap();
+    assert_eq!(graph.get_stats().unwrap().embedded_count, 1);
+    assert_eq!(graph.search_chunks_fts("beacon", 1).unwrap()[0].0, old);
+    assert!(graph.search_chunks_fts("reef", 1).unwrap().is_empty());
+}
+
 #[derive(Clone, Copy)]
 enum End {
     Commit,

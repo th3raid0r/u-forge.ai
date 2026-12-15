@@ -355,18 +355,14 @@ impl InferenceQueue {
                 // Cancelling a failed pair must not cancel the parent (e.g.
                 // optional HQ work). Physical requests which have crossed the
                 // wire still drain under the serving owner's retained guards.
-                let pair = CancellationToken::new();
+                let pair = cancellation.bulk_pair();
                 let left = submit(first, primary, pair.clone());
                 let right = submit(
                     texts.by_ref().take(size).collect(),
                     Some(&other),
                     pair.clone(),
                 );
-                let result = tokio::select! {
-                    biased;
-                    _ = cancellation.cancelled() => Err(cancellation.error()),
-                    result = async { tokio::try_join!(left, right) } => result,
-                };
+                let result = tokio::try_join!(left, right);
                 if result.is_err() {
                     pair.cancel();
                 }
