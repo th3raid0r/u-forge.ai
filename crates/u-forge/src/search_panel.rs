@@ -682,7 +682,7 @@ impl Render for SearchPanel {
                 .border_b_1()
                 .border_color(colors.border)
                 .text_base()
-                .child("Search"),
+                .child(Label::new("Search")),
         );
 
         // ── Mode selector ─────────────────────────────────────────────────────

@@ -6,6 +6,7 @@
 use gpui::component::{
     Disableable, Selectable,
     button::{Button, ButtonVariants},
+    label::Label,
 };
 use std::path::PathBuf;
 
@@ -417,7 +418,7 @@ impl Render for SettingsView {
                 .size_full().p_4().flex().flex_col().gap(px(theme.metrics.space_4))
                 .overflow_y_scroll().bg(theme.colors.app_surface)
                 .text_size(theme.typography.label).text_color(theme.colors.text)
-                .child(div().text_size(theme.typography.body).child("Native CPU routing pilot"))
+                .child(Label::new("Native CPU routing pilot").text_size(theme.typography.body))
                 .when(no_session, |el| el.child(status.clone()).children(requested).child("Effective: no qualified route"))
                 .child(crate::app_view::CPU_ROUTING_LIMITATIONS)
                 .child("Ordinary Settings and index rebuild are disabled in this launch. Close the app before editing the profile.")
@@ -433,125 +434,130 @@ impl Render for SettingsView {
                 .items_center()
                 .justify_between()
                 .gap(px(theme.metrics.space_4))
-                .child(div().flex_grow(1.).child(label))
+                .child(Label::new(label).flex_grow(1.))
                 .child(control)
         };
-        let stepper =
-            |id: &'static str,
-             value: String,
-             minus: Box<dyn Fn(&mut SettingsView)>,
-             plus: Box<dyn Fn(&mut SettingsView)>| {
-                let decrease = handle.clone();
-                let increase = handle.clone();
+        let stepper = |title: &'static str,
+                       id: &'static str,
+                       value: String,
+                       minus: Box<dyn Fn(&mut SettingsView)>,
+                       plus: Box<dyn Fn(&mut SettingsView)>| {
+            let decrease = handle.clone();
+            let increase = handle.clone();
+            row(
+                title,
                 div()
                     .flex()
                     .items_center()
                     .gap(px(theme.metrics.space_2))
-                    .child(Button::new(format!("{id}-minus")).label("−").on_click(
-                        move |_, _, cx| {
-                            decrease
-                                .update(cx, |view, cx| {
-                                    minus(view);
-                                    view.mark_dirty(cx);
-                                })
-                                .ok();
-                        },
-                    ))
+                    .child(
+                        Button::new(format!("{id}-minus"))
+                            .label("−")
+                            .accessibility_label(format!("Decrease {title}"))
+                            .on_click(move |_, _, cx| {
+                                decrease
+                                    .update(cx, |view, cx| {
+                                        minus(view);
+                                        view.mark_dirty(cx);
+                                    })
+                                    .ok();
+                            }),
+                    )
                     .child(div().min_w(px(72.0)).text_center().child(value))
                     .child(
                         div().debug_selector(move || format!("{id}-plus")).child(
-                            Button::new(format!("{id}-plus")).label("+").on_click(
-                                move |_, _, cx| {
+                            Button::new(format!("{id}-plus"))
+                                .label("+")
+                                .accessibility_label(format!("Increase {title}"))
+                                .on_click(move |_, _, cx| {
                                     increase
                                         .update(cx, |view, cx| {
                                             plus(view);
                                             view.mark_dirty(cx);
                                         })
                                         .ok();
-                                },
-                            ),
+                                }),
                         ),
                     )
-                    .into_any_element()
-            };
-        let toggle =
-            |id: &'static str,
-             label: String,
-             selected: bool,
-             mutate: Box<dyn Fn(&mut SettingsView)>| {
-                let target = handle.clone();
+                    .into_any_element(),
+            )
+        };
+        let toggle = |title: &'static str,
+                      id: &'static str,
+                      label: String,
+                      selected: bool,
+                      mutate: Box<dyn Fn(&mut SettingsView)>| {
+            let target = handle.clone();
+            row(
+                title,
                 div()
                     .debug_selector(move || id.into())
-                    .child(Button::new(id).label(label).selected(selected).on_click(
-                        move |_, _, cx| {
-                            target
-                                .update(cx, |view, cx| {
-                                    mutate(view);
-                                    view.mark_dirty(cx);
-                                })
-                                .ok();
-                        },
-                    ))
-                    .into_any_element()
-            };
+                    .child(
+                        Button::new(id)
+                            .accessibility_label(format!("{title}: {label}"))
+                            .label(label)
+                            .selected(selected)
+                            .toggled(selected)
+                            .on_click(move |_, _, cx| {
+                                target
+                                    .update(cx, |view, cx| {
+                                        mutate(view);
+                                        view.mark_dirty(cx);
+                                    })
+                                    .ok();
+                            }),
+                    )
+                    .into_any_element(),
+            )
+        };
         let appearance = div()
             .flex()
             .flex_col()
             .gap(px(theme.metrics.space_3))
-            .child(div().text_size(theme.typography.body).child("Appearance"))
-            .child(row(
+            .child(Label::new("Appearance").text_size(theme.typography.body))
+            .child(stepper(
                 "Text size",
-                stepper(
-                    "settings-font",
-                    format!("{:.0} px", self.draft.ui.font_size),
-                    Box::new(|v| v.draft.ui.font_size = (v.draft.ui.font_size - 1.0).max(10.0)),
-                    Box::new(|v| v.draft.ui.font_size = (v.draft.ui.font_size + 1.0).min(28.0)),
-                ),
+                "settings-font",
+                format!("{:.0} px", self.draft.ui.font_size),
+                Box::new(|v| v.draft.ui.font_size = (v.draft.ui.font_size - 1.0).max(10.0)),
+                Box::new(|v| v.draft.ui.font_size = (v.draft.ui.font_size + 1.0).min(28.0)),
             ))
-            .child(row(
+            .child(stepper(
                 "Interface size",
-                stepper(
-                    "settings-interface",
-                    format!("{:.0} px", self.draft.ui.interface_size),
-                    Box::new(|v| {
-                        v.draft.ui.interface_size = (v.draft.ui.interface_size - 1.0).max(14.0)
-                    }),
-                    Box::new(|v| {
-                        v.draft.ui.interface_size = (v.draft.ui.interface_size + 1.0).min(32.0)
-                    }),
-                ),
+                "settings-interface",
+                format!("{:.0} px", self.draft.ui.interface_size),
+                Box::new(|v| {
+                    v.draft.ui.interface_size = (v.draft.ui.interface_size - 1.0).max(14.0)
+                }),
+                Box::new(|v| {
+                    v.draft.ui.interface_size = (v.draft.ui.interface_size + 1.0).min(32.0)
+                }),
             ))
-            .child(row(
+            .child(toggle(
                 "Window controls",
-                toggle(
-                    "settings-controls",
-                    if self.draft.ui.window_controls_left {
-                        "Left"
-                    } else {
-                        "Right"
-                    }
-                    .to_string(),
-                    self.draft.ui.window_controls_left,
-                    Box::new(|v| {
-                        v.draft.ui.window_controls_left = !v.draft.ui.window_controls_left
-                    }),
-                ),
+                "settings-controls",
+                if self.draft.ui.window_controls_left {
+                    "Left"
+                } else {
+                    "Right"
+                }
+                .to_string(),
+                self.draft.ui.window_controls_left,
+                Box::new(|v| v.draft.ui.window_controls_left = !v.draft.ui.window_controls_left),
             ))
-            .child(row(
+            .child(toggle(
                 "Diagnostic controls elsewhere",
-                toggle(
-                    "settings-diagnostics",
-                    if self.draft.ui.show_advanced_controls {
-                        "Shown"
-                    } else {
-                        "Hidden"
-                    }
-                    .to_string(),
-                    self.draft.ui.show_advanced_controls,
-                    Box::new(|v| {
-                        v.draft.ui.show_advanced_controls = !v.draft.ui.show_advanced_controls
-                    }),
-                ),
+                "settings-diagnostics",
+                if self.draft.ui.show_advanced_controls {
+                    "Shown"
+                } else {
+                    "Hidden"
+                }
+                .to_string(),
+                self.draft.ui.show_advanced_controls,
+                Box::new(|v| {
+                    v.draft.ui.show_advanced_controls = !v.draft.ui.show_advanced_controls
+                }),
             ));
 
         let embedding = div()
@@ -563,265 +569,229 @@ impl Render for SettingsView {
                 div()
                     .debug_selector(|| "standard-heading".into())
                     .text_size(theme.typography.body)
-                    .child("Standard embeddings"),
+                    .child(Label::new("Standard embeddings")),
             )
-            .child(row(
+            .child(toggle(
                 "Standard NPU (FLM)",
-                toggle(
-                    "settings-standard-npu",
-                    if self.draft.embedding.standard.npu_enabled {
-                        "Enabled"
-                    } else {
-                        "Disabled"
-                    }
-                    .to_string(),
-                    self.draft.embedding.standard.npu_enabled,
-                    Box::new(|v| {
-                        v.draft.embedding.standard.npu_enabled =
-                            !v.draft.embedding.standard.npu_enabled
-                    }),
-                ),
+                "settings-standard-npu",
+                if self.draft.embedding.standard.npu_enabled {
+                    "Enabled"
+                } else {
+                    "Disabled"
+                }
+                .to_string(),
+                self.draft.embedding.standard.npu_enabled,
+                Box::new(|v| {
+                    v.draft.embedding.standard.npu_enabled = !v.draft.embedding.standard.npu_enabled
+                }),
             ))
-            .child(row(
+            .child(toggle(
                 "Standard llama.cpp",
-                toggle(
-                    "settings-standard-llama",
-                    if self.draft.embedding.standard.llamacpp_device == LlamaCppDevice::Disabled {
-                        "Disabled"
+                "settings-standard-llama",
+                if self.draft.embedding.standard.llamacpp_device == LlamaCppDevice::Disabled {
+                    "Disabled"
+                } else {
+                    "Enabled"
+                }
+                .into(),
+                self.draft.embedding.standard.llamacpp_device != LlamaCppDevice::Disabled,
+                Box::new(|view| {
+                    let lane = &mut view.draft.embedding.standard.llamacpp_device;
+                    *lane = if *lane == LlamaCppDevice::Disabled {
+                        enabled_lane(view.draft.chat.mode())
                     } else {
-                        "Enabled"
-                    }
-                    .into(),
-                    self.draft.embedding.standard.llamacpp_device != LlamaCppDevice::Disabled,
-                    Box::new(|view| {
-                        let lane = &mut view.draft.embedding.standard.llamacpp_device;
-                        *lane = if *lane == LlamaCppDevice::Disabled {
-                            enabled_lane(view.draft.chat.mode())
-                        } else {
-                            LlamaCppDevice::Disabled
-                        };
-                    }),
-                ),
+                        LlamaCppDevice::Disabled
+                    };
+                }),
             ))
             .child(self.inventory(SetupRole::StandardEmbedding, &theme, cx))
             .child(
                 div()
                     .debug_selector(|| "hq-heading".into())
                     .text_size(theme.typography.body)
-                    .child("High-quality embeddings"),
+                    .child(Label::new("High-quality embeddings")),
             )
-            .child(row(
+            .child(toggle(
                 "High-quality lane",
-                toggle(
-                    "settings-hq",
-                    if self.draft.embedding.high_quality_embedding {
-                        "Enabled"
-                    } else {
-                        "Disabled"
+                "settings-hq",
+                if self.draft.embedding.high_quality_embedding {
+                    "Enabled"
+                } else {
+                    "Disabled"
+                }
+                .to_string(),
+                self.draft.embedding.high_quality_embedding,
+                Box::new(|v| {
+                    v.draft.embedding.high_quality_embedding =
+                        !v.draft.embedding.high_quality_embedding;
+                    if v.draft.embedding.high_quality_embedding {
+                        crate::app_view::enable_hq_device(&mut v.draft, v.chooser.catalog.as_ref());
                     }
-                    .to_string(),
-                    self.draft.embedding.high_quality_embedding,
-                    Box::new(|v| {
-                        v.draft.embedding.high_quality_embedding =
-                            !v.draft.embedding.high_quality_embedding;
-                        if v.draft.embedding.high_quality_embedding {
-                            crate::app_view::enable_hq_device(
-                                &mut v.draft,
-                                v.chooser.catalog.as_ref(),
-                            );
-                        }
-                    }),
-                ),
+                }),
             ))
             .child(self.inventory(SetupRole::HighQualityEmbedding, &theme, cx))
             .child(
                 div()
                     .debug_selector(|| "rerank-heading".into())
                     .text_size(theme.typography.body)
-                    .child("Reranking"),
+                    .child(Label::new("Reranking")),
             )
-            .child(row(
+            .child(toggle(
                 "Rerank results",
-                toggle(
-                    "settings-rerank",
-                    if self.draft.chat.rerank {
-                        "Enabled"
-                    } else {
-                        "Disabled"
+                "settings-rerank",
+                if self.draft.chat.rerank {
+                    "Enabled"
+                } else {
+                    "Disabled"
+                }
+                .to_string(),
+                self.draft.chat.rerank,
+                Box::new(|v| {
+                    v.draft.chat.rerank = !v.draft.chat.rerank;
+                    if v.draft.chat.rerank
+                        && v.draft.reranking.llamacpp_device == LlamaCppDevice::Disabled
+                    {
+                        v.draft.reranking.llamacpp_device = enabled_lane(v.draft.chat.mode());
                     }
-                    .to_string(),
-                    self.draft.chat.rerank,
-                    Box::new(|v| {
-                        v.draft.chat.rerank = !v.draft.chat.rerank;
-                        if v.draft.chat.rerank
-                            && v.draft.reranking.llamacpp_device == LlamaCppDevice::Disabled
-                        {
-                            v.draft.reranking.llamacpp_device = enabled_lane(v.draft.chat.mode());
-                        }
-                    }),
-                ),
+                }),
             ))
             .child(self.inventory(SetupRole::Reranking, &theme, cx));
         let search = div()
             .flex()
             .flex_col()
             .gap_3()
-            .child("Search results")
-            .child(row(
+            .child(Label::new("Search results"))
+            .child(stepper(
                 "FTS candidates",
-                stepper(
-                    "settings-fts",
-                    self.draft.chat.fts_limit.to_string(),
-                    Box::new(|v| {
-                        v.draft.chat.fts_limit = v.draft.chat.fts_limit.saturating_sub(5).max(1)
-                    }),
-                    Box::new(|v| v.draft.chat.fts_limit = (v.draft.chat.fts_limit + 5).min(1_000)),
-                ),
+                "settings-fts",
+                self.draft.chat.fts_limit.to_string(),
+                Box::new(|v| {
+                    v.draft.chat.fts_limit = v.draft.chat.fts_limit.saturating_sub(5).max(1)
+                }),
+                Box::new(|v| v.draft.chat.fts_limit = (v.draft.chat.fts_limit + 5).min(1_000)),
             ))
-            .child(row(
+            .child(stepper(
                 "Semantic candidates",
-                stepper(
-                    "settings-semantic",
-                    self.draft.chat.semantic_limit.to_string(),
-                    Box::new(|v| {
-                        v.draft.chat.semantic_limit =
-                            v.draft.chat.semantic_limit.saturating_sub(5).max(1)
-                    }),
-                    Box::new(|v| {
-                        v.draft.chat.semantic_limit = (v.draft.chat.semantic_limit + 5).min(1_000)
-                    }),
-                ),
+                "settings-semantic",
+                self.draft.chat.semantic_limit.to_string(),
+                Box::new(|v| {
+                    v.draft.chat.semantic_limit =
+                        v.draft.chat.semantic_limit.saturating_sub(5).max(1)
+                }),
+                Box::new(|v| {
+                    v.draft.chat.semantic_limit = (v.draft.chat.semantic_limit + 5).min(1_000)
+                }),
             ))
-            .child(row(
+            .child(stepper(
                 "Returned nodes",
-                stepper(
-                    "settings-search-limit",
-                    self.draft.chat.search_limit.to_string(),
-                    Box::new(|v| {
-                        v.draft.chat.search_limit =
-                            v.draft.chat.search_limit.saturating_sub(1).max(1)
-                    }),
-                    Box::new(|v| {
-                        v.draft.chat.search_limit = (v.draft.chat.search_limit + 1).min(100)
-                    }),
-                ),
+                "settings-search-limit",
+                self.draft.chat.search_limit.to_string(),
+                Box::new(|v| {
+                    v.draft.chat.search_limit = v.draft.chat.search_limit.saturating_sub(1).max(1)
+                }),
+                Box::new(|v| v.draft.chat.search_limit = (v.draft.chat.search_limit + 1).min(100)),
             ))
-            .child(row(
+            .child(stepper(
                 "Hybrid semantic weight",
-                stepper(
-                    "settings-alpha",
-                    format!("{:.1}", self.draft.chat.alpha),
-                    Box::new(|v| v.draft.chat.alpha = (v.draft.chat.alpha - 0.1).max(0.0)),
-                    Box::new(|v| v.draft.chat.alpha = (v.draft.chat.alpha + 0.1).min(1.0)),
-                ),
+                "settings-alpha",
+                format!("{:.1}", self.draft.chat.alpha),
+                Box::new(|v| v.draft.chat.alpha = (v.draft.chat.alpha - 0.1).max(0.0)),
+                Box::new(|v| v.draft.chat.alpha = (v.draft.chat.alpha + 0.1).min(1.0)),
             ))
-            .child(row(
+            .child(stepper(
                 "HQ semantic boost",
-                stepper(
-                    "settings-hq-boost",
-                    format!("{:.1}", self.draft.chat.hq_semantic_boost),
-                    Box::new(|v| {
-                        v.draft.chat.hq_semantic_boost =
-                            (v.draft.chat.hq_semantic_boost - 0.25).max(0.0)
-                    }),
-                    Box::new(|v| {
-                        v.draft.chat.hq_semantic_boost =
-                            (v.draft.chat.hq_semantic_boost + 0.25).min(20.0)
-                    }),
-                ),
+                "settings-hq-boost",
+                format!("{:.1}", self.draft.chat.hq_semantic_boost),
+                Box::new(|v| {
+                    v.draft.chat.hq_semantic_boost =
+                        (v.draft.chat.hq_semantic_boost - 0.25).max(0.0)
+                }),
+                Box::new(|v| {
+                    v.draft.chat.hq_semantic_boost =
+                        (v.draft.chat.hq_semantic_boost + 0.25).min(20.0)
+                }),
             ));
         let runtime = div()
             .flex()
             .flex_col()
             .gap(px(theme.metrics.space_3))
-            .child(div().text_size(theme.typography.body).child("Runtime"))
-            .child(row(
+            .child(Label::new("Runtime").text_size(theme.typography.body))
+            .child(stepper(
                 "Managed model limit (restart)",
-                stepper(
-                    "settings-max-loaded-models",
-                    self.draft.lemonade.max_loaded_models.to_string(),
-                    Box::new(|v| {
-                        v.draft.lemonade.max_loaded_models =
-                            v.draft.lemonade.max_loaded_models.saturating_sub(1).max(1)
-                    }),
-                    Box::new(|v| {
-                        v.draft.lemonade.max_loaded_models =
-                            v.draft.lemonade.max_loaded_models.saturating_add(1)
-                    }),
-                ),
+                "settings-max-loaded-models",
+                self.draft.lemonade.max_loaded_models.to_string(),
+                Box::new(|v| {
+                    v.draft.lemonade.max_loaded_models =
+                        v.draft.lemonade.max_loaded_models.saturating_sub(1).max(1)
+                }),
+                Box::new(|v| {
+                    v.draft.lemonade.max_loaded_models =
+                        v.draft.lemonade.max_loaded_models.saturating_add(1)
+                }),
             ))
-            .child(row(
+            .child(toggle(
                 "GPU runtime",
-                toggle(
-                    "settings-gpu-runtime",
-                    format!("{:?}", self.draft.models.default_gpu_runtime),
-                    true,
-                    Box::new(|v| {
-                        v.draft.models.default_gpu_runtime =
-                            match v.draft.models.default_gpu_runtime {
-                                GpuRuntimePreference::Vendor => GpuRuntimePreference::Vulkan,
-                                GpuRuntimePreference::Vulkan => GpuRuntimePreference::Vendor,
-                            };
-                        v.rebuild_chat_choices();
-                    }),
-                ),
+                "settings-gpu-runtime",
+                format!("{:?}", self.draft.models.default_gpu_runtime),
+                true,
+                Box::new(|v| {
+                    v.draft.models.default_gpu_runtime = match v.draft.models.default_gpu_runtime {
+                        GpuRuntimePreference::Vendor => GpuRuntimePreference::Vulkan,
+                        GpuRuntimePreference::Vulkan => GpuRuntimePreference::Vendor,
+                    };
+                    v.rebuild_chat_choices();
+                }),
             ));
 
         let assistant = div()
             .flex()
             .flex_col()
             .gap(px(theme.metrics.space_3))
-            .child(div().text_size(theme.typography.body).child("Assistant"))
+            .child(Label::new("Assistant").text_size(theme.typography.body))
             .child("Restart to apply prompt and agent limits.")
             .child(
                 div()
                     .text_color(theme.colors.text_muted)
-                    .child("System prompt"),
+                    .child(Label::new("System prompt")),
             )
             .child(self.system_prompt.clone());
-        let reasoning = div().child(row(
+        let reasoning = div().child(toggle(
             "Reasoning control",
-            toggle(
-                "settings-reasoning",
-                format!("{:?}", self.draft.chat.reasoning_control),
-                true,
-                Box::new(|v| {
-                    v.draft.chat.reasoning_control = match v.draft.chat.reasoning_control {
-                        ReasoningControl::Request => ReasoningControl::Reload,
-                        ReasoningControl::Reload => ReasoningControl::Request,
-                    }
-                }),
-            ),
+            "settings-reasoning",
+            format!("{:?}", self.draft.chat.reasoning_control),
+            true,
+            Box::new(|v| {
+                v.draft.chat.reasoning_control = match v.draft.chat.reasoning_control {
+                    ReasoningControl::Request => ReasoningControl::Reload,
+                    ReasoningControl::Reload => ReasoningControl::Request,
+                }
+            }),
         ));
         let assistant = assistant
-            .child(row(
+            .child(stepper(
                 "Tool turns",
-                stepper(
-                    "settings-tool-turns",
-                    self.draft.chat.max_tool_turns.to_string(),
-                    Box::new(|v| {
-                        v.draft.chat.max_tool_turns =
-                            v.draft.chat.max_tool_turns.saturating_sub(1).max(1)
-                    }),
-                    Box::new(|v| {
-                        v.draft.chat.max_tool_turns = (v.draft.chat.max_tool_turns + 1).min(32)
-                    }),
-                ),
+                "settings-tool-turns",
+                self.draft.chat.max_tool_turns.to_string(),
+                Box::new(|v| {
+                    v.draft.chat.max_tool_turns =
+                        v.draft.chat.max_tool_turns.saturating_sub(1).max(1)
+                }),
+                Box::new(|v| {
+                    v.draft.chat.max_tool_turns = (v.draft.chat.max_tool_turns + 1).min(32)
+                }),
             ))
-            .child(row(
+            .child(stepper(
                 "Unchanged-call repeats",
-                stepper(
-                    "settings-repeat",
-                    self.draft.chat.agent.repeated_call_limit.to_string(),
-                    Box::new(|v| {
-                        v.draft.chat.agent.repeated_call_limit =
-                            v.draft.chat.agent.repeated_call_limit.saturating_sub(1)
-                    }),
-                    Box::new(|v| {
-                        v.draft.chat.agent.repeated_call_limit =
-                            (v.draft.chat.agent.repeated_call_limit + 1).min(10)
-                    }),
-                ),
+                "settings-repeat",
+                self.draft.chat.agent.repeated_call_limit.to_string(),
+                Box::new(|v| {
+                    v.draft.chat.agent.repeated_call_limit =
+                        v.draft.chat.agent.repeated_call_limit.saturating_sub(1)
+                }),
+                Box::new(|v| {
+                    v.draft.chat.agent.repeated_call_limit =
+                        (v.draft.chat.agent.repeated_call_limit + 1).min(10)
+                }),
             ));
 
         let expert_toggle = {
@@ -915,58 +885,54 @@ impl Render for SettingsView {
                     .child(assistant)
                     .child(search)
                     .when(self.show_expert, |s| {
-                        s.child("Default import file")
+                        s.child(Label::new("Default import file"))
                             .child(self.import_file.clone())
-                            .child("Schema directory")
+                            .child(Label::new("Schema directory"))
                             .child(self.schema_dir.clone())
-                            .child("Database directory (restart required)")
+                            .child(Label::new("Database directory (restart required)"))
                             .child(self.db_path.clone())
                             .child(div().text_color(theme.colors.warning).child(
                                 "Vector dimension changes require restart and index rebuild.",
                             ))
-                            .child(row(
+                            .child(stepper(
                                 "Standard vector dimensions",
-                                stepper(
-                                    "settings-standard-dims",
-                                    self.draft.storage.embedding_dimensions.to_string(),
-                                    Box::new(|v| {
-                                        v.draft.storage.embedding_dimensions = v
-                                            .draft
-                                            .storage
-                                            .embedding_dimensions
-                                            .saturating_sub(128)
-                                            .max(128)
-                                    }),
-                                    Box::new(|v| {
-                                        v.draft.storage.embedding_dimensions =
-                                            v.draft.storage.embedding_dimensions.saturating_add(128)
-                                    }),
-                                ),
+                                "settings-standard-dims",
+                                self.draft.storage.embedding_dimensions.to_string(),
+                                Box::new(|v| {
+                                    v.draft.storage.embedding_dimensions = v
+                                        .draft
+                                        .storage
+                                        .embedding_dimensions
+                                        .saturating_sub(128)
+                                        .max(128)
+                                }),
+                                Box::new(|v| {
+                                    v.draft.storage.embedding_dimensions =
+                                        v.draft.storage.embedding_dimensions.saturating_add(128)
+                                }),
                             ))
-                            .child(row(
+                            .child(stepper(
                                 "HQ vector dimensions",
-                                stepper(
-                                    "settings-hq-dims",
-                                    self.draft
+                                "settings-hq-dims",
+                                self.draft
+                                    .storage
+                                    .high_quality_embedding_dimensions
+                                    .to_string(),
+                                Box::new(|v| {
+                                    v.draft.storage.high_quality_embedding_dimensions = v
+                                        .draft
                                         .storage
                                         .high_quality_embedding_dimensions
-                                        .to_string(),
-                                    Box::new(|v| {
-                                        v.draft.storage.high_quality_embedding_dimensions = v
-                                            .draft
-                                            .storage
-                                            .high_quality_embedding_dimensions
-                                            .saturating_sub(512)
-                                            .max(512)
-                                    }),
-                                    Box::new(|v| {
-                                        v.draft.storage.high_quality_embedding_dimensions = v
-                                            .draft
-                                            .storage
-                                            .high_quality_embedding_dimensions
-                                            .saturating_add(512)
-                                    }),
-                                ),
+                                        .saturating_sub(512)
+                                        .max(512)
+                                }),
+                                Box::new(|v| {
+                                    v.draft.storage.high_quality_embedding_dimensions = v
+                                        .draft
+                                        .storage
+                                        .high_quality_embedding_dimensions
+                                        .saturating_add(512)
+                                }),
                             ))
                     })
             })
@@ -1004,62 +970,50 @@ impl Render for SettingsView {
                         .flex_none()
                         .child(runtime)
                         .child(reasoning)
-                        .child(row(
+                        .child(stepper(
                             "GPU temperature",
-                            stepper(
-                                "settings-gpu-temp",
-                                format!("{:.1}", self.draft.chat.gpu.temperature.unwrap_or(0.3)),
-                                Box::new(|v| {
-                                    v.draft.chat.gpu.temperature = Some(
-                                        (v.draft.chat.gpu.temperature.unwrap_or(0.3) - 0.1)
-                                            .max(0.0),
-                                    )
-                                }),
-                                Box::new(|v| {
-                                    v.draft.chat.gpu.temperature = Some(
-                                        (v.draft.chat.gpu.temperature.unwrap_or(0.3) + 0.1)
-                                            .min(2.0),
-                                    )
-                                }),
-                            ),
+                            "settings-gpu-temp",
+                            format!("{:.1}", self.draft.chat.gpu.temperature.unwrap_or(0.3)),
+                            Box::new(|v| {
+                                v.draft.chat.gpu.temperature = Some(
+                                    (v.draft.chat.gpu.temperature.unwrap_or(0.3) - 0.1).max(0.0),
+                                )
+                            }),
+                            Box::new(|v| {
+                                v.draft.chat.gpu.temperature = Some(
+                                    (v.draft.chat.gpu.temperature.unwrap_or(0.3) + 0.1).min(2.0),
+                                )
+                            }),
                         ))
-                        .child(row(
+                        .child(stepper(
                             "NPU temperature",
-                            stepper(
-                                "settings-npu-temp",
-                                format!("{:.1}", self.draft.chat.npu.temperature.unwrap_or(0.3)),
-                                Box::new(|v| {
-                                    v.draft.chat.npu.temperature = Some(
-                                        (v.draft.chat.npu.temperature.unwrap_or(0.3) - 0.1)
-                                            .max(0.0),
-                                    )
-                                }),
-                                Box::new(|v| {
-                                    v.draft.chat.npu.temperature = Some(
-                                        (v.draft.chat.npu.temperature.unwrap_or(0.3) + 0.1)
-                                            .min(2.0),
-                                    )
-                                }),
-                            ),
+                            "settings-npu-temp",
+                            format!("{:.1}", self.draft.chat.npu.temperature.unwrap_or(0.3)),
+                            Box::new(|v| {
+                                v.draft.chat.npu.temperature = Some(
+                                    (v.draft.chat.npu.temperature.unwrap_or(0.3) - 0.1).max(0.0),
+                                )
+                            }),
+                            Box::new(|v| {
+                                v.draft.chat.npu.temperature = Some(
+                                    (v.draft.chat.npu.temperature.unwrap_or(0.3) + 0.1).min(2.0),
+                                )
+                            }),
                         ))
-                        .child(row(
+                        .child(stepper(
                             "CPU temperature",
-                            stepper(
-                                "settings-cpu-temp",
-                                format!("{:.1}", self.draft.chat.cpu.temperature.unwrap_or(0.3)),
-                                Box::new(|v| {
-                                    v.draft.chat.cpu.temperature = Some(
-                                        (v.draft.chat.cpu.temperature.unwrap_or(0.3) - 0.1)
-                                            .max(0.0),
-                                    )
-                                }),
-                                Box::new(|v| {
-                                    v.draft.chat.cpu.temperature = Some(
-                                        (v.draft.chat.cpu.temperature.unwrap_or(0.3) + 0.1)
-                                            .min(2.0),
-                                    )
-                                }),
-                            ),
+                            "settings-cpu-temp",
+                            format!("{:.1}", self.draft.chat.cpu.temperature.unwrap_or(0.3)),
+                            Box::new(|v| {
+                                v.draft.chat.cpu.temperature = Some(
+                                    (v.draft.chat.cpu.temperature.unwrap_or(0.3) - 0.1).max(0.0),
+                                )
+                            }),
+                            Box::new(|v| {
+                                v.draft.chat.cpu.temperature = Some(
+                                    (v.draft.chat.cpu.temperature.unwrap_or(0.3) + 0.1).min(2.0),
+                                )
+                            }),
                         ))
                         .child(div().text_size(theme.typography.body).child(
                             if self.draft.chat.preferred_device == ChatDevice::Auto {
@@ -1068,134 +1022,108 @@ impl Render for SettingsView {
                                 "Selected-device sampling"
                             },
                         ))
-                        .child(row(
+                        .child(stepper(
                             "Generation maximum",
-                            stepper(
-                                "settings-active-max-tokens",
-                                active_device
+                            "settings-active-max-tokens",
+                            active_device
+                                .max_tokens
+                                .map_or_else(|| "Auto".to_string(), |value| value.to_string()),
+                            Box::new(|v| {
+                                let device = v.active_device_mut();
+                                device.max_tokens = device
                                     .max_tokens
-                                    .map_or_else(|| "Auto".to_string(), |value| value.to_string()),
-                                Box::new(|v| {
-                                    let device = v.active_device_mut();
-                                    device.max_tokens = device
-                                        .max_tokens
-                                        .and_then(|value| value.checked_sub(256))
-                                        .filter(|value| *value > 0);
-                                }),
-                                Box::new(|v| {
-                                    let device = v.active_device_mut();
-                                    device.max_tokens =
-                                        Some(device.max_tokens.unwrap_or(768).saturating_add(256));
-                                }),
-                            ),
+                                    .and_then(|value| value.checked_sub(256))
+                                    .filter(|value| *value > 0);
+                            }),
+                            Box::new(|v| {
+                                let device = v.active_device_mut();
+                                device.max_tokens =
+                                    Some(device.max_tokens.unwrap_or(768).saturating_add(256));
+                            }),
                         ))
-                        .child(row(
+                        .child(stepper(
                             "Top-p",
-                            stepper(
-                                "settings-active-top-p",
-                                format!("{:.2}", active_device.top_p.unwrap_or(0.9)),
-                                Box::new(|v| {
-                                    let device = v.active_device_mut();
-                                    device.top_p =
-                                        Some((device.top_p.unwrap_or(0.9) - 0.05).max(0.0));
-                                }),
-                                Box::new(|v| {
-                                    let device = v.active_device_mut();
-                                    device.top_p =
-                                        Some((device.top_p.unwrap_or(0.9) + 0.05).min(1.0));
-                                }),
-                            ),
+                            "settings-active-top-p",
+                            format!("{:.2}", active_device.top_p.unwrap_or(0.9)),
+                            Box::new(|v| {
+                                let device = v.active_device_mut();
+                                device.top_p = Some((device.top_p.unwrap_or(0.9) - 0.05).max(0.0));
+                            }),
+                            Box::new(|v| {
+                                let device = v.active_device_mut();
+                                device.top_p = Some((device.top_p.unwrap_or(0.9) + 0.05).min(1.0));
+                            }),
                         ))
-                        .child(row(
+                        .child(stepper(
                             "Top-k",
-                            stepper(
-                                "settings-active-top-k",
-                                active_device.top_k.unwrap_or(0).to_string(),
-                                Box::new(|v| {
-                                    let device = v.active_device_mut();
-                                    device.top_k =
-                                        Some(device.top_k.unwrap_or(0).saturating_sub(5));
-                                }),
-                                Box::new(|v| {
-                                    let device = v.active_device_mut();
-                                    device.top_k =
-                                        Some(device.top_k.unwrap_or(0).saturating_add(5));
-                                }),
-                            ),
+                            "settings-active-top-k",
+                            active_device.top_k.unwrap_or(0).to_string(),
+                            Box::new(|v| {
+                                let device = v.active_device_mut();
+                                device.top_k = Some(device.top_k.unwrap_or(0).saturating_sub(5));
+                            }),
+                            Box::new(|v| {
+                                let device = v.active_device_mut();
+                                device.top_k = Some(device.top_k.unwrap_or(0).saturating_add(5));
+                            }),
                         ))
-                        .child(row(
+                        .child(stepper(
                             "Min-p",
-                            stepper(
-                                "settings-active-min-p",
-                                format!("{:.2}", active_device.min_p.unwrap_or(0.05)),
-                                Box::new(|v| {
-                                    let device = v.active_device_mut();
-                                    device.min_p =
-                                        Some((device.min_p.unwrap_or(0.05) - 0.01).max(0.0));
-                                }),
-                                Box::new(|v| {
-                                    let device = v.active_device_mut();
-                                    device.min_p =
-                                        Some((device.min_p.unwrap_or(0.05) + 0.01).min(1.0));
-                                }),
-                            ),
+                            "settings-active-min-p",
+                            format!("{:.2}", active_device.min_p.unwrap_or(0.05)),
+                            Box::new(|v| {
+                                let device = v.active_device_mut();
+                                device.min_p = Some((device.min_p.unwrap_or(0.05) - 0.01).max(0.0));
+                            }),
+                            Box::new(|v| {
+                                let device = v.active_device_mut();
+                                device.min_p = Some((device.min_p.unwrap_or(0.05) + 0.01).min(1.0));
+                            }),
                         ))
-                        .child(row(
+                        .child(stepper(
                             "Frequency penalty",
-                            stepper(
-                                "settings-active-frequency",
-                                format!("{:.1}", active_device.frequency_penalty.unwrap_or(0.0)),
-                                Box::new(|v| {
-                                    let device = v.active_device_mut();
-                                    device.frequency_penalty = Some(
-                                        (device.frequency_penalty.unwrap_or(0.0) - 0.1).max(-2.0),
-                                    );
-                                }),
-                                Box::new(|v| {
-                                    let device = v.active_device_mut();
-                                    device.frequency_penalty = Some(
-                                        (device.frequency_penalty.unwrap_or(0.0) + 0.1).min(2.0),
-                                    );
-                                }),
-                            ),
+                            "settings-active-frequency",
+                            format!("{:.1}", active_device.frequency_penalty.unwrap_or(0.0)),
+                            Box::new(|v| {
+                                let device = v.active_device_mut();
+                                device.frequency_penalty =
+                                    Some((device.frequency_penalty.unwrap_or(0.0) - 0.1).max(-2.0));
+                            }),
+                            Box::new(|v| {
+                                let device = v.active_device_mut();
+                                device.frequency_penalty =
+                                    Some((device.frequency_penalty.unwrap_or(0.0) + 0.1).min(2.0));
+                            }),
                         ))
-                        .child(row(
+                        .child(stepper(
                             "Presence penalty",
-                            stepper(
-                                "settings-active-presence",
-                                format!("{:.1}", active_device.presence_penalty.unwrap_or(0.0)),
-                                Box::new(|v| {
-                                    let device = v.active_device_mut();
-                                    device.presence_penalty = Some(
-                                        (device.presence_penalty.unwrap_or(0.0) - 0.1).max(-2.0),
-                                    );
-                                }),
-                                Box::new(|v| {
-                                    let device = v.active_device_mut();
-                                    device.presence_penalty = Some(
-                                        (device.presence_penalty.unwrap_or(0.0) + 0.1).min(2.0),
-                                    );
-                                }),
-                            ),
+                            "settings-active-presence",
+                            format!("{:.1}", active_device.presence_penalty.unwrap_or(0.0)),
+                            Box::new(|v| {
+                                let device = v.active_device_mut();
+                                device.presence_penalty =
+                                    Some((device.presence_penalty.unwrap_or(0.0) - 0.1).max(-2.0));
+                            }),
+                            Box::new(|v| {
+                                let device = v.active_device_mut();
+                                device.presence_penalty =
+                                    Some((device.presence_penalty.unwrap_or(0.0) + 0.1).min(2.0));
+                            }),
                         ))
-                        .child(row(
+                        .child(stepper(
                             "Repetition penalty",
-                            stepper(
-                                "settings-active-repetition",
-                                format!("{:.1}", active_device.repetition_penalty.unwrap_or(1.0)),
-                                Box::new(|v| {
-                                    let device = v.active_device_mut();
-                                    device.repetition_penalty = Some(
-                                        (device.repetition_penalty.unwrap_or(1.0) - 0.1).max(0.0),
-                                    );
-                                }),
-                                Box::new(|v| {
-                                    let device = v.active_device_mut();
-                                    device.repetition_penalty = Some(
-                                        (device.repetition_penalty.unwrap_or(1.0) + 0.1).min(3.0),
-                                    );
-                                }),
-                            ),
+                            "settings-active-repetition",
+                            format!("{:.1}", active_device.repetition_penalty.unwrap_or(1.0)),
+                            Box::new(|v| {
+                                let device = v.active_device_mut();
+                                device.repetition_penalty =
+                                    Some((device.repetition_penalty.unwrap_or(1.0) - 0.1).max(0.0));
+                            }),
+                            Box::new(|v| {
+                                let device = v.active_device_mut();
+                                device.repetition_penalty =
+                                    Some((device.repetition_penalty.unwrap_or(1.0) + 0.1).min(3.0));
+                            }),
                         ))
                         .child(
                             div()

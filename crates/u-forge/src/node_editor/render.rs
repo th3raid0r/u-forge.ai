@@ -280,6 +280,7 @@ impl Render for NodeEditorPanel {
         }
         let dirty = self.has_dirty_tabs();
         let active_dirty = self.tabs.get(active_idx).is_some_and(|tab| tab.dirty);
+        let active_target = self.focus.clone();
         let save_active_descriptor = descriptor(ActionId::SaveActiveItem);
         let save_active = Button::new("details-save-active")
             .ghost()
@@ -287,8 +288,9 @@ impl Render for NodeEditorPanel {
             .tooltip(save_active_descriptor.display_tooltip())
             .disabled(!active_dirty)
             .on_click(move |_, window, cx| {
-                window.dispatch_action(save_active_descriptor.action(), cx)
+                active_target.dispatch_action(save_active_descriptor.action().as_ref(), window, cx)
             });
+        let all_target = self.focus.clone();
         let save_all_descriptor = descriptor(ActionId::SaveAllItems);
         let save_all = Button::new("details-save-all")
             .ghost()
@@ -296,7 +298,7 @@ impl Render for NodeEditorPanel {
             .tooltip(save_all_descriptor.display_tooltip())
             .disabled(!dirty)
             .on_click(move |_, window, cx| {
-                window.dispatch_action(save_all_descriptor.action(), cx)
+                all_target.dispatch_action(save_all_descriptor.action().as_ref(), window, cx)
             });
         tab_bar = tab_bar.child(tab_strip);
         tab_bar = tab_bar.child(save_active);
@@ -427,10 +429,8 @@ impl Render for NodeEditorPanel {
                     spec.label.clone()
                 };
 
-                let label = div()
-                    .text_base()
-                    .text_color(rgba(0xa6adc8ff))
-                    .child(label_text);
+                let label = gpui::component::label::Label::new(label_text)
+                    .text_color(theme.colors.text_muted);
 
                 // Widget
                 let widget: gpui::AnyElement = match &spec.field_kind {

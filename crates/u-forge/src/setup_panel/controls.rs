@@ -5,6 +5,7 @@ use crate::ui::theme::UiTheme;
 use gpui::component::{
     Disableable,
     button::{Button, ButtonVariants},
+    label::Label,
     tooltip::Tooltip,
 };
 use gpui::{AnyElement, Entity, canvas, div, prelude::*, px};
@@ -84,7 +85,7 @@ impl SetupPanel {
             .flex_wrap()
             .items_center()
             .gap(px(theme.metrics.space_2))
-            .child(div().flex_1().child(label))
+            .child(Label::new(label).flex_1())
             .when(!self.has_schema, |row| {
                 row.child(
                     div().debug_selector(|| "setup-offline".into()).child(
@@ -361,7 +362,7 @@ impl SetupPanel {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().text_size(theme.typography.body).child("Engines"))
+                    .child(Label::new("Engines").text_size(theme.typography.body))
                     .child(
                         Button::new("all-engines")
                             .label(if self.show_all_backends {
@@ -457,7 +458,7 @@ impl SetupPanel {
                             .text_color(theme.colors.text_muted)
                             .text_size(theme.typography.caption)
                             .id(format!("help-{}-{}", row.recipe, row.backend))
-                            .tooltip({ move |window, cx| Tooltip::new(steps).build(window, cx) })
+                            .tooltip(move |window, cx| Tooltip::new(steps).build(window, cx))
                             .child(format!("{} {hint}", row.message)),
                     );
                 }

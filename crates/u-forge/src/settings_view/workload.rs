@@ -96,7 +96,7 @@ fn choice<T: Copy + Eq + 'static, const N: usize>(
         .flex_wrap()
         .items_center()
         .gap_2()
-        .child(label)
+        .child(Label::new(label))
         .children(options.into_iter().map(|(id, title, value)| {
             div().debug_selector(move || id.into()).child(
                 Button::new(id)

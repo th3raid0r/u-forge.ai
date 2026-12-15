@@ -374,7 +374,7 @@ impl SettingsView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().text_size(theme.typography.body).child("Chat"))
+                    .child(Label::new("Chat").text_size(theme.typography.body))
                     .child(
                         div()
                             .debug_selector(|| "refresh-chat-profiles".into())
