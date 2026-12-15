@@ -36,7 +36,7 @@ fn main() {
     let graph = prepared.graph;
     let schema_mgr = prepared.schema_manager;
 
-    let application = gpui_platform::application().with_assets(Assets);
+    let application = gpui::application().with_assets(Assets);
     application.run(move |cx: &mut App| {
         let launch_phase = startup.phase("gpui_application_start");
         UiTheme::init(cx);
@@ -65,7 +65,7 @@ fn main() {
             window_options.window_decorations = Some(WindowDecorations::Client);
             window_options.window_background = WindowBackgroundAppearance::Transparent;
         }
-        let opening = cx.open_window(window_options, move |window, cx| {
+        let opening = gpui::open_window(window_options, cx, move |window, cx| {
             window.set_window_title(APPLICATION_NAME);
             window.set_app_id(APPLICATION_ID);
             let view = cx.new(|cx| {
@@ -78,7 +78,7 @@ fn main() {
                 weak.update(cx, |view, cx| view.should_close_window(window, cx))
                     .unwrap_or(true)
             });
-            cx.new(|cx| gpui_base::Root::new(view, window, cx))
+            view
         });
         // Keep startup timing and failure reporting tied to the first window,
         // not just to enqueueing the asynchronous request.

@@ -225,9 +225,8 @@ impl RegistrationState {
             });
         }
         // Resolve identity over the *whole* cohort before selecting a route.
-        // No ordinary registrations prove independent capacity: take the
-        // first eligible service in selector order, never enqueue to a
-        // background worker.
+        // Registrations alone never prove capacity. Keep one primary;
+        // only the resolver's separate cold companion may widen bulk demand.
         if let Some(service) = self
             .embed_specs
             .iter_mut()
@@ -293,6 +292,7 @@ impl RegistrationState {
 pub struct InferenceQueueBuilder {
     pub(super) providers: Vec<BuiltProvider>,
     config: AppConfig,
+    companion: Option<crate::lemonade::SelectedModel>,
 }
 
 impl InferenceQueueBuilder {
@@ -301,6 +301,7 @@ impl InferenceQueueBuilder {
         Self {
             providers: Vec::new(),
             config: AppConfig::default(),
+            companion: None,
         }
     }
 
@@ -320,6 +321,16 @@ impl InferenceQueueBuilder {
     /// [`with_provider`]: InferenceQueueBuilder::with_provider
     pub fn with_providers(mut self, providers: Vec<BuiltProvider>) -> Self {
         self.providers.extend(providers);
+        self
+    }
+
+    /// Pass the resolver's eligible standard alternate, not an extra worker.
+    /// This never loads a model or changes singleton/search routing.
+    pub fn with_standard_companion(
+        mut self,
+        selected: Option<crate::lemonade::SelectedModel>,
+    ) -> Self {
+        self.companion = selected;
         self
     }
 
@@ -381,6 +392,7 @@ impl InferenceQueueBuilder {
         InferenceQueue {
             indexing: self.config.workload.indexing,
             retrieval: RetrievalRoutes {
+                companion: self.companion.map(Arc::new),
                 search_admission: self.config.workload.search_admission,
                 ..registration.retrieval
             },

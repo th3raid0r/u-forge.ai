@@ -194,9 +194,10 @@ into [portable model choices and exact candidates](docs/logical-catalog.md).
 Logical identity is not a wire alias, a route authorization or an embedding-space proof.
 
 The catalog also exposes a read-only [physical topology and eligibility view](docs/lemonade-topology.md).
-Its possible placements are evidence, not verified binding: the current adapter
-supplies only server-exclusive claims. Bulk embedding producers share one
-submission slot across lanes and queue generations. Separately, the
+Its inventory alone cannot verify binding. Stock connections remain exclusive;
+a trusted deployment probe can establish disjoint resident claims. Bulk producers
+share one window across lanes and queue generations, normally one batch and at
+most two with a verified compatible companion. Separately, the
 [fabric admission boundary](docs/fabric-admission.md) coordinates ordinary
 Lemonade generation, speech and retrieval across connections. The transport
 retains its claim through drain even if the caller has already cancelled.
@@ -315,8 +316,9 @@ through its Prometheus/OTLP surfaces.
 
 **Embedding route ownership.** A list of concrete Lemonade candidates is not
 independent capacity. Device selection happens at recipe load. After checking
-cohort identity, the first eligible service handles singles and batches directly;
-its one registered route is not a background worker. The staged Linux adapter
+cohort identity, the first eligible service handles singles and the first batch
+directly. Standard startup can also supply a cold companion for a second bulk
+batch. Neither route is a background worker. The staged Linux adapter
 instead uses one worker for ad-hoc and bulk requests and its admitted provider
 for search and publication checks. Only opaque providers need a multi-worker
 queue. The [matched CPU baseline](https://github.com/th3raid0r/u-forge.ai/issues/112)
@@ -755,7 +757,7 @@ all its batches succeed, and HQ still requires a complete standard lane.
 `AppView::run_embedding_plan(plan, cx)` owns status formatting, the GPUI task,
 one parent cancellation token, and stale-presentation guards. Superseded work
 is cancelled through the token and observed through termination; child
-embedding jobs and publication share that token. Desktop and agent per-node lists are semantic
+embedding jobs inherit that token and publication checks it at commit. Desktop and agent per-node lists are semantic
 priority hints from the projector, never the source of dirty documents.
 Deferred tool work runs after chat releases admission. A missing-vector
 sweep can recover after restart without those hints. Inference
@@ -767,7 +769,15 @@ future is instrumented with `info_span!("embedding_plan", plan_kind)`.
 
 ## Desktop Workspace (`u-forge`)
 
-The window root is `gpui_base::Root`. It handles Tab/Shift+Tab across painted
+The desktop imports published GPUI Kit as `gpui` (including generated
+absolute macro paths). `UiTheme::init` runs Kit once, before application
+bindings. Component supplies standard controls and the dark theme. Search
+uses its TabBar and Button; the panel owns mode, queue availability and
+submission. The asset source resolves existing application SVGs first,
+then the bundled Kit catalog, with no desktop network fallback.
+
+`gpui::open_window` installs one Base Root with Component's presentation
+plugin. It handles Tab/Shift+Tab across painted
 controls and contains traversal inside the active focus trap. `AppView` owns
 the F6 region cycle and restores the previous descendant on dock reopen.
 Clipped panels stay mounted but invisible to traversal. Workspace actions
@@ -877,7 +887,9 @@ The graph starts empty on a fresh install; there is no startup auto-import. User
 ### UI scaling and text hierarchy
 
 Content text and interface geometry are independent settings. `[ui].font_size`
-sets the window rem base used by body text and canvas labels;
+sets Component's theme font size; Root sets the window rem base for body
+text, overlays and canvas labels. Search controls reserve interface-scaled
+minimum space without capping their rem-based layout;
 `[ui].interface_size` scales panel headers, controls, spacing, radii, and
 semantic icons through `UiTheme`. The Settings dialog updates both while
 keeping low-level model and queue controls behind advanced disclosure.
@@ -902,13 +914,16 @@ keeping low-level model and queue controls behind advanced disclosure.
 
 Linux windows request client-side decorations at creation, then
 `DecorationMode::negotiated(Window::window_decorations())` follows GPUI's
-reported result. Client mode composes `ClientWindowFrame` and
-`WindowTitleBar`; server mode renders the existing workspace root directly.
+reported result. Component's Root plugin owns the only WindowBorder,
+including platform inset, shadow, corners and free-edge resize. Tiling
+suppresses visual insets at constrained edges; Linux GPUI reports all
+edges tiled in fullscreen. The platform inset stays stable for restore.
+Only windowed client mode adds the application's WindowTitleBar.
 No desktop-name environment variable participates in the decision.
 
 `window_chrome.rs` owns compositor-capability filtering, minimize/
 maximize/restore/close actions, title-bar move/double-click/native menu,
-interface-scaled metrics, and tiling-aware free edge/corner resize geometry.
+and interface-scaled control placement.
 Fullscreen suppresses client chrome. The `[ui].window_controls_left` setting is
 persisted through Settings. Supported-session validation covers GNOME Wayland
 and server-decorated Linux; GNOME X11 is unsupported.
@@ -972,7 +987,7 @@ and server-decorated Linux; GNOME X11 is unsupported.
 | `async-trait` | 0.1.91 | Trait-object async methods |
 | `tracing` / `tracing-subscriber` | 0.1.44 / 0.3.23 | Structured logging |
 | `rig` | 0.41.0 | LLM agent framework facade (`u-forge-agent`) |
-| `gpui-base` | =1.0.0 | Editable text, Root and focus traps (Apache-2.0; default `gpui-pre` feature resolves the official GPUI runtime) |
+| `gpui-kit` | =1.0.0 | Sole direct UI dependency (alias `gpui`); Base, Component and offline assets 1.0.0. Dev builds enable Kit `test-support`. |
 | `gpui`, `gpui_platform` | 0.3.0 | Zed’s UI framework and native platform selection (Wayland and X11 on Linux) |
 | `glam` | 0.33.3 | Vector math (`u-forge-graph-view`, `u-forge`) |
 | `rstar` | 0.13.0 | R-tree spatial index (`u-forge-graph-view`) |

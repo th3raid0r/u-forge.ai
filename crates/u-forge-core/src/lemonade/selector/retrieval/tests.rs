@@ -260,6 +260,48 @@ fn exact_saver_routes_survive_confirmation_without_authorizing_other_targets() {
 }
 
 #[test]
+fn shared_standard_identity_preserves_only_eligible_companions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let graph = KnowledgeGraph::new(tmp.path()).unwrap();
+    let (mut catalog, mut config) = fixture();
+    config.embedding.standard.llamacpp_device = LlamaCppDevice::Gpu;
+    let mut pair = config.backend_profiles();
+    let other = catalog
+        .logical_id_for(Capability::Embedding, "standard")
+        .unwrap();
+    catalog.models[0].id = "embed-gemma-300m-FLM".into();
+    catalog.models[0].checkpoint = "embed-gemma:300m".into();
+    let gguf = "ggml-org/embeddinggemma-300M-GGUF";
+    catalog.models[1].id = gguf.into();
+    catalog.models[1].checkpoint = format!("{gguf}:Q8_0");
+    pair.logical.standard = Some(catalog.logical_id_for(Capability::Embedding, gguf).unwrap());
+    let plan = |slots, cfg: &AppConfig| {
+        let mut snapshot = catalog.clone();
+        snapshot.max_models.insert("embedding".into(), slots);
+        RetrievalPlan::for_startup(&snapshot, cfg, &graph).unwrap()
+    };
+    let projected = pair.project(&config);
+    let dual = plan(2, &projected);
+    assert_eq!(dual.standard.unwrap().model_id, gguf);
+    assert_eq!(
+        dual.standard_companion.unwrap().model_id,
+        "embed-gemma-300m-FLM"
+    );
+    assert!(plan(1, &projected).standard_companion.is_none());
+    pair.performance.selections.standard = Some(ExactSelection {
+        model: gguf.into(),
+        target: ExecutionTarget::Gpu,
+    });
+    let pinned = plan(2, &pair.project(&config));
+    assert_eq!(pinned.standard.unwrap().model_id, gguf);
+    assert!(pinned.standard_companion.is_none());
+    pair.logical.standard = Some(other);
+    let conflict = plan(2, &pair.project(&config));
+    assert!(conflict.standard.is_err());
+    assert!(conflict.standard_companion.is_none());
+}
+
+#[test]
 fn standard_gemma_routes_only_supported_live_classes() {
     let tmp = tempfile::tempdir().unwrap();
     let graph = KnowledgeGraph::new(tmp.path()).unwrap();
@@ -269,6 +311,7 @@ fn standard_gemma_routes_only_supported_live_classes() {
             .topology_observation
             .with_context(owner, Instant::now());
         catalog.models.truncate(2);
+        catalog.max_models.insert("embedding".into(), 2);
         catalog.models[0].id = "embed-gemma-300m-FLM".into();
         catalog.models[0].checkpoint = "embed-gemma:300m".into();
         catalog.models[1].id = "ggml-org/embeddinggemma-300M-GGUF".into();
@@ -283,6 +326,12 @@ fn standard_gemma_routes_only_supported_live_classes() {
             assert_eq!(
                 embedding_class(plan.standard.as_ref().unwrap()),
                 Some(class)
+            );
+            assert_eq!(
+                plan.standard_companion
+                    .as_ref()
+                    .map(|m| m.model_id.as_str()),
+                (class == RouteClass::Gpu).then_some("embed-gemma-300m-FLM")
             );
             plan.confirm_embedding(
                 &graph,

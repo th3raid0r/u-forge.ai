@@ -1,5 +1,6 @@
 //! Real factory, registration lookups, admission and HTTP transports.
 use super::*;
+mod bulk;
 use crate::ai::embeddings::EmbeddingProvider;
 use crate::lemonade::{
     LoadedModelEntry, ProviderSlot,
@@ -395,6 +396,26 @@ async fn warm_chat_uses_its_claim_until_completion_and_rejects_a_rediscovered_le
         chat.reply(json!({"id":"1","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]})).await;
     });
     result.unwrap();
+
+    // Even with enough work for two batches, optional activation must
+    // not serialize an independent CPU lane behind this retained GPU turn.
+    let mut stream = provider.complete_stream_with_lease(prompt(), acquire().await);
+    let mut chat = service.next("POST /v1/chat/completions").await;
+    let first = "data: {\"choices\":[{\"delta\":{\"content\":\"first\"}}]}\n\n";
+    let end = "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    chat.socket.write_all(format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{first}",
+        first.len() + end.len()
+    ).as_bytes()).await.unwrap();
+    assert_eq!(
+        stream.recv().await.unwrap().unwrap(),
+        crate::lemonade::StreamToken::Content("first".into())
+    );
+    bulk::cpu_during_stream(&service, cpu).await;
+    chat.socket.write_all(end.as_bytes()).await.unwrap();
+    while let Some(item) = stream.recv().await {
+        item.unwrap();
+    }
 
     // Cancellation during the direct stream's serialized verification must
     // release the attempt without waiting for the GET or arming a POST.

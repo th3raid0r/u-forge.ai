@@ -13,7 +13,7 @@ use crate::editable::{TextChanged, TextFieldView};
 use crate::ui::components::{Button, ButtonStyle, IconButton};
 use crate::ui::icons::IconName;
 use crate::ui::theme::UiTheme;
-use gpui_base::FocusTrapElement as _;
+use gpui::base::FocusTrapElement as _;
 
 #[derive(Debug, Clone)]
 pub(crate) struct WorldCreateRequested {

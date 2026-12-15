@@ -25,7 +25,7 @@ pub(super) struct JobContext {
     pub(super) cancellation: CancellationToken,
     pub(super) enqueued_at: Instant,
     pub(super) metrics: Arc<QueueMetrics>,
-    bulk_embedding_demand: Option<SemaphorePermit<'static>>,
+    bulk_embedding_demand: Option<Arc<SemaphorePermit<'static>>>,
 }
 
 impl JobContext {
@@ -42,7 +42,10 @@ impl JobContext {
 
     /// Count this submission until it retires locally, not just until the
     /// producer stops awaiting it. This is local demand, not a backend lease.
-    pub(super) fn with_bulk_embedding_demand(mut self, demand: SemaphorePermit<'static>) -> Self {
+    pub(super) fn with_bulk_embedding_demand(
+        mut self,
+        demand: Arc<SemaphorePermit<'static>>,
+    ) -> Self {
         self.bulk_embedding_demand = Some(demand);
         self
     }

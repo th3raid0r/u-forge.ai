@@ -214,8 +214,13 @@ impl ServingAdmission {
                     (_, Some(_)) => "matched_warm_stage",
                     _ => "uncontended",
                 };
-                tracing::debug!(?origin, fabric = ?serving.claim().limitation(), target = serving.claim().server().api_base(),
-                    active_on_grant = u8::from(admission.is_ok()) + u8::from(cost.is_some()),
+                let claim = serving.claim();
+                let (target, pools) = match &claim {
+                    FabricClaim::Resident(binding) => (binding.registration(), Some(binding.fabrics())),
+                    FabricClaim::ServerExclusive { server, .. } => (server.api_base(), None),
+                };
+                tracing::debug!(?origin, fabric = ?claim.limitation(), target, ?pools,
+                    active_on_grant = admission.as_ref().map_or(0, ExclusiveAttempt::active_on_grant),
                     wait_us = started.elapsed().as_micros() as u64, reason,
                     estimated_stall_us = cost.map(|c| c.as_micros() as u64),
                     fallback = admission.is_err(), "Lemonade retrieval admission");

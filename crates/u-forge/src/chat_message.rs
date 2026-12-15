@@ -478,7 +478,7 @@ mod tests {
         let message = cx
             .new(|cx| ChatMessageView::new_text(ChatMessageRole::Assistant, "Café 🧙".into(), cx));
         let (_, cx) =
-            cx.add_window_view(|window, cx| gpui_base::Root::new(message.clone(), window, cx));
+            cx.add_window_view(|window, cx| gpui::base::Root::new(message.clone(), window, cx));
         cx.update(|window, cx| {
             message
                 .read(cx)

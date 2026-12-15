@@ -134,7 +134,8 @@ struct CancellationState {
     token: tokio_util::sync::CancellationToken,
     reason: AtomicU8,
     drain_bulk: AtomicBool,
-    publication: parking_lot::Mutex<()>,
+    publication: Arc<parking_lot::Mutex<()>>,
+    parent: Option<Arc<CancellationState>>,
 }
 
 /// Cloneable parent token shared by an operation and every queue job it owns.
@@ -153,7 +154,23 @@ impl CancellationToken {
                 token: tokio_util::sync::CancellationToken::new(),
                 reason: AtomicU8::new(0),
                 drain_bulk: AtomicBool::new(false),
-                publication: parking_lot::Mutex::new(()),
+                publication: Arc::default(),
+                parent: None,
+            }),
+        }
+    }
+
+    /// Sibling failure must not cancel the parent operation. In the other
+    /// direction propagate cancellation immediately (even if the producer
+    /// is not being polled), ordered with the same physical dispatch gate.
+    pub(super) fn bulk_pair(&self) -> Self {
+        Self {
+            state: Arc::new(CancellationState {
+                token: self.state.token.child_token(),
+                reason: AtomicU8::new(0),
+                drain_bulk: AtomicBool::new(false),
+                publication: self.state.publication.clone(),
+                parent: Some(self.state.clone()),
             }),
         }
     }
@@ -162,9 +179,10 @@ impl CancellationToken {
         self.cancel_with(CancellationReason::Cancelled);
     }
 
-    /// Close admission for subsequent bulk batches without interrupting the
-    /// admitted batch. The owner must still await the whole plan before swap.
+    /// Let the admitted window settle, but close the next window and fence
+    /// vector publication. The owner still awaits the plan before swap.
     pub fn drain_bulk(&self) {
+        let _permit = self.state.publication.lock();
         self.state.drain_bulk.store(true, Ordering::Release);
     }
 
@@ -201,7 +219,13 @@ impl CancellationToken {
     }
 
     pub fn error(&self) -> InferenceError {
-        CancellationReason::decode(self.state.reason.load(Ordering::Acquire)).error()
+        let mut reason = self.state.reason.load(Ordering::Acquire);
+        if reason == 0
+            && let Some(parent) = &self.state.parent
+        {
+            reason = parent.reason.load(Ordering::Acquire);
+        }
+        CancellationReason::decode(reason).error()
     }
 
     /// Order publication with cancellation. Acquire only after staging the
@@ -210,6 +234,21 @@ impl CancellationToken {
     pub(crate) fn publication_permit(&self) -> InferenceResult<parking_lot::MutexGuard<'_, ()>> {
         let permit = self.state.publication.lock();
         self.check_cancelled()?;
+        Ok(permit)
+    }
+
+    /// Drain may arrive after the last job completes while a sweep or
+    /// rechunk is staging rows. Order that transition with SQLite COMMIT
+    /// without interrupting already admitted physical attempts.
+    pub(crate) fn bulk_publication_permit(
+        &self,
+    ) -> InferenceResult<parking_lot::MutexGuard<'_, ()>> {
+        let permit = self.publication_permit()?;
+        if self.state.drain_bulk.load(Ordering::Acquire) {
+            drop(permit);
+            self.supersede();
+            return Err(self.error());
+        }
         Ok(permit)
     }
 
@@ -226,12 +265,10 @@ impl CancellationToken {
 
     fn cancel_with(&self, reason: CancellationReason) {
         let _permit = self.state.publication.lock();
-        let _ = self.state.reason.compare_exchange(
-            0,
-            reason.encode(),
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        );
+        if self.is_cancelled() {
+            return;
+        }
+        self.state.reason.store(reason.encode(), Ordering::Release);
         self.state.token.cancel();
     }
 }
@@ -1135,6 +1172,40 @@ mod tests {
         let counters = metrics.snapshot();
         assert_eq!(counters.worker_dropped, 1);
         assert_eq!(counters.service_time.samples, 1);
+    }
+
+    #[test]
+    fn drain_after_last_batch_fences_commit_not_dispatch() {
+        let token = CancellationToken::new();
+        token.drain_bulk();
+        drop(token.dispatch_permit().unwrap());
+        assert!(matches!(
+            token.bulk_publication_permit(),
+            Err(InferenceError::Superseded)
+        ));
+        assert!(token.is_cancelled());
+    }
+
+    #[test]
+    fn bulk_pair_shares_dispatch_gate_and_inherits_only_parent_cancellation() {
+        let parent = CancellationToken::new();
+        let failed = parent.bulk_pair();
+        failed.cancel();
+        assert!(!parent.is_cancelled());
+        let pair = parent.bulk_pair();
+        let arm = pair.dispatch_permit().unwrap();
+        assert!(parent.publication_locked());
+        drop(arm);
+        parent.supersede();
+        pair.cancel();
+        assert!(matches!(
+            pair.dispatch_permit(),
+            Err(InferenceError::Superseded)
+        ));
+        assert!(matches!(
+            failed.check_cancelled(),
+            Err(InferenceError::Cancelled)
+        ));
     }
 
     #[tokio::test]

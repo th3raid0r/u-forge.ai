@@ -67,6 +67,8 @@ impl<'a> LogicalRetrieval<'a> {
 pub struct RetrievalPlan {
     pub mode: ManualRoutingPreference,
     pub standard: Result<SelectedModel, Skip>,
+    /// Cold input only. Independent residency is established on bulk demand.
+    pub standard_companion: Option<SelectedModel>,
     pub hq: Result<SelectedModel, Skip>,
     pub rerank: Result<SelectedModel, Skip>,
     selections: BackendSelections,
@@ -95,12 +97,15 @@ impl RetrievalPlan {
     ) -> Option<Self> {
         let mode = config.chat.retrieval_preference()?;
         let selector = ModelSelector::new(catalog, &config.models, &config.embedding);
-        let standard = selector.embedding_candidate(
+        let (standard, standard_companion) = match selector.embedding_routes(
             config,
             EmbeddingTarget::Standard,
             Some(graph),
             logical.standard,
-        );
+        ) {
+            Ok((primary, companion)) => (Ok(primary), companion),
+            Err(reason) => (Err(reason), None),
+        };
         let hq = if config.embedding.high_quality_embedding {
             selector.embedding_candidate(
                 config,
@@ -119,6 +124,7 @@ impl RetrievalPlan {
         Some(Self {
             mode,
             standard,
+            standard_companion,
             hq,
             rerank,
             selections: config.selections.clone(),
@@ -344,6 +350,17 @@ impl ModelSelector<'_> {
         graph: Option<&KnowledgeGraph>,
         logical: Option<&LogicalModelId>,
     ) -> Result<SelectedModel, Skip> {
+        self.embedding_routes(config, target, graph, logical)
+            .map(|(primary, _)| primary)
+    }
+
+    fn embedding_routes(
+        &self,
+        config: &AppConfig,
+        target: EmbeddingTarget,
+        graph: Option<&KnowledgeGraph>,
+        logical: Option<&LogicalModelId>,
+    ) -> Result<(SelectedModel, Option<SelectedModel>), Skip> {
         let mode = config.chat.mode();
         let exact = config.selections.embedding(target);
         let tier = match target {
@@ -383,9 +400,6 @@ impl ModelSelector<'_> {
             else {
                 continue;
             };
-            if candidates.iter().any(|(seen, _)| *seen == class) {
-                continue;
-            }
             if let Some(expected) = model.registered_space() {
                 if stored.as_ref().is_some_and(|space| {
                     space != &expected
@@ -419,16 +433,51 @@ impl ModelSelector<'_> {
         )
         .decision
         {
-            RouteDecision::Selected { target, .. } => candidates
-                .iter()
-                .find(|(class, _)| *class == target.class)
-                .map(|(_, model)| model.clone())
-                .ok_or(Skip::NoProfile),
+            RouteDecision::Selected { target: route, .. } => {
+                let (_, primary) = candidates
+                    .iter()
+                    .find(|(class, _)| *class == route.class)
+                    .ok_or(Skip::NoProfile)?;
+                let companion = if target == EmbeddingTarget::Standard
+                    && exact.is_none()
+                    && self.catalog.capacity_for("embedding") >= 2
+                {
+                    self.standard_companion(primary, &candidates, mode)
+                } else {
+                    None
+                };
+                Ok((primary.clone(), companion))
+            }
             RouteDecision::Deferred { .. } => Err(Skip::DeferredGpu),
             _ if eligible.llamacpp == Err(Skip::DeferredGpu) => Err(Skip::DeferredGpu),
             _ if stored.is_some() => Err(Skip::Incompatible),
             _ => Err(Skip::NoProfile),
         }
+    }
+
+    fn standard_companion(
+        &self,
+        primary: &SelectedModel,
+        candidates: &[(RouteClass, SelectedModel)],
+        mode: ManualRoutingPreference,
+    ) -> Option<SelectedModel> {
+        let logical = |model: &SelectedModel| {
+            self.catalog
+                .logical_id_for(Capability::Embedding, &model.model_id)
+        };
+        let identity = logical(primary)?;
+        let space = primary.registered_space()?;
+        let first = embedding_class(primary)?;
+        candidates
+            .iter()
+            .find(|(class, model)| {
+                *class != first
+                    && model.model_id != primary.model_id
+                    && model.registered_space().as_ref() == Some(&space)
+                    && logical(model).as_ref() == Some(&identity)
+                    && resolve(mode, RoutingRole::Ordinary, model, *class, None).is_ok()
+            })
+            .map(|(_, model)| model.clone())
     }
 
     fn exact_model(

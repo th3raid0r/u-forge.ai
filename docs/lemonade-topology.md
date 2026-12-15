@@ -104,7 +104,23 @@ embedding and coordinated chat reobserve live profiles and placement after
 admission. An eviction, rediscovery, changed profile or worker invalidates
 a pending narrow grant. Retry through admission; do not load under that
 grant. A lost secondary cannot evict the primary to restore itself. This
-does not implement batch scheduling or guarantee exclusion of other clients.
+does not guarantee exclusion of other clients.
+
+Standard startup passes `RetrievalPlan::standard_companion` into
+`InferenceQueueBuilder::with_standard_companion`. The selector requires
+the same logical model and registered space, eligible downloaded routes,
+no exact pin and at least two advertised slots. This is not activation.
+The legacy standard device setting authorizes **one** llama.cpp device
+class, so its automatic pair is llama.cpp plus enabled FLM. Two custom
+llama.cpp registrations require an integration explicitly authorizing and
+supplying both exact choices; the legacy setting does not grant that.
+
+Only a second batch of real work triggers a companion attempt. Its optional
+activation tries the ordinary bulk grant once rather than waiting behind a
+stream that could run alongside the primary. If busy, retry at a later window;
+if unavailable, continue serially. After successful activation, recheck both
+claims at each paired boundary. Search and single requests stay on the
+primary. See [bulk producer demand](fabric-admission.md#bulk-producer-demand-112).
 
 ## Recipes and device selection
 

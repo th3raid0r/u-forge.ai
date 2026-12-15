@@ -883,7 +883,7 @@ impl AppView {
         self.ui_interface_size = next_config.ui.interface_size.clamp(14.0, 32.0);
         next_config.ui.font_size = self.ui_font_size;
         next_config.ui.interface_size = self.ui_interface_size;
-        UiTheme::set_interface_size(cx, self.ui_interface_size);
+        UiTheme::set_sizes(cx, self.ui_interface_size, self.ui_font_size);
         self.node_panel.update(cx, |_panel, cx| cx.notify());
         self.search_panel.update(cx, |_panel, cx| cx.notify());
         self.node_editor.update(cx, |_panel, cx| cx.notify());
@@ -1153,7 +1153,7 @@ impl AppView {
         let dock_state = DockState::load(&workspace_state_path);
         let ui_font_size = app_config.ui.font_size;
         let ui_interface_size = app_config.ui.interface_size;
-        UiTheme::set_interface_size(cx, ui_interface_size);
+        UiTheme::set_sizes(cx, ui_interface_size, ui_font_size);
         let show_advanced_controls = app_config.ui.show_advanced_controls;
         let window_controls_left = app_config.ui.window_controls_left;
 

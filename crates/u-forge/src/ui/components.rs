@@ -345,72 +345,6 @@ impl RenderOnce for IconButton {
     }
 }
 
-#[derive(IntoElement)]
-pub struct Tab {
-    button: Button,
-    dirty: bool,
-}
-
-impl Tab {
-    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: bool) -> Self {
-        Self {
-            button: Button::new(id, label).selected(selected),
-            dirty: false,
-        }
-    }
-
-    pub fn dirty(mut self, dirty: bool) -> Self {
-        self.dirty = dirty;
-        self
-    }
-
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.button = self.button.disabled(disabled);
-        self
-    }
-
-    pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
-        self.button = self.button.tooltip(tooltip);
-        self
-    }
-
-    pub fn focus_handle(mut self, focus_handle: FocusHandle) -> Self {
-        self.button = self.button.focus_handle(focus_handle);
-        self
-    }
-
-    pub fn on_click(
-        mut self,
-        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.button = self.button.on_click(handler);
-        self
-    }
-
-    pub fn action(mut self, action: impl Action) -> Self {
-        self.button = self.button.action(action);
-        self
-    }
-}
-
-impl RenderOnce for Tab {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = *UiTheme::get(cx);
-        div()
-            .flex()
-            .items_center()
-            .child(self.button)
-            .when(self.dirty, |tab| {
-                tab.child(
-                    div()
-                        .size(px(theme.metrics.space_2))
-                        .rounded_full()
-                        .bg(theme.colors.accent),
-                )
-            })
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusTone {
     Muted,
@@ -909,7 +843,7 @@ impl Dialog {
 impl RenderOnce for Dialog {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = *UiTheme::get(cx);
-        use gpui_base::FocusTrapElement as _;
+        use gpui::base::FocusTrapElement as _;
         let mut dialog = div()
             .id(self.id.clone())
             .key_context("Dialog")
