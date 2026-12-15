@@ -2,10 +2,10 @@
 use std::{ops::Range, sync::Arc};
 
 use gpui::{
-    Anchor, App, Bounds, ClipboardItem, Context, FocusHandle, Focusable, Hsla, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString,
-    TextAlign, TextRun, Window, WrappedLine, WrappedLineLayout, anchored, canvas, deferred, div,
-    fill, font, point, prelude::*, px, rgb, rgba, size,
+    App, Bounds, ClipboardItem, Context, FocusHandle, Focusable, Hsla, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, TextAlign, TextRun,
+    Window, WrappedLine, WrappedLineLayout, canvas, div, fill, font, point, prelude::*, px, rgba,
+    size,
 };
 /// Vertical padding inside text fields (px).
 const TEXT_FIELD_PAD_Y: f32 = 4.0;
@@ -33,8 +33,7 @@ pub(super) struct MessageBody {
     /// Optional selection range (start..end) in UTF-8 byte offsets.
     selection: Option<Range<usize>>,
     focus: FocusHandle,
-    /// Tracks the focused state from the previous render, so we can detect changes.
-    was_focused: bool,
+
     /// Actual line height measured from font metrics, updated each paint.
     measured_line_h: f32,
     /// Element origin X in window coordinates, updated each paint.
@@ -48,9 +47,7 @@ pub(super) struct MessageBody {
     /// Byte offset where the current mouse drag started (for selection anchoring).
     drag_anchor: Option<usize>,
     text_color: Hsla,
-    /// Window-coord position of an open right-click context menu, if any.
-    /// Rendered via `deferred(anchored(...))` so it floats above siblings.
-    context_menu_pos: Option<Point<Pixels>>,
+    menu: Option<crate::ui::popup::Popup>,
 }
 
 impl MessageBody {
@@ -59,7 +56,7 @@ impl MessageBody {
             content: text.to_string(),
             selection: None,
             focus: cx.focus_handle(),
-            was_focused: false,
+
             measured_line_h: 29.0,
             field_origin_x: 0.0,
             field_origin_y: 0.0,
@@ -67,7 +64,7 @@ impl MessageBody {
             content_height: 0.0,
             drag_anchor: None,
             text_color: color,
-            context_menu_pos: None,
+            menu: None,
         }
     }
 
@@ -147,12 +144,8 @@ impl Focusable for MessageBody {
 }
 impl Render for MessageBody {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let focused = self.focus.is_focused(window);
         let prepare_entity = cx.entity().clone();
-        if focused != self.was_focused {
-            self.was_focused = focused;
-            self.context_menu_pos = None;
-        }
+
         let display = self.content.clone();
         let text_hsla = self.text_color;
         let selection = self.selection.clone();
@@ -341,6 +334,7 @@ impl Render for MessageBody {
                 "tf-{}",
                 cx.entity_id().as_u64()
             )))
+            .debug_selector(|| "message-body".into())
             .relative()
             .w_full()
             .h(px(dynamic_h))
@@ -351,8 +345,7 @@ impl Render for MessageBody {
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     window.focus(&this.focus, cx);
-                    // Any left click inside the field dismisses an open context menu.
-                    this.context_menu_pos = None;
+
                     // Convert window coordinates to text-area-local coordinates.
                     let byte = this.hit_test(event.position);
                     this.drag_anchor = Some(byte);
@@ -364,26 +357,30 @@ impl Render for MessageBody {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    let has_selection = this.selection.as_ref().is_some_and(|s| s.start != s.end);
-                    if !has_selection {
+                    let Some(text) = this.selected_text() else {
                         return;
-                    }
-                    window.focus(&this.focus, cx);
-                    this.context_menu_pos = Some(event.position);
+                    };
                     cx.stop_propagation();
-                    cx.notify();
+                    this.menu = Some(crate::ui::popup::Popup::open(
+                        event.position,
+                        this.focus.clone(),
+                        window,
+                        cx,
+                        |body| &mut body.menu,
+                        |menu| {
+                            menu.accessibility_label("Selection").item(
+                                gpui::component::menu::PopupMenuItem::new("Copy").on_click(
+                                    move |_, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            text.clone(),
+                                        ))
+                                    },
+                                ),
+                            )
+                        },
+                    ));
                 }),
             )
-            // Clicking outside the field dismisses the menu. Using `on_mouse_down_out`
-            // (capture phase, hit-test outside this element) means any click elsewhere
-            // in the window — even on a neighbouring text field — closes this menu
-            // before that click is handled.
-            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _window, cx| {
-                if this.context_menu_pos.is_some() {
-                    this.context_menu_pos = None;
-                    cx.notify();
-                }
-            }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
                 if !event.dragging() || this.drag_anchor.is_none() {
                     return;
@@ -421,13 +418,6 @@ impl Render for MessageBody {
                 let key = event.keystroke.key.as_str();
                 let ctrl = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
 
-                // Escape closes an open context menu first (if any).
-                if key == "escape" && this.context_menu_pos.is_some() {
-                    this.context_menu_pos = None;
-                    cx.notify();
-                    return;
-                }
-
                 // Ctrl+A — select all.
                 if key == "a" && ctrl {
                     this.selection = Some(0..this.content.len());
@@ -444,47 +434,6 @@ impl Render for MessageBody {
                 }
             }))
             .child(text_canvas)
-            .when_some(self.context_menu_pos, |el, pos| {
-                let has_selection = self.selection.as_ref().is_some_and(|s| s.start != s.end);
-                el.child(deferred(
-                    anchored().position(pos).anchor(Anchor::TopLeft).child(
-                        div()
-                            .id("tf-ctx-menu")
-                            .w(px(140.0))
-                            .bg(rgb(0x313244))
-                            .border_1()
-                            .border_color(rgb(0x45475a))
-                            .rounded(px(3.0))
-                            .when(has_selection, |m| {
-                                m.child(
-                                    div()
-                                        .id("tf-ctx-copy")
-                                        .flex()
-                                        .items_center()
-                                        .h(px(24.0))
-                                        .px_3()
-                                        .text_xs()
-                                        .text_color(rgba(0xcdd6f4ff))
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(rgba(0x45475a88)))
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _: &MouseDownEvent, _w, cx| {
-                                                if let Some(text) = this.selected_text() {
-                                                    cx.write_to_clipboard(
-                                                        ClipboardItem::new_string(text),
-                                                    );
-                                                }
-                                                this.context_menu_pos = None;
-                                                cx.stop_propagation();
-                                                cx.notify();
-                                            }),
-                                        )
-                                        .child("Copy"),
-                                )
-                            }),
-                    ),
-                ))
-            })
+            .when_some(self.menu.as_ref(), |el, menu| el.child(menu.layer(window)))
     }
 }
