@@ -36,9 +36,17 @@ pub struct WorkerPlacement {
 }
 
 impl LemonadeConnection {
+    // A different authority is not evidence of independence, even for two
+    // connections spelling the same route with matching discovery counts.
+    pub(in crate::lemonade) fn next_binding_epoch() -> u64 {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
+
     /// Supply trusted local deployment evidence. Stock Lemonade health alone
     /// cannot identify complete physical placement; no probe means exclusive.
     pub fn with_placement_probe(mut self, probe: Arc<dyn PlacementProbe>) -> Self {
+        self.discovery = Arc::new(std::sync::atomic::AtomicU64::new(Self::next_binding_epoch()));
         self.placement = Some(probe);
         self
     }
@@ -67,6 +75,10 @@ impl ResidentBinding {
     pub fn fabrics(&self) -> &BTreeSet<PhysicalFabricId> {
         &self.fabrics
     }
+    pub fn profile(&self) -> &LoadedProfileKey {
+        &self.key
+    }
+
     pub(in crate::lemonade) fn public_name(&self) -> &str {
         &self.public
     }

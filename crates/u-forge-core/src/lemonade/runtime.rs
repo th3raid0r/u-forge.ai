@@ -309,10 +309,14 @@ impl LemonadeRuntime {
     ) -> Result<(bool, Option<String>)> {
         let (mut key, load_options) = profile.loaded_key_and_options()?;
         let client = LemonadeHttpClient::from_connection(self.connection.clone());
-        if let Some(binding) = &session.1 {
+        if let Some(binding) = &session.binding {
             // Never issue load/unload under a warm-only partial reservation,
             // including Rig resume after an awaited tool.
-            binding.verify(&client).await?;
+            anyhow::ensure!(
+                binding.profile() == &key,
+                "acquired Lemonade profile changed"
+            );
+            session.verify_binding(&client, cancellation).await?;
             let mut active = ActiveProfile::from(key);
             active.health_id = binding.public_name().into();
             active.key.model_id = binding.registration().into();

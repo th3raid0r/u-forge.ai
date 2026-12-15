@@ -234,14 +234,17 @@ impl ServingAdmission {
 /// The mutex belongs to this attempt, not the server. A cancelled caller can
 /// leave an exchange draining, but cannot start a second one on the claim.
 #[derive(Clone)]
-pub(in crate::lemonade) struct ServiceSession(
-    std::sync::Arc<tokio::sync::Mutex<ExclusiveAttempt>>,
-    pub(in crate::lemonade) Option<std::sync::Arc<ResidentBinding>>,
-);
+pub(in crate::lemonade) struct ServiceSession {
+    attempt: std::sync::Arc<tokio::sync::Mutex<ExclusiveAttempt>>,
+    pub(in crate::lemonade) binding: Option<std::sync::Arc<ResidentBinding>>,
+}
 
 impl ServiceSession {
     pub(in crate::lemonade) fn new(attempt: ExclusiveAttempt) -> Self {
-        Self(std::sync::Arc::new(tokio::sync::Mutex::new(attempt)), None)
+        Self {
+            attempt: std::sync::Arc::new(tokio::sync::Mutex::new(attempt)),
+            binding: None,
+        }
     }
 
     pub(in crate::lemonade) async fn generation(
@@ -260,7 +263,7 @@ impl ServiceSession {
         );
         let mut session = Self::new(attempt);
         if let FabricClaim::Resident(binding) = serving.claim() {
-            session.1 = Some(binding);
+            session.binding = Some(binding);
         }
         Ok(session)
     }
@@ -270,7 +273,7 @@ impl ServiceSession {
         client: &crate::lemonade::LemonadeHttpClient,
         cancellation: &CancellationToken,
     ) -> InferenceResult<()> {
-        if let Some(binding) = &self.1 {
+        if let Some(binding) = &self.binding {
             tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => return Err(cancellation.error()),
@@ -316,7 +319,7 @@ impl ServiceSession {
         let mut attempt = tokio::select! {
             biased;
             _ = cancellation.cancelled() => return Err(cancellation.error()),
-            attempt = self.0.clone().lock_owned() => attempt,
+            attempt = self.attempt.clone().lock_owned() => attempt,
         };
         let (finished, result) = oneshot::channel();
         let mut control = TransportControl {

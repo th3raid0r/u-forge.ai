@@ -282,9 +282,10 @@ impl LemonadeServerCatalog {
 
     pub async fn discover_with_connection(connection: Arc<LemonadeConnection>) -> Result<Self> {
         let total_start = std::time::Instant::now();
-        connection
-            .discovery
-            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        connection.discovery.store(
+            LemonadeConnection::next_binding_epoch(),
+            std::sync::atomic::Ordering::Release,
+        );
         let ownership = connection.ownership();
         let client = LemonadeHttpClient::from_connection(connection);
         let base = client.base_url.clone();

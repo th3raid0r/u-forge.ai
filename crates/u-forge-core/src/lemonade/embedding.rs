@@ -413,6 +413,14 @@ impl LemonadeProvider {
         const UNAVAILABLE: InferenceError = InferenceError::CapabilityUnavailable {
             capability: "independent resident embedding companion",
         };
+        if selected.recipe == "llamacpp"
+            && !matches!(
+                selected.backend.as_deref(),
+                Some("cpu" | "cuda" | "rocm" | "metal" | "vulkan")
+            )
+        {
+            return Err(UNAVAILABLE);
+        }
         let mut options = selected.load_opts.clone();
         options.llamacpp_backend.clone_from(&selected.backend);
         let mut profile = RetrievalProfile::selected(selected, options);

@@ -154,6 +154,82 @@ async fn build(
 }
 
 #[tokio::test]
+async fn warm_chat_uses_its_claim_until_completion_and_rejects_a_rediscovered_lease() {
+    use crate::lemonade::{
+        ChatMessage, ChatRequest, LemonadeChatProvider, LemonadeRuntime, LemonadeRuntimeProfile,
+        LemonadeServerCatalog,
+    };
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    let service = Service::new().await;
+    let connection = Arc::new(
+        (*service.connection())
+            .clone()
+            .with_placement_probe(Arc::new(Probe)),
+    );
+    let mut rows = Vec::new();
+    let cpu = build(
+        &service,
+        connection.clone(),
+        &candidate("user.gemma-cpu", Some("cpu")),
+        &mut rows,
+        None,
+    )
+    .await;
+    let name = "user.gemma-chat";
+    let profile = LemonadeRuntimeProfile::new(name, false, Default::default())
+        .with_checkpoint("org/Gemma:Q4")
+        .with_backend_profile("llamacpp", Some("cuda".into()), Some("gpu".into()));
+    rows.push(json!({"model_name":"gemma-chat","recipe":"llamacpp","checkpoint":"org/Gemma:Q4","type":"llm",
+        "backend_url":"http://localhost/chat","device":"gpu","recipe_options":{"llamacpp_backend":"cuda"}}));
+    let mut live = health(&rows);
+    live["max_models"]["llm"] = json!(1);
+    {
+        let mut metadata = service.1.lock();
+        metadata.insert("/v1/health".into(), live);
+        metadata.insert(
+            "/v1/models/user.gemma-chat".into(),
+            model_fixture::row("gemma-chat", "llamacpp", "chat", "org/Gemma:Q4"),
+        );
+        metadata.insert("/v1/models?show_all=true".into(), json!({"data":[]}));
+        metadata.insert("/v1/system-info".into(), json!({}));
+    }
+    let runtime = Arc::new(LemonadeRuntime::from_connection(connection.clone()));
+    let provider = LemonadeChatProvider::from_connection(connection.clone(), name);
+    let acquire = async || {
+        tokio::select! {
+            result = runtime.acquire(&profile) => result.unwrap(),
+            _ = service.next("POST /v1/load") => panic!("warm acquisition attempted a reload"),
+        }
+    };
+    let prompt = || ChatRequest::new(vec![ChatMessage::user("fixture")]);
+    let lease = acquire().await;
+    let (result, ()) = tokio::join!(provider.complete_with_lease(prompt(), lease), async {
+        let chat = service.next("POST /v1/chat/completions").await;
+        assert_eq!(chat.body["model"], name);
+        assert!(chat.body.get("llamacpp_backend").is_none());
+        let (embedded, ()) = tokio::join!(cpu.embed("fixture"), async {
+            service
+                .next("POST /v1/embeddings")
+                .await
+                .vector_values(&cpu.model, vec![1.; 768])
+                .await;
+        });
+        embedded.unwrap();
+        chat.reply(json!({"id":"1","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]})).await;
+    });
+    result.unwrap();
+    let lease = acquire().await;
+    tokio::select! {
+        result = LemonadeServerCatalog::discover_with_connection(connection) => {result.unwrap();},
+        _ = service.next("POST /v1/load") => panic!("discovery loaded a model"),
+    }
+    tokio::select! {
+        result = provider.complete_with_lease(prompt(),lease) => assert!(result.unwrap_err().to_string().contains("unchanged resident")),
+        _ = service.next("POST /v1/chat/completions") => panic!("stale lease reached inference"),
+    }
+}
+
+#[tokio::test]
 async fn two_warm_registrations_reach_the_wire_without_a_handoff_load() {
     let _guard = SHARED_OWNER_TEST.lock().await;
     for other in [
