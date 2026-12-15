@@ -350,8 +350,10 @@ impl ChatProfiles {
                     && class == RouteClass::Cpu
                     && report.backend_state != BackendState::Installed
                     && ready_gpu
-                    // Portable choices materialize CPU directly, including
-                    // when Saver excludes an otherwise ready GPU.
+                    // Only legacy picker selections depend on its GPU
+                    // substitution. Auto and portable choices materialize
+                    // CPU directly; a fitting GPU may be forbidden in Saver.
+                    && !config.chat.unpinned_auto()
                     && intent.model.is_none()
                     && !intent.lineup.contains(&logical)
                 {

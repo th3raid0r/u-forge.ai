@@ -3,6 +3,7 @@
 use super::*;
 use crate::lemonade::{
     ChatMessage, ChatRequest, LemonadeConnection, ProviderFactory, model_fixture,
+    serving_admission::SHARED_OWNER_TEST,
 };
 use serde_json::Value;
 use std::sync::Arc;
@@ -142,6 +143,7 @@ async fn exercise(
 
 #[tokio::test]
 async fn saved_choice_reprojects_without_freezing_auto_or_a_backend() {
+    let _guard = SHARED_OWNER_TEST.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("u-forge.toml");
     let app = AppConfig::load(&path).unwrap();
@@ -171,6 +173,7 @@ async fn saved_choice_reprojects_without_freezing_auto_or_a_backend() {
 
 #[tokio::test]
 async fn preview_matches_exact_activation_and_completion() {
+    let _guard = SHARED_OWNER_TEST.lock().await;
     tokio::time::timeout(Duration::from_secs(15), async {
         let mut cfg = config();
         let nvidia = machine(false, false, Some(12.));
@@ -189,6 +192,9 @@ async fn preview_matches_exact_activation_and_completion() {
         exercise(&update, &cfg, Some(&qwen), QWEN, "cpu", false).await;
         cfg.chat.routing_preference = Some(PowerSaver);
         exercise(&update, &cfg, Some(&gemma), GEMMA, "cpu", false).await;
+        update.models.retain(|m| m.id == GEMMA);
+        assert!(cfg.chat.unpinned_auto() && cfg.logical_lineup.is_empty());
+        exercise(&update, &cfg, None, GEMMA, "cpu", false).await;
         cfg.chat.routing_preference = Some(Performance);
         let amd = machine(true, true, None);
         exercise(&amd, &cfg, None, GUFO, "rocm", false).await;
