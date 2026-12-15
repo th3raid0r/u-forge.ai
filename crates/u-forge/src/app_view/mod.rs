@@ -205,7 +205,7 @@ pub struct AppView {
     pending_sweep: Option<bool>,
     profile_pending: bool,
     // Snapshot at durable Save, before an in-flight turn can delay management.
-    profile_review: Option<LemonadeServerCatalog>,
+    profile_review: Option<Arc<lemonade::AcquisitionReview>>,
     cpu_launch: Option<cpu_routing::CpuLaunch>,
     cpu_chat: Option<Arc<u_forge_core::lemonade::cpu_chat::CpuChat>>,
     cpu_status: String,

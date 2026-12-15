@@ -12,6 +12,7 @@ mod repair;
 pub(super) use live::profile_changed;
 pub(super) use on_use::Routes;
 mod provisioning;
+pub(super) use provisioning::AcquisitionReview;
 use provisioning::{Demand, Inventory, SetupSession};
 use u_forge_core::{
     EmbeddingTarget,
@@ -1106,6 +1107,14 @@ impl AppView {
                     if view.retire_startup_for_save(cx) {
                         return None;
                     }
+                    // Seed once from startup policy. Reconnects and subsequent
+                    // discovery must never approve a rejected replacement.
+                    if view.profile_review.is_none() {
+                        view.profile_review = Some(Arc::new(AcquisitionReview::capture(
+                            &metadata.catalog,
+                            &effective_config,
+                        )));
+                    }
                     Some(view.demand(metadata.connection.clone()))
                 }) else {
                     return;
@@ -1204,7 +1213,7 @@ impl AppView {
 
     fn demand(&self, connection: Arc<LemonadeConnection>) -> Demand {
         Demand {
-            reviewed: Some(self.chat_catalog().cloned().unwrap_or_default()),
+            reviewed: Some(self.profile_review.clone().unwrap_or_default()),
             connection,
             events: self.state.management_events.clone(),
             lock: self.state.management_lock.clone(),

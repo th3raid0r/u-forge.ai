@@ -9,6 +9,7 @@ use u_forge_core::lemonade::{
 };
 
 mod configured;
+pub(in crate::app_view) use configured::AcquisitionReview;
 pub(super) use configured::{Demand, Inventory};
 
 pub(super) struct SetupSession {

@@ -14,9 +14,59 @@ pub(in crate::app_view::lemonade) struct Inventory {
     pub changed: bool,
 }
 
+// Freeze identity, not eligibility. Only the fresh discovery may establish
+// that a proposed route is still usable after a drain or another download.
+#[derive(Default)]
+pub(in crate::app_view) struct AcquisitionReview {
+    base_url: String,
+    chat: Option<(ChatProfile, SetupChatTarget)>,
+    retrieval: Vec<ReviewedLane>,
+}
+
+struct ReviewedLane {
+    lane: Option<EmbeddingTarget>,
+    selection: ExactSelection,
+    backend: String,
+    artifact: SetupChatTarget,
+}
+
+impl AcquisitionReview {
+    pub(in crate::app_view::lemonade) fn capture(
+        catalog: &LemonadeServerCatalog,
+        config: &AppConfig,
+    ) -> Self {
+        let chat = ChatProfiles::acquisition_target(catalog, config).and_then(|profile| {
+            let artifact = SetupChatTarget::capture(catalog, &profile.model).ok()?;
+            Some((profile, artifact))
+        });
+        let retrieval = [
+            Some(EmbeddingTarget::Standard),
+            Some(EmbeddingTarget::HighQuality),
+            None,
+        ]
+        .into_iter()
+        .filter_map(|lane| {
+            let (selection, backend) = configured_registration(catalog, config, lane)?;
+            let artifact = SetupChatTarget::capture(catalog, &selection.model).ok()?;
+            Some(ReviewedLane {
+                lane,
+                selection,
+                backend: backend.backend,
+                artifact,
+            })
+        })
+        .collect();
+        Self {
+            base_url: catalog.base_url.clone(),
+            chat,
+            retrieval,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(in crate::app_view::lemonade) struct Demand {
-    pub reviewed: Option<LemonadeServerCatalog>,
+    pub reviewed: Option<Arc<AcquisitionReview>>,
     pub connection: Arc<LemonadeConnection>,
     pub events: tokio::sync::broadcast::Sender<ManagementProgressEvent>,
     pub lock: Arc<tokio::sync::Mutex<()>>,
@@ -44,7 +94,9 @@ impl Demand {
         let mut session =
             SetupSession::start(self.connection, self.events, self.lock, false).await?;
         session.cancellation = Some(self.cancellation);
-        let reviewed = self.reviewed.unwrap_or_else(|| session.catalog.clone());
+        let reviewed = self
+            .reviewed
+            .unwrap_or_else(|| Arc::new(AcquisitionReview::capture(&session.catalog, config)));
         let mut changed = false;
         let mut issues = Vec::new();
         let roles = SetupRoles::from_config(config, LemonadeOwnership::Embedded);
@@ -151,7 +203,7 @@ impl SetupSession {
     async fn configured_chat(
         &mut self,
         config: &AppConfig,
-        reviewed: &LemonadeServerCatalog,
+        reviewed: &AcquisitionReview,
     ) -> Result<bool> {
         // Ready only still predicts a serving choice. Never enter the
         // management path for it, even if inventory changes during a job.
@@ -178,9 +230,10 @@ impl SetupSession {
         {
             ensure!(
                 reviewed.base_url == self.catalog.base_url
-                    && ChatProfiles::acquisition_target(reviewed, config).as_ref()
-                        == Some(&profile)
-                    && SetupChatTarget::capture(reviewed, &target.id)? == target,
+                    && reviewed
+                        .chat
+                        .as_ref()
+                        .is_some_and(|(route, artifact)| route == &profile && artifact == &target),
                 "Chat download or engine changed. Review Backend Settings before acquisition."
             );
         }
@@ -220,7 +273,7 @@ impl SetupSession {
         config: &AppConfig,
         lane: Option<EmbeddingTarget>,
         selection: &ExactSelection,
-        reviewed: &LemonadeServerCatalog,
+        reviewed: &AcquisitionReview,
     ) -> Result<bool> {
         let (_, backend) =
             configured_registration(&self.catalog, config, lane).ok_or_else(|| {
@@ -237,11 +290,11 @@ impl SetupSession {
         if !expected.downloaded || backend.needs_install() {
             ensure!(
                 reviewed.base_url == self.catalog.base_url
-                    && configured_registration(reviewed, config, lane).is_some_and(
-                        |(choice, old)| &choice == selection && old.backend == backend.backend
-                    )
-                    && SetupChatTarget::capture(reviewed, id)?
-                        == SetupChatTarget::capture(&self.catalog, id)?,
+                    && reviewed.retrieval.iter().any(|old| old.lane == lane
+                        && &old.selection == selection
+                        && old.backend == backend.backend
+                        && SetupChatTarget::capture(&self.catalog, id)
+                            .is_ok_and(|artifact| artifact == old.artifact)),
                 "Selected retrieval artifact or backend changed. Recheck inventory."
             );
         }
