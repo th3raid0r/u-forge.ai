@@ -1,6 +1,7 @@
 //! One selector for both ready and provisionable targets. A cache action has
 //! its own hitbox and event path, and never constructs a selection.
 use super::*;
+use gpui::component::scroll::{Scrollbar, ScrollbarMode};
 mod portable;
 use crate::setup_panel::CacheTarget;
 use u_forge_core::{
@@ -62,7 +63,7 @@ impl Inventory {
             .flex()
             .flex_col()
             .gap(px(theme.metrics.space_1))
-            .pr(px(theme.metrics.space_2))
+            .pr(Scrollbar::width())
             .max_h(theme.metrics.control_height * 6.)
             // GPUI's built-in wheel listener also scrolls every ancestor.
             // Keep its layout and clipping but consume only deltas we can use.
@@ -125,35 +126,6 @@ impl Inventory {
                             })),
                     ),
             )
-    }
-
-    // Read the layout from this frame, including changes due to filtering.
-    fn indicator(&self, theme: &UiTheme) -> impl IntoElement + use<> {
-        let handle = self.scroll.clone();
-        let color = theme.colors.text_muted;
-        let track = theme.colors.border_subtle;
-        gpui::canvas(
-            |_, _, _| (),
-            move |bounds, _, window, _| {
-                let max = handle.max_offset().y;
-                if max > px(0.) {
-                    let height = bounds.size.height;
-                    let thumb = (height * (height / (height + max)))
-                        .max(bounds.size.width * 2.)
-                        .min(height);
-                    let mut bar = bounds;
-                    bar.origin.y += (height - thumb) * (-handle.offset().y / max);
-                    bar.size.height = thumb;
-                    window.paint_quad(gpui::fill(bounds, track));
-                    window.paint_quad(gpui::fill(bar, color));
-                }
-            },
-        )
-        .absolute()
-        .right_0()
-        .top_0()
-        .h_full()
-        .w(px(theme.metrics.space_1))
     }
 }
 
@@ -518,6 +490,9 @@ impl SettingsView {
             .find(|i| i.role == role)
             .expect("one inventory per capability");
         let mut list = inventory.list(&id, theme, cx);
+        let scrollbar = Scrollbar::vertical(&inventory.scroll)
+            .id(format!("{id}-scrollbar"))
+            .mode(ScrollbarMode::Always);
         section = section.child(inventory.controls(&id, cx));
         let query = inventory.filter.read(cx).value(cx).to_lowercase();
         let matches = |label: &str, recipe: &str, backend: &str| {
@@ -695,13 +670,7 @@ impl SettingsView {
             );
         }
         section
-            .child(
-                div()
-                    .relative()
-                    .flex_none()
-                    .child(list)
-                    .child(inventory.indicator(theme)),
-            )
+            .child(div().relative().flex_none().child(list).child(scrollbar))
             .into_any_element()
     }
 }
