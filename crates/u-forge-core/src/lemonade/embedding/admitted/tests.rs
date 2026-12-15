@@ -290,15 +290,19 @@ async fn http_body_drains_across_standard_hq_and_replacement_queue() {
         pending_cancel.await,
         Err(InferenceError::Cancelled)
     ));
-    assert!(
-        futures::poll!(hq_bulk.as_mut()).is_pending(),
-        "one input is still bulk, not a user stage"
-    );
-    drop(old);
-    hq.no_dispatch().await;
-    upstream.write_all(body.as_bytes()).await.unwrap();
-    upstream.shutdown().await.unwrap();
-    let after = hq.embedding("hq", &["one-item bulk".into()]).await;
+    // The first poll can stop at process-wide bulk demand, before submission.
+    // Keep driving the producer while checking the drain and awaiting its request.
+    let after = tokio::select! {
+        biased;
+        result = &mut hq_bulk => panic!("one input is still bulk, not a user stage: {result:?}"),
+        socket = async {
+            drop(old);
+            hq.no_dispatch().await;
+            upstream.write_all(body.as_bytes()).await.unwrap();
+            upstream.shutdown().await.unwrap();
+            hq.embedding("hq", &["one-item bulk".into()]).await
+        } => socket,
+    };
     respond(after, vectors("hq", &[(0, 42.0)])).await;
     assert_eq!(
         timeout(DEADLINE, hq_bulk).await.unwrap().unwrap(),
