@@ -406,10 +406,12 @@ impl SettingsView {
         .into_iter()
         .map(|(id, mode)| {
             div().debug_selector(move || id.into()).child(
-                gpui::component::radio::Radio::new(id)
+                // A selected button can still be activated to migrate a flat
+                // configuration explicitly. A checked radio suppresses that click.
+                Button::new(id)
                     .label(mode.label())
-                    .checked(chat.routing_preference == Some(mode))
-                    .on_change(cx.listener(move |view, _, _, cx| {
+                    .selected(chat.mode() == mode)
+                    .on_click(cx.listener(move |view, _, _, cx| {
                         if view.draft.chat.routing_preference != Some(mode) {
                             view.switch_profile(mode, cx);
                         }
@@ -460,7 +462,16 @@ impl SettingsView {
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .children(policy_buttons)
+                    .child(Label::new("Power profile").text_size(theme.typography.body))
+                    .children(policy_buttons),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child("GPU preference (if used)")
                     .children(
                         [
                             ("runtime-vendor", GpuRuntimePreference::Vendor),
