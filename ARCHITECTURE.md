@@ -194,9 +194,10 @@ into [portable model choices and exact candidates](docs/logical-catalog.md).
 Logical identity is not a wire alias, a route authorization or an embedding-space proof.
 
 The catalog also exposes a read-only [physical topology and eligibility view](docs/lemonade-topology.md).
-Its possible placements are evidence, not verified binding: the current adapter
-supplies only server-exclusive claims. Bulk embedding producers share one
-submission slot across lanes and queue generations. Separately, the
+Its inventory alone cannot verify binding. Stock connections remain exclusive;
+a trusted deployment probe can establish disjoint resident claims. Bulk producers
+share one window across lanes and queue generations, normally one batch and at
+most two with a verified compatible companion. Separately, the
 [fabric admission boundary](docs/fabric-admission.md) coordinates ordinary
 Lemonade generation, speech and retrieval across connections. The transport
 retains its claim through drain even if the caller has already cancelled.
@@ -315,8 +316,9 @@ through its Prometheus/OTLP surfaces.
 
 **Embedding route ownership.** A list of concrete Lemonade candidates is not
 independent capacity. Device selection happens at recipe load. After checking
-cohort identity, the first eligible service handles singles and batches directly;
-its one registered route is not a background worker. The staged Linux adapter
+cohort identity, the first eligible service handles singles and the first batch
+directly. Standard startup can also supply a cold companion for a second bulk
+batch. Neither route is a background worker. The staged Linux adapter
 instead uses one worker for ad-hoc and bulk requests and its admitted provider
 for search and publication checks. Only opaque providers need a multi-worker
 queue. The [matched CPU baseline](https://github.com/th3raid0r/u-forge.ai/issues/112)
@@ -755,7 +757,7 @@ all its batches succeed, and HQ still requires a complete standard lane.
 `AppView::run_embedding_plan(plan, cx)` owns status formatting, the GPUI task,
 one parent cancellation token, and stale-presentation guards. Superseded work
 is cancelled through the token and observed through termination; child
-embedding jobs and publication share that token. Desktop and agent per-node lists are semantic
+embedding jobs inherit that token and publication checks it at commit. Desktop and agent per-node lists are semantic
 priority hints from the projector, never the source of dirty documents.
 Deferred tool work runs after chat releases admission. A missing-vector
 sweep can recover after restart without those hints. Inference

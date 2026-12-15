@@ -17,9 +17,19 @@ Routing admission is separate from model residency and the chat profile lock.
 `InferenceQueue::embed_many`, standard and HQ sweeps, and edit/rechunk all
 use `embed_bulk_with_cancellation`. Persistent lanes first check the verified
 embedding space (#110); a matching dimension, worker name or recipe is not proof.
-Lemonade has no proven independent compatible pools. All bulk producers share
-one process-local submission slot across lanes, endpoints and queue rebuilds.
-Other adapters without topology evidence use the same conservative bound.
+All bulk producers share one process-local window across lanes, endpoints and
+queue rebuilds. A window admits **one batch** unless the ordinary queue has
+two [verified disjoint bindings](lemonade-topology.md#binding-an-operator-deployment-277)
+for the same space and another batch to send. No worker count, recipe name
+or slot count grants concurrency. Stock connections have no placement probe.
+
+A pair shares demand through both local retirements, including retry backoff.
+The producer joins in input order and rechecks residency before the next
+window. Failure cancels the sibling without cancelling an enclosing operation.
+Parent cancellation propagates through the dispatch gate even when the
+producer isn't polling. Drain lets admitted jobs finish but fences the next
+window and SQLite commit. The serving owner retains any outstanding wire
+claim independently of job completion.
 Interactive single embeddings and other capabilities keep their existing paths.
 
 A producer takes demand before constructing the next request from its text

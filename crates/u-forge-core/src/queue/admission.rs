@@ -80,6 +80,8 @@ pub(crate) enum EmbeddingOrigin {
     AdHoc,
     Search(SearchPolicy),
     Bulk,
+    /// Optional capacity must not stall an otherwise runnable primary.
+    BulkCompanion,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -599,11 +601,20 @@ impl FabricAdmission {
         let work = match origin {
             EmbeddingOrigin::AdHoc => Work::Exclusive,
             EmbeddingOrigin::Search(policy) => Work::Search(policy.wait),
-            EmbeddingOrigin::Bulk => Work::BulkEmbedding,
+            EmbeddingOrigin::Bulk | EmbeddingOrigin::BulkCompanion => Work::BulkEmbedding,
         };
-        self.acquire(Claims::Lemonade(claim), work, cancellation, None)
-            .await
-            .map(ExclusiveAttempt)
+        let grant = self.acquire(Claims::Lemonade(claim), work, cancellation, None);
+        if origin == EmbeddingOrigin::BulkCompanion {
+            // Try the same ordered bulk grant once. Dropping a waiting
+            // acquire unregisters its ticket; no search/burst privileges.
+            use futures::FutureExt;
+            grant
+                .now_or_never()
+                .unwrap_or(Err(InferenceError::FabricBusy))
+        } else {
+            grant.await
+        }
+        .map(ExclusiveAttempt)
     }
 
     pub(crate) async fn admit_search_stage(

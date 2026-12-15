@@ -442,27 +442,31 @@ impl LemonadeProvider {
         let connection = self.client.connection().clone();
         connection
             .serving_admission()
-            .run_embedding_sequence(EmbeddingOrigin::Bulk, cancellation, move |session| {
-                Box::pin(async move {
-                    let first = session
-                        .prepare(async { Ok(primary.resident_claim().await) })
-                        .await?;
-                    let FabricClaim::Resident(binding) = &first else {
-                        return Err(UNAVAILABLE);
-                    };
-                    profile.companion_of = Some(binding.registration().into());
-                    let companion =
-                        Self::probe(session, connection, model, Some(profile), None).await?;
-                    session.prepare(binding.verify(&primary.client)).await?;
-                    let second = session
-                        .prepare(async { Ok(companion.resident_claim().await) })
-                        .await?;
-                    if first.conflicts_with(&second) {
-                        return Err(UNAVAILABLE);
-                    }
-                    Ok(companion)
-                })
-            })
+            .run_embedding_sequence(
+                EmbeddingOrigin::BulkCompanion,
+                cancellation,
+                move |session| {
+                    Box::pin(async move {
+                        let first = session
+                            .prepare(async { Ok(primary.resident_claim().await) })
+                            .await?;
+                        let FabricClaim::Resident(binding) = &first else {
+                            return Err(UNAVAILABLE);
+                        };
+                        profile.companion_of = Some(binding.registration().into());
+                        let companion =
+                            Self::probe(session, connection, model, Some(profile), None).await?;
+                        session.prepare(binding.verify(&primary.client)).await?;
+                        let second = session
+                            .prepare(async { Ok(companion.resident_claim().await) })
+                            .await?;
+                        if first.conflicts_with(&second) {
+                            return Err(UNAVAILABLE);
+                        }
+                        Ok(companion)
+                    })
+                },
+            )
             .await
     }
 

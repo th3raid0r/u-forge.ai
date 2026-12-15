@@ -80,8 +80,8 @@ wrappers) share a FIFO within the eligible cohort. Service jobs never enter
 that FIFO. The staged native adapter has its own singleton worker for bulk
 and ad-hoc work, not a second route for ordinary service jobs.
 
-There is one outstanding bulk submission, one ad-hoc submission and one
-foreground stage across ordinary queues. Excess foreground/ad-hoc work gets
+Ordinary queues share one [bulk window](fabric-admission.md#bulk-producer-demand-112),
+one ad-hoc submission and one foreground stage. Excess foreground/ad-hoc work gets
 `FabricBusy`, not an unbounded queue. Ordinary query inputs stop at 64 KiB;
 reranking accepts at most 128 documents totalling 2 MiB. These are safety
 ceilings, not throughput targets.

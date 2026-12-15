@@ -96,7 +96,7 @@ impl Route<LemonadeProvider> {
     /// windows; the owner still revalidates every physical attempt.
     pub(super) async fn companion(
         &self,
-        candidate: Option<&crate::lemonade::SelectedModel>,
+        candidate: &mut Option<&crate::lemonade::SelectedModel>,
         cached: &mut Option<Self>,
         cancellation: &super::CancellationToken,
     ) -> Option<Self> {
@@ -107,7 +107,7 @@ impl Route<LemonadeProvider> {
             );
             return (!first.conflicts_with(&second)).then(|| route.clone());
         }
-        let selected = candidate?;
+        let selected = candidate.take()?;
         match self
             .provider
             .activate_companion(selected, cancellation)
@@ -119,6 +119,10 @@ impl Route<LemonadeProvider> {
                     provider: Arc::new(provider),
                 });
                 cached.clone()
+            }
+            Err(InferenceError::FabricBusy) => {
+                *candidate = Some(selected);
+                None
             }
             Err(error) => {
                 tracing::debug!(%error, "No independent embedding companion; staying serial");
@@ -149,7 +153,9 @@ impl Route<LemonadeProvider> {
                     }
                     EmbeddingOrigin::Search(_) => &ADMITTED_SEARCH_DEMAND,
                     EmbeddingOrigin::AdHoc => &AD_HOC_DEMAND,
-                    EmbeddingOrigin::Bulk => unreachable!("bulk tails are batch jobs"),
+                    EmbeddingOrigin::Bulk | EmbeddingOrigin::BulkCompanion => {
+                        unreachable!("bulk tails are batch jobs")
+                    }
                 };
                 let Ok(permit) = demand.try_acquire() else {
                     return unavailable(context, response, "embedding", InferenceError::FabricBusy);

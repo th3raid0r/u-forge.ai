@@ -327,7 +327,7 @@ impl InferenceQueue {
                 tokio::select! {
                     biased;
                     _ = cancellation.cancelled() => return Err(cancellation.error()),
-                    route = route.companion(candidate.take(), &mut cached, &cancellation) => route,
+                    route = route.companion(&mut candidate, &mut cached, &cancellation) => route,
                 }
             } else {
                 None

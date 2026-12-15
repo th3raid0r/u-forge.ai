@@ -41,6 +41,10 @@ async fn queue(
     let mut live = health(&rows);
     live["max_models"]["embedding"] = json!(slots);
     service.1.lock().insert("/v1/health".into(), live);
+    with_companion(primary, other)
+}
+
+fn with_companion(primary: crate::LemonadeProvider, other: &SelectedModel) -> InferenceQueue {
     InferenceQueueBuilder::new()
         .with_provider(BuiltProvider {
             name: CPU.into(),
@@ -50,6 +54,18 @@ async fn queue(
         })
         .with_standard_companion(Some(other.clone()))
         .build()
+}
+
+pub(super) async fn cpu_during_stream(service: &Service, primary: crate::LemonadeProvider) {
+    let queue = with_companion(primary, &candidate(GPU, Some("vulkan")));
+    let mut bulk = Box::pin(queue.embed_many((0..33).map(|i| format!("chunk {i}")).collect()));
+    for count in [32, 1] {
+        let request = drive_bulk_until(&mut bulk, service.next(POST)).await;
+        assert_eq!(request.body["model"], CPU);
+        assert_eq!(request.body["input"].as_array().unwrap().len(), count);
+        answer(request).await;
+    }
+    assert_eq!(bulk.await.unwrap(), (0..33).map(vector).collect::<Vec<_>>());
 }
 
 fn vector(id: usize) -> Vec<f32> {
