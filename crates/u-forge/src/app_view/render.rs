@@ -204,144 +204,158 @@ impl Render for AppView {
             .flex()
             .flex_col()
             .size_full()
-            .bg(theme.colors.app_surface)
-            // Handle actions dispatched from native menu or keybindings.
-            .when(
-                crate::actions::descriptor(ActionId::SaveActiveItem).is_enabled(&action_context),
-                |root| {
-                    root.on_action(cx.listener(|this, _: &SaveActiveItem, _window, cx| {
-                        this.do_save_active(cx);
-                        cx.notify();
-                    }))
-                },
-            )
-            .when(
-                crate::actions::descriptor(ActionId::SaveAllItems).is_enabled(&action_context),
-                |root| {
-                    root.on_action(cx.listener(|this, _: &SaveAllItems, _window, cx| {
-                        this.do_save_all(cx);
-                        cx.notify();
-                    }))
-                },
-            )
-            .on_action(cx.listener(|this, _: &OpenLemonadeSetup, window, cx| {
-                this.world_setup = None;
-                this._world_setup_subs.clear();
-                this.open_backend_settings(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
-                this.open_settings(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ToggleFocusedPanelZoom, window, cx| {
-                this.toggle_focused_panel_zoom(window, cx);
-                this.refresh_native_menus(cx);
-            }))
-            .on_action(cx.listener(|this, _: &FocusNextRegion, window, cx| {
-                this.cycle_workspace_focus(false, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &FocusPreviousRegion, window, cx| {
-                this.cycle_workspace_focus(true, window, cx);
-            }))
-            .when(
-                crate::actions::descriptor(ActionId::DetailsNextTab).is_enabled(&action_context),
-                |root| {
-                    root.on_action(cx.listener(|this, _: &DetailsNextTab, _window, cx| {
-                        this.node_editor
-                            .update(cx, |editor, cx| editor.activate_relative_tab(false, cx));
-                    }))
-                },
-            )
-            .when(
-                crate::actions::descriptor(ActionId::DetailsPreviousTab)
-                    .is_enabled(&action_context),
-                |root| {
-                    root.on_action(cx.listener(|this, _: &DetailsPreviousTab, _window, cx| {
-                        this.node_editor
-                            .update(cx, |editor, cx| editor.activate_relative_tab(true, cx));
-                    }))
-                },
-            )
-            .when(
-                crate::actions::descriptor(ActionId::DetailsCloseTab).is_enabled(&action_context),
-                |root| {
-                    root.on_action(cx.listener(|this, _: &DetailsCloseTab, window, cx| {
-                        this.request_close_active_editor_tab(window, cx);
-                    }))
-                },
-            )
-            .when(
-                crate::actions::descriptor(ActionId::FitGraph).is_enabled(&action_context),
-                |root| {
-                    root.on_action(cx.listener(|this, _: &FitGraph, _window, cx| {
-                        this.graph_canvas
-                            .update(cx, |canvas, cx| canvas.fit_graph(cx));
-                    }))
-                },
-            )
-            .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
-                this.toggle_dock_panel(PanelId::World, window, cx);
-                this.refresh_native_menus(cx);
-            }))
-            .on_action(cx.listener(|this, _: &ToggleSearchPanel, window, cx| {
-                this.toggle_dock_panel(PanelId::Search, window, cx);
-                this.refresh_native_menus(cx);
-            }))
-            .on_action(cx.listener(|this, _: &ToggleRightPanel, window, cx| {
-                this.toggle_dock_panel(PanelId::Assistant, window, cx);
-                this.refresh_native_menus(cx);
-            }))
-            .on_action(cx.listener(|this, _: &ToggleDetailsPanel, window, cx| {
-                this.toggle_dock_panel(PanelId::Details, window, cx);
-                this.refresh_native_menus(cx);
-            }))
-            .when(
-                crate::actions::descriptor(ActionId::ClearData).is_enabled(&action_context),
-                |root| {
-                    root.on_action(cx.listener(|this, _: &ClearData, window, cx| {
-                        this.request_clear_data(window, cx);
-                    }))
-                },
-            )
-            .when(
-                crate::actions::descriptor(ActionId::ClearSchema).is_enabled(&action_context),
-                |root| {
-                    root.on_action(cx.listener(|this, _: &ClearSchema, window, cx| {
-                        this.request_clear_schema(window, cx);
-                    }))
-                },
-            )
-            .when(
-                crate::actions::descriptor(ActionId::ImportData).is_enabled(&action_context),
-                |root| {
-                    root.on_action(cx.listener(|this, _: &ImportData, window, cx| {
-                        this.do_import_data_picker(window, cx);
-                    }))
-                },
-            )
-            .on_action(cx.listener(|this, _: &ImportSchema, window, cx| {
-                this.do_import_schema_picker(window, cx);
-            }))
-            .when(
-                crate::actions::descriptor(ActionId::ExportData).is_enabled(&action_context),
-                |root| {
-                    root.on_action(cx.listener(|this, _: &ExportData, window, cx| {
-                        this.do_export_data_picker(window, cx);
-                    }))
-                },
-            )
-            .when(
-                crate::actions::descriptor(ActionId::TogglePerfOverlay).is_enabled(&action_context),
-                |root| {
-                    root.on_action(cx.listener(|this, _: &TogglePerfOverlay, _window, cx| {
-                        this.perf_enabled = !this.perf_enabled;
-                        if !this.perf_enabled {
-                            this.frame_times_us.clear();
-                        }
-                        this.refresh_native_menus(cx);
-                        cx.notify();
-                    }))
-                },
-            )
+            .bg(theme.colors.app_surface);
+        // Base contains Tab, but workspace shortcuts (including F6) can
+        // otherwise move focus out from under an open dialog.
+        let app_root = if self.path_picker.is_some()
+            || self.confirmation.is_some()
+            || self.world_setup.is_some()
+        {
+            app_root
+        } else {
+            app_root
+                .when(
+                    crate::actions::descriptor(ActionId::SaveActiveItem)
+                        .is_enabled(&action_context),
+                    |root| {
+                        root.on_action(cx.listener(|this, _: &SaveActiveItem, _window, cx| {
+                            this.do_save_active(cx);
+                            cx.notify();
+                        }))
+                    },
+                )
+                .when(
+                    crate::actions::descriptor(ActionId::SaveAllItems).is_enabled(&action_context),
+                    |root| {
+                        root.on_action(cx.listener(|this, _: &SaveAllItems, _window, cx| {
+                            this.do_save_all(cx);
+                            cx.notify();
+                        }))
+                    },
+                )
+                .on_action(cx.listener(|this, _: &OpenLemonadeSetup, window, cx| {
+                    this.world_setup = None;
+                    this._world_setup_subs.clear();
+                    this.open_backend_settings(window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                    this.open_settings(window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &ToggleFocusedPanelZoom, window, cx| {
+                    this.toggle_focused_panel_zoom(window, cx);
+                    this.refresh_native_menus(cx);
+                }))
+                .on_action(cx.listener(|this, _: &FocusNextRegion, window, cx| {
+                    this.cycle_workspace_focus(false, window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &FocusPreviousRegion, window, cx| {
+                    this.cycle_workspace_focus(true, window, cx);
+                }))
+                .when(
+                    crate::actions::descriptor(ActionId::DetailsNextTab)
+                        .is_enabled(&action_context),
+                    |root| {
+                        root.on_action(cx.listener(|this, _: &DetailsNextTab, _window, cx| {
+                            this.node_editor
+                                .update(cx, |editor, cx| editor.activate_relative_tab(false, cx));
+                        }))
+                    },
+                )
+                .when(
+                    crate::actions::descriptor(ActionId::DetailsPreviousTab)
+                        .is_enabled(&action_context),
+                    |root| {
+                        root.on_action(cx.listener(|this, _: &DetailsPreviousTab, _window, cx| {
+                            this.node_editor
+                                .update(cx, |editor, cx| editor.activate_relative_tab(true, cx));
+                        }))
+                    },
+                )
+                .when(
+                    crate::actions::descriptor(ActionId::DetailsCloseTab)
+                        .is_enabled(&action_context),
+                    |root| {
+                        root.on_action(cx.listener(|this, _: &DetailsCloseTab, window, cx| {
+                            this.request_close_active_editor_tab(window, cx);
+                        }))
+                    },
+                )
+                .when(
+                    crate::actions::descriptor(ActionId::FitGraph).is_enabled(&action_context),
+                    |root| {
+                        root.on_action(cx.listener(|this, _: &FitGraph, _window, cx| {
+                            this.graph_canvas
+                                .update(cx, |canvas, cx| canvas.fit_graph(cx));
+                        }))
+                    },
+                )
+                .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
+                    this.toggle_dock_panel(PanelId::World, window, cx);
+                    this.refresh_native_menus(cx);
+                }))
+                .on_action(cx.listener(|this, _: &ToggleSearchPanel, window, cx| {
+                    this.toggle_dock_panel(PanelId::Search, window, cx);
+                    this.refresh_native_menus(cx);
+                }))
+                .on_action(cx.listener(|this, _: &ToggleRightPanel, window, cx| {
+                    this.toggle_dock_panel(PanelId::Assistant, window, cx);
+                    this.refresh_native_menus(cx);
+                }))
+                .on_action(cx.listener(|this, _: &ToggleDetailsPanel, window, cx| {
+                    this.toggle_dock_panel(PanelId::Details, window, cx);
+                    this.refresh_native_menus(cx);
+                }))
+                .when(
+                    crate::actions::descriptor(ActionId::ClearData).is_enabled(&action_context),
+                    |root| {
+                        root.on_action(cx.listener(|this, _: &ClearData, window, cx| {
+                            this.request_clear_data(window, cx);
+                        }))
+                    },
+                )
+                .when(
+                    crate::actions::descriptor(ActionId::ClearSchema).is_enabled(&action_context),
+                    |root| {
+                        root.on_action(cx.listener(|this, _: &ClearSchema, window, cx| {
+                            this.request_clear_schema(window, cx);
+                        }))
+                    },
+                )
+                .when(
+                    crate::actions::descriptor(ActionId::ImportData).is_enabled(&action_context),
+                    |root| {
+                        root.on_action(cx.listener(|this, _: &ImportData, window, cx| {
+                            this.do_import_data_picker(window, cx);
+                        }))
+                    },
+                )
+                .on_action(cx.listener(|this, _: &ImportSchema, window, cx| {
+                    this.do_import_schema_picker(window, cx);
+                }))
+                .when(
+                    crate::actions::descriptor(ActionId::ExportData).is_enabled(&action_context),
+                    |root| {
+                        root.on_action(cx.listener(|this, _: &ExportData, window, cx| {
+                            this.do_export_data_picker(window, cx);
+                        }))
+                    },
+                )
+                .when(
+                    crate::actions::descriptor(ActionId::TogglePerfOverlay)
+                        .is_enabled(&action_context),
+                    |root| {
+                        root.on_action(cx.listener(|this, _: &TogglePerfOverlay, _window, cx| {
+                            this.perf_enabled = !this.perf_enabled;
+                            if !this.perf_enabled {
+                                this.frame_times_us.clear();
+                            }
+                            this.refresh_native_menus(cx);
+                            cx.notify();
+                        }))
+                    },
+                )
+        };
+        let app_root = app_root
             // ── Menu bar ──────────────────────────────────────────────────────
             .child(
                 div()
@@ -504,7 +518,8 @@ impl Render for AppView {
 
                 // World and Search remain mounted even while inactive or while
                 // the left dock is closed. Each cached inner view keeps stable
-                // bounds; zero-sized outer layers remove inactive hitboxes.
+                // bounds. Clipping alone still paints GPUI tab stops. Invisible
+                // skips paint without removing the view or changing layout.
                 let left_open_width = if sidebar_open && !any_zoomed {
                     sidebar_width
                 } else {
@@ -528,6 +543,10 @@ impl Render for AppView {
                             let active = sidebar_tab == PanelId::World;
                             div()
                                 .id("world-panel-mount")
+                                .when(
+                                    !active || (!left_zoomed && left_open_width == 0.),
+                                    |mount| mount.invisible(),
+                                )
                                 .absolute()
                                 .top_0()
                                 .left_0()
@@ -555,6 +574,10 @@ impl Render for AppView {
                             let active = sidebar_tab == PanelId::Search;
                             div()
                                 .id("search-panel-mount")
+                                .when(
+                                    !active || (!left_zoomed && left_open_width == 0.),
+                                    |mount| mount.invisible(),
+                                )
                                 .absolute()
                                 .top_0()
                                 .left_0()
@@ -638,7 +661,7 @@ impl Render for AppView {
                 workspace.style().flex_shrink = Some(1.0);
                 workspace.style().flex_basis = Some(relative(0.).into());
                 if assistant_zoomed || left_zoomed {
-                    workspace = workspace.w(px(0.0));
+                    workspace = workspace.w(px(0.0)).invisible();
                     workspace.style().flex_grow = Some(0.0);
                     workspace.style().flex_shrink = Some(0.0);
                 }
@@ -840,7 +863,7 @@ impl Render for AppView {
                                 )
                                 .when(
                                     active_canvas_view != WorldCanvasViewId::Connections,
-                                    |canvas| canvas.w(px(0.0)),
+                                    |canvas| canvas.w(px(0.0)).invisible(),
                                 )
                                 .h_full()
                                 .overflow_hidden()
@@ -865,7 +888,7 @@ impl Render for AppView {
                 graph_pane.style().flex_shrink = Some(1.0);
                 graph_pane.style().flex_basis = Some(relative(0.).into());
                 if details_zoomed {
-                    graph_pane = graph_pane.h(px(0.0));
+                    graph_pane = graph_pane.h(px(0.0)).invisible();
                     graph_pane.style().flex_grow = Some(0.0);
                     graph_pane.style().flex_shrink = Some(0.0);
                 }
@@ -879,6 +902,7 @@ impl Render for AppView {
                 };
                 let mut editor = div()
                     .id("details-dock-container")
+                    .when(!details_zoomed && !details_open, |dock| dock.invisible())
                     .relative()
                     .flex_none()
                     .w_full()
@@ -971,6 +995,9 @@ impl Render for AppView {
                 body = body.child({
                     let outer = div()
                         .id("right-panel-container")
+                        .when(!assistant_zoomed && right_open_w == 0., |dock| {
+                            dock.invisible()
+                        })
                         .relative()
                         .flex_none()
                         .h_full()

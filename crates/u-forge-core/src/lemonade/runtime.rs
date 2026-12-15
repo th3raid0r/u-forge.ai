@@ -122,6 +122,7 @@ impl LemonadeRuntimeProfile {
 
         if self.recipe != "llamacpp" && !self.recipe.is_empty() {
             options.llamacpp_backend = None;
+            options.llamacpp_device = None;
             options.llamacpp_args = None;
         } else if reload_reasoning {
             let existing = options.llamacpp_args.as_deref().unwrap_or_default();
@@ -267,7 +268,28 @@ impl LemonadeRuntime {
         // Never queue for profile ownership holding a fabric needed by the
         // current run. Carry the one grant into the provider, not a reacquire.
         let guard = self.gate.clone().lock_owned().await;
-        let session = ServiceSession::generation(&self.serving, cancellation).await?;
+        let mut serving = self.serving.clone();
+        if self.connection.placement.is_some()
+            && self
+                .active
+                .lock()
+                .expect("runtime state mutex poisoned")
+                .as_ref()
+                .is_none_or(|old| {
+                    old.health_id == profile.model_id || old.key.model_id == profile.model_id
+                })
+        {
+            let client = LemonadeHttpClient::from_connection(self.connection.clone());
+            let (key, _) = profile.loaded_key_and_options()?;
+            let claim = super::topology::FabricClaim::resident(
+                &client,
+                &key,
+                super::Capability::TextGeneration,
+            )
+            .await;
+            serving = serving.with_claim(claim);
+        }
+        let session = ServiceSession::generation(&serving, cancellation).await?;
         let (reload_performed, degraded_authority) =
             self.ensure_profile(profile, &session, cancellation).await?;
         Ok(LemonadeRuntimeLease {
@@ -287,6 +309,20 @@ impl LemonadeRuntime {
     ) -> Result<(bool, Option<String>)> {
         let (mut key, load_options) = profile.loaded_key_and_options()?;
         let client = LemonadeHttpClient::from_connection(self.connection.clone());
+        if let Some(binding) = &session.binding {
+            // Never issue load/unload under a warm-only partial reservation,
+            // including Rig resume after an awaited tool.
+            anyhow::ensure!(
+                binding.profile() == &key,
+                "acquired Lemonade profile changed"
+            );
+            session.verify_binding(&client, cancellation).await?;
+            let mut active = ActiveProfile::from(key);
+            active.health_id = binding.public_name().into();
+            active.key.model_id = binding.registration().into();
+            *self.active.lock().expect("runtime state mutex poisoned") = Some(active);
+            return Ok((false, None));
+        }
         let target =
             super::chat::check_chat(&client, &key.model_id, Some(profile), cancellation).await?;
         let live = LemonadeHealth::fetch_with_client(&client).await;
@@ -360,12 +396,12 @@ impl LemonadeRuntime {
             .map(|active| active.key.model_id.clone());
         let released = previous_model.is_some();
         if let Some(previous_model) = previous_model {
-            let client = client.clone();
+            let unload_client = client.clone();
             let model = previous_model.clone();
             let runtime = self.clone();
             session
-                .request(cancellation, move |_| async move {
-                    unload_chat_acknowledged(&client, &model).await?;
+                .request(cancellation, &client, move |_| async move {
+                    unload_chat_acknowledged(&unload_client, &model).await?;
                     // A cancelled caller no longer publishes or dispatches,
                     // but an acknowledged unload still retired our slot.
                     *runtime.active.lock().expect("runtime state mutex poisoned") = None;
@@ -389,7 +425,7 @@ impl LemonadeRuntime {
             let recipe = profile.recipe.clone();
             let runtime = self.clone();
             session
-                .exchange(cancellation, move |_| async move {
+                .exchange(cancellation, &client, move |_| async move {
                     let body = LoadRequest::for_recipe(&model, &recipe, &load_options);
                     match body
                         .post_ordinary(&load_client, &slot.key, reply_name.as_deref())
@@ -507,6 +543,11 @@ fn health_matches_named(models: &[LoadedModelEntry], name: &str, key: &LoadedPro
             key.backend.as_deref(),
             &loaded.recipe_options,
             &["llamacpp_backend", "backend"],
+        )
+        && option_matches(
+            key.load_options.llamacpp_device.as_deref(),
+            &loaded.recipe_options,
+            &["llamacpp_device"],
         )
         && llamacpp_args_match(key, &loaded.recipe_options)
 }

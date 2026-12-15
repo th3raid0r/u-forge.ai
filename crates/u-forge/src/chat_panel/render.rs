@@ -293,6 +293,12 @@ impl ChatPanel {
     }
 }
 
+const COMPOSER_SHORTCUTS: &str = if cfg!(target_os = "macos") {
+    "⌘+Enter sends · Shift+Enter adds a line"
+} else {
+    "Ctrl+Enter sends · Shift+Enter adds a line"
+};
+
 impl Render for ChatPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let render_start = Instant::now();
@@ -342,12 +348,12 @@ impl Render for ChatPanel {
             this.context_menu = None;
             cx.notify();
         });
-        let ctx_paste_listener = cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
+        let ctx_paste_listener = cx.listener(move |this, _: &MouseDownEvent, window, cx| {
             if let Some(clip) = cx.read_from_clipboard()
                 && let Some(text) = clip.text()
             {
                 input_field_paste.update(cx, |tf, cx| {
-                    tf.insert_at_cursor(&text, cx);
+                    tf.insert_at_cursor(&text, window, cx);
                 });
             }
             this.context_menu = None;
@@ -692,8 +698,7 @@ impl Render for ChatPanel {
                             let text = this
                                 .input_field
                                 .read(cx)
-                                .selected_text()
-                                .unwrap_or_default();
+                                .selected_text(cx);
                             this.context_menu = Some(ContextMenuState {
                                 position: pos,
                                 text,
@@ -714,7 +719,7 @@ impl Render for ChatPanel {
                             .gap(px(6.0))
                             .child(
                                 div()
-                                    .id("enter-toggle")
+                                    .id("enter-toggle").debug_selector(|| "enter-toggle".into())
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -729,8 +734,8 @@ impl Render for ChatPanel {
                                         MouseButton::Left,
                                         cx.listener(|this, _: &MouseDownEvent, _window, cx| {
                                             this.enter_to_submit = !this.enter_to_submit;
-                                            this.input_field.update(cx, |field, _cx| {
-                                                field.submit_on_enter = this.enter_to_submit;
+                                            this.input_field.update(cx, |field, cx| {
+                                                field.set_submit_on_enter(this.enter_to_submit,cx);
                                             });
                                             cx.notify();
                                         }),
@@ -741,7 +746,8 @@ impl Render for ChatPanel {
                                     .text_xs()
                                     .text_color(rgba(0x6c7086ff))
                                     .child("Enter to submit"),
-                            ),
+                            )
+                            .tooltip(Tooltip::text(COMPOSER_SHORTCUTS)),
                     )
                     .child(
                         div()
@@ -812,7 +818,7 @@ impl Render for ChatPanel {
                                     div().child(label).into_any_element()
                                 };
                                 div()
-                                    .id("send-btn")
+                                    .id("send-btn").debug_selector(|| "send-btn".into())
                                     .flex()
                                     .flex_none()
                                     .items_center()
@@ -831,7 +837,7 @@ impl Render for ChatPanel {
                                         }
                                         BtnState::Connecting => "Connecting the Assistant",
                                         BtnState::Reloading => "Loading the selected model",
-                                        BtnState::Send => "Send message",
+                                        BtnState::Send => COMPOSER_SHORTCUTS,
                                         BtnState::Stop => "Stop response",
                                     }))
                                     .on_mouse_down(

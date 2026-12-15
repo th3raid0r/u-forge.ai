@@ -16,11 +16,7 @@ pub(super) struct Inventory {
 
 impl Inventory {
     pub(super) fn new(role: SetupRole, cx: &mut Context<SettingsView>) -> Self {
-        let filter = cx.new(|cx| {
-            let mut field = TextFieldView::new(false, "Model, device or backend", cx);
-            field.focus = field.focus.tab_stop(true);
-            field
-        });
+        let filter = cx.new(|cx| TextFieldView::new(false, "Model, device or backend", cx));
         let scroll = gpui::ScrollHandle::new();
         let handle = scroll.clone();
         let changed = cx.subscribe(&filter, move |_, _, _: &TextChanged, cx| {
@@ -115,7 +111,7 @@ impl Inventory {
                     })
                     .child(
                         Button::new(format!("{id}-clear"), "Clear")
-                            .disabled(filter.read(cx).content.is_empty())
+                            .disabled(filter.read(cx).value(cx).is_empty())
                             .on_click(cx.listener(move |_, _, window, cx| {
                                 filter.update(cx, |field, cx| field.set_content("", cx));
                                 window.focus(&filter.focus_handle(cx), cx);
@@ -513,7 +509,7 @@ impl SettingsView {
             .expect("one inventory per capability");
         let mut list = inventory.list(&id, theme, cx);
         section = section.child(inventory.controls(&id, cx));
-        let query = inventory.filter.read(cx).content.to_lowercase();
+        let query = inventory.filter.read(cx).value(cx).to_lowercase();
         let matches = |label: &str, recipe: &str, backend: &str| {
             if query.is_empty() {
                 return true;

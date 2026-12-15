@@ -10,6 +10,7 @@ use tokio::{
 };
 
 use super::*;
+mod binding;
 use crate::lemonade::{
     Capability, LemonadeConnection, LemonadeOwnership, LemonadeTimeouts, ModelLoadOptions,
     ProviderFactory, QualityTier, SelectedModel, serving_admission::SHARED_OWNER_TEST,
@@ -72,7 +73,11 @@ async fn standard_gemma_mixed_device_backfill_and_bidirectional_ann() {
                 .await
                 .reply(json!({"all_models_loaded":[{"model_name":model}]}))
                 .await;
-            service.next("POST /v1/load").await.reply(json!({"status":"success","model_name":model,"recipe":recipe,"checkpoint":checkpoint})).await;
+            service
+                .next("POST /v1/load")
+                .await
+                .selected_load(service, model, model, recipe, checkpoint)
+                .await;
             let mut values = vec![0.; 768];
             values[axis] = 1.;
             service
@@ -429,6 +434,33 @@ impl Request {
         .await;
     }
 
+    // A successful load reply proves identity, not effective options. Require
+    // the separate health read before accepting any probe or inference.
+    async fn selected_load(
+        self,
+        service: &Service,
+        wire: &str,
+        public: &str,
+        recipe: &str,
+        checkpoint: &str,
+    ) {
+        let mut options = self.body.clone();
+        options.as_object_mut().unwrap().remove("model_name");
+        let device = match (recipe, options["llamacpp_backend"].as_str()) {
+            ("flm", None) => "npu",
+            ("llamacpp", Some("cpu")) => "cpu",
+            ("llamacpp", Some("vulkan")) => "gpu",
+            _ => panic!("unexpected selected options: {options}"),
+        };
+        self.reply(
+            json!({"status":"success","model_name":wire,"recipe":recipe,"checkpoint":checkpoint}),
+        )
+        .await;
+        service.next("GET /v1/health").await.reply(json!({"status":"ok","all_models_loaded":[{
+            "model_name":public,"checkpoint":checkpoint,"recipe":recipe,"device":device,"recipe_options":options
+        }]})).await;
+    }
+
     async fn loaded(self, model: &str, recipe: &str) {
         self.reply(json!({"status":"success", "model_name":model, "recipe":recipe, "checkpoint":"weights"})).await;
     }
@@ -555,7 +587,7 @@ async fn retained_claim_degrades_both_search_callers_once_without_losing_fts() {
         }
         let after = queue.stats().counters;
         match caller {
-            User => {
+            User | crate::search::SearchCaller::UserHighQuality => {
                 assert_eq!(start.elapsed(), Duration::ZERO);
                 assert_eq!(after.unavailable, before.unavailable + 1);
             }
@@ -837,23 +869,12 @@ async fn query_waits_at_owner_not_behind_bulk_and_burst_demand_is_shared() {
     assert_eq!(stats.retries, 0);
 }
 
-#[tokio::test]
-async fn ordinary_chat_holds_the_batch_boundary_through_http_end_and_bounds_user_search() {
-    use crate::{
-        lemonade::{
-            BuiltProvider, ChatMessage, ChatRequest, CoordinatedChatProvider, LemonadeChatProvider,
-            LemonadeRuntime, LemonadeRuntimeProfile, ProviderSlot, StreamToken,
-        },
-        search::SearchCaller,
+fn writer_queue(connection: Arc<LemonadeConnection>) -> InferenceQueue {
+    use crate::lemonade::{
+        BuiltProvider, CoordinatedChatProvider, LemonadeChatProvider, LemonadeRuntime,
+        LemonadeRuntimeProfile, ProviderSlot,
     };
-    let _guard = SHARED_OWNER_TEST.lock().await;
-    let service = Service::new().await;
-    let embeddings = InferenceQueueBuilder::new()
-        .with_provider(service.embedding("standard").await)
-        .build();
-    let connection = service.connection();
-    let serving = connection.serving_admission();
-    let chat = InferenceQueueBuilder::new()
+    InferenceQueueBuilder::new()
         .with_provider(BuiltProvider {
             name: "writer".into(),
             capability: Capability::TextGeneration,
@@ -865,7 +886,197 @@ async fn ordinary_chat_holds_the_batch_boundary_through_http_end_and_bounds_user
                     .with_backend_profile("gufo", None, None),
             })),
         })
+        .build()
+}
+
+fn warm_estimate(stage: admission::SearchStage, millis: u64) -> admission::WarmEstimate {
+    use admission::{SearchShape, SearchStage, WarmEstimate};
+    let rank = stage == SearchStage::Rerank;
+    WarmEstimate {
+        envelope: SearchShape {
+            stage,
+            profile: crate::lemonade::LoadedProfileKey {
+                model_id: if rank { "rank" } else { "embed" }.into(),
+                recipe: if rank { "llamacpp" } else { "flm" }.into(),
+                device: Some(if rank { "gpu" } else { "npu" }.into()),
+                checkpoint: Some("weights".into()),
+                backend: rank.then(|| "vulkan".into()),
+                reasoning: None,
+                load_options: ModelLoadOptions {
+                    ctx_size: Some(2048),
+                    batch_size: Some(128),
+                    ubatch_size: Some(16),
+                    llamacpp_backend: rank.then(|| "vulkan".into()),
+                    llamacpp_device: None,
+                    llamacpp_args: rank
+                        .then(|| "--threads 6 --ubatch-size 8 --batch-size 128".into()),
+                },
+            },
+            query_bytes: 32,
+            documents: usize::from(rank),
+            document_bytes: if rank { 64 } else { 0 },
+        },
+        added_stall: Duration::from_millis(millis),
+        expires: tokio::time::Instant::now() + Duration::from_secs(60),
+        invalidated: CancellationToken::new(),
+    }
+}
+
+#[tokio::test]
+async fn competing_search_enters_held_stream_without_load_or_fresh_allowances() {
+    use crate::{
+        lemonade::{ChatMessage, ChatRequest, StreamToken},
+        search::SearchCaller,
+    };
+    use admission::SearchStage::{Rerank, Semantic};
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    let service = Service::new().await;
+    let serving = service.connection().serving_admission();
+    let warm = json!({"status":"ok","all_models_loaded":[
+        {"model_name":"writer","recipe":"gufo"},
+        {"model_name":"embed","checkpoint":"weights","recipe":"flm","device":"npu","recipe_options":{"ctx_size":2048}},
+        {"model_name":"rank","checkpoint":"weights","recipe":"llamacpp","device":"gpu",
+            "recipe_options":{"ctx_size":2048,"llamacpp_backend":"vulkan","llamacpp_args":"--threads 6 --ubatch-size 8 --batch-size 128"}}
+    ]});
+    let mut build = Box::pin(service.queue(Capability::Embedding, "embed", "flm"));
+    assert!(futures::poll!(&mut build).is_pending());
+    service
+        .next("GET /v1/health")
+        .await
+        .reply(warm.clone())
+        .await;
+    service
+        .next("POST /v1/embeddings")
+        .await
+        .vector("embed", 1.0)
+        .await;
+    let embeddings = build.await;
+    let rank = service
+        .queue(Capability::Reranking, "rank", "llamacpp")
+        .await;
+    let chat = writer_queue(service.connection());
+    let mut job = chat
+        .submit_generate_stream(ChatRequest::new(vec![ChatMessage::user("hello")]))
+        .unwrap();
+    service
+        .next("GET /v1/health")
+        .await
+        .reply(warm.clone())
+        .await;
+    let mut stream = service.next("POST /v1/chat/completions").await;
+    let first = "data: {\"choices\":[{\"delta\":{\"content\":\"first\"}}]}\n\n";
+    let end = "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    stream.socket.write_all(format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{first}",
+        first.len() + end.len()
+    ).as_bytes()).await.unwrap();
+    assert_eq!(
+        job.stream.recv().await.unwrap().unwrap(),
+        StreamToken::Content("first".into())
+    );
+    let turn = serving
+        .owner()
+        .streaming_turn(&serving.claim(), "writer")
+        .unwrap();
+    let bind = |ms| {
+        assert!(turn.bind_estimates(vec![warm_estimate(Semantic, ms), warm_estimate(Rerank, 25)]))
+    };
+    let query =
+        |text, caller| embeddings.submit_search_embedding(text, CancellationToken::new(), caller);
+    let rerank = || {
+        rank.submit_search_rerank(
+            "term",
+            vec!["doc".into()],
+            Some(1),
+            CancellationToken::new(),
+            SearchCaller::User,
+        )
+    };
+    let denied = async |job: InferenceJob<Vec<f32>>| {
+        tokio::time::pause();
+        tokio::select! {
+            _ = service.0.accept() => panic!("ineligible search entered service"),
+            result = job => assert!(matches!(result, Err(InferenceError::TimedOut { class: TimeoutClass::QueueWait }))),
+        }
+        tokio::time::resume();
+    };
+    bind(26);
+    denied(query("term", SearchCaller::User)).await;
+    bind(5);
+    denied(query("term", SearchCaller::UserHighQuality)).await;
+    denied(query("term", SearchCaller::Unbound)).await;
+    denied(query(
+        "012345678901234567890123456789012",
+        SearchCaller::User,
+    ))
+    .await;
+    // A one-item indexing batch cannot use the matching shape. The older
+    // ticket does not stop a bounded stage during the held stream.
+    let bulk_token = CancellationToken::new();
+    let mut singleton = Box::pin(
+        embeddings
+            .embed_bulk_with_cancellation(std::iter::once("term".to_owned()), bulk_token.clone()),
+    );
+    drive_bulk_until(&mut singleton, service.waiting()).await;
+
+    // Losing residency after the grant spends 5 ms but cannot trigger a load.
+    let cold = query("term", SearchCaller::User);
+    service
+        .next("GET /v1/health")
+        .await
+        .reply(json!({"status":"ok","all_models_loaded":[]}))
+        .await;
+    tokio::select! {
+        result = cold => assert!(matches!(result, Err(InferenceError::FabricBusy))),
+        _ = model_fixture::accept(&service.0, |path| service.metadata(path)) => panic!("cold search dispatched"),
+    }
+    bind(20);
+    let semantic = query("term", SearchCaller::User);
+    service
+        .next("GET /v1/health")
+        .await
+        .reply(warm.clone())
+        .await;
+    let post = service.next("POST /v1/embeddings").await;
+    assert_eq!(post.body["input"], json!(["term"]));
+    assert!(matches!(rerank().await, Err(InferenceError::FabricBusy)));
+    assert!(futures::poll!(&mut job.completion).is_pending());
+    post.vector("embed", 2.0).await;
+    assert_eq!(semantic.await.unwrap(), vec![2.0]);
+    bulk_token.cancel();
+    assert!(matches!(singleton.await, Err(InferenceError::Cancelled)));
+    let ranked = rerank();
+    service.next("GET /v1/health").await.reply(warm).await;
+    let post = service.next("POST /v1/rerank").await;
+    assert_eq!(post.body["documents"], json!(["doc"]));
+    post.reply(json!({"results":[{"index":0,"relevance_score":0.75}]}))
+        .await;
+    assert_eq!(ranked.await.unwrap()[0].score, 0.75);
+    assert!(futures::poll!(&mut job.completion).is_pending());
+    bind(1);
+    for _ in 0..4 {
+        denied(query("one too many", SearchCaller::User)).await;
+    }
+    stream.socket.write_all(end.as_bytes()).await.unwrap();
+    job.completion.await.unwrap();
+    assert_eq!(embeddings.stats().counters.retries, 0);
+    assert_eq!(serving.owner().pending_count(), 0);
+}
+
+#[tokio::test]
+async fn ordinary_chat_holds_the_batch_boundary_through_http_end_and_bounds_user_search() {
+    use crate::{
+        lemonade::{ChatMessage, ChatRequest, StreamToken},
+        search::SearchCaller,
+    };
+    let _guard = SHARED_OWNER_TEST.lock().await;
+    let service = Service::new().await;
+    let embeddings = InferenceQueueBuilder::new()
+        .with_provider(service.embedding("standard").await)
         .build();
+    let connection = service.connection();
+    let serving = connection.serving_admission();
+    let chat = writer_queue(connection);
     let query = |text| {
         embeddings.submit_search_embedding(text, CancellationToken::new(), SearchCaller::User)
     };
@@ -1063,7 +1274,7 @@ async fn malformed_bulk_yields_to_generation_before_each_fallback_post() {
             service
                 .next("POST /v1/load")
                 .await
-                .loaded("embed", "flm")
+                .selected_load(&service, "embed", "embed", "flm", "weights")
                 .await;
         } else {
             warm().await;
@@ -1358,10 +1569,8 @@ async fn gpu_hq_qwen_backfill_query_and_live_revalidation() {
         assert_eq!(load.body["model_name"], ID);
         assert_eq!(load.body["llamacpp_backend"], "vulkan");
         assert_eq!(load.body["ctx_size"], 32768);
-        load.reply(
-            json!({"status":"success","model_name":ID,"recipe":"llamacpp","checkpoint":CHECKPOINT}),
-        )
-        .await;
+        load.selected_load(&service, ID, ID, "llamacpp", CHECKPOINT)
+            .await;
         let post = service.next("POST /v1/embeddings").await;
         assert_eq!(post.body["model"], ID);
         post.vector_values(reported, vec![1.; width]).await;
@@ -1498,7 +1707,7 @@ async fn hq_probe_needs_an_additional_residency_slot_and_waits_for_standard() {
     service
         .next("POST /v1/load")
         .await
-        .loaded("hq", "flm")
+        .selected_load(&service, "hq", "hq", "flm", "weights")
         .await;
     let probe = service.next("POST /v1/embeddings").await;
     assert_eq!(probe.body["model"], "hq");
@@ -1523,7 +1732,7 @@ async fn hq_probe_needs_an_additional_residency_slot_and_waits_for_standard() {
     service
         .next("POST /v1/load")
         .await
-        .loaded("hq", "flm")
+        .selected_load(&service, "hq", "hq", "flm", "weights")
         .await;
     let request = service.next("POST /v1/embeddings").await;
     assert_eq!(request.body["input"], json!(["resident"]));
@@ -1586,7 +1795,8 @@ async fn selected_embedding_keeps_explicit_engine_args_separate_from_request_bat
                 json!({"model_name":"standard", "ctx_size":2048,
                     "llamacpp_backend":"vulkan", "llamacpp_args":args})
             );
-            load.loaded("standard", "llamacpp").await;
+            load.selected_load(&service, "standard", "standard", "llamacpp", "weights")
+                .await;
             let request = service.next("POST /v1/embeddings").await;
             assert_eq!(request.body, json!({"model":"standard", "input":input}));
             let data: Vec<_> = (0..input.len())
@@ -1627,7 +1837,8 @@ async fn downloaded_queue_embedding_delivers_the_request_after_the_probe() {
         ] {
             let load = service.next("POST /v1/load").await;
             assert_eq!(load.body["model_name"], "standard");
-            load.loaded("standard", "llamacpp").await;
+            load.selected_load(&service, "standard", "standard", "llamacpp", "weights")
+                .await;
             let request = service.next("POST /v1/embeddings").await;
             assert_eq!(request.body, json!({"model":"standard", "input":[input]}));
             request.vector("standard", value).await;
@@ -1659,7 +1870,8 @@ async fn factory_load_and_probe_keep_one_grant_across_connections() {
     ));
     assert!(futures::poll!(&mut other).is_pending());
     service.waiting().await;
-    load.loaded("embed", "flm").await;
+    load.selected_load(&service, "embed", "embed", "flm", "weights")
+        .await;
     let probe = service.next("POST /v1/embeddings").await;
     assert_eq!(
         probe.body,
@@ -1754,7 +1966,7 @@ async fn refused_automatic_load_on_model_routes_never_runs_bulk_fallback_or_fenc
         vec!["doc".into()],
         None,
         &token,
-        crate::config::SearchAdmission::Bounded,
+        super::admission::SearchPolicy::UNBOUND,
     ));
     assert!(futures::poll!(&mut rerank).is_pending());
     missing("POST /v1/rerank", "user.rank").await;
@@ -1898,7 +2110,7 @@ async fn missing_registration_retires_the_load_without_fencing_other_work_or_ret
     service
         .next("POST /v1/load")
         .await
-        .loaded("user.standard", "flm")
+        .selected_load(&service, "user.standard", "standard", "flm", "weights")
         .await;
     service
         .next("POST /v1/embeddings")
@@ -1981,7 +2193,7 @@ async fn verified_alias_correlates_explicit_and_automatic_loads_without_changing
     service
         .next("POST /v1/load")
         .await
-        .loaded("user.Ranker", "llamacpp")
+        .selected_load(&service, "user.Ranker", "Ranker", "llamacpp", "weights")
         .await;
     let inference = service.next("POST /v1/rerank").await;
     assert_eq!(inference.body["model"], "rank");
@@ -2048,7 +2260,8 @@ async fn qualified_alias_uses_the_exact_registration_and_its_public_health_row()
             if !warm {
                 let load = service.next("POST /v1/load").await;
                 assert_eq!(load.body["model_name"], "rank");
-                load.loaded(wire, "llamacpp").await;
+                load.selected_load(&service, wire, public, "llamacpp", "weights")
+                    .await;
             }
             let request = service.next("POST /v1/rerank").await;
             assert_eq!(request.body["model"], "rank");
@@ -2517,7 +2730,8 @@ async fn reranking_defers_load_and_checks_effective_profile_before_reuse() {
                 json!({"model_name":"rank", "ctx_size":2048,
                 "llamacpp_backend":"vulkan", "llamacpp_args":args})
             );
-            load.loaded("rank", "llamacpp").await;
+            load.selected_load(&service, "rank", "rank", "llamacpp", "weights")
+                .await;
         }
         let request = service.next("POST /v1/rerank").await;
         assert_eq!(request.body["documents"], json!(["doc"]));

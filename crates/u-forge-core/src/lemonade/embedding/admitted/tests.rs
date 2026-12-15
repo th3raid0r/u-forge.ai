@@ -422,6 +422,7 @@ async fn embedding_load_uses_admin_and_drains_without_starting_probe() {
         batch_size: Some(64),
         ubatch_size: Some(32),
         llamacpp_backend: Some("cpu".into()),
+        llamacpp_device: None,
         llamacpp_args: Some("--threads 4 --ubatch-size 16".into()),
     };
     let token = CancellationToken::new();

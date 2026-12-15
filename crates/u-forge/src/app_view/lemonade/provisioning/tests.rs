@@ -19,6 +19,8 @@ const RERANK: &str = "bge-reranker-v2-m3-GGUF";
 #[derive(Default)]
 struct Retrieval {
     cached: Vec<String>,
+    loaded: Vec<Value>,
+    awaiting_health: bool,
     fail: bool,
     gpu: bool,
     routed: bool,
@@ -57,7 +59,10 @@ impl Retrieval {
                 "recipes":{"llamacpp":{"backends":{"cpu":{"devices":["cpu"],"state":"installed"},"vulkan":{"devices":["amd_gpu"],"state":"installed"}}}}
             }),
             "/v1/system-info" => json!({"devices":{"cpu":{"available":true}},"recipes":{"llamacpp":{"backends":{"cpu":{"devices":["cpu"],"state":"installed"}}}}}),
-            "/v1/health" => json!({"status":"ok","max_models":{"embedding":2},"all_models_loaded":[]}),
+            "/v1/health" => {
+                self.awaiting_health = false;
+                json!({"status":"ok","max_models":{"embedding":2},"all_models_loaded":self.loaded})
+            },
             "/v1/downloads" => json!([]),
             "/v1/models?show_all=true" => json!({"data":[self.row(STANDARD),self.row(HQ),self.row(RERANK)]}),
             "/v1/pull" => {
@@ -69,10 +74,28 @@ impl Retrieval {
                 let id=body["model_name"].as_str().unwrap();
                 let row=self.row(id.trim_start_matches("user."));
                 assert_eq!(row["downloaded"],true);
+                let device = match body["llamacpp_backend"].as_str() {
+                    Some("cpu") => "cpu",
+                    Some("vulkan") => "gpu",
+                    _ => panic!("unexpected retrieval backend: {body}"),
+                };
+                let mut options = body.clone();
+                options.as_object_mut().unwrap().remove("model_name");
+                self.loaded.retain(|entry| entry["model_name"] != row["id"]);
+                self.loaded.push(json!({
+                    "model_name":row["id"],"recipe":"llamacpp","checkpoint":row["checkpoint"],
+                    "type":if row["id"] == RERANK {"reranking"} else {"embedding"},
+                    "device":device,"recipe_options":options
+                }));
+                self.awaiting_health = true;
                 json!({"status":"success","model_name":id,"recipe":"llamacpp","checkpoint":row["checkpoint"]})
             }
-            "/v1/rerank" => json!({"results":[{"index":0,"relevance_score":0.9}]}),
+            "/v1/rerank" => {
+                assert!(!self.awaiting_health);
+                json!({"results":[{"index":0,"relevance_score":0.9}]})
+            },
             "/v1/embeddings" => {
+                assert!(!self.awaiting_health);
                 let width = if body["model"] == HQ {4096} else {768};
                 let data = (0..body["input"].as_array().map_or(1,Vec::len)).map(|i| json!({"object":"embedding","index":i,"embedding":vec![0.1; width]})).collect::<Vec<_>>();
                 json!({"model":body["model"],"object":"list","data":data,"usage":{"prompt_tokens":1,"total_tokens":1}})

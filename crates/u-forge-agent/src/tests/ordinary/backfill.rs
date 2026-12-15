@@ -33,6 +33,12 @@ async fn batch(listener: &TcpListener) -> (TcpStream, Value) {
     let loaded =
         json!({"status":"success","model_name":MODEL,"recipe":"flm","checkpoint":CHECKPOINT});
     reply(&mut load, "application/json", &loaded.to_string(), 0).await;
+    assert_eq!(body["ctx_size"], 2048);
+    let effective = json!({"status":"ok","all_models_loaded":[{
+        "model_name":MODEL,"recipe":"flm","checkpoint":CHECKPOINT,
+        "device":"npu","recipe_options":{"ctx_size":2048}
+    }]});
+    health(listener, &effective.to_string()).await;
     let (socket, body) = next("/v1/embeddings").await;
     assert_eq!(body["model"], MODEL);
     (socket, body["input"].clone())

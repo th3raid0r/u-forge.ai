@@ -28,8 +28,8 @@ use u_forge_core::{
 
 use crate::chat_history::{ChatHistoryStore, ChatSessionSummary, StoredChatMessage};
 use crate::chat_message::{ChatMessageRole, ChatMessageView};
+use crate::editable::{TextFieldView, TextSubmit};
 use crate::selection_model::SelectionModel;
-use crate::text_field::{TextFieldView, TextSubmit};
 use crate::ui::components::Tooltip;
 use crate::ui::icons::{Icon, IconName, IconSize};
 use crate::ui::theme::UiTheme;
@@ -102,7 +102,7 @@ pub(crate) struct ChatPanel {
     /// The text input field for composing messages.
     input_field: Entity<TextFieldView>,
     /// When true, pressing Enter submits; Shift+Enter inserts a newline.
-    /// When false, Enter inserts a newline; Shift+Enter (or button) submits.
+    /// When false, Enter inserts a newline; Ctrl/Cmd+Enter and Send submit in either mode.
     enter_to_submit: bool,
     /// Chat message entities. Each message owns its own rendering state so
     /// streaming token deltas only invalidate the target entity, not the panel.
@@ -926,7 +926,8 @@ impl ChatPanel {
     /// Send the current input. Routes to the agent loop when an agent is
     /// available, otherwise falls back to direct LLM streaming.
     fn do_send(&mut self, cx: &mut Context<Self>) {
-        if self.profile_pending
+        if self.input_field.read(cx).is_composing(cx)
+            || self.profile_pending
             || self.connecting
             || self.profile_reload_state.is_reloading()
             || self.streaming
@@ -939,7 +940,7 @@ impl ChatPanel {
             }
             return;
         }
-        let text = self.input_field.read(cx).content.trim().to_string();
+        let text = self.input_field.read(cx).value(cx).trim().to_string();
         if text.is_empty() {
             return;
         }
@@ -1295,7 +1296,7 @@ mod tests {
             self.input_field
                 .update(cx, |field, cx| field.set_content("unsent", cx));
             self.do_send(cx);
-            assert_eq!(self.input_field.read(cx).content, "unsent");
+            assert_eq!(self.input_field.read(cx).value(cx), "unsent");
             if stop {
                 self.stop_stream(cx);
             }
@@ -1315,7 +1316,7 @@ mod tests {
             self.input_field
                 .update(cx, |field, cx| field.set_content("unsent", cx));
             self.do_send(cx);
-            assert_eq!(self.input_field.read(cx).content, "unsent");
+            assert_eq!(self.input_field.read(cx).value(cx), "unsent");
             assert!(!self.has_active_run());
         }
     }
@@ -1663,6 +1664,97 @@ mod tests {
                     if error.contains("runtime is not available")
             ));
         });
+    }
+
+    #[gpui::test]
+    fn composer_toggle_keys_and_send_button_queue_one_turn(cx: &mut TestAppContext) {
+        cx.update(UiTheme::init);
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        use gpui::EntityInputHandler as _;
+        let panel = cx.new(|cx| {
+            let mut panel = ChatPanel::new("Test".into(), dir.path(), runtime, false, cx);
+            panel.managed_demand = true;
+            panel
+        });
+        let (_, cx) =
+            cx.add_window_view(|window, cx| gpui_base::Root::new(panel.clone(), window, cx));
+        let field = panel.read_with(cx, |p, _| p.input_field.clone());
+        let mut submits = cx.events::<TextSubmit, _>(&field);
+        let area = field.update_in(cx, |f, window, cx| {
+            f.focus_handle(cx).focus(window, cx);
+            f.area()
+        });
+        area.update_in(cx, |s, window, cx| {
+            s.replace_and_mark_text_in_range(None, "に", Some(1..1), window, cx);
+        });
+        cx.simulate_keystrokes("enter");
+        let position = cx.debug_bounds("send-btn").unwrap().center();
+        cx.simulate_click(position, Modifiers::default());
+        assert!(submits.try_recv().is_err());
+        assert!(panel.read_with(cx, |p, _| p.messages.is_empty() && p.queued_send.is_none()));
+        area.update_in(cx, |s, window, cx| {
+            s.replace_text_in_range(None, "", window, cx)
+        });
+        for (turn, key) in [
+            Some("enter"),
+            Some(if cfg!(target_os = "macos") {
+                "cmd-enter"
+            } else {
+                "ctrl-enter"
+            }),
+            None,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if turn == 1 {
+                let position = cx.debug_bounds("enter-toggle").unwrap().center();
+                cx.simulate_click(position, Modifiers::default());
+                assert!(!panel.read_with(cx, |p, _| p.enter_to_submit));
+            }
+            field.update_in(cx, |f, window, cx| {
+                f.set_content("draft", cx);
+                f.focus_handle(cx).focus(window, cx);
+            });
+            cx.run_until_parked();
+            assert!(submits.try_recv().is_err());
+            cx.simulate_input("a");
+            cx.simulate_keystrokes(if turn == 0 { "shift-enter" } else { "enter" });
+            assert_eq!(field.read_with(cx, |f, cx| f.value(cx)), "a\ndraft");
+            assert!(submits.try_recv().is_err());
+            if let Some(key) = key {
+                cx.simulate_keystrokes(key);
+                assert!(submits.try_recv().is_ok());
+            } else {
+                let position = cx.debug_bounds("send-btn").unwrap().center();
+                cx.simulate_click(position, Modifiers::default());
+            }
+            assert!(submits.try_recv().is_err());
+            panel.update(cx, |p, cx| {
+                assert!(p.queued_send.is_some());
+                assert_eq!(
+                    p.messages
+                        .iter()
+                        .filter(|m| m.read(cx).role == ChatMessageRole::User)
+                        .count(),
+                    turn + 1
+                );
+                assert_eq!(
+                    p.messages
+                        .iter()
+                        .rev()
+                        .find(|m| m.read(cx).role == ChatMessageRole::User)
+                        .unwrap()
+                        .read(cx)
+                        .text(),
+                    "a\ndraft"
+                );
+                assert!(field.read(cx).value(cx).is_empty());
+                p.stop_stream(cx);
+            });
+            cx.run_until_parked();
+        }
     }
 
     #[gpui::test]

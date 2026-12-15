@@ -215,6 +215,146 @@ fn failed_lag_rebuild_keeps_scene_and_retries_on_rename(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn root_traversal_skips_clipped_docks_and_contains_dialogs(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let snapshot = build_snapshot(&fixture.graph).unwrap();
+    cx.update(|cx| {
+        UiTheme::init(cx);
+        cx.bind_keys(crate::actions::action_key_bindings(cx));
+    });
+    let view = cx.new(|cx| fixture.create(snapshot, cx));
+    let (_, cx) = cx.add_window_view(|window, cx| gpui_base::Root::new(view.clone(), window, cx));
+    cx.run_until_parked();
+    let start = view.update_in(cx, |app, window, cx| {
+        app.active_world_canvas_view = WorldCanvasViewId::Connections;
+        app.dock_state.activate_panel(PanelId::Search);
+        app.file_menu_button_focus.focus(window, cx);
+        cx.notify();
+        app.file_menu_button_focus.clone()
+    });
+    cx.run_until_parked();
+
+    let focused =
+        |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| window.focused(cx).unwrap());
+    let mut order = vec![start.clone()];
+    let mut reached_search = false;
+    for _ in 0..64 {
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| {
+            let app = view.read(cx);
+            for panel in [PanelId::World, PanelId::Assistant, PanelId::Details] {
+                assert!(
+                    !app.region_contains_focus(FocusRegion::Panel(panel), window, cx),
+                    "{panel:?}"
+                );
+            }
+            let chrome = &app.window_control_focus;
+            assert!(
+                ![&chrome.minimize, &chrome.maximize, &chrome.close]
+                    .iter()
+                    .any(|handle| handle.is_focused(window))
+            );
+            reached_search |=
+                app.region_contains_focus(FocusRegion::Panel(PanelId::Search), window, cx);
+        });
+        let next = focused(cx);
+        if next == start {
+            break;
+        }
+        assert!(!order.contains(&next));
+        order.push(next);
+    }
+    assert!(reached_search && order.len() > 2);
+    assert_eq!(focused(cx), start);
+    for expected in order.iter().rev() {
+        cx.simulate_keystrokes("shift-tab");
+        assert_eq!(&focused(cx), expected);
+    }
+    cx.simulate_keystrokes("f6");
+    cx.update(|window, cx| {
+        assert!(view.read(cx).region_contains_focus(
+            FocusRegion::Panel(PanelId::Search),
+            window,
+            cx
+        ))
+    });
+    cx.simulate_keystrokes("f6");
+    cx.update(|window, cx| {
+        assert!(
+            view.read(cx)
+                .region_contains_focus(FocusRegion::WorldCanvas, window, cx)
+        )
+    });
+    cx.simulate_keystrokes("shift-f6");
+    cx.update(|window, cx| {
+        assert!(view.read(cx).region_contains_focus(
+            FocusRegion::Panel(PanelId::Search),
+            window,
+            cx
+        ))
+    });
+
+    let query = view.read_with(cx, |app, cx| app.search_panel.read(cx).query_editor());
+    let caller = query.read_with(cx, |field, cx| field.focus_handle(cx));
+    assert!(order.contains(&caller));
+    cx.update(|window, cx| caller.focus(window, cx));
+    cx.simulate_input("Vault");
+    for _ in 0..2 {
+        view.update_in(cx, |app, window, cx| {
+            app.toggle_dock_panel(PanelId::Search, window, cx)
+        });
+        cx.run_until_parked();
+    }
+    assert_eq!(focused(cx), caller);
+    cx.simulate_input("!");
+    assert_eq!(query.read_with(cx, |f, cx| f.value(cx)), "Vault!");
+    view.update_in(cx, |app, window, cx| {
+        app.do_import_schema_picker(window, cx)
+    });
+    cx.run_until_parked();
+    let (scope, input) = view.read_with(cx, |app, cx| {
+        let picker = &app.path_picker.as_ref().unwrap().1;
+        (
+            picker.focus_handle(cx),
+            picker.read(cx).path_field.focus_handle(cx),
+        )
+    });
+    assert_eq!(focused(cx), input);
+    for key in ["tab", "shift-tab"] {
+        for step in 1..=4 {
+            cx.simulate_keystrokes(key);
+            assert!(cx.update(|window, cx| scope.contains_focused(window, cx)));
+            assert_eq!(focused(cx) == input, step == 4);
+        }
+    }
+    cx.simulate_keystrokes("f6 shift-f6");
+    assert_eq!(focused(cx), input);
+    cx.simulate_keystrokes("escape");
+    assert!(view.read_with(cx, |app, _| app.path_picker.is_none()));
+    assert_eq!(focused(cx), caller);
+
+    view.update(cx, |app, cx| {
+        app.state.schema_loaded = false;
+        app.open_world_setup(cx);
+    });
+    cx.run_until_parked();
+    let scope = view.read_with(cx, |app, cx| {
+        app.world_setup.as_ref().unwrap().focus_handle(cx)
+    });
+    let field = focused(cx);
+    for key in ["tab", "shift-tab"] {
+        for _ in 0..4 {
+            cx.simulate_keystrokes(key);
+            assert!(cx.update(|window, cx| scope.contains_focused(window, cx)));
+        }
+        assert_eq!(focused(cx), field);
+    }
+    cx.simulate_keystrokes("escape");
+    assert!(view.read_with(cx, |app, _| app.world_setup.is_none()));
+    assert_eq!(focused(cx), caller);
+}
+
+#[gpui::test]
 fn hidden_world_keeps_drag_selection_and_focused_draft_until_deletion(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let mut node = fixture.add_node(0);

@@ -16,8 +16,9 @@ use crate::queue::{InferenceError, InferenceResult, TimeoutClass};
 
 #[derive(Debug, Clone)]
 pub(super) struct RetrievalProfile {
-    key: LoadedProfileKey,
+    pub(super) key: LoadedProfileKey,
     high_quality: bool,
+    pub(super) companion_of: Option<String>,
     space: Option<EmbeddingSpace>,
     origin: Origin,
 }
@@ -43,7 +44,7 @@ struct LiveResidency {
 }
 
 impl LiveResidency {
-    fn has_room_for_hq(&self, key: &LoadedProfileKey) -> bool {
+    fn has_room_for_companion(&self, key: &LoadedProfileKey) -> bool {
         let limit = self.max_models.get("embedding").copied().unwrap_or(0);
         if self.status != "ok" || limit < 2 {
             return false;
@@ -93,7 +94,7 @@ impl SelectedModel {
         self.quality_tier == QualityTier::Standard
             && self.load_opts.llamacpp_args.is_none()
             && self.load_opts.ctx_size.is_none_or(|n| n == 2048)
-            && matches!(
+            && (matches!(
                 (
                     self.recipe.as_str(),
                     self.model_id
@@ -107,11 +108,38 @@ impl SelectedModel {
                         "ggml-org/embeddinggemma-300M-GGUF",
                         "ggml-org/embeddinggemma-300M-GGUF:Q8_0"
                     )
-            )
+            ) || (self.recipe == "llamacpp"
+                && self
+                    .model_id
+                    .strip_prefix("user.")
+                    .is_some_and(|id| !id.trim().is_empty())
+                && self.checkpoint == "ggml-org/embeddinggemma-300M-GGUF:Q8_0"))
     }
 }
 
 impl RetrievalProfile {
+    /// Only an explicitly selected, revalidatable registration can be warm.
+    /// No-load, alias-inferred and attested-reload paths remain exclusive.
+    pub(super) fn search_shape(
+        &self,
+        stage: crate::queue::admission::SearchStage,
+        query_bytes: usize,
+        documents: &[String],
+    ) -> Option<crate::queue::admission::SearchShape> {
+        (matches!(self.origin, Origin::Selected)
+            && !self.high_quality
+            && self.key.device.is_some()
+            && self.key.load_options.ctx_size.is_some()
+            && self.key.checkpoint.is_some())
+        .then(|| crate::queue::admission::SearchShape {
+            stage,
+            profile: self.key.clone(),
+            query_bytes,
+            documents: documents.len(),
+            document_bytes: documents.iter().map(String::len).sum(),
+        })
+    }
+
     pub(super) fn selected(selected: &SelectedModel, mut options: ModelLoadOptions) -> Self {
         let space = selected.registered_space();
         if space.is_some() {
@@ -183,6 +211,7 @@ impl RetrievalProfile {
             options.llamacpp_args = build_llamacpp_args(&options);
         } else {
             options.llamacpp_backend = None;
+            options.llamacpp_device = None;
             options.llamacpp_args = None;
         }
         let backend = options.llamacpp_backend.clone();
@@ -203,6 +232,7 @@ impl RetrievalProfile {
         Self {
             key,
             high_quality,
+            companion_of: None,
             space: None,
             origin: Origin::Selected,
         }
@@ -249,7 +279,7 @@ impl RetrievalProfile {
         let can_reuse = !matches!(&self.origin, Origin::Direct { wire } if wire != model)
             && key.load_options.ctx_size.is_some()
             && key.device.is_some();
-        let live = if can_reuse || self.high_quality {
+        let live = if can_reuse || self.high_quality || self.companion_of.is_some() {
             session
                 .prepare(async { Ok(client.get_json::<LiveResidency>("/health").await.ok()) })
                 .await?
@@ -270,6 +300,19 @@ impl RetrievalProfile {
                     .await?
             }
         };
+        if let Some(primary) = &self.companion_of
+            && (target.names.release == *primary || target.names.wire != model)
+        {
+            return Err(InferenceError::CapabilityUnavailable {
+                capability: "distinct direct embedding registration",
+            });
+        }
+        if session.warm_only()
+            && (target.names.public != model
+                || !live.as_ref().is_some_and(|health| health.status == "ok"))
+        {
+            return Err(InferenceError::FabricBusy);
+        }
         let reply = target.names.wire;
         if let Origin::Direct { wire } = &self.origin
             && *wire != reply
@@ -286,31 +329,44 @@ impl RetrievalProfile {
         }) {
             key.model_id = target.names.public;
         }
-        if self.high_quality
+        if (self.high_quality || self.companion_of.is_some())
             && !live
                 .as_ref()
-                .is_some_and(|health| health.has_room_for_hq(&key))
+                .is_some_and(|health| health.has_room_for_companion(&key))
         {
             return Err(InferenceError::CapabilityUnavailable {
-                capability: "spare HQ embedding residency",
+                capability: if self.high_quality {
+                    "spare HQ embedding residency"
+                } else {
+                    "spare companion embedding residency"
+                },
             });
         }
         if can_reuse
             && live.as_ref().is_some_and(|health| {
                 let models = &health.all_models_loaded;
-                models
-                    .iter()
-                    .filter(|m| m.model_name == key.model_id)
-                    .count()
-                    == 1
+                matches!(health.status.as_str(), "" | "ok")
+                    && models
+                        .iter()
+                        .filter(|m| m.model_name == key.model_id)
+                        .count()
+                        == 1
                     && health_matches(models, &key)
             })
         {
             tracing::debug!(model, "Reusing live retrieval profile");
             return Ok(reply);
         }
+        if session.warm_only() {
+            tracing::debug!(
+                model,
+                fallback = true,
+                "Cold retrieval cannot overlap a stream"
+            );
+            return Err(InferenceError::FabricBusy);
+        }
         let body = LoadRequest::for_recipe(model, &key.recipe, &key.load_options);
-        exchange(session, "load", TimeoutClass::ModelActivation, async {
+        let reported = exchange(session, "load", TimeoutClass::ModelActivation, async {
             let response: serde_json::Value = model_response(
                 client.post_model_load_response(&body).await?,
                 &reply,
@@ -333,7 +389,23 @@ impl RetrievalProfile {
             );
             Ok(reported.to_owned())
         })
-        .await
+        .await?;
+        // A model acknowledgement contains no effective backend evidence.
+        if matches!(self.origin, Origin::Selected) && key.device.is_some() {
+            let health = session
+                .prepare(async {
+                    super::LemonadeHealth::fetch_with_client(client)
+                        .await
+                        .map_err(InferenceError::provider)
+                })
+                .await?;
+            if !health_matches(&health.all_models_loaded, &key) {
+                return Err(InferenceError::CapabilityUnavailable {
+                    capability: "verified effective retrieval load",
+                });
+            }
+        }
+        Ok(reported)
     }
 }
 
@@ -430,10 +502,13 @@ pub(super) async fn exchange<T: Send, U>(
         .exchange(|_| async move {
             let started = Instant::now();
             let response = request.await;
+            let elapsed = started.elapsed().as_micros() as u64;
+            let activation = matches!(class, TimeoutClass::ModelActivation);
             tracing::debug!(
                 operation,
                 success = response.is_ok(),
-                service_us = started.elapsed().as_micros() as u64,
+                activation_us = if activation { elapsed } else { 0 },
+                service_us = if activation { 0 } else { elapsed },
                 "Lemonade retrieval exchange"
             );
             match response {

@@ -126,6 +126,11 @@ pub struct ModelLoadOptions {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub llamacpp_backend: Option<String>,
 
+    /// Explicit Lemonade recipe selector (e.g. Vulkan0 or CUDA UUID).
+    /// This is a load option, not evidence of physical memory placement.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub llamacpp_device: Option<String>,
+
     /// Per-request arguments forwarded to `llama-server`. Since Lemonade 11.8,
     /// these replace the model and architecture args; the server can still
     /// merge in backend-wide args and overridable runtime defaults.
@@ -161,6 +166,8 @@ pub(super) struct LoadRequest<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     llamacpp_backend: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    llamacpp_device: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     llamacpp_args: Option<String>,
 }
 
@@ -174,6 +181,7 @@ impl<'a> LoadRequest<'a> {
         Self {
             model_name,
             ctx_size: opts.ctx_size_for_recipe(recipe),
+            llamacpp_device: opts.llamacpp_device.as_deref().filter(|_| llama),
             llamacpp_backend: if llama {
                 opts.llamacpp_backend.as_deref()
             } else {

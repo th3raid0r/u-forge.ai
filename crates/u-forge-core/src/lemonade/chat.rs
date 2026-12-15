@@ -432,7 +432,7 @@ impl LemonadeChatProvider {
         .await?;
         let provider = self.clone();
         Ok(session
-            .request(&cancellation, move |_| async move {
+            .request(&cancellation, &self.client, move |_| async move {
                 provider.complete_response(req).await
             })
             .await?)
@@ -603,8 +603,8 @@ impl LemonadeChatProvider {
             let body = serde_json::json!({"model":model,"messages":req.messages,"stream":true,"stream_options":{"include_usage":true},"max_tokens":req.max_tokens.unwrap_or(self.default_max_tokens)});
             let client = self.client.clone();
             session
-                .request(cancellation, move |wire| async move {
-                    stream_response(&client, &body, publisher, wire).await
+                .request(cancellation, &self.client, move |wire| async move {
+                    stream_response(&client, &body, publisher, wire, None).await
                 })
                 .await?;
             return Ok(());
@@ -618,9 +618,9 @@ impl LemonadeChatProvider {
         .await?;
         let provider = self.clone();
         session
-            .request(cancellation, move |wire| async move {
+            .request(cancellation, &self.client, move |wire| async move {
                 let body = provider.stream_body(&req);
-                stream_response(&provider.client, &body, publisher, wire).await
+                stream_response(&provider.client, &body, publisher, wire, Some(body.model)).await
             })
             .await?;
         Ok(())
@@ -741,6 +741,7 @@ async fn stream_response(
     body: &impl Serialize,
     publisher: StreamPublisher,
     wire: OnWire,
+    local_model: Option<&str>,
 ) -> Result<()> {
     let timeouts = client.connection().timeouts();
     let first_token_deadline = tokio::time::Instant::now() + timeouts.first_token;
@@ -811,10 +812,19 @@ async fn stream_response(
                                     !finished && !reason.is_empty(),
                                     "Invalid final chat choice"
                                 );
+                                wire.recovery.streaming(None);
                                 finished = true;
                             }
                             StreamToken::Usage(_) => {}
-                            _ => anyhow::ensure!(!finished, "Chat data after final choice"),
+                            StreamToken::Content(text) | StreamToken::Thinking(text) => {
+                                anyhow::ensure!(!finished, "Chat data after final choice");
+                                if publish
+                                    && !text.is_empty()
+                                    && !wire.discard_output.is_cancelled()
+                                {
+                                    wire.recovery.streaming(local_model);
+                                }
+                            }
                         }
                         if publish && !matches!(publisher, StreamPublisher::Agent(_)) {
                             publish = tokio::select! {
@@ -1277,13 +1287,15 @@ mod tests {
             let cancellation = CancellationToken::new();
             let session = provider.generation(None, &cancellation).await.unwrap();
             let (tx, rx) = mpsc::channel(2);
+            let client = provider.client.clone();
             let error = session
-                .request(&cancellation, move |wire| async move {
+                .request(&cancellation, &provider.client, move |wire| async move {
                     stream_response(
-                        &provider.client,
+                        &client,
                         &serde_json::json!({"stream":true}),
                         StreamPublisher::Agent(tx),
                         wire,
+                        None,
                     )
                     .await
                 })

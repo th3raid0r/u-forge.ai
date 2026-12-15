@@ -18,6 +18,7 @@ u-forge-core = { path = "../u-forge-core" }
 u-forge-agent = { path = "../u-forge-agent" }
 u-forge-graph-view = { path = "../u-forge-graph-view" }
 gpui = "0.3.0"
+gpui-base = "=1.0.0"
 gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
 glam = "0.33.3"
 parking_lot = "0.12.5"

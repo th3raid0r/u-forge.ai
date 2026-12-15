@@ -11,7 +11,14 @@ impl SettingsView {
 
     fn add_to_lineup(&mut self, cx: &mut Context<Self>) {
         let mut ids = self.draft.models.chat_lineup.ids().to_vec();
-        ids.push(self.chooser.lineup_input.read(cx).content.trim().to_owned());
+        ids.push(
+            self.chooser
+                .lineup_input
+                .read(cx)
+                .value(cx)
+                .trim()
+                .to_owned(),
+        );
         match ChatLineup::try_from(ids) {
             Ok(lineup) => {
                 self.set_lineup(lineup, cx);

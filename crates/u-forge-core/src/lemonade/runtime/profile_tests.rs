@@ -495,6 +495,93 @@ async fn combined_profile_reuses_only_complete_live_evidence() {
 }
 
 #[tokio::test]
+async fn exact_gemma_candidates_send_and_revalidate_the_selected_backend_and_device() {
+    // Candidate execution, not ranking: AMD Vendor (Loom) is covered above.
+    for (backend, selector) in [
+        ("cuda", Some("GPU-12345678-1234-1234-1234-123456789abc")),
+        ("vulkan", Some("Vulkan0")), // AMD
+        ("vulkan", Some("Vulkan1")), // NVIDIA
+        ("cpu", None),
+    ] {
+        let mut candidate = profile("Gemma-4-E4B-it-GGUF")
+            .with_checkpoint("org/Gemma-4-E4B-it-GGUF:Q4_K_M")
+            .with_backend_profile(
+                "llamacpp",
+                Some(backend.into()),
+                Some(if backend == "cpu" { "cpu" } else { "gpu" }.into()),
+            );
+        candidate.load_options.llamacpp_device = selector.map(str::to_owned);
+        let mut effective = json!({"llamacpp_backend":backend});
+        if let Some(device) = selector {
+            effective["llamacpp_device"] = json!(device);
+        }
+        let mut load = effective.clone();
+        load["model_name"] = json!(candidate.model_id);
+        let key = cold_then_warm(&candidate, load, effective).await;
+        if selector.is_some() {
+            let wrong = serde_json::from_value(json!({
+                "model_name":candidate.model_id,"checkpoint":candidate.checkpoint,
+                "recipe":"llamacpp","device":"gpu",
+                "recipe_options":{"llamacpp_backend":backend,"llamacpp_device":"other"}
+            }))
+            .unwrap();
+            assert!(!health_matches(&[wrong], &key));
+        }
+    }
+}
+
+#[tokio::test]
+async fn same_gemma_registration_replaces_only_after_drain() {
+    timeout(WAIT, async {
+        let (listener, runtime) = fixture().await;
+        let id = "Gemma-4-E4B-it-GGUF";
+        let checkpoint = "org/Gemma-4-E4B-it-GGUF:Q4_K_M";
+        let request = |backend: &str| {
+            profile(id)
+                .with_checkpoint(checkpoint)
+                .with_backend_profile(
+                    "llamacpp",
+                    Some(backend.into()),
+                    Some(if backend == "cpu" { "cpu" } else { "gpu" }.into()),
+                )
+        };
+        let live = |backend: &str| {
+            json!({"status":"ok","all_models_loaded":[{
+                "model_name":id,"recipe":"llamacpp","checkpoint":checkpoint,
+                "device":request(backend).device,"recipe_options":{"llamacpp_backend":backend}
+            }]})
+            .to_string()
+        };
+        let ack =
+            json!({"status":"success","model_name":id,"recipe":"llamacpp","checkpoint":checkpoint})
+                .to_string();
+        let mut prior = "cpu";
+        for backend in ["cuda", "vulkan", "cpu"] {
+            let active = request(prior);
+            let current = live(prior);
+            let (lease, ()) = tokio::join!(runtime.acquire(&active), health(&listener, &current));
+            let lease = lease.unwrap();
+            assert!(!lease.reload_performed);
+            let next = request(backend);
+            let mut switch = Box::pin(runtime.acquire(&next));
+            assert!(futures::poll!(&mut switch).is_pending());
+            assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+            drop(lease);
+            let (new, ()) = tokio::join!(switch, async {
+                health(&listener, &current).await;
+                let sent = reply(&listener, "/v1/load", "200 OK", &ack, 0).await;
+                assert_eq!(sent, json!({"model_name":id,"llamacpp_backend":backend}));
+                health(&listener, &live(backend)).await;
+            });
+            assert!(new.unwrap().reload_performed);
+            prior = backend;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn acknowledgement_is_not_proof_of_replacement() {
     timeout(WAIT, async {
         let requested = profile("A").with_backend_profile(

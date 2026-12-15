@@ -198,6 +198,7 @@ impl TryFrom<Vec<String>> for ChatLineup {
 impl ChatConfig {
     pub fn unpinned_auto(&self) -> bool {
         self.preferred_device == ChatDevice::Auto
+            && self.logical_model.is_none()
             && self.active_device_config().model.is_none()
             && self.remote_chat.is_none()
     }
@@ -270,6 +271,8 @@ impl BackendProfile {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BackendProfiles {
+    #[serde(default, skip_serializing_if = "LogicalModels::is_empty")]
+    pub logical: LogicalModels,
     pub active: Mode,
     pub performance: BackendProfile,
     pub power_saver: BackendProfile,
@@ -294,6 +297,7 @@ impl BackendProfiles {
     pub fn project(&self, application: &AppConfig) -> AppConfig {
         let mut config = application.clone();
         self.get(self.active).apply(&mut config);
+        self.logical.apply(&mut config);
         config.chat.routing_preference = Some(self.active);
         config.inactive_backend = Some(Box::new(match self.active {
             Mode::Performance => self.power_saver.clone(),
@@ -320,6 +324,7 @@ impl AppConfig {
             Mode::PowerSaver => (other, current),
         };
         BackendProfiles {
+            logical: LogicalModels::capture(self),
             active,
             performance,
             power_saver,

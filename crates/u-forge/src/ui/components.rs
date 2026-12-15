@@ -909,8 +909,9 @@ impl Dialog {
 impl RenderOnce for Dialog {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = *UiTheme::get(cx);
+        use gpui_base::FocusTrapElement as _;
         let mut dialog = div()
-            .id(self.id)
+            .id(self.id.clone())
             .key_context("Dialog")
             .flex()
             .flex_col()
@@ -940,11 +941,6 @@ impl RenderOnce for Dialog {
                     .children(self.actions),
             );
 
-        dialog = match self.focus_handle {
-            Some(focus_handle) => dialog.track_focus(&focus_handle),
-            None => dialog.focusable(),
-        };
-
         if let Some(on_dismiss) = self.on_dismiss {
             let return_focus = self.return_focus;
             dialog = dialog.on_key_down(move |event: &KeyDownEvent, window, cx| {
@@ -958,7 +954,10 @@ impl RenderOnce for Dialog {
             });
         }
 
-        dialog
+        match self.focus_handle {
+            Some(handle) => dialog.focus_trap(self.id, &handle).into_any_element(),
+            None => dialog.focusable().into_any_element(),
+        }
     }
 }
 

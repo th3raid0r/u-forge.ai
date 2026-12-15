@@ -97,9 +97,11 @@ desktop's separate Best Match retry for empty semantic-only results is
 unchanged; Semantic mode does not retry. Unbound tools keep bounded
 admission and cannot borrow a retained turn.
 
-Neither option interrupts an admitted request, permits overlapping generation
-or bounds total latency. An available grant can still involve model activation
-and delay a later stream. Stream impact requires separate hardware calibration.
+Neither option grants priority, permits overlap by itself or bounds total
+latency. Only the [warm-stage budget](fabric-admission.md#added-stream-stall-policy)
+can authorize a competing search. An exclusive grant can still involve model
+activation and delay a later stream. Stream impact requires separate hardware
+calibration.
 
 One decoded result with invalid shape may fail the job or trigger the existing
 bounded retry/fallback. A complete, correlated [Lemonade load refusal](https://github.com/lemonade-sdk/lemonade/blob/v2026.50.10/src/cpp/server/services/model_loader.cpp#L111-L266)

@@ -177,7 +177,7 @@ impl Render for ConfirmationModal {
 
 #[cfg(test)]
 mod tests {
-    use gpui::TestAppContext;
+    use gpui::{AppContext, TestAppContext};
 
     use super::ConfirmationModal;
     use crate::ui::theme::UiTheme;
@@ -185,9 +185,8 @@ mod tests {
     #[gpui::test]
     fn confirmation_claims_focus_and_escape_restores_the_caller(cx: &mut TestAppContext) {
         cx.update(UiTheme::init);
-        let (modal, cx) = cx.add_window_view(|window, cx| {
+        let modal = cx.new(|cx| {
             let return_focus = cx.focus_handle();
-            return_focus.focus(window, cx);
             ConfirmationModal::new(
                 "Confirm".into(),
                 "Continue?".into(),
@@ -197,10 +196,23 @@ mod tests {
             )
         });
 
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            modal.read(cx).return_focus.clone().focus(window, cx);
+            gpui_base::Root::new(modal.clone(), window, cx)
+        });
         cx.update(|window, _app| window.refresh());
         cx.run_until_parked();
         cx.update(|window, app| assert!(modal.read(app).focus.is_focused(window)));
 
+        cx.simulate_keystrokes("tab");
+        let first = cx.update(|window, cx| window.focused(cx).unwrap());
+        cx.simulate_keystrokes("shift-tab");
+        cx.update(|window, cx| {
+            assert!(!first.is_focused(window));
+            assert!(modal.read(cx).focus.contains_focused(window, cx));
+        });
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, _| assert!(first.is_focused(window)));
         cx.simulate_keystrokes("escape");
         cx.update(|window, app| assert!(modal.read(app).return_focus.is_focused(window)));
     }
