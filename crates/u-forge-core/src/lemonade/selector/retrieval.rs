@@ -473,7 +473,7 @@ impl ModelSelector<'_> {
                     EmbeddingTarget::Standard => !self.config.is_high_quality_embedding(id),
                     EmbeddingTarget::HighQuality => hq.contains(id),
                 })
-                .or_else(|| match (target, hq.as_slice()) {
+                .or(match (target, hq.as_slice()) {
                     (EmbeddingTarget::HighQuality, [only]) => Some(only),
                     _ => None,
                 });
