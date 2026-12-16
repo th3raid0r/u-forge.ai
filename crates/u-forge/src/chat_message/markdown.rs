@@ -29,12 +29,15 @@ impl MarkdownPlugin for ImagePresence {
     }
 }
 
+#[derive(Default)]
 pub(super) struct Answer {
     /// App diagnostics share the stored string but must not enter the parser.
     end: usize,
     document: Option<Entity<TextViewState>>,
     images: ImagePresence,
     observer: Option<Subscription>,
+    literal: bool,
+    wait_for_deselection: Option<Subscription>,
     // Source bytes, not window coordinates or a search for repeated words.
     selection: Option<AnchoredSelection>,
 }
@@ -46,9 +49,23 @@ struct AnchoredSelection {
 }
 
 impl AnchoredSelection {
-    fn paint(source: Range<usize>, doc: &Entity<TextViewState>, cx: &mut App) -> Option<Self> {
+    fn paint(
+        source: Range<usize>,
+        previous: Option<&Self>,
+        doc: &Entity<TextViewState>,
+        cx: &mut App,
+    ) -> Option<Self> {
         let rendered = doc.read(cx).rendered_text();
-        let range = rendered.range_for_source(source.clone())?;
+        let mut range = rendered.range_for_source(source.clone())?;
+        // Closing a fence can assign the last spaces to the following
+        // newline in Kit's source map. Keep the old extent when the exact
+        // same text is still present at the mapped start, never search.
+        if let Some(previous) = previous {
+            let old = &previous.rendered.as_str()[previous.range.clone()];
+            if rendered.as_str()[range.start..].starts_with(old) {
+                range.end = range.start + old.len();
+            }
+        }
         let color = gpui::base::Theme::global(cx).tokens.colors.selection;
         doc.update(cx, |state, cx| {
             state.clear_selection(cx);
@@ -156,7 +173,7 @@ impl ChatMessageView {
             && !doc.read(cx).is_selecting()
             && let Some(source) = doc.read(cx).selected_source_range()
         {
-            answer.selection = AnchoredSelection::paint(source, doc, cx);
+            answer.selection = AnchoredSelection::paint(source, None, doc, cx);
         }
     }
 
@@ -173,46 +190,43 @@ impl ChatMessageView {
         debug_assert_eq!(self.role, ChatMessageRole::Assistant);
         self.live_answer = false;
         if self.answer.is_none() {
-            self.prepare_answer(end, cx);
+            self.prepare_answer(end);
         }
         cx.notify();
     }
 
-    fn prepare_answer(&mut self, end: usize, cx: &mut Context<Self>) {
-        if self.text[..end].trim().is_empty() {
-            return;
+    fn prepare_answer(&mut self, end: usize) {
+        if !self.text[..end].trim().is_empty() {
+            self.answer = Some(Answer {
+                end,
+                ..Default::default()
+            });
         }
-        let mut answer = Answer {
-            end,
-            document: None,
-            images: ImagePresence::default(),
-            observer: None,
-            selection: None,
-        };
-        // Keep literal byte offsets valid through mouse-up and until deselection.
-        if let Some(body) = &self.body
-            && body.read(cx).selection_active()
-        {
-            answer.observer = Some(cx.observe(body, |_, body, cx| {
-                if !body.read(cx).selection_active() {
-                    cx.notify();
-                }
-            }));
-        }
-        self.answer = Some(answer);
     }
 
     pub(super) fn render_answer(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.live_answer && self.answer.is_none() {
-            self.prepare_answer(self.text.len(), cx);
+            self.prepare_answer(self.text.len());
         }
         let answer = self.answer.as_mut()?;
-        if self
-            .body
-            .as_ref()
-            .is_some_and(|b| b.read(cx).selection_active())
-        {
+        if answer.literal {
             return None;
+        }
+        // Pending or incomplete markup may still have a literal selection.
+        if let Some(body) = &self.body
+            && body.read(cx).selection_active()
+        {
+            answer.wait_for_deselection.get_or_insert_with(|| {
+                cx.observe(body, |_, body, cx| {
+                    if !body.read(cx).selection_active() {
+                        cx.notify();
+                    }
+                })
+            });
+            return None;
+        }
+        if answer.wait_for_deselection.take().is_some() && answer.document.is_some() {
+            self.body = None;
         }
         if answer.document.is_none() {
             // Base parses constructor input immediately. Configure the empty
@@ -224,8 +238,7 @@ impl ChatMessageView {
             cx.defer(move |cx| {
                 document.update(cx, |state, cx| state.set_text(&source[..end], cx));
             });
-            let images = answer.images.clone();
-            answer.observer = Some(cx.observe(&state, move |row, doc, cx| {
+            answer.observer = Some(cx.observe(&state, |row, doc, cx| {
                 let state = doc.read(cx);
                 if state.is_parsing() {
                     return;
@@ -240,25 +253,34 @@ impl ChatMessageView {
                 if let Some(selection) = &answer.selection
                     && selection.rendered != rendered
                 {
-                    answer.selection = AnchoredSelection::paint(selection.source.clone(), &doc, cx);
+                    answer.selection = AnchoredSelection::paint(
+                        selection.source.clone(),
+                        Some(selection),
+                        &doc,
+                        cx,
+                    );
                 }
                 if rendered.source().len() < answer.end && !rendered.source().is_empty() {
                     return;
                 }
-                // Failed parses leave the initial empty document in place.
-                if rendered.is_empty()
-                    && (rendered.source().is_empty() || !images.0.load(Ordering::Relaxed))
-                {
-                    row.answer = None;
-                    row.live_answer = false;
-                    if row.body.is_none() {
-                        row.body =
-                            Some(cx.new(|cx| {
-                                MessageBody::new(&row.text, rgba(0xcdd6f4ff).into(), cx)
-                            }));
-                    }
+                // A prefix such as an empty heading can gain visible content
+                // on the next append. Keep its configured parser even while
+                // the selectable literal fallback is on screen.
+                let literal = rendered.is_empty()
+                    && (rendered.source().is_empty() || !answer.images.0.load(Ordering::Relaxed));
+                if literal != answer.literal {
+                    answer.literal = literal;
                     cx.notify();
-                } else {
+                }
+                if literal {
+                    row.body.get_or_insert_with(|| {
+                        cx.new(|cx| MessageBody::new(&row.text, rgba(0xcdd6f4ff).into(), cx))
+                    });
+                } else if !row
+                    .body
+                    .as_ref()
+                    .is_some_and(|body| body.read(cx).selection_active())
+                {
                     row.body = None;
                 }
             }));

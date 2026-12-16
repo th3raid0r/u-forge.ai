@@ -119,6 +119,42 @@ fn first_layout_and_repaint_never_load_content(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn empty_prefix_keeps_the_parser_and_code_whitespace(cx: &mut TestAppContext) {
+    cx.update(UiTheme::init);
+    let row = cx.new(|cx| ChatMessageView::new_text(ChatMessageRole::Assistant, String::new(), cx));
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui::component::Root::new(row.clone(), window, cx));
+    row.update(cx, |row, cx| {
+        row.append_answer("[ref]: https://example.invalid", cx)
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("message-body").is_some());
+    let doc = row.read_with(cx, |row, _| row.document().unwrap());
+    row.update(cx, |row, cx| {
+        row.append_answer("\n\n```text\n    λ = 42  ", cx)
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("message-body").is_none());
+    cx.update(|window, cx| doc.read(cx).focus_handle().clone().focus(window, cx));
+    cx.simulate_keystrokes("ctrl-a");
+    cx.run_until_parked();
+    row.read_with(cx, |row, cx| {
+        assert_eq!(row.copy_text_for_context(cx), "    λ = 42  ")
+    });
+    row.update(cx, |row, cx| row.append_answer("\n```\n\ncontinued", cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-c");
+    assert_eq!(
+        cx.read_from_clipboard().unwrap().text().as_deref(),
+        Some("    λ = 42  ")
+    );
+    row.read_with(cx, |row, cx| {
+        assert_eq!(row.document(), Some(doc));
+        assert_eq!(row.copy_text_for_context(cx), "    λ = 42  ");
+    });
+}
+
+#[gpui::test]
 fn partial_markup_stays_offline(cx: &mut TestAppContext) {
     let requests = record_requests(cx);
     let row = cx.new(|cx| ChatMessageView::new_text(ChatMessageRole::Assistant, String::new(), cx));
