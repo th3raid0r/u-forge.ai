@@ -2,17 +2,77 @@
 
 The [world authoring skill](../.agents/skills/world-authoring/SKILL.md) can
 [build and configure the server](../.agents/skills/world-authoring/references/setup.md).
-**Every world operation must go through MCP**, including reads, verification,
-rule changes and exports. If a tool is missing, report the gap. The developer
-examples below are not a fallback for agents.
+For an existing world, use MCP for discovery, reads, writes, verification,
+schema changes and exports.
+
+## Creating a world
+
+[Issue #339](https://github.com/th3raid0r/u-forge.ai/issues/339) tracks the
+missing MCP creation workflow. The server opens an existing world. Until
+Pi can create a world and verify its new ontology entirely through MCP,
+publish the original definitions with the core API and run CLI `init`.
+
+Follow the [design steps](../.agents/skills/world-authoring/references/setup.md#create-a-scratch-world)
+to write a nonempty `definitions.json` for this setting. From the checkout
+root in Bash, set `definitions` to its absolute path, `ontology` to the new
+ID and `world` to the desired fresh absolute path. This temporary Cargo
+project uses the [package API](ontology-packages.md#authoring) to validate
+the definitions, publish an initial release and supply its exact identity.
+
+```bash
+set -euo pipefail
+: "${definitions:?definitions.json path}" "${ontology:?new ID}" "${world:?new workspace path}"
+work=$(mktemp -d)
+mkdir "$work/src" "$work/releases"
+core=$(jq -Rn --arg p "$PWD/crates/u-forge-core" '$p')
+cat > "$work/Cargo.toml" <<EOF
+[package]
+name = "publish-initial-world"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+serde_json = "1"
+u-forge-core = { path = $core }
+EOF
+cat > "$work/src/main.rs" <<'RS'
+use std::{env, fs, path::Path};
+use u_forge_core::schema::package::Candidate;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = env::args().skip(1);
+    let mut first = Candidate::initial(args.next().unwrap());
+    first.definitions = serde_json::from_slice(&fs::read(args.next().unwrap())?)?;
+    if first.definitions.is_empty() { return Err("Define at least one type".into()); }
+    let release = first.validate(None)?;
+    release.publish(Path::new(&args.next().unwrap()))?;
+    println!("{}", serde_json::to_string(release.identity())?);
+    Ok(())
+}
+RS
+target=$(cargo run --quiet --manifest-path "$work/Cargo.toml" -- \
+  "$ontology" "$definitions" "$work/releases")
+source_json=$(jq -cn --arg directory "$work/releases" --argjson target "$target" \
+  '{source:"package",directory:$directory,target:$target}')
+cargo run --locked --quiet -p u-forge-author --bin u-forge-author -- \
+  --workspace "$world" init "$source_json"
+```
+
+The new world contains the setting’s rules and zero facts. Keep the source
+definitions for future edits. The workspace holds its own copy of the release.
+For subsequent authoring, connect MCP to `$world`, compare `status` against
+the package and revision printed by `init`, then verify the type definitions.
+
+## Using a selected ruleset
+
+When the user requests an existing [release](ontology-packages.md), use
+the final `init` command above with `source_json` containing `source` set to
+`package`, its release `directory` and the trusted `target` identity
+(`ontology`, `version`, `sha256`). For selected loose schema files, use
+`source` set to `legacy`, their `directory` and the selected `ontology` ID.
 
 ## What MCP cannot do yet
 
-- **“Create a world and add Iva.”** The [server](../crates/u-forge-author/src/bin/u-forge-author-mcp.rs)
-  needs an existing world before it can start. It can add Iva but cannot
-  create a world, install rules into a new one, or switch worlds during a
-  session. The [Pi demo](../scripts/scratch-pi.mjs) creates its worlds
-  outside MCP, so it doesn’t prove a fresh start through MCP.
 - **“Move Iva from Ford to Hilltop.”** `insert` and `connect` add records and
   links. There’s no tool to edit or delete an individual record or replace
   or remove a link. Creating a second Iva isn’t a fix.
@@ -52,12 +112,9 @@ author edges "{\"id\":\"$port\"}"
 
 `init` requires a **new** directory under an existing parent. It never adopts,
 clears or retries over an existing path. After a setup failure inspect any
-partial directory and choose a fresh path. For the shipped baseline use
-`{"source":"legacy","directory":"defaults/schemas/Sine Nomine","ontology":"sine"}`.
-For a [released package](ontology-packages.md) pass `{"source":"package",
-"directory":"releases","target":{"ontology":"harbor","version":2,
-"sha256":"…"}}`, replacing the ellipsis with the trusted release digest.
-The tool copies the verified chain into `packages/`, activates through core
+partial directory and choose a fresh path.
+
+For a package install, the tool copies the verified chain into `packages/`, activates through core
 migration, and records the scratch world ID. Keep those files with the DB.
 Use trusted local scratch paths; this marker prevents mistakes, not hostile
 filesystem changes. One-shot operations cannot edit schemas. For opt-in

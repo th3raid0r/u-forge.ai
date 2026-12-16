@@ -23,11 +23,35 @@ selects `$HOME/.local/bin/u-forge-author-mcp`.
 
 For a build or install alone, report the resulting path and finish.
 
+## Create a scratch world
+
+For an explicitly selected existing ruleset, go straight to
+[using that ruleset](../../../docs/scratch-authoring.md#using-a-selected-ruleset), then step 4.
+
+Start with the setting brief. Identify the questions the GM wants to answer,
+the kinds of things involved, their distinguishing properties and the links
+between them. Use creative latitude the user has given you. If the setting
+is genuinely undecided, ask what kind of world they want to build.
+
+1. Choose a new ontology ID (1–80 lowercase ASCII letters, digits or hyphens).
+   Choose a fresh workspace path under an existing parent. Keep the schema
+   source and release directory separate from that workspace.
+2. Author a new `definitions.json` object. Each key is an internal type label.
+   Its value is a complete [schema declaration](../../../.rulesdir/schema-system.mdc#schema-file-contract)
+   with `name` set to `add_<label>` and typed `properties`. Define relationships
+   on their source types and include each target type. Keep story facts for
+   the authoring step.
+3. [Publish version 1 and initialize the workspace](../../../docs/scratch-authoring.md#creating-a-world).
+4. For creation alone, report the empty world’s path, package and revision.
+   For further work, [connect MCP](#add-a-project-connection) to that path.
+   Match `status` to the `init` result and check `types`, `describe` and
+   `relationship` against the design before adding requested facts.
+
 ## Add a project connection
 
 Set `command` to the selected executable’s absolute path. Set `--workspace`
-to the existing, approved test world. Reuse the world path from the request
-or project context. Ask which test world to connect if it’s still unclear.
+to the existing, approved test world. Reuse the path from creation,
+the request or project context. Ask which test world to connect if it’s still unclear.
 
 When authorized to configure the project, pick an unused name such as
 `world_author`. Preserve all existing entries, including disabled ones,
