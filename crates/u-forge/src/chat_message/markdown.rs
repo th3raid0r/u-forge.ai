@@ -54,6 +54,16 @@ pub(super) fn restored_answer_end(text: &str) -> usize {
 }
 
 impl ChatMessageView {
+    #[cfg(test)]
+    pub(crate) fn answer_source(&self) -> Option<&str> {
+        self.answer.as_ref().map(|a| &self.text[..a.end])
+    }
+
+    #[cfg(test)]
+    pub(crate) fn document(&self) -> Option<Entity<TextViewState>> {
+        self.answer.as_ref()?.document.clone()
+    }
+
     pub(crate) fn finish_answer(&mut self, end: usize, cx: &mut Context<Self>) {
         debug_assert_eq!(self.role, ChatMessageRole::Assistant);
         if self.text[..end].trim().is_empty() {
@@ -124,9 +134,20 @@ impl ChatMessageView {
             .selection_format(SelectionFormat::Plain)
             .scrollable(false)
             .markdown_raw_html(false)
+            .link(|_, _| None)
             .on_link_click(|_, _, _, _| {})
             .image_source(placeholder);
-        let mut content = div().w_full().min_w_0().child(view);
+        // Base's default Copy trims the window selection, losing code indentation.
+        let mut content = div()
+            .w_full()
+            .min_w_0()
+            .capture_action(cx.listener(|row, _: &gpui::base::input::Copy, _, cx| {
+                if let Some(text) = row.answer.as_ref().and_then(|a| a.selected_text(cx)) {
+                    cx.stop_propagation();
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                }
+            }))
+            .child(view);
         if answer.end < self.text.len() {
             content = content.child(self.text[answer.end..].to_owned());
         }

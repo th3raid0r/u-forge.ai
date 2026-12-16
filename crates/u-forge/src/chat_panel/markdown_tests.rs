@@ -1,0 +1,170 @@
+use super::*;
+use gpui::{TestAppContext, VisualTestContext, base::text::TextViewState, size};
+
+const ENCOUNTER: &str = "# Café 🧙\n\n**Owl** and *wolf*\n\n- `tracks`\n- fog\n\n> Listen\n\n| Roll | Encounter | Clue | Destination |\n|---|---|---|---|\n| 1 | White stag | Prints | Frostwatch |\n\n```unknown-realm\n    λ = 42\n```\n";
+
+fn offline_panel(
+    cx: &mut TestAppContext,
+) -> (tempfile::TempDir, Entity<ChatPanel>, &mut VisualTestContext) {
+    cx.update(UiTheme::init);
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let panel = cx.new(|cx| ChatPanel::new("Offline".into(), dir.path(), runtime, false, cx));
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui::component::Root::new(panel.clone(), window, cx));
+    (dir, panel, cx)
+}
+
+fn answer(panel: &Entity<ChatPanel>, cx: &mut VisualTestContext) -> Entity<TextViewState> {
+    cx.run_until_parked();
+    panel.read_with(cx, |panel, cx| {
+        panel.messages[1]
+            .read(cx)
+            .document()
+            .expect("visible completed row")
+    })
+}
+
+#[gpui::test]
+fn encounter_round_trips_and_reflows_offline(cx: &mut TestAppContext) {
+    let (_dir, panel, cx) = offline_panel(cx);
+    cx.simulate_resize(size(px(800.), px(1400.)));
+    panel.update(cx, |panel, cx| {
+        panel.push_text_message(ChatMessageRole::User, "**literal**".into(), cx);
+        panel.run_reducer.begin();
+        panel.apply_run_event(ChatRunEvent::TextDelta(ENCOUNTER.into()), cx);
+        assert!(panel.messages[1].read(cx).answer_source().is_none());
+        panel.apply_run_event(
+            ChatRunEvent::Terminal(ChatRunTerminal::Success { full_text: None }),
+            cx,
+        );
+        assert!(panel.messages[1].read(cx).document().is_none());
+    });
+    let first = answer(&panel, cx);
+    let rendered = first.read_with(cx, |doc, _| doc.rendered_text().as_str().to_owned());
+    assert!(
+        rendered.contains("Café 🧙") && rendered.contains("    λ = 42"),
+        "{rendered:?}"
+    );
+    assert!(!rendered.contains("**") && !rendered.contains("```") && !rendered.contains("# "));
+    panel.update(cx, |panel, cx| {
+        let id = panel.current_session_id.clone().unwrap();
+        panel.new_session(cx);
+        panel.load_session(&id, cx);
+        assert!(panel.messages[0].read(cx).answer_source().is_none());
+        let row = panel.messages[1].read(cx);
+        assert!(row.document().is_none());
+        assert_eq!(row.copy_text_for_context(cx), ENCOUNTER);
+        assert_eq!(panel.turn_history(cx)[1].content, ENCOUNTER);
+    });
+    let restored = answer(&panel, cx);
+    assert_ne!(restored, first);
+    restored.update(cx, |doc, cx| doc.set_hit_testable(true, cx));
+    for (width, font) in [(320., 16.), (800., 20.)] {
+        cx.simulate_resize(size(px(width), px(1400.)));
+        cx.update(|window, cx| {
+            UiTheme::set_sizes(cx, 16., font);
+            window.refresh();
+        });
+        assert_eq!(answer(&panel, cx), restored);
+        restored.read_with(cx, |doc, _| {
+            assert_eq!(doc.rendered_text().as_str(), rendered);
+            assert!(doc.bounds().size.width <= px(width));
+            let at = |s| {
+                doc.bounds_for_source_offset(ENCOUNTER.find(s).unwrap(), Default::default())
+                    .unwrap()
+            };
+            let title = at("Café");
+            let body = at("Owl");
+            assert!(title.size.height > body.size.height, "{title:?} {body:?}");
+            assert!(at("Roll").top() < at("White").top());
+            assert!(at("White").top() < at("λ").top());
+        });
+    }
+}
+
+fn copy_button(cx: &mut VisualTestContext, index: usize) {
+    let pos = cx.update(|window, _| {
+        gpui::base::test_support::find(window, &[], &("copy", index).into())
+            .expect("row copy")
+            .bounds()
+            .center()
+    });
+    cx.simulate_click(pos, Default::default());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn copy_is_row_local_and_uses_the_rendered_selection(cx: &mut TestAppContext) {
+    let (_dir, panel, cx) = offline_panel(cx);
+    let other = "**other**";
+    let source = "# Café 🧙\n\n```odd\n    λ = 42\n```\n";
+    for text in [other, source] {
+        panel.update(cx, |panel, cx| {
+            panel.run_reducer.begin();
+            panel.apply_run_event(
+                ChatRunEvent::Terminal(ChatRunTerminal::Success {
+                    full_text: Some(text.into()),
+                }),
+                cx,
+            );
+        });
+    }
+    let doc = answer(&panel, cx);
+    let pos = cx.update(|window, cx| {
+        doc.read(cx).focus_handle().clone().focus(window, cx);
+        doc.read(cx).bounds().center()
+    });
+    cx.simulate_keystrokes("ctrl-a ctrl-c");
+    let selection = doc.read_with(cx, |doc, _| doc.selected_text());
+    assert!(
+        selection.contains("Café 🧙")
+            && selection.contains("    λ = 42")
+            && !selection.contains("# "),
+        "{selection:?}"
+    );
+    let check = |cx: &mut VisualTestContext, expected: &str| {
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some(expected)
+        );
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("stale".into()));
+    };
+    check(cx, &selection);
+    cx.simulate_mouse_down(pos, gpui::MouseButton::Right, Default::default());
+    cx.simulate_mouse_up(pos, gpui::MouseButton::Right, Default::default());
+    cx.run_until_parked();
+    crate::ui::click_control(cx, "Copy");
+    check(cx, &selection);
+    doc.update(cx, |doc, cx| doc.select_all(cx));
+    copy_button(cx, 1);
+    check(cx, &selection);
+    doc.update(cx, |doc, cx| doc.select_all(cx));
+    copy_button(cx, 0);
+    check(cx, other);
+    doc.update(cx, |doc, cx| doc.clear_selection(cx));
+    copy_button(cx, 1);
+    check(cx, source);
+}
+
+#[gpui::test]
+fn interrupted_fence_never_contains_the_diagnostic(cx: &mut TestAppContext) {
+    let (_dir, panel, cx) = offline_panel(cx);
+    for terminal in [
+        ChatRunTerminal::Cancelled,
+        ChatRunTerminal::ProviderFailure("**offline**".into()),
+    ] {
+        panel.update(cx, |panel, cx| {
+            panel.run_reducer.begin();
+            let prefix = "```text\n  incomplete";
+            panel.apply_run_event(ChatRunEvent::TextDelta(prefix.into()), cx);
+            panel.apply_run_event(ChatRunEvent::Terminal(terminal), cx);
+            let row = panel.messages.last().unwrap().read(cx);
+            assert_eq!(row.answer_source(), Some(prefix));
+            let stored = row.to_stored();
+            assert!(stored.text.len() > prefix.len());
+            let reopened = cx.new(|cx| ChatMessageView::from_stored(stored, cx));
+            assert_eq!(reopened.read(cx).answer_source(), Some(prefix));
+        });
+    }
+}
