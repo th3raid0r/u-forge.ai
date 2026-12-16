@@ -974,49 +974,6 @@ impl Render for SettingsView {
                             .child(self.schema_dir.clone())
                             .child(Label::new("Database directory (restart required)"))
                             .child(self.db_path.clone())
-                            .child(div().text_color(theme.colors.warning).child(
-                                "Vector dimension changes require restart and index rebuild.",
-                            ))
-                            .child(stepper(
-                                "Standard vector dimensions",
-                                "settings-standard-dims",
-                                self.draft.storage.embedding_dimensions.to_string(),
-                                Box::new(|v| {
-                                    v.draft.storage.embedding_dimensions = v
-                                        .draft
-                                        .storage
-                                        .embedding_dimensions
-                                        .saturating_sub(128)
-                                        .max(128)
-                                }),
-                                Box::new(|v| {
-                                    v.draft.storage.embedding_dimensions =
-                                        v.draft.storage.embedding_dimensions.saturating_add(128)
-                                }),
-                            ))
-                            .child(stepper(
-                                "HQ vector dimensions",
-                                "settings-hq-dims",
-                                self.draft
-                                    .storage
-                                    .high_quality_embedding_dimensions
-                                    .to_string(),
-                                Box::new(|v| {
-                                    v.draft.storage.high_quality_embedding_dimensions = v
-                                        .draft
-                                        .storage
-                                        .high_quality_embedding_dimensions
-                                        .saturating_sub(512)
-                                        .max(512)
-                                }),
-                                Box::new(|v| {
-                                    v.draft.storage.high_quality_embedding_dimensions = v
-                                        .draft
-                                        .storage
-                                        .high_quality_embedding_dimensions
-                                        .saturating_add(512)
-                                }),
-                            ))
                     })
             })
             .when(self.backend, |settings| {

@@ -12,7 +12,7 @@ use crate::queue::CancellationToken;
 use crate::{ChunkId, EmbeddingSpace, EmbeddingTarget, ObjectId};
 
 /// Raw metadata is a compare-and-swap fence, never evidence of compatibility.
-/// An unknown legacy identity may be replaced only by explicit repair.
+/// An unknown legacy identity requires full re-embedding, never relabeling.
 #[derive(PartialEq, Eq)]
 struct LaneStamp {
     width: usize,
@@ -80,7 +80,7 @@ impl KnowledgeGraphStorage {
     fn validate_repair(&self, tx: &Transaction<'_>, guard: &RepairGuard) -> Result<()> {
         anyhow::ensure!(
             self.vector_lane(guard.target.into()).stamp(tx)? == guard.previous,
-            "embedding lane changed; confirm repair again"
+            "embedding lane changed during rebuild"
         );
         if let Some(access) = &guard.standard {
             anyhow::ensure!(
@@ -102,15 +102,39 @@ impl KnowledgeGraphStorage {
         })
     }
 
-    // The sole previously approved automatic transition. Never generalize
-    // eligibility from this exact typed identity to unknown fingerprints.
-    pub(crate) fn prepare_standard_rebuild(&self) -> Result<Rebuild> {
-        let replacement = EmbeddingSpace::standard_gemma();
-        let guard = self.repair_guard(EmbeddingTarget::Standard, &replacement, &replacement)?;
-        self.stored_embedding_space(EmbeddingTarget::Standard)?
-            .filter(EmbeddingSpace::legacy_cpu_gemma)
-            .context("standard lane is no longer eligible for replacement")?;
-        self.prepare_rebuild(guard)
+    /// Decide and fence the transition in one snapshot. Even a fully populated
+    /// table may need replacement. HQ captures the actual standard binding;
+    /// it never starts a second model just to backfill one lane.
+    pub(crate) fn indexing_rebuild(
+        &self,
+        target: EmbeddingTarget,
+        replacement: &EmbeddingSpace,
+    ) -> Result<Option<Rebuild>> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        let lane = self.vector_lane(target.into());
+        if !lane.needs_rebuild(&tx, replacement)? {
+            return Ok(None);
+        }
+        let standard = if target == EmbeddingTarget::HighQuality {
+            let standard = self
+                .vector_lane(VectorLane::Standard)
+                .stored_space(&tx)?
+                .context("Standard index required")?;
+            self.require_complete_standard_coverage(&tx)?;
+            Some(self.embedding_access(&tx, VectorLane::Standard, &standard)?)
+        } else {
+            None
+        };
+        Ok(Some(Rebuild {
+            guard: RepairGuard {
+                target,
+                replacement: replacement.clone(),
+                previous: lane.stamp(&tx)?,
+                standard,
+            },
+            inputs: rebuild_inputs(&tx)?,
+        }))
     }
 
     /// No persisted change until every vector is available. Recheck generation
@@ -408,11 +432,11 @@ impl KnowledgeGraphStorage {
             if let Some(token) = cancellation {
                 token.check_cancelled()?;
             }
-            if embedding.len() != descriptor.expected_dimensions {
+            if embedding.len() != access.space.dimensions {
                 return Err(anyhow!(
                     "{} dimension mismatch: expected {}, got {}.",
                     lane.dimension_subject(),
-                    descriptor.expected_dimensions,
+                    access.space.dimensions,
                     embedding.len()
                 ));
             }
@@ -476,11 +500,11 @@ impl KnowledgeGraphStorage {
     ) -> Result<Vec<(ChunkId, ObjectId, String, f32)>> {
         let lane = access.lane;
         let descriptor = self.vector_lane(lane);
-        if query_embedding.len() != descriptor.expected_dimensions {
+        if query_embedding.len() != access.space.dimensions {
             return Err(anyhow!(
                 "{} dimension mismatch: expected {}, got {}.",
                 lane.dimension_subject(),
-                descriptor.expected_dimensions,
+                access.space.dimensions,
                 query_embedding.len()
             ));
         }

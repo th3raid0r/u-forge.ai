@@ -197,6 +197,161 @@ fn gpu_hq_requires_exact_qwen_registration_and_space() {
 }
 
 #[test]
+fn indexing_prefers_requested_native_hq_space_in_both_directions() -> anyhow::Result<()> {
+    use crate::{ChunkType, ObjectBuilder, ai::embeddings::QwenProfile};
+    let hq = EmbeddingTarget::HighQuality;
+    for (old, wanted) in [
+        (QwenProfile::LEGACY, QwenProfile::DEFAULT),
+        (QwenProfile::DEFAULT, QwenProfile::LEGACY),
+    ] {
+        let tmp = tempfile::tempdir()?;
+        let (mut catalog, mut config) = fixture();
+        config.storage.db_path = tmp.path().into();
+        config.storage.high_quality_embedding_dimensions = old.dimensions;
+        let graph = KnowledgeGraph::with_storage_config(&config.storage)?;
+        let node = ObjectBuilder::character("Hardin".into()).add_to_graph(&graph)?;
+        let chunk = graph.add_text_chunk(node, "Vault".into(), ChunkType::Description)?[0];
+        graph.upsert_chunk_embedding(&EmbeddingSpace::standard_gemma(), chunk, &[0.5; 768])?;
+        graph.upsert_chunk_embedding_hq(&old.space(), chunk, &vec![0.5; old.dimensions])?;
+
+        for profile in [&old, &wanted] {
+            let mut row = catalog.models[3].clone();
+            row.id = profile.model.into();
+            row.checkpoint = profile.checkpoint.into();
+            catalog.models.push(row);
+        }
+        config.models.high_quality_embedding_models = vec![old.model.into(), wanted.model.into()];
+        config.models.embedding_model_preferences = vec![wanted.model.into(), old.model.into()];
+        let read = RetrievalPlan::for_startup(&catalog, &config, &graph).unwrap();
+        assert_eq!(read.hq.unwrap().model_id, old.model);
+        let plan = RetrievalPlan::for_indexing(&catalog, &config, &graph).unwrap();
+        assert_eq!(plan.hq.as_ref().unwrap().model_id, wanted.model);
+        plan.confirm_repair_target(hq, Some(&wanted.space()))
+            .unwrap();
+        let mut wrong = wanted.space();
+        wrong.dimensions = old.dimensions;
+        for invalid in [
+            old.space(),
+            wrong,
+            EmbeddingSpace::fixture(wanted.model, wanted.dimensions),
+        ] {
+            assert_eq!(
+                plan.confirm_repair_target(hq, Some(&invalid)),
+                Err(Skip::Incompatible)
+            );
+        }
+        assert_eq!(
+            plan.confirm_embedding(&graph, hq, Some(&wanted.space())),
+            Err(Skip::Incompatible)
+        );
+
+        // Losing the preferred download is not a request to replace it
+        // with another allowed, lower-ranked model.
+        config.models.embedding_model_preferences.reverse();
+        let bound = catalog.models.len() - 2;
+        catalog.models[bound].downloaded = false;
+        let outage = RetrievalPlan::for_indexing(&catalog, &config, &graph).unwrap();
+        assert!(
+            outage.hq.is_err(),
+            "must not rewrite the missing model's index"
+        );
+        let mut missing = catalog.clone();
+        missing.models.remove(bound);
+        assert!(
+            RetrievalPlan::for_indexing(&missing, &config, &graph)
+                .unwrap()
+                .hq
+                .is_err()
+        );
+        catalog.models[bound].downloaded = true;
+        let recovered = RetrievalPlan::for_indexing(&catalog, &config, &graph).unwrap();
+        assert_eq!(recovered.hq.unwrap().model_id, old.model);
+
+        // A changed sole Auto registration also applies without a preference list.
+        config.models.embedding_model_preferences.clear();
+        config.models.high_quality_embedding_models = vec![wanted.model.into()];
+        let auto = RetrievalPlan::for_indexing(&catalog, &config, &graph).unwrap();
+        assert_eq!(auto.hq.unwrap().model_id, wanted.model);
+
+        // An explicit portable choice overrides Auto but cannot wake a deferred GPU.
+        config.models.high_quality_embedding_models = vec![old.model.into()];
+        config.logical_high_quality = catalog.logical_id_for(Capability::Embedding, wanted.model);
+        let select = |catalog: &LemonadeServerCatalog, config: &AppConfig| {
+            RetrievalPlan::for_indexing(catalog, config, &graph)
+                .unwrap()
+                .hq
+        };
+        assert_eq!(select(&catalog, &config).unwrap().model_id, wanted.model);
+        config.chat.routing_preference = Some(PowerSaver);
+        assert_eq!(select(&catalog, &config).unwrap_err(), Skip::DeferredGpu);
+        config.selections.high_quality = Some(ExactSelection {
+            model: wanted.model.into(),
+            target: ExecutionTarget::Gpu,
+        });
+        assert_eq!(select(&catalog, &config).unwrap().model_id, wanted.model);
+        let logical = config.logical_high_quality.take();
+        assert_eq!(select(&catalog, &config).unwrap().model_id, wanted.model);
+        catalog.models.pop();
+        assert_eq!(select(&catalog, &config).unwrap_err(), Skip::NoProfile);
+        config.selections.high_quality = None;
+        config.logical_high_quality = logical;
+        config.chat.routing_preference = Some(Performance);
+        assert_eq!(select(&catalog, &config).unwrap_err(), Skip::NoProfile);
+        config.embedding.high_quality_embedding = false;
+        assert_eq!(select(&catalog, &config).unwrap_err(), Skip::Disabled);
+        graph.check_embedding_space(hq, &old.space())?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn indexing_does_not_replace_a_missing_standard_device_with_an_unrelated_cpu_model()
+-> anyhow::Result<()> {
+    use crate::{ChunkType, ObjectBuilder};
+    let tmp = tempfile::tempdir()?;
+    let graph = KnowledgeGraph::new(tmp.path())?;
+    let (mut catalog, mut config) = fixture();
+    catalog.models[0].id = "embed-gemma-300m-FLM".into();
+    catalog.models[0].checkpoint = "embed-gemma:300m".into();
+    let node = ObjectBuilder::character("Hardin".into()).add_to_graph(&graph)?;
+    let chunk = graph.add_text_chunk(node, "Vault".into(), ChunkType::Description)?[0];
+    let original = EmbeddingSpace::standard_gemma();
+    graph.upsert_chunk_embedding(&original, chunk, &[0.5; 768])?;
+    catalog.backends.retain(|backend| backend.backend != "npu");
+    let gguf = "ggml-org/embeddinggemma-300M-GGUF";
+    let mut sibling = catalog.models[1].clone();
+    sibling.id = gguf.into();
+    sibling.checkpoint = format!("{gguf}:Q8_0");
+    catalog.models.push(sibling);
+    let compatible = RetrievalPlan::for_indexing(&catalog, &config, &graph).unwrap();
+    assert_eq!(compatible.standard.as_ref().unwrap().model_id, gguf);
+    compatible
+        .confirm_embedding(&graph, EmbeddingTarget::Standard, Some(&original))
+        .unwrap();
+    catalog.models.pop();
+    let plan = RetrievalPlan::for_indexing(&catalog, &config, &graph).unwrap();
+    assert!(plan.standard.is_err());
+    assert!(plan.standard_companion.is_none());
+
+    config
+        .models
+        .embedding_model_preferences
+        .insert(0, "new".into());
+    let plan = RetrievalPlan::for_indexing(&catalog, &config, &graph).unwrap();
+    let replacement = EmbeddingSpace::fixture("new", 768);
+    let standard = EmbeddingTarget::Standard;
+    plan.confirm_repair_target(standard, Some(&replacement))
+        .unwrap();
+    assert_eq!(
+        plan.confirm_embedding(&graph, standard, Some(&replacement)),
+        Err(Skip::Incompatible)
+    );
+    graph.check_embedding_space(standard, &original)?;
+    Ok(())
+}
+
+#[test]
 fn explicit_8b_retains_its_space_across_a_default_width_open() -> anyhow::Result<()> {
     use crate::{ChunkType, ObjectBuilder, ai::embeddings::QwenProfile};
     let tmp = tempfile::tempdir()?;
@@ -227,7 +382,9 @@ fn explicit_8b_retains_its_space_across_a_default_width_open() -> anyhow::Result
                 .check_embedding_space(hq, &QwenProfile::DEFAULT.space())
                 .is_err()
         );
-        assert!(graph.check_embedding_space(hq, &space).is_err());
+        graph.check_embedding_space(hq, &space)?;
+        assert!(!graph.needs_embedding_rebuild(hq, &space)?);
+        assert!(graph.needs_embedding_rebuild(hq, &QwenProfile::DEFAULT.space())?);
         graph
             .check_embedding_space(EmbeddingTarget::Standard, &EmbeddingSpace::standard_gemma())?;
     }

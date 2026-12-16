@@ -100,11 +100,13 @@ impl VectorLaneDescriptor {
     }
 
     pub(super) fn check_configuration(self) -> Result<()> {
-        if self.stored_dimensions != self.expected_dimensions {
+        if let Some(expected) = self.pinned_dimensions
+            && self.stored_dimensions != expected
+        {
             return Err(EmbeddingDimensionMismatch {
                 table: self.table.to_owned(),
                 stored: self.stored_dimensions,
-                expected: self.expected_dimensions,
+                expected,
             }
             .into());
         }
@@ -115,10 +117,12 @@ impl VectorLaneDescriptor {
         if !space.is_valid() {
             return Err(self.unidentified().into());
         }
-        if space.dimensions != self.expected_dimensions {
+        if let Some(pinned) = self.pinned_dimensions
+            && space.dimensions != pinned
+        {
             return Err(EmbeddingDimensionMismatch {
                 table: self.table.to_owned(),
-                stored: self.expected_dimensions,
+                stored: pinned,
                 expected: space.dimensions,
             }
             .into());
@@ -133,6 +137,10 @@ impl VectorLaneDescriptor {
     pub(super) fn stored_space(mut self, conn: &Connection) -> Result<Option<EmbeddingSpace>> {
         // Another open handle may have atomically replaced this table.
         self.read_width(conn)?;
+        self.read_space(conn)
+    }
+
+    fn read_space(self, conn: &Connection) -> Result<Option<EmbeddingSpace>> {
         self.check_configuration()?;
         let stored = self.metadata(conn, self.space_key)?;
         let legacy = self.metadata(conn, self.legacy_key)?;
@@ -153,7 +161,7 @@ impl VectorLaneDescriptor {
             .map(|value| {
                 let space: EmbeddingSpace =
                     serde_json::from_str(&value).map_err(|_| self.unidentified())?;
-                if !space.is_valid() || space.dimensions != self.expected_dimensions {
+                if !space.is_valid() || space.dimensions != self.stored_dimensions {
                     return Err(self.unidentified().into());
                 }
                 Ok(space)
@@ -161,9 +169,18 @@ impl VectorLaneDescriptor {
             .transpose()
     }
 
-    pub(super) fn check_space(self, conn: &Connection, space: &EmbeddingSpace) -> Result<bool> {
-        let stored = self.stored_space(conn)?;
+    pub(super) fn check_space(mut self, conn: &Connection, space: &EmbeddingSpace) -> Result<bool> {
+        self.read_width(conn)?;
+        let stored = self.read_space(conn)?;
         self.check_target(space)?;
+        if space.dimensions != self.stored_dimensions {
+            return Err(EmbeddingDimensionMismatch {
+                table: self.table.to_owned(),
+                stored: self.stored_dimensions,
+                expected: space.dimensions,
+            }
+            .into());
+        }
         match stored {
             Some(stored) if stored == *space => Ok(true),
             Some(stored) => Err(EmbeddingSpaceMismatch {
@@ -173,6 +190,23 @@ impl VectorLaneDescriptor {
             }
             .into()),
             None => Ok(false),
+        }
+    }
+
+    /// Only an identity/width mismatch justifies a replacement. A failed
+    /// SQLite read or invalid provider must never be treated as stale data.
+    pub(super) fn needs_rebuild(self, conn: &Connection, space: &EmbeddingSpace) -> Result<bool> {
+        self.check_target(space)?;
+        match self.check_space(conn, space) {
+            Ok(_) => Ok(false),
+            Err(error)
+                if error.is::<EmbeddingDimensionMismatch>()
+                    || error.is::<EmbeddingSpaceMismatch>()
+                    || error.is::<UnidentifiedEmbeddingSpace>() =>
+            {
+                Ok(true)
+            }
+            Err(error) => Err(error),
         }
     }
 
@@ -197,6 +231,16 @@ impl KnowledgeGraphStorage {
         let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
         self.vector_lane(target.into()).stored_space(&tx)
+    }
+
+    pub(crate) fn needs_embedding_rebuild(
+        &self,
+        target: EmbeddingTarget,
+        space: &EmbeddingSpace,
+    ) -> Result<bool> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        self.vector_lane(target.into()).needs_rebuild(&tx, space)
     }
 
     /// Read-only feasibility check. An empty lane can accept the proposed
@@ -432,8 +476,8 @@ impl KnowledgeGraphStorage {
         let mut descriptor = self.vector_lane(target.into());
         descriptor.check_target(replacement)?;
         descriptor.read_width(tx)?;
-        if descriptor.stored_dimensions != descriptor.expected_dimensions {
-            descriptor.replace_table(tx)?;
+        if descriptor.stored_dimensions != replacement.dimensions {
+            descriptor.replace_table(tx, replacement.dimensions)?;
         } else {
             tx.execute(&format!("DELETE FROM {}", descriptor.table), [])?;
         }
@@ -776,7 +820,7 @@ mod tests {
         storage
             .upsert_chunk_embedding_hq(&hq, chunk, VECTOR)
             .unwrap();
-        let prepare = || storage.prepare_standard_rebuild().unwrap();
+        let prepare = || storage.indexing_rebuild(TARGET, &new).unwrap().unwrap();
         let token = CancellationToken::new();
         let cancelled = CancellationToken::new();
         cancelled.cancel();
@@ -833,7 +877,7 @@ mod tests {
             chunk
         );
         assert_eq!(storage.search_chunks_fts("reef", 2).unwrap().len(), 2);
-        assert!(storage.prepare_standard_rebuild().is_err());
+        assert!(storage.indexing_rebuild(TARGET, &new).unwrap().is_none());
     }
 
     #[test]
@@ -1108,9 +1152,7 @@ mod tests {
                 expected
             );
             drop(conn);
-            assert!(storage.prepare_standard_rebuild().is_err());
-            let guard = storage.repair_guard(TARGET, &space, &space).unwrap();
-            let snapshot = storage.prepare_rebuild(guard).unwrap();
+            let snapshot = storage.indexing_rebuild(TARGET, &space).unwrap().unwrap();
             storage
                 .publish_rebuild(
                     snapshot,

@@ -76,7 +76,29 @@ pub struct RetrievalPlan {
     selections: BackendSelections,
 }
 
+#[derive(Clone, Copy)]
+enum SpacePolicy<'a> {
+    Compatible(&'a KnowledgeGraph),
+    Indexing(&'a KnowledgeGraph),
+    Unbound,
+}
+
 impl RetrievalPlan {
+    /// Plan writes against the requested profiles, not the existing indexes.
+    /// Confirm each live provider with `confirm_repair_target` before indexing.
+    pub fn for_indexing(
+        catalog: &LemonadeServerCatalog,
+        config: &AppConfig,
+        graph: &KnowledgeGraph,
+    ) -> Option<Self> {
+        Self::plan(
+            catalog,
+            config,
+            SpacePolicy::Indexing(graph),
+            LogicalRetrieval::from_config(config),
+        )
+    }
+
     /// Read lane metadata off the UI thread. No network work, writes or resets.
     pub fn for_startup(
         catalog: &LemonadeServerCatalog,
@@ -97,12 +119,21 @@ impl RetrievalPlan {
         graph: &KnowledgeGraph,
         logical: LogicalRetrieval<'_>,
     ) -> Option<Self> {
+        Self::plan(catalog, config, SpacePolicy::Compatible(graph), logical)
+    }
+
+    fn plan(
+        catalog: &LemonadeServerCatalog,
+        config: &AppConfig,
+        policy: SpacePolicy<'_>,
+        logical: LogicalRetrieval<'_>,
+    ) -> Option<Self> {
         let mode = config.chat.retrieval_preference()?;
         let selector = ModelSelector::new(catalog, &config.models, &config.embedding);
         let (standard, standard_companion) = match selector.embedding_routes(
             config,
             EmbeddingTarget::Standard,
-            Some(graph),
+            policy,
             logical.standard,
         ) {
             Ok((primary, companion)) => (Ok(primary), companion),
@@ -112,7 +143,7 @@ impl RetrievalPlan {
             selector.embedding_candidate(
                 config,
                 EmbeddingTarget::HighQuality,
-                Some(graph),
+                policy,
                 logical.high_quality,
             )
         } else {
@@ -165,7 +196,12 @@ impl RetrievalPlan {
         };
         if matches!(selected, Err(Skip::Incompatible)) {
             *selected = ModelSelector::new(catalog, &config.models, &config.embedding)
-                .embedding_candidate(config, target, None, logical.embedding(target));
+                .embedding_candidate(
+                    config,
+                    target,
+                    SpacePolicy::Unbound,
+                    logical.embedding(target),
+                );
         }
         Some(plan)
     }
@@ -370,7 +406,7 @@ impl ModelSelector<'_> {
         self.embedding_candidate(
             config,
             EmbeddingTarget::HighQuality,
-            None,
+            SpacePolicy::Unbound,
             config.logical_high_quality.as_ref(),
         )
     }
@@ -379,10 +415,10 @@ impl ModelSelector<'_> {
         &self,
         config: &AppConfig,
         target: EmbeddingTarget,
-        graph: Option<&KnowledgeGraph>,
+        policy: SpacePolicy<'_>,
         logical: Option<&LogicalModelId>,
     ) -> Result<SelectedModel, Skip> {
-        self.embedding_routes(config, target, graph, logical)
+        self.embedding_routes(config, target, policy, logical)
             .map(|(primary, _)| primary)
     }
 
@@ -390,7 +426,7 @@ impl ModelSelector<'_> {
         &self,
         config: &AppConfig,
         target: EmbeddingTarget,
-        graph: Option<&KnowledgeGraph>,
+        policy: SpacePolicy<'_>,
         logical: Option<&LogicalModelId>,
     ) -> Result<(SelectedModel, Option<SelectedModel>), Skip> {
         let mode = config.chat.mode();
@@ -404,9 +440,9 @@ impl ModelSelector<'_> {
         if !eligible.npu {
             eligible.llamacpp?;
         }
-        let stored = match graph {
-            Some(graph) => stored_space(graph, target)?,
-            None => None,
+        let mut stored = match policy {
+            SpacePolicy::Compatible(graph) => stored_space(graph, target)?,
+            SpacePolicy::Indexing(_) | SpacePolicy::Unbound => None,
         };
         // Keep catalog preferences within each eligible class, then let
         // ordinary policy rank the actual candidates across classes.
@@ -418,6 +454,56 @@ impl ModelSelector<'_> {
                 .filter(|m| m.quality_tier == tier)
                 .collect()
         };
+        let mut preferred = None;
+        if let SpacePolicy::Indexing(graph) = policy
+            && exact.is_none()
+            && logical.is_none()
+            // An unbound lane has no existing model to protect. Preserve
+            // ordinary fallback across viable candidates on first activation.
+            && !matches!(stored_space(graph, target), Ok(None))
+        {
+            // Resolve intent from the saved order, not the subset downloaded
+            // today. A missing preferred registration is not a model change.
+            let hq = &self.config.high_quality_embedding_models;
+            let requested = self
+                .config
+                .embedding_model_preferences
+                .iter()
+                .find(|id| match target {
+                    EmbeddingTarget::Standard => !self.config.is_high_quality_embedding(id),
+                    EmbeddingTarget::HighQuality => hq.contains(id),
+                })
+                .or(match (target, hq.as_slice()) {
+                    (EmbeddingTarget::HighQuality, [only]) => Some(only),
+                    _ => None,
+                });
+            if let Some(id) = requested {
+                preferred = self.catalog.logical_id_for(Capability::Embedding, id);
+                if preferred.is_none()
+                    && target == EmbeddingTarget::Standard
+                    && crate::config::STANDARD_GEMMA_REGISTRATIONS.contains(&id.as_str())
+                {
+                    // A machine may advertise only one of the approved Gemma
+                    // implementations. Require checkpoint evidence, not an alias.
+                    preferred = models
+                        .iter()
+                        .find(|model| {
+                            model
+                                .registered_space()
+                                .is_some_and(|space| space == EmbeddingSpace::standard_gemma())
+                        })
+                        .and_then(|model| {
+                            self.catalog
+                                .logical_id_for(Capability::Embedding, &model.model_id)
+                        });
+                }
+            }
+            if preferred.is_none() {
+                // Catalog order alone cannot authorize a replacement.
+                stored = stored_space(graph, target)?;
+            }
+        }
+        let logical = logical.or(preferred.as_ref());
         for model in models {
             for &class in eligible.classes(&model.recipe) {
                 let Some(model) =

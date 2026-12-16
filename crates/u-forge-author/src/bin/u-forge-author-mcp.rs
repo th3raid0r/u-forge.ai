@@ -248,7 +248,8 @@ impl Author {
         self.run(move |w| w.search_fts(input)).await
     }
 
-    /// Explicitly fill missing vectors for one lane. Refresh first; HQ requires complete standard coverage.
+    /// Index one lane: fill gaps or atomically rebuild it when the verified model changes.
+    /// Refresh first; HQ requires complete standard coverage.
     #[tool]
     async fn backfill_embeddings(
         &self,

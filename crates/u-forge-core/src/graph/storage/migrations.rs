@@ -111,8 +111,12 @@ impl super::KnowledgeGraphStorage {
 impl super::VectorLaneDescriptor {
     /// Recreate only the selected virtual table using the same canonical
     /// definition as open/checkpoint. Its delete trigger belongs to chunks.
-    pub(in crate::graph) fn replace_table(self, tx: &Transaction<'_>) -> Result<()> {
-        let (reference, _) = reference_schema(self.expected_dimensions, self.expected_dimensions)?;
+    pub(in crate::graph) fn replace_table(
+        self,
+        tx: &Transaction<'_>,
+        dimensions: usize,
+    ) -> Result<()> {
+        let (reference, _) = reference_schema(dimensions, dimensions)?;
         let ddl: String = reference.query_row(
             "SELECT sql FROM sqlite_schema WHERE type='table' AND name=?1",
             [self.table],
@@ -123,10 +127,7 @@ impl super::VectorLaneDescriptor {
         ensure!(
             tx.execute(
                 "UPDATE schema_metadata SET value=?1 WHERE key=?2",
-                [
-                    self.expected_dimensions.to_string(),
-                    format!("{}_dims", self.table)
-                ],
+                [dimensions.to_string(), format!("{}_dims", self.table)],
             )? == 1,
             "Missing lane width"
         );

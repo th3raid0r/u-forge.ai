@@ -138,11 +138,14 @@ impl KnowledgeGraph {
         Self::from_storage(KnowledgeGraphStorage::new(db_path.as_ref())?)
     }
 
-    /// Open a SQLite knowledge graph using configured retrieval dimensions.
-    ///
-    /// [`Self::new`] remains the convenience constructor using the built-in
-    /// 768/2560 defaults.
+    /// Ordinary profiles follow the verified model. Only explicit programmatic
+    /// overrides (e.g. fixed-layout fixtures) pin the storage widths.
     pub fn with_storage_config(config: &StorageConfig) -> Result<Self> {
+        if config.embedding_dimensions == EMBEDDING_DIMENSIONS
+            && config.high_quality_embedding_dimensions == HIGH_QUALITY_EMBEDDING_DIMENSIONS
+        {
+            return Self::new(&config.db_path);
+        }
         Self::from_storage(KnowledgeGraphStorage::new_with_embedding_dimensions(
             &config.db_path,
             config.embedding_dimensions,
@@ -494,6 +497,15 @@ impl KnowledgeGraph {
         space: &EmbeddingSpace,
     ) -> Result<()> {
         self.storage.check_embedding_space(target, space)
+    }
+
+    /// Read-only preflight for an indexing sweep, independent of row counts.
+    pub fn needs_embedding_rebuild(
+        &self,
+        target: EmbeddingTarget,
+        space: &EmbeddingSpace,
+    ) -> Result<bool> {
+        self.storage.needs_embedding_rebuild(target, space)
     }
 
     /// A true result schedules a full atomic standard replacement. This is

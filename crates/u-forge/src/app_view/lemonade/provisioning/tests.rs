@@ -764,6 +764,71 @@ fn live_save_waits_for_backfill_and_retires_the_old_search(cx: &mut gpui::TestAp
 
 #[cfg(target_os = "linux")]
 #[gpui::test]
+fn saving_hq_model_replaces_a_full_old_index_and_resumes_search(cx: &mut gpui::TestAppContext) {
+    use u_forge_core::{EmbeddingSpace, EmbeddingTarget, StorageConfig};
+    let tmp = tempfile::tempdir().unwrap();
+    let old = EmbeddingSpace {
+        model: "retired-hq".into(),
+        checkpoint_revision: "original".into(),
+        preprocessing: "literal".into(),
+        output_transform: "cosine".into(),
+        implementation: "fixture".into(),
+        dimensions: 4096,
+    };
+    let storage = StorageConfig {
+        db_path: tmp.path().join("world.db"),
+        high_quality_embedding_dimensions: old.dimensions,
+        ..Default::default()
+    };
+    drop(KnowledgeGraph::with_storage_config(&storage).unwrap());
+    let (f, view, id) = retrieval_desktop(cx, tmp.path());
+    let (graph, mut config) = view.read_with(cx, |view, _| {
+        (view.state.graph.clone(), (*view.state.app_config).clone())
+    });
+    let chunk = graph.get_text_chunks(id).unwrap()[0].id;
+    graph
+        .upsert_chunk_embedding_hq(&old, chunk, &[0.5; 4096])
+        .unwrap();
+    assert_eq!(graph.get_stats().unwrap().embedded_hq_count, 1);
+    config.embedding.high_quality_embedding = true;
+    view.update(cx, |view, cx| {
+        enable_hq_device(&mut config, view.chat_catalog());
+        let review = AcquisitionReview::capture(view.chat_catalog().unwrap(), &config);
+        view.saved_config = Some(config);
+        view.request_live_profile(review, cx);
+    });
+    cx.run_until_parked();
+    let search = view.read_with(cx, |view, _| {
+        assert!(!view.profile_pending && !view.state.embedding_plan.is_active());
+        let current = view
+            .state
+            .hq_queue
+            .as_ref()
+            .unwrap()
+            .embedding_space()
+            .unwrap();
+        assert_eq!(current.dimensions, 2560);
+        graph
+            .check_embedding_space(EmbeddingTarget::HighQuality, current)
+            .unwrap();
+        view.search_panel.clone()
+    });
+    assert!(
+        graph
+            .check_embedding_space(EmbeddingTarget::HighQuality, &old)
+            .is_err()
+    );
+    let before = f.paths();
+    view.update(cx, |view, cx| view.run_embedding_plan(true, cx));
+    cx.run_until_parked();
+    assert_eq!(f.paths(), before);
+    search.update(cx, |panel, cx| panel.submit_test_query("Seldon", cx));
+    cx.run_until_parked();
+    assert!(search.read_with(cx, |panel, _| panel.test_hq_semantics_applied()));
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
 fn desktop_reactivates_evicted_weights_and_resumes_pending_search(cx: &mut gpui::TestAppContext) {
     use u_forge_core::LlamaCppDevice;
     let tmp = tempfile::tempdir().unwrap();

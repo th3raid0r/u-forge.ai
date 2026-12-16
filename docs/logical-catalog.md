@@ -31,8 +31,8 @@ an implementation for this model in this profile; Auto removes the constraint.
 releases that pin without removing favorites or legacy constraints.
 Embedding and reranking each use single-choice controls.
 High Quality defaults to `Qwen3-Embedding-4B-GGUF`. The 8B variant remains
-an explicit HQ choice. Neither belongs in Standard. Changing the selection
-does not [rebuild the stored index](embedding-attestation.md#explicit-index-repair).
+an explicit HQ choice. Neither belongs in Standard. Saving a different verified embedding space
+[rebuilds that index automatically](embedding-attestation.md#high-quality-qwen-embeddings).
 None of these clicks
 download weights. Keep the columns independent of
 name length and artifact count. Show download state in a separate column;

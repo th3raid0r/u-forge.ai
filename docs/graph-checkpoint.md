@@ -29,7 +29,7 @@ live `knowledge.db` as a backup. A committed edit can still be in the WAL.
    checks the manifest, SQLite integrity and foreign keys, opens the staged copy
    with the recorded widths and exercises the graph and FTS APIs. It does not
    change desktop settings. For application-level validation use `$COPY` as
-   `[storage].db_path` and **both** printed widths in an isolated test profile.
+   `[storage].db_path` in an isolated test profile. Widths are read from the database.
    Confirm a known authored phrase finds the expected object, not just its name.
 4. `restore` upgrades **only the staged copy**. Open it twice with the new
    build. Keep the original and sealed checkpoint intact. To rehearse rollback,
@@ -56,7 +56,7 @@ live `knowledge.db` as a backup. A committed edit can still be in the WAL.
   index or update reader locks. The tool never requests a source checkpoint,
   edits graph rows, or removes live journals. Restore reads only `$SAVE`.
 - `manifest.json` is the completion marker. Version 1 binds the snapshot by
-  SHA-256 and records the two required `[storage]` values,
+  SHA-256 and records the two stored table widths,
   `embedding_dimensions` and `high_quality_embedding_dimensions`, from that
   snapshot's `schema_metadata`. The restored directory supplies `db_path`.
   Never infer widths from current defaults, model names or the operator profile.

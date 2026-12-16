@@ -27,7 +27,7 @@ mod migrations;
 
 // ─── Constants & process-level init ───────────────────────────────────────────
 
-/// Number of dimensions produced by the active embedding model.
+/// Initial standard table width before verified indexing.
 ///
 /// This is the default `chunks_vec` width used by [`KnowledgeGraphStorage::new`].
 /// `StorageConfig` can override the value for callers that open storage through
@@ -54,8 +54,7 @@ pub const DEFAULT_EMBEDDING_CONTEXT_TOKENS: usize = 2048;
 /// budget needs to accommodate an entire node's metadata in one chunk.
 pub const MAX_CHUNK_TOKENS: usize = DEFAULT_EMBEDDING_CONTEXT_TOKENS / 2;
 
-/// Number of dimensions produced by high-quality embedding models
-/// (e.g. `Qwen3-Embedding-4B-GGUF`).
+/// Initial HQ width (native to `Qwen3-Embedding-4B-GGUF`).
 ///
 /// This is the default `chunks_vec_hq` width. Stored alongside — not replacing —
 /// the standard [`EMBEDDING_DIMENSIONS`] index.
@@ -103,12 +102,12 @@ pub(super) enum VectorLane {
 }
 
 impl VectorLane {
-    fn descriptor(self, expected_dimensions: usize) -> VectorLaneDescriptor {
+    fn descriptor(self, initial: usize, pinned: bool) -> VectorLaneDescriptor {
         match self {
             Self::Standard => VectorLaneDescriptor {
                 table: "chunks_vec",
-                expected_dimensions,
-                stored_dimensions: expected_dimensions,
+                pinned_dimensions: pinned.then_some(initial),
+                stored_dimensions: initial,
                 legacy_key: "chunks_vec_fingerprint",
                 space_key: "chunks_vec_space_v1",
                 generation_key: "chunks_vec_generation",
@@ -116,8 +115,8 @@ impl VectorLane {
             },
             Self::HighQuality => VectorLaneDescriptor {
                 table: "chunks_vec_hq",
-                expected_dimensions,
-                stored_dimensions: expected_dimensions,
+                pinned_dimensions: pinned.then_some(initial),
+                stored_dimensions: initial,
                 legacy_key: "chunks_vec_hq_fingerprint",
                 space_key: "chunks_vec_hq_space_v1",
                 generation_key: "chunks_vec_hq_generation",
@@ -161,7 +160,8 @@ impl From<EmbeddingTarget> for VectorLane {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct VectorLaneDescriptor {
     pub(super) table: &'static str,
-    pub(super) expected_dimensions: usize,
+    /// Only callers explicitly opening a fixed-width database pin a width.
+    pub(super) pinned_dimensions: Option<usize>,
     pub(super) stored_dimensions: usize,
     pub(super) legacy_key: &'static str,
     pub(super) space_key: &'static str,
@@ -394,10 +394,11 @@ impl KnowledgeGraphStorage {
     /// `db_path` is treated as a directory.  All missing parent directories are
     /// created automatically. Only recognized graph schemas can migrate.
     pub fn new(db_path: &Path) -> Result<Self> {
-        Self::new_with_embedding_dimensions(
+        Self::open(
             db_path,
             EMBEDDING_DIMENSIONS,
             HIGH_QUALITY_EMBEDDING_DIMENSIONS,
+            false,
         )
     }
 
@@ -410,6 +411,20 @@ impl KnowledgeGraphStorage {
         db_path: &Path,
         embedding_dimensions: usize,
         high_quality_embedding_dimensions: usize,
+    ) -> Result<Self> {
+        Self::open(
+            db_path,
+            embedding_dimensions,
+            high_quality_embedding_dimensions,
+            true,
+        )
+    }
+
+    fn open(
+        db_path: &Path,
+        embedding_dimensions: usize,
+        high_quality_embedding_dimensions: usize,
+        pinned: bool,
     ) -> Result<Self> {
         let total_start = std::time::Instant::now();
         let directory_start = std::time::Instant::now();
@@ -426,9 +441,9 @@ impl KnowledgeGraphStorage {
 
         conn.execute_batch("PRAGMA foreign_keys=ON")?;
         let dimensions_start = std::time::Instant::now();
-        let mut standard = VectorLane::Standard.descriptor(embedding_dimensions);
+        let mut standard = VectorLane::Standard.descriptor(embedding_dimensions, pinned);
         let mut high_quality =
-            VectorLane::HighQuality.descriptor(high_quality_embedding_dimensions);
+            VectorLane::HighQuality.descriptor(high_quality_embedding_dimensions, pinned);
         let baseline = migrations::Baseline::read(&conn)?;
         if baseline != migrations::Baseline::Empty {
             standard.read_width(&conn)?;
@@ -1230,7 +1245,7 @@ mod tests {
     }
 
     fn lane_dimensions(storage: &KnowledgeGraphStorage, lane: VectorLane) -> usize {
-        storage.vector_lane(lane).expected_dimensions
+        storage.vector_lane(lane).stored_dimensions
     }
 
     fn lane_space(storage: &KnowledgeGraphStorage, lane: VectorLane) -> crate::EmbeddingSpace {

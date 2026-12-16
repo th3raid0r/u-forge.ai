@@ -262,7 +262,10 @@ fn migration_keeps_only_one_pair_across_two_saves_and_restart() {
         assert_eq!(saved.workload.indexing, BackgroundIndexing::Throughput);
         assert_eq!(saved.lemonade.max_loaded_models, 4);
         assert_eq!(saved.manual_routing_preference, Some(Performance));
-        assert_eq!(saved.storage.embedding_dimensions, 384);
+        assert_eq!(
+            saved.storage.embedding_dimensions,
+            crate::EMBEDDING_DIMENSIONS
+        );
         saved.persist_backend_profiles(&profiles).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), text);
         let reopened = AppConfig::load(&path).unwrap();

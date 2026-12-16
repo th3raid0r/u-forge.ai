@@ -1,8 +1,7 @@
 //! Batch embedding helpers.
 //!
-//! [`embed_all_chunks`] embeds every un-embedded text chunk in a
-//! [`KnowledgeGraph`] using an [`InferenceQueue`], for both standard
-//! (768-dim) and high-quality (2560-dim) targets.
+//! [`embed_all_chunks`] reconciles one semantic index with the verified
+//! [`InferenceQueue`] space, filling gaps or atomically replacing stale vectors.
 //!
 //! [`build_hq_embed_queue`] is a convenience constructor that builds a
 //! single-worker [`InferenceQueue`] for the first high-quality embedding model
@@ -27,15 +26,17 @@ use crate::queue::{CancellationToken, InferenceQueue, InferenceQueueBuilder};
 /// Which embedding index to target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmbeddingTarget {
-    /// Standard 768-dim embeddings (`chunks_vec`).
+    /// Standard embeddings (`chunks_vec`).
     Standard,
-    /// High-quality 2560-dim embeddings (`chunks_vec_hq`).
+    /// High-quality embeddings (`chunks_vec_hq`).
     HighQuality,
 }
 
 /// Outcome of an [`embed_all_chunks`] call.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct EmbeddingResult {
+    /// True only after an atomic full index replacement.
+    pub rebuilt: bool,
     /// Chunks successfully embedded and stored.
     pub stored: usize,
     /// Chunks skipped because inference or storage failed.
@@ -53,6 +54,8 @@ pub struct EmbeddingOutcome {
     pub skipped: usize,
     /// Chunks successfully embedded at high quality (0 when no HQ queue).
     pub hq_stored: usize,
+    /// An indexing operation could not complete; retry on a later activation.
+    pub deferred: bool,
 }
 
 /// Progress event emitted by [`EmbeddingPlan::execute`].
@@ -89,7 +92,7 @@ impl EmbeddingPlan {
         }
     }
 
-    /// Plan to embed all chunks that are not yet embedded (bulk sweep).
+    /// Plan to reconcile the enabled indexes, standard before HQ.
     pub fn embed_all() -> Self {
         Self {
             task: EmbeddingTask::EmbedAll,
@@ -229,6 +232,7 @@ impl EmbeddingPlan {
                     stored,
                     skipped,
                     hq_stored: 0,
+                    deferred: false,
                 }
             }
             EmbeddingTask::EmbedAll => {
@@ -265,6 +269,10 @@ impl EmbeddingPlan {
                     None
                 };
 
+                let deferred = std_result.is_err()
+                    || hq_result
+                        .as_ref()
+                        .is_some_and(|r| !r.as_ref().is_ok_and(|r| r.skipped == 0));
                 let (stored, skipped, total_chunks) = match std_result {
                     Ok(r) => (r.stored, r.skipped, r.total),
                     Err(_) if cancellation.is_cancelled() => (0, 0, 0),
@@ -294,6 +302,7 @@ impl EmbeddingPlan {
                     stored,
                     skipped,
                     hq_stored,
+                    deferred,
                 }
             }
         }
@@ -471,6 +480,7 @@ async fn run_rebuild(
         .storage
         .publish_rebuild(snapshot, vectors, &cancellation)?;
     Ok(EmbeddingResult {
+        rebuilt: true,
         stored: total,
         skipped: 0,
         total,
@@ -485,14 +495,14 @@ fn clone_chunk_content(chunk: &crate::TextChunk) -> String {
     chunk.content.clone()
 }
 
-/// Embed all un-embedded chunks in `graph` using `queue`.
+/// Fill missing chunks, or atomically re-embed the lane if the verified space changed.
 ///
 /// Returns `Ok(EmbeddingResult)` with `total == 0` when:
 /// - the queue has no embedding worker, or
 /// - all chunks are already embedded for the given `target`.
 ///
-/// If inference or the lane-wide storage transaction fails, the error is
-/// logged and every candidate is counted in `skipped`.
+/// A failed incremental batch counts its candidates in `skipped`. A failed
+/// full replacement returns an error and leaves the previous index intact.
 pub async fn embed_all_chunks(
     graph: &KnowledgeGraph,
     queue: &InferenceQueue,
@@ -511,13 +521,12 @@ pub async fn embed_all_chunks_with_cancellation(
         return Err(cancellation.error().into());
     }
     if !queue.has_embedding() {
-        return Ok(EmbeddingResult {
-            stored: 0,
-            skipped: 0,
-            total: 0,
-        });
+        return Ok(EmbeddingResult::default());
     }
     let stats = graph.get_stats()?;
+    if stats.chunk_count == 0 {
+        return Ok(EmbeddingResult::default());
+    }
     if target == EmbeddingTarget::HighQuality && stats.embedded_count < stats.chunk_count {
         anyhow::bail!(
             "High-quality embeddings require a complete standard embedding lane ({} of {} chunks are standard-embedded)",
@@ -525,10 +534,14 @@ pub async fn embed_all_chunks_with_cancellation(
             stats.chunk_count
         );
     }
-    if target == EmbeddingTarget::Standard
-        && graph.needs_standard_rebuild(verified_space(queue, target)?)?
+    if let Some(snapshot) = graph
+        .storage
+        .indexing_rebuild(target, verified_space(queue, target)?)?
     {
-        let snapshot = graph.storage.prepare_standard_rebuild()?;
+        // The last chunk may have been deleted after the stats snapshot.
+        if snapshot.inputs.is_empty() {
+            return Ok(EmbeddingResult::default());
+        }
         return run_rebuild(graph, queue, snapshot, cancellation).await;
     }
     let access = prepare_lane(graph, queue, target)?;
@@ -544,11 +557,7 @@ pub async fn embed_all_chunks_with_cancellation(
             chunks = stats.chunk_count,
             "All chunks already embedded — skipping"
         );
-        return Ok(EmbeddingResult {
-            stored: 0,
-            skipped: 0,
-            total: 0,
-        });
+        return Ok(EmbeddingResult::default());
     }
 
     let complete_standard = (target == EmbeddingTarget::HighQuality)
@@ -575,6 +584,7 @@ pub async fn embed_all_chunks_with_cancellation(
         Err(e) => {
             warn!(%e, target = ?target, "Embedding failed");
             Ok(EmbeddingResult {
+                rebuilt: false,
                 stored: 0,
                 skipped: total,
                 total,
@@ -603,6 +613,7 @@ pub async fn embed_all_chunks_with_cancellation(
             };
             info!(stored, skipped, total, target = ?target, "Embedding complete");
             Ok(EmbeddingResult {
+                rebuilt: false,
                 stored,
                 skipped,
                 total,
@@ -611,7 +622,7 @@ pub async fn embed_all_chunks_with_cancellation(
     }
 }
 
-/// Build a single-worker [`InferenceQueue`] for the high-quality (2560-dim)
+/// Build a single-worker [`InferenceQueue`] for the high-quality
 /// embedding model, if the catalog advertises one and HQ embedding is
 /// enabled in `app_cfg`.
 ///
@@ -620,7 +631,7 @@ pub async fn embed_all_chunks_with_cancellation(
 /// - No suitable HQ embedding model is downloaded
 /// - The model fails to load
 /// - There is no additional embedding residency slot for HQ.
-/// - The model's dimensions don't match the configured HQ width
+/// - The provider cannot verify its embedding space and native width
 pub async fn build_hq_embed_queue(
     catalog: &LemonadeServerCatalog,
     app_cfg: &AppConfig,
@@ -678,12 +689,13 @@ pub async fn build_hq_embed_queue_with_connection(
     if let crate::lemonade::provider_factory::ProviderSlot::Embedding(ref provider) = built.provider
     {
         let dims = provider.dimensions().unwrap_or(0);
-        if dims != app_cfg.storage.high_quality_embedding_dimensions
-            || provider.embedding_space().is_none()
+        if dims == 0
+            || provider
+                .embedding_space()
+                .is_none_or(|space| space.dimensions != dims)
         {
             warn!(
                 actual = dims,
-                expected = app_cfg.storage.high_quality_embedding_dimensions,
                 model = %hq_model_id,
                 "HQ model space unverified or dimension mismatch — skipped"
             );
@@ -973,6 +985,66 @@ mod tests {
                     .collect(),
             )
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn empty_sweeps_never_bind_or_infer_at_a_new_width() -> Result<()> {
+        let (graph, _dir) = make_graph();
+        for target in [EmbeddingTarget::Standard, EmbeddingTarget::HighQuality] {
+            let queue = make_embed_queue_with_dimensions(4096);
+            let result = embed_all_chunks(&graph, &queue, target).await?;
+            assert!(!result.rebuilt);
+            assert_eq!(result.total, 0);
+            assert_eq!(queue.stats().counters.submitted, 0);
+            assert!(graph.storage.stored_embedding_space(target)?.is_none());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sweep_replaces_full_indexes_at_native_width_without_reopening() -> Result<()> {
+        let (graph, tmp) = make_graph();
+        let ids = add_fixture_chunks(&graph, 0..3);
+        let standard = make_embed_queue();
+        let base = EmbeddingTarget::Standard;
+        let hq = EmbeddingTarget::HighQuality;
+        embed_all_chunks(&graph, &standard, base).await?;
+        let peer = KnowledgeGraph::new(tmp.path())?;
+        for width in [4096, 2560, 4096] {
+            let queue = make_embed_queue_with_dimensions(width);
+            let space = queue.embedding_space().unwrap();
+            assert_eq!(
+                embed_all_chunks(&graph, &queue, hq).await?.stored,
+                ids.len()
+            );
+            for reader in [&graph, &peer, &KnowledgeGraph::new(tmp.path())?] {
+                reader.check_embedding_space(hq, space)?;
+                assert_eq!(
+                    reader
+                        .storage
+                        .search_chunks_semantic_hq(space, &vec![1.; width], 3)?
+                        .len(),
+                    3
+                );
+            }
+            assert_eq!(embed_all_chunks(&graph, &queue, hq).await?.total, 0);
+            assert_eq!(embed_all_chunks(&graph, &standard, base).await?.total, 0);
+        }
+        // Same width, different verified checkpoint. A failed batch must not
+        // damage either lane, and the next activation can retry.
+        let broken = counting_queue(&CountingEmbeddingProvider::new(EMBEDDING_DIMENSIONS, true));
+        assert!(embed_all_chunks(&graph, &broken, base).await.is_err());
+        graph.check_embedding_space(base, standard.embedding_space().unwrap())?;
+        let changed = counting_queue(&CountingEmbeddingProvider::new(EMBEDDING_DIMENSIONS, false));
+        assert_eq!(embed_all_chunks(&graph, &changed, base).await?.stored, 3);
+        graph.check_embedding_space(base, changed.embedding_space().unwrap())?;
+        assert!(
+            graph
+                .check_embedding_space(base, standard.embedding_space().unwrap())
+                .is_err()
+        );
+        assert_eq!(graph.get_stats()?.embedded_hq_count, 3);
+        Ok(())
     }
 
     #[tokio::test]

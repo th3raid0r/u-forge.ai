@@ -98,6 +98,29 @@ pub(crate) struct StartedEmbeddingPlan {
     rechunks: RechunkWork,
 }
 
+/// Counts alone cannot distinguish a full, stale index from a ready one.
+pub(super) fn needs_rebuild(
+    graph: &KnowledgeGraph,
+    queue: &InferenceQueue,
+    hq_queue: Option<&InferenceQueue>,
+) -> anyhow::Result<bool> {
+    use u_forge_core::EmbeddingTarget::{HighQuality, Standard};
+    for (target, space) in [
+        (Standard, queue.embedding_space()),
+        (
+            HighQuality,
+            hq_queue.and_then(InferenceQueue::embedding_space),
+        ),
+    ] {
+        if let Some(space) = space
+            && graph.needs_embedding_rebuild(target, space)?
+        {
+            return Ok(graph.get_stats()?.chunk_count != 0);
+        }
+    }
+    Ok(false)
+}
+
 impl StartedEmbeddingPlan {
     pub(crate) fn rechunk_count(&self) -> usize {
         self.rechunks.0.lock().len()
@@ -123,13 +146,9 @@ impl StartedEmbeddingPlan {
                 true
             })
             .collect::<Vec<_>>();
-        // A legacy lane rejects every rechunk until its replacement commits.
-        // For compatible lanes, project edits first so backfill sees fresh text.
-        let replace_first = sweep
-            && !ids.is_empty()
-            && queue
-                .embedding_space()
-                .is_some_and(|space| graph.needs_standard_rebuild(space).unwrap_or(false));
+        // A stale lane rejects rechunks of protected rows until replacement.
+        let replace_first =
+            sweep && !ids.is_empty() && needs_rebuild(graph, queue, hq_queue).unwrap_or(false);
         let backfill = async {
             if !sweep || self.cancellation.is_cancelled() {
                 return EmbeddingOutcome::default();
@@ -177,6 +196,7 @@ impl StartedEmbeddingPlan {
             stored: first.stored + second.stored,
             skipped: first.skipped + second.skipped,
             hq_stored: first.hq_stored + second.hq_stored,
+            deferred: first.deferred || second.deferred,
         }
     }
 }
@@ -218,11 +238,12 @@ impl EmbeddingPlanAuthority {
         (started.generation, started.cancellation)
     }
 
+    #[cfg(test)]
     pub(crate) fn start(&mut self) -> StartedEmbeddingPlan {
         self.start_plan(false)
     }
 
-    fn start_plan(&mut self, repair: bool) -> StartedEmbeddingPlan {
+    pub(super) fn start_plan(&mut self, repair: bool) -> StartedEmbeddingPlan {
         let superseded = self.supersede();
         self.generation = self.generation.wrapping_add(1);
         let cancellation = CancellationToken::new();
@@ -509,12 +530,9 @@ mod tests {
             let queue = queue_for_space(changed.clone(), Some((started.clone(), release.clone())));
             let request = || EmbeddingRepair::prepare(graph.clone(), &queue, None, Standard);
 
-            // Neither ordinary startup nor viewing and declining the dialog
-            // may start work, even with a missing row in the old index.
-            let ordinary = EmbeddingPlan::embed_all()
-                .execute(&graph, &queue, None, |_| {})
-                .await;
-            assert_eq!(ordinary.stored, 0);
+            // Preflight and a declined manual refresh are read-only. A sweep,
+            // unlike preflight, is authorized to replace the old index.
+            assert!(needs_rebuild(&graph, &queue, None)?);
             drop(request()?);
             assert_eq!(queue.stats().counters.submitted, 0);
             other.check_embedding_space(Standard, old)?;
@@ -590,6 +608,7 @@ mod tests {
         let generation = plan.generation;
         let outcome = plan.execute(&graph, &queue, None, true, |_| {}).await;
         assert_eq!(outcome.stored, 0);
+        assert!(outcome.deferred);
         assert!(authority.finish(generation));
         assert_eq!(authority.waiting_rechunks, HashSet::from([id]));
         assert!(graph.needs_standard_rebuild(&standard)?);

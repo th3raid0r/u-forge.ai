@@ -21,11 +21,6 @@ window_controls_left = false
 [storage]
 # Launch rewrites this packaged placeholder to the user's XDG data directory.
 db_path = "./data/db"
-# Vector widths must match the configured embedding models. Existing databases
-# keep their stored widths until you explicitly rebuild the affected index.
-# For an existing 8B HQ index, keep 4096 and select Qwen3-Embedding-8B-GGUF.
-embedding_dimensions = 768
-high_quality_embedding_dimensions = 2560
 
 [data]
 # Launch rewrites these packaged placeholders to the seeded XDG data directory.

@@ -50,6 +50,8 @@ while IFS= read -r entry; do
         *::portable_retrieval_pulls_only_selected_ids_and_dispatches_on_enabled_backend|\
         *::automatic_retrieval_provisions_and_serves_on_the_same_concrete_backend|\
         *::desktop_reactivates_evicted_weights_and_resumes_pending_search|\
+        *::saving_hq_model_replaces_a_full_old_index_and_resumes_search|\
+        *::activation_can_index_a_new_width_without_manual_repair_or_restart|\
         *::shared_profile_replaces_verified_queues_live_and_rechecks_on_restart|\
         *::live_profile_drives_reload_external_detection_and_serialization|\
         *::transcription_multipart_explicitly_asks_for_json)

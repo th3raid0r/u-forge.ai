@@ -72,6 +72,7 @@ fn independent_vector_queries_and_caller_rerank() -> Result<()> {
     );
     let filled = client.ok("backfill_embeddings", json!({"lane":"standard"}));
     assert_eq!(filled["stored"], 2);
+    assert_eq!(filled["rebuilt"], false);
     assert_eq!(filled["index"]["hq"], 0);
     let sailors = client.ok("embed_query", json!({"lane":"standard","query":"sailors"}));
     let second = request("standard", &sailors);
@@ -122,11 +123,36 @@ fn independent_vector_queries_and_caller_rerank() -> Result<()> {
     )?;
     let mut client = server.client(&root, &config, false);
     client.reject("search_semantic", query, "unknown_embedding");
-    client.reject("embed_query", embed("standard"), "incompatible_space");
+    assert_eq!(
+        client.ok("embed_query", embed("standard"))["dimensions"],
+        768
+    );
     assert_eq!(
         client.ok("search_fts", json!({"query":"fugit*","limit":1}))["hits"][0]["rank"],
         1
     );
+    client.finish();
+
+    // An explicit indexing call can migrate a full index. Query requests cannot.
+    let switched = profile.replace(
+        "[models]",
+        &format!(
+            "[models]\nhigh_quality_embedding_models = [\"{}\"]",
+            lemonade::HQ_8B
+        ),
+    );
+    std::fs::write(&config, switched)?;
+    let server = Fixture::start();
+    let mut client = server.client(&root, &config, false);
+    client.reject("embed_query", embed("hq"), "incompatible_space");
+    let rebuilt = client.ok("backfill_embeddings", json!({"lane":"hq"}));
+    assert_eq!(rebuilt["rebuilt"], true);
+    assert_eq!(rebuilt["stored"], 2);
+    assert_eq!(client.ok("embed_query", embed("hq"))["dimensions"], 4096);
+    let repeated = client.ok("backfill_embeddings", json!({"lane":"hq"}));
+    assert_eq!(repeated["rebuilt"], false);
+    assert_eq!(repeated["stored"], 0);
+    assert!(server.take().iter().all(|id| id == lemonade::HQ_8B));
     client.finish();
     Ok(())
 }

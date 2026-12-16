@@ -868,15 +868,7 @@ impl AppView {
                 return;
             }
         };
-        let restart_required = next_config.storage.db_path != self.state.app_config.storage.db_path
-            || next_config.storage.embedding_dimensions
-                != self.state.app_config.storage.embedding_dimensions
-            || next_config.storage.high_quality_embedding_dimensions
-                != self
-                    .state
-                    .app_config
-                    .storage
-                    .high_quality_embedding_dimensions;
+        let restart_required = next_config.storage.db_path != self.state.app_config.storage.db_path;
         let limit_changed = backend
             && next_config.lemonade.max_loaded_models
                 != self.saved_settings().lemonade.max_loaded_models;
@@ -927,7 +919,7 @@ impl AppView {
         self.refresh_native_menus(cx);
         let mut message = String::from("Settings saved.");
         if restart_required {
-            message.push_str(" Restart and rebuild the semantic index to apply storage changes.");
+            message.push_str(" Restart to use the new database directory.");
         }
         if agent_changed {
             message.push_str(" Restart to apply Assistant prompt or budget changes.");
@@ -2312,8 +2304,14 @@ impl AppView {
     /// Format the `embedding_status` string from a completed [`EmbeddingOutcome`].
     /// Returns `None` when nothing was actually embedded (total == 0).
     fn format_embedding_outcome(outcome: &EmbeddingOutcome) -> Option<String> {
+        if outcome.deferred {
+            return Some(
+                "Semantic indexing paused. It will retry on the next model activation.".into(),
+            );
+        }
         if outcome.stored == 0 && outcome.skipped == 0 {
-            return None;
+            return (outcome.hq_stored > 0)
+                .then(|| format!("Indexed {} HQ chunk(s)", outcome.hq_stored));
         }
         let hq_suffix = if outcome.hq_stored > 0 {
             format!(" (+{} HQ)", outcome.hq_stored)
@@ -2364,22 +2362,22 @@ impl AppView {
         }
         let graph = self.state.graph.clone();
         let tokio_rt = self.state.tokio_rt.clone();
-        let Some(space) = queue.embedding_space() else {
+        if queue.embedding_space().is_none() {
             self.state.embedding_status = Some(
                 "Semantic indexing requires a verified standard model. Select a compatible embedding profile or use keyword search.".into()
             );
             cx.notify();
             return;
-        };
-        let rebuild = graph.needs_standard_rebuild(space).unwrap_or(false);
-        if !rebuild
-            && let Err(error) =
-                graph.check_embedding_space(u_forge_core::EmbeddingTarget::Standard, space)
-        {
-            self.state.embedding_status = Some(format!("Semantic indexing unavailable: {error}"));
-            cx.notify();
-            return;
         }
+        let rebuild = match state::needs_rebuild(&graph, &queue, hq_queue.as_ref()) {
+            Ok(rebuild) => rebuild,
+            Err(error) => {
+                self.state.embedding_status =
+                    Some(format!("Semantic indexing unavailable: {error}"));
+                cx.notify();
+                return;
+            }
+        };
 
         let sweep = if rebuild {
             true
@@ -2407,11 +2405,15 @@ impl AppView {
             return;
         }
 
-        let started = self.state.embedding_plan.start();
+        let started = self.state.embedding_plan.start_plan(rebuild);
         let generation = started.generation;
         let superseded = started.superseded;
         let count = started.rechunk_count();
         let (plan_kind, label) = match (count, sweep) {
+            _ if rebuild => (
+                "rebuild",
+                "Rebuilding semantic index for the selected model…".to_owned(),
+            ),
             (0, _) => ("embed_all", EmbeddingPlan::embed_all().label()),
             (_, false) => ("rechunk", format!("Re-embedding {count} node(s)…")),
             (_, true) => (

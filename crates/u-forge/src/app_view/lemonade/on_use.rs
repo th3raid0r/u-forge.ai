@@ -82,7 +82,7 @@ impl AppView {
                     rt.block_on(async move {
                         let inventory = demand.reconcile(&config).await?;
                         let chat = prepare_lemonade_chat(connection, &inventory.catalog, &config);
-                        let plan = RetrievalPlan::for_startup(&inventory.catalog, &config, &graph);
+                        let plan = RetrievalPlan::for_indexing(&inventory.catalog, &config, &graph);
                         let routes = plan.as_ref().map(|plan| Routes::new(&chat, plan));
                         let activation = if guard.is_cancelled()
                             || (!inventory.changed && routes == previous && previous.is_some())
