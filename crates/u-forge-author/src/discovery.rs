@@ -40,6 +40,7 @@ pub struct Describe {
 #[derive(Debug, Serialize)]
 pub struct ObjectDescription {
     pub definition: ObjectTypeSchema,
+    pub required_in_properties: Vec<String>,
     pub icon: Option<String>,
     pub points: Vec<[u8; 2]>,
 }
@@ -93,6 +94,11 @@ impl Workspace {
         let icon = self.release.resolve_icon(&request.object_type);
         Ok(ObjectDescription {
             definition: object.definition.clone(),
+            required_in_properties: object
+                .definition
+                .required_in_properties()
+                .cloned()
+                .collect(),
             icon: icon.key.map(str::to_owned),
             points: icon.points.to_vec(),
         })

@@ -6,12 +6,23 @@ use jsonschema::{Keyword, PatternOptions, ValidationError, Validator, draft20201
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
+// The graph stores name outside the property map. Nested names are ordinary fields.
+fn required_in_properties(required: &[String]) -> impl Iterator<Item = &String> {
+    required.iter().filter(|key| *key != "name")
+}
+
+impl super::ObjectTypeSchema {
+    /// Required keys inside the JSON property map, excluding the separate node name.
+    pub fn required_in_properties(&self) -> impl Iterator<Item = &String> {
+        required_in_properties(&self.required_properties)
+    }
+}
+
 pub(super) fn compile(
     fields: &HashMap<String, PropertySchema>,
     required: &[String],
 ) -> Result<Validator> {
-    // The graph stores name outside the property map. Nested names are ordinary fields.
-    let schema = object(fields, required.iter().filter(|key| *key != "name"));
+    let schema = object(fields, required_in_properties(required));
     draft202012::options()
         .with_pattern_options(PatternOptions::regex())
         .with_keyword("minBytes", |_, n, _| {
