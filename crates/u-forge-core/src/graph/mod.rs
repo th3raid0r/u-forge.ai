@@ -22,7 +22,7 @@ impl KnowledgeGraphStorage {
 }
 
 mod activation;
-pub use activation::{PreviousSchemas, SchemaPreview};
+pub use activation::{PreviousSchemas, SchemaPreview, migration};
 mod chunks;
 mod edges;
 pub(crate) mod edit;

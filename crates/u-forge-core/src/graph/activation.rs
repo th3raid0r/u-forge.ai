@@ -13,10 +13,11 @@ use crate::{
     SchemaDefinition,
 };
 
+pub mod migration;
 #[cfg(test)]
 mod tests;
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Facts {
     nodes: HashMap<ObjectId, ObjectMetadata>,
     edges: HashMap<EdgeKey, Edge>,
@@ -241,24 +242,56 @@ impl KnowledgeGraph {
         before: Arc<EffectiveOntology>,
         after: Arc<EffectiveOntology>,
     ) -> Result<SchemaPreview> {
-        let facts = {
-            let mut conn = self.storage.conn.lock();
-            let tx = conn.transaction()?;
-            check_ontology(&tx, &before)?;
-            let facts = Facts::read(&tx)?;
-            tx.commit()?;
-            facts
-        };
+        let facts = self.activation_facts(&before)?;
         let mut conflicts = Vec::new();
+        let mut edges = Vec::new();
+        self.check_activation(
+            &after,
+            &facts,
+            |_, message| conflicts.push(message),
+            |_, message| edges.push(message),
+        )?;
+        conflicts.extend(edges);
+        conflicts.sort();
+        let mut preview = SchemaPreview {
+            before,
+            after,
+            facts,
+            changes: Vec::new(),
+            conflicts,
+        };
+        preview.describe();
+        Ok(preview)
+    }
+
+    fn activation_facts(&self, before: &EffectiveOntology) -> Result<Facts> {
+        let mut conn = self.storage.conn.lock();
+        let tx = conn.transaction()?;
+        check_ontology(&tx, before)?;
+        let facts = Facts::read(&tx)?;
+        tx.commit()?;
+        Ok(facts)
+    }
+
+    fn check_activation(
+        &self,
+        after: &EffectiveOntology,
+        facts: &Facts,
+        mut on_node: impl FnMut(&ObjectMetadata, String),
+        mut on_edge: impl FnMut(&Edge, String),
+    ) -> Result<()> {
         for node in facts.nodes.values() {
-            if let Err(error) = self.schema_manager.validate_object_strict(&after, node) {
-                conflicts.push(format!(
-                    "{} [{}] {}/{}: {error:#}",
-                    node.name,
-                    node.id,
-                    node.schema_name.as_deref().unwrap_or("unbound"),
-                    node.object_type
-                ));
+            if let Err(error) = self.schema_manager.validate_object_strict(after, node) {
+                on_node(
+                    node,
+                    format!(
+                        "{} [{}] {}/{}: {error:#}",
+                        node.name,
+                        node.id,
+                        node.schema_name.as_deref().unwrap_or("unbound"),
+                        node.object_type
+                    ),
+                );
             }
         }
         let mut groups = HashMap::new();
@@ -287,7 +320,7 @@ impl KnowledgeGraph {
                 .ok_or(crate::EditError::MissingEndpoint(edge.to))?;
             if let Err(error) = self
                 .schema_manager
-                .validate_edge_strict(&after, edge, source, target)
+                .validate_edge_strict(after, edge, source, target)
                 .and_then(|()| {
                     let peers = groups
                         .get(&(edge.from, edge.edge_type.as_str()))
@@ -297,28 +330,22 @@ impl KnowledgeGraph {
                     after.check_cardinality(edge, &source.object_type, peers)
                 })
             {
-                conflicts.push(format!(
-                    "{} [{}] ({}) —{}→ {} [{}] ({}): {error:#}",
-                    source.name,
-                    source.id,
-                    source.object_type,
-                    edge.edge_type,
-                    target.name,
-                    target.id,
-                    target.object_type
-                ));
+                on_edge(
+                    edge,
+                    format!(
+                        "{} [{}] ({}) —{}→ {} [{}] ({}): {error:#}",
+                        source.name,
+                        source.id,
+                        source.object_type,
+                        edge.edge_type,
+                        target.name,
+                        target.id,
+                        target.object_type
+                    ),
+                );
             }
         }
-        conflicts.sort();
-        let mut preview = SchemaPreview {
-            before,
-            after,
-            facts,
-            changes: Vec::new(),
-            conflicts,
-        };
-        preview.describe();
-        Ok(preview)
+        Ok(())
     }
 
     /// Explicit approval. Recheck under SQLite's writer reservation, including
@@ -328,6 +355,19 @@ impl KnowledgeGraph {
         preview: &SchemaPreview,
         token: &CancellationToken,
     ) -> Result<PreviousSchemas> {
+        self.commit_activation(preview, None, token)?;
+        Ok(PreviousSchemas {
+            before: preview.before.clone(),
+            after: preview.after.clone(),
+        })
+    }
+
+    fn commit_activation(
+        &self,
+        preview: &SchemaPreview,
+        proposed: Option<&Facts>,
+        token: &CancellationToken,
+    ) -> Result<()> {
         if let Some(first) = preview.conflicts.first() {
             anyhow::bail!(
                 "Incompatible schemas: {first}. Correct the definition or facts manually and preview again."
@@ -346,6 +386,27 @@ impl KnowledgeGraph {
             Facts::read(&tx)? == preview.facts,
             "World changed; preview again"
         );
+        if Arc::ptr_eq(&preview.before, &preview.after) {
+            return Ok(());
+        }
+        if let Some(facts) = proposed {
+            let mut update =
+                tx.prepare("UPDATE nodes SET properties=?2, updated_at=?3 WHERE id=?1")?;
+            for node in facts.nodes.values() {
+                if node != &preview.facts.nodes[&node.id] {
+                    token.check_cancelled()?;
+                    ensure!(
+                        update.execute(params![
+                            node.id.to_string(),
+                            node.properties.to_string(),
+                            node.updated_at.to_rfc3339()
+                        ])? == 1,
+                        "Migration write ignored for {}",
+                        node.id
+                    );
+                }
+            }
+        }
         for schema in preview.before.definitions() {
             if preview.after.schema(&schema.name).is_none() {
                 tx.execute("DELETE FROM schemas WHERE name = ?1", [&schema.name])?;
@@ -361,6 +422,12 @@ impl KnowledgeGraph {
             }
         }
         check_ontology(&tx, &preview.after)?;
+        if let Some(expected) = proposed {
+            ensure!(
+                Facts::read(&tx)? == *expected,
+                "Migration fact readback mismatch"
+            );
+        }
         let _permit = token.publication_permit()?;
         tx.commit()?;
         *active = preview.after.clone();
@@ -370,9 +437,6 @@ impl KnowledgeGraph {
         } else {
             GraphChange::SchemasActivated
         });
-        Ok(PreviousSchemas {
-            before: preview.before.clone(),
-            after: preview.after.clone(),
-        })
+        Ok(())
     }
 }
