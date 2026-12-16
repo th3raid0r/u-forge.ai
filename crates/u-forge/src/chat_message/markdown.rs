@@ -1,13 +1,38 @@
 //! Presentation only. Never use the document as the source of a turn.
 use super::*;
-use gpui::base::text::{SelectionFormat, TextView, TextViewState, TextViewStyle};
+use gpui::base::text::{
+    MarkdownNode, MarkdownParseContext, MarkdownPlugin, SelectionFormat, TextView, TextViewState,
+    TextViewStyle, markdown_ast::Node,
+};
 use gpui::{AnyElement, Image, ImageFormat, ImageSource, Overflow, StyleRefinement, Subscription};
-use std::sync::{Arc, LazyLock};
+use std::sync::{
+    Arc, LazyLock,
+    atomic::{AtomicBool, Ordering},
+};
+
+// Kit omits images from plain text. Observe its existing parse (possibly on a
+// worker) without replacing any nodes or changing how their URLs are handled.
+#[derive(Clone, Default)]
+struct ImagePresence(Arc<AtomicBool>);
+
+impl MarkdownPlugin for ImagePresence {
+    fn name(&self) -> &str {
+        "chat-image-presence"
+    }
+
+    fn parse(&self, node: &Node, _: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        if matches!(node, Node::Image(_) | Node::ImageReference(_)) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+        None
+    }
+}
 
 pub(super) struct Answer {
     /// App diagnostics share the stored string but must not enter the parser.
     end: usize,
     document: Option<Entity<TextViewState>>,
+    images: ImagePresence,
     observer: Option<Subscription>,
 }
 
@@ -81,6 +106,7 @@ impl ChatMessageView {
         let mut answer = Answer {
             end,
             document: None,
+            images: ImagePresence::default(),
             observer: None,
         };
         // Keep literal byte offsets valid through mouse-up and until deselection.
@@ -116,13 +142,17 @@ impl ChatMessageView {
             cx.defer(move |cx| {
                 document.update(cx, |state, cx| state.set_text(&source[..end], cx));
             });
-            answer.observer = Some(cx.observe(&state, |row, doc, cx| {
+            let images = answer.images.clone();
+            answer.observer = Some(cx.observe(&state, move |row, doc, cx| {
                 let state = doc.read(cx);
                 if state.is_parsing() {
                     return;
                 }
                 // Failed parses leave the initial empty document in place.
-                if state.rendered_text().is_empty() {
+                let rendered = state.rendered_text();
+                if rendered.is_empty()
+                    && (rendered.source().is_empty() || !images.0.load(Ordering::Relaxed))
+                {
                     row.answer = None;
                     cx.notify();
                 } else {
@@ -143,6 +173,7 @@ impl ChatMessageView {
             .selection_format(SelectionFormat::Plain)
             .scrollable(false)
             .markdown_raw_html(false)
+            .plugin(answer.images.clone())
             .link(|_, _| None)
             .on_link_click(|_, _, _, _| {})
             .image_source(placeholder);
