@@ -1,4 +1,4 @@
-//! Exercise a real format-1 checkpoint made *before* the graph acquired a user_version.
+//! Exercise format-1 checkpoints from earlier graph catalogs.
 
 use super::*;
 use rusqlite::params;
@@ -44,6 +44,12 @@ fn insert_chunks(db: &Connection, owner: ObjectId, date: &str) -> Result<[Legacy
 
 #[tokio::test]
 async fn restore_migrates_only_the_copy_and_replays_the_existing_ticket() -> Result<()> {
+    restore_development_world(0).await?;
+    restore_development_world(2).await?;
+    restore_development_world(3).await
+}
+
+async fn restore_development_world(version: i64) -> Result<()> {
     let root = tempdir()?;
     let world = root.path().join("legacy");
     let checkpoint = root.path().join("checkpoint");
@@ -83,6 +89,17 @@ async fn restore_migrates_only_the_copy_and_replays_the_existing_ticket() -> Res
     db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
     let before = fs::read(world.join(GRAPH))?;
     let rows = insert_chunks(&db, a, date)?;
+    if version >= 2 {
+        db.execute_batch(include_str!(
+            "../../../../src/graph/storage/migrations/002.sql"
+        ))?;
+    }
+    if version == 3 {
+        db.execute_batch(include_str!(
+            "../../../../src/graph/storage/migrations/003.sql"
+        ))?;
+    }
+    db.pragma_update(None, "user_version", version)?;
     db.execute(
         "INSERT INTO pending_import_index VALUES (?1,?2)",
         params![a.to_string(), &[7u8; 16]],
@@ -95,10 +112,28 @@ async fn restore_migrates_only_the_copy_and_replays_the_existing_ticket() -> Res
     assert_eq!(fs::read(checkpoint.join(IMAGE))?, sealed);
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
-        0
+        version
     );
+    let rollback = root.path().join("rollback");
+    run(Action::RestoreOriginal, &checkpoint, &rollback, || Ok(()))?;
+    let old = Connection::open(rollback.join(GRAPH))?;
+    assert_eq!(
+        old.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
+        version
+    );
+    assert_eq!(old.table_exists(None, "mutation_receipts")?, version == 3);
+    assert!(old.prepare("SELECT source_key FROM edges").is_err());
+    assert_eq!(fs::read(checkpoint.join(IMAGE))?, sealed);
 
     let copy = Connection::open(restored.join(GRAPH))?;
+    assert_eq!(
+        copy.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
+        4
+    );
+    assert!(
+        copy.prepare("SELECT 1 FROM edges WHERE source_key='' AND target_key=''")?
+            .exists([])?
+    );
     assert!(
         copy.prepare("SELECT 1 FROM pending_import_index WHERE object_id=?1 AND ticket=?2")?
             .exists(params![a.to_string(), &[7u8; 16]])?
@@ -181,7 +216,7 @@ fn released_world_upgrades_only_the_restored_copy() -> Result<()> {
     let copy = Connection::open(restored.join(GRAPH))?;
     assert_eq!(
         copy.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
-        3
+        4
     );
     assert!(
         !copy
@@ -285,6 +320,7 @@ fn checkpoint_rejects_near_misses_even_without_a_journal() -> Result<()> {
         "UPDATE schema_metadata SET value='5' WHERE key='chunks_vec_dims'",
         "PRAGMA user_version=2",
         "PRAGMA user_version=3",
+        "PRAGMA user_version=4",
     ] {
         let root = tempdir()?;
         let world = root.path().join("world");
@@ -340,7 +376,7 @@ fn restore_checks_the_sealed_catalog_and_journal_declaration() -> Result<()> {
     snapshot.has_import_journal = true;
     reject("invented-journal", &snapshot)?;
     snapshot.has_import_journal = false;
-    Connection::open(&image)?.execute_batch("PRAGMA user_version=3")?;
+    Connection::open(&image)?.execute_batch("PRAGMA user_version=5")?;
     reject("newer", &snapshot)?;
     Connection::open(&image)?.execute_batch("PRAGMA user_version=0; DROP INDEX idx_nodes_name")?;
     reject("partial", &snapshot)?;

@@ -150,11 +150,11 @@ impl EditableEdge {
                 label
             }
         };
-        Some(EdgeKey {
-            from: self.from?,
-            to: self.to?,
-            edge_type: u_forge_core::EdgeType::new(label),
-        })
+        Some(EdgeKey::plain(
+            self.from?,
+            self.to?,
+            u_forge_core::EdgeType::new(label),
+        ))
     }
 }
 
@@ -370,7 +370,7 @@ impl EditorTab {
         let Some(snapshot) = self.baseline.original() else {
             return true;
         };
-        self.edited_edges.len() != snapshot.edges().len()
+        self.edited_edges.len() != snapshot.edges().keys().filter(|k| !k.is_anchored()).count()
             || self
                 .edited_edges
                 .iter()

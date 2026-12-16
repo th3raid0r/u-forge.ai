@@ -107,8 +107,9 @@ Always use `params![]` for parameterised inserts.
   lexical access remain available while indexing is deferred.
 - **`ON DELETE CASCADE` on `edges` and `chunks`** — node deletion becomes a
   single statement; the DB removes dependents. O(log N), not O(N).
-- **Edge uniqueness: `UNIQUE(source_id, target_id, edge_type)`** — replaces the
-  old manual adjacency-list dedup code.
+- **Edge uniqueness:** use `EdgeKey`, including both optional
+  [embedded selectors](../docs/edge-anchor-design.md). Legacy triple deletes
+  target only unanchored rows. Never deduplicate by owner IDs and type alone.
 - **Complex fields as JSON text**: tags, properties, metadata. UUIDs as
   hyphenated TEXT (not BLOB). Datetimes as RFC 3339 TEXT. Easy to inspect with
   `sqlite3 .dump`; no binary format lock-in.

@@ -64,7 +64,7 @@ fn reject(schema: &str, change: &str) -> Result<()> {
 }
 
 #[test]
-fn version_two_upgrade_only_adds_receipts_to_recognized_worlds() -> Result<()> {
+fn version_two_upgrade_preserves_tickets_and_unrelated_catalog_entries() -> Result<()> {
     let schema = format!("{}\n{OWNED_CHUNKS}\nPRAGMA user_version=2;", development());
     reject(&schema, "DROP INDEX idx_nodes_name_only")?;
     reject(&schema, "PRAGMA user_version=4")?;
@@ -73,22 +73,119 @@ fn version_two_upgrade_only_adds_receipts_to_recognized_worlds() -> Result<()> {
         "INSERT INTO nodes VALUES ('a','location',NULL,'Town','{}','now','now');
         INSERT INTO pending_import_index VALUES ('a',x'01')",
     )?;
-    let mut before = catalog(&conn)?;
+    let unrelated = |db: &Connection| -> rusqlite::Result<Vec<String>> {
+        db.prepare(
+            "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL
+             AND name NOT IN ('edges', 'mutation_receipts') ORDER BY type, name",
+        )?
+        .query_map([], |row| row.get(0))?
+        .collect()
+    };
+    let before = unrelated(&conn)?;
     let _storage = KnowledgeGraphStorage::new_with_embedding_dimensions(root.path(), 4, 8)?;
     assert!(Baseline::read(&conn)? == Baseline::Current);
     assert!(
         conn.prepare("SELECT 1 FROM pending_import_index WHERE ticket=x'01'")?
             .exists([])?
     );
-    before.push(conn.query_row(
-        "SELECT sql FROM sqlite_schema WHERE name='mutation_receipts'",
-        [],
-        |row| row.get(0),
-    )?);
-    before.sort();
-    let mut after = catalog(&conn)?;
-    after.sort();
-    assert_eq!(before, after);
+    assert_eq!(before, unrelated(&conn)?);
+    assert!(
+        !conn
+            .prepare("SELECT 1 FROM mutation_receipts")?
+            .exists([])?
+    );
+    Ok(())
+}
+
+#[test]
+fn version_three_upgrade_is_atomic_and_preserves_plain_facts() -> Result<()> {
+    let schema = format!(
+        "{}\n{OWNED_CHUNKS}\n{RECEIPTS}\nPRAGMA user_version=3;",
+        development()
+    );
+    reject(&schema, "DROP INDEX idx_edges_target")?;
+    reject(&schema, "ALTER TABLE edges ADD COLUMN extra TEXT")?;
+    reject(&schema, "PRAGMA user_version=5")?;
+    let (root, mut conn) = unversioned(&schema)?;
+    conn.execute_batch(
+        "INSERT INTO nodes VALUES ('a','location',NULL,'Town','{}','now','now'),
+                                 ('b','location',NULL,'Port','{}','now','now');
+         INSERT INTO edges VALUES ('b','a','road',0.25,' {  } ','then'),
+                                  ('a','b','road',0.75,'{}','next'),
+                                  ('a','a','road',2,'not json','later');
+         INSERT INTO mutation_receipts VALUES ('request',zeroblob(32),'outcome');",
+    )?;
+    let original = catalog(&conn)?;
+    conn.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::CreateIndex {
+            index_name: "idx_edges_target",
+            ..
+        } => Authorization::Deny,
+        _ => Authorization::Allow,
+    }))?;
+    let error = Baseline::read(&conn)?.migrate(&mut conn, 4, 8).unwrap_err();
+    assert!(error.to_string().contains("not authorized"), "{error}");
+    assert!(Baseline::read(&conn)? == Baseline::Receipts);
+    assert_eq!(catalog(&conn)?, original);
+    drop(conn);
+
+    let open = || KnowledgeGraphStorage::new_with_embedding_dimensions(root.path(), 4, 8);
+    let storage = open()?;
+    let conn = storage.conn.lock();
+    let version = || conn.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0));
+    let before = version()?;
+    drop(open()?);
+    assert_eq!(version()?, before);
+    assert!(Baseline::read(&conn)? == Baseline::Current);
+    assert!(
+        conn.prepare(
+            "SELECT 1 FROM mutation_receipts WHERE request_id='request' AND outcome='outcome'"
+        )?
+        .exists([])?
+    );
+    for (src, dst, weight, metadata, created) in [
+        ("b", "a", 0.25, " {  } ", "then"),
+        ("a", "b", 0.75, "{}", "next"),
+        ("a", "a", 2.0, "not json", "later"),
+    ] {
+        assert!(
+            conn.prepare(
+                "SELECT 1 FROM edges WHERE source_id=? AND target_id=? AND edge_type='road'
+                 AND weight=? AND metadata=? AND created_at=?
+                 AND source_collection='' AND source_key='' AND target_collection='' AND target_key=''",
+            )?
+            .exists(rusqlite::params![src, dst, weight, metadata, created])?
+        );
+    }
+    let insert = |pair| {
+        conn.execute(
+            "INSERT INTO edges VALUES ('b','a','road',1,'{}','now',?,?,?,?)",
+            pair,
+        )
+    };
+    for invalid in [
+        ["", "", "", ""],
+        ["c", "", "", ""],
+        ["", "k", "", ""],
+        ["", "", "c", ""],
+        ["", "", "", "k"],
+    ] {
+        assert!(insert(invalid).is_err());
+    }
+    for valid in [
+        ["c", "k", "", ""],
+        ["c", "other", "", ""],
+        ["other", "k", "", ""],
+        ["", "", "c", "k"],
+        ["", "", "other", "k"],
+        ["", "", "c", "other"],
+        ["c", "k", "c", "k"],
+    ] {
+        insert(valid)?;
+        assert!(insert(valid).is_err());
+    }
+    conn.execute("DELETE FROM nodes WHERE id='a'", [])?;
+    assert!(!conn.prepare("SELECT 1 FROM edges")?.exists([])?);
     Ok(())
 }
 

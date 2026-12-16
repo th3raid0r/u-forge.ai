@@ -96,6 +96,10 @@ optional string instead requires a target, outgoing `cardinality` (`one` or
 optional string for explicit resolution. All declarations of this label in
 the namespace must opt in together. See the [example and review
 workflow](../docs/legacy-relationships.md#opt-in-through-a-candidate-revision).
+Root-level `anchors` declares keyed arrays of objects. `anchoredEdges`
+declares exact directed pairs with a source or target collection (or both).
+These rules never widen ordinary relationship sets. See
+[embedded edge anchors](../docs/edge-anchor-design.md) for syntax and history.
 At the file root, `name` and
 `properties` are required; `description` and the legacy boolean
 `additionalProperties` field are accepted. `additionalProperties` does not

@@ -82,12 +82,46 @@ impl std::fmt::Display for EdgeType {
     }
 }
 
-/// An edge connecting two objects in the knowledge graph
+/// A stable selector within one owner. Never an array position or display name.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EdgeAnchor {
+    pub collection: String,
+    pub key: String,
+}
+
+impl EdgeAnchor {
+    pub fn new(collection: impl Into<String>, key: impl Into<String>) -> Self {
+        Self {
+            collection: collection.into(),
+            key: key.into(),
+        }
+    }
+
+    pub(crate) fn columns(anchor: Option<&Self>) -> anyhow::Result<(&str, &str)> {
+        match anchor {
+            None => Ok(("", "")),
+            Some(a) => {
+                anyhow::ensure!(
+                    !a.collection.trim().is_empty() && !a.key.trim().is_empty(),
+                    "Anchor collection and key must be nonblank"
+                );
+                Ok((&a.collection, &a.key))
+            }
+        }
+    }
+}
+
+/// An edge connecting two objects or their embedded items.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Edge {
     pub from: ObjectId,
     pub to: ObjectId,
     pub edge_type: EdgeType,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_anchor: Option<Box<EdgeAnchor>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_anchor: Option<Box<EdgeAnchor>>,
     pub weight: f32,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub metadata: HashMap<String, String>,
@@ -99,10 +133,39 @@ impl Edge {
             from,
             to,
             edge_type,
+            from_anchor: None,
+            to_anchor: None,
             weight: 1.0,
             created_at: chrono::Utc::now(),
             metadata: HashMap::new(),
         }
+    }
+
+    pub fn with_from_anchor(mut self, anchor: EdgeAnchor) -> Self {
+        self.from_anchor = Some(Box::new(anchor));
+        self
+    }
+
+    pub fn with_to_anchor(mut self, anchor: EdgeAnchor) -> Self {
+        self.to_anchor = Some(Box::new(anchor));
+        self
+    }
+
+    pub fn is_anchored(&self) -> bool {
+        self.from_anchor.is_some() || self.to_anchor.is_some()
+    }
+
+    pub fn display_line(&self, from: &str, to: &str) -> String {
+        let endpoint = |name: &str, anchor: Option<&EdgeAnchor>| match anchor {
+            Some(a) => format!("{name}#{}[{}]", a.collection, a.key),
+            None => name.to_owned(),
+        };
+        format!(
+            "{} {} {}",
+            endpoint(from, self.from_anchor.as_deref()),
+            self.edge_type,
+            endpoint(to, self.to_anchor.as_deref())
+        )
     }
 
     pub fn with_weight(mut self, weight: f32) -> Self {
@@ -340,13 +403,22 @@ impl Edge {
         from: &str,
         to: &str,
     ) -> impl Iterator<Item = EvidenceField> + use<'_> {
-        let path = format!(
+        let mut path = format!(
             "/relationships/{}/{}/{}",
             pointer_key(self.edge_type.as_str()),
             self.from,
             self.to
         );
-        let label = format!("{from} {} {to}", self.edge_type.as_str());
+        for (side, anchor) in [("from", &self.from_anchor), ("to", &self.to_anchor)] {
+            if let Some(anchor) = anchor {
+                path.push_str(&format!(
+                    "/{side}/{}/{}",
+                    pointer_key(&anchor.collection),
+                    pointer_key(&anchor.key)
+                ));
+            }
+        }
+        let label = self.display_line(from, to);
         std::iter::once((path.clone(), label)).chain(
             self.metadata
                 .iter()

@@ -13,7 +13,7 @@ impl KnowledgeGraphStorage {
     /// Traversal details:
     /// * A node is expanded at most once (tracked by a `visited` `HashSet`).
     /// * Both outgoing **and** incoming edges are followed at each hop.
-    /// * Edges are deduplicated: each `(source, target, edge_type)` triple
+    /// * Edges are deduplicated: each directed key including both selectors
     ///   appears at most once in `QueryResult::edges` regardless of which
     ///   endpoint triggered the visit.
     /// * Text chunks for every visited node are collected into the result.
@@ -25,7 +25,7 @@ impl KnowledgeGraphStorage {
     pub fn query_subgraph(&self, start: ObjectId, max_hops: usize) -> Result<QueryResult> {
         let mut result = QueryResult::new();
         let mut visited: HashSet<ObjectId> = HashSet::new();
-        let mut seen_edges: HashSet<(ObjectId, ObjectId, String)> = HashSet::new();
+        let mut seen_edges = HashSet::new();
         let mut frontier = vec![start];
 
         for _hop in 0..=max_hops {
@@ -54,7 +54,7 @@ impl KnowledgeGraphStorage {
 
                 // ── edges (deduplicated) ──────────────────────────────────────
                 for edge in self.get_edges(node_id)? {
-                    let key = (edge.from, edge.to, edge.edge_type.as_str().to_string());
+                    let key = crate::EdgeKey::from(&edge);
                     if seen_edges.insert(key) {
                         result.add_edge(edge.clone());
                     }

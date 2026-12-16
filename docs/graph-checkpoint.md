@@ -83,9 +83,11 @@ live `knowledge.db` as a backup. A committed edit can still be in the WAL.
   retry with a new path. No automatic cutover, retention or repair.
 - Backup and both restore modes check the [same catalogs as the graph
   opener](../ARCHITECTURE.md#opening-and-upgrading-a-world): exact v0.1.1
-  (`31acc767`) and `35eac3e` at SQLite `user_version=0`, version 2, or current version 3.
-  Version 3 also seals `mutation_receipts` as authoritative retry evidence.
-  Restore-original retains version 2 without adding that table.
+  (`31acc767`) and `35eac3e` at SQLite `user_version=0`, versions 2 and 3,
+  or current version 4. Versions 3 and 4 also seal `mutation_receipts` as
+  authoritative retry evidence. Version 4 adds endpoint selectors to edges.
+  Restore upgrades older edges as whole-node links; restore-original keeps
+  the original schema and version.
   Missing widths, other partial schemas, version 1 and newer formats fail
   closed. Both restore modes verify the digest, declared journal, widths,
   SQLite integrity and foreign keys. Only `restore` runs the graph opener
@@ -97,8 +99,9 @@ live `knowledge.db` as a backup. A committed edit can still be in the WAL.
 Format 1 was first exercised on x86_64 Linux with a pre-migration development
 schema (`f2cf056`), rusqlite 0.40.2, bundled SQLite 3.53.2 and
 sqlite-vec 0.1.9. The disposable drill checks duplicate names and UUIDs, typed
-fields, schema definitions, directed weighted edges with metadata, authored
-chunks, positions, a pending import ticket, both vector lanes with synthetic
+fields, schema definitions, directed weighted edges with metadata, parallel
+embedded endpoints resolved through the restored schema, authored chunks,
+positions, a pending import ticket, both vector lanes with synthetic
 inputs and FTS hits by chunk and owner ID. One edit exists only in the WAL;
 a later commit during a different snapshot is excluded. Interruption is
 injected between real SQLite backup steps in both directions.
@@ -109,7 +112,7 @@ chunks retain UUIDs, rowids, FTS matches and both lanes' vector bytes across
 upgrade and two reopens. Legacy fingerprints do not authorize semantic
 search. A separate rollback copy retains version zero without a journal.
 
-The development fixture additionally restores an unversioned `35eac3e` graph
+The development fixture additionally restores a `35eac3e` graph at versions 0, 2 and 3
 with WAL-only notes, sparse chunk rowids, both vector lanes and a pending
 ticket. It checks that only the copy upgrades, exercises `VACUUM` on that
 copy, then reopens and retries the ticket without a server.

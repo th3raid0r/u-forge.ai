@@ -1,4 +1,6 @@
 //! Schema system: definition types, runtime manager, JSON ingestion.
+mod anchor;
+pub use anchor::{AnchorDefinition, AnchoredRelationship};
 mod compiled;
 mod definition;
 mod ingestion;

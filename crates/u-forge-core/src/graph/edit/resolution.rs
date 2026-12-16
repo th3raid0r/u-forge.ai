@@ -144,11 +144,7 @@ impl GraphEdit {
     pub(super) fn check_resolution_targets(&self, current: &HashMap<EdgeKey, Edge>) -> Result<()> {
         for (label, target) in &self.resolutions {
             ensure!(
-                current.contains_key(&EdgeKey {
-                    from: self.subject,
-                    to: *target,
-                    edge_type: EdgeType::new(label)
-                }),
+                current.contains_key(&EdgeKey::plain(self.subject, *target, EdgeType::new(label))),
                 "Confirmed {label} target {target} is not in the final edit"
             );
         }

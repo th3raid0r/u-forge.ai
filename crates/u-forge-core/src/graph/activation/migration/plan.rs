@@ -64,10 +64,31 @@ fn endpoints(view: &EffectiveOntology, label: &str) -> Value {
             json!(types.iter().collect::<BTreeSet<_>>())
         }
     };
-    json!({
-        "sources": allowed(&edge.definition.allowed_source_types),
-        "targets": allowed(&edge.definition.allowed_target_types),
-    })
+    let mut result = if edge.definition.anchor_only {
+        json!({"nodePairs": false})
+    } else {
+        json!({
+            "sources": allowed(&edge.definition.allowed_source_types),
+            "targets": allowed(&edge.definition.allowed_target_types),
+        })
+    };
+    let anchored: BTreeMap<_, Vec<_>> = edge
+        .schema
+        .object_types
+        .iter()
+        .filter_map(|(source, object)| {
+            let rules: Vec<_> = object
+                .anchored_edges
+                .iter()
+                .filter(|r| r.edge_type == label)
+                .collect();
+            (!rules.is_empty()).then_some((source, rules))
+        })
+        .collect();
+    if !anchored.is_empty() {
+        result["anchoredEdges"] = json!(anchored);
+    }
+    result
 }
 
 fn changed<T: PartialEq>(
@@ -154,7 +175,10 @@ impl Step {
                         _ => {}
                     }
                 }
+                let old_anchor = source.and_then(|s| s.anchors.get(field));
+                let new_anchor = target.anchors.get(field);
                 if prior != Some(property)
+                    || old_anchor != new_anchor
                     || change.default_if_absent.is_some()
                     || source.is_some_and(|s| s.required_properties.contains(field) != required)
                 {
@@ -167,6 +191,15 @@ impl Step {
                         })
                         .unwrap_or(Value::Null);
                     change.constraints = deltas(before, constraints(property, required));
+                    if old_anchor != new_anchor {
+                        change.constraints.insert(
+                            "anchor".into(),
+                            RuleDelta {
+                                before: json!(old_anchor),
+                                after: json!(new_anchor),
+                            },
+                        );
+                    }
                     self.fields.push(change);
                 }
             }
@@ -233,7 +266,11 @@ impl Step {
             }
             // Legacy sets are independent (empty means unrestricted). ID fields
             // instead specify exact directed pairs and outgoing cardinality.
-            let narrowed = if source.pairs.is_empty() {
+            let narrowed = if source.definition.anchor_only {
+                false
+            } else if target.definition.anchor_only {
+                true
+            } else if source.pairs.is_empty() {
                 let a = source.definition;
                 let b = target.definition;
                 let restricts = |old: &[String], new: &[String]| {
@@ -346,7 +383,8 @@ impl KnowledgeGraph {
         // Pair mappings can change without changing the two endpoint sets.
         for label in new.edge_types.keys() {
             if !step.relationships.contains(label)
-                && before.edge(label).map(|s| s.pairs) != after.edge(label).map(|s| s.pairs)
+                && (before.edge(label).map(|s| s.pairs) != after.edge(label).map(|s| s.pairs)
+                    || endpoints(before, label) != endpoints(after, label))
             {
                 step.relationships.push(label.clone());
             }
@@ -392,6 +430,7 @@ impl KnowledgeGraph {
         }
         let mut edge_errors = Vec::new();
         self.check_activation(
+            before,
             after,
             facts,
             |node, reason| {
@@ -425,14 +464,23 @@ impl KnowledgeGraph {
         )?;
         step.conflicts.extend(edge_errors);
         step.nodes.sort_by_key(|n| n.id.0);
-        step.edges
-            .sort_by_key(|e| (e.from.0, e.to.0, e.edge_type.0.clone()));
+        step.edges.sort_by_key(|e| {
+            (
+                e.from.0,
+                e.to.0,
+                e.edge_type.0.clone(),
+                e.from_anchor.clone(),
+                e.to_anchor.clone(),
+            )
+        });
         step.conflicts.sort_by_cached_key(|c| {
             (
                 c.label.clone(),
                 c.field.clone(),
                 c.node.map(|n| n.0),
-                c.edge.as_ref().map(|e| (e.from.0, e.to.0)),
+                c.edge
+                    .as_ref()
+                    .map(|e| (e.from.0, e.to.0, e.from_anchor.clone(), e.to_anchor.clone())),
                 c.reason.clone(),
             )
         });

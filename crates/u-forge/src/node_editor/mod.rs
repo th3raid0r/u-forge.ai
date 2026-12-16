@@ -247,6 +247,7 @@ impl NodeEditorPanel {
             .original()
             .into_iter()
             .flat_map(|snapshot| snapshot.edges().values())
+            .filter(|edge| !edge.is_anchored())
             .collect();
         db_edges.sort_by_key(|edge| edge.created_at);
 
@@ -793,7 +794,7 @@ fn persist_editor_values(
         edit.edges.extend(
             edges
                 .keys()
-                .filter(|key| !seen.contains(*key))
+                .filter(|key| !key.is_anchored() && !seen.contains(*key))
                 .cloned()
                 .map(EdgeEdit::Remove),
         );
