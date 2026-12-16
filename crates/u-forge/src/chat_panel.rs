@@ -1,3 +1,5 @@
+#[cfg(feature = "ui-driver")]
+mod driver;
 mod history;
 mod render;
 mod run;

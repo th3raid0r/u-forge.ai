@@ -151,7 +151,7 @@ impl ChatMessageView {
         self.answer.as_ref().map(|a| &self.text[..a.end])
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "ui-driver"))]
     pub(crate) fn document(&self) -> Option<Entity<TextViewState>> {
         self.answer.as_ref()?.document.clone()
     }
