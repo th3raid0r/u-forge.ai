@@ -135,11 +135,6 @@ impl ChatMessageView {
         self.answer.as_ref()?.document.clone()
     }
 
-    #[cfg(test)]
-    pub(crate) fn highlight(&self) -> Option<Range<usize>> {
-        Some(self.answer.as_ref()?.selection.as_ref()?.range.clone())
-    }
-
     pub(crate) fn append_answer(&mut self, delta: &str, cx: &mut Context<Self>) {
         self.append_text(delta, cx);
         self.live_answer = true;
@@ -277,11 +272,16 @@ impl ChatMessageView {
             .style(style)
             .selectable(true)
             .selection_format(SelectionFormat::Plain)
-            .on_selection_change(move |selection, _, cx| {
+            .on_selection_change(move |selection, window, cx| {
                 if selection.is_some() {
                     let _ = row.update(cx, |row, cx| {
                         if row.live_answer {
                             row.anchor_selection(cx);
+                            // Clearing just the view leaves Base's window drag
+                            // endpoints active, painting over later tokens.
+                            if row.answer.as_ref().is_some_and(|a| a.selection.is_some()) {
+                                gpui::base::TextSelection::clear(window, cx);
+                            }
                         }
                     });
                 }

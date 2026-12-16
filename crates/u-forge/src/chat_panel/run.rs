@@ -229,6 +229,7 @@ impl ChatPanel {
                     let message =
                         self.push_text_message(ChatMessageRole::Thinking, String::new(), cx);
                     self.streaming_thinking = Some(message.clone());
+                    cx.notify(); // Structural insertion, not an in-row delta.
                     message
                 });
                 message.update(cx, |message, cx| message.append_text(&delta, cx));
@@ -239,7 +240,13 @@ impl ChatPanel {
                     return false;
                 }
                 self.streaming_thinking = None;
+                let count = self.messages.len();
                 let message = self.ensure_assistant_message(cx);
+                if self.messages.len() != count {
+                    // A new segment after reasoning or a tool has no mounted
+                    // row yet. Only this structural change needs the panel.
+                    cx.notify();
+                }
                 message.update(cx, |message, cx| message.append_answer(&delta, cx));
                 false
             }

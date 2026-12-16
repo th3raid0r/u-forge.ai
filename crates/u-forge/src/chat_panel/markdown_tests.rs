@@ -25,6 +25,25 @@ fn answer(panel: &Entity<ChatPanel>, cx: &mut VisualTestContext) -> Entity<TextV
     })
 }
 
+// Check what Kit actually painted, not just the selection returned to Copy.
+// Use interior caret positions to avoid rounding at glyph edges.
+fn highlighted(doc: &Entity<TextViewState>, offset: usize, cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, cx| {
+        let point = doc
+            .read(cx)
+            .bounds_for_source_offset(offset, Default::default())
+            .unwrap()
+            .center()
+            .scale(window.scale_factor());
+        let color = gpui::base::Theme::global(cx).tokens.colors.selection;
+        window.painted_quads().iter().any(|quad| {
+            quad.background.as_solid() == Some(color)
+                && quad.bounds.contains(&point)
+                && quad.content_mask.bounds.contains(&point)
+        })
+    })
+}
+
 #[gpui::test]
 fn streaming_select_all_stops_at_the_original_end(cx: &mut TestAppContext) {
     let (_dir, panel, cx) = offline_panel(cx);
@@ -32,9 +51,9 @@ fn streaming_select_all_stops_at_the_original_end(cx: &mut TestAppContext) {
         panel.push_text_message(ChatMessageRole::User, "other".into(), cx);
         panel.run_reducer.begin();
         panel.apply_run_event(ChatRunEvent::TextDelta("**Café 🧙**".into()), cx);
-        cx.notify(); // Mount the newly inserted rows.
     });
     let doc = answer(&panel, cx);
+    doc.update(cx, |doc, cx| doc.set_hit_testable(true, cx));
     cx.update(|window, cx| doc.read(cx).focus_handle().clone().focus(window, cx));
     cx.simulate_keystrokes("ctrl-a ctrl-c");
     let check = |cx: &mut VisualTestContext| {
@@ -45,6 +64,8 @@ fn streaming_select_all_stops_at_the_original_end(cx: &mut TestAppContext) {
         cx.write_to_clipboard(gpui::ClipboardItem::new_string("stale".into()));
     };
     check(cx);
+    cx.run_until_parked();
+    assert!(highlighted(&doc, "**Ca".len(), cx));
     panel.update(cx, |panel, cx| {
         panel.apply_run_event(ChatRunEvent::TextDelta(" continued".into()), cx);
     });
@@ -57,12 +78,8 @@ fn streaming_select_all_stops_at_the_original_end(cx: &mut TestAppContext) {
     check(cx);
     copy_button(cx, 1);
     check(cx);
-    panel.read_with(cx, |panel, cx| {
-        assert_eq!(
-            panel.messages[1].read(cx).highlight(),
-            Some(0.."Café 🧙".len())
-        );
-    });
+    assert!(highlighted(&doc, "**Ca".len(), cx));
+    assert!(!highlighted(&doc, "**Café 🧙** con".len(), cx));
     let pos = doc.read_with(cx, |doc, _| doc.bounds().center());
     cx.simulate_mouse_down(pos, gpui::MouseButton::Right, Default::default());
     cx.simulate_mouse_up(pos, gpui::MouseButton::Right, Default::default());
@@ -123,12 +140,10 @@ fn streaming_drag_anchors_the_second_occurrence_through_reflow(cx: &mut TestAppC
     cx.simulate_resize(size(px(325.), px(720.)));
     cx.run_until_parked();
     check(cx);
-    panel.read_with(cx, |panel, cx| {
-        let row = panel.messages[1].read(cx);
-        let start = "echo 🧙 ".len();
-        assert_eq!(row.highlight(), Some(start..start + 4));
-        assert_eq!(row.document().unwrap(), doc);
-    });
+    assert_eq!(answer(&panel, cx), doc);
+    assert!(!highlighted(&doc, "**ec".len(), cx));
+    assert!(highlighted(&doc, "**echo 🧙 ec".len(), cx));
+    assert!(!highlighted(&doc, "**echo 🧙 echo** and ec".len(), cx));
     copy_button(cx, 1);
     assert_eq!(
         cx.read_from_clipboard().unwrap().text().as_deref(),
