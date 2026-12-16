@@ -1,4 +1,6 @@
 //! Development host only. Keep Kit's hidden Session API at this boundary.
+mod smoke;
+
 use std::{
     env,
     io::{self, BufRead, Write},
@@ -38,17 +40,22 @@ fn main() -> Result<()> {
         .tempdir_in("/tmp")?
         .keep();
     eprintln!("UI driver artifacts: {}", artifacts.display());
-    let status = Command::new(env::current_exe()?)
+    let mut child = Command::new(env::current_exe()?);
+    child
         .arg("--isolated")
         .env_clear()
         .env("HOME", home.path())
         .env("UFORGE_DRIVER_HOME", home.path())
         .env("XDG_RUNTIME_DIR", home.path())
         .env("TMPDIR", home.path())
-        .current_dir(artifacts)
-        .status()?;
+        .current_dir(&artifacts);
+    if env::args().nth(1).as_deref() == Some("--smoke") {
+        smoke::run(child, &artifacts)?;
+    } else {
+        let status = child.status()?;
+        ensure!(status.success(), "UI driver exited with {status}");
+    }
     home.close()?;
-    ensure!(status.success(), "UI driver exited with {status}");
     Ok(())
 }
 
