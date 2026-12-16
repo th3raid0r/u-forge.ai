@@ -4,7 +4,7 @@ use super::{EdgeTypeSchema, EffectiveOntology, SchemaDefinition, Selected};
 use anyhow::{Context, Result};
 
 /// One directed relationship field, compiled from its owning property.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct IdField {
     pub source: String,
     pub field: String,
@@ -61,6 +61,12 @@ impl IdField {
 impl Selected<'_, EdgeTypeSchema> {
     pub(crate) fn single_target(&self, source: &str) -> bool {
         self.pairs.iter().any(|p| p.source == source && p.single)
+    }
+
+    /// Type-level discovery uses the same directed-pair policy as validation.
+    /// Cardinality still depends on the current source node's relationships.
+    pub fn allows_endpoints(&self, source: &str, target: &str) -> bool {
+        self.endpoint_errors(source, target).is_empty()
     }
 
     pub(crate) fn endpoint_errors(

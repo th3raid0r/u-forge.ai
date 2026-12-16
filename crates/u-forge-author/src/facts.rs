@@ -1,0 +1,212 @@
+use crate::{Page, Workspace, page};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use u_forge_core::{
+    Edge, EdgeEdit, EdgeKey, EdgeType, EditError, EditReceipt, GraphEdit, ObjectId, ObjectMetadata,
+    PropertyIssue, queue::CancellationToken, schema::InvalidProperties,
+};
+
+#[derive(Debug, Serialize)]
+pub struct Issue {
+    pub code: &'static str,
+    pub message: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<PropertyIssue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<ObjectId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edge: Option<Box<EdgeKey>>,
+}
+
+impl Issue {
+    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            fields: vec![],
+            endpoint: None,
+            edge: None,
+        }
+    }
+}
+
+impl std::fmt::Display for Issue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+impl std::error::Error for Issue {}
+
+impl From<anyhow::Error> for Issue {
+    fn from(error: anyhow::Error) -> Self {
+        Self::new("storage", format!("{error:#}"))
+    }
+}
+
+impl From<EditError> for Issue {
+    fn from(error: EditError) -> Self {
+        let mut issue = Self::new("conflict", error.to_string());
+        issue.code = match error {
+            EditError::OntologyChanged => "stale_revision",
+            EditError::InvalidNode(reason) => {
+                if let Ok(InvalidProperties(fields)) = reason.downcast() {
+                    issue.fields = fields;
+                }
+                "invalid_node"
+            }
+            EditError::InvalidEdge { key, .. } | EditError::PreexistingViolation { key, .. } => {
+                issue.edge = Some(Box::new(key));
+                "invalid_edge"
+            }
+            EditError::MissingEndpoint(id) | EditError::Deleted(id) => {
+                issue.endpoint = Some(id);
+                "missing_endpoint"
+            }
+            EditError::Database(_) | EditError::Storage(_) => "storage",
+            _ => "conflict",
+        };
+        issue
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Find {
+    pub name: String,
+    #[serde(default)]
+    pub offset: usize,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Match {
+    Missing,
+    Unique,
+    Ambiguous,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Lookup {
+    pub outcome: Match,
+    pub candidates: Page<CandidateId>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CandidateId {
+    pub id: ObjectId,
+    pub object_type: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Node {
+    pub id: ObjectId,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Edges {
+    pub id: ObjectId,
+    #[serde(default)]
+    pub offset: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Insert {
+    pub expected_revision: String,
+    pub object_type: String,
+    pub name: String,
+    pub properties: Map<String, Value>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Connect {
+    pub expected_revision: String,
+    pub from: ObjectId,
+    pub to: ObjectId,
+    pub edge_type: EdgeType,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Committed<T> {
+    pub committed: T,
+}
+
+impl Workspace {
+    pub fn find(&self, request: Find) -> Result<Lookup, Issue> {
+        let mut nodes = self.graph.find_by_name_only(&request.name)?;
+        nodes.sort_by_key(|node| node.id.0);
+        let outcome = match nodes.len() {
+            0 => Match::Missing,
+            1 => Match::Unique,
+            _ => Match::Ambiguous,
+        };
+        let candidates = page(
+            nodes.into_iter().map(|node| CandidateId {
+                id: node.id,
+                object_type: node.object_type,
+            }),
+            request.offset,
+        );
+        Ok(Lookup {
+            outcome,
+            candidates,
+        })
+    }
+
+    pub fn node(&self, request: Node) -> Result<ObjectMetadata, Issue> {
+        self.graph
+            .get_object(request.id)?
+            .ok_or_else(|| Issue::new("missing_node", format!("No node {}", request.id)))
+    }
+
+    pub fn edges(&self, request: Edges) -> Result<Page<Edge>, Issue> {
+        self.node(Node { id: request.id })?;
+        let mut edges = self.graph.get_relationships(request.id)?;
+        edges.sort_by(|a, b| {
+            (a.from.0, a.to.0, a.edge_type.as_str()).cmp(&(b.from.0, b.to.0, b.edge_type.as_str()))
+        });
+        Ok(page(edges.into_iter(), request.offset))
+    }
+
+    fn commit(&self, edit: &GraphEdit, expected: &str) -> Result<EditReceipt, Issue> {
+        // Compare the actual edit baseline; commit_edit then checks that full
+        // snapshot against persisted definitions under its writer reservation.
+        if self.revision(edit.ontology())? != expected {
+            return Err(EditError::OntologyChanged.into());
+        }
+        Ok(self.graph.commit_edit(edit, &CancellationToken::new())?)
+    }
+
+    pub fn insert(&self, request: Insert) -> Result<Committed<ObjectId>, Issue> {
+        let mut node = ObjectMetadata::new(request.object_type, request.name);
+        node.schema_name = Some(self.release.definition().name.clone());
+        node.properties = Value::Object(request.properties);
+        let receipt = self.commit(&self.graph.begin_create(node), &request.expected_revision)?;
+        Ok(Committed {
+            committed: receipt.committed.node().id,
+        })
+    }
+
+    pub fn connect(&self, request: Connect) -> Result<Committed<EdgeKey>, Issue> {
+        let mut edit = self.graph.begin_patch(request.from)?;
+        let edge = Edge::new(request.from, request.to, request.edge_type);
+        let key = EdgeKey::from(&edge);
+        if edit
+            .original()
+            .is_some_and(|snapshot| snapshot.edges().contains_key(&key))
+        {
+            let mut issue = Issue::new(
+                "duplicate_edge",
+                "Directed edge already exists; inspect it instead",
+            );
+            issue.edge = Some(Box::new(key));
+            return Err(issue);
+        }
+        edit.edges.push(EdgeEdit::Put(edge));
+        self.commit(&edit, &request.expected_revision)?;
+        Ok(Committed { committed: key })
+    }
+}

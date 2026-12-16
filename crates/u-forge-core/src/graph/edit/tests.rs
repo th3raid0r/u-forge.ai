@@ -527,6 +527,10 @@ fn ontology_revision_includes_even_an_unrelated_namespace_on_reopen() -> anyhow:
     let archive = SchemaDefinition::new("archive".into(), "1".into(), String::new());
     graph.get_schema_manager().save_schema(&archive)?;
     let reopened = KnowledgeGraph::new(dir.path())?;
+    assert_eq!(graph.world_id()?, reopened.world_id()?);
+    let current = reopened.ontology().revision_digest()?;
+    assert_eq!(current, graph.ontology().revision_digest()?);
+    assert_ne!(current, draft.ontology().revision_digest()?);
     assert!(matches!(
         commit(&reopened, &draft),
         Err(EditError::OntologyChanged)

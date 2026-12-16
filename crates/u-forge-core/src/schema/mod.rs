@@ -14,7 +14,7 @@ pub use definition::{
     ValidationResult, ValidationRule, ValidationWarning,
 };
 pub use ingestion::SchemaIngestion;
-pub use manager::{SchemaManager, SchemaStats};
+pub use manager::{InvalidProperties, SchemaManager, SchemaStats};
 pub use ontology::{EffectiveOntology, Selected};
 pub use relationship::IdField;
 pub use validation::PropertyIssue;

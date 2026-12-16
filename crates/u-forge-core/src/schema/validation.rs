@@ -312,7 +312,8 @@ fn value_kind(value: &Value) -> &'static str {
 }
 
 /// Describes one validation or coercion issue at a stable property path.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "code", rename_all = "snake_case")]
 pub enum PropertyIssue {
     /// Object type is absent from every authoritative cached schema.
     UnknownObjectType {

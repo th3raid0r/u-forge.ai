@@ -1,0 +1,149 @@
+//! Development-only, fixed-schema graph authoring. Hosts choose the scratch
+//! directory once. No operation accepts a path or exposes a graph handle.
+
+mod discovery;
+mod facts;
+pub use discovery::*;
+pub use facts::*;
+
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use u_forge_core::{
+    EffectiveOntology, KnowledgeGraph,
+    queue::CancellationToken,
+    schema::package::{Candidate, Identity, Release, load_chain},
+};
+
+/// Host-only input. Installing a package pins the reviewed digest, not just a filename.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "source", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Initialize {
+    Legacy {
+        directory: PathBuf,
+        ontology: String,
+    },
+    Package {
+        directory: PathBuf,
+        target: Identity,
+    },
+}
+
+#[derive(Debug, Serialize)]
+pub struct Status<'a> {
+    pub package: &'a Identity,
+    pub revision: String,
+}
+
+pub struct Workspace {
+    graph: KnowledgeGraph,
+    release: Release,
+    world: String,
+}
+
+const MARKER: &str = "scratch-world-id";
+const PACKAGES: &str = "packages";
+
+impl Workspace {
+    /// Require exclusive creation, even for an existing empty directory. Publish
+    /// the scratch marker last: a partial setup cannot be reopened as a world.
+    pub fn initialize(root: &Path, source: Initialize) -> Result<Self> {
+        let mut releases = match source {
+            Initialize::Legacy {
+                directory,
+                ontology,
+            } => vec![Candidate::legacy(ontology, &directory)?],
+            Initialize::Package { directory, target } => {
+                let chain = load_chain(&directory, &target.ontology, target.version)?;
+                ensure!(
+                    chain.last().map(Release::identity) == Some(&target),
+                    "Package digest mismatch; check the selected release"
+                );
+                chain
+            }
+        };
+        let release = releases.pop().context("Empty package chain")?;
+        fs::create_dir(root).with_context(|| {
+            format!(
+                "Select a new scratch directory with an existing parent: {}",
+                root.display()
+            )
+        })?;
+        let packages = root.join(PACKAGES);
+        fs::create_dir(&packages)?;
+        for item in releases.iter().chain([&release]) {
+            item.publish(&packages)?;
+        }
+        let graph = KnowledgeGraph::new(root)?;
+        let preview = graph.preview_migration(&packages, release.identity(), None)?;
+        graph.apply_migration(&preview, &CancellationToken::new())?;
+        let world = graph.world_id()?.to_string();
+        std::io::Write::write_all(
+            &mut fs::File::create_new(root.join(MARKER))?,
+            world.as_bytes(),
+        )?;
+        Ok(Self {
+            graph,
+            release,
+            world,
+        })
+    }
+
+    /// Accept only our own single-package scratch layout. Never let the graph's
+    /// create-on-open behavior turn a typo into an ungoverned database.
+    pub fn open(root: &Path) -> Result<Self> {
+        for (path, directory) in [
+            (root.to_path_buf(), true),
+            (root.join(PACKAGES), true),
+            (root.join(MARKER), false),
+            (root.join("knowledge.db"), false),
+        ] {
+            let kind = fs::symlink_metadata(&path)
+                .with_context(|| format!("Incomplete scratch workspace: {}", path.display()))?
+                .file_type();
+            ensure!(
+                if directory {
+                    kind.is_dir()
+                } else {
+                    kind.is_file()
+                },
+                "Invalid scratch path: {}",
+                path.display()
+            );
+        }
+        let world = fs::read_to_string(root.join(MARKER))?;
+        let graph = KnowledgeGraph::new(root)?;
+        ensure!(
+            graph.world_id()?.to_string() == world,
+            "Scratch world ID mismatch"
+        );
+        let release = graph
+            .installed_release(&root.join(PACKAGES))?
+            .context("Scratch world has no activated package")?;
+        ensure!(
+            graph.list_schemas()?.len() == 1,
+            "Unexpected additional namespaces in scratch world"
+        );
+        Ok(Self {
+            graph,
+            release,
+            world,
+        })
+    }
+
+    fn revision(&self, ontology: &EffectiveOntology) -> Result<String> {
+        Ok(format!(
+            "{}:{}",
+            self.world,
+            hex::encode(ontology.revision_digest()?)
+        ))
+    }
+
+    pub fn status(&self) -> Result<Status<'_>> {
+        Ok(Status {
+            package: self.release.identity(),
+            revision: self.revision(&self.graph.ontology())?,
+        })
+    }
+}

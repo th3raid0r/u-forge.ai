@@ -13,6 +13,11 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+/// Structured strict diagnostics retained in the error chain of a rejected edit.
+#[derive(Debug, thiserror::Error)]
+#[error("Invalid object properties")]
+pub struct InvalidProperties(pub Vec<PropertyIssue>);
+
 /// Schema manager for validating objects and managing schemas at runtime
 pub struct SchemaManager {
     storage: Arc<KnowledgeGraphStorage>,
@@ -305,7 +310,8 @@ impl SchemaManager {
                 .iter()
                 .map(validation_message)
                 .collect::<Vec<_>>();
-            bail!("Object validation failed: {}", messages.join("; "));
+            return Err(anyhow::Error::new(InvalidProperties(normalization.errors))
+                .context(format!("Object validation failed: {}", messages.join("; "))));
         }
         Ok(())
     }

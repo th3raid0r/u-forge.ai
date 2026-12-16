@@ -1,0 +1,7 @@
+{
+  "object_type": "ship",
+  "name": "Wren",
+  "properties": {
+    "crew": 3
+  }
+}

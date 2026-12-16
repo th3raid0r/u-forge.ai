@@ -1,0 +1,23 @@
+{
+  "name": "add_ship",
+  "properties": {
+    "crew": {
+      "type": "number",
+      "required": true,
+      "validation": {
+        "min_value": 1
+      }
+    },
+    "port": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "visits",
+        "targetType": "port",
+        "idField": {
+          "cardinality": "one",
+          "inverseLabel": "visited by"
+        }
+      }
+    }
+  }
+}
