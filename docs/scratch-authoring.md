@@ -81,7 +81,7 @@ set to `package`, its release `directory` and the trusted `target` identity
 `source` set to `legacy`, their `directory` and the selected `ontology` ID.
 
 ```bash
-cargo run --locked --quiet -p u-forge-author --bin u-forge-author -- \\
+cargo run --locked --quiet -p u-forge-author --bin u-forge-author -- \
   --workspace "$world" init "$source_json"
 ```
 
