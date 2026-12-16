@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 use std::{path::PathBuf, process::ExitCode};
 use u_forge_author::{Issue, Session, Workspace, WorkspaceBinding};
+use u_forge_core::queue::CancellationToken;
 
 fn command() -> Command {
     let mut cli = Command::new("u-forge-author")
@@ -49,6 +50,14 @@ fn command() -> Command {
         (
             "connect",
             "Commit an edge {expected_revision,from,to,edge_type}",
+        ),
+        (
+            "update_properties",
+            "Update properties {request_id,expected_revision,expected_fact_version,id,change}",
+        ),
+        (
+            "replace_relationship",
+            "Replace one edge {request_id,expected_revision,expected_fact_version,from,old_to,new_to,edge_type}",
         ),
     ] {
         cli = cli.subcommand(
@@ -103,6 +112,12 @@ fn data(world: &Workspace, name: &str, input: &str) -> Result<String, Issue> {
         "edges" => present(world.edges(parse(input)?)?),
         "insert" => present(world.insert(parse(input)?)?),
         "connect" => present(world.connect(parse(input)?)?),
+        "update_properties" => {
+            present(world.update_properties(parse(input)?, &CancellationToken::new())?)
+        }
+        "replace_relationship" => {
+            present(world.replace_relationship(parse(input)?, &CancellationToken::new())?)
+        }
         _ => Err(Issue::new("invalid_request", "Unknown operation")),
     }
 }

@@ -6,6 +6,9 @@ use u_forge_core::{
     PropertyIssue, queue::CancellationToken, schema::InvalidProperties,
 };
 
+mod edit;
+pub use edit::*;
+
 #[derive(Debug, Serialize)]
 pub struct Issue {
     pub code: &'static str,
@@ -61,6 +64,21 @@ impl From<EditError> for Issue {
             EditError::MissingEndpoint(id) | EditError::Deleted(id) => {
                 issue.endpoint = Some(id);
                 "missing_endpoint"
+            }
+            EditError::RequestConflict(_) => {
+                return Self::new(
+                    "request_conflict",
+                    "Request ID already committed a different edit",
+                );
+            }
+            EditError::Cancelled(_) => "cancelled",
+            EditError::NodeChanged(id) => {
+                issue.endpoint = Some(id);
+                "stale_fact"
+            }
+            EditError::EdgeChanged(key) => {
+                issue.edge = Some(Box::new(key));
+                "stale_fact"
             }
             EditError::Database(_) | EditError::Storage(_) => "storage",
             _ => "conflict",
@@ -139,6 +157,22 @@ pub struct Committed<T> {
     pub committed: T,
 }
 
+/// The token describes this exact row, not the active rules or other rows.
+#[derive(Debug, Serialize)]
+pub struct VersionedFact<T> {
+    pub fact_version: String,
+    #[serde(flatten)]
+    pub fact: T,
+}
+
+impl<T> std::ops::Deref for VersionedFact<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.fact
+    }
+}
+
 impl Workspace {
     pub fn find(&self, request: Find) -> Result<Lookup, Issue> {
         let mut nodes = self.graph.find_by_name_only(&request.name)?;
@@ -161,19 +195,37 @@ impl Workspace {
         })
     }
 
-    pub fn node(&self, request: Node) -> Result<ObjectMetadata, Issue> {
+    fn read_node(&self, id: ObjectId) -> Result<ObjectMetadata, Issue> {
         self.graph
-            .get_object(request.id)?
-            .ok_or_else(|| Issue::new("missing_node", format!("No node {}", request.id)))
+            .get_object(id)?
+            .ok_or_else(|| Issue::new("missing_node", format!("No node {id}")))
     }
 
-    pub fn edges(&self, request: Edges) -> Result<Page<Edge>, Issue> {
-        self.node(Node { id: request.id })?;
+    pub fn node(&self, request: Node) -> Result<VersionedFact<ObjectMetadata>, Issue> {
+        let fact = self.read_node(request.id)?;
+        Ok(VersionedFact {
+            fact_version: hex::encode(fact.revision_digest()?),
+            fact,
+        })
+    }
+
+    pub fn edges(&self, request: Edges) -> Result<Page<VersionedFact<Edge>>, Issue> {
+        self.read_node(request.id)?;
         let mut edges = self.graph.get_relationships(request.id)?;
         edges.sort_by(|a, b| {
             (a.from.0, a.to.0, a.edge_type.as_str()).cmp(&(b.from.0, b.to.0, b.edge_type.as_str()))
         });
-        Ok(page(edges.into_iter(), request.offset))
+        let Page { items, next_offset } = page(edges.into_iter(), request.offset);
+        let items = items
+            .into_iter()
+            .map(|fact| {
+                Ok(VersionedFact {
+                    fact_version: hex::encode(fact.revision_digest()?),
+                    fact,
+                })
+            })
+            .collect::<anyhow::Result<_>>()?;
+        Ok(Page { items, next_offset })
     }
 
     fn commit(&self, edit: &GraphEdit, expected: &str) -> Result<EditReceipt, Issue> {
@@ -203,15 +255,19 @@ impl Workspace {
             .original()
             .is_some_and(|snapshot| snapshot.edges().contains_key(&key))
         {
-            let mut issue = Issue::new(
-                "duplicate_edge",
-                "Directed edge already exists; inspect it instead",
-            );
-            issue.edge = Some(Box::new(key));
-            return Err(issue);
+            return Err(duplicate_edge(key));
         }
         edit.edges.push(EdgeEdit::Put(edge));
         self.commit(&edit, &request.expected_revision)?;
         Ok(Committed { committed: key })
     }
+}
+
+fn duplicate_edge(key: EdgeKey) -> Issue {
+    let mut issue = Issue::new(
+        "duplicate_edge",
+        "Directed edge already exists; inspect it instead",
+    );
+    issue.edge = Some(Box::new(key));
+    issue
 }

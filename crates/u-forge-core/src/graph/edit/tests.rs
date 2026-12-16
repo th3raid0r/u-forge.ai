@@ -124,6 +124,58 @@ fn mutation_receipt_and_facts_share_the_cancellation_boundary() -> anyhow::Resul
 }
 
 #[test]
+fn cancelled_explicit_swap_rolls_back_both_edges_and_receipt() -> anyhow::Result<()> {
+    let (dir, graph) = world()?;
+    let old = ownership(&graph)?;
+    let next = graph.add_object(node("Team", "Treasury"))?;
+    let mut edit = graph.begin_patch(old.from)?;
+    let new = edge(old.from, "owned_by", next);
+    edit.edges.push(EdgeEdit::Remove((&old).into()));
+    edit.edges.push(EdgeEdit::Put(new.clone()));
+    let delivery = Uuid::new_v4();
+    let intent = (EdgeKey::from(&old), EdgeKey::from(&new));
+    let request = graph.explicit_mutation_request(delivery, "replace", &intent)?;
+    let token = CancellationToken::new();
+    let interrupt = token.clone();
+    graph
+        .storage
+        .conn
+        .lock()
+        .update_hook(Some(move |action, _: &str, table: &str, _| {
+            if action == Action::SQLITE_INSERT && table == "mutation_receipts" {
+                interrupt.cancel();
+            }
+        }))?;
+    let mut events = graph.subscribe_changes();
+    assert!(matches!(
+        graph.commit_mutation(&request, &edit, &token),
+        Err(EditError::Cancelled(_))
+    ));
+    quiet(&mut events);
+    drop(graph);
+
+    let graph = KnowledgeGraph::new(dir.path())?;
+    let request = graph.explicit_mutation_request(delivery, "replace", &intent)?;
+    assert!(graph.lookup_mutation(&request)?.is_none());
+    assert_eq!(graph.get_relationships(old.from)?, vec![old.clone()]);
+    let receipt = graph.commit_mutation(&request, &edit, &CancellationToken::new())?;
+    assert!(receipt.publication.is_some());
+    assert_eq!(graph.get_relationships(old.from)?, vec![new]);
+    assert!(graph.lookup_mutation(&request)?.is_some());
+    Ok(())
+}
+
+#[test]
+fn edge_revision_includes_payload_without_time_or_key_changes() -> anyhow::Result<()> {
+    let old = edge(ObjectId::new_v4(), "owned_by", ObjectId::new_v4());
+    let changed = old
+        .clone()
+        .with_metadata("record".into(), "departure".into());
+    assert_ne!(old.revision_digest()?, changed.revision_digest()?);
+    Ok(())
+}
+
+#[test]
 fn only_the_matching_selected_receipt_advances_a_turn() -> anyhow::Result<()> {
     let (dir, graph) = world()?;
     let service = graph.add_object(node("Service", "Store"))?;

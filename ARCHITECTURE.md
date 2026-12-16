@@ -629,6 +629,13 @@ state without repeating writes, notification or projection. Deleting the
 subject does not delete its receipt. The run's cancellation token orders
 revocation against commit, independently of UI generation filtering.
 
+The [scratch authoring tools](docs/scratch-authoring.md#update-saved-facts)
+use the same receipt transaction with a separate world-scoped delivery ID.
+The authoring host compares the readback fact token and schema revision to
+its `GraphEdit` baseline. Core rechecks the baseline under the writer
+reservation. A matching receipt is returned before checking current facts;
+it cannot authorize another write and does not cache search readiness.
+
 The Rig loop carries request state through lifecycle hooks. Before each model
 call, it fits the newest structurally valid history suffix to the configured
 per-load Lemonade `ctx_size`, quietly capped by the model-specific catalog

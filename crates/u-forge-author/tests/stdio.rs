@@ -3,6 +3,8 @@
 mod creation;
 #[path = "stdio/drafts.rs"]
 mod drafts;
+#[path = "stdio/fact_edits.rs"]
+mod fact_edits;
 #[path = "stdio/search.rs"]
 mod search;
 use anyhow::Result;
@@ -200,7 +202,10 @@ fn launch_and_tool_schemas_limit_access_to_one_world() -> Result<()> {
         let schema = &tool["inputSchema"];
         assert_eq!(schema["additionalProperties"], false);
         assert!(schema["properties"].get("workspace").is_none());
-        if matches!(name, "insert" | "connect") {
+        if matches!(
+            name,
+            "insert" | "connect" | "update_properties" | "replace_relationship"
+        ) {
             assert!(
                 schema["required"]
                     .as_array()
@@ -208,8 +213,14 @@ fn launch_and_tool_schemas_limit_access_to_one_world() -> Result<()> {
                     .contains(&json!("expected_revision"))
             );
         }
-        if name == "connect" {
+        if matches!(name, "connect" | "replace_relationship") {
             assert_eq!(schema["properties"]["from"]["format"], "uuid");
+        }
+        if matches!(name, "update_properties" | "replace_relationship") {
+            assert_eq!(schema["properties"]["request_id"]["format"], "uuid");
+            let required = schema["required"].as_array().unwrap();
+            assert!(required.contains(&json!("request_id")));
+            assert!(required.contains(&json!("expected_fact_version")));
         }
     }
     names.sort_unstable();
@@ -226,13 +237,15 @@ fn launch_and_tool_schemas_limit_access_to_one_world() -> Result<()> {
             "node",
             "refresh_search",
             "relationship",
+            "replace_relationship",
             "rerank",
             "search_fts",
             "search_semantic",
             "search_status",
             "status",
             "targets",
-            "types"
+            "types",
+            "update_properties"
         ]
     );
     for (name, arguments) in [

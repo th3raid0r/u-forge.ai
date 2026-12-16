@@ -1,0 +1,197 @@
+use super::{Issue, Workspace, duplicate_edge};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use u_forge_core::{
+    Edge, EdgeEdit, EdgeKey, EdgeType, EditError, GraphEdit, MutationReceipt, MutationRequest,
+    ObjectId, queue::CancellationToken,
+};
+use uuid::Uuid;
+
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateProperties {
+    /// New UUID per intent. Use the same UUID and arguments to recover a lost reply.
+    pub request_id: Uuid,
+    pub expected_revision: String,
+    /// The fact_version from node.
+    pub expected_fact_version: String,
+    #[schemars(with = "Uuid")]
+    pub id: ObjectId,
+    pub change: PropertyChange,
+}
+
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PropertyChange {
+    /// Replace one existing value within properties, leaving siblings intact.
+    Patch {
+        /// Nonempty JSON Pointer relative to properties (e.g. /objectives/0/progress).
+        path: String,
+        value: Value,
+    },
+    /// Replace the entire properties object. Omitted fields are removed.
+    Replace { properties: Map<String, Value> },
+}
+
+impl PropertyChange {
+    fn apply(&self, properties: &mut Value) -> Result<(), Issue> {
+        match self {
+            Self::Patch { path, value } => {
+                if !path.starts_with('/')
+                    || path.split('~').skip(1).any(|s| !s.starts_with(['0', '1']))
+                {
+                    return Err(Issue::new(
+                        "invalid_patch",
+                        "Expected a non-root JSON Pointer relative to properties",
+                    ));
+                }
+                let current = properties.pointer_mut(path).ok_or_else(|| {
+                    Issue::new("invalid_patch", format!("No property value at {path:?}"))
+                })?;
+                *current = value.clone();
+            }
+            Self::Replace { properties: new } => *properties = Value::Object(new.clone()),
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReplaceRelationship {
+    /// New UUID per intent. Use the same UUID and arguments to recover a lost reply.
+    pub request_id: Uuid,
+    pub expected_revision: String,
+    /// The fact_version of the old directed edge from edges.
+    pub expected_fact_version: String,
+    #[schemars(with = "Uuid")]
+    pub from: ObjectId,
+    #[schemars(with = "Uuid")]
+    pub old_to: ObjectId,
+    #[schemars(with = "Uuid")]
+    pub new_to: ObjectId,
+    #[schemars(with = "String")]
+    pub edge_type: EdgeType,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FactCommit<T> {
+    pub request_id: Uuid,
+    pub committed: T,
+    pub replayed: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ReplacedRelationship {
+    pub removed: EdgeKey,
+    pub added: EdgeKey,
+}
+
+impl Workspace {
+    fn commit_once(
+        &self,
+        request: &MutationRequest,
+        expected: &str,
+        subject: ObjectId,
+        token: &CancellationToken,
+        prepare: impl FnOnce(&mut GraphEdit) -> Result<(), Issue>,
+    ) -> Result<MutationReceipt, Issue> {
+        if let Some(saved) = self.graph.lookup_mutation(request)? {
+            return Ok(saved);
+        }
+        token.check_cancelled().map_err(EditError::from)?;
+        let edit = (|| {
+            let mut edit = self.graph.begin_patch(subject)?;
+            if self.revision(edit.ontology())? != expected {
+                return Err(EditError::OntologyChanged.into());
+            }
+            prepare(&mut edit)?;
+            Ok(edit)
+        })();
+        let edit = match edit {
+            Ok(edit) => edit,
+            // A concurrent identical submission may have committed since the
+            // first lookup and invalidated this submission's read baseline.
+            Err(issue) => return self.graph.lookup_mutation(request)?.ok_or(issue),
+        };
+        Ok(self.graph.commit_mutation(request, &edit, token)?)
+    }
+
+    pub fn update_properties(
+        &self,
+        input: UpdateProperties,
+        token: &CancellationToken,
+    ) -> Result<FactCommit<ObjectId>, Issue> {
+        let request =
+            self.graph
+                .explicit_mutation_request(input.request_id, "update_properties", &input)?;
+        let receipt = self.commit_once(
+            &request,
+            &input.expected_revision,
+            input.id,
+            token,
+            |edit| {
+                if hex::encode(edit.node.revision_digest()?) != input.expected_fact_version {
+                    return Err(EditError::NodeChanged(input.id).into());
+                }
+                input.change.apply(&mut edit.node.properties)
+            },
+        )?;
+        Ok(FactCommit {
+            request_id: input.request_id,
+            committed: receipt.node,
+            replayed: receipt.publication.is_none(),
+        })
+    }
+
+    pub fn replace_relationship(
+        &self,
+        input: ReplaceRelationship,
+        token: &CancellationToken,
+    ) -> Result<FactCommit<ReplacedRelationship>, Issue> {
+        let request = self.graph.explicit_mutation_request(
+            input.request_id,
+            "replace_relationship",
+            &input,
+        )?;
+        let removed = EdgeKey {
+            from: input.from,
+            to: input.old_to,
+            edge_type: input.edge_type.clone(),
+        };
+        let edge = Edge::new(input.from, input.new_to, input.edge_type);
+        let added = EdgeKey::from(&edge);
+        let receipt = self.commit_once(
+            &request,
+            &input.expected_revision,
+            input.from,
+            token,
+            |edit| {
+                if removed == added {
+                    return Err(Issue::new(
+                        "invalid_request",
+                        "Replacement must name a different new_to",
+                    ));
+                }
+                let edges = edit.original().expect("patch has a baseline").edges();
+                let old = edges
+                    .get(&removed)
+                    .ok_or_else(|| EditError::EdgeChanged(removed.clone()))?;
+                if hex::encode(old.revision_digest()?) != input.expected_fact_version {
+                    return Err(EditError::EdgeChanged(removed.clone()).into());
+                }
+                if edges.contains_key(&added) {
+                    return Err(duplicate_edge(added.clone()));
+                }
+                edit.edges.push(EdgeEdit::Remove(removed.clone()));
+                edit.edges.push(EdgeEdit::Put(edge));
+                Ok(())
+            },
+        )?;
+        Ok(FactCommit {
+            request_id: input.request_id,
+            committed: ReplacedRelationship { removed, added },
+            replayed: receipt.publication.is_none(),
+        })
+    }
+}

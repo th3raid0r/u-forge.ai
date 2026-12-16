@@ -14,9 +14,9 @@ use std::{
 };
 use u_forge_author::{
     Approval, Backfill, Connect, CreateWorld, Creation, Describe, DraftId, Edges, Edit, EmbedQuery,
-    Export, Find, Fts, Insert, Inspect, Issue, Node, Relationship, Rerank, SchemaOperation,
-    SearchSession, Semantic, Session, Start, Targets, Types, ValidateWorld, Workspace,
-    WorkspaceBinding,
+    Export, Find, Fts, Insert, Inspect, Issue, Node, Relationship, ReplaceRelationship, Rerank,
+    SchemaOperation, SearchSession, Semantic, Session, Start, Targets, Types, UpdateProperties,
+    ValidateWorld, Workspace, WorkspaceBinding,
 };
 use u_forge_core::{AppConfig, queue::CancellationToken};
 
@@ -72,9 +72,35 @@ impl Author {
         .await
     }
 
-    // Keep synchronous SQLite and projection work on the blocking pool, even
-    // when an operation also awaits a provider. Propagate cancellation to
-    // core's commit permit if the MCP request is cancelled or dropped.
+    // A cancelled or dropped MCP request revokes core's commit permit even
+    // when the blocking worker is still running.
+    async fn cancellable<T: Serialize>(
+        &self,
+        context: RequestContext<RoleServer>,
+        operation: impl FnOnce(&Workspace, CancellationToken) -> Result<T, Issue> + Send + 'static,
+    ) -> CallToolResult {
+        struct Cancel(CancellationToken);
+        impl Drop for Cancel {
+            fn drop(&mut self) {
+                self.0.cancel();
+            }
+        }
+        let cancel = Cancel(CancellationToken::new());
+        let token = cancel.0.clone();
+        let job = self.run(move |world| operation(world, token));
+        tokio::pin!(job);
+        tokio::select! {
+            biased;
+            _ = context.ct.cancelled() => {
+                cancel.0.cancel();
+                job.await
+            }
+            result = &mut job => result,
+        }
+    }
+
+    // Keep SQLite and projection on the blocking worker, even when the
+    // operation also awaits a provider.
     async fn search_job(
         &self,
         context: RequestContext<RoleServer>,
@@ -86,26 +112,11 @@ impl Author {
         + Send
         + 'static,
     ) -> CallToolResult {
-        struct Cancel(CancellationToken);
-        impl Drop for Cancel {
-            fn drop(&mut self) {
-                self.0.cancel();
-            }
-        }
-        let cancel = Cancel(CancellationToken::new());
-        let token = cancel.0.clone();
         let search = self.search.clone();
-        let job = self.run(move |world| {
+        self.cancellable(context, move |world, token| {
             tokio::runtime::Handle::current().block_on(operation(&search, world, token))
-        });
-        tokio::pin!(job);
-        tokio::select! {
-            result = &mut job => result,
-            _ = context.ct.cancelled() => {
-                cancel.0.cancel();
-                job.await
-            }
-        }
+        })
+        .await
     }
 
     async fn schema(&self, operation: SchemaOperation) -> CallToolResult {
@@ -220,6 +231,32 @@ impl Author {
     #[tool]
     async fn connect(&self, Parameters(input): Parameters<Connect>) -> CallToolResult {
         self.run(move |w| w.connect(input)).await
+    }
+
+    /// Patch one existing property value or replace the full properties object without changing identity.
+    /// Read node and status for the guards. Retry lost replies with the same request_id and input.
+    #[tool]
+    async fn update_properties(
+        &self,
+        context: RequestContext<RoleServer>,
+        Parameters(input): Parameters<UpdateProperties>,
+    ) -> CallToolResult {
+        self.cancellable(context, move |w, token| w.update_properties(input, &token))
+            .await
+    }
+
+    /// Atomically replace one exact directed edge's target, preserving other edges.
+    /// Read edges and status for the guards. Retry lost replies with the same request_id and input.
+    #[tool]
+    async fn replace_relationship(
+        &self,
+        context: RequestContext<RoleServer>,
+        Parameters(input): Parameters<ReplaceRelationship>,
+    ) -> CallToolResult {
+        self.cancellable(context, move |w, token| {
+            w.replace_relationship(input, &token)
+        })
+        .await
     }
 }
 
