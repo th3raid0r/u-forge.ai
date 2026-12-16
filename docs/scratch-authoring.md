@@ -1,15 +1,18 @@
 # Author a scratch world
 
-The [world authoring skill](../.agents/skills/world-authoring/SKILL.md) can
-[build and configure the server](../.agents/skills/world-authoring/references/setup.md).
-Use MCP to create an empty world with original rules, discover types,
-read and write facts, verify changes and export rules.
+Ask Pi to **“install the world authoring MCP server”**. The
+[skill](../.agents/skills/world-authoring/SKILL.md) builds the server,
+registers `world_author` in this checkout's ignored `.pi/mcp.json` (or T3's
+project settings) and checks tool visibility. If prompted, run `/reload`
+and reply “reloaded”. [Setup](../.agents/skills/world-authoring/references/setup.md)
+doesn't create a world. The first world defaults to `data/world-author`.
+The [launcher](../scripts/world-author-mcp.sh) reopens it on later starts.
 
 ## Creating a world
 
-Use the [setup guide](../.agents/skills/world-authoring/references/setup.md#create-a-scratch-world)
-to build the MCP server and select an unused path under an existing parent.
-For example, register this server as `world_author` in Pi:
+After [setup](../.agents/skills/world-authoring/references/setup.md#create-a-scratch-world),
+use the existing connection. If launching the binary **without** the project
+launcher, supply an unused path under an existing parent, for example:
 
 ```json
 {
@@ -66,8 +69,8 @@ partial directory and choose a new path. If only the reply was lost, check
 Before inserting, verify the ontology ID, version, digest, required signal
 and the direction keeper → lights → beacon. The same connection now accepts
 fact operations. Pass the active revision to `insert`, then `connect` the
-returned IDs. **For subsequent sessions change the registration to
-`--workspace` with the same path.** Confirm `status`, `node` and `edges`
+returned IDs. Only direct binary registrations need to change to
+`--workspace` with the same path for later sessions. Confirm `status`, `node` and `edges`
 after reopening. See the [reproducible Pi run](#reproduce-the-pi-workflow-without-a-model)
 for the complete sequence.
 
@@ -394,20 +397,18 @@ stable for the lifetime of the session.
 
 ### Reproduce the Pi workflow without a model
 
-From the checkout with Node 26 and an installed Pi SDK (tested with
-`@earendil-works/pi-coding-agent` 1.10.0), set `sdk` to the SDK directory
-and `server` to the [built executable](../.agents/skills/world-authoring/references/setup.md#build-the-server):
+From the checkout with `jq`, Node 26 and an installed Pi SDK (tested with
+`@earendil-works/pi-coding-agent` 1.10.0), build and run the check with:
 
 ```bash
-sdk=/absolute/path/to/node_modules/@earendil-works/pi-coding-agent
-server=/absolute/path/to/u-forge-author-mcp
-env -i PATH=/usr/bin:/bin node scripts/scratch-pi.mjs "$sdk" "$server"
+make test-author-mcp PI_SDK=/absolute/path/to/node_modules/@earendil-works/pi-coding-agent
 ```
 
 [The smoke script](../scripts/scratch-pi.mjs) uses a disposable home and
 fresh in-memory Pi sessions. Synthetic assistant calls run the real codemode
-and MCP extensions. It starts without a world, schema files, CLI installer
-or seeded records. A separate shelter session checks offline retrieval as
+and MCP extensions. The project `.pi/mcp.json` uses the same launcher and
+arguments before creation (`status` returns `not_created`) and after reopening.
+A separate shelter session checks offline retrieval as
 [described above](#compose-operations-in-code-mode). The coast session catches a missing beacon definition,
 validates Drift Coast v1, creates the empty world and checks its package,
 revision, counts, types and allowed link. It inserts Orra and Low Star, then

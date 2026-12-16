@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url'
 
 // These functions run INSIDE Pi codemode. No access to the host SDK or filesystem.
 async function call(name, args = {}, expectedError) {
-  const result = await tools['mcp__world__' + name](args)
+  const result = await tools['mcp__world_author__' + name](args)
   const value = result.structuredContent
   if (!value || value.error?.code !== expectedError || !!result.isError !== !!expectedError)
     throw Error(name + ': ' + JSON.stringify(result.content))
@@ -17,6 +17,7 @@ async function call(name, args = {}, expectedError) {
 
 // Brief: on a coast of moving islands, who lights each beacon, and what is its signal?
 async function create(call) {
+  await call('status', {}, 'not_created')
   const ontology = 'drift-coast'
   const keeper = {name: 'add_keeper', properties: {
     lamp: {type: 'string', relationship: {edgeType: 'lights', targetType: 'beacon'}}
@@ -126,19 +127,20 @@ async function replay(call, {from, exported}) {
 }
 
 assert.deepEqual(Object.keys(process.env), ['PATH'], 'Run with env -i PATH=/usr/bin:/bin')
-const command = resolve(process.argv[3] ?? 'target/debug/u-forge-author-mcp')
+const server = resolve(process.argv[3] ?? 'target/debug/u-forge-author-mcp')
+const launcher = resolve(import.meta.dirname, 'world-author-mcp.sh')
 const sdk = pathToFileURL(resolve(process.argv[2], 'dist/index.js'))
 const home = mkdtempSync(join(tmpdir(), 'scratch-pi-'))
 process.env.HOME = home
 process.chdir(home)
 const output = join(home, 'export')
-const root = join(home, 'world')
+const root = join(home, 'data', 'world-author')
 
-async function demonstrate(serverArgs, program, input) {
+async function demonstrate([command, ...args], program, input) {
   const pi = await import(sdk)
   const agentDir = join(home, '.pi/agent')
   mkdirSync(agentDir, {recursive: true})
-  writeFileSync(join(agentDir, 'mcp.json'), JSON.stringify({mcpServers: {world: {command, args: serverArgs}}}))
+  writeFileSync(join(home, '.pi/mcp.json'), JSON.stringify({mcpServers: {world_author: {command, args}}}))
   const resourceLoader = new pi.DefaultResourceLoader({cwd: home, agentDir,
     extensionFactories: [pi.createCodemodeExtension({mode: 'on', models: false}), pi.createMcpExtension()]})
   await resourceLoader.reload()
@@ -147,7 +149,7 @@ async function demonstrate(serverArgs, program, input) {
   try {
     await session.bindExtensions({})
     const tool = session.agent.state.tools.find(t => t.name === 'codemode')
-    const args = {code: `await api('world'); return await (${program})(${call}, ${JSON.stringify(input)})`}
+    const args = {code: `await api('world_author'); return await (${program})(${call}, ${JSON.stringify(input)})`}
     const id = 'synthetic-author'
     session.agent.state.messages.push({role: 'assistant', timestamp: Date.now(), stopReason: 'toolUse',
       content: [{type: 'toolCall', id, name: tool.name, arguments: args}]})
@@ -163,22 +165,24 @@ async function demonstrate(serverArgs, program, input) {
 }
 
 try {
-  const check = await demonstrate(['--create-workspace', join(home, 'refuges')], shelter)
+  const check = await demonstrate([server, '--create-workspace', join(home, 'refuges')], shelter)
   assert.equal(check.foundEvidence, true)
   assert.deepEqual(check.lists[0].hits.map(h => h.object_id), [check.safe])
   assert.ok(check.lists[1].hits.some(h => h.object_id === check.distractor))
   assert.equal(check.objects.length, 2)
 
-  const proof = await demonstrate(['--create-workspace', root], create)
-  await demonstrate(['--workspace', root], verify, proof)
+  mkdirSync(join(home, 'data'))
+  const registration = [launcher, server, root]
+  const proof = await demonstrate(registration, create)
+  await demonstrate(registration, verify, proof)
 
   mkdirSync(output)
-  const migration = await demonstrate(['--workspace', root, '--author-schema', output], migrate, proof)
-  await demonstrate(['--workspace', root], verifyMigration, migration)
+  const migration = await demonstrate([server, '--workspace', root, '--author-schema', output], migrate, proof)
+  await demonstrate(registration, verifyMigration, migration)
   const other = join(home, 'replay')
-  const {from} = await demonstrate(['--create-workspace', other], create)
+  const {from} = await demonstrate([server, '--create-workspace', other], create)
   assert.notEqual(from, proof.from)
-  await demonstrate(['--workspace', other, '--author-schema', output], replay, {from, exported: migration.exported})
+  await demonstrate([server, '--workspace', other, '--author-schema', output], replay, {from, exported: migration.exported})
 } finally {
   process.chdir(tmpdir())
   rmSync(home, {recursive: true, force: true})

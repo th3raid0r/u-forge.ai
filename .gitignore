@@ -10,5 +10,6 @@
 /defaults/default_model_cache
 /demo_data
 /data
+/.pi/mcp.json
 /defaults/data/memory.json
 **/.u-forge-import-diagnostics/

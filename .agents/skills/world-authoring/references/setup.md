@@ -1,27 +1,95 @@
 # Set up the world authoring server
 
-For a connection check, [verify the running server](#check-the-connection).
-Builds and installs work independently of any world or connection.
+**Install, configure, or set up** means do all four steps below in this
+checkout. Don't ask where to install, which world to create, or whether to
+write project config. Don't install globally, start the desktop, enable
+inference or create a world. For a connection check or “reloaded”, go
+straight to [verification](#check-the-connection).
 
 ## Build the server
 
-Run from the repository root. Cargo reports the executable’s absolute path
-even when the build uses a custom target directory.
+1. Run from the checkout root. Capture Cargo's actual executable path
+   (including custom target directories) and stop on failure:
 
-```bash
-set -eo pipefail
-cargo build --locked -p u-forge-author --bin u-forge-author-mcp --message-format=json |
-  jq -ser 'first(.[] | select(.target.name == "u-forge-author-mcp" and .executable) | .executable)'
-```
+   ```bash
+   set -e
+   cd "$(git rev-parse --show-toplevel)"
+   server=$(make author-mcp)
+   printf '%s\n' "$server"
+   ```
 
-## Choose the executable
+   For **build only**, report the path and finish. Otherwise continue.
 
-Use the path Cargo printed by default (usually `target/debug/u-forge-author-mcp`).
-If the user specifies an install destination, install the built executable
-there and use its absolute path. For example, “install in `~/.local/bin`”
-selects `$HOME/.local/bin/u-forge-author-mcp`.
+## Add a project connection
 
-For a build or install alone, report the resulting path and finish.
+2. Use `world_author` and `<repo>/data/world-author` by default. Create only
+   the parent (`mkdir -p data`); never use the desktop's `data/db`. The
+   [launcher](../../../../scripts/world-author-mcp.sh) passes `--create-workspace`
+   when the path is absent and `--workspace` on subsequent starts. It never
+   clears or adopts an existing directory. Report invalid scratch paths
+   rather than deleting them or silently switching worlds.
+
+   Check project and user server names without printing credentials. Reuse
+   a matching project registration. Preserve explicit scratch paths, custom
+   options and disabled entries. If an unrelated server uses the name, pick
+   the first free `world_author_2`, `world_author_3`, etc. (`-` and `_`
+   collide). Use that name throughout. Don't work around a disabled tool.
+
+   **Standalone Pi:** from the repo root use Pi's local command. This creates
+   or updates the gitignored `.pi/mcp.json` under `mcpServers`. `add` replaces
+   the named entry, so use it only for a free name or this exact registration.
+
+   ```bash
+   pi mcp add -l world_author -- "$PWD/scripts/world-author-mcp.sh" \
+     "$server" "$PWD/data/world-author"
+   ```
+
+   Substitute the absolute path from step 1 if using a new shell. If the
+   CLI is unavailable, merge the server object below into `mcpServers` in
+   `.pi/mcp.json`. Don't overwrite malformed config or follow a symlink out
+   of the checkout.
+
+   **T3 Code:** use its project equivalent **instead** of writing Pi files.
+   Find the current `projectId` with `t3_project_list` if needed, check names
+   with `t3_mcp_servers_read`, then use `t3_mcp_server_update` with that
+   `projectId`, `name` and this `server` (substitute absolute paths):
+
+   ```json
+   {
+     "command": "<repo>/scripts/world-author-mcp.sh",
+     "args": ["<server>", "<repo>/data/world-author"]
+   }
+   ```
+
+## Reload Pi
+
+3. Use the host's live reload if available. If the host already picked up
+   the registration, go straight to verification. Otherwise ask once:
+   **“Run `/reload` in Pi, then reply ‘reloaded’ so I can check the tools.”**
+   If Pi reports the project isn't trusted, ask the user to start Pi at the
+   repo root and review the trust prompt. In T3, if tools aren't refreshed live,
+   ask for a fresh project session to verify the connection instead.
+   Resume at step 4, not step 1. Don't claim success while reload is pending.
+
+## Check the connection
+
+4. In the **active session**, run `return await api("world_author")` in Pi
+   codemode. Confirm `status`, `types` and `find` are visible, then run
+   `return await tools.mcp__world_author__status({})`. With direct or deferred
+   tools, discover the same names and call `status` through the host.
+
+   - **Unused destination:** expect `isError` with
+     `structuredContent.error.code` equal to `not_created` **and** both
+     `validate_world` and `create_world` visible. That's ready for creation;
+     don't create a test world to prove it.
+   - **Existing world:** require a successful result with `package` and
+     `revision` in `structuredContent`. Verify the intended world before writes.
+   - **Anything else:** diagnose the registration, trust, executable or
+     workspace error. A build, config file or separate `pi mcp list` process
+     doesn't prove the current agent can see the tools.
+
+   Report the connection name, scratch path, state and tools actually seen.
+   Stop here for setup alone.
 
 ## Create a scratch world
 
@@ -32,8 +100,10 @@ undecided, ask what kind of world they want. Use the
 [selected ruleset workflow](../../../../docs/scratch-authoring.md#using-a-selected-ruleset)
 only for an explicitly requested existing package or schema directory.
 
-1. [Connect MCP](#add-a-project-connection) with `--create-workspace` and the
-   approved new path under an existing parent. Don't create the directory.
+1. Reuse the verified unused destination or [set up MCP](#build-the-server).
+   If the default is occupied and the user wants another world, choose an
+   unused `data/world-author-2`, `data/world-author-3`, etc. with its own
+   connection. Don't create the world directory yourself.
 2. Call `validate_world` with a new `ontology` ID (1–80 lowercase ASCII
    letters, digits or hyphens) and a nonempty `definitions` object. Map
    each type label to a [declaration](../../../../.rulesdir/schema-system.mdc#schema-file-contract)
@@ -46,52 +116,14 @@ only for an explicitly requested existing package or schema directory.
    `describe`, `relationship` and `targets` against the design.
 4. For creation alone, report the path, package, revision and empty state.
    For requested facts, use this connection to insert, connect and read back.
-   For future sessions use `--workspace` on the same path. If the creation
-   reply is lost, check `status` before retrying. Never clear an existing path.
+   If the creation reply is lost, check `status` before retrying. Never clear
+   an existing path. The launcher reopens the world without a config change.
 
 See [the Pi walkthrough](../../../../docs/scratch-authoring.md#creating-a-world)
 for call shapes and a reproducible check.
 
-## Add a project connection
-
-Set `command` to the selected executable’s absolute path. Choose one:
-`--create-workspace` for a new world or `--workspace` for an existing one.
-Reuse the approved path from creation, the request or project context.
-Ask which destination to use if it’s still unclear.
-
-When authorized to configure the project, pick an unused name such as
-`world_author`. Preserve all existing entries, including disabled ones,
-and keep credentials private.
-
-```json
-{
-  "command": "/home/alex/u-forge.ai/target/debug/u-forge-author-mcp",
-  "args": ["--workspace", "/absolute/path/to/test-world"]
-}
-```
-
-- **T3 Code:** use `t3_mcp_server_update` with the current `projectId`,
-  the chosen `name` and the object above as `server`.
-- **Standalone Pi:** check `/mcp` and the project and user server names.
-  In the project’s `.pi/mcp.json`, add the object under `mcpServers` using
-  the chosen name. Keep this configuration local and ask the user to run
-  `/reload` then `/mcp`.
-
-For rule changes on an existing world (`--workspace`), get **separate permission** before adding `--author-schema`
-and the absolute path of an existing export folder outside the world to
-`args`. This enables previews and exports. Each schema change needs separate
-approval.
-
-## Check the connection
-
-Let the host start the server. Verify it through MCP. For example, in
-Pi’s codemode, use the chosen connection name in these two calls:
-
-1. `return await api("world_author")`
-2. For a new destination, check that `validate_world` and `create_world` are
-   available and follow the [creation steps](#create-a-scratch-world).
-   For an existing world: `return await tools.mcp__world_author__status({})`.
-
-Check `isError` and the package and revision in `structuredContent`. For requested
-writes, proceed once the call succeeds and the world matches the intended target.
-For cleanup, get approval to remove your own unchanged entry.
+For rule changes, get **separate permission** for schema authoring. Register
+another connection using the built executable directly with `--workspace`,
+its existing world path, `--author-schema` and an existing absolute export
+folder outside the world (create `<repo>/data/author-exports` by default). Each apply
+still needs explicit approval of the exact preview.
