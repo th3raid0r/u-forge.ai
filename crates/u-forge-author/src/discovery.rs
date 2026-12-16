@@ -17,7 +17,7 @@ pub(crate) fn page<T>(items: impl Iterator<Item = T>, offset: usize) -> Page<T> 
     Page { items, next_offset }
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Types {
     #[serde(default)]
@@ -31,7 +31,7 @@ pub enum Type {
     Edge { name: String },
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Describe {
     pub object_type: String,
@@ -45,7 +45,7 @@ pub struct ObjectDescription {
     pub points: Vec<[u8; 2]>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Relationship {
     pub edge_type: String,
@@ -57,7 +57,7 @@ pub struct RelationshipDescription {
     pub directed_pairs: Vec<IdField>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Targets {
     pub source_type: String,

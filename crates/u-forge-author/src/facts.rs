@@ -69,7 +69,7 @@ impl From<EditError> for Issue {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Find {
     pub name: String,
@@ -97,21 +97,23 @@ pub struct CandidateId {
     pub object_type: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Node {
+    #[schemars(with = "uuid::Uuid")]
     pub id: ObjectId,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Edges {
+    #[schemars(with = "uuid::Uuid")]
     pub id: ObjectId,
     #[serde(default)]
     pub offset: usize,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Insert {
     pub expected_revision: String,
@@ -120,12 +122,15 @@ pub struct Insert {
     pub properties: Map<String, Value>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Connect {
     pub expected_revision: String,
+    #[schemars(with = "uuid::Uuid")]
     pub from: ObjectId,
+    #[schemars(with = "uuid::Uuid")]
     pub to: ObjectId,
+    #[schemars(with = "String")]
     pub edge_type: EdgeType,
 }
 
