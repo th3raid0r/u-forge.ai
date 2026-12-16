@@ -902,7 +902,7 @@ AppView
             └─ item builder closure (render-site action bar)
                  └─ Entity<ChatMessageView>
                       ├─ body: literal MessageBody (not used by ToolCall)
-                      └─ answer: completed Assistant segment, lazy TextViewState
+                      └─ answer: live or completed Assistant segment, lazy TextViewState
 ```
 
 ### Key design rules
@@ -937,12 +937,21 @@ reopening recognizes known terminal strings. User, Thinking, tool and
 pending rows stay literal.
 
 `chat_message/markdown.rs` creates Kit's retained Markdown state on first
-render, waiting for any live selection to clear. The view disables raw HTML,
+render. A mounted segment receives only new deltas via `push_str`; finishing
+keeps the same document. Structural insertions notify the panel, but tokens
+update only their row. Parser callbacks belong to that row, never to a list
+index or the history store. The view disables raw HTML,
 removes link targets and resolves images to a local icon for both measurement
 and paint before receiving the source. An empty or failed projection falls
 back to selectable source. Tables can scroll horizontally; the chat list
-owns vertical scrolling. Copy reads that row's plain selection without
-trimming code whitespace. No parser or renderer runs on the inference path.
+owns vertical scrolling. No parser or renderer runs on the inference path.
+
+Base's Select All expands on append, and window drag endpoints can move
+on reflow. For a settled live selection, keep the original source byte range.
+Kit maps it to a rendered range on each parse; use that same range for the
+highlight and Copy, without trimming code whitespace. Clear the old window
+drag at handoff so it cannot paint a second selection. A literal fallback
+waits for deselection before switching back to formatted text.
 
 **`ConnectRequested` event bridges `ChatPanel` → `AppView`.** `ChatPanel` cannot call `do_init_lemonade` directly (it doesn't hold the full app state). Instead it emits `ConnectRequested`; `AppView` subscribes, calls `do_init_lemonade`, and calls `ChatPanel::set_connecting(false)` on completion or `set_connect_failed(msg)` on failure.
 

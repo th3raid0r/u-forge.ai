@@ -135,15 +135,15 @@ weights and edge metadata are not included. For recovery, use the
 
 ### Read and copy Assistant replies
 
-Replies appear as plain text while the model is writing. Completed sections
-show Markdown headings, lists, tables and code, even when you reopen a chat
-offline. Scroll sideways over a wide table to see the remaining columns.
+Assistant replies show Markdown headings, lists, tables and code as the
+model writes. You can reopen the same formatted replies offline. Scroll
+sideways over a wide table to see the remaining columns.
 Links are inactive, images use a local placeholder and HTML stays literal.
 
 Select text and use **Copy** to copy what you see. With nothing selected in
 that reply, its **Copy** button or right-click menu copies the original
-Markdown, including code indentation. If you select text during generation,
-the section stays plain until you clear the selection.
+Markdown, including code indentation. Selecting text during generation
+won’t select later words. Click in the reply to clear the selection.
 
 ### Choose a chat model
 

@@ -1,10 +1,11 @@
 //! Presentation only. Never use the document as the source of a turn.
 use super::*;
 use gpui::base::text::{
-    MarkdownNode, MarkdownParseContext, MarkdownPlugin, SelectionFormat, TextView, TextViewState,
-    TextViewStyle, markdown_ast::Node,
+    MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, RangeHighlight,
+    RenderedText, SelectionFormat, TextView, TextViewState, TextViewStyle, markdown_ast::Node,
 };
 use gpui::{AnyElement, Image, ImageFormat, ImageSource, Overflow, StyleRefinement, Subscription};
+use std::ops::Range;
 use std::sync::{
     Arc, LazyLock,
     atomic::{AtomicBool, Ordering},
@@ -28,23 +29,80 @@ impl MarkdownPlugin for ImagePresence {
     }
 }
 
+#[derive(Default)]
 pub(super) struct Answer {
     /// App diagnostics share the stored string but must not enter the parser.
     end: usize,
     document: Option<Entity<TextViewState>>,
     images: ImagePresence,
     observer: Option<Subscription>,
+    literal: bool,
+    reconcile_references: bool,
+    parser_revision: u64,
+    wait_for_deselection: Option<Subscription>,
+    // Source bytes, not window coordinates or a search for repeated words.
+    selection: Option<AnchoredSelection>,
+}
+
+struct AnchoredSelection {
+    source: Range<usize>,
+    rendered: RenderedText,
+    range: Range<usize>,
+}
+
+impl AnchoredSelection {
+    fn paint(
+        source: Range<usize>,
+        previous: Option<&Self>,
+        doc: &Entity<TextViewState>,
+        cx: &mut App,
+    ) -> Option<Self> {
+        let rendered = doc.read(cx).rendered_text();
+        let mut range = rendered.range_for_source(source.clone())?;
+        // Closing a fence can assign the last spaces to the following
+        // newline in Kit's source map. Only recover trailing whitespace:
+        // new markup can put a different token at the same rendered offset.
+        if let Some(previous) = previous {
+            let old = &previous.rendered.as_str()[previous.range.clone()];
+            if rendered.as_str()[range.start..].starts_with(old)
+                && range.len() >= old.trim_end().len()
+            {
+                range.end = range.start + old.len();
+            }
+        }
+        let color = gpui::base::Theme::global(cx).tokens.colors.selection;
+        doc.update(cx, |state, cx| {
+            state.clear_selection(cx);
+            state.set_range_highlights([RangeHighlight::new(range.clone(), color)], cx)
+        })
+        .ok()?;
+        Some(Self {
+            source,
+            rendered,
+            range,
+        })
+    }
 }
 
 impl Answer {
     pub(super) fn selected_text(&self, cx: &App) -> Option<String> {
+        if let Some(selection) = &self.selection {
+            return Some(selection.rendered.as_str()[selection.range.clone()].to_owned());
+        }
         let doc = self.document.as_ref()?.read(cx);
         let mut text = doc.selected_text();
         // Base serializes a block separator even for a drag inside one
         // line. Remove only a provably synthetic newline, never indentation.
         if let Some(line) = text.strip_suffix('\n')
             && let Some(range) = doc.selected_source_range()
-            && doc.rendered_text().source().get(range) == Some(line)
+            && {
+                let rendered = doc.rendered_text();
+                rendered.source().get(range.clone()) == Some(line)
+                    || (!rendered.source().ends_with('\n')
+                        && rendered
+                            .range_for_source(range)
+                            .is_some_and(|r| &rendered.as_str()[r] == line))
+            }
         {
             text.pop();
         }
@@ -98,39 +156,137 @@ impl ChatMessageView {
         self.answer.as_ref()?.document.clone()
     }
 
+    pub(crate) fn append_answer(&mut self, delta: &str, cx: &mut Context<Self>) {
+        self.append_text(delta, cx);
+        self.live_answer = true;
+        self.anchor_selection(cx);
+        if let Some(answer) = &mut self.answer {
+            answer.end = self.text.len();
+            if let Some(doc) = &answer.document {
+                doc.update(cx, |state, cx| state.push_str(delta, cx));
+            }
+        }
+    }
+
+    // Base Select All covers the current document and drag endpoints can
+    // move on reflow. Hand a settled selection back as a fixed Kit highlight.
+    fn anchor_selection(&mut self, cx: &mut App) {
+        if let Some(answer) = &mut self.answer
+            && answer.selection.is_none()
+            && let Some(doc) = &answer.document
+            && !doc.read(cx).is_selecting()
+            && let Some(source) = doc.read(cx).selected_source_range()
+        {
+            answer.selection = AnchoredSelection::paint(source, None, doc, cx);
+        }
+    }
+
+    pub(crate) fn clear_anchor(&mut self, cx: &mut App) {
+        if let Some(answer) = &mut self.answer
+            && answer.selection.take().is_some()
+            && let Some(doc) = &answer.document
+        {
+            doc.update(cx, |state, cx| state.clear_range_highlights(cx));
+        }
+    }
+
     pub(crate) fn finish_answer(&mut self, end: usize, cx: &mut Context<Self>) {
         debug_assert_eq!(self.role, ChatMessageRole::Assistant);
-        if self.text[..end].trim().is_empty() {
-            return;
-        }
-        let mut answer = Answer {
-            end,
-            document: None,
-            images: ImagePresence::default(),
-            observer: None,
-        };
-        // Keep literal byte offsets valid through mouse-up and until deselection.
-        if let Some(body) = &self.body
-            && body.read(cx).selection_active()
+        // A definition can resolve a reference outside Kit's append tail.
+        // Reparse once at the segment boundary, on the same offline view.
+        if self.live_answer
+            && let Some(answer) = &mut self.answer
+            && answer.document.is_some()
+            && self.text[..end].contains("]:")
         {
-            answer.observer = Some(cx.observe(body, |_, body, cx| {
-                if !body.read(cx).selection_active() {
-                    cx.notify();
-                }
-            }));
+            answer.reconcile_references = true;
         }
-        self.answer = Some(answer);
+        self.live_answer = false;
+        if self.answer.is_none() {
+            self.prepare_answer(end);
+        }
         cx.notify();
     }
 
-    pub(super) fn render_answer(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let answer = self.answer.as_mut()?;
-        if self
+    fn prepare_answer(&mut self, end: usize) {
+        if !self.text[..end].trim().is_empty() {
+            self.answer = Some(Answer {
+                end,
+                ..Default::default()
+            });
+        }
+    }
+
+    fn document_changed(&mut self, doc: Entity<TextViewState>, cx: &mut Context<Self>) {
+        let state = doc.read(cx);
+        if state.is_parsing() {
+            return;
+        }
+        let Some(answer) = &mut self.answer else {
+            return;
+        };
+        if answer.document.as_ref() != Some(&doc) {
+            return;
+        }
+        let rendered = state.rendered_text();
+        if let Some(selection) = &answer.selection
+            && selection.rendered != rendered
+        {
+            answer.selection =
+                AnchoredSelection::paint(selection.source.clone(), Some(selection), &doc, cx);
+        }
+        if rendered.source().len() < answer.end && !rendered.source().is_empty() {
+            return;
+        }
+        // A prefix such as an empty heading can gain visible content
+        // on the next append. Keep its configured parser even while
+        // the selectable literal fallback is on screen.
+        let literal = rendered.is_empty()
+            && (rendered.source().is_empty() || !answer.images.0.load(Ordering::Relaxed));
+        if literal != answer.literal {
+            answer.literal = literal;
+            cx.notify();
+        }
+        if literal {
+            self.body.get_or_insert_with(|| {
+                cx.new(|cx| MessageBody::new(&self.text, rgba(0xcdd6f4ff).into(), cx))
+            });
+        } else if !self
             .body
             .as_ref()
-            .is_some_and(|b| b.read(cx).selection_active())
+            .is_some_and(|body| body.read(cx).selection_active())
         {
+            self.body = None;
+        }
+        // Wait for any pending layout-time reference reconciliation.
+        if !self.live_answer && !answer.reconcile_references {
+            answer.observer = None;
+        }
+    }
+
+    pub(super) fn render_answer(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.live_answer && self.answer.is_none() {
+            self.prepare_answer(self.text.len());
+        }
+        let answer = self.answer.as_mut()?;
+        if answer.literal {
             return None;
+        }
+        // Pending or incomplete markup may still have a literal selection.
+        if let Some(body) = &self.body
+            && body.read(cx).selection_active()
+        {
+            answer.wait_for_deselection.get_or_insert_with(|| {
+                cx.observe(body, |_, body, cx| {
+                    if !body.read(cx).selection_active() {
+                        cx.notify();
+                    }
+                })
+            });
+            return None;
+        }
+        if answer.wait_for_deselection.take().is_some() && answer.document.is_some() {
+            self.body = None;
         }
         if answer.document.is_none() {
             // Base parses constructor input immediately. Configure the empty
@@ -142,36 +298,45 @@ impl ChatMessageView {
             cx.defer(move |cx| {
                 document.update(cx, |state, cx| state.set_text(&source[..end], cx));
             });
-            let images = answer.images.clone();
-            answer.observer = Some(cx.observe(&state, move |row, doc, cx| {
-                let state = doc.read(cx);
-                if state.is_parsing() {
-                    return;
-                }
-                // Failed parses leave the initial empty document in place.
-                let rendered = state.rendered_text();
-                if rendered.is_empty()
-                    && (rendered.source().is_empty() || !images.0.load(Ordering::Relaxed))
-                {
-                    row.answer = None;
-                    cx.notify();
-                } else {
-                    row.body = None;
-                    if let Some(answer) = &mut row.answer {
-                        answer.observer = None;
-                    }
-                }
-            }));
+            answer.observer = Some(cx.observe(&state, Self::document_changed));
             answer.document = Some(state);
+        }
+        if std::mem::take(&mut answer.reconcile_references) {
+            answer.parser_revision += 1;
+            // Kit can apply the revision synchronously during layout without
+            // notifying observers. Remap after layout, or on async settlement.
+            let doc = answer.document.clone()?;
+            let row = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = row.update(cx, |row, cx| row.document_changed(doc, cx));
+            });
         }
         let mut table = StyleRefinement::default();
         table.overflow.x = Some(Overflow::Scroll);
         let style = TextViewStyle::from_theme(&gpui::base::Theme::global(cx)).with_table(table);
+        let row = cx.weak_entity();
         let view = TextView::new(answer.document.as_ref()?)
             .style(style)
             .selectable(true)
             .selection_format(SelectionFormat::Plain)
+            .on_selection_change(move |selection, window, cx| {
+                if selection.is_some() {
+                    let _ = row.update(cx, |row, cx| {
+                        if row.live_answer {
+                            row.anchor_selection(cx);
+                            // Clearing just the view leaves Base's window drag
+                            // endpoints active, painting over later tokens.
+                            if row.answer.as_ref().is_some_and(|a| a.selection.is_some()) {
+                                gpui::base::TextSelection::clear(window, cx);
+                            }
+                        }
+                    });
+                }
+            })
             .scrollable(false)
+            .markdown_extensions(
+                MarkdownExtensions::default().parser_revision(answer.parser_revision),
+            )
             .markdown_raw_html(false)
             .plugin(answer.images.clone())
             .link(|_, _| None)
@@ -181,6 +346,14 @@ impl ChatMessageView {
         let mut content = div()
             .w_full()
             .min_w_0()
+            .capture_any_mouse_down(cx.listener(|row, event: &gpui::MouseDownEvent, _, cx| {
+                if event.button == gpui::MouseButton::Left {
+                    row.clear_anchor(cx);
+                }
+            }))
+            .capture_action(cx.listener(|row, _: &gpui::base::input::SelectAll, _, cx| {
+                row.clear_anchor(cx);
+            }))
             .capture_action(cx.listener(|row, _: &gpui::base::input::Copy, _, cx| {
                 if let Some(text) = row.answer.as_ref().and_then(|a| a.selected_text(cx)) {
                     cx.stop_propagation();

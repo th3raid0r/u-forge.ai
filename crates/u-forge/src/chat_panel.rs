@@ -183,6 +183,8 @@ pub(crate) struct ChatPanel {
     submit_sub: gpui::Subscription,
     /// Virtualized list state for the message area (only renders visible items).
     list_state: ListState,
+    // Virtualized rows cannot hear mouse-down-out when a new selection starts.
+    selection_row: Option<gpui::WeakEntity<ChatMessageView>>,
     /// Virtualized list state for the session history dropdown. Prevents
     /// O(N) row allocation per frame when the dropdown is open and the user
     /// has accumulated many sessions.
@@ -434,6 +436,7 @@ impl ChatPanel {
             tokio_rt,
             submit_sub,
             list_state: ListState::new(msg_count, ListAlignment::Bottom, px(200.0)),
+            selection_row: None,
             history_list_state: ListState::new(session_list.len(), ListAlignment::Top, px(200.0)),
             history_store,
             current_session_id,
@@ -1414,14 +1417,23 @@ mod tests {
         app.update(UiTheme::init);
         let dir = tempfile::tempdir().unwrap();
         let runtime = Arc::new(tokio::runtime::Runtime::new().unwrap());
-        let (panel, cx) = app.add_window_view(|_, cx| {
+        let panel = app.new(|cx| {
             let mut panel = ChatPanel::new("Test".into(), dir.path(), runtime, false, cx);
             // Distinct lines prevent cross-message hits in GPUI's layout cache.
-            for message in 0..5 {
-                let text = (0..87)
-                    .map(|i| format!("{message}:{i} The road winds through the old forest.\n"))
-                    .collect();
-                panel.push_text_message(ChatMessageRole::Assistant, text, cx);
+            for message in 0..10 {
+                if message < 5 {
+                    let text = (0..87)
+                        .map(|i| format!("{message}:{i} The road winds through the old forest.\n"))
+                        .collect();
+                    panel.push_text_message(ChatMessageRole::Assistant, text, cx);
+                } else {
+                    let text: String = (0..20)
+                        .map(|i| format!("# Road {message}:{i} 🧙\n\nThe **old forest** is quiet.\n\n- Inspect the tracks\n- Search the *ruins*\n\n> No campfires\n\n| Roll | Encounter |\n|---|---|\n| 1 | A white stag passes |\n\n```text\n    Distance = {i} leagues\n```\n\n"))
+                        .collect();
+                    assert!(text.len() > 4096);
+                    let row = panel.push_text_message(ChatMessageRole::Assistant, text, cx);
+                    row.update(cx, |row, cx| row.finish_answer(row.text().len(), cx));
+                }
                 // Separate the large rows by more than the viewport and overdraw.
                 for i in 0..SPACERS {
                     panel.push_text_message(ChatMessageRole::User, format!("Next {i}"), cx);
@@ -1429,8 +1441,10 @@ mod tests {
             }
             panel
         });
+        let (_, cx) =
+            app.add_window_view(|window, cx| gpui::component::Root::new(panel.clone(), window, cx));
         let list = cx.update(|_, app| panel.read(app).list_state.clone());
-        let mut redraw = || {
+        let redraw = |cx: &mut gpui::VisualTestContext| {
             cx.update(|window, _| window.refresh());
             cx.run_until_parked();
         };
@@ -1440,21 +1454,38 @@ mod tests {
                 offset_in_item: px(0.),
             };
             assert!(list.bounds_for_item(item_ix).is_none());
+            let markdown = item_ix >= 5 * (SPACERS + 1);
+            let row = panel.read_with(cx, |panel, _| panel.messages[item_ix].clone());
+            assert!(row.read_with(cx, |row, _| row.document().is_none()));
             let start = Instant::now();
             list.scroll_to(offset);
-            redraw();
-            redraw(); // Apply the body height measured during the first prepaint.
+            redraw(cx);
+            redraw(cx); // Apply the body height measured during the first prepaint.
             let cold = start.elapsed();
             let height = list.bounds_for_item(item_ix).unwrap().size.height;
             assert!(height > list.viewport_bounds().size.height);
 
+            let document = row.read_with(cx, |row, cx| {
+                let document = row.document();
+                if markdown {
+                    let state = document.as_ref().unwrap().read(cx);
+                    assert!(!state.is_parsing());
+                    assert_eq!(state.rendered_text().source(), row.text());
+                }
+                document
+            });
             list.scroll_to_end();
-            redraw();
+            redraw(cx);
             assert!(list.bounds_for_item(item_ix).is_none());
             let start = Instant::now();
             list.scroll_to(offset);
-            redraw();
-            eprintln!("first reveal: {cold:?}, scroll-back: {:?}", start.elapsed());
+            redraw(cx);
+            let kind = if markdown { "Markdown" } else { "plain" };
+            eprintln!(
+                "{kind} first reveal: {cold:?}, scroll-back: {:?}",
+                start.elapsed()
+            );
+            assert_eq!(document, row.read_with(cx, |row, _| row.document()));
             assert_eq!(list.bounds_for_item(item_ix).unwrap().size.height, height);
         }
         app.quit();
