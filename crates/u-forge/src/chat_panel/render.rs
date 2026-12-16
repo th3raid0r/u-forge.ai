@@ -117,8 +117,26 @@ impl ChatPanel {
                 && matches!(role, ChatMessageRole::User | ChatMessageRole::Assistant);
             let show_delete = is_last && !is_streaming;
 
+            let owner = list_entity.clone();
+            let current = msg.downgrade();
+            let begin_selection = move |cx: &mut App| {
+                owner.update(cx, |panel, cx| {
+                    if let Some(previous) = panel.selection_row.replace(current.clone())
+                        && previous != current
+                    {
+                        let _ = previous.update(cx, |row, cx| row.clear_anchor(cx));
+                    }
+                });
+            };
+            let on_mouse = begin_selection.clone();
             let mut row = div()
                 .id(("msg-row", ix))
+                .capture_any_mouse_down(move |event, _, cx| {
+                    if event.button == MouseButton::Left {
+                        on_mouse(cx);
+                    }
+                })
+                .capture_action(move |_: &gpui::base::input::SelectAll, _, cx| begin_selection(cx))
                 .flex()
                 .flex_col()
                 .w_full()

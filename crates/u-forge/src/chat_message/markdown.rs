@@ -1,8 +1,8 @@
 //! Presentation only. Never use the document as the source of a turn.
 use super::*;
 use gpui::base::text::{
-    MarkdownNode, MarkdownParseContext, MarkdownPlugin, RangeHighlight, RenderedText,
-    SelectionFormat, TextView, TextViewState, TextViewStyle, markdown_ast::Node,
+    MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, RangeHighlight,
+    RenderedText, SelectionFormat, TextView, TextViewState, TextViewStyle, markdown_ast::Node,
 };
 use gpui::{AnyElement, Image, ImageFormat, ImageSource, Overflow, StyleRefinement, Subscription};
 use std::ops::Range;
@@ -37,6 +37,8 @@ pub(super) struct Answer {
     images: ImagePresence,
     observer: Option<Subscription>,
     literal: bool,
+    reconcile_references: bool,
+    parser_revision: u64,
     wait_for_deselection: Option<Subscription>,
     // Source bytes, not window coordinates or a search for repeated words.
     selection: Option<AnchoredSelection>,
@@ -58,11 +60,13 @@ impl AnchoredSelection {
         let rendered = doc.read(cx).rendered_text();
         let mut range = rendered.range_for_source(source.clone())?;
         // Closing a fence can assign the last spaces to the following
-        // newline in Kit's source map. Keep the old extent when the exact
-        // same text is still present at the mapped start, never search.
+        // newline in Kit's source map. Only recover trailing whitespace:
+        // new markup can put a different token at the same rendered offset.
         if let Some(previous) = previous {
             let old = &previous.rendered.as_str()[previous.range.clone()];
-            if rendered.as_str()[range.start..].starts_with(old) {
+            if rendered.as_str()[range.start..].starts_with(old)
+                && range.len() >= old.trim_end().len()
+            {
                 range.end = range.start + old.len();
             }
         }
@@ -188,6 +192,15 @@ impl ChatMessageView {
 
     pub(crate) fn finish_answer(&mut self, end: usize, cx: &mut Context<Self>) {
         debug_assert_eq!(self.role, ChatMessageRole::Assistant);
+        // A definition can resolve a reference outside Kit's append tail.
+        // Reparse once at the segment boundary, on the same offline view.
+        if self.live_answer
+            && let Some(answer) = &mut self.answer
+            && answer.document.is_some()
+            && self.text[..end].contains("]:")
+        {
+            answer.reconcile_references = true;
+        }
         self.live_answer = false;
         if self.answer.is_none() {
             self.prepare_answer(end);
@@ -245,8 +258,8 @@ impl ChatMessageView {
         {
             self.body = None;
         }
-        // History and completed segments need no ongoing document observer.
-        if !self.live_answer {
+        // Wait for any pending layout-time reference reconciliation.
+        if !self.live_answer && !answer.reconcile_references {
             answer.observer = None;
         }
     }
@@ -288,6 +301,16 @@ impl ChatMessageView {
             answer.observer = Some(cx.observe(&state, Self::document_changed));
             answer.document = Some(state);
         }
+        if std::mem::take(&mut answer.reconcile_references) {
+            answer.parser_revision += 1;
+            // Kit can apply the revision synchronously during layout without
+            // notifying observers. Remap after layout, or on async settlement.
+            let doc = answer.document.clone()?;
+            let row = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = row.update(cx, |row, cx| row.document_changed(doc, cx));
+            });
+        }
         let mut table = StyleRefinement::default();
         table.overflow.x = Some(Overflow::Scroll);
         let style = TextViewStyle::from_theme(&gpui::base::Theme::global(cx)).with_table(table);
@@ -311,6 +334,9 @@ impl ChatMessageView {
                 }
             })
             .scrollable(false)
+            .markdown_extensions(
+                MarkdownExtensions::default().parser_revision(answer.parser_revision),
+            )
             .markdown_raw_html(false)
             .plugin(answer.images.clone())
             .link(|_, _| None)

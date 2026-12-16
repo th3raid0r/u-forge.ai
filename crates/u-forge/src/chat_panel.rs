@@ -183,6 +183,8 @@ pub(crate) struct ChatPanel {
     submit_sub: gpui::Subscription,
     /// Virtualized list state for the message area (only renders visible items).
     list_state: ListState,
+    // Virtualized rows cannot hear mouse-down-out when a new selection starts.
+    selection_row: Option<gpui::WeakEntity<ChatMessageView>>,
     /// Virtualized list state for the session history dropdown. Prevents
     /// O(N) row allocation per frame when the dropdown is open and the user
     /// has accumulated many sessions.
@@ -434,6 +436,7 @@ impl ChatPanel {
             tokio_rt,
             submit_sub,
             list_state: ListState::new(msg_count, ListAlignment::Bottom, px(200.0)),
+            selection_row: None,
             history_list_state: ListState::new(session_list.len(), ListAlignment::Top, px(200.0)),
             history_store,
             current_session_id,
