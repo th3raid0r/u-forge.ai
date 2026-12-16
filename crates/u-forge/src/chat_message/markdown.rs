@@ -204,6 +204,53 @@ impl ChatMessageView {
         }
     }
 
+    fn document_changed(&mut self, doc: Entity<TextViewState>, cx: &mut Context<Self>) {
+        let state = doc.read(cx);
+        if state.is_parsing() {
+            return;
+        }
+        let Some(answer) = &mut self.answer else {
+            return;
+        };
+        if answer.document.as_ref() != Some(&doc) {
+            return;
+        }
+        let rendered = state.rendered_text();
+        if let Some(selection) = &answer.selection
+            && selection.rendered != rendered
+        {
+            answer.selection =
+                AnchoredSelection::paint(selection.source.clone(), Some(selection), &doc, cx);
+        }
+        if rendered.source().len() < answer.end && !rendered.source().is_empty() {
+            return;
+        }
+        // A prefix such as an empty heading can gain visible content
+        // on the next append. Keep its configured parser even while
+        // the selectable literal fallback is on screen.
+        let literal = rendered.is_empty()
+            && (rendered.source().is_empty() || !answer.images.0.load(Ordering::Relaxed));
+        if literal != answer.literal {
+            answer.literal = literal;
+            cx.notify();
+        }
+        if literal {
+            self.body.get_or_insert_with(|| {
+                cx.new(|cx| MessageBody::new(&self.text, rgba(0xcdd6f4ff).into(), cx))
+            });
+        } else if !self
+            .body
+            .as_ref()
+            .is_some_and(|body| body.read(cx).selection_active())
+        {
+            self.body = None;
+        }
+        // History and completed segments need no ongoing document observer.
+        if !self.live_answer {
+            answer.observer = None;
+        }
+    }
+
     pub(super) fn render_answer(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.live_answer && self.answer.is_none() {
             self.prepare_answer(self.text.len());
@@ -238,52 +285,7 @@ impl ChatMessageView {
             cx.defer(move |cx| {
                 document.update(cx, |state, cx| state.set_text(&source[..end], cx));
             });
-            answer.observer = Some(cx.observe(&state, |row, doc, cx| {
-                let state = doc.read(cx);
-                if state.is_parsing() {
-                    return;
-                }
-                let Some(answer) = &mut row.answer else {
-                    return;
-                };
-                if answer.document.as_ref() != Some(&doc) {
-                    return;
-                }
-                let rendered = state.rendered_text();
-                if let Some(selection) = &answer.selection
-                    && selection.rendered != rendered
-                {
-                    answer.selection = AnchoredSelection::paint(
-                        selection.source.clone(),
-                        Some(selection),
-                        &doc,
-                        cx,
-                    );
-                }
-                if rendered.source().len() < answer.end && !rendered.source().is_empty() {
-                    return;
-                }
-                // A prefix such as an empty heading can gain visible content
-                // on the next append. Keep its configured parser even while
-                // the selectable literal fallback is on screen.
-                let literal = rendered.is_empty()
-                    && (rendered.source().is_empty() || !answer.images.0.load(Ordering::Relaxed));
-                if literal != answer.literal {
-                    answer.literal = literal;
-                    cx.notify();
-                }
-                if literal {
-                    row.body.get_or_insert_with(|| {
-                        cx.new(|cx| MessageBody::new(&row.text, rgba(0xcdd6f4ff).into(), cx))
-                    });
-                } else if !row
-                    .body
-                    .as_ref()
-                    .is_some_and(|body| body.read(cx).selection_active())
-                {
-                    row.body = None;
-                }
-            }));
+            answer.observer = Some(cx.observe(&state, Self::document_changed));
             answer.document = Some(state);
         }
         let mut table = StyleRefinement::default();
