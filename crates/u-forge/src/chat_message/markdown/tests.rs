@@ -75,6 +75,28 @@ fn first_layout_and_repaint_never_load_content(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn background_parse_keeps_the_configured_document(cx: &mut TestAppContext) {
+    cx.update(UiTheme::init);
+    let source = format!(
+        "# Long answer\n\n{}\n\n<b>literal</b>",
+        "A long line. ".repeat(400)
+    );
+    let row =
+        cx.new(|cx| ChatMessageView::new_text(ChatMessageRole::Assistant, source.clone(), cx));
+    row.update(cx, |row, cx| row.finish_answer(source.len(), cx));
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui::component::Root::new(row.clone(), window, cx));
+    cx.run_until_parked();
+    row.read_with(cx, |row, cx| {
+        let doc = row.document().unwrap();
+        let rendered = doc.read(cx).rendered_text();
+        assert!(rendered.as_str().starts_with("Long answer"));
+        assert!(rendered.as_str().contains("<b>literal</b>"));
+        assert_eq!(row.copy_text_for_context(cx), source);
+    });
+}
+
+#[gpui::test]
 fn empty_projection_keeps_selectable_source(cx: &mut TestAppContext) {
     cx.update(UiTheme::init);
     let source = "[unused]: https://example.invalid";

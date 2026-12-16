@@ -13,7 +13,16 @@ pub(super) struct Answer {
 
 impl Answer {
     pub(super) fn selected_text(&self, cx: &App) -> Option<String> {
-        let text = self.document.as_ref()?.read(cx).selected_text();
+        let doc = self.document.as_ref()?.read(cx);
+        let mut text = doc.selected_text();
+        // Base serializes a block separator even for a drag inside one
+        // line. Remove only a provably synthetic newline, never indentation.
+        if let Some(line) = text.strip_suffix('\n')
+            && let Some(range) = doc.selected_source_range()
+            && doc.rendered_text().source().get(range) == Some(line)
+        {
+            text.pop();
+        }
         (!text.is_empty()).then_some(text)
     }
 }

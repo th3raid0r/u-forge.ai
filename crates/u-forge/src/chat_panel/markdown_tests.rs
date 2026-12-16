@@ -1,7 +1,7 @@
 use super::*;
 use gpui::{TestAppContext, VisualTestContext, base::text::TextViewState, size};
 
-const ENCOUNTER: &str = "# Café 🧙\n\n**Owl** and *wolf*\n\n- `tracks`\n- fog\n\n> Listen\n\n| Roll | Encounter | Clue | Destination |\n|---|---|---|---|\n| 1 | White stag | Prints | Frostwatch |\n\n```unknown-realm\n    λ = 42\n```\n";
+const ENCOUNTER: &str = "# Café 🧙\n\n**Owl** and *wolf*\n\n- `tracks`\n- fog\n\n> Listen\n\n| Roll | Encounter | Clue | Weather | Destination |\n|---|---|---|---|---|\n| 1 | White stag | Prints | Storm | Frostwatch |\n\n```unknown-realm\n    λ = 42\n```\n";
 
 fn offline_panel(
     cx: &mut TestAppContext,
@@ -60,14 +60,15 @@ fn encounter_round_trips_and_reflows_offline(cx: &mut TestAppContext) {
     let restored = answer(&panel, cx);
     assert_ne!(restored, first);
     restored.update(cx, |doc, cx| doc.set_hit_testable(true, cx));
-    for (width, font) in [(320., 16.), (800., 20.)] {
+    for (width, font, scale) in [(320., 16., 1.), (800., 20., 1.5)] {
+        cx.simulate_scale_factor_change(scale);
         cx.simulate_resize(size(px(width), px(1400.)));
         cx.update(|window, cx| {
             UiTheme::set_sizes(cx, 16., font);
             window.refresh();
         });
         assert_eq!(answer(&panel, cx), restored);
-        restored.read_with(cx, |doc, _| {
+        let roll = restored.read_with(cx, |doc, _| {
             assert_eq!(doc.rendered_text().as_str(), rendered);
             assert!(doc.bounds().size.width <= px(width));
             let at = |s| {
@@ -79,7 +80,25 @@ fn encounter_round_trips_and_reflows_offline(cx: &mut TestAppContext) {
             assert!(title.size.height > body.size.height, "{title:?} {body:?}");
             assert!(at("Roll").top() < at("White").top());
             assert!(at("White").top() < at("λ").top());
+            at("Roll").center()
         });
+        if width == 320. {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: roll,
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(-800.), px(0.))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            restored.read_with(cx, |doc, _| {
+                let at = |s| {
+                    doc.bounds_for_source_offset(ENCOUNTER.find(s).unwrap(), Default::default())
+                        .unwrap()
+                        .center()
+                };
+                assert!(at("Roll").x < roll.x);
+                assert!(doc.bounds().contains(&at("Frostwatch")));
+            });
+        }
     }
 }
 
@@ -145,6 +164,26 @@ fn copy_is_row_local_and_uses_the_rendered_selection(cx: &mut TestAppContext) {
     doc.update(cx, |doc, cx| doc.clear_selection(cx));
     copy_button(cx, 1);
     check(cx, source);
+
+    // A real drag inside the fence must not lose leading code spaces.
+    doc.update(cx, |doc, cx| doc.set_hit_testable(true, cx));
+    cx.run_until_parked();
+    let (start, end) = doc.read_with(cx, |doc, _| {
+        let at = |s| {
+            doc.bounds_for_source_offset(source.find(s).unwrap(), Default::default())
+                .unwrap()
+                .center()
+        };
+        (at("    λ"), at(" = 42"))
+    });
+    cx.simulate_mouse_down(start, gpui::MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(end, gpui::MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(end, gpui::MouseButton::Left, Default::default());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-c");
+    check(cx, "    λ");
+    copy_button(cx, 1);
+    check(cx, "    λ");
 }
 
 #[gpui::test]
