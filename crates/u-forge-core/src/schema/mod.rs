@@ -4,6 +4,7 @@ mod definition;
 mod ingestion;
 mod manager;
 mod ontology;
+pub mod package;
 mod relationship;
 pub(crate) mod validation;
 

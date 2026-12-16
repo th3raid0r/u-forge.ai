@@ -97,16 +97,41 @@ impl SchemaIngestion {
         let content = fs::read_to_string(&file_path)
             .with_context(|| format!("Failed to read file: {:?}", file_path.as_ref()))?;
 
+        Self::parse_json_schema(&content)
+            .with_context(|| format!("Failed to parse JSON in file: {:?}", file_path.as_ref()))
+    }
+
+    fn parse_json_schema(content: &str) -> Result<JsonSchemaFile> {
         // Serde also accepts positional arrays for structs. Require named fields.
         if !content.trim_start().starts_with('{') {
             bail!("Schema file root must be a JSON object");
         }
-        let schema: JsonSchemaFile = serde_json::from_str(&content)
-            .with_context(|| format!("Failed to parse JSON in file: {:?}", file_path.as_ref()))?;
+        let schema: JsonSchemaFile = serde_json::from_str(content)?;
         if schema.name.is_empty() {
             bail!("Field 'name' must be a non-empty string");
         }
         Ok(schema)
+    }
+
+    pub(super) fn legacy_source(content: &str) -> Result<(String, Value)> {
+        // Check duplicate root fields before Value collapses them. Keep the
+        // authored JSON, not a reconstruction with inferred defaults.
+        let schema = Self::parse_json_schema(content)?;
+        let label = Self::extract_object_type_name(&schema.name);
+        Ok((label, serde_json::from_str(content)?))
+    }
+
+    /// Compile an editable source declaration without losing the original JSON.
+    pub(super) fn source_object(source: &Value) -> Result<ObjectTypeSchema> {
+        if !source.is_object() {
+            bail!("Schema file root must be a JSON object");
+        }
+        let file: JsonSchemaFile = serde_json::from_value(source.clone())?;
+        let object = Self::convert_json_to_object_schema(file)?;
+        if object.name.trim().is_empty() {
+            bail!("Empty object type after removing add_ prefix");
+        }
+        Ok(object)
     }
 
     /// Convert a JSON schema to an ObjectTypeSchema
@@ -601,7 +626,7 @@ impl SchemaIngestion {
     }
 
     /// Add edge types declared by relationship properties in the object schemas.
-    fn add_relationship_edge_types(schema_definition: &mut SchemaDefinition) {
+    pub(super) fn add_relationship_edge_types(schema_definition: &mut SchemaDefinition) {
         let mut relationship_sources: Vec<_> = schema_definition
             .object_types
             .iter()
@@ -618,6 +643,9 @@ impl SchemaIngestion {
                 .edge_type
                 .cmp(&right_rel.edge_type)
                 .then_with(|| left_type.cmp(right_type))
+                // Multiple fields of one type can share a label. Never let
+                // HashMap iteration choose the merged edge description.
+                .then_with(|| left_rel.description.cmp(&right_rel.description))
         });
 
         for (object_type, relationship) in relationship_sources {
@@ -698,6 +726,24 @@ mod tests {
         let file_path = dir.join(format!("{}.json", name));
         let mut file = File::create(file_path)?;
         file.write_all(content.as_bytes())?;
+        Ok(())
+    }
+
+    #[test]
+    fn shared_label_description_is_stable() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        create_test_schema_file(
+            dir.path(),
+            "route",
+            r#"{
+            "name":"add_route", "properties":{
+                "start":{"type":"string","relationship":{"edgeType":"via","description":"Z"}},
+                "end":{"type":"string","relationship":{"edgeType":"via","description":"A"}}
+            }
+        }"#,
+        )?;
+        let schema = SchemaIngestion::load_schemas_from_directory(dir.path(), "routes", "1")?;
+        assert_eq!(schema.edge_types["via"].description, "A");
         Ok(())
     }
 
