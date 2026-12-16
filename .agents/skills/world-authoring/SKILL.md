@@ -1,17 +1,18 @@
 ---
 name: world-authoring
-description: Use MCP to look up facts, add people and places, connect them, or preview rule changes in a test world.
+description: Set up the world authoring MCP server, look up facts, add people and places, or preview rule changes in a test world.
 ---
 
 # Work in the connected world
 
-**Use `u-forge-author-mcp` for every world operation, even reads.**
-If needed, [build and configure the server](references/setup.md). Never use
-the CLI or access world files directly. If MCP can’t do something, stop and
-say what’s missing. For example, “I can add Iva, but I can’t create a new world.”
+Run `u-forge-author-mcp` directly from Cargo’s target directory. If needed,
+[build and configure it](references/setup.md). Don’t ask where to install it.
 
-Use only an approved test world and made-up data. Call `status` first.
-If you’re unsure which world is connected, ask. Check `types` and `describe`.
+**Use MCP for every world operation, even reads.** Never use the authoring
+CLI or access world files directly. If a tool is missing, say what’s blocked.
+
+For world work, use an approved test world and made-up data. Call `status`
+first. Check `types` and `describe` for the world’s rules.
 The names below are examples, not defaults.
 
 ## “Where does Iva live?”

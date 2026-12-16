@@ -1,16 +1,13 @@
 # Connect the world authoring server
 
 Already connected? [Check the connection](#check-the-connection).
-Otherwise, confirm the existing test world and get permission to add a
-project connection. Never use a personal profile or a shipped world.
-
-**No test world yet?** Stop. The server needs one before it can start and
-has no tool to create it. Don’t create or inspect world files yourself.
+Otherwise, build first. You don’t need a world path to compile the server.
 
 ## Build the server
 
-From the trusted repository root, use Cargo and `jq` to print the executable’s
-absolute path, even with a custom build directory:
+Run from the repository root. Use the executable Cargo prints, normally
+`target/debug/u-forge-author-mcp`. This also works with a custom target
+directory. Don’t ask for an install path, copy the binary or run `cargo install`.
 
 ```bash
 set -eo pipefail
@@ -18,15 +15,21 @@ cargo build --locked -p u-forge-author --bin u-forge-author-mcp --message-format
   jq -ser 'first(.[] | select(.target.name == "u-forge-author-mcp" and .executable) | .executable)'
 ```
 
+For a build-only request, report the path and you’re done.
+
 ## Add a project connection
 
-Pick a free name such as `world_author`. Check names without printing secrets
-or overwriting entries, even disabled ones. Replace both paths below with the
-build result and the absolute path the user approved.
+Set `command` to the absolute path printed above. `--workspace` points to
+an existing test world, not the build directory. Reuse the approved world
+path if known. Ask which world to use only if that’s unresolved. The server
+can’t create a world. Never use a personal profile or a shipped world.
+
+With permission to configure the project, pick a free name such as
+`world_author`. Don’t print secrets or overwrite entries, even disabled ones.
 
 ```json
 {
-  "command": "/absolute/path/to/u-forge-author-mcp",
+  "command": "/home/alex/u-forge.ai/target/debug/u-forge-author-mcp",
   "args": ["--workspace", "/absolute/path/to/test-world"]
 }
 ```
@@ -50,6 +53,6 @@ Pi’s codemode, use the chosen connection name in these two calls:
 1. `return await api("world_author")`
 2. `return await tools.mcp__world_author__status({})`
 
-Check `isError` and the package and revision in `structuredContent`. Stop on
-error, mismatch or uncertainty. Don’t assume a connection name identifies a
-world. Remove only your own unchanged entry, and only with approval.
+Check `isError` and the package and revision in `structuredContent`. Report
+errors or a mismatched world before writing. Remove only your own unchanged
+entry, and only with approval.
