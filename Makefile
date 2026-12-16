@@ -74,6 +74,8 @@ endif
 help:
 	@printf '%s\n' 'u-forge.ai development targets'
 	@printf '%s\n' '  make build      Build the workspace'
+	@printf '%s\n' '  make author-mcp                Build the world authoring server and print its path'
+	@printf '%s\n' '  make test-author-mcp           Run the offline Pi smoke with PI_SDK=/path/to/pi-coding-agent'
 	@printf '%s\n' '  make ui-driver                 Drive the headless desktop over stdin'
 	@printf '%s\n' '  make test-ui-driver            Check controls and capture desktop PNGs'
 	@printf '%s\n' '  make test-ui-saved-chat        Capture a reopened Assistant encounter'
@@ -129,6 +131,17 @@ lint-ui-driver:
 
 build:
 	$(call run_silent,workspace build,$(CARGO) build --workspace)
+
+# Reserve stdout for the executable path, including with a custom Cargo target directory.
+.PHONY: author-mcp test-author-mcp
+author-mcp:
+	@set -o pipefail; $(CARGO) build --locked -p u-forge-author --bin u-forge-author-mcp --message-format=json-render-diagnostics | \
+		jq -ser 'first(.[] | select(.target.name == "u-forge-author-mcp" and .executable) | .executable)'
+
+test-author-mcp:
+	@set -eu; : "$${PI_SDK:?Set PI_SDK to the Pi SDK directory}"; \
+		server="$$($(MAKE) --no-print-directory author-mcp)"; \
+		env -i PATH=/usr/bin:/bin node scripts/scratch-pi.mjs "$$PI_SDK" "$$server"
 
 release:
 	$(call run_silent,u-forge release build,env -u UFORGE_SKIP_EMBEDDED_LEMONADE -u UFORGE_LEMOND_PATH UFORGE_REQUIRE_EMBEDDED_LEMONADE=1 $(CARGO) build --locked --release -p u-forge)
