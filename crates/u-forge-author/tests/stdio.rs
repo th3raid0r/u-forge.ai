@@ -3,6 +3,8 @@
 mod creation;
 #[path = "stdio/drafts.rs"]
 mod drafts;
+#[path = "stdio/search.rs"]
+mod search;
 use anyhow::Result;
 use serde_json::{Value, from_value, json, to_value};
 use std::{
@@ -214,13 +216,20 @@ fn launch_and_tool_schemas_limit_access_to_one_world() -> Result<()> {
     assert_eq!(
         names,
         [
+            "backfill_embeddings",
             "connect",
             "describe",
             "edges",
+            "embed_query",
             "find",
             "insert",
             "node",
+            "refresh_search",
             "relationship",
+            "rerank",
+            "search_fts",
+            "search_semantic",
+            "search_status",
             "status",
             "targets",
             "types"

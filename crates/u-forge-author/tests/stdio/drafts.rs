@@ -27,7 +27,7 @@ fn author(cli: bool) -> Result<(Value, Vec<Vec<u8>>)> {
     if !cli {
         let catalog = client.request("tools/list", json!({}));
         let tools = catalog["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 18);
+        assert_eq!(tools.len(), 25);
         for tool in tools {
             assert_eq!(tool["inputSchema"]["additionalProperties"], false);
             for key in ["workspace", "path", "directory", "output"] {

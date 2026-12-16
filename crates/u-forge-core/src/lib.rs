@@ -141,7 +141,7 @@ impl KnowledgeGraph {
     /// Open a SQLite knowledge graph using configured retrieval dimensions.
     ///
     /// [`Self::new`] remains the convenience constructor using the built-in
-    /// 768/4096 defaults.
+    /// 768/2560 defaults.
     pub fn with_storage_config(config: &StorageConfig) -> Result<Self> {
         Self::from_storage(KnowledgeGraphStorage::new_with_embedding_dimensions(
             &config.db_path,
@@ -529,7 +529,7 @@ impl KnowledgeGraph {
         self.storage.get_unembedded_chunks()
     }
 
-    /// All chunks that have no 4096-dim embedding in `chunks_vec_hq` yet.
+    /// All chunks that have no HQ embedding in `chunks_vec_hq` yet.
     pub fn get_unembedded_chunks_hq(&self) -> Result<Vec<TextChunk>> {
         self.storage.get_unembedded_chunks_hq()
     }
@@ -569,6 +569,15 @@ impl KnowledgeGraph {
         limit: usize,
     ) -> Result<Vec<(ChunkId, ObjectId, String)>> {
         self.storage.search_chunks_fts(query, limit)
+    }
+
+    /// FTS5 chunks with native rank (lower is better), before any fusion.
+    pub fn search_chunks_fts_scored(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<(ChunkId, ObjectId, String, f64)>> {
+        self.storage.search_chunks_fts_scored(query, limit)
     }
 
     /// Approximate nearest-neighbour search of the compatible standard index.

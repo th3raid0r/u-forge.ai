@@ -1,6 +1,7 @@
 //! Development-only MCP transport. The host selects one scratch destination.
-use clap::{Arg, Command, value_parser};
+use clap::{Arg, ArgAction, Command, value_parser};
 use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::{RoleServer, service::RequestContext};
 use rmcp::{
     ServerHandler, ServiceExt, handler::server::wrapper::Parameters, model::CallToolResult, tool,
     tool_handler, tool_router, transport::stdio,
@@ -12,10 +13,12 @@ use std::{
     sync::{Arc, Mutex},
 };
 use u_forge_author::{
-    Approval, Connect, CreateWorld, Creation, Describe, DraftId, Edges, Edit, Export, Find, Insert,
-    Inspect, Issue, Node, Relationship, SchemaOperation, Session, Start, Targets, Types,
-    ValidateWorld, Workspace, WorkspaceBinding,
+    Approval, Backfill, Connect, CreateWorld, Creation, Describe, DraftId, Edges, Edit, EmbedQuery,
+    Export, Find, Fts, Insert, Inspect, Issue, Node, Relationship, Rerank, SchemaOperation,
+    SearchSession, Semantic, Session, Start, Targets, Types, ValidateWorld, Workspace,
+    WorkspaceBinding,
 };
+use u_forge_core::{AppConfig, queue::CancellationToken};
 
 enum Destination {
     New(Creation),
@@ -37,6 +40,7 @@ impl Destination {
 struct Author {
     destination: Arc<Mutex<Destination>>,
     session: Option<Arc<Mutex<Session>>>,
+    search: Arc<SearchSession>,
     router: ToolRouter<Self>,
 }
 
@@ -66,6 +70,42 @@ impl Author {
             serde_json::to_value(value).map_err(|e| Issue::new("serialization", e.to_string()))
         })
         .await
+    }
+
+    // Keep synchronous SQLite and projection work on the blocking pool, even
+    // when an operation also awaits a provider. Propagate cancellation to
+    // core's commit permit if the MCP request is cancelled or dropped.
+    async fn search_job(
+        &self,
+        context: RequestContext<RoleServer>,
+        operation: impl AsyncFnOnce(
+            &SearchSession,
+            &Workspace,
+            CancellationToken,
+        ) -> Result<serde_json::Value, Issue>
+        + Send
+        + 'static,
+    ) -> CallToolResult {
+        struct Cancel(CancellationToken);
+        impl Drop for Cancel {
+            fn drop(&mut self) {
+                self.0.cancel();
+            }
+        }
+        let cancel = Cancel(CancellationToken::new());
+        let token = cancel.0.clone();
+        let search = self.search.clone();
+        let job = self.run(move |world| {
+            tokio::runtime::Handle::current().block_on(operation(&search, world, token))
+        });
+        tokio::pin!(job);
+        tokio::select! {
+            result = &mut job => result,
+            _ = context.ct.cancelled() => {
+                cancel.0.cancel();
+                job.await
+            }
+        }
     }
 
     async fn schema(&self, operation: SchemaOperation) -> CallToolResult {
@@ -183,6 +223,75 @@ impl Author {
     }
 }
 
+#[tool_router(router = search_router)]
+impl Author {
+    /// Inspect projection_pending and counts of chunks, standard and HQ vectors. No inference.
+    #[tool]
+    async fn search_status(&self, Parameters(_): Parameters<Empty>) -> CallToolResult {
+        self.run(Workspace::search_status).await
+    }
+
+    /// Project committed edits into searchable chunks and FTS5 offline. Does not embed.
+    #[tool]
+    async fn refresh_search(
+        &self,
+        context: RequestContext<RoleServer>,
+        Parameters(_): Parameters<Empty>,
+    ) -> CallToolResult {
+        self.search_job(context, async |_, w, token| w.refresh_search(&token))
+            .await
+    }
+
+    /// Search indexed text with FTS5 terms, quoted phrases or prefixes. Lower score is better.
+    #[tool]
+    async fn search_fts(&self, Parameters(input): Parameters<Fts>) -> CallToolResult {
+        self.run(move |w| w.search_fts(input)).await
+    }
+
+    /// Explicitly fill missing vectors for one lane. Refresh first; HQ requires complete standard coverage.
+    #[tool]
+    async fn backfill_embeddings(
+        &self,
+        context: RequestContext<RoleServer>,
+        Parameters(input): Parameters<Backfill>,
+    ) -> CallToolResult {
+        self.search_job(context, async move |s, w, t| s.backfill(w, input, t).await)
+            .await
+    }
+
+    /// Embed one query without searching. Reuse embedding_id on this connection (last 32 handles).
+    #[tool]
+    async fn embed_query(
+        &self,
+        context: RequestContext<RoleServer>,
+        Parameters(input): Parameters<EmbedQuery>,
+    ) -> CallToolResult {
+        self.search_job(context, async move |s, w, t| {
+            s.embed_query(w, input, t).await
+        })
+        .await
+    }
+
+    /// Search only the selected vector lane with a matching handle. Lower cosine distance is better.
+    #[tool]
+    async fn search_semantic(&self, Parameters(input): Parameters<Semantic>) -> CallToolResult {
+        let search = self.search.clone();
+        self.run(move |w| tokio::runtime::Handle::current().block_on(search.semantic(w, input)))
+            .await
+    }
+
+    /// Score 1–32 caller-provided {id,text} pairs without retrieval. Higher score is better.
+    #[tool]
+    async fn rerank(
+        &self,
+        context: RequestContext<RoleServer>,
+        Parameters(input): Parameters<Rerank>,
+    ) -> CallToolResult {
+        self.search_job(context, async move |s, w, t| s.rerank(w, input, t).await)
+            .await
+    }
+}
+
 #[tool_router(router = schema_router)]
 impl Author {
     /// Pin the active revision and assign its next consecutive version.
@@ -262,17 +371,28 @@ async fn main() -> anyhow::Result<()> {
                 .help("Enable schema authoring with this existing output directory")
                 .value_parser(value_parser!(PathBuf)),
         )
+        .arg(Arg::new("config").long("config").value_parser(value_parser!(PathBuf))
+            .help("Read retrieval and storage dimensions from this u-forge.toml; ignore its db_path"))
+        .arg(Arg::new("inference").long("inference").action(ArgAction::SetTrue)
+            .help("Allow local inference via an explicit loopback LEMONADE_URL"))
         .get_matches();
+    let mut config = match args.remove_one::<PathBuf>("config") {
+        Some(path) => AppConfig::load(&path.canonicalize()?)?,
+        None => AppConfig::default(),
+    };
     let mut router = Author::tool_router();
+    router += Author::search_router();
     let mut session = None;
     let destination = if let Some(root) = args.remove_one::<PathBuf>("create-workspace") {
         router += Author::creation_router();
-        Destination::New(Creation::new(root))
+        config.storage.db_path = root;
+        Destination::New(Creation::configured(config.storage.clone()))
     } else {
         let root = args
             .remove_one::<PathBuf>("workspace")
             .expect("required workspace");
-        let binding = WorkspaceBinding::bind(root)?;
+        config.storage.db_path = root;
+        let binding = WorkspaceBinding::configured(config.storage.clone())?;
         if let Some(output) = args.remove_one::<PathBuf>("author-schema") {
             router += Author::schema_router();
             session = Some(Arc::new(Mutex::new(Session::launch(
@@ -285,6 +405,7 @@ async fn main() -> anyhow::Result<()> {
     let service = Author {
         destination: Arc::new(Mutex::new(destination)),
         session,
+        search: Arc::new(SearchSession::new(config, args.get_flag("inference"))),
         router,
     }
     .serve(stdio())

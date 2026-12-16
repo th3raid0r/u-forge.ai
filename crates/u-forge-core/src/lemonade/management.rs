@@ -155,11 +155,11 @@ pub fn initial_setup_components() -> Vec<SetupComponent> {
         },
         SetupComponent {
             role: SetupRole::HighQualityEmbedding,
-            model_id: "Qwen3-Embedding-8B-GGUF",
+            model_id: crate::ai::embeddings::QwenProfile::DEFAULT.model,
             catalog_aliases: &[],
             pull_registration_id: None,
-            checkpoint: None,
-            recipe: None,
+            checkpoint: Some(crate::ai::embeddings::QwenProfile::DEFAULT.checkpoint),
+            recipe: Some("llamacpp"),
             required: false,
             selected_by_default: true,
             required_label: Some("embeddings"),
@@ -796,24 +796,26 @@ mod tests {
     }
 
     #[test]
-    fn standard_registration_is_exact_and_conflicts_are_actionable() {
-        let component = initial_setup_components()
+    fn setup_embedding_registrations_require_exact_checkpoints() {
+        for component in initial_setup_components()
             .into_iter()
-            .find(|component| component.role == SetupRole::StandardEmbedding)
-            .unwrap();
-        let mut catalog = LemonadeServerCatalog {
-            models: vec![catalog_model(&component, false)],
-            ..Default::default()
-        };
-        assert_eq!(
-            component_state(&catalog, &component),
-            SetupComponentState::NeedsDownload
-        );
-        catalog.models[0].checkpoint = "someone/else:Q4".to_string();
-        let SetupComponentState::Conflict(message) = component_state(&catalog, &component) else {
-            panic!("expected registration conflict")
-        };
-        assert!(message.contains("checkpoint"));
+            .filter(SetupComponent::is_embedding)
+        {
+            let mut catalog = LemonadeServerCatalog {
+                models: vec![catalog_model(&component, false)],
+                ..Default::default()
+            };
+            assert_eq!(
+                component_state(&catalog, &component),
+                SetupComponentState::NeedsDownload
+            );
+            catalog.models[0].checkpoint = "someone/else:Q4".to_string();
+            let SetupComponentState::Conflict(message) = component_state(&catalog, &component)
+            else {
+                panic!("expected registration conflict")
+            };
+            assert!(message.contains("checkpoint"));
+        }
     }
 
     #[test]

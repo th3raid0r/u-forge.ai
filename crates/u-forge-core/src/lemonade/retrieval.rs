@@ -75,19 +75,24 @@ impl LiveResidency {
 }
 
 impl SelectedModel {
-    // Setup registrations, not a heuristic over model names or vector width.
     pub(super) fn registered_space(&self) -> Option<EmbeddingSpace> {
+        self.registered_profile().map(|(space, _)| space)
+    }
+
+    // Setup registrations, not a heuristic over model names or vector width.
+    fn registered_profile(&self) -> Option<(EmbeddingSpace, usize)> {
         if self.standard_gemma() {
-            return Some(EmbeddingSpace::standard_gemma());
+            return Some((EmbeddingSpace::standard_gemma(), 2048));
         }
+        let profile = crate::ai::embeddings::QwenProfile::for_model(&self.model_id)?;
         (self.quality_tier == QualityTier::High
             && self.recipe == "llamacpp"
             && super::selector::is_gpu_backend(self.backend.as_deref())
-            && self.model_id == EmbeddingSpace::HQ_MODEL
-            && self.checkpoint == EmbeddingSpace::HQ_CHECKPOINT
+            && self.checkpoint == profile.checkpoint
             && self.load_opts.llamacpp_args.is_none()
-            && self.load_opts.ctx_size.is_none_or(|n| n == 32768))
-        .then(EmbeddingSpace::hq_qwen)
+            && self.load_opts.ctx_size.is_none_or(|n| n == profile.context)
+            && self.max_context_window.is_none_or(|n| n >= profile.context))
+        .then(|| (profile.space(), profile.context))
     }
 
     fn standard_gemma(&self) -> bool {
@@ -141,14 +146,10 @@ impl RetrievalProfile {
     }
 
     pub(super) fn selected(selected: &SelectedModel, mut options: ModelLoadOptions) -> Self {
-        let space = selected.registered_space();
-        if space.is_some() {
-            options.ctx_size = Some(if selected.quality_tier == QualityTier::High {
-                32768
-            } else {
-                2048
-            });
-        }
+        let space = selected.registered_profile().map(|(space, context)| {
+            options.ctx_size = Some(context);
+            space
+        });
         let mut profile = Self::new(
             &selected.model_id,
             &selected.recipe,

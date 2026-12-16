@@ -171,9 +171,22 @@ impl KnowledgeGraphStorage {
         query: &str,
         limit: usize,
     ) -> Result<Vec<(ChunkId, ObjectId, String)>> {
+        Ok(self
+            .search_chunks_fts_scored(query, limit)?
+            .into_iter()
+            .map(|(chunk, object, text, _)| (chunk, object, text))
+            .collect())
+    }
+
+    /// Same FTS5 order, retaining SQLite's native rank (lower is better).
+    pub fn search_chunks_fts_scored(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<(ChunkId, ObjectId, String, f64)>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(
-            "SELECT c.id, c.object_id, c.content
+            "SELECT c.id, c.object_id, c.content, chunks_fts.rank
              FROM chunks_fts
              JOIN chunks c ON c.rowid = chunks_fts.rowid
              WHERE chunks_fts MATCH ?1
@@ -185,18 +198,20 @@ impl KnowledgeGraphStorage {
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
+                row.get::<_, f64>(3)?,
             ))
         })?;
 
         let mut results = Vec::new();
         for row in rows {
-            let (chunk_id_s, obj_id_s, content) = row?;
+            let (chunk_id_s, obj_id_s, content, score) = row?;
             results.push((
                 ChunkId::parse_str(&chunk_id_s)
                     .with_context(|| format!("Invalid chunk UUID in FTS result: '{chunk_id_s}'"))?,
                 ObjectId::parse_str(&obj_id_s)
                     .with_context(|| format!("Invalid object UUID in FTS result: '{obj_id_s}'"))?,
                 content,
+                score,
             ));
         }
         Ok(results)

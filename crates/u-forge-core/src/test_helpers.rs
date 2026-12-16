@@ -83,7 +83,7 @@ fn queue_embedding_requires_a_downloaded_model_on_an_enabled_lane() {
     });
     assert!(queue_embedding_model(&catalog).is_none());
     catalog.models.push(CatalogModel {
-        id: "Qwen3-Embedding-8B-GGUF".into(),
+        id: "Qwen3-Embedding-4B-GGUF".into(),
         downloaded: true,
         ..catalog.models[0].clone()
     });

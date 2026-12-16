@@ -190,6 +190,20 @@ impl LemonadeConnection {
         })
     }
 
+    /// Enforce local-only inference before discovery or sending credentials.
+    pub fn require_loopback(&self) -> Result<()> {
+        let url = reqwest::Url::parse(self.origin())?;
+        anyhow::ensure!(
+            url.host_str().is_some_and(|host| host == "localhost"
+                || host
+                    .trim_matches(['[', ']'])
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())),
+            "local Lemonade required"
+        );
+        Ok(())
+    }
+
     pub fn origin(&self) -> &str {
         &self.origin
     }
@@ -398,15 +412,7 @@ impl LemonadeHttpClient {
     /// Keep ordinary local embedding traffic on the explicitly selected
     /// service, including metadata and load requests.
     pub(super) fn local_embedding(connection: Arc<LemonadeConnection>) -> Result<Self> {
-        let url = reqwest::Url::parse(connection.origin())?;
-        anyhow::ensure!(
-            url.host_str().is_some_and(|host| host == "localhost"
-                || host
-                    .trim_matches(['[', ']'])
-                    .parse::<std::net::IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback())),
-            "standard embeddings require local Lemonade"
-        );
+        connection.require_loopback()?;
         let clients = LemonadeClients::build(connection.timeouts(), true)?;
         Ok(Self {
             base_url: connection.api_base().into(),

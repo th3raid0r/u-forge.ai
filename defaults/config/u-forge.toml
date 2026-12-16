@@ -22,9 +22,10 @@ window_controls_left = false
 # Launch rewrites this packaged placeholder to the user's XDG data directory.
 db_path = "./data/db"
 # Vector widths must match the configured embedding models. Existing databases
-# must be rebuilt or re-indexed before changing either value.
+# keep their stored widths until you explicitly rebuild the affected index.
+# For an existing 8B HQ index, keep 4096 and select Qwen3-Embedding-8B-GGUF.
 embedding_dimensions = 768
-high_quality_embedding_dimensions = 4096
+high_quality_embedding_dimensions = 2560
 
 [data]
 # Launch rewrites these packaged placeholders to the seeded XDG data directory.
@@ -69,7 +70,7 @@ system_prompt = "You are a knowledgeable assistant for a TTRPG worldbuilding too
 max_history_turns = 10
 alpha = 0.5                     # 0.0 = FTS5-only, 1.0 = semantic-only
 search_limit = 3
-hq_semantic_boost = 3           # RRF weight multiplier for the 4096-dim HQ semantic path (vs 1.0 for 768-dim)
+hq_semantic_boost = 3           # RRF weight multiplier for the 2560-dim HQ semantic path (vs 1.0 for 768-dim)
 max_tool_turns = 5              # max tool-call round-trips per user message
 reasoning_control = "request"
 response_reserve = 1024

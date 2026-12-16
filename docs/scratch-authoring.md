@@ -85,6 +85,104 @@ cargo run --locked --quiet -p u-forge-author --bin u-forge-author -- \
   --workspace "$world" init "$source_json"
 ```
 
+## Search a scratch world
+
+The MCP server uses the same generated chunks, FTS5 triggers and vector
+indexes as the desktop. It never searches raw property JSON. `find` still
+matches exact names. The host need not install or launch a model for graph
+operations, indexing text or keyword search.
+
+1. After committing facts or changing the rules, check `search_status({})`.
+   `projection_pending` means the graph has edits not yet reflected in
+   searchable text. `chunks`, `standard` and `hq` are physical row counts,
+   **not** evidence of model compatibility.
+2. Run `refresh_search({})` to replay the persisted work, even after a
+   restart. This updates the core projection and FTS5 and invalidates obsolete
+   vectors. Check the returned `index` again if interrupted or editing
+   concurrently. Never repeat a committed insert to retry indexing.
+3. Optionally call `backfill_embeddings({lane: "standard"})` and then
+   `backfill_embeddings({lane: "hq"})`. Each explicitly fills **one** index
+   and can be expensive. HQ backfill requires complete standard coverage.
+   Compare the returned `index` counts to `chunks`; recheck `search_status`
+   after errors or concurrent edits. No query refreshes, backfills or repairs
+   an index. Queries can return partial coverage until indexing is current.
+
+### Optional inference
+
+Launch with `--inference` and set **the server process's** `LEMONADE_URL`
+to an explicitly selected local Lemonade API base (for example
+`http://127.0.0.1:13305/api/v1`). Supply inference/admin credentials through
+the normal environment if required. No automatic probing of other ports,
+model downloads or changes to residency limits. Each capability is activated
+on demand from downloaded models under core's selection and admission rules.
+No tool accepts a URL, credentials, model choice or vector.
+
+Use `--config /absolute/path/to/u-forge.toml` to read an existing profile
+at launch; otherwise core defaults apply. Only the host's workspace argument
+selects the database, **not** the profile's `db_path`. Use the same widths
+when creating and reopening the world. Standard defaults to 768 dimensions.
+HQ is opt-in: enable `[embedding].high_quality_embedding` and a permitted
+HQ GPU backend, with at least two embedding residency slots. See
+[HQ model compatibility and rebuilds](embedding-attestation.md#high-quality-qwen-embeddings).
+A minimal example for a CPU standard model and an installed Vulkan HQ backend:
+
+```toml
+[embedding]
+high_quality_embedding = true
+[models]
+default_gpu_runtime = "vulkan"
+```
+
+### Compose operations in code mode
+
+- `search_fts({query: '"safe house"', limit: 5})` accepts FTS5 MATCH syntax,
+  including terms and prefixes like `fugit*`. Lower native FTS5 `score` is better.
+- `embed_query({lane: "standard", query: "a hiding place"})` returns a
+  connection-local `embedding_id` and `dimensions`, not search results.
+  Use `lane: "hq"` for the separate HQ space. The last 32 handles are
+  reusable; a reconnect or eviction requires a new embedding.
+- `search_semantic({lane: "standard", embedding_id, limit: 5})` reads only
+  the requested index. Lower cosine `distance` is better. HQ results require
+  corresponding standard vectors; they do not include standard hits.
+- Both searches return `projection_pending` and `hits`, with `chunk_id`,
+  `object_id`, matched `text`, one-based `rank` and the native metric.
+  Limits are 1–50. Pass `object_id` to `node` or `edges` as `id`.
+- `rerank({query, candidates: [{id: "my-key", text: "..."}]})` scores only
+  these 1–32 documents. IDs are unique nonblank strings (≤128 bytes),
+  texts ≤16384 bytes each. `results` retain IDs with one-based `rank` and
+  `score` (higher is better). This explicit operation is independent of
+  the desktop's automatic `chat.rerank` preference. All query strings are
+  1–4096 bytes.
+- An empty `hits` list is success. Check `isError` and
+  `structuredContent.error.code` for `model_unavailable`, `incompatible_space`,
+  `unknown_embedding`, `projection_pending`, `standard_incomplete`,
+  `fts_failed`, `inference_busy` or `operation_failed`. Core admits one
+  ad-hoc embedding at a time. The example gets handles sequentially and
+  runs the index lookups together. No automatic fallback or fusion.
+
+[Run the shelter example](../scripts/scratch-search.mjs) with the
+[offline Pi smoke](#reproduce-the-pi-workflow-without-a-model) or paste
+the `shelter` function (without `export`) into Pi codemode on a **fresh**
+`--create-workspace` connection named `world_author`, then append:
+
+```js
+await api("world_author")
+async function call(name, args = {}) {
+  const result = await tools["mcp__world_author__" + name](args)
+  if (result.isError) throw result.structuredContent?.error ?? result.content
+  return result.structuredContent
+}
+return await shelter(call, {fts: true, lanes: [], rerank: false})
+```
+
+The example compares phrase and prefix lists, joins chunks to graph objects,
+and checks whether the safe house's `service` made it into indexed text.
+Compare the expected IDs (`safe`, `distractor`) with `lists`, `before` and
+`after`. With inference enabled, change only the last line's options:
+`{lanes: ["standard"], rerank: true}` adds semantic retrieval and reranks
+two chunks; `{fts: false, lanes: ["hq"]}` searches only HQ. Use a fresh
+destination per fixture run. The script owns all joins, selection and ranking.
+
 ## What MCP cannot do yet
 
 - **“Move Iva from Ford to Hilltop.”** `insert` and `connect` add records and
@@ -307,7 +405,8 @@ env -i PATH=/usr/bin:/bin node scripts/scratch-pi.mjs "$sdk" "$server"
 [The smoke script](../scripts/scratch-pi.mjs) uses a disposable home and
 fresh in-memory Pi sessions. Synthetic assistant calls run the real codemode
 and MCP extensions. It starts without a world, schema files, CLI installer
-or seeded records. The first session catches a missing beacon definition,
+or seeded records. A separate shelter session checks offline retrieval as
+[described above](#compose-operations-in-code-mode). The coast session catches a missing beacon definition,
 validates Drift Coast v1, creates the empty world and checks its package,
 revision, counts, types and allowed link. It inserts Orra and Low Star, then
 connects them. A new session verifies the same IDs, the signal “two amber

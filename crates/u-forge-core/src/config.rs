@@ -43,6 +43,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use tracing::info;
 
+use crate::ai::embeddings::QwenProfile;
 use crate::lemonade::load::ModelLoadOptions;
 
 #[cfg(test)]
@@ -423,10 +424,10 @@ pub struct EmbeddingDeviceConfig {
     #[serde(default = "default_hq_lane")]
     pub high_quality: EmbeddingLaneConfig,
 
-    /// Enable high-quality 4096-dim embedding via `Qwen3-Embedding-8B-GGUF`.
+    /// Enable high-quality 2560-dim embedding via `Qwen3-Embedding-4B-GGUF`.
     ///
     /// When `true`, downloaded configured HQ models are eligible and embeddings
-    /// are stored in the `chunks_vec_hq` 4096-dim index alongside the standard
+    /// are stored in the `chunks_vec_hq` 2560-dim index alongside the standard
     /// 768-dim `chunks_vec` index.
     #[serde(default)]
     pub high_quality_embedding: bool,
@@ -581,10 +582,8 @@ pub struct ModelConfig {
     #[serde(default = "default_model_load_params")]
     pub load_params: HashMap<String, ModelLoadParams>,
 
-    /// Models considered "high quality" for embedding (e.g. 4096-dim Qwen3).
-    ///
-    /// Models listed here receive [`QualityTier::High`] from `ModelSelector`
-    /// and are routed to the separate HQ embedding queue/index.
+    /// HQ embedding registrations eligible for automatic selection.
+    /// Both Qwen variants also remain HQ-only when explicitly selected.
     #[serde(default = "default_hq_embedding_models")]
     pub high_quality_embedding_models: Vec<String>,
 
@@ -625,10 +624,9 @@ pub struct ModelConfig {
 }
 
 impl ModelConfig {
-    /// Lane membership is not an automatic acquisition preference. The
-    /// smaller Qwen3 embedding is an explicit HQ choice, not a Standard model.
+    /// Both Qwen registrations belong to HQ regardless of Auto preferences.
     pub fn is_high_quality_embedding(&self, id: &str) -> bool {
-        id == "Qwen3-Embedding-4B-GGUF"
+        QwenProfile::for_model(id).is_some()
             || self
                 .high_quality_embedding_models
                 .iter()
@@ -979,7 +977,7 @@ pub struct ChatConfig {
     #[serde(default = "default_true")]
     pub rerank: bool,
 
-    /// RRF score multiplier for the high-quality 4096-dim semantic path.
+    /// RRF score multiplier for the high-quality 2560-dim semantic path.
     ///
     /// See [`HybridSearchConfig::hq_semantic_boost`] for full semantics.
     #[serde(default = "ChatConfig::default_hq_semantic_boost")]
@@ -1119,7 +1117,7 @@ pub struct StorageConfig {
 
     /// High-quality embedding vector width for the SQLite retrieval index.
     ///
-    /// Defaults to 4096. A different stored width disables only HQ retrieval.
+    /// Defaults to 2560. A different stored width disables only HQ retrieval.
     #[serde(default = "StorageConfig::default_high_quality_embedding_dimensions")]
     pub high_quality_embedding_dimensions: usize,
 }
@@ -1837,7 +1835,7 @@ fn default_cpu_weight() -> u32 {
 }
 
 fn default_hq_embedding_models() -> Vec<String> {
-    vec!["Qwen3-Embedding-8B-GGUF".to_string()]
+    vec![QwenProfile::DEFAULT.model.to_string()]
 }
 
 fn default_llamacpp_backend_preference() -> Vec<String> {
@@ -1890,7 +1888,9 @@ fn default_model_load_params() -> HashMap<String, ModelLoadParams> {
         "user.ggml-org/embeddinggemma-300M-GGUF".to_string(),
         ctx(2048),
     );
-    m.insert("Qwen3-Embedding-8B-GGUF".to_string(), ctx(32768));
+    for profile in [QwenProfile::DEFAULT, QwenProfile::LEGACY] {
+        m.insert(profile.model.to_string(), ctx(profile.context));
+    }
     m.insert("bge-reranker-v2-m3-GGUF".to_string(), ctx(8192));
     m
 }
@@ -2633,6 +2633,7 @@ model = "also-keep"
             2048
         );
         assert_eq!(cfg.models.ctx_size_for("bge-reranker-v2-m3-GGUF"), 8192);
+        assert_eq!(cfg.models.ctx_size_for("Qwen3-Embedding-4B-GGUF"), 16384);
         assert_eq!(cfg.models.ctx_size_for("Qwen3-Embedding-8B-GGUF"), 32768);
         // Unknown model falls back to default
         assert_eq!(

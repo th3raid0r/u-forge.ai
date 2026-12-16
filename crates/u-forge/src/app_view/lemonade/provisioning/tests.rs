@@ -13,7 +13,7 @@ struct GgufSetup {
 }
 
 const STANDARD: &str = "ggml-org/embeddinggemma-300M-GGUF";
-const HQ: &str = "Qwen3-Embedding-8B-GGUF";
+const HQ: &str = "Qwen3-Embedding-4B-GGUF";
 const RERANK: &str = "bge-reranker-v2-m3-GGUF";
 
 #[derive(Default)]
@@ -33,7 +33,7 @@ impl Retrieval {
         let checkpoint = if id == STANDARD {
             "ggml-org/embeddinggemma-300M-GGUF:Q8_0"
         } else if id == HQ {
-            "Qwen/Qwen3-Embedding-8B-GGUF:Qwen3-Embedding-8B-Q8_0.gguf"
+            "Qwen/Qwen3-Embedding-4B-GGUF:Qwen3-Embedding-4B-Q8_0.gguf"
         } else if self.replace_rank_on_pull && self.cached.iter().any(|name| name == RERANK) {
             "replacement"
         } else {
@@ -101,7 +101,7 @@ impl Retrieval {
             },
             "/v1/embeddings" => {
                 assert!(!self.awaiting_health);
-                let width = if body["model"] == HQ {4096} else {768};
+                let width = if body["model"] == HQ {2560} else {768};
                 let data = (0..body["input"].as_array().map_or(1,Vec::len)).map(|i| json!({"object":"embedding","index":i,"embedding":vec![0.1; width]})).collect::<Vec<_>>();
                 json!({"model":body["model"],"object":"list","data":data,"usage":{"prompt_tokens":1,"total_tokens":1}})
             }

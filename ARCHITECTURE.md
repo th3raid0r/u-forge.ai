@@ -124,11 +124,11 @@ rowid INTEGER (maps to chunks.rowid), embedding float[768] distance_metric=cosin
 ```
 Populated via `upsert_chunk_embedding()`. Not every chunk has an entry immediately. Cleaned by `chunks_vec_ad` trigger on `AFTER DELETE ON chunks`.
 
-**`chunks_vec_hq`** — sqlite-vec `vec0` table using the configured high-quality embedding dimensions (4096 by default) and cosine distance.
+**`chunks_vec_hq`** — sqlite-vec `vec0` table using the configured high-quality embedding dimensions (2560 by default) and cosine distance.
 ```
-rowid INTEGER (maps to chunks.rowid), embedding float[4096] distance_metric=cosine
+rowid INTEGER (maps to chunks.rowid), embedding float[2560] distance_metric=cosine
 ```
-Optional — populated only when a high-quality embedding model (e.g. `Qwen3-Embedding-8B-GGUF`) is available, `embedding.high_quality_embedding: true` in config, and the corresponding chunk already has a standard embedding. HQ augments the standard retrieval signal; it does not replace the standard lane.
+Optional — populated only when a high-quality embedding model (e.g. `Qwen3-Embedding-4B-GGUF`) is available, `embedding.high_quality_embedding: true` in config, and the corresponding chunk already has a standard embedding. HQ augments the standard retrieval signal; it does not replace the standard lane.
 
 **`node_positions`** — canvas layout positions.
 ```

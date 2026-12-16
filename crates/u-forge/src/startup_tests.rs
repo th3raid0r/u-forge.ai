@@ -492,7 +492,8 @@ fn response_body(configured: bool, method: &str, path: &str) -> String {
                     "Gemma-4-E4B-it-GGUF",
                 ),
                 serde_json::json!({
-                    "id": "Qwen3-Embedding-8B-GGUF",
+                    "id": "Qwen3-Embedding-4B-GGUF",
+                    "checkpoint": "Qwen/Qwen3-Embedding-4B-GGUF:Qwen3-Embedding-4B-Q8_0.gguf",
                     "recipe": "llamacpp",
                     "labels": ["embeddings"],
                     "downloaded": false
