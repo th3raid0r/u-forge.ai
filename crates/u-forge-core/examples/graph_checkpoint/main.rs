@@ -21,7 +21,7 @@ fn main() -> Result<()> {
     };
     let settings = checkpoint::run(action, Path::new(source), Path::new(destination), || Ok(()))?;
     println!(
-        "{action:?} complete (graph only; chat and dock excluded).\n[storage]\nembedding_dimensions = {}\nhigh_quality_embedding_dimensions = {}",
+        "{action:?} complete (graph only; chat and dock excluded).\nStored dimensions: standard {}, HQ {}",
         settings.embedding_dimensions, settings.high_quality_embedding_dimensions
     );
     Ok(())

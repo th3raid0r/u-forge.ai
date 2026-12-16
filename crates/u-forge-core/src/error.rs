@@ -11,14 +11,14 @@
 #[error(
     "embedding dimension mismatch for vec table '{table}': \
      database width is {stored}, requested width is {expected}. \
-     Restore the original compatible settings and model or use keyword search."
+     Use keyword search until the selected model has finished indexing."
 )]
 pub struct EmbeddingDimensionMismatch {
     /// The `vec0` virtual table whose schema diverges (e.g. `"chunks_vec"`).
     pub table: String,
-    /// Dimensions recorded in the database at creation time.
+    /// Dimensions recorded in the current database snapshot.
     pub stored: usize,
-    /// Dimensions expected by the current configuration.
+    /// Dimensions required by the provider or a fixed-layout caller.
     pub expected: usize,
 }
 
@@ -26,7 +26,7 @@ pub struct EmbeddingDimensionMismatch {
 /// different embedding function than the current queue.
 #[derive(Debug, thiserror::Error)]
 #[error(
-    "embedding space mismatch for lane '{lane}' (stored model: '{stored}', active model: '{current}'). Restore the original compatible model, revision and settings, or explicitly rebuild this semantic index."
+    "embedding space mismatch for lane '{lane}' (stored model: '{stored}', active model: '{current}'). Use keyword search until indexing finishes for the active model."
 )]
 pub struct EmbeddingSpaceMismatch {
     pub lane: String,
@@ -37,7 +37,7 @@ pub struct EmbeddingSpaceMismatch {
 /// Returned for a populated lane without a provable recorded identity, or for invalid identity metadata.
 #[derive(Debug, thiserror::Error)]
 #[error(
-    "embedding identity for lane '{lane}' is missing or unverified. Existing vectors are preserved. Use keyword search or explicitly rebuild this semantic index with a verified model."
+    "embedding identity for lane '{lane}' is missing or unverified. Existing vectors are preserved. Use keyword search until a verified model rebuilds this index."
 )]
 pub struct UnidentifiedEmbeddingSpace {
     pub lane: String,

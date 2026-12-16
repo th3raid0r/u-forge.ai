@@ -427,7 +427,7 @@ pub struct EmbeddingDeviceConfig {
     /// Enable the high-quality embedding lane.
     ///
     /// When `true`, downloaded configured HQ models are eligible and embeddings
-    /// are stored in the `chunks_vec_hq` 2560-dim index alongside the standard
+    /// are stored in the `chunks_vec_hq` index alongside the standard
     /// 768-dim `chunks_vec` index.
     #[serde(default)]
     pub high_quality_embedding: bool,

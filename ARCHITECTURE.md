@@ -118,13 +118,13 @@ created_at TEXT NOT NULL, projection_slot INTEGER, UNIQUE(object_id, projection_
 
 **`chunks_fts`** — FTS5 virtual table mirroring `chunks(content)`. Auto-populated and auto-updated via `AFTER INSERT/UPDATE/DELETE` triggers on `chunks`. Never manually insert.
 
-**`chunks_vec`** — sqlite-vec `vec0` table using the configured standard embedding dimensions (768 by default) and cosine distance.
+**`chunks_vec`** — sqlite-vec `vec0` table using the standard model’s native dimensions (initial width 768) and cosine distance.
 ```
 rowid INTEGER (maps to chunks.rowid), embedding float[768] distance_metric=cosine
 ```
 Populated via `upsert_chunk_embedding()`. Not every chunk has an entry immediately. Cleaned by `chunks_vec_ad` trigger on `AFTER DELETE ON chunks`.
 
-**`chunks_vec_hq`** — sqlite-vec `vec0` table using the configured high-quality embedding dimensions (2560 by default) and cosine distance.
+**`chunks_vec_hq`** — sqlite-vec `vec0` table using the HQ model’s native dimensions (initial width 2560) and cosine distance.
 ```
 rowid INTEGER (maps to chunks.rowid), embedding float[2560] distance_metric=cosine
 ```
@@ -141,13 +141,12 @@ Written by `save_layout()` after drag. Read by `build_snapshot()` to restore use
 ```
 key TEXT PRIMARY KEY, value TEXT NOT NULL
 ```
-Holds `chunks_vec_dims` and `chunks_vec_hq_dims`. The first open records the
-configured lane widths. Later opens validate the SQLite catalog, including
-both vec0 definitions, against the **stored** widths. Missing, invalid or
-inconsistent metadata still prevents opening or migrating the world. Different
-**configured** widths leave the graph, edits and FTS available. They do not
-resize, clear or relabel an index. Ordinary edits and deletes still invalidate
-obsolete vectors.
+Holds `chunks_vec_dims` and `chunks_vec_hq_dims`. The first open creates both
+tables without requiring inference. Later opens validate the SQLite catalog
+against the **stored** widths. Missing, invalid or inconsistent width metadata
+still prevents opening or migrating the world. Opening never resizes a table.
+The verified model determines the width at indexing time, not a TOML setting.
+Ordinary edits and deletes still invalidate obsolete vectors.
 
 ### Storage Design Notes
 
@@ -464,10 +463,8 @@ the operation instead of becoming a degraded response. The older
 
 `fts5_sanitize` strips characters illegal in FTS5 query syntax before `MATCH`; the original query is passed verbatim to `embed()` and `rerank()` where punctuation is meaningful. Returns `None` for all-punctuation input (FTS stage cleanly skipped).
 
-Vector access requires the configured, stored and provider widths to agree
-(`EmbeddingDimensionMismatch`), even if a caller supplies the old model. Equal
-widths alone do not establish identity. Restore the original compatible model
-and settings to reuse the index. Search reports incompatible stages as
+Vector access requires the stored and verified provider widths to agree
+(`EmbeddingDimensionMismatch`). Equal widths alone do not establish identity. Search reports incompatible stages as
 unavailable and retains keyword results when enabled. An incompatible HQ
 lane does not disable standard. An unavailable standard lane prevents HQ
 substitution; a transient failure of an eligible standard query does not.
@@ -496,21 +493,21 @@ Readiness checks and query embeddings never bind an empty lane. Replacement
 rotates a generation marker even for the same space. HQ also depends on the
 standard generation. Handles re-read persisted widths in each transaction.
 
-A legacy model-name/width fingerprint, even for one model, cannot establish
-the artifact or processing profile that produced stored vectors. Missing,
-malformed, legacy, and ambiguous populated lanes are left untouched and
-unavailable for ANN and embedding writes. Hybrid search can still use FTS5.
-Restore the original verified model revision and settings if the space is
-known, or use **Rebuild Index** with a verified model matching the configured
-width. Settings probes the saved route separately from search admission.
-Only after confirmation does it stage vectors for every stored chunk. One
-immediate transaction rechecks the lane, standard dependency for HQ and
-input snapshot, then replaces the selected rows (or recreates only its vec0
-table from the recognized catalog when width changes), width, identity and
-generation. The cleanup triggers remain on chunks. Interruption before commit
-leaves no partial replacement; retry explicitly. No version change is needed:
-the v2 catalog already supports both widths. See the
-[repair procedure](docs/embedding-attestation.md#explicit-index-repair).
+Desktop activation and live profile changes select an indexing provider
+independently of stale vector rows. Authoring MCP uses the same decision on
+explicit `backfill_embeddings`, never on a query. The provider must pass route,
+identity and native-width verification. Reuse matching spaces and fill gaps;
+even at full coverage, re-embed every stored chunk for a different space.
+Unidentified vectors (including legacy fingerprints) cannot authorize ANN
+or incremental writes. A verified replacement recomputes rather than relabels them.
+
+Stage the complete replacement before an immediate transaction rechecks the
+lane, standard dependency for HQ and input snapshot. Replace only the affected
+rows (recreate that vec0 table from the recognized catalog on width changes),
+width, identity and generation. Cleanup triggers remain on chunks. Interruption
+before commit leaves no partial replacement. A later eligible activation or
+explicit MCP indexing call retries from durable state. Settings also supports
+an optional [forced rebuild](docs/embedding-attestation.md#explicit-index-repair).
 Do not run older binaries against a world using
 typed space metadata; downgrading does not establish compatibility.
 
@@ -770,7 +767,7 @@ writes and desktop saves share this fence even with independent cancellation.
 
 `EmbeddingPlan` is the declarative UI entry point:
 `EmbeddingPlan::rechunk(ids)` performs per-node re-chunk + embed and
-`EmbeddingPlan::embed_all()` performs the bulk missing-embedding sweep. The
+`EmbeddingPlan::embed_all()` reconciles both enabled indexes. The
 queue sends bounded provider batches for missing vectors. Queue telemetry
 counts each batch as one job, while sweep outcomes count chunks. A lane writes only after
 all its batches succeed, and HQ still requires a complete standard lane.

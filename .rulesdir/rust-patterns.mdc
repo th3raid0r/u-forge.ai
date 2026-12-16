@@ -101,12 +101,10 @@ Always use `params![]` for parameterised inserts.
   explicit SQLite `rowid` is what `chunks_fts` and `chunks_vec` reference. Using
   `INSERT OR REPLACE` here would change the rowid and silently break FTS and
   vector index lookups.
-- **`schema_metadata` dimension guard** — opening storage records the
-  configured dimensions on first use. Vector access checks the persisted width
-  in its SQLite snapshot and returns `EmbeddingDimensionMismatch` on drift;
-  graph and lexical access remain available. Only explicit repair can replace
-  a wrong-width lane. Equal widths do not establish model compatibility;
-  semantic search checks the typed lane identity.
+- **`schema_metadata` dimension guard** — use persisted widths in each SQLite
+  snapshot. Check the verified space, not just vector length, on every write
+  and ANN read. Only a staged, atomic rebuild may change the width. Graph and
+  lexical access remain available while indexing is deferred.
 - **`ON DELETE CASCADE` on `edges` and `chunks`** — node deletion becomes a
   single statement; the DB removes dependents. O(log N), not O(N).
 - **Edge uniqueness: `UNIQUE(source_id, target_id, edge_type)`** — replaces the
@@ -146,8 +144,8 @@ Illegal characters must be stripped first — see `src/search/sanitize.rs`
 ## ANN vector search (sqlite-vec)
 
 Both `chunks_vec` (standard, default width 768) and `chunks_vec_hq`
-(high quality, default width 2560) use cosine distance. Widths are configured
-at database creation and fixed for that database. Do not mix incompatible
+(high quality, default width 2560) use cosine distance. The verified provider supplies the
+native width. Replace the affected table atomically for a width change. Do not mix incompatible
 embedding spaces in a lane.
 
 Unlike FTS, vectors are not populated by chunk insert/update triggers:
@@ -155,7 +153,7 @@ embedding writes go through the storage embedding APIs. The chunk-deletion
 triggers remove vectors when chunks are deleted, including cascaded deletes.
 
 A chunk must be explicitly indexed before it becomes searchable via ANN.
-`EmbeddingPlan::embed_all()` performs the bulk missing-embedding sweep;
+`EmbeddingPlan::embed_all()` backfills matching spaces or replaces stale indexes;
 `EmbeddingPlan::rechunk(ids)` refreshes only proven-owned slots. Both standard
 and available HQ lanes are filled. Vector writes bind or check an evidenced
 space under the same transaction as publication; ANN rechecks before reading

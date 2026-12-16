@@ -253,13 +253,13 @@ impl SemanticLane {
             ));
         }
         let reason = if error.is::<UnidentifiedEmbeddingSpace>() {
-            "stored vector provenance is unknown. Use keyword search or explicitly rebuild this index with a verified model."
+            "stored vector provenance is unknown. Use keyword search until a verified model rebuilds this index."
         } else if error.is::<EmbeddingLaneChanged>() {
             "the index changed during inference. Retry the search."
         } else if error.is::<EmbeddingSpaceMismatch>() {
-            "the embedding space is incompatible. Restore the original model, revision and settings, or explicitly rebuild this index."
+            "the embedding space is incompatible. Use keyword search until the selected model has finished indexing."
         } else {
-            "its embedding space could not be verified. Check the active model and configured dimensions."
+            "its embedding space could not be verified. Check the active model and its availability."
         };
         SearchStageOutcome::unavailable(format!(
             "{} search unavailable: {reason}",

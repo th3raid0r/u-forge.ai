@@ -9,20 +9,13 @@ width, a similar alias or an arbitrary replacement checkpoint is insufficient.
 This policy trusts a user-selected local Lemonade service to truthfully report
 its models; it is not proof of physical placement, residency or throughput.
 
-A compatible device switch should index missing chunks, not reset either lane.
-Unknown legacy vectors must not be relabeled by inference. Keep them intact
-and retain lexical search until a safe replacement can be published. HQ and
-the staged native pilot do not inherit this equivalence rule.
-
-One exception to manual repair: a typed owned CPU v2 EmbedGemma GGUF
-profile records launch options only inside a hash. We cannot recover its
-input limits. Recompute once instead of reinterpreting the vectors. Keep
-old rows readable under their own identity while running batches, then
-recheck generation, IDs and input text and publish with the cancellation
-permit. All inputs and results must fit in memory, and SQLite needs room
-for the transaction. A failed or interrupted sweep retries on a later
-activation; it never clears lore, FTS or HQ. Other unknown or incompatible
-models and width changes require explicit repair.
+A compatible device switch indexes missing chunks without resetting either lane.
+On activation or a saved model change, the desktop compares each verified
+space with its index, even when every chunk already has a vector. A different
+space requires fresh embeddings for all stored chunks. That includes a change
+of checkpoint at the same width and the old owned CPU v2 profile whose input
+limits cannot be recovered. Never relabel existing vectors. HQ and the staged
+native pilot do not inherit the ordinary EmbedGemma equivalence rule.
 
 The [#208 live check](https://github.com/th3raid0r/u-forge.ai/issues/208)
 compares FLM, Vulkan and CPU on a disposable 24-pair corpus. This is evidence
@@ -34,31 +27,31 @@ The GPU HQ default is `Qwen3-Embedding-4B-GGUF` (Q8_0, 16384-token context,
 2560 native dimensions). The 2048 batch sizes in the template are not vector
 widths. u-forge does not truncate vectors or convert stored indexes on open.
 
-To keep a verified 8B index, retain `[storage].high_quality_embedding_dimensions = 4096`
-and select `Qwen3-Embedding-8B-GGUF` (32768-token context). For Auto, set
+To keep a verified 8B index, keep `Qwen3-Embedding-8B-GGUF` selected
+(32768-token context, 4096 dimensions). For Auto, use
 `high_quality_embedding_models = ["Qwen3-Embedding-8B-GGUF"]` in the active
-model configuration. To switch, set the storage width to 2560, restart,
-select the 4B registration and follow the HQ repair steps below. An old
-4096-wide lane remains unavailable with the new settings until rebuilt;
-standard search and keyword search are unaffected.
+model configuration. To switch, select the 4B model and save. No separate
+width setting, restart or rebuild confirmation is needed. Existing profiles
+are not rewritten on upgrade. Legacy dimension keys are ignored.
+
+The desktop rebuilds only the affected index once inference is available.
+HQ waits for complete standard coverage. Keyword search and graph editing
+remain available; standard search still works during HQ replacement.
+Inputs and results must fit in memory, and SQLite needs space for the swap.
+A conflicting edit, profile change, interruption or provider failure can
+stop the rebuild. Old vectors stay intact until commit. The next eligible
+activation retries. Authoring MCP retries on the next explicit indexing call.
 
 ## Explicit index repair
 
-1. Before replacing an index, make an [offline checkpoint](graph-checkpoint.md).
-   To reuse an existing verified space, restore the matching settings and
-   model instead. A changed storage width takes effect after restart.
-2. In ordinary Settings, save the intended model and wait for activation.
-   Choose **Rebuild standard semantic index** or **Rebuild HQ semantic index**.
-   A blocked lane can probe the selected model without enabling search or
-   sending campaign text. HQ requires a compatible, complete standard index.
-3. Check the displayed target and width. Cancel to leave the lane unchanged.
-   Confirm to embed all current chunks, including authored notes. Inputs and
-   results must fit in memory; SQLite needs space for the transaction.
-4. Until publication, keyword search and graph edits remain available. A
-   conflicting edit, changed profile, interruption or inference failure can
-   stop repair. Finish pending indexing and confirm again to retry. There is
-   no automatic retry of a manual replacement. After commit, ordinary model
-   activation checks the new index before using it.
+To force a fresh calculation even when the selected model already matches,
+make an [offline checkpoint](graph-checkpoint.md), save the intended model
+and wait for activation. In **Backend Settings → Show expert settings**, use
+**Rebuild standard semantic index** or **Rebuild HQ semantic index**.
+Check the model and width, then confirm to include every stored chunk,
+including authored notes. Cancelling this manual request leaves the index
+unchanged. Retry an interrupted forced refresh manually if the index still
+matches the model.
 
 ## Owned Lemonade embedding attestation
 

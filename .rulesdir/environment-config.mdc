@@ -66,10 +66,10 @@ select the schema set directory itself, such as `defaults/schemas/Sine Nomine`.
 `KnowledgeGraph::new(db_path)` opens (or creates) a SQLite database at
 `<db_path>/knowledge.db`. The directory is created automatically.
 
-`[storage].embedding_dimensions` and
-`[storage].high_quality_embedding_dimensions` configure the two sqlite-vec
-lanes (defaults: 768 and 2560). Dimensions are persisted in database metadata;
-changing either value requires [explicit index repair](../docs/embedding-attestation.md#explicit-index-repair).
+The verified embedding model determines its native vector width. The old
+`[storage].embedding_dimensions` and `high_quality_embedding_dimensions`
+keys are ignored. A changed space triggers [automatic replacement](../docs/embedding-attestation.md#high-quality-qwen-embeddings)
+on desktop activation or explicit MCP indexing, never on graph open or search.
 
 The desktop app uses the persistent path from `[storage].db_path`.
 
@@ -160,6 +160,6 @@ startup and the [canonical test fixture](testing-debugging.mdc#canonical-suites)
 | `Lemonade Server not available` | Check the owned runtime; if using a standalone server, verify the desktop's `LEMONADE_URL` |
 | `lemonade pull` fails | Check disk space, network access, and whether the model's backend is installed |
 | Schema not found | Verify the selected schema directory directly contains the schema JSON files; desktop paths come from `[data].schema_dir`, not `UFORGE_SCHEMA_DIR` |
-| Dimension mismatch | Ensure each embedding model matches its configured vector lane; rebuild the affected index after changing dimensions |
+| Dimension mismatch | Check provider verification and indexing status; wait for the selected model to finish indexing |
 | Whisper not loaded in RAM | First transcription call triggers load; subsequent calls are fast. `GET /api/v1/health` shows loaded models |
 | Transcription error: "Could not open audio data" | Audio bytes empty or not a valid WAV/MP3/OGG |

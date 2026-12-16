@@ -27,7 +27,7 @@ mod migrations;
 
 // ─── Constants & process-level init ───────────────────────────────────────────
 
-/// Number of dimensions produced by the active embedding model.
+/// Initial standard table width before verified indexing.
 ///
 /// This is the default `chunks_vec` width used by [`KnowledgeGraphStorage::new`].
 /// `StorageConfig` can override the value for callers that open storage through
@@ -54,8 +54,7 @@ pub const DEFAULT_EMBEDDING_CONTEXT_TOKENS: usize = 2048;
 /// budget needs to accommodate an entire node's metadata in one chunk.
 pub const MAX_CHUNK_TOKENS: usize = DEFAULT_EMBEDDING_CONTEXT_TOKENS / 2;
 
-/// Number of dimensions produced by high-quality embedding models
-/// (e.g. `Qwen3-Embedding-4B-GGUF`).
+/// Initial HQ width (native to `Qwen3-Embedding-4B-GGUF`).
 ///
 /// This is the default `chunks_vec_hq` width. Stored alongside — not replacing —
 /// the standard [`EMBEDDING_DIMENSIONS`] index.

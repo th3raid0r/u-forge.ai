@@ -1,8 +1,7 @@
 //! Batch embedding helpers.
 //!
-//! [`embed_all_chunks`] embeds every un-embedded text chunk in a
-//! [`KnowledgeGraph`] using an [`InferenceQueue`], for both standard
-//! (768-dim) and high-quality (2560-dim) targets.
+//! [`embed_all_chunks`] reconciles one semantic index with the verified
+//! [`InferenceQueue`] space, filling gaps or atomically replacing stale vectors.
 //!
 //! [`build_hq_embed_queue`] is a convenience constructor that builds a
 //! single-worker [`InferenceQueue`] for the first high-quality embedding model
@@ -93,7 +92,7 @@ impl EmbeddingPlan {
         }
     }
 
-    /// Plan to embed all chunks that are not yet embedded (bulk sweep).
+    /// Plan to reconcile the enabled indexes, standard before HQ.
     pub fn embed_all() -> Self {
         Self {
             task: EmbeddingTask::EmbedAll,
@@ -632,7 +631,7 @@ pub async fn embed_all_chunks_with_cancellation(
 /// - No suitable HQ embedding model is downloaded
 /// - The model fails to load
 /// - There is no additional embedding residency slot for HQ.
-/// - The model's dimensions don't match the configured HQ width
+/// - The provider cannot verify its embedding space and native width
 pub async fn build_hq_embed_queue(
     catalog: &LemonadeServerCatalog,
     app_cfg: &AppConfig,

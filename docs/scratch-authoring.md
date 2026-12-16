@@ -101,8 +101,10 @@ operations, indexing text or keyword search.
    vectors. Check the returned `index` again if interrupted or editing
    concurrently. Never repeat a committed insert to retry indexing.
 3. Optionally call `backfill_embeddings({lane: "standard"})` and then
-   `backfill_embeddings({lane: "hq"})`. Each explicitly fills **one** index
-   and can be expensive. HQ backfill requires complete standard coverage.
+   `backfill_embeddings({lane: "hq"})`. Each reconciles **one** index. A changed verified model
+   re-embeds all stored chunks and returns `rebuilt: true` after the atomic swap.
+   Otherwise only missing rows are computed (`rebuilt: false`). HQ requires
+   complete standard coverage. Retry interrupted work with the same call.
    Compare the returned `index` counts to `chunks`; recheck `search_status`
    after errors or concurrent edits. No query refreshes, backfills or repairs
    an index. Queries can return partial coverage until indexing is current.
@@ -119,8 +121,8 @@ No tool accepts a URL, credentials, model choice or vector.
 
 Use `--config /absolute/path/to/u-forge.toml` to read an existing profile
 at launch; otherwise core defaults apply. Only the host's workspace argument
-selects the database, **not** the profile's `db_path`. Use the same widths
-when creating and reopening the world. Standard defaults to 768 dimensions.
+selects the database, **not** the profile's `db_path`. The verified model determines
+the vector width. Old profile dimension keys are ignored.
 HQ is opt-in: enable `[embedding].high_quality_embedding` and a permitted
 HQ GPU backend, with at least two embedding residency slots. See
 [HQ model compatibility and rebuilds](embedding-attestation.md#high-quality-qwen-embeddings).
