@@ -34,7 +34,7 @@ pub enum EmbeddingTarget {
 }
 
 /// Outcome of an [`embed_all_chunks`] call.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct EmbeddingResult {
     /// True only after an atomic full index replacement.
     pub rebuilt: bool,
@@ -494,8 +494,8 @@ fn clone_chunk_content(chunk: &crate::TextChunk) -> String {
 /// - the queue has no embedding worker, or
 /// - all chunks are already embedded for the given `target`.
 ///
-/// If inference or the lane-wide storage transaction fails, the error is
-/// logged and every candidate is counted in `skipped`.
+/// A failed incremental batch counts its candidates in `skipped`. A failed
+/// full replacement returns an error and leaves the previous index intact.
 pub async fn embed_all_chunks(
     graph: &KnowledgeGraph,
     queue: &InferenceQueue,
@@ -514,14 +514,12 @@ pub async fn embed_all_chunks_with_cancellation(
         return Err(cancellation.error().into());
     }
     if !queue.has_embedding() {
-        return Ok(EmbeddingResult {
-            rebuilt: false,
-            stored: 0,
-            skipped: 0,
-            total: 0,
-        });
+        return Ok(EmbeddingResult::default());
     }
     let stats = graph.get_stats()?;
+    if stats.chunk_count == 0 {
+        return Ok(EmbeddingResult::default());
+    }
     if target == EmbeddingTarget::HighQuality && stats.embedded_count < stats.chunk_count {
         anyhow::bail!(
             "High-quality embeddings require a complete standard embedding lane ({} of {} chunks are standard-embedded)",
@@ -533,6 +531,10 @@ pub async fn embed_all_chunks_with_cancellation(
         .storage
         .indexing_rebuild(target, verified_space(queue, target)?)?
     {
+        // The last chunk may have been deleted after the stats snapshot.
+        if snapshot.inputs.is_empty() {
+            return Ok(EmbeddingResult::default());
+        }
         return run_rebuild(graph, queue, snapshot, cancellation).await;
     }
     let access = prepare_lane(graph, queue, target)?;
@@ -548,12 +550,7 @@ pub async fn embed_all_chunks_with_cancellation(
             chunks = stats.chunk_count,
             "All chunks already embedded — skipping"
         );
-        return Ok(EmbeddingResult {
-            rebuilt: false,
-            stored: 0,
-            skipped: 0,
-            total: 0,
-        });
+        return Ok(EmbeddingResult::default());
     }
 
     let complete_standard = (target == EmbeddingTarget::HighQuality)
@@ -981,6 +978,20 @@ mod tests {
                     .collect(),
             )
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn empty_sweeps_never_bind_or_infer_at_a_new_width() -> Result<()> {
+        let (graph, _dir) = make_graph();
+        for target in [EmbeddingTarget::Standard, EmbeddingTarget::HighQuality] {
+            let queue = make_embed_queue_with_dimensions(4096);
+            let result = embed_all_chunks(&graph, &queue, target).await?;
+            assert!(!result.rebuilt);
+            assert_eq!(result.total, 0);
+            assert_eq!(queue.stats().counters.submitted, 0);
+            assert!(graph.storage.stored_embedding_space(target)?.is_none());
+        }
+        Ok(())
     }
 
     #[tokio::test]
