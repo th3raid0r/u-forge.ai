@@ -8,6 +8,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -70,7 +71,15 @@ impl MigrationReport {
                 if let Some(value) = &change.default_if_absent {
                     detail.push_str(&format!("; if absent set {value}"));
                 }
+                for (name, delta) in &change.constraints {
+                    detail.push_str(&format!("; {name} {delta}"));
+                }
                 lines.push(detail);
+            }
+            for (label, changes) in &step.endpoints {
+                for (name, delta) in changes {
+                    lines.push(format!("  {label}: {name} {delta}"));
+                }
             }
             for conflict in &step.conflicts {
                 lines.push(format!("  Blocked: {conflict}"));
@@ -86,6 +95,7 @@ pub struct Step {
     pub objects: Vec<String>,
     pub relationships: Vec<String>,
     pub fields: Vec<FieldChange>,
+    pub endpoints: BTreeMap<String, BTreeMap<String, RuleDelta>>,
     pub nodes: Vec<NodeChange>,
     pub edges: Vec<EdgeKey>,
     pub conflicts: Vec<Conflict>,
@@ -99,6 +109,20 @@ pub struct FieldChange {
     pub required: bool,
     pub renamed_from: Option<String>,
     pub default_if_absent: Option<Value>,
+    pub constraints: BTreeMap<String, RuleDelta>,
+}
+
+/// Only changed constraints are included; null means the constraint is absent.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct RuleDelta {
+    pub before: Value,
+    pub after: Value,
+}
+
+impl std::fmt::Display for RuleDelta {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} → {}", self.before, self.after)
+    }
 }
 
 #[derive(Debug, Serialize, PartialEq)]

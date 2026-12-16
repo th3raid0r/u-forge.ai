@@ -73,6 +73,54 @@ fn ship(name: &str) -> ObjectMetadata {
 }
 
 #[test]
+fn preview_explains_wider_rules_without_affected_facts() -> Result<()> {
+    let dir = tempdir()?;
+    let world = tempdir()?;
+    let graph = KnowledgeGraph::new(world.path())?;
+    let mut initial = root()?.source().clone();
+    initial.definitions.get_mut("ship").unwrap()["properties"]["flag"]["enum"] = json!(["blue"]);
+    let base = initial.validate(None)?;
+    install(&graph, dir.path(), &base)?;
+
+    let mut draft = base.successor()?;
+    let fields = &mut draft.definitions.get_mut("ship").unwrap()["properties"];
+    fields["flag"]["enum"] = json!(["blue", "red"]);
+    fields["escort"] = json!({
+        "type":"string", "relationship":{"edgeType":"visits", "targetType":"ship"}
+    });
+    let next = draft.validate(Some(&base))?;
+    next.publish(dir.path())?;
+    let preview = graph.preview_migration(dir.path(), next.identity(), None)?;
+    let report = preview.report();
+    let step = &report.steps[0];
+    assert!(step.nodes.is_empty() && step.edges.is_empty() && step.conflicts.is_empty());
+    let data = serde_json::to_value(step)?;
+    let flag = data["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["field"] == "flag")
+        .unwrap();
+    assert_eq!(
+        flag["constraints"]["allowed_values"],
+        json!({"before":["blue"],"after":["blue","red"]})
+    );
+    assert_eq!(
+        data["endpoints"]["visits"]["targets"],
+        json!({"before":["port"],"after":["port","ship"]})
+    );
+    let summary = report.summary();
+    assert!(summary.contains(r#"ship.flag: change; allowed_values ["blue"] → ["blue","red"]"#));
+    assert!(summary.contains(r#"visits: targets ["port"] → ["port","ship"]"#));
+    let again = graph.preview_migration(dir.path(), next.identity(), None)?;
+    assert_eq!(
+        serde_json::to_string(report)?,
+        serde_json::to_string(again.report())?
+    );
+    Ok(())
+}
+
+#[test]
 fn new_required_object_is_typed_and_id_edges_are_never_inferred() -> Result<()> {
     let dir = tempdir()?;
     let world = tempdir()?;

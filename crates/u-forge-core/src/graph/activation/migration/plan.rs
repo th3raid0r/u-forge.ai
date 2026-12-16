@@ -1,11 +1,74 @@
 use super::*;
 use crate::ObjectMetadata;
 use crate::schema::{
-    PropertyType,
+    PropertySchema, PropertyType,
     package::{Origin, Rule},
     validation::NormalizationPolicy,
 };
+use serde_json::json;
 use std::collections::{BTreeSet, HashMap};
+
+fn deltas(before: Value, after: Value) -> BTreeMap<String, RuleDelta> {
+    [&before, &after]
+        .into_iter()
+        .filter_map(Value::as_object)
+        .flat_map(|rules| rules.keys())
+        .filter(|key| before[*key] != after[*key])
+        .map(|key| {
+            (
+                key.clone(),
+                RuleDelta {
+                    before: before[key].clone(),
+                    after: after[key].clone(),
+                },
+            )
+        })
+        .collect()
+}
+
+fn constraints(property: &PropertySchema, required: bool) -> Value {
+    let mut rules = json!(property.validation);
+    rules["required"] = json!(required);
+    rules["type"] = match &property.property_type {
+        // Enum members are already represented by validation.allowed_values.
+        PropertyType::Enum(_) => json!("enum"),
+        other => json!(other),
+    };
+    rules["relationship"] = json!(property.relationship);
+    rules["default"] = json!(property.default_value);
+    rules.sort_all_objects();
+    rules
+}
+
+fn endpoints(view: &EffectiveOntology, label: &str) -> Value {
+    let Some(edge) = view.edge(label).filter(|e| e.schema.name == NAMESPACE) else {
+        return Value::Null;
+    };
+    if !edge.pairs.is_empty() {
+        let mut pairs: Vec<_> = edge.pairs.iter().collect();
+        pairs.sort_by_key(|p| (&p.source, &p.field, &p.target, p.single));
+        let directed: Vec<_> = pairs
+            .into_iter()
+            .map(|p| {
+                json!({
+                    "source": p.source, "field": p.field, "target": p.target, "single": p.single
+                })
+            })
+            .collect();
+        return json!({"pairs": directed});
+    }
+    let allowed = |types: &[String]| {
+        if types.is_empty() {
+            json!("any")
+        } else {
+            json!(types.iter().collect::<BTreeSet<_>>())
+        }
+    };
+    json!({
+        "sources": allowed(&edge.definition.allowed_source_types),
+        "targets": allowed(&edge.definition.allowed_target_types),
+    })
+}
 
 fn changed<T: PartialEq>(
     old: Option<&HashMap<String, T>>,
@@ -73,6 +136,7 @@ impl Step {
                     required,
                     renamed_from: None,
                     default_if_absent: None,
+                    constraints: BTreeMap::new(),
                 };
                 for rule in rules {
                     match rule {
@@ -94,6 +158,15 @@ impl Step {
                     || change.default_if_absent.is_some()
                     || source.is_some_and(|s| s.required_properties.contains(field) != required)
                 {
+                    let from = change.renamed_from.as_ref().unwrap_or(field);
+                    let before = source
+                        .and_then(|s| {
+                            s.properties
+                                .get(from)
+                                .map(|p| constraints(p, s.required_properties.contains(from)))
+                        })
+                        .unwrap_or(Value::Null);
+                    change.constraints = deltas(before, constraints(property, required));
                     self.fields.push(change);
                 }
             }
@@ -265,6 +338,7 @@ impl KnowledgeGraph {
             objects: changed(old.as_ref().map(|s| &s.object_types), &new.object_types),
             relationships: changed(old.as_ref().map(|s| &s.edge_types), &new.edge_types),
             fields: vec![],
+            endpoints: BTreeMap::new(),
             nodes: vec![],
             edges: vec![],
             conflicts: vec![],
@@ -278,6 +352,12 @@ impl KnowledgeGraph {
             }
         }
         step.relationships.sort();
+        for label in &step.relationships {
+            let changes = deltas(endpoints(before, label), endpoints(after, label));
+            if !changes.is_empty() {
+                step.endpoints.insert(label.clone(), changes);
+            }
+        }
         step.describe_fields(old.as_deref(), new, rules);
         step.check_definitions(before, after, rules);
         for node in facts.nodes.values_mut() {
