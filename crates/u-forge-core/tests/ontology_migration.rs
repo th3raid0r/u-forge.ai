@@ -73,6 +73,389 @@ fn ship(name: &str) -> ObjectMetadata {
 }
 
 #[test]
+fn new_required_object_is_typed_and_id_edges_are_never_inferred() -> Result<()> {
+    let dir = tempdir()?;
+    let world = tempdir()?;
+    let graph = KnowledgeGraph::new(world.path())?;
+    let mut initial = root()?.source().clone();
+    initial.definitions.get_mut("ship").unwrap()["properties"]["port"]["relationship"]["idField"] =
+        json!({"cardinality":"many","inverseLabel":"visited by"});
+    let base = initial.validate(None)?;
+    install(&graph, dir.path(), &base)?;
+    let id = graph.add_object(ship("Day").with_property("port".into(), "Unrelated".into()))?;
+    let port = graph.add_object(ObjectMetadata::new("port".into(), "Other".into()))?;
+    graph.connect_objects_str(id, port, "visits")?;
+    let edges = graph.get_all_edges()?;
+    let mut draft = base.successor()?;
+    draft.definitions.get_mut("ship").unwrap()["properties"]["cargo"] = json!({
+        "type":"object","required":true,"properties":{"insured":{"type":"boolean","required":true}}
+    });
+    let Origin::Upgrade { rules, .. } = &mut draft.origin else {
+        unreachable!()
+    };
+    rules.push(Rule::DefaultIfAbsent {
+        object: "ship".into(),
+        field: "cargo".into(),
+        value: json!({"insured":false}),
+    });
+    let next = draft.validate(Some(&base))?;
+    install(&graph, dir.path(), &next)?;
+    let node = graph.get_object(id)?.unwrap();
+    assert_eq!(
+        node.properties,
+        json!({"port":"Unrelated","cargo":{"insured":false}})
+    );
+    assert_eq!(graph.get_all_edges()?, edges);
+    assert!(graph.add_object(ship("No cargo")).is_err());
+    let mut narrower = next.successor()?;
+    narrower.definitions.get_mut("ship").unwrap()["properties"]["port"]["relationship"]["idField"]
+        ["cardinality"] = json!("one");
+    let narrower = narrower.validate(Some(&next))?;
+    narrower.publish(dir.path())?;
+    let preview = graph.preview_migration(dir.path(), narrower.identity(), None)?;
+    assert!(
+        preview.report().steps[0]
+            .conflicts
+            .iter()
+            .any(|c| c.reason.contains("cardinality"))
+    );
+    assert!(
+        graph
+            .apply_migration(&preview, &CancellationToken::new())
+            .is_err()
+    );
+    assert_eq!(graph.get_all_edges()?, edges);
+    Ok(())
+}
+
+#[test]
+fn legacy_requires_exact_consent_and_other_bindings_stay_exact() -> Result<()> {
+    let dir = tempdir()?;
+    let loose = tempdir()?;
+    let world = tempdir()?;
+    let graph = KnowledgeGraph::new(world.path())?;
+    for (name, value) in &root()?.source().definitions {
+        std::fs::write(
+            loose.path().join(format!("{name}.schema.json")),
+            value.to_string(),
+        )?;
+    }
+    let base = Candidate::legacy("harbor", loose.path())?;
+    let next = backfill(&base, json!(3))?;
+    base.publish(dir.path())?;
+    next.publish(dir.path())?;
+    let mut schema = u_forge_core::schema::SchemaIngestion::load_schemas_from_directory(
+        loose.path(),
+        "imported_schemas",
+        "unknown",
+    )?;
+    let manager = graph.get_schema_manager();
+    manager.save_schema(&schema)?;
+    let mut archive = schema.clone();
+    archive.name = "archive".into();
+    manager.save_schema(&archive)?;
+    let local = graph.add_object(ship("Old"))?;
+    let foreign = graph.add_object(ship("Old").with_schema("archive".into()))?;
+    let untouched = graph.get_object(foreign)?;
+    assert!(
+        graph
+            .preview_migration(dir.path(), next.identity(), None)
+            .is_err()
+    );
+    assert!(
+        graph
+            .preview_migration(dir.path(), next.identity(), Some(next.identity()))
+            .is_err()
+    );
+    schema
+        .object_types
+        .get_mut("ship")
+        .unwrap()
+        .description
+        .push('!');
+    manager.save_schema(&schema)?;
+    assert!(
+        graph
+            .preview_migration(dir.path(), next.identity(), Some(base.identity()))
+            .is_err()
+    );
+    schema
+        .object_types
+        .get_mut("ship")
+        .unwrap()
+        .description
+        .pop();
+    manager.save_schema(&schema)?;
+    let preview = graph.preview_migration(dir.path(), next.identity(), Some(base.identity()))?;
+    graph.apply_migration(&preview, &CancellationToken::new())?;
+    assert_eq!(graph.get_object(local)?.unwrap().properties["crew"], 3);
+    assert_eq!(graph.get_object(foreign)?, untouched);
+    assert_eq!(
+        graph
+            .ontology()
+            .object("ship", Some("archive"))
+            .unwrap()
+            .schema,
+        &archive
+    );
+    let mut drift = graph
+        .ontology()
+        .object("ship", None)
+        .unwrap()
+        .schema
+        .clone();
+    drift
+        .object_types
+        .get_mut("ship")
+        .unwrap()
+        .required_properties
+        .clear();
+    manager.save_schema(&drift)?;
+    assert!(graph.installed_package(dir.path()).is_err());
+    assert!(
+        graph
+            .preview_migration(dir.path(), next.identity(), None)
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn stale_world_release_or_definition_never_inherits_consent() -> Result<()> {
+    let dir = tempdir()?;
+    let world = tempdir()?;
+    let graph = KnowledgeGraph::new(world.path())?;
+    let base = root()?;
+    install(&graph, dir.path(), &base)?;
+    let next = backfill(&base, json!(3))?;
+    next.publish(dir.path())?;
+    let preview = || graph.preview_migration(dir.path(), next.identity(), None);
+    let token = CancellationToken::new();
+    let peer = KnowledgeGraph::new(world.path())?;
+    let stale = preview()?;
+    let id = peer.add_object(ship("Changed"))?;
+    assert!(
+        graph
+            .apply_migration(&stale, &token)
+            .unwrap_err()
+            .to_string()
+            .contains("World changed")
+    );
+    let stale = preview()?;
+    assert!(peer.apply_migration(&stale, &token).is_err());
+    let file = dir.path().join("harbor.v2.ontology.json");
+    std::fs::write(&file, backfill(&base, json!(99))?.render()?)?;
+    assert!(graph.apply_migration(&stale, &token).is_err());
+    std::fs::write(file, next.render()?)?;
+    let missing = dir.path().join("harbor.v1.ontology.json");
+    std::fs::remove_file(&missing)?;
+    assert!(preview().is_err());
+    assert!(graph.apply_migration(&stale, &token).is_err());
+    base.publish(dir.path())?;
+    let mut other = base.definition().clone();
+    other.name = "elsewhere".into();
+    peer.get_schema_manager().save_schema(&other)?;
+    assert!(graph.apply_migration(&stale, &token).is_err());
+    assert_eq!(
+        peer.installed_package(dir.path())?.as_ref(),
+        Some(base.identity())
+    );
+    assert_eq!(peer.get_object(id)?.unwrap().properties, json!({}));
+    Ok(())
+}
+
+#[test]
+fn blocked_definitions_and_bad_values_are_not_silently_repaired() -> Result<()> {
+    let dir = tempdir()?;
+    let world = tempdir()?;
+    let graph = KnowledgeGraph::new(world.path())?;
+    let base = root()?;
+    install(&graph, dir.path(), &base)?;
+    let id = graph.add_object(ship("Bad"))?;
+    let port = graph.add_object(ObjectMetadata::new("port".into(), "Port".into()))?;
+    graph.connect_objects_str(id, port, "visits")?;
+    let token = CancellationToken::new();
+    let mut draft = base.successor()?;
+    let fields = draft.definitions.get_mut("ship").unwrap()["properties"]
+        .as_object_mut()
+        .unwrap();
+    fields.remove("flag");
+    fields.insert("crew".into(), json!({"type":"string"}));
+    fields.get_mut("port").unwrap()["relationship"]["targetType"] = json!("ship");
+    let broken = draft.validate(Some(&base))?;
+    broken.publish(dir.path())?;
+    let preview = graph.preview_migration(dir.path(), broken.identity(), None)?;
+    let step = &preview.report().steps[0];
+    assert_eq!(step.edges.len(), 1);
+    assert!(
+        step.conflicts
+            .iter()
+            .any(|c| c.edge.as_ref() == step.edges.first())
+    );
+    for key in ["crew", "flag"] {
+        assert!(
+            step.conflicts
+                .iter()
+                .any(|c| c.field.as_deref() == Some(key))
+        );
+    }
+    assert!(step.conflicts.iter().any(|c| c.reason.contains("Narrowed")));
+    assert!(graph.apply_migration(&preview, &token).is_err());
+    let valid = tempdir()?;
+    base.publish(valid.path())?;
+    let next = backfill(&base, json!(4))?;
+    next.publish(valid.path())?;
+    let db = rusqlite::Connection::open(world.path().join("knowledge.db"))?;
+    for value in [json!(null), json!("3")] {
+        db.execute(
+            "UPDATE nodes SET properties=?1 WHERE id=?2",
+            [json!({"crew":value}).to_string(), id.to_string()],
+        )?;
+        let preview = graph.preview_migration(valid.path(), next.identity(), None)?;
+        let step = &preview.report().steps[0];
+        assert_eq!(step.nodes[0].after["crew"], value);
+        assert!(
+            step.conflicts
+                .iter()
+                .any(|c| c.node == Some(id) && c.field.as_deref() == Some("crew"))
+        );
+        assert!(graph.apply_migration(&preview, &token).is_err());
+        assert_eq!(
+            graph.get_object(id)?.unwrap().properties,
+            json!({"crew":value})
+        );
+    }
+    let rename_dir = tempdir()?;
+    base.publish(rename_dir.path())?;
+    let moved = rename(&base)?;
+    moved.publish(rename_dir.path())?;
+    db.execute(
+        "UPDATE nodes SET properties=?1 WHERE id=?2",
+        [
+            json!({"flag":"red","colors":"green"}).to_string(),
+            id.to_string(),
+        ],
+    )?;
+    let preview = graph.preview_migration(rename_dir.path(), moved.identity(), None)?;
+    assert!(
+        preview.report().steps[0]
+            .conflicts
+            .iter()
+            .any(|c| c.node == Some(id) && c.field.as_deref() == Some("colors"))
+    );
+    assert!(graph.apply_migration(&preview, &token).is_err());
+    assert_eq!(
+        graph.installed_package(dir.path())?.as_ref(),
+        Some(base.identity())
+    );
+    Ok(())
+}
+
+#[test]
+fn schema_failure_after_repairs_rolls_back_then_icon_successor_never_updates_nodes() -> Result<()> {
+    let dir = tempdir()?;
+    let world = tempdir()?;
+    let graph = KnowledgeGraph::new(world.path())?;
+    let base = root()?;
+    install(&graph, dir.path(), &base)?;
+    let id = graph.add_object(ship("Echo"))?;
+    let old = graph.get_object(id)?;
+    let next = backfill(&base, json!(4))?;
+    next.publish(dir.path())?;
+    let db = rusqlite::Connection::open(world.path().join("knowledge.db"))?;
+    db.execute_batch(
+        "CREATE TRIGGER stop BEFORE UPDATE ON schemas WHEN EXISTS
+        (SELECT 1 FROM nodes WHERE json_extract(properties,'$.crew')=4)
+        BEGIN SELECT RAISE(ABORT, 'after repairs'); END;",
+    )?;
+    let mut events = graph.subscribe_changes();
+    let preview = graph.preview_migration(dir.path(), next.identity(), None)?;
+    assert!(
+        graph
+            .apply_migration(&preview, &CancellationToken::new())
+            .unwrap_err()
+            .to_string()
+            .contains("after repairs")
+    );
+    assert!(events.try_recv().is_err());
+    assert_eq!(
+        graph.installed_package(dir.path())?.as_ref(),
+        Some(base.identity())
+    );
+    drop(graph);
+    db.execute_batch("DROP TRIGGER stop;")?;
+    let graph = KnowledgeGraph::new(world.path())?;
+    assert_eq!(graph.get_object(id)?, old);
+    assert_eq!(
+        graph.installed_package(dir.path())?.as_ref(),
+        Some(base.identity())
+    );
+    install(&graph, dir.path(), &next)?;
+    let repaired = graph.get_object(id)?;
+    let mut icon = next.successor()?;
+    icon.assets.icons.insert("ship".into(), "sail".into());
+    icon.assets
+        .polygons
+        .insert("sail".into(), vec![[0, 255], [128, 0], [255, 255]]);
+    let icon = icon.validate(Some(&next))?;
+    icon.publish(dir.path())?;
+    db.execute_batch("CREATE TRIGGER stop BEFORE UPDATE ON nodes BEGIN SELECT RAISE(ABORT,'unexpected update'); END;")?;
+    let preview = graph.preview_migration(dir.path(), icon.identity(), None)?;
+    assert!(preview.report().steps[0].nodes.is_empty());
+    graph.apply_migration(&preview, &CancellationToken::new())?;
+    db.execute_batch("DROP TRIGGER stop;")?;
+    assert_eq!(graph.get_object(id)?, repaired);
+    assert_eq!(
+        graph.installed_package(dir.path())?.as_ref(),
+        Some(icon.identity())
+    );
+    Ok(())
+}
+
+// Opt in because this exercises the separate checkpoint executable via Make.
+#[test]
+#[ignore = "requires Make and cached graph-checkpoint build dependencies"]
+fn restore_pre_migration_checkpoint() -> Result<()> {
+    let dir = tempdir()?;
+    let world = tempdir()?;
+    let save = dir.path().join("sealed");
+    let copy = dir.path().join("disposable");
+    let rollback = dir.path().join("rollback");
+    let checkpoint = |action: &str, source: &Path, dest: &Path| -> Result<()> {
+        let status = std::process::Command::new("make")
+            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+            .arg("graph-checkpoint")
+            .env("ACTION", action)
+            .env("SOURCE_DIR", source)
+            .env("DEST_DIR", dest)
+            .status()?;
+        anyhow::ensure!(status.success(), "checkpoint {action} failed");
+        Ok(())
+    };
+    let graph = KnowledgeGraph::new(world.path())?;
+    let base = root()?;
+    install(&graph, dir.path(), &base)?;
+    let id = graph.add_object(ship("Drill"))?;
+    let before = graph.get_object(id)?;
+    drop(graph);
+    checkpoint("backup", world.path(), &save)?;
+    checkpoint("restore", &save, &copy)?;
+    let graph = KnowledgeGraph::new(&copy)?;
+    let next = backfill(&base, json!(4))?;
+    install(&graph, dir.path(), &next)?;
+    assert_eq!(graph.get_object(id)?.unwrap().properties["crew"], 4);
+    drop(graph);
+    checkpoint("restore-original", &save, &rollback)?;
+    let graph = KnowledgeGraph::new(&rollback)?;
+    assert_eq!(
+        graph.installed_package(dir.path())?.as_ref(),
+        Some(base.identity())
+    );
+    assert_eq!(graph.get_object(id)?, before);
+    Ok(())
+}
+
+#[test]
 fn ordered_repairs_match_preview_and_survive_reopen() -> Result<()> {
     let dir = tempdir()?;
     let world = tempdir()?;
