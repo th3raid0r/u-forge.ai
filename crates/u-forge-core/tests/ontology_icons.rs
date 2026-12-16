@@ -61,16 +61,16 @@ fn render_custom_and_legacy_icons_before_and_after_portable_rebinding() -> Resul
     with_icons
         .assets
         .polygons
-        .insert("peak".into(), PEAK.into());
+        .insert("peak.v1".into(), PEAK.into());
     let square = [[0, 0], [255, 0], [255, 255], [0, 255]];
     with_icons
         .assets
         .polygons
         .insert("keep".into(), square.into());
-    with_icons.set_icon("cloudwright", Some("peak"))?;
+    with_icons.set_icon("cloudwright", Some("peak.v1"))?;
     let first = with_icons.validate(Some(&legacy))?;
     let peak = first.resolve_icon("cloudwright");
-    assert_eq!(peak.key, Some("peak"));
+    assert_eq!(peak.key, Some("peak.v1"));
     assert_eq!(peak.points, PEAK);
     let triangle = raster(peak);
     assert_eq!(triangle[0], 1 << 4);
@@ -81,7 +81,7 @@ fn render_custom_and_legacy_icons_before_and_after_portable_rebinding() -> Resul
     let mut changed = first.successor()?;
     assert_eq!(
         changed.set_icon("cloudwright", Some("keep"))?.as_deref(),
-        Some("peak")
+        Some("peak.v1")
     );
     let next = changed.validate(Some(&first))?;
     let keep = raster(next.resolve_icon("cloudwright"));
@@ -164,7 +164,15 @@ fn reject_non_vector_payloads_and_out_of_range_coordinates() {
 
 #[test]
 fn bound_the_entire_asset_library_including_unused_polygons() -> Result<()> {
-    for key in ["", "../outside", "https://host", "a/b", &"a".repeat(81)] {
+    for key in [
+        "",
+        ".",
+        "..",
+        "../outside",
+        "https://host",
+        "a/b",
+        &"a".repeat(81),
+    ] {
         let mut bad = draft();
         bad.assets.polygons.insert(key.into(), PEAK.into());
         assert!(bad.validate(None).unwrap_err().to_string().contains("key"));

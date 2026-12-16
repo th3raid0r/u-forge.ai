@@ -136,8 +136,10 @@ external resource loader. Assets are not lore properties or embedding inputs.
 
 A release can hold up to 1,024 polygons and 4,096 bindings (object labels
 up to 256 UTF-8 bytes each). Polygon keys are 1–80 ASCII letters, digits,
-`-` or `_`. Each polygon has 3–256 points including at least three that are
-not collinear. Self-crossings are fine; this is a stroke, not a fill rule.
+`-`, `_` or `.`, excluding `.` and `..` alone. Dotted keys such as `peak.v1`
+are preserved verbatim because they contribute to the release digest.
+Each polygon has 3–256 points including at least three that are not collinear.
+Self-crossings are fine; this is a stroke, not a fill rule.
 `Candidate::validate` checks these limits even for unused polygons. These
 are limits on accepted assets, not on the size of the JSON input to parse.
 

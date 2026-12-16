@@ -97,9 +97,11 @@ fn check_key(key: &str) -> Result<()> {
         "Polygon key must be 1..=80 bytes"
     );
     ensure!(
-        key.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')),
-        "Invalid polygon key '{key}': use ASCII letters, digits, '-' or '_'"
+        !matches!(key, "." | "..")
+            && key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')),
+        "Invalid polygon key '{key}': use ASCII letters, digits, '-', '_' or '.', except '.' and '..'"
     );
     Ok(())
 }
