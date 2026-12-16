@@ -1,10 +1,12 @@
-//! Development-only, fixed-schema graph authoring. Hosts choose the scratch
+//! Development-only, scratch graph authoring. Hosts choose the scratch
 //! directory once. No operation accepts a path or exposes a graph handle.
 
 mod discovery;
 mod facts;
+mod session;
 pub use discovery::*;
 pub use facts::*;
+pub use session::*;
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
