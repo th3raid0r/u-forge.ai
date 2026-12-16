@@ -1,6 +1,6 @@
 {
   "name": "rule",
-  "description": "A reusable definition or procedure, including an ability, skill, character choice or local exception.",
+  "description": "An editable system definition or procedure, including an ability. Record table-specific changes separately as homebrew.",
   "properties": {
     "name": {
       "type": "string",
@@ -11,6 +11,12 @@
     },
     "summary": {
       "type": "text"
+    },
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
     },
     "kind": {
       "type": "string",
@@ -43,7 +49,27 @@
       "type": "string"
     },
     "source": {
-      "type": "string"
+      "type": "object",
+      "properties": {
+        "publication": {
+          "type": "string"
+        },
+        "edition": {
+          "type": "string"
+        },
+        "page": {
+          "type": "string"
+        },
+        "section": {
+          "type": "string"
+        },
+        "document_hash": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "text"
+        }
+      }
     },
     "requires_rule": {
       "type": "string",
@@ -64,6 +90,17 @@
         "idField": {
           "cardinality": "many",
           "inverseLabel": "overridden_by"
+        }
+      }
+    },
+    "valid_during": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "valid_during",
+        "targetType": "temporal",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "applicable_rules"
         }
       }
     }

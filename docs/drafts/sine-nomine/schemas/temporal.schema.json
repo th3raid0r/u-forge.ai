@@ -1,0 +1,98 @@
+{
+  "name": "temporal",
+  "description": "A span of time, from an epoch to a moment. Its boundaries can be dated, marked by events or known only in relation to other spans.",
+  "properties": {
+    "name": {
+      "type": "string",
+      "required": true,
+      "validation": {
+        "min_length": 1
+      }
+    },
+    "summary": {
+      "type": "text"
+    },
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "kind": {
+      "type": "string"
+    },
+    "start": {
+      "type": "string",
+      "description": "Opening boundary in local notation, if known."
+    },
+    "end": {
+      "type": "string",
+      "description": "Closing boundary in local notation, if known."
+    },
+    "calendar": {
+      "type": "string",
+      "description": "Calendar or dating convention used for these boundaries."
+    },
+    "units": {
+      "type": "array",
+      "description": "Local units, largest first. For variable lengths, describe exceptions in notes instead of assuming a fixed ratio.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "required": true,
+            "validation": {
+              "min_length": 1
+            }
+          },
+          "subunit": {
+            "type": "string"
+          },
+          "count": {
+            "type": "number",
+            "validation": {
+              "min_value": 1
+            }
+          },
+          "notes": {
+            "type": "text"
+          }
+        }
+      }
+    },
+    "part_of_span": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "part_of_span",
+        "targetType": "temporal",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "subspans"
+        }
+      }
+    },
+    "precedes_span": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "precedes_span",
+        "targetType": "temporal",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "succeeds_span"
+        }
+      }
+    },
+    "overlaps": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "overlaps",
+        "targetType": "temporal",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "overlapped_by"
+        }
+      }
+    }
+  }
+}

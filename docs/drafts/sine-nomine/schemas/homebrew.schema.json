@@ -1,0 +1,119 @@
+{
+  "name": "homebrew",
+  "description": "A GM-authored departure from or addition to system rules. Describes intent without editing the source or executing changes.",
+  "properties": {
+    "name": {
+      "type": "string",
+      "required": true,
+      "validation": {
+        "min_length": 1
+      }
+    },
+    "summary": {
+      "type": "text"
+    },
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "operation": {
+      "type": "enum",
+      "required": true,
+      "validation": {
+        "allowed_values": [
+          "override",
+          "extend",
+          "restrict",
+          "introduce",
+          "clarify",
+          "exempt"
+        ]
+      }
+    },
+    "effect": {
+      "type": "string",
+      "required": true,
+      "validation": {
+        "min_length": 1
+      },
+      "description": "What changes at this table."
+    },
+    "rationale": {
+      "type": "text"
+    },
+    "author": {
+      "type": "string"
+    },
+    "conditions": {
+      "type": "text"
+    },
+    "modifies_rule": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "modifies_rule",
+        "targetType": "rule",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "modified_by"
+        }
+      }
+    },
+    "applies_to_character": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "applies_to_character",
+        "targetType": "character",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "character_exceptions"
+        }
+      }
+    },
+    "applies_to_faction": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "applies_to_faction",
+        "targetType": "faction",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "faction_exceptions"
+        }
+      }
+    },
+    "applies_to_asset": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "applies_to_asset",
+        "targetType": "asset",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "asset_exceptions"
+        }
+      }
+    },
+    "applies_in": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "applies_in",
+        "targetType": "place",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "local_homebrew"
+        }
+      }
+    },
+    "applies_during": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "applies_during",
+        "targetType": "temporal",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "applicable_homebrew"
+        }
+      }
+    }
+  }
+}

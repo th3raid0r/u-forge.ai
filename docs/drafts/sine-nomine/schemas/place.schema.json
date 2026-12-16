@@ -141,15 +141,10 @@
         }
       }
     },
-    "has_tag": {
-      "type": "string",
-      "relationship": {
-        "edgeType": "has_tag",
-        "targetType": "tag",
-        "idField": {
-          "cardinality": "many",
-          "inverseLabel": "describes"
-        }
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "string"
       }
     },
     "governed_by": {

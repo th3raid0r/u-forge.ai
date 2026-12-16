@@ -12,6 +12,12 @@
     "summary": {
       "type": "text"
     },
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
     "start": {
       "type": "string"
     },
@@ -87,6 +93,39 @@
         "idField": {
           "cardinality": "many",
           "inverseLabel": "witnessed"
+        }
+      }
+    },
+    "occurred_in": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "occurred_in",
+        "targetType": "temporal",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "events"
+        }
+      }
+    },
+    "begins": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "begins",
+        "targetType": "temporal",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "begun_by"
+        }
+      }
+    },
+    "ends": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "ends",
+        "targetType": "temporal",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "ended_by"
         }
       }
     }

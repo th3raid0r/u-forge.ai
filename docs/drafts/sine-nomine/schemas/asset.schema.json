@@ -133,14 +133,20 @@
         }
       }
     },
-    "has_tag": {
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "created_in": {
       "type": "string",
       "relationship": {
-        "edgeType": "has_tag",
-        "targetType": "tag",
+        "edgeType": "created_in",
+        "targetType": "temporal",
         "idField": {
           "cardinality": "many",
-          "inverseLabel": "describes"
+          "inverseLabel": "creations"
         }
       }
     }

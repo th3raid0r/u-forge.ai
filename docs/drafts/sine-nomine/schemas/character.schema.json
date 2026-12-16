@@ -207,14 +207,20 @@
         }
       }
     },
-    "has_tag": {
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "originated_in": {
       "type": "string",
       "relationship": {
-        "edgeType": "has_tag",
-        "targetType": "tag",
+        "edgeType": "originated_in",
+        "targetType": "temporal",
         "idField": {
           "cardinality": "many",
-          "inverseLabel": "describes"
+          "inverseLabel": "origins"
         }
       }
     }

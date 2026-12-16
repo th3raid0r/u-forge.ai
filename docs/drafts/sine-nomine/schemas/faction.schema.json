@@ -182,14 +182,20 @@
         }
       }
     },
-    "has_tag": {
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "founded_in": {
       "type": "string",
       "relationship": {
-        "edgeType": "has_tag",
-        "targetType": "tag",
+        "edgeType": "founded_in",
+        "targetType": "temporal",
         "idField": {
           "cardinality": "many",
-          "inverseLabel": "describes"
+          "inverseLabel": "foundations"
         }
       }
     }
