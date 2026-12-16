@@ -241,24 +241,56 @@ impl KnowledgeGraph {
         before: Arc<EffectiveOntology>,
         after: Arc<EffectiveOntology>,
     ) -> Result<SchemaPreview> {
-        let facts = {
-            let mut conn = self.storage.conn.lock();
-            let tx = conn.transaction()?;
-            check_ontology(&tx, &before)?;
-            let facts = Facts::read(&tx)?;
-            tx.commit()?;
-            facts
-        };
+        let facts = self.activation_facts(&before)?;
         let mut conflicts = Vec::new();
+        let mut edges = Vec::new();
+        self.check_activation(
+            &after,
+            &facts,
+            |_, message| conflicts.push(message),
+            |_, message| edges.push(message),
+        )?;
+        conflicts.extend(edges);
+        conflicts.sort();
+        let mut preview = SchemaPreview {
+            before,
+            after,
+            facts,
+            changes: Vec::new(),
+            conflicts,
+        };
+        preview.describe();
+        Ok(preview)
+    }
+
+    fn activation_facts(&self, before: &EffectiveOntology) -> Result<Facts> {
+        let mut conn = self.storage.conn.lock();
+        let tx = conn.transaction()?;
+        check_ontology(&tx, before)?;
+        let facts = Facts::read(&tx)?;
+        tx.commit()?;
+        Ok(facts)
+    }
+
+    fn check_activation(
+        &self,
+        after: &EffectiveOntology,
+        facts: &Facts,
+        mut on_node: impl FnMut(&ObjectMetadata, String),
+        mut on_edge: impl FnMut(&Edge, String),
+    ) -> Result<()> {
         for node in facts.nodes.values() {
-            if let Err(error) = self.schema_manager.validate_object_strict(&after, node) {
-                conflicts.push(format!(
-                    "{} [{}] {}/{}: {error:#}",
-                    node.name,
-                    node.id,
-                    node.schema_name.as_deref().unwrap_or("unbound"),
-                    node.object_type
-                ));
+            if let Err(error) = self.schema_manager.validate_object_strict(after, node) {
+                on_node(
+                    node,
+                    format!(
+                        "{} [{}] {}/{}: {error:#}",
+                        node.name,
+                        node.id,
+                        node.schema_name.as_deref().unwrap_or("unbound"),
+                        node.object_type
+                    ),
+                );
             }
         }
         let mut groups = HashMap::new();
@@ -287,7 +319,7 @@ impl KnowledgeGraph {
                 .ok_or(crate::EditError::MissingEndpoint(edge.to))?;
             if let Err(error) = self
                 .schema_manager
-                .validate_edge_strict(&after, edge, source, target)
+                .validate_edge_strict(after, edge, source, target)
                 .and_then(|()| {
                     let peers = groups
                         .get(&(edge.from, edge.edge_type.as_str()))
@@ -297,28 +329,22 @@ impl KnowledgeGraph {
                     after.check_cardinality(edge, &source.object_type, peers)
                 })
             {
-                conflicts.push(format!(
-                    "{} [{}] ({}) —{}→ {} [{}] ({}): {error:#}",
-                    source.name,
-                    source.id,
-                    source.object_type,
-                    edge.edge_type,
-                    target.name,
-                    target.id,
-                    target.object_type
-                ));
+                on_edge(
+                    edge,
+                    format!(
+                        "{} [{}] ({}) —{}→ {} [{}] ({}): {error:#}",
+                        source.name,
+                        source.id,
+                        source.object_type,
+                        edge.edge_type,
+                        target.name,
+                        target.id,
+                        target.object_type
+                    ),
+                );
             }
         }
-        conflicts.sort();
-        let mut preview = SchemaPreview {
-            before,
-            after,
-            facts,
-            changes: Vec::new(),
-            conflicts,
-        };
-        preview.describe();
-        Ok(preview)
+        Ok(())
     }
 
     /// Explicit approval. Recheck under SQLite's writer reservation, including
