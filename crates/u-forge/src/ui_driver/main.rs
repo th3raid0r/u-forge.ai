@@ -1,0 +1,157 @@
+//! Development host only. Keep Kit's hidden Session API at this boundary.
+mod smoke;
+
+use std::{
+    env,
+    io::{self, BufRead, Write},
+    process::Command,
+    sync::Arc,
+};
+
+use anyhow::{Context, Result, ensure};
+use gpui::{
+    AnyWindowHandle, AppContext, Bounds, HeadlessAppContext, WindowBounds, WindowOptions,
+    driver::Session, px, size,
+};
+use serde_json::{Value, json};
+use u_forge::{
+    AppView, Assets, GraphOnlyDriver, UiTheme, action_key_bindings,
+    startup::{StartupTimeline, packaged_defaults_dir, prepare_app},
+};
+use u_forge_core::AppConfig;
+
+fn main() -> Result<()> {
+    if env::args().nth(1).as_deref() == Some("--isolated") {
+        ensure!(
+            env::var_os("UFORGE_DRIVER_HOME").is_some()
+                && env::var_os("HOME") == env::var_os("UFORGE_DRIVER_HOME"),
+            "missing isolated driver home"
+        );
+        return drive();
+    }
+
+    // Re-exec before GPUI or Tokio starts threads. Don't mutate process-wide
+    // environment or inherit server URLs, XDG paths, display or Kit settings.
+    let home = tempfile::Builder::new()
+        .prefix("u-forge-profile-")
+        .tempdir_in("/tmp")?;
+    let artifacts = tempfile::Builder::new()
+        .prefix("u-forge-frames-")
+        .tempdir_in("/tmp")?
+        .keep();
+    eprintln!("UI driver artifacts: {}", artifacts.display());
+    let mut child = Command::new(env::current_exe()?);
+    child
+        .arg("--isolated")
+        .env_clear()
+        .env("HOME", home.path())
+        .env("UFORGE_DRIVER_HOME", home.path())
+        .env("XDG_RUNTIME_DIR", home.path())
+        .env("TMPDIR", home.path())
+        .current_dir(&artifacts);
+    if env::args().nth(1).as_deref() == Some("--smoke") {
+        smoke::run(child, &artifacts)?;
+    } else {
+        let status = child.status()?;
+        ensure!(status.success(), "UI driver exited with {status}");
+    }
+    home.close()?;
+    Ok(())
+}
+
+fn workspace() -> Result<(HeadlessAppContext, AnyWindowHandle)> {
+    let config = Arc::new(AppConfig::load_user(&packaged_defaults_dir()?)?);
+    let prepared = prepare_app(&config, &StartupTimeline::default())?;
+    let runtime = Arc::new(tokio::runtime::Runtime::new()?);
+    let mut cx = HeadlessAppContext::with_platform(
+        gpui::platform::current_platform(true).text_system(),
+        Arc::new(Assets),
+        || {
+            gpui::platform::current_headless_renderer()
+                .context("initializing the GPUI headless renderer")?
+                .context("no GPUI headless renderer on this platform")
+                .map(Some)
+        },
+    );
+    let opening = cx.update(|cx| {
+        cx.set_global(GraphOnlyDriver);
+        UiTheme::init(cx);
+        cx.bind_keys(action_key_bindings(cx));
+        gpui::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Default::default(),
+                    size: size(px(1200.), px(800.)),
+                })),
+                focus: false,
+                show: false,
+                ..Default::default()
+            },
+            cx,
+            move |_, cx| {
+                cx.new(|cx| {
+                    AppView::new(
+                        prepared.snapshot,
+                        prepared.graph,
+                        prepared.schema_manager,
+                        config.data.import_file.clone(),
+                        config.data.schema_dir.clone(),
+                        config,
+                        runtime,
+                        cx,
+                    )
+                })
+            },
+        )
+    });
+    cx.run_until_parked();
+    let (window, _) = cx
+        .foreground_executor()
+        .block_test(opening)
+        .context("opening headless workspace")?;
+    Ok((cx, window))
+}
+
+fn drive() -> Result<()> {
+    let (mut cx, window) = workspace()?;
+    let mut session = Session::new();
+    session.add_window(window);
+    let mut failed = false;
+    let mut out = io::stdout().lock();
+    for line in io::stdin().lock().lines() {
+        let line = line?;
+        let mut words = line.split_whitespace();
+        let command = words.next();
+        // Kit accepts absolute paths. Confine captures to the fresh working directory.
+        let reply = if command == Some("screenshot")
+            && !words.next().is_some_and(|file| {
+                file.ends_with(".png")
+                    && file
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
+                    && words.next().is_none()
+            }) {
+            json!({"ok":false,"error":"screenshot needs a simple .png filename"})
+        } else {
+            let Some(reply) = cx.update(|cx| session.execute(&line, cx)) else {
+                continue;
+            };
+            let reply: Value = serde_json::from_str(&reply)?;
+            if command == Some("resize") && reply["ok"] == true {
+                // TestWindow changes the render target but does not fire the
+                // platform resize callback. Refresh layout, not just the crop.
+                cx.update_window(window, |_, window, cx| window.bounds_changed(cx))?;
+            }
+            cx.run_until_parked();
+            reply
+        };
+        writeln!(out, "{reply}")?;
+        out.flush()?;
+        failed |= reply["ok"] != true;
+        if line.trim() == "quit" {
+            break;
+        }
+    }
+    ensure!(!failed, "one or more UI driver commands failed");
+    Ok(())
+}

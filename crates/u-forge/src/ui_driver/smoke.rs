@@ -1,0 +1,128 @@
+//! Exercise the same stdin, JSON replies, renderer and EOF teardown as an external client.
+use std::{
+    io::Write,
+    path::Path,
+    process::{Command, Stdio},
+};
+
+use anyhow::{Context, Result, ensure};
+use serde_json::Value;
+
+enum Check {
+    Success,
+    Gone,
+    Button(&'static str, Option<(&'static str, bool)>),
+    Resize(u32, u32),
+    Capture,
+}
+
+pub(super) fn run(mut command: Command, artifacts: &Path) -> Result<()> {
+    use Check::*;
+    let saved = || Button("Saved", Some(("disabled", true)));
+    let steps = [
+        ("frame 2", Success),
+        ("find id:world-setup-primary", Button("Next", None)),
+        ("find id:close within=dialog-close", Button("Close", None)),
+        ("screenshot setup.png", Capture),
+        ("click id:close within=dialog-close", Success),
+        ("frame 2", Success),
+        ("find id:world-setup-primary", Gone),
+        (
+            "find id:status-search",
+            Button("Search", Some(("checked", false))),
+        ),
+        ("click id:status-search", Success),
+        ("frame 2", Success),
+        (
+            "find id:status-search",
+            Button("Search", Some(("checked", true))),
+        ),
+        ("key ctrl-,", Success),
+        ("frame 3", Success),
+        ("find id:settings-save", saved()),
+        ("screenshot settings.png", Capture),
+        ("resize 800 700", Resize(800, 700)),
+        ("frame 3", Success),
+        ("find id:settings-save", saved()),
+        ("screenshot narrow.png", Capture),
+    ];
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()?;
+    let mut input = child.stdin.take().context("missing driver stdin")?;
+    let sent = steps
+        .iter()
+        .try_for_each(|(line, _)| writeln!(input, "{line}"));
+    drop(input);
+    let output = child.wait_with_output()?;
+    sent?;
+    let stdout = String::from_utf8(output.stdout)?;
+    let mut replies = stdout.lines();
+    let mut viewport = (1200, 800);
+    for (line, check) in steps {
+        let reply: Value = serde_json::from_str(
+            replies
+                .next()
+                .with_context(|| format!("no reply for {line} ({})", output.status))?,
+        )?;
+        ensure!(reply["ok"] == true, "{line}: {reply}");
+        match check {
+            Success => (),
+            Resize(width, height) => viewport = (width, height),
+            Gone => ensure!(reply["count"] == 0, "setup still open: {reply}"),
+            Capture => {
+                let file = line.trim_start_matches("screenshot ");
+                let bytes = std::fs::read(artifacts.join(file))?;
+                let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)?
+                    .into_rgba8();
+                ensure!(
+                    reply["path"] == file
+                        && reply["scale"] == 2.0
+                        && reply["width"] == image.width()
+                        && reply["height"] == image.height()
+                        && image.dimensions() == (viewport.0 * 2, viewport.1 * 2),
+                    "wrong capture size: {reply}"
+                );
+                ensure!(
+                    image.pixels().any(|p| p != image.get_pixel(0, 0)),
+                    "blank frame: {file}"
+                );
+                println!("{file}: {}×{}", image.width(), image.height());
+            }
+            Button(label, state) => {
+                let button = &reply["elements"][0];
+                ensure!(
+                    reply["count"] == 1 && button["role"] == "button" && button["visible"] == true,
+                    "{line}: {reply}"
+                );
+                ensure!(button["label"] == label, "expected {label}: {reply}");
+                if let Some((property, value)) = state {
+                    ensure!(
+                        button[property] == value,
+                        "expected {property}={value}: {reply}"
+                    );
+                }
+                let bounds = &button["bounds"];
+                for (axis, span, limit) in [("x", "width", viewport.0), ("y", "height", viewport.1)]
+                {
+                    let start = bounds[axis].as_f64().context("missing position")?;
+                    let size = bounds[span].as_f64().context("missing size")?;
+                    ensure!(
+                        start >= 0. && size > 0. && start + size <= f64::from(limit),
+                        "outside {viewport:?}: {button}"
+                    );
+                }
+            }
+        }
+    }
+    ensure!(replies.next().is_none(), "unexpected extra stdout");
+    ensure!(
+        output.status.success(),
+        "UI driver exited with {}",
+        output.status
+    );
+    println!("Passed: setup closed, Search toggled, Saved disabled at both sizes");
+    Ok(())
+}

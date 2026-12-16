@@ -993,6 +993,14 @@ impl AppView {
     }
 
     pub(crate) fn do_init_lemonade(&mut self, cx: &mut Context<Self>) {
+        // Also guard manual reconnects, not just the initial discovery.
+        #[cfg(feature = "ui-driver")]
+        if cx.has_global::<crate::GraphOnlyDriver>() {
+            if !self.state.schema_loaded {
+                self.open_world_setup(cx);
+            }
+            return;
+        }
         if self.profile_pending {
             return;
         }

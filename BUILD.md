@@ -57,6 +57,10 @@ tests probe an existing loopback server.
 
 ## Verification
 
+For a focused [headless desktop check](docs/ui-driver.md), run
+`make test-ui-driver`. It checks controls and captures PNGs without a display
+server or inference runtime. Use `make ui-driver` for stdin commands.
+
 For a substantial change, run the canonical local checks:
 
 ```bash
