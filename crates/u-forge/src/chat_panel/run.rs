@@ -325,9 +325,6 @@ impl ChatPanel {
         } else if let Some(text) = terminal.assistant_text() {
             let message = self.ensure_assistant_message(cx);
             message.update(cx, |message, cx| match terminal {
-                ChatRunTerminal::AgentFailure(_)
-                | ChatRunTerminal::ProviderFailure(_)
-                | ChatRunTerminal::RuntimeFailure(_) => message.append_error(&text, cx),
                 ChatRunTerminal::Cancelled | ChatRunTerminal::Superseded
                     if message.text().is_empty() =>
                 {

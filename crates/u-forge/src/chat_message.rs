@@ -61,7 +61,8 @@ impl ChatMessageView {
         } else {
             Hsla::from(rgba(0xcdd6f4ff))
         };
-        let body = cx.new(|cx| MessageBody::new(&text, body_color, cx));
+        let body = (role != ChatMessageRole::ToolCall)
+            .then(|| cx.new(|cx| MessageBody::new(&text, body_color, cx)));
         Self {
             role,
             mutation_run: None,
@@ -70,7 +71,7 @@ impl ChatMessageView {
             tool_result: None,
             tool_internal_id: None,
             collapsed: is_thinking,
-            body: Some(body),
+            body,
         }
     }
 
@@ -99,32 +100,15 @@ impl ChatMessageView {
             StoredRole::Thinking => ChatMessageRole::Thinking,
             StoredRole::ToolCall => ChatMessageRole::ToolCall,
         };
-        let (tool_args, tool_result, tool_internal_id, collapsed) = if let Some(tc) = msg.tool_call
-        {
-            (Some(tc.args), tc.result, Some(tc.internal_id), tc.collapsed)
-        } else {
-            (None, None, None, role == ChatMessageRole::Thinking)
-        };
-        let body = if role != ChatMessageRole::ToolCall {
-            let body_color = if role == ChatMessageRole::Thinking {
-                Hsla::from(rgba(0x6c7086ff))
-            } else {
-                Hsla::from(rgba(0xcdd6f4ff))
-            };
-            Some(cx.new(|cx| MessageBody::new(&msg.text, body_color, cx)))
-        } else {
-            None
-        };
-        Self {
-            role,
-            mutation_run: msg.mutation_run,
-            text: SharedString::new(msg.text),
-            tool_args,
-            tool_result,
-            tool_internal_id,
-            collapsed,
-            body,
+        let mut row = Self::new_text(role, msg.text, cx);
+        if let Some(tc) = msg.tool_call {
+            row.tool_internal_id = Some(tc.internal_id);
+            row.tool_args = Some(tc.args);
+            row.tool_result = tc.result;
+            row.collapsed = tc.collapsed;
         }
+        row.mutation_run = msg.mutation_run;
+        row
     }
 
     pub(crate) fn to_stored(&self) -> StoredChatMessage {
@@ -211,19 +195,6 @@ impl ChatMessageView {
 
     pub(crate) fn set_tool_result(&mut self, result: String, cx: &mut Context<Self>) {
         self.tool_result = Some(result);
-        cx.notify();
-    }
-
-    pub(crate) fn append_error(&mut self, msg: &str, cx: &mut Context<Self>) {
-        let mut buf = String::with_capacity(self.text.len() + msg.len());
-        buf.push_str(&self.text);
-        buf.push_str(msg);
-        self.text = SharedString::new(buf.clone());
-        if let Some(ref body) = self.body {
-            body.update(cx, |tf, cx| {
-                tf.replace_content_preserving_selection(&buf, cx);
-            });
-        }
         cx.notify();
     }
 
