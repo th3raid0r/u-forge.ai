@@ -102,7 +102,7 @@ impl Author {
     }
 }
 
-#[tool_handler]
+#[tool_handler(name = "u-forge-author-mcp")]
 impl ServerHandler for Author {}
 
 #[tokio::main(flavor = "current_thread")]
