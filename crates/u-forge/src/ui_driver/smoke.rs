@@ -16,7 +16,7 @@ enum Check {
     Capture,
 }
 
-pub(super) fn run(mut command: Command, artifacts: &Path) -> Result<()> {
+pub(super) fn run(command: Command, artifacts: &Path) -> Result<()> {
     use Check::*;
     let saved = || Button("Saved", Some(("disabled", true)));
     let steps = [
@@ -46,6 +46,38 @@ pub(super) fn run(mut command: Command, artifacts: &Path) -> Result<()> {
         ("find id:settings-save", saved()),
         ("screenshot narrow.png", Capture),
     ];
+    execute(command, artifacts, steps)?;
+    println!("Passed: setup closed, Search toggled, Saved disabled at both sizes");
+    Ok(())
+}
+
+pub(super) fn saved_chat(command: Command, artifacts: &Path) -> Result<()> {
+    use Check::*;
+    let steps = [
+        ("frame 2", Success),
+        ("click id:close within=dialog-close", Success),
+        ("resize 1440 1100", Resize(1440, 1100)),
+        ("frame 2", Success),
+        ("click id:status-assistant", Success),
+        ("frame 3", Success),
+        ("find id:world-setup-primary", Gone),
+        (
+            "find id:history-selector-btn",
+            Button("Conversation history: Moonrise", None),
+        ),
+        ("screenshot encounter-narrow.png", Capture),
+    ];
+    execute(command, artifacts, steps)?;
+    println!("Passed: reopened Moonrise in the Assistant dock");
+    Ok(())
+}
+
+fn execute<const N: usize>(
+    mut command: Command,
+    artifacts: &Path,
+    steps: [(&str, Check); N],
+) -> Result<()> {
+    use Check::*;
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -123,6 +155,5 @@ pub(super) fn run(mut command: Command, artifacts: &Path) -> Result<()> {
         "UI driver exited with {}",
         output.status
     );
-    println!("Passed: setup closed, Search toggled, Saved disabled at both sizes");
     Ok(())
 }

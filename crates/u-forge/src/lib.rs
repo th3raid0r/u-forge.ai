@@ -30,6 +30,10 @@ mod startup_tests;
 pub struct GraphOnlyDriver;
 
 #[cfg(feature = "ui-driver")]
+#[path = "ui_driver/fixture.rs"]
+mod driver_fixture;
+
+#[cfg(feature = "ui-driver")]
 impl gpui::Global for GraphOnlyDriver {}
 
 pub use actions::*;
