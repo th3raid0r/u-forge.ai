@@ -15,9 +15,10 @@ a temporary profile and can access local files, so use made-up data only.
 | --- | --- | --- |
 | Does Saved fit? | `make test-ui-driver` | The disabled button is fully visible in both `settings.png` and `narrow.png`. |
 | Does a saved reply wrap when I resize Assistant? | `make test-ui-saved-chat` | In `encounter-narrow.png` the owl paragraph wraps. In `encounter-wide.png` it uses fewer lines. Neither view cuts off text. |
-| Does new text move my selection or scroll position? | `make test-ui-streaming-chat` | Compare the `selection` and `reader` before/after pairs. The highlight and lines stay put. Check the test result too: a screenshot alone can’t prove text arrived offscreen. |
+| Does new text move my selection or scroll position? | `make test-ui-streaming-chat` | Compare the `selection` and `reader` before/after pairs. The highlight and lines stay put. Use the driver assertions to confirm that new text arrived offscreen. |
 
 Open the images in the folder printed after `UI driver artifacts:`.
+Use what you see to decide whether the layout passes at each tested size.
 The images are twice the window size, so 800 × 700 appears as 1600 × 1400.
 
 ## “Does clicking Search turn it on?”
@@ -27,6 +28,9 @@ setup, find `id:status-search`, click it once, then find it again. Allow two
 frames to redraw after each click. Expect `checked` to change from `false`
 to `true`. If nothing matches, use `find role:button` to see what’s on screen.
 
-Report the shortest steps, expected and actual behavior, and screenshot paths.
-Keep screenshots out of Git and delete them after review. Flag checks that
-need a real desktop, such as keyboard focus or display scaling.
+Report the verdict, tested size, steps and observed behavior. For example,
+“At 800 × 700, Saved is fully visible and disabled.” For questions about
+native keyboard focus or compositor scaling, check those on a real desktop.
+
+Keep artifacts outside Git. Retain screenshots requested for review and
+share their paths. Clean up temporary captures once review is complete.
