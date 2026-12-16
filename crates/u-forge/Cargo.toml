@@ -4,6 +4,7 @@ version = "0.1.1"
 edition = "2024"
 publish = false
 build = "build.rs"
+default-run = "u-forge"
 
 [lib]
 name = "u_forge"
@@ -12,6 +13,11 @@ path = "src/lib.rs"
 [[bin]]
 name = "u-forge"
 path = "src/main.rs"
+
+[[bin]]
+name = "ui-driver"
+path = "src/ui_driver/main.rs"
+required-features = ["ui-driver"]
 
 [features]
 ui-driver = ["gpui/driver", "dep:image"]

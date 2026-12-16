@@ -105,6 +105,14 @@ help:
 	@printf '%s\n' '  make test-owned-rig-search     Run the private cached CPU Rig proof (see BUILD.md)'
 	@printf '%s\n' '  make test-isolated-retirement    Test exact retirement and snapshot lifetime offline'
 
+UI_DRIVER := --locked -p u-forge --features ui-driver --bin ui-driver
+.PHONY: ui-driver lint-ui-driver
+ui-driver:
+	@$(CI_OFFLINE_ENV) $(CARGO) run -q $(UI_DRIVER)
+
+lint-ui-driver:
+	$(call run_silent,UI driver lint,$(CI_OFFLINE_ENV) $(CARGO) clippy $(UI_DRIVER) --no-deps -- -D warnings)
+
 build:
 	$(call run_silent,workspace build,$(CARGO) build --workspace)
 
