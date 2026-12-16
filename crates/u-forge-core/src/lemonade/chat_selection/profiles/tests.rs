@@ -589,6 +589,37 @@ fn gemma_catalog() -> LemonadeServerCatalog {
 }
 
 #[test]
+fn picker_groups_checked_flm_files_then_sorts_by_any_downloaded_candidate() {
+    let mut catalog = gemma_catalog();
+    let chat = Capability::TextGeneration;
+    let exact = catalog.logical_model(chat, OLD).unwrap().id;
+    let base = catalog.logical_id_for(chat, LOOM).unwrap();
+    catalog.models[0].downloaded = false;
+    let mut gguf = model("Gemma-4-E4B-it-GGUF", "llamacpp");
+    gguf.downloaded = false;
+    gguf.checkpoint = "unsloth/gemma-4-E4B-it-GGUF:Q4_K_M".into();
+    let mut cold = model("A", "llamacpp");
+    cold.downloaded = false;
+    catalog.models.extend([gguf, cold, model("B", "llamacpp")]);
+    for enabled in [vec![exact.clone()], vec![base.clone(), exact.clone()]] {
+        let rows = catalog.picker_models(chat, &enabled);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].id, base);
+        assert_eq!(rows[0].candidates.len(), 3);
+        assert_eq!(rows[1].display_name, "B");
+        assert_eq!(rows[2].display_name, "A");
+    }
+    // Only the FLM artifact is downloaded. Its entire group ranks above A.
+    let rows = catalog.picker_models(chat, &[]);
+    assert_eq!(rows[0].id, base);
+    assert_eq!(rows[2].display_name, "A");
+    let a = catalog.logical_id_for(chat, "A").unwrap();
+    let rows = catalog.picker_models(chat, &[a.clone(), exact]);
+    assert_eq!(rows[0].id, a);
+    assert_eq!(rows[1].id, base);
+}
+
+#[test]
 fn portable_gemma_switches_engines_but_old_flm_choices_stay_exact() {
     let mut catalog = gemma_catalog();
     let chat = Capability::TextGeneration;

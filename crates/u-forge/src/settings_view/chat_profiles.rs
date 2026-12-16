@@ -2,7 +2,6 @@
 
 use super::*;
 mod inventory;
-mod lineup;
 use crate::setup_panel::SetupChatTarget;
 use u_forge_core::config::BackendProfiles;
 use u_forge_core::{
@@ -20,45 +19,42 @@ pub(crate) struct RefreshChatProfiles;
 impl EventEmitter<RefreshChatProfiles> for SettingsView {}
 
 pub(super) struct Chooser {
+    pub(super) backend_menu: Option<crate::ui::popup::Popup>,
     saved: ChatConfig,
-    pub(super) exact_controls: bool,
+    pub(super) advanced_details: bool,
     session_mode: Option<ManualRoutingPreference>,
 
     session_name: Option<String>,
     session_route: Option<String>,
     session_details: Option<String>,
-    restart_pending: bool,
     live_pending: bool,
     pub(super) catalog: Option<LemonadeServerCatalog>,
     profiles: ChatProfiles,
-    lineup_input: gpui::Entity<TextFieldView>,
+    menu_profiles: ChatProfiles,
     refreshing: bool,
     baseline: BackendProfiles,
-    rows: Vec<inventory::Row>,
+    restored: Vec<ManualRoutingPreference>,
     inventories: [inventory::Inventory; 4],
-    applied: Vec<(ManualRoutingPreference, inventory::Row)>,
     remote_applied: Vec<(ManualRoutingPreference, RemoteRoute)>,
 }
 
 impl Chooser {
     pub(super) fn new(config: &AppConfig, cx: &mut Context<SettingsView>) -> Self {
         Self {
+            backend_menu: None,
             saved: config.chat.clone(),
-            exact_controls: false,
+            advanced_details: false,
             session_mode: config.chat.routing_preference,
 
             session_name: None,
             session_route: None,
             session_details: None,
-            restart_pending: false,
             live_pending: false,
             catalog: None,
             profiles: ChatProfiles::default(),
-            lineup_input: cx.new(|cx| TextFieldView::new(false, "Exact local chat model ID", cx)),
+            menu_profiles: ChatProfiles::default(),
             refreshing: false,
-            applied: Vec::new(),
             remote_applied: vec![],
-            rows: Vec::new(),
             inventories: [
                 SetupRole::Chat,
                 SetupRole::StandardEmbedding,
@@ -67,13 +63,14 @@ impl Chooser {
             ]
             .map(|role| inventory::Inventory::new(role, cx)),
             baseline: config.backend_profiles(),
+            restored: Vec::new(),
         }
     }
 
     pub(super) fn mark_saved(&mut self, config: &AppConfig) {
         self.saved = config.chat.clone();
         self.baseline = config.backend_profiles();
-        self.applied.clear();
+        self.restored.clear();
         self.remote_applied.clear();
     }
 
@@ -114,7 +111,6 @@ impl SettingsView {
         &mut self,
         panel: &gpui::Entity<crate::chat_panel::ChatPanel>,
         launch: &ChatConfig,
-        pending: bool,
         cx: &mut Context<Self>,
     ) {
         self.chooser.session_mode = launch.routing_preference;
@@ -122,7 +118,6 @@ impl SettingsView {
         self.chooser.session_name = panel.read(cx).selected_chat_name();
         self.chooser.session_route = panel.read(cx).selected_chat_route();
         self.chooser.session_details = panel.read(cx).selected_chat_details();
-        self.chooser.restart_pending = pending;
         self._subscriptions
             .push(cx.observe(panel, |view, panel, cx| {
                 let name = panel.read(cx).selected_chat_name();
@@ -148,11 +143,6 @@ impl SettingsView {
     ) {
         self.chooser.session_mode = effective.routing_preference;
         self.chooser.live_pending = pending;
-        cx.notify();
-    }
-
-    pub(crate) fn set_restart_pending(&mut self, pending: bool, cx: &mut Context<Self>) {
-        self.chooser.restart_pending = pending;
         cx.notify();
     }
 
@@ -191,8 +181,8 @@ impl SettingsView {
         if !self.chooser.refreshing {
             self.status = None;
             self.chooser.refreshing = true;
-            self.chooser.catalog = None;
-            self.rebuild_chat_choices();
+            // Keep the last inventory painted while the read is in flight.
+            // Preview and Save still require a completed, fresh observation.
             cx.emit(RefreshChatProfiles);
             cx.notify();
         }
@@ -264,35 +254,55 @@ impl SettingsView {
         let saved = &self.chooser.baseline.logical;
         let proposed = &pair.logical;
         let changed = [
-            (TextGeneration, &proposed.chat, &saved.chat),
             (Embedding, &proposed.standard, &saved.standard),
             (Embedding, &proposed.high_quality, &saved.high_quality),
             (Reranking, &proposed.reranking, &saved.reranking),
         ];
-        let mut additions = changed
+        let mut additions: Vec<_> = changed
             .into_iter()
             .filter(|(_, id, prior)| id != prior)
-            .filter_map(|(cap, id, _)| id.as_ref().map(|id| (cap, id)))
-            .chain(
-                proposed
-                    .lineup
-                    .iter()
-                    .filter(|id| !saved.lineup.contains(id))
+            .filter_map(|(cap, id, _)| id.clone().map(|id| (cap, id)))
+            .collect();
+        let mut overrides = Vec::new();
+        for mode in [Performance, PowerSaver] {
+            let old = self.chooser.baseline.picker(mode);
+            let new = pair.picker(mode);
+            // A factory tier may not be advertised on this machine. Restoring
+            // it doesn't assert availability; ordinary additions still recheck.
+            let factory = if self.chooser.restored.contains(&mode) {
+                u_forge_core::config::ChatPicker::factory(mode)
+            } else {
+                Default::default()
+            };
+            if new.chat != old.chat
+                && let Some(id) = new.chat
+            {
+                additions.push((TextGeneration, id));
+            }
+            additions.extend(
+                new.lineup
+                    .into_iter()
+                    .filter(|id| !old.lineup.contains(id) && !factory.lineup.contains(id))
                     .map(|id| (TextGeneration, id)),
-            )
-            .peekable();
-        let new_choice = additions.peek().is_some();
+            );
+            for (id, backend) in new.backends {
+                if old.backends.get(&id) != Some(&backend)
+                    && factory.backends.get(&id) != Some(&backend)
+                {
+                    overrides.push((mode, id, backend));
+                }
+            }
+        }
+        let new_choice = !additions.is_empty() || !overrides.is_empty();
         // Auto and previously saved overrides can be edited offline. If an
         // online preview went stale during a switch, request a fresh preview.
         let preview = switch && (self.chooser.catalog.is_some() || self.chooser.refreshing);
-        if new_choice
-            || preview
-            || !self.chooser.applied.is_empty()
-            || !self.chooser.remote_applied.is_empty()
-        {
+        if new_choice || preview || !self.chooser.remote_applied.is_empty() {
             let catalog = catalog.ok_or(stale)?;
             if self.chooser.refreshing
-                || additions.any(|(cap, id)| catalog.logical_model(cap, id.as_str()).is_none())
+                || additions
+                    .into_iter()
+                    .any(|(cap, id)| catalog.logical_model(cap, id.as_str()).is_none())
                 || catalog.topology().inventory_status() == InventoryStatus::Stale
                 || !self
                     .chooser
@@ -301,6 +311,14 @@ impl SettingsView {
                     .is_some_and(|c| c.base_url == catalog.base_url)
             {
                 return Err(stale);
+            }
+            for (mode, id, backend) in overrides {
+                let mut projected = pair.clone();
+                projected.active = mode;
+                let routes = ChatProfiles::provisionable(catalog, &projected.project(&self.draft));
+                if !Self::backend_options(&routes, mode, &id).contains(&backend) {
+                    return Err(stale);
+                }
             }
             if self
                 .chooser
@@ -326,40 +344,25 @@ impl SettingsView {
             {
                 return Err(stale);
             }
-            for mode in [Performance, PowerSaver] {
-                let mut changed = self
-                    .chooser
-                    .applied
-                    .iter()
-                    .filter(|(m, _)| *m == mode)
-                    .peekable();
-                if changed.peek().is_none() {
-                    continue;
-                }
-                let mut projected = pair.clone();
-                projected.active = mode;
-                let config = projected.project(current);
-                let profiles = ChatProfiles::from_catalog(catalog, &config);
-                let rows = inventory::rows(catalog, &config, &profiles);
-                if changed.any(|(_, old)| !rows.iter().any(|row| old.matches(row))) {
-                    return Err(stale);
-                }
-            }
         }
         Ok(())
     }
 
     pub(super) fn rebuild_chat_choices(&mut self) {
         let chooser = &mut self.chooser;
+        // Menu contents are a display projection, not permission to Save.
+        // Preserve them across idle expiry while the interaction rechecks.
+        if let Some(catalog) = &chooser.catalog {
+            if !catalog.topology_observation.is_stale() {
+                chooser.menu_profiles = ChatProfiles::provisionable(catalog, &self.draft);
+            }
+        } else {
+            chooser.menu_profiles = ChatProfiles::default();
+        }
         chooser.profiles = chooser
             .catalog
             .as_ref()
             .map(|c| ChatProfiles::from_catalog(c, &self.draft))
-            .unwrap_or_default();
-        chooser.rows = chooser
-            .catalog
-            .as_ref()
-            .map(|c| inventory::rows(c, &self.draft, &chooser.profiles))
             .unwrap_or_default();
     }
 
@@ -387,7 +390,8 @@ impl SettingsView {
 
     fn chat_choices(&self) -> Option<&ChatProfiles> {
         let catalog = self.chooser.catalog.as_ref()?;
-        (catalog.topology().inventory_status() == InventoryStatus::Reported
+        (!self.chooser.refreshing
+            && catalog.topology().inventory_status() == InventoryStatus::Reported
             && catalog.diagnostics.system_info.is_none()
             && !catalog.backends.is_empty())
         .then_some(&self.chooser.profiles)
@@ -469,11 +473,10 @@ impl SettingsView {
                     .as_deref()
                     .unwrap_or("No chat selected"),
                 self.chooser.saved.mode().label(),
-                match (self.chooser.live_pending, self.chooser.restart_pending) {
-                    (true, true) => " (pending; restart required)",
-                    (true, false) => " (pending)",
-                    (false, true) => " (restart pending)",
-                    _ => "",
+                if self.chooser.live_pending {
+                    " (pending)"
+                } else {
+                    ""
                 }
             ))
             .child(
@@ -517,20 +520,17 @@ impl SettingsView {
                     ),
             );
         section = section.child(
-            div().debug_selector(|| "exact-controls".into()).child(
-                gpui::component::switch::Switch::new("exact-controls")
-                    .label("Advanced: execution details and overrides")
-                    .checked(self.chooser.exact_controls)
+            div().debug_selector(|| "advanced-details".into()).child(
+                gpui::component::switch::Switch::new("advanced-details")
+                    .label("Advanced: execution details and engines")
+                    .checked(self.chooser.advanced_details)
                     .on_change(cx.listener(|view, checked: &bool, _, cx| {
-                        view.chooser.exact_controls = *checked;
-                        for inventory in &view.chooser.inventories {
-                            inventory.reset_scroll();
-                        }
+                        view.chooser.advanced_details = *checked;
                         cx.notify();
                     })),
             ),
         );
-        if self.chooser.exact_controls
+        if self.chooser.advanced_details
             && let Some(route) = &self.chooser.session_route
             && let Some(engine) = &self.chooser.session_details
         {
@@ -540,11 +540,7 @@ impl SettingsView {
                     .child(format!("Session route: {route} · {engine}")),
             );
         }
-        section = section.child(if self.chooser.exact_controls {
-            self.lineup_controls(cx).into_any_element()
-        } else {
-            self.portable_lineup(cx)
-        });
+        section = section.child(self.portable_lineup(cx));
         if !chat.local_models_only {
             section = section.child(div().text_color(theme.colors.warning).child(
                 "Remote chat via Lemonade (cloud or another Lemonade): messages and tool results may leave this server. Auto stays local.",
@@ -578,7 +574,7 @@ impl SettingsView {
                 .flex_wrap()
                 .gap_2()
                 .child(format!("Preview: {model} · {}", selection.reason));
-            if self.chooser.exact_controls
+            if self.chooser.advanced_details
                 && let Some(p) = selection.profile
             {
                 preview = preview.child(div().debug_selector(|| "preview-execution".into()).child(
@@ -610,7 +606,7 @@ impl SettingsView {
                     "Only same-model fallback is allowed for a pinned model."
                 };
                 section = section.child(format!("Some routes exceed estimated memory. {action}"));
-                if self.chooser.exact_controls {
+                if self.chooser.advanced_details {
                     section = section.children(profiles.insufficient_capacity().iter().map(
                         |(id, class)| {
                             format!(

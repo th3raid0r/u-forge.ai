@@ -99,7 +99,15 @@ fn saved_lineup_switches_one_provider_and_reopens(cx: &mut TestAppContext) {
         assert_eq!(rows[4].0, "Manage models…");
         click_control(cx, GEMMA);
         cx.run_until_parked();
-        expected.logical.chat = Some(expected.logical.lineup[0].clone());
+        let original = expected.logical.chat.clone();
+        expected.picker_mut(expected.active).chat =
+            Some(expected.picker(expected.active).lineup[0].clone());
+        assert_eq!(
+            expected
+                .picker(u_forge_core::routing_policy::ManualRoutingPreference::PowerSaver)
+                .chat,
+            original
+        );
         assert_eq!(AppConfig::load(&path).unwrap().backend_profiles(), expected);
         let (panel, rt) =
             app.read_with(cx, |a, _| (a.chat_panel.clone(), a.state.tokio_rt.clone()));
@@ -129,7 +137,7 @@ fn saved_lineup_switches_one_provider_and_reopens(cx: &mut TestAppContext) {
     open_menu(cx);
     cx.simulate_keystrokes("down enter");
     cx.run_until_parked();
-    expected.logical.chat = None;
+    expected.picker_mut(expected.active).chat = None;
     assert_eq!(AppConfig::load(&path).unwrap().backend_profiles(), expected);
     assert!(server.pulls().is_empty());
 }

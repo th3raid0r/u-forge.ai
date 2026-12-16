@@ -343,7 +343,7 @@ impl ModelSelector<'_> {
         backend: &str,
         target: EmbeddingTarget,
     ) -> bool {
-        let hq = self.config.high_quality_embedding_models.contains(&row.id);
+        let hq = self.config.is_high_quality_embedding(&row.id);
         if hq != (target == EmbeddingTarget::HighQuality) {
             return false;
         }
@@ -414,7 +414,7 @@ impl ModelSelector<'_> {
         let models = if exact.is_some() {
             vec![self.exact_model(config, Some(target), tier)?]
         } else {
-            self.embedding_candidates()
+            self.embedding_candidates(logical.is_some())
                 .filter(|m| m.quality_tier == tier)
                 .collect()
         };

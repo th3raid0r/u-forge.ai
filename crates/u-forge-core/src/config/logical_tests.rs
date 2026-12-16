@@ -64,7 +64,7 @@ fn promotion_requires_evidence_and_separate_release_of_device_and_other_mode() {
         .promote_legacy_model(Performance, Chat(Gpu), &gufo)
         .unwrap();
     assert_eq!(
-        draft.logical.chat.as_ref().unwrap().as_str(),
+        draft.picker(Performance).chat.as_ref().unwrap().as_str(),
         "Qwen4-35B-A3B"
     );
     assert_eq!(draft.performance.chat.preferred_device, ChatDevice::Gpu);
@@ -78,12 +78,17 @@ fn promotion_requires_evidence_and_separate_release_of_device_and_other_mode() {
         Some("offline-cpu")
     );
     draft.performance.chat.release_device().unwrap();
-    assert_eq!(draft.power_saver, pair.power_saver);
-    assert!(
-        draft
-            .promote_legacy_model(PowerSaver, Chat(Gpu), &gufo)
-            .is_err()
+    assert_eq!(draft.power_saver.chat, pair.power_saver.chat);
+    assert_eq!(draft.picker(PowerSaver), pair.picker(PowerSaver));
+    let mut independent = draft.clone();
+    independent
+        .promote_legacy_model(PowerSaver, Chat(Gpu), &gufo)
+        .unwrap();
+    assert_ne!(
+        independent.picker(PowerSaver).chat,
+        independent.picker(Performance).chat
     );
+    assert_eq!(independent.performance, draft.performance);
     assert_eq!(
         draft.power_saver.chat.legacy_auto_pin(),
         Some("my-local-chat")
@@ -92,6 +97,7 @@ fn promotion_requires_evidence_and_separate_release_of_device_and_other_mode() {
     assert_eq!(baseline.backend_profiles(), pair); // Discard by dropping the draft.
     draft.power_saver.release_legacy_model(Chat(Gpu));
     assert_eq!(draft.power_saver.chat.gpu.temperature, Some(0.25));
+    draft.active = Performance;
     baseline.persist_backend_profiles(&draft).unwrap();
     let moved = AppConfig::load(&path).unwrap();
     let id = moved.chat.logical_model.as_ref().unwrap();
@@ -140,7 +146,7 @@ fn conversion_preserves_remote_consent_and_disabled_lanes() {
         assert!(pair.performance.legacy_model(slot).is_none());
     }
     assert_eq!(
-        pair.logical.chat.as_ref().unwrap().as_str(),
+        pair.picker(Performance).chat.as_ref().unwrap().as_str(),
         "gemma-4-E4B-it"
     );
     assert_eq!(
@@ -162,14 +168,15 @@ fn conversion_preserves_remote_consent_and_disabled_lanes() {
     assert!(!pair.performance.chat.local_models_only);
     assert_eq!(pair.performance.embedding, old.performance.embedding);
     assert!(!pair.performance.chat.rerank);
-    assert_eq!(pair.power_saver, old.power_saver);
+    assert_eq!(pair.power_saver.chat, old.power_saver.chat);
+    assert_eq!(pair.picker(PowerSaver), old.picker(PowerSaver));
     for mode in [Performance, PowerSaver] {
         pair.active = mode;
         for runtime in [GpuRuntimePreference::Vendor, GpuRuntimePreference::Vulkan] {
             pair.get_mut(mode).models.default_gpu_runtime = runtime;
             let projected = pair.project(&AppConfig::default());
             assert_eq!(projected.backend_profiles(), pair);
-            assert_eq!(projected.chat.logical_model, pair.logical.chat);
+            assert_eq!(projected.chat.logical_model, pair.picker(mode).chat);
             assert_eq!(projected.chat.local_models_only, mode == PowerSaver);
             assert_eq!(projected.chat.remote_chat.is_some(), mode == Performance);
         }
@@ -200,7 +207,7 @@ fn missing_lineup_blocks_partial_conversion_and_aliases_keep_first_position() {
         .extend(catalog(&[("missing", "llamacpp", "chat")]).models);
     pair.promote_legacy_lineup(Performance, &snapshot).unwrap();
     assert_eq!(
-        pair.logical
+        pair.picker(Performance)
             .lineup
             .iter()
             .map(LogicalModelId::as_str)
@@ -208,8 +215,11 @@ fn missing_lineup_blocks_partial_conversion_and_aliases_keep_first_position() {
         ["Qwen4-35B-A3B", "registration:missing", "gemma-4-E4B-it"]
     );
     assert!(pair.performance.models.chat_lineup.ids().is_empty());
-    assert!(pair.promote_legacy_lineup(PowerSaver, &snapshot).is_err());
-    assert_eq!(pair.power_saver, old.power_saver);
+    assert_eq!(pair.power_saver.models, old.power_saver.models);
+    let performance = pair.performance.clone();
+    pair.promote_legacy_lineup(PowerSaver, &snapshot).unwrap();
+    assert_eq!(pair.performance, performance);
+    assert_eq!(pair.picker(PowerSaver).lineup[0].as_str(), "gemma-4-E4B-it");
     let projected = pair.project(&AppConfig::default());
     assert!(projected.chat.unpinned_auto());
     assert_eq!(

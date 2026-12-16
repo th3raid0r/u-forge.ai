@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use super::ChatPhase;
 use crate::{
     AppConfig, ChatConfig, ChatDevice,
-    config::{AutoChat, BackendChat},
+    config::{AutoChat, BackendChat, ChatBackend},
     lemonade::{
         BackendState, Capability, LemonadeServerCatalog, ModelSelector, SelectedModel,
         catalog::LogicalModelId,
@@ -80,12 +80,14 @@ pub struct ChatSelection<'a> {
 struct Intent<'a> {
     model: Option<&'a LogicalModelId>,
     lineup: &'a [LogicalModelId],
+    backends: Option<&'a BTreeMap<LogicalModelId, ChatBackend>>,
     require_tools: bool,
 }
 
 #[derive(Default)]
 pub struct ChatProfiles {
     logical_constraint: bool,
+    profile_lineup: bool,
     insufficient: Vec<(String, RouteClass)>,
     auto_chat: AutoChat,
     choices: Vec<ChatProfile>,
@@ -153,14 +155,26 @@ impl FlmFailure {
     }
 }
 
+fn ordered(profiles: &[ChatProfile], lineup: &[LogicalModelId]) -> Vec<ChatProfile> {
+    lineup
+        .iter()
+        .flat_map(|id| profiles.iter().filter(move |p| p.matches_choice(id)))
+        .cloned()
+        .collect()
+}
+
 impl ChatProfiles {
     pub fn from_catalog(catalog: &LemonadeServerCatalog, config: &AppConfig) -> Self {
-        Self::for_logical(
+        let picker = config.chat_picker();
+        Self::build(
             catalog,
             config,
-            config.chat.logical_model.as_ref(),
-            &config.logical_lineup,
-            false,
+            Intent {
+                model: picker.chat.as_ref(),
+                lineup: &picker.lineup,
+                backends: Some(&picker.backends),
+                require_tools: false,
+            },
         )
     }
 
@@ -174,11 +188,19 @@ impl ChatProfiles {
         lineup: &[LogicalModelId],
         require_tools: bool,
     ) -> Self {
-        let intent = Intent {
-            model,
-            lineup,
-            require_tools,
-        };
+        Self::build(
+            catalog,
+            config,
+            Intent {
+                model,
+                lineup,
+                require_tools,
+                backends: None,
+            },
+        )
+    }
+
+    fn build(catalog: &LemonadeServerCatalog, config: &AppConfig, intent: Intent<'_>) -> Self {
         // A refresh can be the first successful system-info observation.
         // Match startup's one-time GPU policy for both preview and Save
         // without initializing the draft or persisting anything here.
@@ -206,12 +228,7 @@ impl ChatProfiles {
             .then(|| FlmFailure::from_catalog(catalog, &flm_downloads));
         let mut result = Self {
             lineup: if !intent.lineup.is_empty() {
-                intent
-                    .lineup
-                    .iter()
-                    .flat_map(|id| profiles.iter().filter(move |p| p.matches_choice(id)))
-                    .cloned()
-                    .collect()
+                ordered(&profiles, intent.lineup)
             } else {
                 config
                     .models
@@ -224,7 +241,8 @@ impl ChatProfiles {
             },
             insufficient: ready.insufficient,
             choices: profiles,
-            logical_constraint: model.is_some(),
+            logical_constraint: intent.model.is_some(),
+            profile_lineup: intent.backends.is_some() && !intent.lineup.is_empty(),
             auto_chat: config.workload.auto_chat,
             configured: None,
             managed: topology.ownership() == Some(crate::lemonade::LemonadeOwnership::Embedded),
@@ -286,14 +304,23 @@ impl ChatProfiles {
         }
 
         let mut candidates = Self::inventory(catalog, config, scope, ChatPhase::Setup);
+        candidates.profile_lineup = self.profile_lineup;
         candidates.lineup.clone_from(&self.lineup);
+        // With no runnable rows, use the same order for the one managed
+        // recommendation. Never let an installable sibling borrow ready rank.
+        if self.profile_lineup
+            && chat.unpinned_auto()
+            && self.resolve(chat.mode(), chat).profile.is_none()
+        {
+            candidates.lineup = ordered(&candidates.choices, scope.lineup);
+        }
         if let Some(pin) = intent.legacy_auto_pin() {
             candidates.choices.retain(|p| p.model == pin);
         }
         candidates.resolve(chat.mode(), chat).profile.cloned()
     }
 
-    pub(crate) fn provisionable(catalog: &LemonadeServerCatalog, config: &AppConfig) -> Self {
+    pub fn provisionable(catalog: &LemonadeServerCatalog, config: &AppConfig) -> Self {
         Self::inventory(catalog, config, Intent::default(), ChatPhase::Setup)
     }
 
@@ -322,6 +349,17 @@ impl ChatProfiles {
             if intent.model.is_some_and(|wanted| !matches_choice(wanted)) {
                 continue;
             }
+            // Exact legacy slots retain their own device constraints. A picker
+            // override applies to this row only, including an Assistant pin.
+            let requested = intent
+                .backends
+                .filter(|_| config.chat.unpinned_auto() || intent.model.is_some())
+                .and_then(|map| {
+                    let id = intent
+                        .model
+                        .unwrap_or_else(|| logical.picker_id(intent.lineup, model));
+                    map.get(id)
+                });
             let backends = match model.recipe.as_str() {
                 "llamacpp" => {
                     let mut choices = config.models.gpu_backend_preference(catalog);
@@ -338,6 +376,11 @@ impl ChatProfiles {
             // route for this very registration can displace the picker CPU.
             let mut ready_gpu = false;
             for backend in backends {
+                if requested.is_some_and(|choice| {
+                    ChatBackend::from_route(&model.recipe, &backend) != Some(*choice)
+                }) {
+                    continue;
+                }
                 let class = match backend.as_str() {
                     "cpu" => RouteClass::Cpu,
                     "npu" => RouteClass::Npu,
@@ -511,6 +554,12 @@ impl ChatProfiles {
         } else {
             &[]
         };
+        // A checked CPU model should not lose to an unchecked GPU model.
+        // Keep the ordinary fallback for empty or wholly unavailable lists.
+        let enabled = self.profile_lineup
+            && lineup
+                .iter()
+                .any(|p| !(mode.defers_gpu() && p.device() == ChatDevice::Gpu));
         // One route key per device. Keep its exact winner: a model and
         // class can name multiple backends with different readiness.
         let mut winners = Vec::new();
@@ -522,11 +571,12 @@ impl ChatProfiles {
             if let Some(profile) = self
                 .choices
                 .iter()
-                .filter(|p| p.device() == device)
+                .filter(|p| p.device() == device && (!enabled || lineup.contains(p)))
                 .min_by_key(|p| {
                     (
                         Some(p.model.as_str()) != preferences.model_pin,
                         Some(&p.model) != pin.as_ref(),
+                        chat.unpinned_auto() && device == ChatDevice::Gpu && p.fit == Fit::Unknown,
                         lineup
                             .iter()
                             .position(|ready| ready == *p)

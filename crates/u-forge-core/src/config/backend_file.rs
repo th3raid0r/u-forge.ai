@@ -92,7 +92,7 @@ impl AppConfig {
         document: &mut DocumentMut,
         profiles: &BackendProfiles,
     ) -> Result<()> {
-        profiles.logical.validate()?;
+        profiles.validate_models()?;
         let desired = toml::to_string(profiles)?.parse::<DocumentMut>()?;
         if !document.contains_key("backend") {
             let old = take_backend(document);

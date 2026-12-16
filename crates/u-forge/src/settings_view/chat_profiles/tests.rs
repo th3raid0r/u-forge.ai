@@ -5,11 +5,15 @@ use std::sync::Arc;
 use u_forge_core::KnowledgeGraph;
 
 mod inventory;
+use inventory::{pin_model, press};
+const GEMMA: &str = "backend-Chat-registration:Gemma-4-E4B-it-GGUF";
+const GEMMA_FILE: &str = "artifact-Chat-registration:Gemma-4-E4B-it-GGUF-Gemma-4-E4B-it-GGUF";
 
 #[cfg(target_os = "linux")]
 impl SettingsView {
     pub(crate) fn save_test_profile(&mut self, config: &AppConfig, cx: &mut Context<Self>) {
         self.draft.embedding = config.embedding.clone();
+        self.draft.lemonade.max_loaded_models = config.lemonade.max_loaded_models;
         self.draft.chat.response_reserve = config.chat.response_reserve;
         self.mark_dirty(cx);
         cx.emit(SettingsSaveRequested);
@@ -27,9 +31,7 @@ fn click(cx: &mut VisualTestContext, id: &'static str) {
 }
 
 #[gpui::test]
-fn graph_only_settings_offer_no_model_and_auto_clears_active_and_legacy_override(
-    cx: &mut TestAppContext,
-) {
+fn graph_only_settings_offer_no_model_and_can_release_imported_pins(cx: &mut TestAppContext) {
     cx.update(UiTheme::init);
     let (settings, cx) = cx.add_window_view(|_, cx| {
         let mut config = AppConfig::default();
@@ -37,7 +39,7 @@ fn graph_only_settings_offer_no_model_and_auto_clears_active_and_legacy_override
         config.chat.cpu.model = Some("keep".into());
         config.chat.gpu.model = Some("old".into());
         let mut settings = SettingsView::new(config, None, cx);
-        settings.chooser.exact_controls = true;
+        settings.chooser.advanced_details = true;
         settings
     });
     cx.update(|window, _| window.refresh());
@@ -45,7 +47,9 @@ fn graph_only_settings_offer_no_model_and_auto_clears_active_and_legacy_override
     for id in ["chat-model-0", "chat-exact"] {
         assert!(cx.debug_bounds(id).is_none());
     }
-    click(cx, "chat-auto");
+    press(cx, "release-Performance-Chat(Cpu)");
+    press(cx, "release-Performance-Chat(Gpu)");
+    click_control(cx, "Performance: release Cpu constraint");
     settings.read_with(cx, |view, _| {
         assert!(view.is_dirty());
         assert_eq!(view.draft.chat.preferred_device, ChatDevice::Auto);
@@ -103,8 +107,8 @@ fn open_with_connection<'a>(
     &'a mut VisualTestContext,
 ) {
     let (app, settings, cx) = open_portable(cx, connection, path);
-    // Existing fixtures exercise explicit, per-mode compatibility controls.
-    click(cx, "exact-controls");
+    // Exercise the same picker with advanced details expanded.
+    click(cx, "advanced-details");
     (app, settings, cx)
 }
 
@@ -464,20 +468,19 @@ fn first_run_settings_agent_edits_require_restart(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn preview_apply_and_save_reopen_the_exact_preference(cx: &mut TestAppContext) {
+fn preview_apply_and_save_reopen_the_logical_preference(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("u-forge.toml");
     let server = FakeLemonade::configured();
     let (app, settings, cx) = open(cx, &server, &path);
     assert!(cx.debug_bounds("chat-exact").is_none());
     assert!(!settings.read_with(cx, |s, _| s.is_dirty()));
-    click(cx, "chat-model-0");
+    pin_model(cx, GEMMA);
     settings.read_with(cx, |view, _| {
         assert!(view.is_dirty());
-        assert_eq!(view.draft.chat.preferred_device, ChatDevice::Cpu);
         assert_eq!(
-            view.draft.chat.cpu.model.as_deref(),
-            Some("Gemma-4-E4B-it-GGUF")
+            view.draft.chat_picker().chat.unwrap().as_str(),
+            "registration:Gemma-4-E4B-it-GGUF"
         );
         assert_eq!(view.chooser.saved.cpu.model.as_deref(), Some("previous"));
     });
@@ -488,11 +491,11 @@ fn preview_apply_and_save_reopen_the_exact_preference(cx: &mut TestAppContext) {
     click(cx, "settings-save");
     assert!(!settings.read_with(cx, |s, _| s.is_dirty()));
     let restarted = AppConfig::load(&path).unwrap();
-    assert_eq!(restarted.chat.preferred_device, ChatDevice::Cpu);
     assert_eq!(
-        restarted.chat.cpu.model.as_deref(),
-        Some("Gemma-4-E4B-it-GGUF")
+        restarted.chat_picker().chat.unwrap().as_str(),
+        "registration:Gemma-4-E4B-it-GGUF"
     );
+    assert_eq!(restarted.chat.cpu.model.as_deref(), Some("previous"));
     assert_eq!(restarted.chat.cpu.temperature, Some(0.4));
     assert_eq!(restarted.chat.gpu.model.as_deref(), Some("old"));
     assert_eq!(restarted.chat.npu.model.as_deref(), Some("keep"));
@@ -510,7 +513,7 @@ fn recovered_inventory_uses_first_startup_policy_for_preview_and_save(cx: &mut T
     let server = FakeLemonade::configured();
     server.respond("/v1/system-info", None);
     let (app, settings, cx) = open_existing(cx, &server, &path);
-    assert!(cx.debug_bounds("chat-model-0").is_none());
+    assert!(settings.read_with(cx, |s, _| s.chat_choices().is_none()));
     let before = std::fs::read(&path).unwrap();
     let recover = |cpu_state| {
         server.respond(
@@ -538,7 +541,9 @@ fn recovered_inventory_uses_first_startup_policy_for_preview_and_save(cx: &mut T
         view.sync_hardware_profile(&changed, &catalog, cx);
         assert!(!view.draft.lemonade.hardware_profile_initialized);
     });
-    click(cx, "chat-model-1");
+    pin_model(cx, GEMMA);
+    press(cx, GEMMA);
+    click_control(cx, "CPU");
     settings.update(cx, |view, cx| {
         let catalog = view.chooser.catalog.clone().unwrap();
         let saved = view.chooser.saved.clone();
@@ -550,7 +555,7 @@ fn recovered_inventory_uses_first_startup_policy_for_preview_and_save(cx: &mut T
     click(cx, "refresh-chat-profiles");
     settings.read_with(cx, |view, _| {
         let catalog = view.chooser.catalog.as_ref().unwrap();
-        assert_eq!(view.draft.chat.preferred_device, ChatDevice::Cpu);
+        assert_eq!(view.draft.chat.preferred_device, ChatDevice::Auto);
         assert_eq!(
             view.draft.models.default_gpu_runtime,
             GpuRuntimePreference::Vendor
@@ -570,7 +575,7 @@ fn recovered_inventory_uses_first_startup_policy_for_preview_and_save(cx: &mut T
         let picker = ModelSelector::new(catalog, &startup.models, &startup.embedding)
             .chat_picker_models(&startup.chat.preferred_device);
         assert_eq!(picker[0].backend.as_deref(), Some("cuda"));
-        assert_eq!(Some(&picker[0].model_id), startup.chat.cpu.model.as_ref());
+        assert_eq!(picker[0].model_id, "Gemma-4-E4B-it-GGUF");
         assert_eq!(
             view.chat_choices().unwrap().choices(),
             ChatProfiles::from_catalog(catalog, &startup).choices()
@@ -587,8 +592,19 @@ fn recovered_inventory_uses_first_startup_policy_for_preview_and_save(cx: &mut T
             ChatDevice::Cpu
         );
     });
-    assert!(cx.debug_bounds("chat-model-1").is_none());
-    assert!(cx.debug_bounds("chat-model-0").is_some());
+    // An updatable backend is provisionable. Remove CPU evidence entirely:
+    // the file should stay listed but the CPU override must fail validation.
+    server.respond(
+        "/v1/system-info",
+        Some(serde_json::json!({
+            "devices": {"nvidia_gpu": [{"available": true}]},
+            "recipes": {"llamacpp": {"backends": {
+                "cuda": {"state": "installed", "devices": ["nvidia_gpu"]}
+            }}}
+        })),
+    );
+    click(cx, "refresh-chat-profiles");
+    assert!(cx.debug_bounds(GEMMA).is_some());
     click(cx, "settings-save");
     assert!(settings.read_with(cx, |view, _| view.is_dirty()
         && view.status.as_deref().unwrap().contains("expired")));
@@ -603,8 +619,10 @@ fn recovered_inventory_uses_first_startup_policy_for_preview_and_save(cx: &mut T
         saved.models.default_gpu_runtime,
         GpuRuntimePreference::Vendor
     );
-    assert_eq!(saved.chat.preferred_device, ChatDevice::Cpu);
-    assert_eq!(saved.chat.cpu.model.as_deref(), Some("Gemma-4-E4B-it-GGUF"));
+    assert_eq!(
+        saved.chat_picker().backends.values().next(),
+        Some(&u_forge_core::config::ChatBackend::Cpu)
+    );
 
     // Live discovery cannot write defaults; Application saves retain the profile.
     cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
@@ -622,8 +640,7 @@ fn recovered_inventory_uses_first_startup_policy_for_preview_and_save(cx: &mut T
         edited.models.default_gpu_runtime,
         GpuRuntimePreference::Vendor
     );
-    assert_eq!(edited.chat.preferred_device, ChatDevice::Cpu);
-    assert_eq!(edited.chat.cpu.model, saved.chat.cpu.model);
+    assert_eq!(edited.chat_picker(), saved.chat_picker());
 }
 
 #[gpui::test]
@@ -631,7 +648,16 @@ fn assistant_model_control_opens_backend_without_switching_the_session(cx: &mut 
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("u-forge.toml");
     let server = FakeLemonade::configured();
-    let (app, settings, cx) = open(cx, &server, &path);
+    std::fs::write(
+        &path,
+        "[lemonade]\nhardware_profile_initialized=true\n[chat.gpu]\nmodel='old'\n",
+    )
+    .unwrap();
+    let config = AppConfig::load(&path).unwrap();
+    let mut pair = config.backend_profiles();
+    pair.picker_mut(pair.active).lineup.clear();
+    config.persist_backend_profiles(&pair).unwrap();
+    let (app, settings, cx) = open_existing(cx, &server, &path);
     let before = std::fs::read(&path).unwrap();
     cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
     cx.run_until_parked();
@@ -693,16 +719,16 @@ fn workspace_tabs_share_one_draft_without_cross_saving_or_provisioning(cx: &mut 
     assert!(cx.debug_bounds("backend-service").is_some());
     assert!(cx.debug_bounds("backend-setup").is_none());
     assert!(cx.debug_bounds("chat-device").is_none());
-    click(cx, "chat-model-0");
+    pin_model(cx, GEMMA);
     assert!(settings.read_with(cx, |s, _| s.is_dirty()
-        && s.draft.chat.preferred_device == ChatDevice::Cpu));
+        && s.draft.chat_picker().chat.is_some()));
     cx.update(|window, cx| app.update(cx, |app, cx| app.request_close_settings(window, cx)));
     cx.run_until_parked();
     click_control(cx, "Discard");
     cx.run_until_parked();
     cx.update(|window, cx| app.update(cx, |app, cx| app.open_backend_settings(window, cx)));
     assert!(settings.read_with(cx, |s, _| !s.is_dirty()
-        && s.draft.chat.preferred_device == ChatDevice::Auto));
+        && s.draft.chat_picker().chat.is_none()));
     let saved = AppConfig::load(&path).unwrap();
     assert_eq!(saved.ui.font_size, 22.);
     assert_eq!(saved.chat.mode(), PowerSaver);
@@ -717,10 +743,10 @@ fn reapplying_the_saved_choice_cannot_block_unrelated_edits(cx: &mut TestAppCont
     let path = temp.path().join("u-forge.toml");
     let server = FakeLemonade::configured();
     let (app, settings, cx) = open(cx, &server, &path);
-    click(cx, "chat-model-0");
+    pin_model(cx, GEMMA);
     click(cx, "settings-save");
-    click(cx, "chat-model-0");
-    assert!(settings.read_with(cx, |s, _| s.chooser.applied.is_empty()));
+    pin_model(cx, GEMMA);
+    assert!(!settings.read_with(cx, |s, _| s.is_dirty()));
     cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
     settings.update(cx, |view, cx| {
         view.draft.ui.font_size = 21.0;
@@ -734,8 +760,10 @@ fn reapplying_the_saved_choice_cannot_block_unrelated_edits(cx: &mut TestAppCont
     assert!(!settings.read_with(cx, |s, _| s.is_dirty()));
     let saved = AppConfig::load(&path).unwrap();
     assert_eq!(saved.ui.font_size, 21.0);
-    assert_eq!(saved.chat.preferred_device, ChatDevice::Cpu);
-    assert_eq!(saved.chat.cpu.model.as_deref(), Some("Gemma-4-E4B-it-GGUF"));
+    assert_eq!(
+        saved.chat_picker().chat.unwrap().as_str(),
+        "registration:Gemma-4-E4B-it-GGUF"
+    );
 }
 
 fn expire_inventory(
@@ -770,32 +798,119 @@ fn selecting_after_inventory_expiry_rechecks_without_manual_refresh(cx: &mut Tes
     let (app, settings, cx) = open(cx, &server, &path);
     let reads = server.request_count("/v1/models?show_all=true");
     expire_inventory(&app, &settings, cx);
-    click(cx, "chat-model-0");
-    let picked = settings.read_with(cx, |view, _| view.draft.backend_profiles().performance.chat);
-    assert!(picked.selection().is_some());
+    pin_model(cx, GEMMA);
+    let picked = settings.read_with(cx, |view, _| view.draft.chat_picker());
+    assert!(picked.chat.is_some());
     assert_eq!(server.request_count("/v1/models?show_all=true"), reads + 1);
     assert!(cx.debug_bounds("chat-missing").is_none());
-    assert!(cx.debug_bounds("chat-model-0").is_some());
+    assert!(cx.debug_bounds(GEMMA).is_some());
     expire_inventory(&app, &settings, cx);
     click(cx, "policy-saver");
     assert_eq!(server.request_count("/v1/models?show_all=true"), reads + 2);
-    assert!(cx.debug_bounds("chat-model-0").is_some());
+    assert!(cx.debug_bounds(GEMMA).is_some());
     click(cx, "policy-performance");
     assert_eq!(
-        settings.read_with(cx, |view, _| view.draft.backend_profiles().performance.chat),
+        settings.read_with(cx, |view, _| view.draft.chat_picker()),
         picked
     );
     click(cx, "settings-save");
-    assert_eq!(
-        AppConfig::load(&path)
-            .unwrap()
-            .backend_profiles()
-            .performance
-            .chat
-            .selection(),
-        picked.selection()
-    );
+    assert_eq!(AppConfig::load(&path).unwrap().chat_picker(), picked);
     assert!(cx.debug_bounds("chat-missing").is_none());
+}
+
+#[gpui::test]
+fn idle_backend_menu_rechecks_without_a_draft_edit(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = FakeLemonade::configured();
+    let (app, settings, cx) = open(cx, &server, &path);
+    let reads = server.request_count("/v1/models?show_all=true");
+    expire_inventory(&app, &settings, cx);
+    press(cx, GEMMA);
+    assert_eq!(server.request_count("/v1/models?show_all=true"), reads + 1);
+    assert!(!settings.read_with(cx, |s, _| s.is_dirty()));
+    click_control(cx, "CPU");
+    assert!(settings.read_with(cx, |s, _| {
+        s.draft
+            .chat_picker()
+            .backends
+            .values()
+            .any(|b| *b == u_forge_core::config::ChatBackend::Cpu)
+    }));
+    assert!(server.pulls().is_empty());
+}
+
+#[gpui::test]
+fn stale_edit_keeps_grouped_rows_until_the_refresh_completes(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = FakeLemonade::configured();
+    let (app, settings, cx) = open(cx, &server, &path);
+    expire_inventory(&app, &settings, cx);
+    settings.update(cx, |s, cx| s.switch_profile(PowerSaver, cx));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(settings.read_with(cx, |s, _| s.chooser.refreshing
+        && s.chat_choices().is_none()));
+    assert!(cx.debug_bounds(GEMMA).is_some());
+    assert!(cx.debug_bounds(GEMMA_FILE).is_some());
+    cx.run_until_parked();
+    assert!(settings.read_with(cx, |s, _| !s.chooser.refreshing
+        && s.chat_choices().is_some()));
+}
+
+#[gpui::test]
+fn settings_confirms_inventory_loss_without_flashing_empty_rows(cx: &mut TestAppContext) {
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = FakeLemonade::configured();
+    let (_app, settings, cx) = open(cx, &server, &path);
+    pin_model(cx, GEMMA);
+    let draft = settings.read_with(cx, |s, _| s.draft.backend_profiles());
+    let reads = || server.request_count("/v1/models?show_all=true");
+    for (endpoint, reply) in [
+        ("/v1/models", None),
+        ("/v1/system-info", None),
+        ("/v1/system-info", Some(json!({}))),
+        ("/v1/models", Some(json!({"data":[]}))),
+    ] {
+        let before = reads();
+        server.respond_once(endpoint, reply);
+        settings.update(cx, |s, cx| s.request_catalog_refresh(cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds(GEMMA).is_some(), "pending {endpoint}");
+        assert!(cx.debug_bounds("chat-missing").is_none());
+        cx.run_until_parked();
+        assert_eq!(reads(), before + 2, "{endpoint}");
+        assert!(cx.debug_bounds(GEMMA).is_some());
+        assert!(cx.debug_bounds("chat-missing").is_none());
+        settings.read_with(cx, |s, _| {
+            assert_eq!(s.draft.backend_profiles(), draft);
+            assert!(s.is_dirty() && s.chat_choices().is_some());
+        });
+    }
+    let before = reads();
+    server.respond("/v1/models", Some(json!({"data":[]})));
+    click(cx, "refresh-chat-profiles");
+    assert_eq!(reads(), before + 2);
+    assert!(cx.debug_bounds("chat-missing").is_some());
+    assert!(server.pulls().is_empty());
+}
+
+#[gpui::test]
+fn service_recheck_confirms_a_single_missed_system_info_read(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("u-forge.toml");
+    let server = FakeLemonade::configured();
+    let (app, settings, cx) = open(cx, &server, &path);
+    let before = server.request_count("/v1/system-info");
+    server.respond_once("/v1/system-info", None);
+    app.update(cx, |app, cx| app.do_refresh_lemonade_setup(cx));
+    cx.run_until_parked();
+    assert_eq!(server.request_count("/v1/system-info"), before + 2);
+    assert!(settings.read_with(cx, |s, _| s.chat_choices().is_some()));
+    assert!(cx.debug_bounds(GEMMA).is_some());
+    assert!(server.pulls().is_empty());
 }
 
 #[gpui::test]
@@ -805,7 +920,7 @@ fn expired_save_rechecks_but_never_commits_a_removed_choice(cx: &mut TestAppCont
     let server = FakeLemonade::configured();
     let (app, settings, cx) = open(cx, &server, &path);
     let before = std::fs::read(&path).unwrap();
-    click(cx, "chat-model-0");
+    pin_model(cx, GEMMA);
     let picked = settings.read_with(cx, |view, _| view.draft.backend_profiles());
     // Partial discovery is not proof that the selected target disappeared.
     settings.update(cx, |view, cx| {
@@ -853,7 +968,9 @@ fn stale_save_and_close_save_leave_draft_open_until_refresh(cx: &mut TestAppCont
     let server = FakeLemonade::configured();
     let (app, settings, cx) = open(cx, &server, &path);
     let before = std::fs::read(&path).unwrap();
-    click(cx, "chat-model-0");
+    pin_model(cx, GEMMA);
+    press(cx, GEMMA);
+    click_control(cx, "CPU");
     app.update(cx, |app, _| {
         app.state
             .lemonade_catalog
@@ -885,7 +1002,7 @@ fn refresh_publishes_removed_models_after_settings_closes(cx: &mut TestAppContex
     let path = temp.path().join("u-forge.toml");
     let server = FakeLemonade::configured();
     let (app, settings, cx) = open(cx, &server, &path);
-    assert!(cx.debug_bounds("chat-model-0").is_some());
+    assert!(cx.debug_bounds(GEMMA).is_some());
     server.respond("/v1/models", Some(serde_json::json!({"data": []})));
 
     // Start the real discovery subscription, but close the clean tab before
@@ -908,7 +1025,7 @@ fn refresh_publishes_removed_models_after_settings_closes(cx: &mut TestAppContex
             .models
             .is_empty()
     }));
-    assert!(cx.debug_bounds("chat-model-0").is_none());
+    assert!(cx.debug_bounds(GEMMA).is_none());
     assert!(cx.debug_bounds("chat-exact").is_none());
     assert!(settings.read_with(cx, |view, _| view.chooser.refreshing));
 }
@@ -919,7 +1036,7 @@ fn late_discovery_cannot_restore_a_removed_chat_model(cx: &mut TestAppContext) {
     let path = temp.path().join("u-forge.toml");
     let server = FakeLemonade::configured();
     let (app, settings, cx) = open(cx, &server, &path);
-    click(cx, "chat-model-0");
+    pin_model(cx, GEMMA);
     let before = std::fs::read(&path).unwrap();
     // Complete two real observations on the same connection, then deliver
     // them in reverse order as if the first was held up by downloads.
@@ -941,7 +1058,7 @@ fn late_discovery_cannot_restore_a_removed_chat_model(cx: &mut TestAppContext) {
         assert!(!effective.models.iter().any(|m| m.labels.contains("chat")));
     });
     cx.run_until_parked();
-    assert!(cx.debug_bounds("chat-model-0").is_none());
+    assert!(cx.debug_bounds(GEMMA).is_none());
     click(cx, "settings-save");
     assert!(settings.read_with(cx, |view, _| view.is_dirty()
         && view.status.as_deref().unwrap().contains("expired")));
@@ -955,13 +1072,21 @@ fn failed_live_discovery_retires_both_routes_and_allows_reconnect(cx: &mut TestA
     let server = FakeLemonade::configured();
     let (app, settings, cx) = open(cx, &server, &path);
     let panel = app.read_with(cx, |app, _| app.chat_panel.clone());
-    click(cx, "chat-model-0");
+    // A logical pin doesn't replace imported device restrictions.
+    press(cx, "release-Performance-Chat(Gpu)");
+    press(cx, "release-Performance-Chat(Cpu)");
+    pin_model(cx, GEMMA);
     server.fail_models(true);
     settings.update(cx, |_, cx| cx.emit(SettingsSaveRequested));
     // The saved profile owns the next reconnect.
     assert_eq!(
-        AppConfig::load(&path).unwrap().chat.preferred_device,
-        ChatDevice::Cpu
+        AppConfig::load(&path)
+            .unwrap()
+            .chat_picker()
+            .chat
+            .unwrap()
+            .as_str(),
+        "registration:Gemma-4-E4B-it-GGUF"
     );
     assert!(settings.read_with(cx, |s, _| s.chooser.live_pending));
     panel.update(cx, |panel, cx| {
@@ -977,7 +1102,10 @@ fn failed_live_discovery_retires_both_routes_and_allows_reconnect(cx: &mut TestA
                 .unwrap()
                 .contains("Discovery failed")
         );
-        assert_eq!(view.state.app_config.chat.preferred_device, ChatDevice::Cpu);
+        assert_eq!(
+            view.state.app_config.chat_picker().chat.unwrap().as_str(),
+            "registration:Gemma-4-E4B-it-GGUF"
+        );
     });
     server.fail_models(false);
     // Enter now requests a reconnect without consuming input.
@@ -1012,18 +1140,23 @@ fn failed_rediscovery_can_refresh_and_save_without_claiming_activation(cx: &mut 
         cx.notify();
     });
     cx.run_until_parked();
-    assert!(cx.debug_bounds("chat-model-0").is_some());
+    assert!(cx.debug_bounds(GEMMA).is_some());
     click(cx, "refresh-chat-profiles");
-    assert!(cx.debug_bounds("chat-model-0").is_none());
+    assert!(cx.debug_bounds(GEMMA).is_none());
     server.fail_models(false);
     click(cx, "refresh-chat-profiles");
-    click(cx, "chat-model-0");
+    pin_model(cx, GEMMA);
     assert!(settings.read_with(cx, |view, _| view.is_dirty()));
     click(cx, "settings-save");
     assert!(!settings.read_with(cx, |view, _| view.is_dirty()));
     assert_eq!(
-        AppConfig::load(&path).unwrap().chat.preferred_device,
-        ChatDevice::Cpu
+        AppConfig::load(&path)
+            .unwrap()
+            .chat_picker()
+            .chat
+            .unwrap()
+            .as_str(),
+        "registration:Gemma-4-E4B-it-GGUF"
     );
 }
 
@@ -1055,11 +1188,18 @@ fn power_profile_execution_details_are_opt_in(cx: &mut TestAppContext) {
         );
     });
     for expanded in [false, true, false] {
+        assert!(cx.debug_bounds("backend-Chat-gemma-4-E4B-it").is_some());
+        assert!(
+            cx.debug_bounds("artifact-Chat-gemma-4-E4B-it-Gemma-4-E4B-it-GGUF")
+                .is_some()
+        );
+        assert!(cx.debug_bounds("lineup-input").is_none());
+        assert!(cx.debug_bounds("chat-model-0").is_none());
         for id in ["session-execution", "preview-execution"] {
             assert_eq!(cx.debug_bounds(id).is_some(), expanded, "{id}");
         }
         assert!(!settings.read_with(cx, |s, _| s.is_dirty()));
-        click_control(cx, "Advanced: execution details and overrides");
+        click_control(cx, "Advanced: execution details and engines");
     }
 }
 
@@ -1138,7 +1278,10 @@ fn policy_save_coalesces_across_cancel_second_save_and_reopen(cx: &mut TestAppCo
         assert_eq!(view.draft.chat.routing_preference, Some(Performance));
         assert_eq!(view.draft.chat.preferred_device, ChatDevice::Auto);
         assert_eq!(view.draft.chat.gpu.model.as_deref(), Some("old"));
-        assert!(view.chooser.applied.is_empty());
+        assert_eq!(
+            view.draft.chat_picker(),
+            view.chooser.baseline.picker(Performance)
+        );
     });
     let completion = cx.update(|_, cx| {
         let completion = panel.update(cx, |panel, cx| panel.send_cpu_test_message("busy", cx));
@@ -1186,7 +1329,7 @@ fn policy_save_coalesces_across_cancel_second_save_and_reopen(cx: &mut TestAppCo
         before_discovery + 1
     );
     settings.read_with(cx, |s, _| {
-        assert!(!s.is_dirty() && !s.chooser.live_pending && !s.chooser.restart_pending);
+        assert!(!s.is_dirty() && !s.chooser.live_pending);
         assert_eq!(s.chooser.session_mode, Some(PowerSaver));
         assert_eq!(s.chooser.session_route.as_ref(), Some(&launch));
     });
@@ -1201,7 +1344,7 @@ fn policy_save_coalesces_across_cancel_second_save_and_reopen(cx: &mut TestAppCo
     let reopened = app.read_with(cx, |app, _| app.settings_view.clone().unwrap());
     reopened.read_with(cx, |s, _| {
         assert_eq!(s.draft.chat.routing_preference, Some(PowerSaver));
-        assert!(!s.chooser.restart_pending && !s.chooser.live_pending);
+        assert!(!s.chooser.live_pending);
         assert_eq!(s.chooser.session_mode, Some(PowerSaver));
         assert!(!s.is_dirty());
     });
@@ -1440,14 +1583,14 @@ llamacpp_device = 'disabled'
     let staged = AppConfig::load(&path).unwrap();
     assert_eq!(staged.chat.cpu.model.as_deref(), Some("B-GGUF"));
     assert_eq!(staged.chat.mode(), Performance);
-    assert!(settings.read_with(cx, |s, _| s.chooser.restart_pending && !s.is_dirty()));
-    assert_eq!(route(cx), "CPU · A-GGUF");
+    assert!(settings.read_with(cx, |s, _| !s.chooser.live_pending && !s.is_dirty()));
+    assert_eq!(route(cx), "CPU · B-GGUF");
 
     let turn = panel.update(cx, |p, cx| p.send_cpu_test_message("hello", cx));
     let held = turns
         .recv_timeout(std::time::Duration::from_secs(3))
         .unwrap();
-    assert_eq!(held.request["model"], "A-GGUF");
+    assert_eq!(held.request["model"], "B-GGUF");
     // Do not pump GPUI's test scheduler while the Tokio turn is held.
     settings.update(cx, |s, cx| {
         s.switch_profile(PowerSaver, cx);
@@ -1455,20 +1598,22 @@ llamacpp_device = 'disabled'
         let mut pair = s.draft.backend_profiles();
         pair.power_saver
             .chat
-            .select(staged.backend_profiles().performance.chat.selection());
+            .select(Some(u_forge_core::config::ExactSelection {
+                model: "A-GGUF".into(),
+                target: u_forge_core::config::ExecutionTarget::Cpu,
+            }));
         s.draft = pair.project(&s.draft);
         s.rebuild_chat_choices();
         s.mark_dirty(cx);
         cx.emit(SettingsSaveRequested);
     });
     assert_eq!(AppConfig::load(&path).unwrap().chat.mode(), PowerSaver);
-    assert!(settings.read_with(cx, |s, _| s.chooser.live_pending
-        && !s.chooser.restart_pending));
-    assert_eq!(route(cx), "CPU · A-GGUF");
-    held.reply.send(done("A-GGUF")).unwrap();
+    assert!(settings.read_with(cx, |s, _| s.chooser.live_pending));
+    assert_eq!(route(cx), "CPU · B-GGUF");
+    held.reply.send(done("B-GGUF")).unwrap();
     rt.block_on(turn).unwrap();
     cx.run_until_parked();
-    assert_eq!(route(cx), "CPU · B-GGUF");
+    assert_eq!(route(cx), "CPU · A-GGUF");
     assert_eq!(
         app.read_with(cx, |a, _| a.state.app_config.chat.mode()),
         PowerSaver
@@ -1477,8 +1622,8 @@ llamacpp_device = 'disabled'
     let current = turns
         .recv_timeout(std::time::Duration::from_secs(3))
         .unwrap();
-    assert_eq!(current.request["model"], "B-GGUF");
-    current.reply.send(done("B-GGUF")).unwrap();
+    assert_eq!(current.request["model"], "A-GGUF");
+    current.reply.send(done("A-GGUF")).unwrap();
     rt.block_on(next).unwrap();
     cx.run_until_parked();
 }
@@ -1681,7 +1826,7 @@ fn mode_only_save_rejects_competing_runtime_or_lane_edit(cx: &mut TestAppContext
             assert!(view.is_dirty());
             assert_eq!(view.draft.chat.routing_preference, Some(Performance));
             assert_eq!(view.chooser.saved.routing_preference, Some(PowerSaver));
-            assert!(!view.chooser.restart_pending);
+            assert!(!view.chooser.live_pending);
             assert!(view.status.as_deref().unwrap().contains("changed on disk"));
         });
         app.read_with(cx, |app, cx| {
@@ -1731,7 +1876,7 @@ fn saved_policy_changes_the_ordinary_assistant_live_and_after_restart(cx: &mut T
     let (app, settings, cx) = open_existing(cx, &server, &restart);
     settings.read_with(cx, |view, _| {
         assert_eq!(view.chooser.session_mode, Some(PowerSaver));
-        assert!(!view.chooser.restart_pending);
+        assert!(!view.chooser.live_pending);
         assert_eq!(
             view.chooser.session_route.as_deref(),
             Some("CPU · Chat-GGUF")
@@ -1834,9 +1979,7 @@ default_gpu_runtime = "vulkan"
                     .contains("gpu_weight = 15 # keep")
             );
             settings.read_with(cx, |view, _| {
-                assert!(
-                    !view.is_dirty() && !view.chooser.restart_pending && !view.chooser.live_pending
-                );
+                assert!(!view.is_dirty() && !view.chooser.live_pending);
                 assert!(
                     view.retrieval_status
                         .as_ref()
@@ -1969,7 +2112,7 @@ fn failed_persistence_during_active_run_keeps_the_provider_and_draft(cx: &mut Te
     let path = temp.path().join("u-forge.toml");
     let server = FakeLemonade::configured();
     let (app, settings, cx) = open(cx, &server, &path);
-    click(cx, "chat-model-0");
+    pin_model(cx, GEMMA);
     let disk = AppConfig::load(&path).unwrap();
     let mut other = disk.clone();
     other.chat.routing_preference = Some(PowerSaver);

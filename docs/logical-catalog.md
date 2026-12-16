@@ -20,10 +20,19 @@ preference. Reproject after discovery rather than retaining a candidate index.
 
 ## Settings inventory contract
 
-Chat checkboxes edit the ordered Assistant lineup. They never set or clear a
-pin. **Set default** pins one logical model independently of membership; **Use
-Auto** releases that logical pin without removing favorites or legacy constraints.
-Embedding and reranking each use single-choice controls. None of these clicks
+Chat checkboxes edit the active profile’s ordered Assistant lineup. Checked
+rows lead the filtered inventory in lineup order, followed by groups with
+any downloaded file, then the remaining catalog. A checked registration
+stays exact even if it now shares a row with other files. **Restore defaults**
+resets the current profile’s chat lineup, logical pin and backend overrides
+in the draft only. The **Backend** menu chooses
+an implementation for this model in this profile; Auto removes the constraint.
+**Pin this model** sets a logical pin independently of membership; **Use Auto**
+releases that pin without removing favorites or legacy constraints.
+Embedding and reranking each use single-choice controls.
+`Qwen3-Embedding-4B-GGUF` belongs in High Quality, not Standard. Listing it
+does not add it to Auto or change the stored index’s width or identity.
+None of these clicks
 download weights. Keep the columns independent of
 name length and artifact count. Show download state in a separate column;
 when a model has multiple implementations, list the exact registration beside
@@ -35,24 +44,35 @@ the logical group.
 
 ## Portable backend drafts
 
-Desktop startup, Settings and the
-[backend pair writer](../ARCHITECTURE.md#backend-profile-file) share this
-optional table alongside the two complete profiles. No existing file needs
-editing. An unavailable selection remains saved, not unrelated Auto.
+The [backend pair writer](../ARCHITECTURE.md#backend-profile-file) keeps
+retrieval choices shared. The first picker edit copies legacy shared chat
+intent into **both** profiles, then edits only the chosen one. Older files
+with `chat` or `lineup` in `[backend.logical]` still open without a rewrite.
+Do not mix these keys with profile pickers. Example after editing:
 
 ```toml
 [backend.logical]
-chat = "Qwen4-35B-A3B"
 standard = "embeddinggemma-300M"
 high_quality = "registration:user.my-hq"
 reranking = "registration:user.my-ranker"
-lineup = ["gemma-4-E4B-it", "registration:user.missing", "Qwen4-35B-A3B"]
+
+[backend.performance.picker]
+chat = "Qwen4-35B-A3B"
+lineup = ["Qwen4-35B-A3B", "gemma-4-E4B-it"]
+backends = { "gemma-4-E4B-it" = "vulkan" }
+
+[backend.power_saver.picker]
+lineup = ["Qwen3.5-4B"]
+backends = { "Qwen3.5-4B" = "flm" }
 ```
 
-`BackendProfiles.logical` is shared across Performance / Power saver and
-Vendor / Vulkan. `project` exposes `chat.logical_model`, `logical_standard`,
-`logical_high_quality`, `logical_reranking` and `logical_lineup` on the active
-configuration. A missing ID in discovery stays selected. Omit a field for
+Use `AppConfig::chat_picker()` or `BackendProfiles::picker(mode)` to include
+the factory lineup. When no picker, logical pin, shared lineup or exact lineup
+is present, six size tiers are offered. Performance uses Auto for Gufo, Loom
+and llama.cpp alternatives, largest first. Power saver requests FLM from
+Qwen3.5-0.8B up to Qwen3.6-35B-A3B, smallest first. These are curated choices from the pinned catalog, not a
+benchmark or evidence of local availability. Missing registrations, oversized
+artifacts and incompatible backends cannot win. A missing ID in discovery stays selected. Omit a field for
 Auto **only when there is no legacy constraint**. Never persist a capacity
 recommendation, temporary fallback, backend, download or worker as an ID.
 The saved lineup supplies the [Assistant menu](../README.md#choose-a-chat-model)
@@ -72,13 +92,12 @@ not the separate download, local-only or remote consent rules.
   and its local-only switch remain separate per-mode controls, never a
   portable fallback. Disabled lanes stay disabled. Existing exact constraints
   still apply: if they conflict with shared intent, require a decision rather
-  than ignoring either. Show both modes and the original registration even
-  when offline.
-- To adopt an old pin as a shared choice, explicitly confirm the source mode
+  than ignoring either. Keep original registrations visible even offline.
+- To adopt an old pin as a logical choice, explicitly confirm the source mode
   and `LegacyModelSlot`, then call `draft.promote_legacy_model(mode, slot,
   catalog)`. This uses only `logical_id_for` for that capability, writes the
-  shared ID and releases **that slot** (including an exact retrieval target).
-  A different existing shared ID, ambiguous registration or missing row stops
+  profile chat or shared retrieval ID and releases **that slot** (including an exact retrieval target).
+  A different existing ID, ambiguous registration or missing row stops
   the edit. To discard a pin without promotion, use
   `draft.get_mut(mode).release_legacy_model(slot)`. Neither operation clears
   remote consent or other slots. Chat keeps its preferred device; separately
@@ -87,7 +106,7 @@ not the separate download, local-only or remote consent rules.
   `chat.select(None)` for this conversion.
 - `promote_legacy_lineup(mode, catalog)` converts a complete per-mode list,
   retaining the first occurrence of equivalent aliases, then clears only
-  that source list. A missing or ambiguous entry or different shared order
+  that source list. A missing or ambiguous entry or different profile order
   leaves the draft unchanged. Retain unresolved per-mode lists in their
   original order until reconciled; do not concatenate, reorder or drop them.
   New logical lists accept up to six unique IDs. Missing saved IDs keep

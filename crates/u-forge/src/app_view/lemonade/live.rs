@@ -5,15 +5,17 @@ use super::*;
 mod assistant;
 
 fn profile_changed(old: &AppConfig, new: &AppConfig) -> bool {
-    use u_forge_core::config::BackendProfile;
-
-    // The inactive draft and managed server capacity never enter a live handoff.
-    let mut previous = BackendProfile::capture(old);
-    let requested = BackendProfile::capture(new);
+    // Compare effective intent, not whether this is the first edit of a
+    // legacy shared picker. Limit changes are applied separately from acquisition.
+    let active = |config: &AppConfig| {
+        let mut pair = config.backend_profiles();
+        pair.picker_mut(pair.active);
+        (pair.get(pair.active).clone(), pair.logical)
+    };
+    let (mut previous, old_shared) = active(old);
+    let (requested, new_shared) = active(new);
     previous.max_loaded_models = requested.max_loaded_models;
-    old.chat.mode() != new.chat.mode()
-        || previous != requested
-        || old.backend_profiles().logical != new.backend_profiles().logical
+    old.chat.mode() != new.chat.mode() || previous != requested || old_shared != new_shared
 }
 
 impl AppView {
@@ -26,6 +28,7 @@ impl AppView {
         crate::settings_view::copy_application(&mut next, active);
         next.storage = active.storage.clone();
         next.lemonade = active.lemonade.clone();
+        next.lemonade.max_loaded_models = self.saved_settings().lemonade.max_loaded_models;
         Arc::new(next)
     }
 
@@ -72,7 +75,7 @@ impl AppView {
         self.restart_live_profile(cx);
     }
 
-    pub(super) fn restart_live_profile(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::app_view) fn restart_live_profile(&mut self, cx: &mut Context<Self>) {
         self.demand_token.supersede();
         self.demand_token = CancellationToken::new();
         self.profile_revision = self.profile_revision.wrapping_add(1);
@@ -114,6 +117,7 @@ impl AppView {
     /// The existing discovery state owns single flight, including reconnects.
     pub(in crate::app_view) fn advance_live_profile(&mut self, cx: &mut Context<Self>) {
         if !self.profile_pending
+            || self.setup_installing
             || self.chat_panel.read(cx).has_active_run()
             || self.state.embedding_plan.is_active()
             || matches!(
@@ -135,6 +139,10 @@ impl AppView {
         let revision = self.profile_revision;
         let demand = (!self.profile_discovery_only).then(|| self.demand(connection.clone()));
         let requested = self.live_config();
+        let had_models = self.had_models();
+        let limit_lock = self
+            .profile_limit_pending
+            .then(|| self.state.management_lock.clone());
         let runtime = self.state.tokio_rt.clone();
         let graph = self.state.graph.clone();
         let startup = self.startup.clone();
@@ -148,10 +156,21 @@ impl AppView {
                         client.wait_for_serving_drain().await.map_err(
                             |_| "Serving is fenced: previous request completion is uncertain.",
                         )?;
+                        if let Some(lock) = limit_lock
+                            && client.ownership() == LemonadeOwnership::Embedded
+                        {
+                            let _guard = lock.lock().await;
+                            LemonadeManagement::new(client.clone())
+                                .set_max_loaded_models(requested.lemonade.max_loaded_models, false)
+                                .await
+                                .map_err(
+                                    |_| "Managed model limit update failed. Use Connect to retry.",
+                                )?;
+                        }
                         let inventory = if let Some(demand) = demand {
                             demand.reconcile(&requested).await
                         } else {
-                            LemonadeServerCatalog::discover_with_connection(client)
+                            read_inventory(client, had_models)
                                 .await
                                 .map(|catalog| Inventory {
                                     catalog,
@@ -181,7 +200,7 @@ impl AppView {
             }) else {
                 return;
             };
-            let observed = catalog.topology().snapshot_started_at();
+            let observed = catalog.clone();
             let result = cx
                 .background_executor()
                 .spawn(async move {
@@ -195,10 +214,11 @@ impl AppView {
                 if view.retry_superseded(revision, cx) {
                     return;
                 }
-                if view
-                    .chat_catalog()
-                    .is_none_or(|current| current.topology().snapshot_started_at() != observed)
-                {
+                if view.chat_catalog().is_none_or(|current| {
+                    current.topology().snapshot_started_at()
+                        != observed.topology().snapshot_started_at()
+                        && !current.same_routing_inventory(&observed)
+                }) {
                     view.lemonade_init_state = LemonadeInitState::Offline;
                     view.advance_live_profile(cx);
                     return;
@@ -232,6 +252,7 @@ impl AppView {
 
     fn commit_live_config(&mut self, cx: &mut Context<Self>) {
         self.profile_pending = false;
+        self.profile_limit_pending = false;
         self.profile_discovery_only = false;
         let config = self.live_config();
         self.state.apply_inference_config(config);
@@ -270,7 +291,21 @@ mod tests {
     use u_forge_core::config::{ExactSelection, ExecutionTarget};
 
     #[test]
-    fn only_effective_live_profile_changes_require_handoff() {
+    fn splitting_shared_favorites_to_edit_the_inactive_mode_does_not_drain() {
+        use u_forge_core::routing_policy::ManualRoutingPreference::{Performance, PowerSaver};
+        let app = AppConfig::default();
+        let mut pair = app.backend_profiles();
+        pair.logical.lineup = pair.picker(Performance).lineup;
+        pair.logical.chat = Some(pair.logical.lineup[0].clone());
+        let before = pair.project(&app);
+        pair.picker_mut(PowerSaver).lineup.reverse();
+        assert!(!profile_changed(&before, &pair.project(&app)));
+        pair.picker_mut(Performance).lineup.reverse();
+        assert!(profile_changed(&before, &pair.project(&app)));
+    }
+
+    #[test]
+    fn only_effective_profile_changes_require_acquisition_review() {
         let launch = AppConfig::default();
         let mut pair = launch.backend_profiles();
         pair.power_saver.chat.max_context_tokens += 1;

@@ -58,7 +58,7 @@ struct RawModelEntry {
 ///
 /// No role classification — just the raw server data.  Selection logic that
 /// interprets labels and recipes lives in `ModelSelector`.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct CatalogModel {
     pub id: String,
     /// Recipe name: `"llamacpp"`, `"flm"`, `"whispercpp"`, `"kokoro"`, `"sd-cpp"`.
@@ -172,6 +172,16 @@ pub struct InstalledBackend {
 }
 
 impl InstalledBackend {
+    // Description, message and suggested action are server display text.
+    fn same_routing_state(&self, other: &Self) -> bool {
+        self.recipe == other.recipe
+            && self.backend == other.backend
+            && self.devices == other.devices
+            && self.state == other.state
+            && self.format == other.format
+            && self.version == other.version
+    }
+
     pub fn lifecycle_state(&self) -> BackendState {
         BackendState::from_reported(&self.state)
     }
@@ -271,6 +281,51 @@ pub struct LemonadeServerCatalog {
 }
 
 impl LemonadeServerCatalog {
+    /// A newer read of the same routing inputs doesn't revoke an unsent
+    /// turn. Ignore observation time and transient residency: actual loads
+    /// and worker placement must still be checked at serving admission.
+    pub fn same_routing_inventory(&self, other: &Self) -> bool {
+        self.base_url == other.base_url
+            && self.server_version == other.server_version
+            && self.max_models == other.max_models
+            && self.memory_gb == other.memory_gb
+            && self.amd_devices == other.amd_devices
+            && self
+                .topology_observation
+                .same_devices(&other.topology_observation)
+            && self.backends.len() == other.backends.len()
+            && self
+                .backends
+                .iter()
+                .zip(&other.backends)
+                .all(|(a, b)| a.same_routing_state(b))
+            && self.remote_chats == other.remote_chats
+            && self.diagnostics.blocked_acquisitions == other.diagnostics.blocked_acquisitions
+            && self.diagnostics.system_info == other.diagnostics.system_info
+            && self.same_registrations(other)
+    }
+
+    fn same_registrations(&self, other: &Self) -> bool {
+        if self.models == other.models {
+            return true;
+        }
+        // Preserve ordering within each selector: unranked candidates can
+        // tie-break in catalog order. Interleaving different roles is immaterial.
+        fn by_id(models: &[CatalogModel]) -> Vec<&CatalogModel> {
+            let mut rows: Vec<_> = models.iter().collect();
+            rows.sort_by_key(|m| &m.id);
+            rows
+        }
+        by_id(&self.models) == by_id(&other.models)
+            && ["chat", "embeddings", "reranking"].iter().all(|label| {
+                let relevant = |row: &&CatalogModel| row.labels.contains(*label);
+                self.models
+                    .iter()
+                    .filter(relevant)
+                    .eq(other.models.iter().filter(relevant))
+            })
+    }
+
     /// Feed synthetic inventory through the same parsers as /system-info.
     #[cfg(any(test, feature = "catalog-fixture"))]
     pub fn set_devices_for_test(&mut self, devices: serde_json::Value) {

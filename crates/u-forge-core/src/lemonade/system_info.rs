@@ -14,7 +14,7 @@ use tracing::info;
 use super::client::{LemonadeConnection, LemonadeHttpClient};
 
 /// Raw device info from the `devices` section of `/system-info`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct SystemDeviceInfo {
     #[serde(default)]
     pub available: bool,
@@ -43,7 +43,7 @@ impl SystemDeviceInfo {
 }
 
 /// Device identity reported by Lemonade, independently of engine installation.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct AmdDevices {
     pub npu: Option<SystemDeviceInfo>,
     pub gpus: Vec<SystemDeviceInfo>,

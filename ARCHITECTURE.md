@@ -212,14 +212,18 @@ and stored identity before choosing at most one standard probe. Only a
 compatible attested standard queue can be followed by HQ. The ordinary
 desktop uses these queues for indexing, search and Assistant tools. Setup
 does not require downloads for deferred routes. The Backend Settings tab
-owns profile and service controls. Chat checkboxes edit the shared Assistant
-lineup, not the default. The lineup also ranks ready candidates for unpinned
-Auto. Standard embeddings, HQ embeddings and reranking each use a single
-logical choice; advanced controls edit exact per-mode constraints. Shared edits
+owns profile and service controls. Chat checkboxes edit the active profile’s Assistant
+lineup, not its pin. Each row’s Backend menu constrains that model alone.
+Auto prefers eligible lineup models in device and capacity order. Standard embeddings, HQ embeddings and reranking each use a single
+logical choice. Advanced shows execution details and engine switches without
+replacing the grouped inventory or its lineup editor. Shared edits
 use the same durable Save and admission drain as a mode switch. The **Download**
 button requests an exact registration via the root management session, without
 saving or activating a profile. **Downloaded** reflects disk inventory, not
-serving readiness. Application Settings shares
+serving readiness. Device expiry does not expire the listing or trigger a
+timer. The picker retains its rows while refreshing; Save still checks fresh
+evidence. A concurrent refresh can supersede an unsent turn on changed routing
+inputs, not on a timestamp change alone. Application Settings shares
 the editor with separate dirty state. Each Save rebases just that tab on the
 latest saved configuration. Ordinary profile changes close new send and
 bulk admission, retire cloned searches, then await the accepted turn, plan
@@ -352,7 +356,7 @@ release a live transport: settlement or explicit fence recovery is required.
 open. `backend_profiles()` imports a flat file into its effective mode only,
 after applying legacy device and runtime rules. The other mode gets independent
 Rust defaults, not copied hardware choices or pins. A draft `BackendProfiles`
-owns `performance`, `power_saver`, `active` and optional [shared logical model
+owns `performance`, `power_saver`, `active` and optional [shared retrieval and legacy chat
 intent](docs/logical-catalog.md#portable-backend-drafts). Edit `get_mut(mode)` and use
 `project(&application)` for a preview. The flat `AppConfig` is the active
 projection plus only the inactive profile; serializing it is **not** a file save.
@@ -367,7 +371,8 @@ incomplete pairs rather than guessing or overwriting them. Back up the flat
 file before cutover if older builds must still read it.
 
 - `[backend.performance]` and `[backend.power_saver]` each own `max_loaded_models`
-  (restart), `models` including load params/runtime, `embedding` including the
+  (live for managed Lemonade), `picker` (chat lineup, logical pin and backend choices after
+  the first picker edit), `models` including load params/runtime, `embedding` including the
   native CPU veto and legacy weights, `reranking`, and `chat` device slots,
   sampling, reasoning, history/context/reserve and rerank. Weights are not new
   controls. `chat.select(Some(ExactSelection { model, target }))` writes the
@@ -415,9 +420,12 @@ That same decision gates online preview validation, including workload-only
 changes. Before writing, Save compares the editor's concrete acquisition
 proposal with current discovery. An expired preview needs refresh and another
 Save. The approved proposal survives the write and drain; offline edits grant
-no new acquisition approval. Capacity, storage, prompt and agent limits stay at launch values. The explicit
-Setup installer stages chat and Auto bootstrap components for restart; it never
-installs a default retrieval registration over an exact choice. Use a row's
+no new acquisition approval. Managed residency changes use the runtime API
+after drain; changing only the limit does not authorize a model pull. External
+server limits remain operator-managed. Storage, prompt and agent limits stay
+at launch values. Expert installation of engines or chat and Auto components
+uses live rediscovery without a second acquisition. Setup never installs
+a default retrieval registration over an exact choice. Use a row's
 cache button for explicit downloads. Load parameter maps, stop sequences,
 compatibility fields and speech selections remain file-only; the desktop does
 not expose a second model editor.
@@ -865,7 +873,7 @@ context actions, enabled state, and status toggles.
 The World Canvas hosts Connections, Settings and Backend Settings. The
 Assistant model button opens Backend Settings when the saved logical lineup
 is empty. Otherwise it lists Auto and saved favorites, with **Manage models…**
-for Settings. A switch revalidates readiness, persists the shared logical chat
+for Settings. A switch revalidates readiness, persists the active profile’s logical chat
 choice and uses the live profile handoff without provisioning. It never swaps
 provider indices. Native CPU fixes the model and disables thinking. The thinking
 Checkbox preserves the user's preference while unavailable or locked.

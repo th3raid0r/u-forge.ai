@@ -1,23 +1,22 @@
-//! Shared choices have no device or recipe. The row's cache action, unlike
-//! the radio, is bound to a specific reviewed registration.
+//! Chat controls edit the active profile. File actions always address one registration.
 use super::*;
 use gpui::component::{checkbox::Checkbox, radio::Radio};
 use u_forge_core::{
-    config::{ChatLineup, LegacyModelSlot as Slot},
+    config::{ChatBackend, ChatLineup, ChatPicker, LegacyModelSlot as Slot},
     lemonade::{
-        catalog::{LogicalCandidate, LogicalModelId},
+        catalog::{LogicalCandidate, LogicalModel, LogicalModelId},
         selector::retrieval::configured_registration,
     },
 };
 
-fn capability(role: SetupRole) -> Capability {
+pub(super) fn capability(role: SetupRole) -> Capability {
     match role {
         SetupRole::Chat => Capability::TextGeneration,
         SetupRole::Reranking => Capability::Reranking,
         _ => Capability::Embedding,
     }
 }
-fn shared(config: &AppConfig, role: SetupRole) -> Option<&LogicalModelId> {
+pub(super) fn shared(config: &AppConfig, role: SetupRole) -> Option<&LogicalModelId> {
     match role {
         SetupRole::Chat => config.chat.logical_model.as_ref(),
         SetupRole::Reranking => config.logical_reranking.as_ref(),
@@ -68,26 +67,12 @@ pub(super) fn headings(role: SetupRole, theme: &UiTheme) -> gpui::Div {
             "Model"
         }))
         .when(role == SetupRole::Chat, |row| {
-            row.child(track().child("Default"))
+            row.child(track().child("Backend"))
         })
         .child(track().child("Model files"))
 }
 
 impl SettingsView {
-    fn forget_pin(&mut self, mode: ManualRoutingPreference, role: SetupRole, slot: Slot) {
-        // Advanced restores inactive slots from this per-draft baseline, not
-        // from the last transient picker choice. Don't restore a released pin.
-        self.chooser
-            .baseline
-            .get_mut(mode)
-            .release_legacy_model(slot);
-        self.chooser.applied.retain(|(m, row)| {
-            *m != mode
-                || row.role != role
-                || matches!(slot, Slot::Chat(target) if target != row.choice.target)
-        });
-    }
-
     fn edit_portable(&mut self, edit: impl FnOnce(&mut BackendProfiles), cx: &mut Context<Self>) {
         let mut pair = self.draft.backend_profiles();
         edit(&mut pair);
@@ -114,11 +99,7 @@ impl SettingsView {
             move || key.clone()
         });
         if role == SetupRole::Chat {
-            let action = match (id.is_none(), checked) {
-                (_, true) => "Default",
-                (true, false) => "Use Auto",
-                _ => "Set default",
-            };
+            let action = "Use Auto";
             return hit
                 .child(
                     Button::new(key)
@@ -165,7 +146,7 @@ impl SettingsView {
         self.edit_portable(
             |pair| {
                 *match role {
-                    SetupRole::Chat => &mut pair.logical.chat,
+                    SetupRole::Chat => &mut pair.picker_mut(pair.active).chat,
                     SetupRole::Reranking => &mut pair.logical.reranking,
                     SetupRole::HighQualityEmbedding => &mut pair.logical.high_quality,
                     _ => &mut pair.logical.standard,
@@ -175,14 +156,124 @@ impl SettingsView {
         );
     }
 
-    fn lineup_checkbox(
+    pub(in crate::settings_view::chat_profiles) fn backend_options(
+        routes: &ChatProfiles,
+        mode: ManualRoutingPreference,
+        id: &LogicalModelId,
+    ) -> Vec<ChatBackend> {
+        let mut options = Vec::new();
+        for route in routes.choices() {
+            if route.matches_choice(id)
+                && !(mode.defers_gpu() && route.device() == ChatDevice::Gpu)
+                && let Some(choice) = ChatBackend::from_route(route.recipe(), route.backend())
+                && !options.contains(&choice)
+            {
+                options.push(choice);
+            }
+        }
+        options
+    }
+
+    fn backend_control(
         &self,
         id: LogicalModelId,
-        label: String,
+        picker: &ChatPicker,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        use gpui::component::menu::PopupMenuItem;
+        let label = |value| match value {
+            None => "Auto",
+            Some(ChatBackend::Flm) => "FLM",
+            Some(ChatBackend::Gufo) => "Gufo",
+            Some(ChatBackend::Loom) => "Loom",
+            Some(ChatBackend::Cpu) => "CPU",
+            Some(ChatBackend::Cuda) => "CUDA",
+            Some(ChatBackend::Rocm) => "ROCm",
+            Some(ChatBackend::Vulkan) => "Vulkan",
+            Some(ChatBackend::Metal) => "Metal",
+        };
+        let current = picker.backends.get(&id).copied();
+        let mode = self.draft.chat.mode();
+        let key = format!("backend-Chat-{}", id.as_str());
+        let button = Button::new(key.clone())
+            .label(format!("{} ▾", label(current)))
+            .accessibility_label(format!(
+                "{} backend for {}: {}",
+                mode.label(),
+                id.as_str(),
+                label(current)
+            ))
+            .on_click(
+                cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
+                    view.recheck_expired_catalog(cx);
+                    let choices = Self::backend_options(&view.chooser.menu_profiles, mode, &id);
+                    let items = std::iter::once(None)
+                        .chain(choices.into_iter().map(Some))
+                        .map(|choice| {
+                            let id = id.clone();
+                            PopupMenuItem::new(label(choice))
+                                .checked(choice == current)
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    if view.draft.chat.mode() != mode || choice == current {
+                                        return;
+                                    }
+                                    view.edit_portable(
+                                        |pair| {
+                                            let map = &mut pair.picker_mut(mode).backends;
+                                            match choice {
+                                                Some(choice) => map.insert(id.clone(), choice),
+                                                None => map.remove(&id),
+                                            };
+                                        },
+                                        cx,
+                                    );
+                                }))
+                        })
+                        .collect::<Vec<_>>();
+                    let id = id.clone();
+                    let pin = PopupMenuItem::new("Pin this model").on_click(cx.listener(
+                        move |view, _, _, cx| {
+                            if view.draft.chat.mode() == mode {
+                                view.choose_default(SetupRole::Chat, Some(&id), cx);
+                            }
+                        },
+                    ));
+                    let target = window.focused(cx).unwrap_or_else(|| view.focus.clone());
+                    view.chooser.backend_menu = Some(crate::ui::popup::Popup::open(
+                        event.position(),
+                        target,
+                        window,
+                        cx,
+                        |view| &mut view.chooser.backend_menu,
+                        |menu| {
+                            items
+                                .into_iter()
+                                .fold(menu, |menu, item| menu.item(item))
+                                .separator()
+                                .item(pin)
+                        },
+                    ));
+                }),
+            );
+        track().child(div().debug_selector(move || key.clone()).child(button))
+    }
+
+    fn lineup_checkbox(
+        &self,
+        picker: &ChatPicker,
+        model: &LogicalModel<'_>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let id = model.id.clone();
+        let label = model.display_name.to_owned();
         let key = format!("favorite-Chat-{}", id.as_str());
-        let included = self.draft.logical_lineup.contains(&id);
+        let members: Vec<_> = picker
+            .lineup
+            .iter()
+            .filter(|entry| model.represents(entry))
+            .cloned()
+            .collect();
+        let included = !members.is_empty();
         div()
             .min_w_0()
             .overflow_hidden()
@@ -193,7 +284,7 @@ impl SettingsView {
             .child(
                 Checkbox::new(key)
                     .checked(included)
-                    .disabled(!included && self.draft.logical_lineup.len() >= ChatLineup::LIMIT)
+                    .disabled(!included && picker.lineup.len() >= ChatLineup::LIMIT)
                     .accessibility_label(format!("Assistant lineup: {label}"))
                     .tooltip(label.clone())
                     .child(div().min_w_0().truncate().child(label))
@@ -209,9 +300,9 @@ impl SettingsView {
                         }
                         view.edit_portable(
                             |pair| {
-                                let lineup = &mut pair.logical.lineup;
+                                let lineup = &mut pair.picker_mut(pair.active).lineup;
                                 if !*checked {
-                                    lineup.retain(|entry| entry != &id);
+                                    lineup.retain(|entry| !members.contains(entry));
                                 } else if lineup.len() < ChatLineup::LIMIT && !lineup.contains(&id)
                                 {
                                     lineup.push(id.clone());
@@ -233,7 +324,7 @@ impl SettingsView {
         let mut section = div().flex().flex_col().gap_1();
         if role == SetupRole::Chat {
             let current = shared(&self.draft, role).map_or_else(
-                || "Default: Auto".to_owned(),
+                || format!("{} · Auto", pair.active.label()),
                 |id| format!("Pinned: {}", name(catalog, role, id)),
             );
             section = section.child(
@@ -248,6 +339,9 @@ impl SettingsView {
             }
         }
         for mode in [Performance, PowerSaver] {
+            if role == SetupRole::Chat && mode != pair.active {
+                continue;
+            }
             let profile = pair.get(mode);
             for slot in slots(role) {
                 let Some(pin) = profile.legacy_model(slot) else {
@@ -255,14 +349,13 @@ impl SettingsView {
                 };
                 let key = format!("release-{mode:?}-{slot:?}");
                 let message = format!(
-                    "{} · {slot:?}: {pin} restricts portability. A conflicting active pin can block the shared choice.",
+                    "{} · {slot:?}: {pin} restricts portability. A conflicting active pin can block the selection.",
                     mode.label()
                 );
                 let release = Button::new(key.clone())
                     .label("Release exact pin")
                     .accessibility_label(format!("Release {} {slot:?} pin {pin}", mode.label()))
                     .on_click(cx.listener(move |view, _, _, cx| {
-                        view.forget_pin(mode, role, slot);
                         view.edit_portable(|p| p.get_mut(mode).release_legacy_model(slot), cx);
                     }));
                 let mut row = div()
@@ -274,7 +367,7 @@ impl SettingsView {
                 if let Some(id) = catalog.and_then(|c| c.logical_id_for(capability(role), pin))
                     && shared(&self.draft, role).is_none_or(|saved| saved == &id)
                 {
-                    let label = format!("Use {} across modes", name(catalog, role, &id));
+                    let label = format!("Use {}", name(catalog, role, &id));
                     let pin = pin.to_owned();
                     let promote = Button::new(format!("promote-{mode:?}-{slot:?}"))
                         .label(label)
@@ -296,7 +389,6 @@ impl SettingsView {
                                 view.set_error(error.to_string(), cx);
                                 return;
                             }
-                            view.forget_pin(mode, role, slot);
                             view.edit_portable(|p| *p = next, cx);
                         }));
                     row = row.child(
@@ -377,7 +469,7 @@ impl SettingsView {
         let m = candidate.model;
         let control = self.service.as_ref().and_then(|service| {
             let catalog = self.chooser.catalog.as_ref()?;
-            let target = SetupChatTarget::capture(catalog, &m.id).ok()?;
+            let target = SetupChatTarget::listed(catalog, &m.id).ok()?;
             if !m.downloaded
                 && (m.checkpoint.is_empty()
                     || catalog.diagnostics.blocked_acquisitions.contains(&m.id))
@@ -385,7 +477,12 @@ impl SettingsView {
                 return None;
             }
             let target = if role == SetupRole::Chat {
-                target.validate(catalog).ok()?;
+                if matches!(
+                    u_forge_core::lemonade::chat_component_state(catalog, &m.id),
+                    u_forge_core::lemonade::SetupComponentState::Conflict(_)
+                ) {
+                    return None;
+                }
                 CacheTarget::Chat(target)
             } else {
                 CacheTarget::Registration(target, m.labels.clone())
@@ -421,7 +518,13 @@ impl SettingsView {
         let Some(catalog) = &self.chooser.catalog else {
             return (items, false);
         };
-        for model in catalog.logical_models(capability(role)) {
+        let picker = self.draft.chat_picker();
+        let enabled = if role == SetupRole::Chat {
+            picker.lineup.as_slice()
+        } else {
+            shared(&self.draft, role).map_or(&[][..], std::slice::from_ref)
+        };
+        for model in catalog.picker_models(capability(role), enabled) {
             let mut candidates: Vec<_> = model
                 .candidates
                 .iter()
@@ -430,8 +533,7 @@ impl SettingsView {
                         || self
                             .draft
                             .models
-                            .high_quality_embedding_models
-                            .contains(&candidate.model.id)
+                            .is_high_quality_embedding(&candidate.model.id)
                             == (role == SetupRole::HighQualityEmbedding)
                 })
                 .collect();
@@ -446,9 +548,28 @@ impl SettingsView {
                 continue;
             }
             let key = format!("{role:?}-{}", model.id.as_str());
+            // A single group can have multiple independently saved backend
+            // choices. Keep extra overrides beside their exact files.
+            let mut scopes: Vec<_> = picker
+                .lineup
+                .iter()
+                .chain(
+                    picker
+                        .chat
+                        .iter()
+                        .filter(|pin| !picker.lineup.contains(pin)),
+                )
+                .filter(|id| role == SetupRole::Chat && model.represents(id))
+                .collect();
+            scopes.sort_by_key(|id| **id != model.id);
+            let (target, extra) = scopes
+                .split_first()
+                .map_or((&model.id, &[][..]), |(first, rest)| (*first, rest));
             // The policy preview describes this draft, not every hypothetical
             // choice. Only promote its exact match or an unambiguous single file.
-            let primary = if candidates.len() == 1 {
+            let primary = if !extra.is_empty() {
+                None
+            } else if candidates.len() == 1 {
                 candidates.pop()
             } else {
                 self.chooser
@@ -466,8 +587,7 @@ impl SettingsView {
                 .min_w_0()
                 .flex_1()
                 .child(if role == SetupRole::Chat {
-                    self.lineup_checkbox(model.id.clone(), model.display_name.to_owned(), cx)
-                        .into_any_element()
+                    self.lineup_checkbox(&picker, &model, cx).into_any_element()
                 } else {
                     self.default_control(
                         role,
@@ -487,14 +607,19 @@ impl SettingsView {
                         .child(file.model.id.clone()),
                 );
             }
+            if role == SetupRole::Chat
+                && self.chooser.advanced_details
+                && let Some(file) = primary
+                && self
+                    .service
+                    .as_ref()
+                    .is_some_and(|s| s.read(cx).recommended(&file.model.id))
+            {
+                name = name.child("Recommended · tools and reasoning");
+            }
             let mut item = inventory_row().child(name);
             if role == SetupRole::Chat {
-                item = item.child(track().child(self.default_control(
-                    role,
-                    Some(model.id.clone()),
-                    model.display_name.to_owned(),
-                    cx,
-                )));
+                item = item.child(self.backend_control(target.clone(), &picker, cx));
             }
             item = item.child(match primary {
                 Some(file) => self.file_action(role, &key, file, theme, cx),
@@ -513,15 +638,23 @@ impl SettingsView {
                             .text_color(theme.colors.text_muted)
                             .child(file.model.id.clone()),
                     )
+                    .when_some(
+                        extra
+                            .iter()
+                            .copied()
+                            .find(|id| model.exact_file(id) == Some(file.model.id.as_str())),
+                        |row, id| row.child(self.backend_control(id.clone(), &picker, cx)),
+                    )
                     .child(self.file_action(role, &key, file, theme, cx))
             });
             let item = div()
                 .flex_none()
                 .flex()
                 .flex_col()
-                .when(shared(&self.draft, role) == Some(&model.id), |row| {
-                    row.bg(theme.colors.selected)
-                })
+                .when(
+                    shared(&self.draft, role).is_some_and(|id| model.represents(id)),
+                    |row| row.bg(theme.colors.selected),
+                )
                 .child(item)
                 .children(details);
             items.push(item.into_any_element());
@@ -533,12 +666,32 @@ impl SettingsView {
         &self,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let ids = &self.draft.logical_lineup;
+        let picker = self.draft.chat_picker();
+        let ids = &picker.lineup;
         let help = format!(
-            "Assistant lineup · Check up to {} models below. Auto prefers ready models in this order unless a default is pinned.",
+            "{} lineup · Up to {} models. Auto prefers ready models in order on each device.",
+            self.draft.chat.mode().label(),
             ChatLineup::LIMIT
         );
-        let mut section = div().flex().flex_col().gap_1().child(help);
+        let mode = self.draft.chat.mode();
+        let restore = Button::new("restore-chat-defaults")
+            .label("Restore defaults")
+            .tooltip("Restore this profile’s six chat models and backends and clear its logical pin. Save to apply.")
+            .disabled(picker == ChatPicker::factory(mode))
+            .on_click(cx.listener(move |view, _, _, cx| {
+                if view.draft.chat.mode() != mode { return; }
+                if !view.chooser.restored.contains(&mode) {
+                    view.chooser.restored.push(mode);
+                }
+                view.edit_portable(|pair| *pair.picker_mut(mode) = ChatPicker::factory(mode), cx);
+            }));
+        let mut section = div().flex().flex_col().gap_1().child(
+            inventory_row().child(div().flex_1().child(help)).child(
+                div()
+                    .debug_selector(|| "restore-chat-defaults".into())
+                    .child(restore),
+            ),
+        );
         for (i, id) in ids.iter().enumerate() {
             let label = name(self.chooser.catalog.as_ref(), SetupRole::Chat, id);
             let mut row = div()
@@ -567,16 +720,15 @@ impl SettingsView {
                                 .on_click(cx.listener(move |view, _, _, cx| {
                                     view.edit_portable(
                                         |p| {
-                                            if p.logical.lineup.get(i) != Some(&id) {
+                                            let lineup = &mut p.picker_mut(p.active).lineup;
+                                            if lineup.get(i) != Some(&id) {
                                                 return;
                                             }
-                                            if let Some(to) =
-                                                to.filter(|to| *to < p.logical.lineup.len())
-                                            {
+                                            if let Some(to) = to.filter(|to| *to < lineup.len()) {
                                                 if to == i {
-                                                    p.logical.lineup.remove(i);
+                                                    lineup.remove(i);
                                                 } else {
-                                                    p.logical.lineup.swap(i, to);
+                                                    lineup.swap(i, to);
                                                 }
                                             }
                                         },
@@ -588,7 +740,6 @@ impl SettingsView {
             }
             section = section.child(row);
         }
-        let mode = self.draft.chat.mode();
         if !self.draft.models.chat_lineup.ids().is_empty() {
             let convert = Button::new("promote-lineup")
                 .label("Convert exact lineup")
@@ -604,8 +755,22 @@ impl SettingsView {
                     }
                     view.edit_portable(|p| *p = pair, cx);
                 }));
-            let help = "This mode has an exact lineup. Shared favorites take precedence; clear them to restore it.";
-            section = section.child(help).child(convert);
+            let help = "This mode has an exact lineup. Profile favorites take precedence; clear them to restore it.";
+            let release = Button::new("release-lineup")
+                .label("Release exact lineup")
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.edit_portable(
+                        |pair| {
+                            // Preserve empty favorites instead of seeding factory tiers.
+                            pair.picker_mut(mode);
+                            pair.get_mut(mode).models.chat_lineup = ChatLineup::default();
+                        },
+                        cx,
+                    );
+                }));
+            section = section
+                .child(help)
+                .child(div().flex().gap_2().child(convert).child(release));
         }
         section.into_any_element()
     }

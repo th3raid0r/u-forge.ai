@@ -23,16 +23,17 @@ impl AppView {
         cx: &App,
     ) -> Result<AppConfig, &'static str> {
         let saved = self.saved_settings();
+        let picker = saved.chat_picker();
         if self.uses_cpu_routing()
-            || saved.logical_lineup.is_empty()
-            || id.is_some_and(|id| !saved.logical_lineup.contains(id))
+            || picker.lineup.is_empty()
+            || id.is_some_and(|id| !picker.lineup.contains(id))
         {
             return Err("Review lineup in Settings");
         }
         if self.chat_panel.read(cx).model_switch_busy() {
             return Err("Wait for Assistant to finish");
         }
-        if self.setup_staged
+        if self.setup_installing
             || self
                 .settings_view
                 .as_ref()
@@ -48,7 +49,7 @@ impl AppView {
             .filter(|c| !c.topology_observation.is_stale())
             .ok_or("Refresh inventory in Settings")?;
         let mut pair = saved.backend_profiles();
-        pair.logical.chat = id.cloned();
+        pair.picker_mut(pair.active).chat = id.cloned();
         let candidate = pair.project(saved);
         let profiles = ChatProfiles::from_catalog(catalog, &candidate);
         let selection = profiles.resolve(candidate.chat.mode(), &candidate.chat);
@@ -109,7 +110,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let saved = self.saved_settings();
-        if saved.logical_lineup.is_empty() {
+        if saved.chat_picker().lineup.is_empty() {
             window.dispatch_action(Box::new(crate::actions::OpenLemonadeSetup), cx);
             return;
         }
@@ -131,14 +132,13 @@ impl AppView {
             ));
             let popup = window.focused(cx);
             let generation = self.lemonade_init_generation;
+            let had_models = self.had_models();
             let runtime = self.state.tokio_rt.clone();
             cx.spawn_in(window, async move |this, cx| {
                 let client = connection.clone();
                 let result = cx
                     .background_executor()
-                    .spawn(async move {
-                        runtime.block_on(LemonadeServerCatalog::discover_with_connection(client))
-                    })
+                    .spawn(async move { runtime.block_on(read_inventory(client, had_models)) })
                     .await;
                 this.update_in(cx, |view, window, cx| {
                     if view.menu.is_none() || window.focused(cx) != popup {
@@ -174,8 +174,9 @@ impl AppView {
     ) {
         let saved = self.saved_settings();
         let current = saved.chat.logical_model.as_ref();
+        let picker = saved.chat_picker();
         let rows = std::iter::once(None)
-            .chain(saved.logical_lineup.iter().map(Some))
+            .chain(picker.lineup.iter().map(Some))
             .map(|id| {
                 let mut label = self.model_label(id);
                 let error = self.model_candidate(id, cx).err();
@@ -202,7 +203,7 @@ impl AppView {
             })
             .collect::<Vec<_>>();
         let outside = current
-            .filter(|id| !saved.logical_lineup.contains(id))
+            .filter(|id| !picker.lineup.contains(id))
             .map(|id| self.model_label(Some(id)));
         self.menu = Some(crate::ui::popup::Popup::open(
             position,

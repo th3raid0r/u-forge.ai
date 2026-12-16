@@ -392,7 +392,7 @@ impl SettingsView {
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *UiTheme::get(cx);
         if let Some(status) = &self.cpu_status {
             let section = self.cpu_routing.as_ref().and_then(|(session, changes)| {
@@ -596,7 +596,7 @@ impl Render for SettingsView {
                     .text_size(theme.typography.body)
                     .child(Label::new("Standard embeddings")),
             )
-            .when(self.chooser.exact_controls, |section| {
+            .when(self.chooser.advanced_details, |section| {
                 section
                     .child(toggle(
                         "Standard NPU (FLM)",
@@ -638,7 +638,7 @@ impl Render for SettingsView {
                         ),
                     )
             })
-            .when(!self.chooser.exact_controls, |section| {
+            .when(!self.chooser.advanced_details, |section| {
                 let section = if self.draft.selections.standard.is_some() {
                     section.child(pin_notice)
                 } else {
@@ -701,7 +701,7 @@ impl Render for SettingsView {
                     .child(Label::new("Reranking")),
             )
             .child(
-                if !self.chooser.exact_controls
+                if !self.chooser.advanced_details
                     && self.draft.reranking.llamacpp_device == LlamaCppDevice::Disabled
                 {
                     placement("rerank-enable", "Enable automatic placement", |draft| {
@@ -730,7 +730,7 @@ impl Render for SettingsView {
                     )
                 },
             )
-            .when(!self.chooser.exact_controls, |section| {
+            .when(!self.chooser.advanced_details, |section| {
                 let device = self.draft.reranking.llamacpp_device;
                 section
                     .when(self.draft.selections.reranking.is_some(), |section| {
@@ -813,7 +813,7 @@ impl Render for SettingsView {
             .gap(px(theme.metrics.space_3))
             .child(Label::new("Runtime").text_size(theme.typography.body))
             .child(stepper(
-                "Managed model limit (restart)",
+                "Managed model limit",
                 "settings-max-loaded-models",
                 self.draft.lemonade.max_loaded_models.to_string(),
                 Box::new(|v| {
@@ -1041,7 +1041,12 @@ impl Render for SettingsView {
                         )
                     })
                     .when_some(self.service.as_ref(), |s, service| {
-                        s.child(service.read(cx).engines(service, &theme))
+                        s.child(service.read(cx).engines(
+                            service,
+                            &theme,
+                            self.show_expert,
+                            self.is_dirty(),
+                        ))
                     })
             })
             .when(self.backend && self.show_expert, |settings| {
@@ -1231,6 +1236,12 @@ impl Render for SettingsView {
             .text_size(theme.typography.label)
             .text_color(theme.colors.text)
             .child(body)
+            .children(
+                self.chooser
+                    .backend_menu
+                    .as_ref()
+                    .map(|menu| menu.layer(window)),
+            )
             .child(
                 div()
                     .flex_none()

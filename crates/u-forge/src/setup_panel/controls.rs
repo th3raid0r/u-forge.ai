@@ -150,7 +150,7 @@ impl SetupPanel {
             .iter()
             .find(|m| component.matches_model_id(&m.id));
         let observed = match model {
-            Some(model) => match SetupChatTarget::capture(&self.catalog, &model.id) {
+            Some(model) => match SetupChatTarget::listed(&self.catalog, &model.id) {
                 Ok(target) => Some(target),
                 Err(reason) => return div().child(reason.to_string()).into_any_element(),
             },
@@ -353,7 +353,13 @@ impl SetupPanel {
             .into_any_element()
     }
 
-    pub(crate) fn engines(&self, service: &Entity<Self>, theme: &UiTheme) -> AnyElement {
+    pub(crate) fn engines(
+        &self,
+        service: &Entity<Self>,
+        theme: &UiTheme,
+        expert: bool,
+        dirty: bool,
+    ) -> AnyElement {
         let toggle = service.clone();
         let provision = service.clone();
         let mut section = div()
@@ -368,6 +374,15 @@ impl SetupPanel {
                     .items_center()
                     .justify_between()
                     .child(Label::new("Engines").text_size(theme.typography.body))
+                    .when(expert, |header| header.child(
+                        div().debug_selector(|| "install-components".into()).child(
+                            Button::new("install-components")
+                                .label("Install components")
+                                .disabled(self.busy || dirty)
+                                .tooltip("Install chat and automatic components for the saved profile. Save pending edits first.")
+                                .on_click(move |_, _, cx| provision.update(cx, |p, cx| p.request_setup(cx)))
+                        )
+                    ))
                     .child(
                         gpui::component::switch::Switch::new("all-engines")
                             .label("Show all engines")
@@ -524,25 +539,13 @@ impl SetupPanel {
             }
         }
         if let Some(choice) = self.selected_model()
-            && let Ok(target) = SetupChatTarget::capture(&self.catalog, &choice.id)
+            && let Ok(target) = SetupChatTarget::listed(&self.catalog, &choice.id)
         {
             section = section.child(format!(
                 "Setup chat artifact: {}",
                 CacheTarget::Chat(target).description()
             ));
         }
-        let button = Button::new("provision-profile").label("Save & install chat + Auto components")
-            .disabled(self.busy)
-            .tooltip(
-                "Restart to activate. For explicit retrieval models use their download buttons or managed Save.",
-            )
-            .on_click(move |_, _, cx| provision.update(cx, |p, cx| p.request_setup(cx)));
-        section
-            .child(
-                div()
-                    .debug_selector(|| "provision-profile".into())
-                    .child(button),
-            )
-            .into_any_element()
+        section.into_any_element()
     }
 }

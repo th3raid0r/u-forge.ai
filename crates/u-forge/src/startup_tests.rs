@@ -36,6 +36,7 @@ struct Responses {
     pulls: Mutex<Vec<String>>,
     after_pull: Mutex<Option<serde_json::Value>>,
     bodies: Mutex<HashMap<&'static str, Option<String>>>,
+    once: Mutex<HashMap<&'static str, Option<String>>>,
     turns: Mutex<Option<std::sync::mpsc::Sender<HeldTurn>>>,
 }
 
@@ -122,6 +123,13 @@ impl FakeLemonade {
     pub(crate) fn respond(&self, path: &'static str, body: Option<serde_json::Value>) {
         self.responses
             .bodies
+            .lock()
+            .insert(path, body.map(|v| v.to_string()));
+    }
+
+    pub(crate) fn respond_once(&self, path: &'static str, body: Option<serde_json::Value>) {
+        self.responses
+            .once
             .lock()
             .insert(path, body.map(|v| v.to_string()));
     }
@@ -284,7 +292,11 @@ fn serve_request(
         );
         return;
     }
-    let override_response = responses.bodies.lock().get(endpoint).cloned();
+    let override_response = responses
+        .once
+        .lock()
+        .remove(endpoint)
+        .or_else(|| responses.bodies.lock().get(endpoint).cloned());
     let (status, body) = if let Some(response) = override_response {
         match response {
             Some(body) => ("200 OK", body),

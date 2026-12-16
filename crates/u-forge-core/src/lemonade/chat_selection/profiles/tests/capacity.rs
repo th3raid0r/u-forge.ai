@@ -71,6 +71,95 @@ fn choice(c: &LemonadeServerCatalog, cfg: &AppConfig, id: Option<&LogicalModelId
 }
 
 #[test]
+fn fresh_tiers_resolve_pinned_packages_and_skip_oversized_models() {
+    let gguf = include_str!("../../../catalog/logical/chat.tsv");
+    let mut c = machine(false, true, Some(14.));
+    c.models.clear();
+    // Reverse inventory order so neither setup nor activation can just
+    // take the first fitting file. Check logical IDs against catalog evidence.
+    let saver = [
+        "qwen3.5:0.8b",
+        "qwen3.5:2b",
+        "qwen3.5:4b",
+        "qwen3.5:9b",
+        "gemma4-it:12b",
+        "qwen3.6-moe:35b-a3b",
+    ];
+    let performance = [
+        "Qwen4-35B-A3B",
+        "Gemma-4-26B-A4B-it",
+        "Gemma-4-12B-it",
+        "Gemma-4-E4B-it",
+        "Qwen3.5-4B",
+        "Qwen3.5-0.8B",
+    ];
+    for mode in [Performance, PowerSaver] {
+        let mut cfg = config();
+        cfg.chat.routing_preference = Some(mode);
+        let picker = cfg.chat_picker();
+        assert_eq!(picker.lineup.len(), 6);
+        c.models.clear();
+        for i in (0..6).rev() {
+            let (wire, recipe, checkpoint) = if mode == PowerSaver {
+                (
+                    format!("{}-FLM", saver[i].replace(':', "-")),
+                    "flm",
+                    saver[i],
+                )
+            } else {
+                let wire = format!("{}-GGUF", performance[i]);
+                let checkpoint = gguf
+                    .lines()
+                    .find_map(|line| line.strip_prefix(&format!("llamacpp\t{wire}\t")))
+                    .unwrap();
+                (wire, "llamacpp", checkpoint)
+            };
+            c.models.push(CatalogModel {
+                checkpoint: checkpoint.into(),
+                size_gb: Some(
+                    [24., 16., 8., 5., 2., 1.][if mode == PowerSaver { 5 - i } else { i }],
+                ),
+                ..model(&wire, recipe)
+            });
+            assert_eq!(logical(&c, &wire), picker.lineup[i]);
+        }
+        c.memory_gb = 14.;
+        let ready = choice(&c, &cfg, None);
+        let preferred = &picker.lineup[if mode == PowerSaver { 0 } else { 2 }];
+        assert_eq!(&ready.logical, preferred);
+        assert_eq!(
+            ready.backend(),
+            if mode == PowerSaver { "npu" } else { "cuda" }
+        );
+        for m in &mut c.models {
+            m.downloaded = false;
+        }
+        let cold = ChatProfiles::from_catalog(&c, &cfg);
+        assert!(cold.choices().is_empty());
+        assert_eq!(&cold.configured_target().unwrap().logical, preferred);
+        if mode == PowerSaver {
+            // A cached GPU-only row isn't a runnable choice in Saver.
+            c.models.push(CatalogModel {
+                checkpoint: "loom-fun/unsloth-gemma-4-E4B-it-loom".into(),
+                size_gb: Some(5.),
+                ..model(LOOM, "loom")
+            });
+            let raw = json!({"devices": {
+                "amd_gpu": [{"family":"gfx1151", "available":true, "integrated":true}],
+                "amd_npu": {"family":"XDNA2","available":true}
+            }});
+            c.amd_devices = AmdDevices::from_system_info(&raw);
+            c.topology_observation = TopologyObservation::from_system_info(&raw, &c.amd_devices)
+                .with_context(LemonadeOwnership::Embedded, Instant::now());
+            let deferred = ChatProfiles::from_catalog(&c, &cfg);
+            assert!(deferred.choices().iter().any(|p| p.model == LOOM));
+            assert!(deferred.resolve(mode, &cfg.chat).profile.is_none());
+            assert_eq!(&deferred.configured_target().unwrap().logical, preferred);
+        }
+    }
+}
+
+#[test]
 fn capacity_context_lineup_and_identity_apply_before_ranking() {
     let mut cfg = config();
     let mut c = machine(false, false, Some(12.));
@@ -149,6 +238,25 @@ fn saved_registration_is_exact_even_after_a_custom_row_joins_a_group() {
         wire
     );
     assert!(profiles.lineup.iter().all(|p| p.model == wire));
+    let mut pair = cfg.backend_profiles();
+    pair.picker_mut(Performance)
+        .backends
+        .insert(saved.clone(), ChatBackend::Cpu);
+    let scoped = pair.project(&cfg);
+    let rows = c.picker_models(chat, &scoped.chat_picker().lineup);
+    assert_eq!(rows[0].id, logical(&c, GUFO));
+    assert!(rows[0].represents(&saved));
+    assert!(rows[0].candidates.iter().any(|file| file.model.id == wire));
+    assert!(rows[0].candidates.iter().any(|file| file.model.id == GUFO));
+    assert_eq!(
+        rows.iter()
+            .flat_map(|row| &row.candidates)
+            .filter(|file| file.model.id == wire)
+            .count(),
+        1
+    );
+    let cpu = choice(&c, &scoped, None);
+    assert_eq!((cpu.model.as_str(), cpu.backend()), (wire, "cpu"));
     cfg.chat.logical_model = Some(saved.clone());
     let selected = choice(&c, &cfg, None);
     assert!(selected.matches_choice(&saved));

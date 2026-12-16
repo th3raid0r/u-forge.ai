@@ -78,7 +78,7 @@ impl Demand {
     pub async fn reconcile(self, config: &AppConfig) -> Result<Inventory> {
         if self.connection.ownership() != LemonadeOwnership::Embedded {
             return Ok(Inventory {
-                catalog: LemonadeServerCatalog::discover_with_connection(self.connection).await?,
+                catalog: read_inventory(self.connection, true).await?,
                 issues: vec![],
                 changed: false,
             });
@@ -366,7 +366,7 @@ impl SetupSession {
                         && m.recipe == choice.recipe
                         && m.labels.contains(component.required_label.unwrap())
                         && (!component.is_embedding()
-                            || models.high_quality_embedding_models.contains(&m.id)
+                            || models.is_high_quality_embedding(&m.id)
                                 == (component.role == SetupRole::HighQualityEmbedding))
                 })
         };

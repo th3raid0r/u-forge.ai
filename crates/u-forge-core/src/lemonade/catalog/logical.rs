@@ -13,11 +13,23 @@ use crate::lemonade::topology::TargetEligibility;
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
 #[serde(transparent)]
-pub struct LogicalModelId(String);
+pub struct LogicalModelId(pub(crate) String);
 
 impl LogicalModelId {
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// Keep an enabled exact registration separate when newer evidence
+    /// joins its siblings. The canonical identity still validates execution.
+    pub(crate) fn picker_id<'a>(&'a self, enabled: &'a [Self], model: &CatalogModel) -> &'a Self {
+        enabled
+            .iter()
+            .find(|id| {
+                id.as_str().starts_with(REGISTRATION)
+                    && self.matches_chat_choice(id.as_str(), &model.id, &model.recipe)
+            })
+            .unwrap_or(self)
     }
 
     /// Match only previously validated candidates. A registration-scoped
@@ -48,6 +60,32 @@ pub struct LogicalModel<'a> {
     pub id: LogicalModelId,
     pub display_name: &'a str,
     pub candidates: Vec<LogicalCandidate<'a>>,
+}
+
+impl LogicalModel<'_> {
+    /// An older exact favorite can belong to this row without authorizing
+    /// its other files for execution.
+    pub fn represents(&self, saved: &LogicalModelId) -> bool {
+        self.id == *saved || self.exact_file(saved).is_some()
+    }
+
+    /// Match a saved registration to the file that still owns its override.
+    pub fn exact_file(&self, saved: &LogicalModelId) -> Option<&str> {
+        if self.id == *saved {
+            return None;
+        }
+        self.candidates
+            .iter()
+            .find(|file| {
+                file.capability == Capability::TextGeneration
+                    && self.id.matches_chat_choice(
+                        saved.as_str(),
+                        &file.model.id,
+                        &file.model.recipe,
+                    )
+            })
+            .map(|file| file.model.id.as_str())
+    }
 }
 
 #[derive(Debug)]
@@ -183,6 +221,24 @@ impl LemonadeServerCatalog {
                 .sort_by_key(|candidate| &candidate.model.id);
         }
         choices.into_values().collect()
+    }
+
+    /// Keep grouping independent of selection and disk inventory. Checked
+    /// rows lead in profile order, then downloaded groups, then the catalog.
+    pub fn picker_models(
+        &self,
+        capability: Capability,
+        enabled: &[LogicalModelId],
+    ) -> Vec<LogicalModel<'_>> {
+        let mut rows = self.logical_models(capability);
+        rows.sort_by_cached_key(|row| {
+            let rank = enabled.iter().position(|id| row.represents(id));
+            (
+                rank.unwrap_or(usize::MAX),
+                !row.candidates.iter().any(|file| file.model.downloaded),
+            )
+        });
+        rows
     }
 
     /// Missing is not Auto. Keep the saved ID for later discovery.

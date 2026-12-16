@@ -125,6 +125,7 @@ impl BackendChat {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BackendProfile {
+    pub picker: Option<ChatPicker>,
     #[serde(default)]
     pub workload: WorkloadPlan,
     pub chat: BackendChat,
@@ -236,6 +237,7 @@ impl BackendProfile {
         let mut models = config.models.clone();
         models.llamacpp_backend_preference = default_llamacpp_backend_preference();
         Self {
+            picker: config.chat_backends.as_ref().map(|_| config.chat_picker()),
             chat: BackendChat::from(chat),
             embedding,
             reranking: config.reranking.clone(),
@@ -298,6 +300,12 @@ impl BackendProfiles {
         let mut config = application.clone();
         self.get(self.active).apply(&mut config);
         self.logical.apply(&mut config);
+        let picker = self.get(self.active).picker.as_ref();
+        config.chat_backends = picker.map(|p| p.backends.clone());
+        if let Some(picker) = picker {
+            config.chat.logical_model.clone_from(&picker.chat);
+            config.logical_lineup.clone_from(&picker.lineup);
+        }
         config.chat.routing_preference = Some(self.active);
         config.inactive_backend = Some(Box::new(match self.active {
             Mode::Performance => self.power_saver.clone(),

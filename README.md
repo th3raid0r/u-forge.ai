@@ -135,20 +135,28 @@ weights and edge metadata are not included. For recovery, use the
 
 ### Choose a chat model
 
-1. Open **File → Backend Settings…**. Check up to six chat models for the
-   **Assistant lineup**. Use **Up**, **Down** or **Remove**, then **Save**.
-2. Click the model name in the Assistant and choose a ready favorite or
+1. Open **File → Backend Settings…** and choose **Performance** or **Power
+   saver**. Performance starts with six models, largest first. Power saver
+   starts with six FLM models, smallest first. Checked models appear first,
+   then models with downloaded files. Use **Up**, **Down** and **Remove**
+   to edit the order, or **Restore defaults** to reset just this profile’s
+   lineup, logical pin and backend choices. Save to apply.
+2. Use a model’s **Backend** menu to choose an eligible implementation or
+   **Auto** for this profile. **Save** keeps both profiles’ edits. Auto checks
+   device capacity and readiness; the list isn't a batch download.
+3. Click the model name in the Assistant and choose a ready favorite or
    **Auto**. This saves the chat default without downloading anything. With
    an empty lineup, the button opens Backend Settings instead.
-3. If a choice is disabled, read the reason beside it. Wait for active turns,
+4. If a choice is disabled, read the reason beside it. Wait for active turns,
    queued sends and profile changes to finish. Save or discard pending Backend
    Settings edits. Use **Manage models…** to check downloads, engines, device
    restrictions or a remote selection.
 
 Checking or removing a favorite never changes the default. In Backend Settings,
-**Set default** pins a model even outside the lineup. **Use Auto** clears the
-shared default, not legacy exact pins. Review those separately under
-**Advanced: execution details and overrides**.
+**Pin this model** in the Backend menu pins a model even outside the lineup.
+**Use Auto** clears this profile’s default, not legacy exact pins. Use **Release
+exact pin** beside an imported constraint to remove it. Advanced shows route
+details and engine switches without changing the model list.
 
 Choose one model each for standard embeddings, HQ embeddings and reranking.
 Shared choices follow you across power profiles and GPU runtimes. Enablement
@@ -162,7 +170,7 @@ limits for that role in this profile only. Exact model pins still apply. If all
 devices are disabled, **Enable automatic placement** turns the lane on. The
 **Rerank results** switch otherwise keeps the existing device policy. For
 individual Standard engine switches, open **Advanced: execution details and
-overrides**.
+engines**.
 
 - **Performance** prefers compatible GPU, then NPU, then CPU. Auto may
   recommend a smaller model to fit GPU memory. A pinned model stays pinned.

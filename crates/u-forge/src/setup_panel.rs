@@ -35,6 +35,12 @@ impl SetupChatTarget {
             !catalog.topology_observation.is_stale(),
             "Chat choices expired. Recheck before saving Setup."
         );
+        Self::listed(catalog, id)
+    }
+
+    /// A file's identity doesn't expire with the device probe. The cache job
+    /// checks this exact identity against fresh discovery before any pull.
+    pub(crate) fn listed(catalog: &LemonadeServerCatalog, id: &str) -> anyhow::Result<Self> {
         let mut models = catalog.models.iter().filter(|model| model.id == id);
         let Some(model) = models.next() else {
             anyhow::bail!("Selected chat model {id} is no longer listed. Recheck Setup.");
@@ -821,7 +827,7 @@ impl SetupPanel {
                     id.as_str(),
                 )
                 .map_or(id.as_str(), |m| m.display_name);
-            diagnostic.push_str(&format!(" Shared choice: {name}."));
+            diagnostic.push_str(&format!(" Profile choice: {name}."));
         }
         self.chat_diagnostic = Some(diagnostic);
         self.backend_groups = backend_groups(
@@ -1534,7 +1540,7 @@ mod tests {
             );
             if manual {
                 // Restoring the baseline allows a narrow save, not a full
-                // settings rewrite or an in-session switch.
+                // settings rewrite. The saved profile must also become live.
                 std::fs::write(&path, format!("{initial}\n[ui]\nfont_size = 19.0\n")).unwrap();
                 save(cx);
                 let saved = AppConfig::load(&path).unwrap();
@@ -1542,13 +1548,10 @@ mod tests {
                 assert_eq!(saved.ui.font_size, 19.);
                 assert!(!std::fs::read_to_string(&path).unwrap().contains("[models]"));
                 view.update(cx, |view, _| {
-                    assert_eq!(
-                        view.state.app_config.chat.preferred_device,
-                        ChatDevice::Auto
-                    );
+                    assert_eq!(view.state.app_config.chat.preferred_device, ChatDevice::Gpu);
                     assert_eq!(
                         view.state.management_status.as_deref(),
-                        Some("Provisioning complete. Setup does not switch profiles. Restart or save a profile change in Backend Settings to apply the full saved profile.")
+                        Some("Provisioning complete.")
                     );
                 });
             }

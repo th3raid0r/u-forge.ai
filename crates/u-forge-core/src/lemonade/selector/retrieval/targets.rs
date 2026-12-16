@@ -62,10 +62,7 @@ fn registration_backend(
     {
         return None;
     }
-    let hq = config
-        .models
-        .high_quality_embedding_models
-        .contains(&row.id);
+    let hq = config.models.is_high_quality_embedding(&row.id);
     let (class, backends) = match (choice.target, row.recipe.as_str()) {
         (ExecutionTarget::Cpu, "llamacpp") => (RouteClass::Cpu, vec!["cpu".into()]),
         (ExecutionTarget::Gpu, "llamacpp") => (
@@ -110,12 +107,7 @@ pub fn automatic_backend(
     row: &crate::lemonade::CatalogModel,
 ) -> Option<SetupBackendChoice> {
     let classes = match capability {
-        Capability::Embedding
-            if config
-                .models
-                .high_quality_embedding_models
-                .contains(&row.id) =>
-        {
+        Capability::Embedding if config.models.is_high_quality_embedding(&row.id) => {
             return None;
         }
         Capability::Embedding => configured_embedding_eligibility(
@@ -179,10 +171,7 @@ pub fn configured_registration(
         let row = candidate.model;
         let classes = match lane {
             Some(target) => {
-                if config
-                    .models
-                    .high_quality_embedding_models
-                    .contains(&row.id)
+                if config.models.is_high_quality_embedding(&row.id)
                     != (target == EmbeddingTarget::HighQuality)
                 {
                     continue;
@@ -262,10 +251,7 @@ pub fn configured_backend(
                 return None;
             }
             let choice = config.selections.embedding(target)?;
-            if config
-                .models
-                .high_quality_embedding_models
-                .contains(&choice.model)
+            if config.models.is_high_quality_embedding(&choice.model)
                 != (target == EmbeddingTarget::HighQuality)
             {
                 return None;
