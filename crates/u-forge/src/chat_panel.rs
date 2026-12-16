@@ -986,6 +986,26 @@ impl ChatPanel {
         self.send_turn(text, binding, cx);
     }
 
+    fn turn_history(&self, cx: &App) -> Vec<HistoryMessage> {
+        self.messages
+            .iter()
+            .filter_map(|message| {
+                let message = message.read(cx);
+                match message.role {
+                    ChatMessageRole::User => Some(HistoryMessage {
+                        role: "user".to_string(),
+                        content: message.text().to_string(),
+                    }),
+                    ChatMessageRole::Assistant => Some(HistoryMessage {
+                        role: "assistant".to_string(),
+                        content: message.text().to_string(),
+                    }),
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
     fn send_turn(
         &mut self,
         text: String,
@@ -1015,25 +1035,7 @@ impl ChatPanel {
 
         // Capture prior history before inserting the current turn, then update
         // the UI synchronously. Model/profile acquisition happens afterwards.
-        let raw_history: Vec<HistoryMessage> = self
-            .messages
-            .iter()
-            .filter_map(|message| {
-                let message = message.read(cx);
-                match message.role {
-                    ChatMessageRole::User => Some(HistoryMessage {
-                        role: "user".to_string(),
-                        content: message.text().to_string(),
-                    }),
-                    ChatMessageRole::Assistant => Some(HistoryMessage {
-                        role: "assistant".to_string(),
-                        content: message.text().to_string(),
-                    }),
-                    _ => None,
-                }
-            })
-            .collect();
-        let history = raw_history;
+        let history = self.turn_history(cx);
         let user = self.push_text_message(ChatMessageRole::User, text.clone(), cx);
         let binding = match binding {
             Ok(binding) => binding,
@@ -1292,6 +1294,9 @@ impl Focusable for ChatPanel {
         self.focus.clone()
     }
 }
+
+#[cfg(test)]
+mod markdown_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2069,6 +2074,10 @@ mod tests {
                 assert!(!panel.streaming);
                 assert_eq!(panel.messages.len(), 1);
                 assert_eq!(panel.messages[0].read(cx).text(), "CUDA answer");
+                assert_eq!(
+                    panel.messages[0].read(cx).answer_source(),
+                    Some("CUDA answer")
+                );
             });
         });
     }
@@ -2235,6 +2244,13 @@ mod tests {
                 assert_eq!(panel.messages[3].read(cx).text(), "after");
                 assert_eq!(panel.messages[4].read(cx).text(), "more reasoning");
                 assert_eq!(panel.messages[5].read(cx).text(), "tail");
+                for (i, msg) in panel.messages.iter().enumerate() {
+                    let row = msg.read(cx);
+                    assert_eq!(
+                        row.answer_source(),
+                        matches!(i, 0 | 3 | 5 | 7).then_some(row.text())
+                    );
+                }
                 let session_id = panel.current_session_id.clone();
                 let session_count = panel.session_list.len();
 

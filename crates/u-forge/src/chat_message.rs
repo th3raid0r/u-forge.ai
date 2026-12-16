@@ -19,6 +19,9 @@ use tracing::trace_span;
 
 use crate::chat_history::{StoredChatMessage, StoredRole, StoredToolCall};
 mod body;
+mod markdown;
+
+use markdown::Answer;
 
 use body::MessageBody;
 
@@ -51,6 +54,7 @@ pub(crate) struct ChatMessageView {
     /// Read-only selectable body for User/Assistant/Thinking messages.
     /// ToolCall messages keep plain div rendering and have no body entity.
     body: Option<Entity<MessageBody>>,
+    answer: Option<Answer>,
 }
 
 impl ChatMessageView {
@@ -61,7 +65,8 @@ impl ChatMessageView {
         } else {
             Hsla::from(rgba(0xcdd6f4ff))
         };
-        let body = cx.new(|cx| MessageBody::new(&text, body_color, cx));
+        let body = (role != ChatMessageRole::ToolCall)
+            .then(|| cx.new(|cx| MessageBody::new(&text, body_color, cx)));
         Self {
             role,
             mutation_run: None,
@@ -70,7 +75,8 @@ impl ChatMessageView {
             tool_result: None,
             tool_internal_id: None,
             collapsed: is_thinking,
-            body: Some(body),
+            body,
+            answer: None,
         }
     }
 
@@ -89,6 +95,7 @@ impl ChatMessageView {
             tool_internal_id: Some(internal_id),
             collapsed: true,
             body: None,
+            answer: None,
         }
     }
 
@@ -99,32 +106,18 @@ impl ChatMessageView {
             StoredRole::Thinking => ChatMessageRole::Thinking,
             StoredRole::ToolCall => ChatMessageRole::ToolCall,
         };
-        let (tool_args, tool_result, tool_internal_id, collapsed) = if let Some(tc) = msg.tool_call
-        {
-            (Some(tc.args), tc.result, Some(tc.internal_id), tc.collapsed)
-        } else {
-            (None, None, None, role == ChatMessageRole::Thinking)
-        };
-        let body = if role != ChatMessageRole::ToolCall {
-            let body_color = if role == ChatMessageRole::Thinking {
-                Hsla::from(rgba(0x6c7086ff))
-            } else {
-                Hsla::from(rgba(0xcdd6f4ff))
-            };
-            Some(cx.new(|cx| MessageBody::new(&msg.text, body_color, cx)))
-        } else {
-            None
-        };
-        Self {
-            role,
-            mutation_run: msg.mutation_run,
-            text: SharedString::new(msg.text),
-            tool_args,
-            tool_result,
-            tool_internal_id,
-            collapsed,
-            body,
+        let mut row = Self::new_text(role, msg.text, cx);
+        if let Some(tc) = msg.tool_call {
+            row.tool_internal_id = Some(tc.internal_id);
+            row.tool_args = Some(tc.args);
+            row.tool_result = tc.result;
+            row.collapsed = tc.collapsed;
         }
+        row.mutation_run = msg.mutation_run;
+        if role == ChatMessageRole::Assistant {
+            row.finish_answer(markdown::restored_answer_end(row.text()), cx);
+        }
+        row
     }
 
     pub(crate) fn to_stored(&self) -> StoredChatMessage {
@@ -214,21 +207,11 @@ impl ChatMessageView {
         cx.notify();
     }
 
-    pub(crate) fn append_error(&mut self, msg: &str, cx: &mut Context<Self>) {
-        let mut buf = String::with_capacity(self.text.len() + msg.len());
-        buf.push_str(&self.text);
-        buf.push_str(msg);
-        self.text = SharedString::new(buf.clone());
-        if let Some(ref body) = self.body {
-            body.update(cx, |tf, cx| {
-                tf.replace_content_preserving_selection(&buf, cx);
-            });
-        }
-        cx.notify();
-    }
-
     /// Returns selected text from the body if any, otherwise the full copyable text.
     pub(crate) fn copy_text_for_context(&self, cx: &App) -> String {
+        if let Some(selected) = self.answer.as_ref().and_then(|a| a.selected_text(cx)) {
+            return selected;
+        }
         if let Some(ref body) = self.body
             && let Some(sel) = body.read(cx).selected_text()
         {
@@ -242,7 +225,7 @@ impl ChatMessageView {
         cx.notify();
     }
 
-    fn render_text(&self, _cx: &mut Context<Self>) -> gpui::Div {
+    fn render_text(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let (bg, label_color, label, text_color) = match self.role {
             ChatMessageRole::User => (rgb(0x313244), rgba(0x89b4faff), "You", rgba(0xcdd6f4ff)),
             ChatMessageRole::Assistant => (
@@ -254,17 +237,13 @@ impl ChatMessageView {
             ChatMessageRole::Thinking | ChatMessageRole::ToolCall => unreachable!(),
         };
 
-        let body_el = self
-            .body
-            .clone()
-            .map(|b| b.into_any_element())
-            .unwrap_or_else(|| {
-                div()
-                    .text_base()
-                    .text_color(text_color)
-                    .child(self.text.clone())
-                    .into_any_element()
-            });
+        let body_el = self.render_answer(cx).unwrap_or_else(|| {
+            self.body
+                .as_ref()
+                .expect("text row")
+                .clone()
+                .into_any_element()
+        });
 
         div()
             .flex()
@@ -273,6 +252,7 @@ impl ChatMessageView {
             .px_2()
             .py_1()
             .bg(bg)
+            .text_color(text_color)
             .child(
                 div()
                     .text_base()
@@ -478,7 +458,10 @@ mod tests {
         let pos = cx.debug_bounds("message-body").unwrap().center();
         cx.simulate_mouse_down(pos, gpui::MouseButton::Right, Default::default());
         cx.simulate_mouse_up(pos, gpui::MouseButton::Right, Default::default());
-        message.update(cx, |message, cx| message.append_text(" again", cx));
+        message.update(cx, |message, cx| {
+            message.append_text(" again", cx);
+            message.finish_answer(message.text().len(), cx);
+        });
         cx.run_until_parked();
         crate::ui::click_control(cx, "Copy");
         assert_eq!(
@@ -495,6 +478,12 @@ mod tests {
                     .focus_handle(cx)
                     .is_focused(window)
             )
+        });
+        cx.simulate_click(pos, Default::default());
+        cx.run_until_parked();
+        message.read_with(cx, |message, cx| {
+            assert!(message.body.is_none());
+            assert_eq!(message.copy_text_for_context(cx), "Café 🧙 continued again");
         });
     }
 }

@@ -900,7 +900,8 @@ AppView
        └─ list_state: ListState                 — virtualized list; reset() on any structural change
             └─ item builder closure (render-site action bar)
                  └─ Entity<ChatMessageView>
-                      └─ body: Option<Entity<MessageBody>>  — None for ToolCall rows
+                      ├─ body: literal MessageBody (not used by ToolCall)
+                      └─ answer: completed Assistant segment, lazy TextViewState
 ```
 
 ### Key design rules
@@ -925,6 +926,22 @@ inserts a newline; Ctrl/Cmd+Enter and Send submit in either mode. Never send
 marked text. `chat_message::body::MessageBody` is read-only: it retains the
 selected byte range as tokens arrive and copies from the intended message
 without running an idle caret timer. ToolCall rows skip the body entity.
+
+**Markdown is a projection, not history.** The run reducer finishes an
+Assistant segment before reasoning, a tool call or a terminal event.
+`ChatMessageView` keeps the original string for SQLite, subsequent turns,
+retry and whole-row copy. Diagnostics remain a literal suffix outside the
+document, even after an open fence. Because history stores no boundary,
+reopening recognizes known terminal strings. User, Thinking, tool and
+pending rows stay literal.
+
+`chat_message/markdown.rs` creates Kit's retained Markdown state on first
+render, waiting for any live selection to clear. The view disables raw HTML,
+removes link targets and resolves images to a local icon for both measurement
+and paint before receiving the source. An empty or failed projection falls
+back to selectable source. Tables can scroll horizontally; the chat list
+owns vertical scrolling. Copy reads that row's plain selection without
+trimming code whitespace. No parser or renderer runs on the inference path.
 
 **`ConnectRequested` event bridges `ChatPanel` → `AppView`.** `ChatPanel` cannot call `do_init_lemonade` directly (it doesn't hold the full app state). Instead it emits `ConnectRequested`; `AppView` subscribes, calls `do_init_lemonade`, and calls `ChatPanel::set_connecting(false)` on completion or `set_connect_failed(msg)` on failure.
 

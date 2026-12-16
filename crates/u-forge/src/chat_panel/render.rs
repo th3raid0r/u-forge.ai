@@ -3,6 +3,7 @@
 
 use super::*;
 use gpui::assets::IconName as Glyph;
+use gpui::base::ElementExt as _;
 use gpui::component::{
     Disableable, Sizable,
     button::{Button, ButtonVariants},
@@ -141,7 +142,7 @@ impl ChatPanel {
                 },
             );
 
-            if can_retry || show_delete {
+            if can_retry || show_delete || role == ChatMessageRole::Assistant {
                 let del_entity = list_entity.clone();
                 let retry_entity = list_entity.clone();
 
@@ -179,17 +180,23 @@ impl ChatPanel {
                     );
                 }
 
-                // Copy button — always shown in the action bar.
+                // The window otherwise clears Base selection on mouse-down,
+                // before Button's click can read the selected text.
                 action_bar = action_bar.child(
-                    Button::new(("copy", ix))
-                        .ghost()
-                        .xsmall()
-                        .icon(Glyph::Copy)
-                        .tooltip("Copy message")
-                        .on_click(move |_, _, cx| {
-                            let text = msg_for_copy.read(cx).copy_text_for_context(cx);
-                            cx.write_to_clipboard(ClipboardItem::new_string(text));
-                        }),
+                    div()
+                        .relative()
+                        .keep_text_selection(("keep-copy", ix))
+                        .child(
+                            Button::new(("copy", ix))
+                                .ghost()
+                                .xsmall()
+                                .icon(Glyph::Copy)
+                                .tooltip("Copy message")
+                                .on_click(move |_, _, cx| {
+                                    let text = msg_for_copy.read(cx).copy_text_for_context(cx);
+                                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                                }),
+                        ),
                 );
 
                 if show_delete {
