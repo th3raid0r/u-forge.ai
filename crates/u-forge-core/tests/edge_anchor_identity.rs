@@ -255,13 +255,24 @@ fn retirement_and_unlink_across_connections() -> Result<()> {
     late.edges.push(EdgeEdit::Put(
         edge(siv, "targets", gate).with_from_anchor(toll.clone()),
     ));
+    let mut overwrite = peer.begin_patch(seal)?;
+    let changed = first.clone().with_weight(0.25);
+    overwrite.edges.push(EdgeEdit::Put(changed.clone()));
     let mut retire = graph.begin_patch(siv)?;
     retire.node.properties["objectives"][0]["retired"] = json!(true);
     graph.commit_edit(&retire, &token)?;
-    assert!(matches!(
-        peer.commit_edit(&late, &token),
-        Err(EditError::InvalidEdge { .. })
-    ));
+    let mut changes = peer.subscribe_changes();
+    for rejected in [late, overwrite] {
+        assert!(matches!(
+            peer.commit_edit(&rejected, &token),
+            Err(EditError::InvalidEdge { .. })
+        ));
+    }
+    assert!(
+        peer.apply_mutation(GraphMutation::UpsertEdge(changed))
+            .is_err()
+    );
+    assert!(changes.try_recv().is_err());
     drop(graph);
     let graph = KnowledgeGraph::new(dir.path())?;
     let links = graph.get_anchor_relationships(siv, &toll)?;
@@ -280,6 +291,60 @@ fn retirement_and_unlink_across_connections() -> Result<()> {
     graph.commit_edit(&unlink, &token)?;
     assert!(graph.get_all_edges()?.is_empty());
     assert!(graph.get_anchor_relationships(siv, &toll).is_err());
+    Ok(())
+}
+
+#[test]
+fn retyping_cannot_redirect_a_retained_link_to_a_different_item() -> Result<()> {
+    let dir = TempDir::new()?;
+    let graph = KnowledgeGraph::new(dir.path())?;
+    let mut schema = definition()?;
+    let original = schema.object_types.get_mut("actor").unwrap();
+    let u_forge_core::PropertyType::Array(item) = &mut original
+        .properties
+        .get_mut("objectives")
+        .unwrap()
+        .property_type
+    else {
+        unreachable!()
+    };
+    let u_forge_core::PropertyType::Object(fields) = item.as_mut() else {
+        unreachable!()
+    };
+    fields.insert("alias".into(), fields["id"].clone());
+    let mut renamed = original.clone();
+    renamed.name = "guild".into();
+    renamed.anchors.get_mut("objectives").unwrap().key = "alias".into();
+    schema.add_object_type("guild".into(), renamed);
+    graph.get_schema_manager().save_schema(&schema)?;
+    let mut node = actor("Siv");
+    node.properties["objectives"][0]["alias"] = json!("winter-supply");
+    node.properties["objectives"][1]["alias"] = json!("toll-exemption");
+    let siv = graph.add_object(node)?;
+    let gate = graph.add_object(ObjectMetadata::new("place".into(), "Eel Gate".into()))?;
+    let toll = objective("toll-exemption");
+    let target = edge(siv, "targets", gate).with_from_anchor(toll.clone());
+    graph.apply_mutation(GraphMutation::UpsertEdge(target.clone()))?;
+    let mut edit = graph.begin_patch(siv)?;
+    edit.node.object_type = "guild".into();
+    let token = CancellationToken::new();
+    assert!(matches!(
+        graph.commit_edit(&edit, &token),
+        Err(EditError::InvalidEdge { .. })
+    ));
+    edit.edges.push(EdgeEdit::Put(target.with_weight(0.5)));
+    assert!(matches!(
+        graph.commit_edit(&edit, &token),
+        Err(EditError::InvalidEdge { .. })
+    ));
+    drop(graph);
+    let graph = KnowledgeGraph::new(dir.path())?;
+    let owner = graph.get_object(siv)?.unwrap();
+    assert_eq!(
+        graph.ontology().anchor_item(&owner, &toll)?["aim"],
+        "Exempt bread boats"
+    );
+    assert_eq!(graph.get_anchor_relationships(siv, &toll)?[0].weight, 1.0);
     Ok(())
 }
 

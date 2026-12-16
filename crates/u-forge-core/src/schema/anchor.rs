@@ -223,6 +223,26 @@ impl EffectiveOntology {
         Ok(())
     }
 
+    pub(crate) fn check_anchor_owner(
+        &self,
+        before: &Self,
+        old_node: &ObjectMetadata,
+        new_node: &ObjectMetadata,
+        anchor: &EdgeAnchor,
+    ) -> Result<()> {
+        let old = before.owner(old_node)?;
+        let new = self.owner(new_node)?;
+        ensure!(
+            old.schema.name == new.schema.name
+                && old.definition.anchors.get(&anchor.collection)
+                    == new.definition.anchors.get(&anchor.collection),
+            "Cannot reinterpret a referenced anchor collection: {}.{}",
+            new_node.id,
+            anchor.collection
+        );
+        Ok(())
+    }
+
     pub(crate) fn check_anchor_transition(
         &self,
         before: &Self,
@@ -232,16 +252,7 @@ impl EffectiveOntology {
     ) -> Result<()> {
         for (node, anchor) in [(source, &edge.from_anchor), (target, &edge.to_anchor)] {
             if let Some(anchor) = anchor {
-                let old = before.owner(node)?;
-                let new = self.owner(node)?;
-                ensure!(
-                    old.schema.name == new.schema.name
-                        && old.definition.anchors.get(&anchor.collection)
-                            == new.definition.anchors.get(&anchor.collection),
-                    "Cannot reinterpret a referenced anchor collection: {}.{}",
-                    node.id,
-                    anchor.collection
-                );
+                self.check_anchor_owner(before, node, node, anchor)?;
             }
         }
         Ok(())

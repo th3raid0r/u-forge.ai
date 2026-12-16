@@ -337,6 +337,24 @@ impl KnowledgeGraph {
                 if renamed {
                     affected_ids.extend([key.from, key.to]);
                 }
+                // Even an explicit payload change retains the old selector.
+                // Resolving the same key under a different key field can pick
+                // another item without making the new endpoint invalid.
+                if retyped && before.edges.contains_key(key) {
+                    for (owner, anchor) in [(key.from, &key.from_anchor), (key.to, &key.to_anchor)]
+                    {
+                        if owner == id
+                            && let Some(anchor) = anchor
+                        {
+                            edit.ontology
+                                .check_anchor_owner(&edit.ontology, &before.node, &node, anchor)
+                                .map_err(|reason| EditError::InvalidEdge {
+                                    key: key.clone(),
+                                    reason,
+                                })?;
+                        }
+                    }
+                }
                 // A retained edge can become invalid without an explicit Put.
                 // Collection edits must also protect links added by a peer since
                 // begin_patch, not only those present in the original snapshot.
