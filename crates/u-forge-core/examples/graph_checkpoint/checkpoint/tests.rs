@@ -104,6 +104,50 @@ fn committed_wal_edit_restores_with_identity_and_offline_fts() -> Result<()> {
 }
 
 #[test]
+fn checkpoint_preserves_parallel_embedded_endpoints_and_their_schema() -> Result<()> {
+    use u_forge_core::{EdgeAnchor, GraphMutation, ObjectMetadata, SchemaIngestion};
+
+    let root = tempdir()?;
+    let world = root.path().join("world");
+    let checkpoint = root.path().join("checkpoint");
+    let restored = root.path().join("restored");
+    fs::write(
+        root.path().join("actor.schema.json"),
+        json!({
+            "name":"add_actor",
+            "properties":{"goals":{"type":"array","items":{"type":"object","properties":{
+                "id":{"type":"string","required":true}
+            }}}},
+            "anchors":{"goals":{"key":"id"}},
+            "anchoredEdges":[{"edgeType":"pursues","targetType":"actor","targetCollection":"goals"}]
+        })
+        .to_string(),
+    )?;
+    let schema =
+        SchemaIngestion::load_schemas_from_directory(root.path(), "imported_schemas", "1")?;
+    let graph = KnowledgeGraph::new(&world)?;
+    graph.get_schema_manager().save_schema(&schema)?;
+    let mut actor = ObjectMetadata::new("actor".into(), "Siv".into());
+    actor.properties["goals"] = json!([{"id":"a"}, {"id":"b"}]);
+    let id = graph.add_object(actor)?;
+    let edges = ["a", "b"].map(|key| {
+        Edge::new(id, id, EdgeType::new("pursues")).with_to_anchor(EdgeAnchor::new("goals", key))
+    });
+    for edge in &edges {
+        graph.apply_mutation(GraphMutation::UpsertEdge(edge.clone()))?;
+    }
+    drop(graph);
+    run(Action::Backup, &world, &checkpoint, || Ok(()))?;
+    let widths = run(Action::Restore, &checkpoint, &restored, || Ok(()))?;
+    let graph = widths.open(&restored)?;
+    for edge in edges {
+        let anchor = edge.to_anchor.as_deref().unwrap();
+        assert_eq!(graph.get_anchor_relationships(id, anchor)?, [edge]);
+    }
+    Ok(())
+}
+
+#[test]
 fn pinned_read_preserves_both_vector_lanes_and_excludes_later_commits() -> Result<()> {
     let root = tempdir()?;
     let world = root.path().join("world");

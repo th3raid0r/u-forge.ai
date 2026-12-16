@@ -99,8 +99,9 @@ live `knowledge.db` as a backup. A committed edit can still be in the WAL.
 Format 1 was first exercised on x86_64 Linux with a pre-migration development
 schema (`f2cf056`), rusqlite 0.40.2, bundled SQLite 3.53.2 and
 sqlite-vec 0.1.9. The disposable drill checks duplicate names and UUIDs, typed
-fields, schema definitions, directed weighted edges with metadata, authored
-chunks, positions, a pending import ticket, both vector lanes with synthetic
+fields, schema definitions, directed weighted edges with metadata, parallel
+embedded endpoints resolved through the restored schema, authored chunks,
+positions, a pending import ticket, both vector lanes with synthetic
 inputs and FTS hits by chunk and owner ID. One edit exists only in the WAL;
 a later commit during a different snapshot is excluded. Interruption is
 injected between real SQLite backup steps in both directions.
