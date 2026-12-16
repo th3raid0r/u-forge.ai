@@ -21,7 +21,11 @@ pub(super) struct Providers {
 }
 
 impl Providers {
-    pub fn new(config: AppConfig, enabled: bool) -> Self {
+    pub fn new(mut config: AppConfig, enabled: bool) -> Self {
+        // chat.rerank controls automatic reranking in desktop hybrid searches.
+        // Here only an explicit call can activate the reranker. Still enforce
+        // core's configured device, model, routing and availability checks.
+        config.chat.rerank = true;
         let connection = enabled
             .then(|| std::env::var("LEMONADE_URL").ok())
             .flatten()

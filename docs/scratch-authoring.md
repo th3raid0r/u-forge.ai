@@ -150,7 +150,9 @@ default_gpu_runtime = "vulkan"
 - `rerank({query, candidates: [{id: "my-key", text: "..."}]})` scores only
   these 1–32 documents. IDs are unique nonblank strings (≤128 bytes),
   texts ≤16384 bytes each. `results` retain IDs with one-based `rank` and
-  `score` (higher is better). All query strings are 1–4096 bytes.
+  `score` (higher is better). This explicit operation is independent of
+  the desktop's automatic `chat.rerank` preference. All query strings are
+  1–4096 bytes.
 - An empty `hits` list is success. Check `isError` and
   `structuredContent.error.code` for `model_unavailable`, `incompatible_space`,
   `unknown_embedding`, `projection_pending`, `standard_incomplete`,

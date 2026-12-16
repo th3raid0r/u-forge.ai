@@ -9,8 +9,8 @@ fn independent_vector_queries_and_caller_rerank() -> Result<()> {
     let tmp = tempdir()?;
     let root = tmp.path().join("world");
     let config = tmp.path().join("profile.toml");
-    let profile =
-        "[embedding]\nhigh_quality_embedding = true\n[models]\ndefault_gpu_runtime = \"vulkan\"\n";
+    // The desktop's hybrid scoring preferences do not disable an explicit request.
+    let profile = "[embedding]\nhigh_quality_embedding = true\n[models]\ndefault_gpu_runtime = \"vulkan\"\n[chat]\nrerank = false\n";
     std::fs::write(&config, profile)?;
     let mut client = server.client(&root, &config, true);
     let (safe, other) = fixture(&mut client);
@@ -24,9 +24,16 @@ fn independent_vector_queries_and_caller_rerank() -> Result<()> {
 
     let candidates = json!([{"id":"external/9","text":"red"},{"id":"external/1","text":"green"}]);
     let scores = client.ok("rerank", json!({"query":"grass","candidates":candidates}));
-    assert_eq!(scores["results"][0]["id"], "external/1");
-    assert_eq!(scores["results"][0]["rank"], 1);
-    assert!(scores["results"][0]["score"].as_f64().unwrap() > 0.8);
+    let results = scores["results"].as_array().unwrap();
+    assert_eq!(results.len(), 2);
+    for (i, (id, score)) in [("external/1", 0.9), ("external/9", 0.1)]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(results[i]["id"], id);
+        assert_eq!(results[i]["rank"], i + 1);
+        assert!((results[i]["score"].as_f64().unwrap() - score).abs() < 1e-6);
+    }
     client.reject(
         "rerank",
         json!({"query":"malformed","candidates":candidates}),
@@ -66,6 +73,9 @@ fn independent_vector_queries_and_caller_rerank() -> Result<()> {
     let filled = client.ok("backfill_embeddings", json!({"lane":"standard"}));
     assert_eq!(filled["stored"], 2);
     assert_eq!(filled["index"]["hq"], 0);
+    let sailors = client.ok("embed_query", json!({"lane":"standard","query":"sailors"}));
+    let second = request("standard", &sailors);
+    assert_ne!(sailors["embedding_id"], standard["embedding_id"]);
     let standard_calls = server.take();
     assert!(!standard_calls.is_empty() && standard_calls.iter().all(|id| id == STANDARD));
     let hq = client.ok("embed_query", embed("hq"));
@@ -85,12 +95,17 @@ fn independent_vector_queries_and_caller_rerank() -> Result<()> {
     let hq_calls = server.take();
     assert!(!hq_calls.is_empty() && hq_calls.iter().all(|id| id == HQ));
 
-    for (args, id) in [(query.clone(), safe), (hq_query, other)] {
+    for (args, id) in [
+        (second, &other),
+        (query.clone(), &safe),
+        (hq_query, &other),
+        (query.clone(), &safe),
+    ] {
         let result = client.ok("search_semantic", args);
         let hits = result["hits"].as_array().unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0]["rank"], 1);
-        assert_eq!(hits[0]["object_id"], id);
+        assert_eq!(&hits[0]["object_id"], id);
         assert!(hits[0]["text"].is_string() && hits[0]["chunk_id"].is_string());
         assert_eq!(hits[0]["distance"], 0.0);
     }
