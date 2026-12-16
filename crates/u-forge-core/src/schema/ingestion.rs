@@ -618,6 +618,9 @@ impl SchemaIngestion {
                 .edge_type
                 .cmp(&right_rel.edge_type)
                 .then_with(|| left_type.cmp(right_type))
+                // Multiple fields of one type can share a label. Never let
+                // HashMap iteration choose the merged edge description.
+                .then_with(|| left_rel.description.cmp(&right_rel.description))
         });
 
         for (object_type, relationship) in relationship_sources {
@@ -698,6 +701,24 @@ mod tests {
         let file_path = dir.join(format!("{}.json", name));
         let mut file = File::create(file_path)?;
         file.write_all(content.as_bytes())?;
+        Ok(())
+    }
+
+    #[test]
+    fn shared_label_description_is_stable() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        create_test_schema_file(
+            dir.path(),
+            "route",
+            r#"{
+            "name":"add_route", "properties":{
+                "start":{"type":"string","relationship":{"edgeType":"via","description":"Z"}},
+                "end":{"type":"string","relationship":{"edgeType":"via","description":"A"}}
+            }
+        }"#,
+        )?;
+        let schema = SchemaIngestion::load_schemas_from_directory(dir.path(), "routes", "1")?;
+        assert_eq!(schema.edge_types["via"].description, "A");
         Ok(())
     }
 
