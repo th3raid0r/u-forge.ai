@@ -11,13 +11,23 @@ fn digest(value: impl Serialize) -> Result<[u8; 32]> {
     Ok(Sha256::digest(serde_json::to_vec(&value)?).into())
 }
 
-fn revision(ontology: &EffectiveOntology) -> Result<[u8; 32]> {
-    digest(
-        ontology
-            .definitions()
-            .map(|s| (&s.name, s))
-            .collect::<std::collections::BTreeMap<_, _>>(),
-    )
+impl EffectiveOntology {
+    /// Digest of the complete definition set captured by this snapshot.
+    /// Compare against the edit's ontology before submitting a revision-bound write.
+    pub fn revision_digest(&self) -> Result<[u8; 32]> {
+        digest(
+            self.definitions()
+                .map(|s| (&s.name, s))
+                .collect::<std::collections::BTreeMap<_, _>>(),
+        )
+    }
+}
+
+impl KnowledgeGraph {
+    /// Persistent identity of this world, independent of its location or ontology.
+    pub fn world_id(&self) -> Result<Uuid> {
+        world(&self.storage.conn.lock())
+    }
 }
 
 fn world(conn: &Connection) -> Result<Uuid> {
@@ -107,7 +117,7 @@ impl MutationRequest {
     }
 
     fn validate(&self, tx: &Transaction<'_>, edit: &GraphEdit) -> Result<(), EditError> {
-        if revision(edit.ontology())? != self.run.ontology {
+        if edit.ontology().revision_digest()? != self.run.ontology {
             return Err(EditError::OntologyChanged);
         }
         if let Some((id, expected)) = self.run.selection
@@ -172,7 +182,7 @@ impl KnowledgeGraph {
         selected: Option<ObjectId>,
         writable: bool,
     ) -> Result<MutationRun> {
-        let ontology = revision(&self.ontology())?;
+        let ontology = self.ontology().revision_digest()?;
         let conn = self.storage.conn.lock();
         let selection = match selected {
             None => None,
