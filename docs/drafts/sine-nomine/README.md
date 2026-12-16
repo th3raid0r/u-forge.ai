@@ -2,9 +2,29 @@
 
 **Who wants what, where is the pressure, and what actually happened?** Look for objectives on actors, situations on places, and history in events. A threatened galaxy needs no special schema: it is a place with a situation.
 
-This is an original sandbox model inspired by Stars, Worlds, Cities and Ashes Without Number. The [eight schemas](schemas/) are for **new test worlds**. Import just that directory, or pass its files keyed by bare type name as `definitions` to `validate_world` with ontology `sine-nomine`. Draft 4 is a design iteration, not package version 4 or a migration from the [shipped schemas](../../sine-nomine-legacy.md). The declarations use nouns, not `add_` actions.
+This is an original sandbox model inspired by Stars, Worlds, Cities and Ashes Without Number. For **new test worlds**, choose the icon package below or the [eight loose schemas](schemas/) for definitions alone. For the latter, import just `schemas/` or pass its files keyed by bare type name as `definitions` to `validate_world` with ontology `sine-nomine`. Draft 4 is a design iteration, not package version 4 or a migration from the [shipped schemas](../../sine-nomine-legacy.md). The declarations use nouns, not `add_` actions.
 
 The [draft 3 playtest](STRESS-TEST-RESULTS.md) used the [previous schemas](https://github.com/th3raid0r/u-forge.ai/tree/923deaa476115cc6b4ef3b3610f50caf1203a56d/docs/drafts/sine-nomine/schemas). Draft 4 changes `rumors` on Character and Place from strings to records. When reauthoring an old claim, wrap it as `{"claim": "…"}` without inventing a verdict. Keep the original readback as historical evidence.
+
+## Try the embedded icons
+
+![Character bust, faction keep, asset crate, place peaks, temporal hourglass, event bolt, rule book and homebrew flask](icons.svg)
+
+The [draft package](package/sine-nomine-draft.v1.ontology.json) embeds all eight outlines and type bindings alongside the Draft 4 definitions. It uses a separate `sine-nomine-draft` identity, not the shipped release lineage. The SVG above is a preview only. Loading loose schemas uses the fallback diamond.
+
+To check the bindings from the repository root, use the [selected-package installer](../../scratch-authoring.md#using-a-selected-ruleset) with a fresh destination:
+
+```bash
+pkg=docs/drafts/sine-nomine/package
+world=$(mktemp -d)/world
+author() { cargo run --locked --quiet -p u-forge-author --bin u-forge-author -- --workspace "$world" "$@"; }
+author init "$(jq -c --arg dir "$pkg" '{source:"package", directory:$dir,
+  target:{ontology:.release.ontology, version:.release.version, sha256}}' "$pkg/sine-nomine-draft.v1.ontology.json")"
+author types | jq '.items[] | select(.kind == "object") | [.name, .icon]'
+author describe '{"object_type":"temporal"}' | jq '{icon, points}'
+```
+
+Expect eight non-null keys and an `hourglass` with 14 points. Stroke and color belong to the renderer; the [package format](../../ontology-packages.md#type-icons) stores only closed outlines.
 
 ## What gets a record?
 

@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="116" viewBox="0 0 800 116" role="img" aria-labelledby="title">
+  <title id="title">Draft 4 type outlines, drawn from the embedded polygons</title>
+  <rect width="800" height="116" rx="10" fill="#162330"/>
+  <g transform="translate(50 0)">
+    <polygon transform="translate(-25.5 17) scale(.2)" points="21,234 21,202 32,181 53,165 96,149 96,128 80,106 74,85 74,64 85,37 106,21 149,21 170,37 181,64 181,85 175,106 159,128 159,149 202,165 223,181 234,202 234,234" fill="none" stroke="#92e0cf" stroke-width="14" stroke-linejoin="round"/>
+    <text x="0" y="94" text-anchor="middle" font-family="sans-serif" font-size="14" fill="#f3f7fb">Character</text>
+  </g>
+  <g transform="translate(150 0)">
+    <polygon transform="translate(-25.5 17) scale(.2)" points="32,21 74,21 74,64 106,64 106,21 149,21 149,64 181,64 181,21 223,21 223,117 213,159 181,202 128,234 74,202 43,159 32,117" fill="none" stroke="#92e0cf" stroke-width="14" stroke-linejoin="round"/>
+    <text x="0" y="94" text-anchor="middle" font-family="sans-serif" font-size="14" fill="#f3f7fb">Faction</text>
+  </g>
+  <g transform="translate(250 0)">
+    <polygon transform="translate(-25.5 17) scale(.2)" points="128,21 234,74 234,181 128,234 21,181 21,74 128,128 234,74 128,128 128,234 128,128 21,74" fill="none" stroke="#92e0cf" stroke-width="14" stroke-linejoin="round"/>
+    <text x="0" y="94" text-anchor="middle" font-family="sans-serif" font-size="14" fill="#f3f7fb">Asset</text>
+  </g>
+  <g transform="translate(350 0)">
+    <polygon transform="translate(-25.5 17) scale(.2)" points="16,213 106,43 154,133 181,85 244,213" fill="none" stroke="#92e0cf" stroke-width="14" stroke-linejoin="round"/>
+    <text x="0" y="94" text-anchor="middle" font-family="sans-serif" font-size="14" fill="#f3f7fb">Place</text>
+  </g>
+  <g transform="translate(450 0)">
+    <polygon transform="translate(-25.5 17) scale(.2)" points="43,21 213,21 213,53 197,85 149,128 197,170 213,202 213,234 43,234 43,202 58,170 106,128 58,85 43,53" fill="none" stroke="#92e0cf" stroke-width="14" stroke-linejoin="round"/>
+    <text x="0" y="94" text-anchor="middle" font-family="sans-serif" font-size="14" fill="#f3f7fb">Temporal</text>
+  </g>
+  <g transform="translate(550 0)">
+    <polygon transform="translate(-25.5 17) scale(.2)" points="149,11 32,149 117,149 96,244 223,106 138,106" fill="none" stroke="#92e0cf" stroke-width="14" stroke-linejoin="round"/>
+    <text x="0" y="94" text-anchor="middle" font-family="sans-serif" font-size="14" fill="#f3f7fb">Event</text>
+  </g>
+  <g transform="translate(650 0)">
+    <polygon transform="translate(-25.5 17) scale(.2)" points="128,64 96,43 64,37 21,37 21,197 64,197 96,202 128,223 128,64 128,223 159,202 191,197 234,197 234,37 191,37 159,43" fill="none" stroke="#92e0cf" stroke-width="14" stroke-linejoin="round"/>
+    <text x="0" y="94" text-anchor="middle" font-family="sans-serif" font-size="14" fill="#f3f7fb">Rule</text>
+  </g>
+  <g transform="translate(750 0)">
+    <polygon transform="translate(-25.5 17) scale(.2)" points="85,21 170,21 170,43 159,43 159,96 223,202 223,223 202,234 53,234 32,223 32,202 64,149 191,149 64,149 96,96 96,43 85,43" fill="none" stroke="#92e0cf" stroke-width="14" stroke-linejoin="round"/>
+    <text x="0" y="94" text-anchor="middle" font-family="sans-serif" font-size="14" fill="#f3f7fb">Homebrew</text>
+  </g>
+</svg>
