@@ -535,6 +535,10 @@ and fixed vector and retrieval fixtures with explicit tolerances.
 
 ## Schema System (`src/schema/`)
 
+[Ontology packages](docs/ontology-packages.md) preserve editable external
+declarations and immutable release ancestry separately from this runtime
+view. Inspecting or publishing a package does not activate it.
+
 `SchemaDefinition` holds named maps of `ObjectTypeSchema` and `EdgeTypeSchema`.
 Both `KnowledgeGraph` constructors read all persisted definitions in one SQLite
 query before accepting writes. An unreadable definition or a mismatch between
