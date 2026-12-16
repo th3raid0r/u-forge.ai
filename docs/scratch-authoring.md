@@ -2,74 +2,88 @@
 
 The [world authoring skill](../.agents/skills/world-authoring/SKILL.md) can
 [build and configure the server](../.agents/skills/world-authoring/references/setup.md).
-For an existing world, use MCP for discovery, reads, writes, verification,
-schema changes and exports.
+Use MCP to create an empty world with original rules, discover types,
+read and write facts, verify changes and export rules.
 
 ## Creating a world
 
-[Issue #339](https://github.com/th3raid0r/u-forge.ai/issues/339) tracks the
-missing MCP creation workflow. The server opens an existing world. Until
-Pi can create a world and verify its new ontology entirely through MCP,
-publish the original definitions with the core API and run CLI `init`.
+Use the [setup guide](../.agents/skills/world-authoring/references/setup.md#create-a-scratch-world)
+to build the MCP server and select an unused path under an existing parent.
+For example, register this server as `world_author` in Pi:
 
-Follow the [design steps](../.agents/skills/world-authoring/references/setup.md#create-a-scratch-world)
-to write a nonempty `definitions.json` for this setting. From the checkout
-root in Bash, set `definitions` to its absolute path, `ontology` to the new
-ID and `world` to the desired fresh absolute path. This temporary Cargo
-project uses the [package API](ontology-packages.md#authoring) to validate
-the definitions, publish an initial release and supply its exact identity.
-
-```bash
-set -euo pipefail
-: "${definitions:?definitions.json path}" "${ontology:?new ID}" "${world:?new workspace path}"
-work=$(mktemp -d)
-mkdir "$work/src" "$work/releases"
-core=$(jq -Rn --arg p "$PWD/crates/u-forge-core" '$p')
-cat > "$work/Cargo.toml" <<EOF
-[package]
-name = "publish-initial-world"
-version = "0.1.0"
-edition = "2024"
-
-[dependencies]
-serde_json = "1"
-u-forge-core = { path = $core }
-EOF
-cat > "$work/src/main.rs" <<'RS'
-use std::{env, fs, path::Path};
-use u_forge_core::schema::package::Candidate;
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut args = env::args().skip(1);
-    let mut first = Candidate::initial(args.next().unwrap());
-    first.definitions = serde_json::from_slice(&fs::read(args.next().unwrap())?)?;
-    if first.definitions.is_empty() { return Err("Define at least one type".into()); }
-    let release = first.validate(None)?;
-    release.publish(Path::new(&args.next().unwrap()))?;
-    println!("{}", serde_json::to_string(release.identity())?);
-    Ok(())
+```json
+{
+  "command": "/absolute/path/to/u-forge-author-mcp",
+  "args": ["--create-workspace", "/absolute/path/to/new-world"]
 }
-RS
-target=$(cargo run --quiet --manifest-path "$work/Cargo.toml" -- \
-  "$ontology" "$definitions" "$work/releases")
-source_json=$(jq -cn --arg directory "$work/releases" --argjson target "$target" \
-  '{source:"package",directory:$directory,target:$target}')
-cargo run --locked --quiet -p u-forge-author --bin u-forge-author -- \
-  --workspace "$world" init "$source_json"
 ```
 
-The new world contains the setting’s rules and zero facts. Keep the source
-definitions for future edits. The workspace holds its own copy of the release.
-For subsequent authoring, connect MCP to `$world`, compare `status` against
-the package and revision printed by `init`, then verify the type definitions.
+The argument selects the destination, not the rules. Starting the server
+creates nothing. In Pi codemode, inspect `return await api("world_author")`.
+Design the [declarations](../.rulesdir/schema-system.mdc#schema-file-contract)
+from the setting, not a sample schema. For example, for a coast of moving
+islands we want to know who lights each beacon and how it signals:
+
+```js
+async function call(tool, args = {}) {
+  const result = await tool(args)
+  if (result.isError) throw result.structuredContent?.error ?? result.content
+  return result.structuredContent
+}
+const {package: target} = await call(tools.mcp__world_author__validate_world, {
+  ontology: "drift-coast",
+  definitions: {
+    keeper: {name: "add_keeper", properties: {
+      lamp: {type: "string", relationship: {edgeType: "lights", targetType: "beacon"}}
+    }},
+    beacon: {name: "add_beacon", properties: {signal: {type: "string", required: true}}}
+  }
+})
+const created = await call(tools.mcp__world_author__create_world, {sha256: target.sha256})
+const active = await call(tools.mcp__world_author__status)
+if (created.node_count !== 0 || created.edge_count !== 0 ||
+    active.package.sha256 !== target.sha256 || active.revision !== created.revision)
+  throw Error("Check the active world before writing")
+return {
+  created, active,
+  types: await call(tools.mcp__world_author__types),
+  beacon: await call(tools.mcp__world_author__describe, {object_type: "beacon"}),
+  lights: await call(tools.mcp__world_author__relationship, {edge_type: "lights"}),
+  targets: await call(tools.mcp__world_author__targets, {source_type: "keeper", edge_type: "lights"})
+}
+```
+
+`validate_world` compiles the complete original version 1 in memory.
+For `invalid_ontology`, fix the reported field or target and resubmit the
+whole design. Use the latest successful digest on this connection; after
+a restart or `not_validated`, validate again. `create_world` installs that
+release in the workspace, activates it and returns the package, revision
+and actual node and edge counts. It never adopts or clears a directory,
+even an empty one. No operation takes a path. If setup fails, inspect any
+partial directory and choose a new path. If only the reply was lost, check
+`status` on the same connection or reopen with `--workspace`.
+
+Before inserting, verify the ontology ID, version, digest, required signal
+and the direction keeper → lights → beacon. The same connection now accepts
+fact operations. Pass the active revision to `insert`, then `connect` the
+returned IDs. **For subsequent sessions change the registration to
+`--workspace` with the same path.** Confirm `status`, `node` and `edges`
+after reopening. See the [reproducible Pi run](#reproduce-the-pi-workflow-without-a-model)
+for the complete sequence.
 
 ## Using a selected ruleset
 
-When the user requests an existing [release](ontology-packages.md), use
-the final `init` command above with `source_json` containing `source` set to
-`package`, its release `directory` and the trusted `target` identity
+Only for a user-selected existing release or loose schema directory, use
+the host’s file-based installer, then connect MCP with `--workspace`.
+For a [release](ontology-packages.md), supply `source_json` with `source`
+set to `package`, its release `directory` and the trusted `target` identity
 (`ontology`, `version`, `sha256`). For selected loose schema files, use
 `source` set to `legacy`, their `directory` and the selected `ontology` ID.
+
+```bash
+cargo run --locked --quiet -p u-forge-author --bin u-forge-author -- \
+  --workspace "$world" init "$source_json"
+```
 
 ## What MCP cannot do yet
 
@@ -145,7 +159,7 @@ successors see [Schema sessions](#schema-sessions).
 
 ## Pi code mode over stdio
 
-Pi calls `u-forge-author-mcp` on one existing test world. The connection name
+For ordinary `--workspace` connections, Pi opens one existing test world. The connection name
 `world_author` is just an example. `harbor` is the name of the sample rules
 for ships and ports, not the tool or a required connection name.
 
@@ -201,7 +215,8 @@ some package I/O for fresh definitions. After an external migration, call
 and icons. Reconsider pending edits rather than just swapping their revision.
 In this default mode only `insert` and `connect` mutate facts. A failed
 connection doesn't roll back earlier inserts. No tool selects paths,
-initializes worlds, runs scripts or opens a listener.
+runs scripts or opens a listener. Only the separate
+`--create-workspace` mode exposes `validate_world` and `create_world`.
 
 ## Schema sessions
 
@@ -277,27 +292,33 @@ an unreferenced chain, not a reserved version. Never select by filename
 order or copy the entire scratch layout as a release. Keep trusted paths
 stable for the lifetime of the session.
 
-### Reproduce the Pi migration without a model
+### Reproduce the Pi workflow without a model
 
-With both binaries built, Node 26 and an installed Pi SDK (tested with
-`@earendil-works/pi-coding-agent` 1.10.0), from the checkout:
+From the checkout with Node 26 and an installed Pi SDK (tested with
+`@earendil-works/pi-coding-agent` 1.10.0), set `sdk` to the SDK directory
+and `server` to the [built executable](../.agents/skills/world-authoring/references/setup.md#build-the-server):
 
 ```bash
 sdk=/absolute/path/to/node_modules/@earendil-works/pi-coding-agent
-env -i PATH=/usr/bin:/bin node scripts/scratch-pi.mjs "$sdk"
+server=/absolute/path/to/u-forge-author-mcp
+env -i PATH=/usr/bin:/bin node scripts/scratch-pi.mjs "$sdk" "$server"
 ```
 
-[The smoke script](../scripts/scratch-pi.mjs) creates a disposable home,
-MCP registration, in-memory Pi session and synthetic assistant call to the
-real codemode extension. It never prompts a model. The `village` function
-is the sandbox program: it inserts Ford and Iva, links them by ID, then
-finds that Ash cannot have `on_duty`. The new watch starts today, so the
-old roster gets boolean false **only on upgrade**. It verifies the preview,
-applies, checks the original ID, edge and icon, rejects stale, missing and
-mistyped writes, and retries Ash with true. The host reopens the world
-then replays just the exported package in a fresh CLI process. Temporary
-files are removed on exit. Adapt the fixture and sandbox function for
-another disposable setting; keep the preview checks specific to its facts.
+[The smoke script](../scripts/scratch-pi.mjs) uses a disposable home and
+fresh in-memory Pi sessions. Synthetic assistant calls run the real codemode
+and MCP extensions. It starts without a world, schema files, CLI installer
+or seeded records. The first session catches a missing beacon definition,
+validates Drift Coast v1, creates the empty world and checks its package,
+revision, counts, types and allowed link. It inserts Orra and Low Star, then
+connects them. A new session verifies the same IDs, the signal “two amber
+pulses” and the directed `lights` link.
+
+The remaining sessions exercise schema authoring separately. Adding Venn
+with `on_duty` fails under v1. The script checks the exact v2 preview,
+applies the new rule with a migration default of false for Orra, checks
+the icon, link and rejected writes, and adds Venn with true. It reopens
+to verify both values and replays the exported upgrade against another
+MCP-created v1 world with different IDs. Temporary files are removed on exit.
 
 ## Calling from another host
 
@@ -307,7 +328,10 @@ selection, authorization, confirmation, execution limits and runtime choice.
 Development write access grants no GUI permissions. For a long session use
 `u_forge_author::WorkspaceBinding::bind` once on the approved scratch root
 and `reopen` for each operation (including `status`).
-Only the host handles paths and `Initialize`; deserialize operation inputs
+Only the host handles paths. Use `Creation::new` with a new destination,
+then `validate` and `create` with `ValidateWorld` and `CreateWorld` to get the
+pinned binding and receipt. Use `Initialize` for file-based installs.
+Deserialize fact and discovery inputs
 as `Types`, `Describe`, `Relationship`, `Targets`, `Find`, `Node`, `Edges`,
 `Insert` or `Connect`. Only the last two of these mutate facts. For schema
 work retain a `Session` and pass typed `SchemaOperation` values to `execute`;

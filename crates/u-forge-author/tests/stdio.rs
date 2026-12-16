@@ -1,4 +1,6 @@
 //! Independent newline JSON-RPC client: exercise the shipped transport, not its router.
+#[path = "stdio/creation.rs"]
+mod creation;
 #[path = "stdio/drafts.rs"]
 mod drafts;
 use anyhow::Result;
@@ -50,6 +52,16 @@ impl Client {
         if let Some(path) = output {
             command.arg("--author-schema").arg(path);
         }
+        Self::spawn(command, cli)
+    }
+
+    fn create(root: &Path) -> Self {
+        let mut command = Command::new(BIN);
+        command.env_clear().arg("--create-workspace").arg(root);
+        Self::spawn(command, false)
+    }
+
+    fn spawn(mut command: Command, cli: bool) -> Self {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -115,6 +127,16 @@ impl Client {
         assert!(value.is_object(), "{response}");
         assert_eq!(value.get("error").is_some(), error);
         value.clone()
+    }
+
+    fn ok(&mut self, name: &str, args: Value) -> Value {
+        self.call(name, args, false)
+    }
+
+    fn reject(&mut self, name: &str, args: Value, code: &str) -> Value {
+        let error = self.call(name, args, true)["error"].clone();
+        assert_eq!(error["code"], code, "{name}: {error}");
+        error
     }
 
     fn finish(mut self) {

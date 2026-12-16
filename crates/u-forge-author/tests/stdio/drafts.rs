@@ -2,16 +2,6 @@ use super::*;
 use u_forge_core::schema::package::{Identity, load_chain};
 
 impl Client {
-    fn ok(&mut self, name: &str, args: Value) -> Value {
-        self.call(name, args, false)
-    }
-
-    fn reject(&mut self, name: &str, args: Value, code: &str) -> Value {
-        let error = self.call(name, args, true)["error"].clone();
-        assert_eq!(error["code"], code, "{name}: {error}");
-        error
-    }
-
     fn edit(&mut self, draft: &mut Value, change: Value) {
         *draft = self.ok("edit_draft", json!({"draft":draft,"change":change}))["draft"].clone();
     }

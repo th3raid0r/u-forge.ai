@@ -9,9 +9,9 @@ For build, install or connection requests, follow the [setup guide](references/s
 
 For a fresh world, [design a new ontology and initialize an empty world](references/setup.md#create-a-scratch-world).
 Start from the user’s setting and the questions the world should answer.
-Use an existing ruleset when the user selects one. Creation currently uses
-the CLI pending [MCP support](https://github.com/th3raid0r/u-forge.ai/issues/339).
-Connect MCP to the new workspace for subsequent operations.
+Use MCP `validate_world` and `create_world` on the approved new path. Verify
+the active rules and zero facts before adding any requested records. Use an
+existing ruleset only when the user selects one.
 
 For an existing world, start with MCP `status`. Confirm the intended scratch
 world, then use MCP for discovery, reads, writes, verification and exports.

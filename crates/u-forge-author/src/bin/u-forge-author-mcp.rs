@@ -1,4 +1,4 @@
-//! Development-only MCP transport. The host selects one existing world.
+//! Development-only MCP transport. The host selects one scratch destination.
 use clap::{Arg, Command, value_parser};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::{
@@ -12,13 +12,31 @@ use std::{
     sync::{Arc, Mutex},
 };
 use u_forge_author::{
-    Approval, Connect, Describe, DraftId, Edges, Edit, Export, Find, Insert, Inspect, Issue, Node,
-    Relationship, SchemaOperation, Session, Start, Targets, Types, Workspace, WorkspaceBinding,
+    Approval, Connect, CreateWorld, Creation, Describe, DraftId, Edges, Edit, Export, Find, Insert,
+    Inspect, Issue, Node, Relationship, SchemaOperation, Session, Start, Targets, Types,
+    ValidateWorld, Workspace, WorkspaceBinding,
 };
 
+enum Destination {
+    New(Creation),
+    Bound(WorkspaceBinding),
+}
+
+impl Destination {
+    fn pending(&mut self) -> Result<&mut Creation, Issue> {
+        match self {
+            Self::New(creation) => Ok(creation),
+            Self::Bound(_) => Err(Issue::new(
+                "already_created",
+                "World already created; check status",
+            )),
+        }
+    }
+}
+
 struct Author {
-    binding: WorkspaceBinding,
-    session: Arc<Mutex<Session>>,
+    destination: Arc<Mutex<Destination>>,
+    session: Option<Arc<Mutex<Session>>>,
     router: ToolRouter<Self>,
 }
 
@@ -33,8 +51,17 @@ impl Author {
         &self,
         operation: impl FnOnce(&Workspace) -> Result<T, Issue> + Send + 'static,
     ) -> CallToolResult {
-        let binding = self.binding.clone();
+        let destination = self.destination.clone();
         Self::blocking(move || {
+            let binding = match &*lock(&destination)? {
+                Destination::Bound(binding) => binding.clone(),
+                Destination::New(_) => {
+                    return Err(Issue::new(
+                        "not_created",
+                        "Call validate_world, then create_world first",
+                    ));
+                }
+            };
             let value = operation(&binding.reopen()?)?;
             serde_json::to_value(value).map_err(|e| Issue::new("serialization", e.to_string()))
         })
@@ -44,10 +71,9 @@ impl Author {
     async fn schema(&self, operation: SchemaOperation) -> CallToolResult {
         let session = self.session.clone();
         Self::blocking(move || {
-            session
-                .lock()
-                .map_err(|_| Issue::new("internal", "Session unavailable"))?
-                .execute(operation)
+            let session = session
+                .ok_or_else(|| Issue::new("denied", "Schema authoring disabled at launch"))?;
+            lock(&session)?.execute(operation)
         })
         .await
     }
@@ -62,6 +88,35 @@ impl Author {
             Ok(value) => CallToolResult::structured(value),
             Err(error) => CallToolResult::structured_error(json!({ "error": error })),
         }
+    }
+}
+
+fn lock<T>(state: &Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>, Issue> {
+    state
+        .lock()
+        .map_err(|_| Issue::new("internal", "Session unavailable"))
+}
+
+#[tool_router(router = creation_router)]
+impl Author {
+    /// Compile an original v1 ontology without writing files. Replaces the previous validation.
+    #[tool]
+    async fn validate_world(&self, Parameters(input): Parameters<ValidateWorld>) -> CallToolResult {
+        let destination = self.destination.clone();
+        Self::blocking(move || lock(&destination)?.pending()?.validate(input)).await
+    }
+
+    /// Create an empty world at the host-selected new destination using the validated package.
+    #[tool]
+    async fn create_world(&self, Parameters(input): Parameters<CreateWorld>) -> CallToolResult {
+        let destination = self.destination.clone();
+        Self::blocking(move || {
+            let mut destination = lock(&destination)?;
+            let (binding, result) = destination.pending()?.create(input)?;
+            *destination = Destination::Bound(binding);
+            Ok(result)
+        })
+        .await
     }
 }
 
@@ -188,7 +243,16 @@ async fn main() -> anyhow::Result<()> {
         .arg(
             Arg::new("workspace")
                 .long("workspace")
-                .required(true)
+                .help("Open an existing scratch world")
+                .required_unless_present("create-workspace")
+                .value_parser(value_parser!(PathBuf)),
+        )
+        .arg(
+            Arg::new("create-workspace")
+                .long("create-workspace")
+                .value_name("NEW_PATH")
+                .help("Allow MCP to create one new scratch world here")
+                .conflicts_with_all(["workspace", "author-schema"])
                 .value_parser(value_parser!(PathBuf)),
         )
         .arg(
@@ -199,18 +263,27 @@ async fn main() -> anyhow::Result<()> {
                 .value_parser(value_parser!(PathBuf)),
         )
         .get_matches();
-    let root = args
-        .remove_one::<PathBuf>("workspace")
-        .expect("required workspace");
-    let binding = WorkspaceBinding::bind(root)?;
-    let output = args.remove_one::<PathBuf>("author-schema");
     let mut router = Author::tool_router();
-    if output.is_some() {
-        router += Author::schema_router();
-    }
-    let session = Arc::new(Mutex::new(Session::launch(binding.clone(), output)?));
+    let mut session = None;
+    let destination = if let Some(root) = args.remove_one::<PathBuf>("create-workspace") {
+        router += Author::creation_router();
+        Destination::New(Creation::new(root))
+    } else {
+        let root = args
+            .remove_one::<PathBuf>("workspace")
+            .expect("required workspace");
+        let binding = WorkspaceBinding::bind(root)?;
+        if let Some(output) = args.remove_one::<PathBuf>("author-schema") {
+            router += Author::schema_router();
+            session = Some(Arc::new(Mutex::new(Session::launch(
+                binding.clone(),
+                Some(output),
+            )?)));
+        }
+        Destination::Bound(binding)
+    };
     let service = Author {
-        binding,
+        destination: Arc::new(Mutex::new(destination)),
         session,
         router,
     }
