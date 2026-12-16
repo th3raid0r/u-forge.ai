@@ -55,6 +55,53 @@ impl Conflict {
 }
 
 impl Step {
+    fn describe_fields(
+        &mut self,
+        old: Option<&SchemaDefinition>,
+        new: &SchemaDefinition,
+        rules: &[Rule],
+    ) {
+        for (label, target) in &new.object_types {
+            let source = old.and_then(|schema| schema.object_types.get(label));
+            for (field, property) in &target.properties {
+                let prior = source.and_then(|s| s.properties.get(field));
+                let required = target.required_properties.contains(field);
+                let mut change = FieldChange {
+                    object: label.clone(),
+                    field: field.clone(),
+                    action: if prior.is_some() { "change" } else { "add" },
+                    required,
+                    renamed_from: None,
+                    default_if_absent: None,
+                };
+                for rule in rules {
+                    match rule {
+                        Rule::Rename { object, from, to } if object == label && to == field => {
+                            change.action = "rename";
+                            change.renamed_from = Some(from.clone());
+                        }
+                        Rule::DefaultIfAbsent {
+                            object,
+                            field: key,
+                            value,
+                        } if object == label && key == field => {
+                            change.default_if_absent = Some(value.clone());
+                        }
+                        _ => {}
+                    }
+                }
+                if prior != Some(property)
+                    || change.default_if_absent.is_some()
+                    || source.is_some_and(|s| s.required_properties.contains(field) != required)
+                {
+                    self.fields.push(change);
+                }
+            }
+        }
+        self.fields
+            .sort_by(|a, b| (&a.object, &a.field).cmp(&(&b.object, &b.field)));
+    }
+
     fn check_definitions(
         &mut self,
         before: &EffectiveOntology,
@@ -217,6 +264,7 @@ impl KnowledgeGraph {
             release: release.identity().clone(),
             objects: changed(old.as_ref().map(|s| &s.object_types), &new.object_types),
             relationships: changed(old.as_ref().map(|s| &s.edge_types), &new.edge_types),
+            fields: vec![],
             nodes: vec![],
             edges: vec![],
             conflicts: vec![],
@@ -230,27 +278,30 @@ impl KnowledgeGraph {
             }
         }
         step.relationships.sort();
+        step.describe_fields(old.as_deref(), new, rules);
         step.check_definitions(before, after, rules);
         for node in facts.nodes.values_mut() {
-            let binding = node.schema_name.as_deref();
-            if !after
-                .object(&node.object_type, binding)
-                .is_some_and(|s| s.schema.name == NAMESPACE)
-            {
-                continue;
-            }
-            if !before
-                .object(&node.object_type, binding)
-                .is_some_and(|s| s.schema.name == NAMESPACE)
-            {
-                step.conflicts.push(Conflict {
-                    node: Some(node.id),
-                    ..Conflict::new(
-                        &node.object_type,
-                        "Would capture an existing object outside the package",
-                    )
-                });
-                continue;
+            let owns = |view: &EffectiveOntology| {
+                view.object(&node.object_type, node.schema_name.as_deref())
+                    .is_some_and(|s| s.schema.name == NAMESPACE)
+            };
+            match (owns(before), owns(after)) {
+                (false, false) => continue,
+                (true, true) => {}
+                (was_owned, _) => {
+                    let reason = if was_owned {
+                        "Object would lose its package definition"
+                    } else {
+                        "Would capture an existing object outside the package"
+                    };
+                    step.conflicts.push(Conflict {
+                        node: Some(node.id),
+                        ..Conflict::new(&node.object_type, reason)
+                    });
+                    // Show the affected row, but never run rules across bindings.
+                    step.plan_node(node, &[]);
+                    continue;
+                }
             }
             step.plan_node(node, rules);
         }
@@ -296,8 +347,15 @@ impl KnowledgeGraph {
         step.nodes.sort_by_key(|n| n.id.0);
         step.edges
             .sort_by_key(|e| (e.from.0, e.to.0, e.edge_type.0.clone()));
-        step.conflicts
-            .sort_by_cached_key(|c| serde_json::to_string(c).unwrap());
+        step.conflicts.sort_by_cached_key(|c| {
+            (
+                c.label.clone(),
+                c.field.clone(),
+                c.node.map(|n| n.0),
+                c.edge.as_ref().map(|e| (e.from.0, e.to.0)),
+                c.reason.clone(),
+            )
+        });
         Ok(step)
     }
 }

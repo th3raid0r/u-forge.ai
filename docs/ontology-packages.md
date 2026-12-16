@@ -91,7 +91,7 @@ identity before migration. Check other bindings with the world's captured
 
 ## Downstream contracts
 
-For migration (#200), `load_chain` returns verified releases in order. Locate
+For migration, `load_chain` returns verified releases in order. Locate
 the exact installed `Identity`, not just its number. Example `origin` for a
 successor (digest abbreviated here):
 
@@ -112,9 +112,70 @@ requires an old-only source and new-only destination. Targets cannot repeat.
 Defaults are JSON values checked against the target field without coercion;
 only a missing key qualifies, never null, false, zero, empty or invalid data.
 They are not insert defaults. An empty rules list is explicit and does not
-certify compatibility. The executor must still diagnose incompatible types,
-removals, collisions and affected facts, preview, recheck and atomically apply
-through existing graph activation. No scripts or migration execution here.
+certify compatibility. There are no migration scripts. The package reader
+never writes to a graph.
+
+### Scratch-world migration API (#194 / #202)
+
+Use `KnowledgeGraph` directly; do **not** save `release.definition()` or
+send property edits separately. The graph uses the existing schema activation
+transaction. Select a trusted package directory, exact target `Identity` and
+one open scratch graph. Keep the package files for discovery and export.
+
+```rust
+use u_forge_core::queue::CancellationToken;
+
+let installed = graph.installed_package(directory)?;
+let preview = graph.preview_migration(directory, &target, None)?;
+let review_json = serde_json::to_value(preview.report())?;
+let summary = preview.report().summary();
+// Return review_json and summary for review; retain preview, not just target.
+// ONLY on a separate explicit approval of that preview:
+graph.apply_migration(&preview, &CancellationToken::new())?;
+let updated = graph.ontology(); // rediscover before the next write
+```
+
+* `installed_package` checks the complete persisted revision, resolves the
+  `u-forge.package.identity` marker in `imported_schemas` metadata against
+  the supplied directory and verifies the compiled definition. Missing files,
+  divergent histories and drift are errors. `None` means **unmarked**, not
+  necessarily empty. There is no SQLite layout change, registry or embedded
+  copy of the source package. For icons and export use the matching release.
+* With no imported namespace, preview installs the target directly; historical
+  backfills are not insert defaults. An existing loose namespace requires
+  `Some(root.identity())` as the third argument, where `root` is the reviewed
+  legacy release above. Only an equivalent baseline can be adopted. Never
+  infer consent from a matching name or version. After adoption pass `None`.
+* Upgrades must descend from the exact installed digest. Each step is checked
+  against its own effective definitions. Rules only touch nodes selected from
+  `imported_schemas`; other namespaces, explicit bindings, IDs, edges and notes
+  stay in place. Capturing existing nodes, shadowing another namespace's edge,
+  removals without a rename, incompatible types, narrowing directed endpoints
+  or cardinality, and invalid facts block approval. No links are inferred.
+* `graph::migration::MigrationReport` lists ordered steps through the first
+  blocked step. Review field changes, defaults and renames, affected node IDs
+  and before/after properties, preserved inputs, directed edge keys and
+  `conflicts`. A blocked report cannot be applied, even for a valid prefix.
+  Empty steps mean an exact retry: no writes or publication. An icon-only
+  successor advances the marker without rewriting any node.
+* `MigrationPreview` is opaque, in memory and bound to that graph handle.
+  Drop it to decline. A host must retain the handle and preview together;
+  neither serialized review data nor a release number is an approval token.
+  After restart, request a new preview and consent. Apply reloads the pinned
+  lineage and checks the complete definition set and all node and edge values
+  under the writer reservation. A changed input requires fresh review. Only
+  after commit does the graph publish its new ontology. Reopen other handles.
+
+Before upgrading, follow the [checkpoint drill](graph-checkpoint.md). Restore
+from the **pre-migration** checkpoint into a fresh directory for rollback;
+replacing definitions cannot undo repairs. To run the disposable drill and
+migration tests locally (including the opt-in Make subprocess):
+
+```bash
+make test-ci WORKSPACE_TESTS='cargo test --locked --offline -p u-forge-core --test ontology_migration -- --include-ignored --test-threads=4'
+```
+
+### Presentation
 
 For presentation (#201), `assets.icons` maps internal labels to keys in
 `assets.polygons`, e.g. `{"icons":{"town":"peak"},"polygons":{"peak":[[0,255],[128,0],[255,255]]}}`.

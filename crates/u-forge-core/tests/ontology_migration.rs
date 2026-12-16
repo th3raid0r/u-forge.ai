@@ -221,6 +221,43 @@ fn legacy_requires_exact_consent_and_other_bindings_stay_exact() -> Result<()> {
 }
 
 #[test]
+fn a_later_repair_cannot_skip_a_blocked_step() -> Result<()> {
+    let dir = tempdir()?;
+    let world = tempdir()?;
+    let graph = KnowledgeGraph::new(world.path())?;
+    let base = root()?;
+    install(&graph, dir.path(), &base)?;
+    let id = graph.add_object(ship("Before"))?;
+    let mut middle = base.successor()?;
+    middle.definitions.get_mut("ship").unwrap()["properties"]["crew"]["required"] = json!(true);
+    let middle = middle.validate(Some(&base))?;
+    middle.publish(dir.path())?;
+    let fixed = backfill(&middle, json!(1))?;
+    fixed.publish(dir.path())?;
+    let preview = graph.preview_migration(dir.path(), fixed.identity(), None)?;
+    let steps = &preview.report().steps;
+    assert_eq!(steps.len(), 1);
+    assert_eq!(&steps[0].release, middle.identity());
+    assert!(
+        steps[0]
+            .conflicts
+            .iter()
+            .any(|c| c.node == Some(id) && c.field.as_deref() == Some("crew"))
+    );
+    assert!(
+        graph
+            .apply_migration(&preview, &CancellationToken::new())
+            .is_err()
+    );
+    assert_eq!(graph.get_object(id)?.unwrap().properties, json!({}));
+    assert_eq!(
+        graph.installed_package(dir.path())?.as_ref(),
+        Some(base.identity())
+    );
+    Ok(())
+}
+
+#[test]
 fn stale_world_release_or_definition_never_inherits_consent() -> Result<()> {
     let dir = tempdir()?;
     let world = tempdir()?;
@@ -229,6 +266,18 @@ fn stale_world_release_or_definition_never_inherits_consent() -> Result<()> {
     install(&graph, dir.path(), &base)?;
     let next = backfill(&base, json!(3))?;
     next.publish(dir.path())?;
+    let fork = tempdir()?;
+    let mut sibling = base.source().clone();
+    sibling.definitions.get_mut("ship").unwrap()["description"] = json!("different lineage");
+    let sibling = sibling.validate(None)?;
+    sibling.publish(fork.path())?;
+    let successor = backfill(&sibling, json!(3))?;
+    successor.publish(fork.path())?;
+    assert!(
+        graph
+            .preview_migration(fork.path(), successor.identity(), None)
+            .is_err()
+    );
     let preview = || graph.preview_migration(dir.path(), next.identity(), None);
     let token = CancellationToken::new();
     let peer = KnowledgeGraph::new(world.path())?;
@@ -491,6 +540,9 @@ fn ordered_repairs_match_preview_and_survive_reopen() -> Result<()> {
     );
     assert_eq!(report.steps.len(), 2);
     assert!(report.summary().contains("2 repairs"));
+    assert!(report.summary().contains("if absent set 4"));
+    assert!(report.summary().contains("rename from flag"));
+    assert_eq!(report.steps[0].fields[0].default_if_absent, Some(json!(4)));
     for node in &report.steps[0].nodes {
         if node.id == first {
             assert_eq!(node.defaults.len(), 3);

@@ -40,14 +40,41 @@ pub struct MigrationReport {
 
 impl MigrationReport {
     pub fn summary(&self) -> String {
+        let action = match (&self.installed, &self.adopt) {
+            _ if self.steps.is_empty() => "Already installed",
+            (_, Some(_)) => "Adopt legacy",
+            (Some(_), _) => "Upgrade",
+            _ => "Install",
+        };
         let mut lines = vec![format!(
-            "{} v{}: {} step(s)",
+            "{action} {} → v{}: {} step(s)",
             self.target.ontology,
             self.target.version,
             self.steps.len()
         )];
         for step in &self.steps {
-            lines.push(format!("v{}: objects {:?}, relationships {:?}; {} affected nodes ({} repairs), {} affected edges, {} conflicts", step.release.version, step.objects, step.relationships, step.nodes.len(), step.nodes.iter().filter(|n| n.before != n.after).count(), step.edges.len(), step.conflicts.len()));
+            let repairs = step.nodes.iter().filter(|n| n.before != n.after).count();
+            lines.push(format!(
+                "v{}: objects {:?}, relationships {:?}; {} affected nodes ({repairs} repairs), {} affected edges, {} conflicts",
+                step.release.version, step.objects, step.relationships,
+                step.nodes.len(), step.edges.len(), step.conflicts.len()
+            ));
+            for change in &step.fields {
+                let mut detail = format!("  {}.{}: {}", change.object, change.field, change.action);
+                if let Some(from) = &change.renamed_from {
+                    detail.push_str(&format!(" from {from}"));
+                }
+                if change.required {
+                    detail.push_str(" (required)");
+                }
+                if let Some(value) = &change.default_if_absent {
+                    detail.push_str(&format!("; if absent set {value}"));
+                }
+                lines.push(detail);
+            }
+            for conflict in &step.conflicts {
+                lines.push(format!("  Blocked: {conflict}"));
+            }
         }
         lines.join("\n")
     }
@@ -58,9 +85,20 @@ pub struct Step {
     pub release: Identity,
     pub objects: Vec<String>,
     pub relationships: Vec<String>,
+    pub fields: Vec<FieldChange>,
     pub nodes: Vec<NodeChange>,
     pub edges: Vec<EdgeKey>,
     pub conflicts: Vec<Conflict>,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct FieldChange {
+    pub object: String,
+    pub field: String,
+    pub action: &'static str,
+    pub required: bool,
+    pub renamed_from: Option<String>,
+    pub default_if_absent: Option<Value>,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -81,6 +119,22 @@ pub struct Conflict {
     pub node: Option<ObjectId>,
     pub edge: Option<EdgeKey>,
     pub reason: String,
+}
+
+impl std::fmt::Display for Conflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.label)?;
+        if let Some(field) = &self.field {
+            write!(f, ".{field}")?;
+        }
+        if let Some(node) = self.node {
+            write!(f, " [{node}]")?;
+        }
+        if let Some(edge) = &self.edge {
+            write!(f, " [{} → {}]", edge.from, edge.to)?;
+        }
+        write!(f, ": {}", self.reason)
+    }
 }
 
 fn marked(release: &Release) -> Result<SchemaDefinition> {
@@ -197,7 +251,7 @@ impl KnowledgeGraph {
             .steps
             .iter()
             .flat_map(|s| &s.conflicts)
-            .map(|c| format!("{}: {}", c.label, c.reason))
+            .map(ToString::to_string)
             .collect();
         Ok(MigrationPreview {
             directory: directory.into(),

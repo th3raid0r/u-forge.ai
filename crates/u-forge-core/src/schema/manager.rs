@@ -346,13 +346,14 @@ impl SchemaManager {
             bail!("Edge validation failed: {}", messages.join("; "));
         }
         let edge_schema = selected.definition;
-        let unknown = edge
+        let mut unknown = edge
             .metadata
             .keys()
             .filter(|key| !edge_schema.properties.contains_key(*key))
             .cloned()
             .collect::<Vec<_>>();
         if !unknown.is_empty() {
+            unknown.sort();
             bail!(
                 "Edge validation failed: undeclared properties: {}",
                 unknown.join(", ")
