@@ -1,4 +1,5 @@
 // Optional SDK smoke, not part of Cargo tests. See docs/scratch-authoring.md.
+import { shelter } from './scratch-search.mjs'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -162,6 +163,12 @@ async function demonstrate(serverArgs, program, input) {
 }
 
 try {
+  const check = await demonstrate(['--create-workspace', join(home, 'refuges')], shelter)
+  assert.equal(check.foundEvidence, true)
+  assert.deepEqual(check.lists[0].hits.map(h => h.object_id), [check.safe])
+  assert.ok(check.lists[1].hits.some(h => h.object_id === check.distractor))
+  assert.equal(check.objects.length, 2)
+
   const proof = await demonstrate(['--create-workspace', root], create)
   await demonstrate(['--workspace', root], verify, proof)
 

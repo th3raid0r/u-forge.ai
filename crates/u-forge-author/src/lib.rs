@@ -4,10 +4,12 @@
 mod creation;
 mod discovery;
 mod facts;
+mod search;
 mod session;
 pub use creation::*;
 pub use discovery::*;
 pub use facts::*;
+pub use search::*;
 pub use session::*;
 
 use anyhow::{Context, Result, ensure};
@@ -15,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use u_forge_core::{
-    EffectiveOntology, KnowledgeGraph,
+    EffectiveOntology, KnowledgeGraph, StorageConfig,
     queue::CancellationToken,
     schema::package::{Candidate, Identity, Release, load_chain},
 };
@@ -51,18 +53,25 @@ pub struct Workspace {
 /// each operation so external activation is visible without changing worlds.
 #[derive(Clone)]
 pub struct WorkspaceBinding {
-    root: PathBuf,
+    storage: StorageConfig,
     world: String,
 }
 
 impl WorkspaceBinding {
     pub fn bind(root: PathBuf) -> Result<Self> {
-        let world = Workspace::open(&root)?.world;
-        Ok(Self { root, world })
+        Self::configured(StorageConfig {
+            db_path: root,
+            ..Default::default()
+        })
+    }
+
+    pub fn configured(storage: StorageConfig) -> Result<Self> {
+        let world = Workspace::open_configured(&storage)?.world;
+        Ok(Self { storage, world })
     }
 
     pub fn reopen(&self) -> Result<Workspace> {
-        let workspace = Workspace::open(&self.root)?;
+        let workspace = Workspace::open_configured(&self.storage)?;
         ensure!(workspace.world == self.world, "Scratch world replaced");
         Ok(workspace)
     }
@@ -108,10 +117,17 @@ impl Workspace {
                 chain
             }
         };
-        Self::install(root, releases)
+        Self::install(
+            &StorageConfig {
+                db_path: root.into(),
+                ..Default::default()
+            },
+            releases,
+        )
     }
 
-    fn install(root: &Path, mut releases: Vec<Release>) -> Result<Self> {
+    fn install(storage: &StorageConfig, mut releases: Vec<Release>) -> Result<Self> {
+        let root = &storage.db_path;
         let release = releases.pop().context("Empty package chain")?;
         fs::create_dir(root).with_context(|| {
             format!(
@@ -124,7 +140,7 @@ impl Workspace {
         for item in releases.iter().chain([&release]) {
             item.publish(&packages)?;
         }
-        let graph = KnowledgeGraph::new(root)?;
+        let graph = KnowledgeGraph::with_storage_config(storage)?;
         let preview = graph.preview_migration(&packages, release.identity(), None)?;
         graph.apply_migration(&preview, &CancellationToken::new())?;
         let world = graph.world_id()?.to_string();
@@ -143,6 +159,14 @@ impl Workspace {
     /// Accept only our own single-package scratch layout. Never let the graph's
     /// create-on-open behavior turn a typo into an ungoverned database.
     pub fn open(root: &Path) -> Result<Self> {
+        Self::open_configured(&StorageConfig {
+            db_path: root.into(),
+            ..Default::default()
+        })
+    }
+
+    fn open_configured(storage: &StorageConfig) -> Result<Self> {
+        let root = &storage.db_path;
         for (path, directory) in [
             (root.to_path_buf(), true),
             (root.join(PACKAGES), true),
@@ -163,7 +187,7 @@ impl Workspace {
             );
         }
         let world = fs::read_to_string(root.join(MARKER))?;
-        let graph = KnowledgeGraph::new(root)?;
+        let graph = KnowledgeGraph::with_storage_config(storage)?;
         ensure!(
             graph.world_id()?.to_string() == world,
             "Scratch world ID mismatch"

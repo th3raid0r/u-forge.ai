@@ -186,7 +186,7 @@ impl Session {
         let output = output.map(|path| path.canonicalize()).transpose()?;
         if let Some(path) = &output {
             anyhow::ensure!(
-                path.is_dir() && !path.starts_with(binding.root.canonicalize()?),
+                path.is_dir() && !path.starts_with(binding.storage.db_path.canonicalize()?),
                 "Select an existing export directory outside the scratch world"
             );
         }
@@ -296,7 +296,7 @@ impl Session {
             }
             PreviewDraft(request) => self.current(request.draft, &world)?.preview(world),
             ApplyDraft(request) => {
-                let root = self.binding.root.clone();
+                let root = self.binding.storage.db_path.clone();
                 let result = self.current(request.draft, &world)?.apply(request, &root)?;
                 self.draft = None;
                 Ok(result)

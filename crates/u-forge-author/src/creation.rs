@@ -3,6 +3,7 @@ use crate::{Candidate, Issue, Release, Workspace, WorkspaceBinding};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, io, path::PathBuf};
+use u_forge_core::StorageConfig;
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -22,14 +23,21 @@ pub struct CreateWorld {
 }
 
 pub struct Creation {
-    root: PathBuf,
+    storage: StorageConfig,
     validated: Option<Box<Release>>,
 }
 
 impl Creation {
     pub fn new(root: PathBuf) -> Self {
+        Self::configured(StorageConfig {
+            db_path: root,
+            ..Default::default()
+        })
+    }
+
+    pub fn configured(storage: StorageConfig) -> Self {
         Self {
-            root,
+            storage,
             validated: None,
         }
     }
@@ -56,7 +64,7 @@ impl Creation {
                     "Call validate_world and pass its package.sha256 on this connection",
                 )
             })?;
-        let world = Workspace::install(&self.root, vec![*release]).map_err(|error| {
+        let world = Workspace::install(&self.storage, vec![*release]).map_err(|error| {
             if error
                 .downcast_ref::<io::Error>()
                 .is_some_and(|e| e.kind() == io::ErrorKind::AlreadyExists)
@@ -77,7 +85,7 @@ impl Creation {
         });
         // Pin the ID we just wrote, not whatever a second open might find.
         let binding = WorkspaceBinding {
-            root: self.root.clone(),
+            storage: self.storage.clone(),
             world: world.world,
         };
         Ok((binding, result))
