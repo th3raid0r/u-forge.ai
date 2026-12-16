@@ -149,6 +149,18 @@
           "inverseLabel": "creations"
         }
       }
+    },
+    "copied_from": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "copied_from",
+        "targetType": "asset",
+        "description": "The source asset from which this copy was made, not an ownership transfer.",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "copied_to"
+        }
+      }
     }
   }
 }

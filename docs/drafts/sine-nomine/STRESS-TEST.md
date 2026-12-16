@@ -8,7 +8,7 @@ We want the same eight types to work for a star sector, a fantasy frontier, a co
 
 ## Your assignment
 
-Try to break that promise. Start with the [draft 3 schemas](schemas/) at `923deaa`, not the shipped legacy set. Use the [world-authoring skill](../../../.agents/skills/world-authoring/SKILL.md) with a fresh, disposable scratch world. Verify the package and empty graph before writing. Never reset an existing campaign. The [README](README.md) explains the design; invent your own scenario rather than replaying its example. Test the draft unchanged before proposing fixes.
+Try to break that promise. Start with the [draft 3 schemas](https://github.com/th3raid0r/u-forge.ai/tree/923deaa476115cc6b4ef3b3610f50caf1203a56d/docs/drafts/sine-nomine/schemas) at `923deaa`, not the shipped legacy set. Use the [world-authoring skill](../../../.agents/skills/world-authoring/SKILL.md) with a fresh, disposable scratch world. Verify the package and empty graph before writing. Never reset an existing campaign. The [draft 3 README](https://github.com/th3raid0r/u-forge.ai/blob/923deaa476115cc6b4ef3b3610f50caf1203a56d/docs/drafts/sine-nomine/README.md) explains the design; invent your own scenario rather than replaying its example. Test the draft unchanged before proposing fixes.
 
 **Run a session, then hand it off.** Record a small opening situation, play out one consequential change, then answer the following from fresh graph reads alone. If possible, give the questions to a reader who has not seen the scenario notes.
 

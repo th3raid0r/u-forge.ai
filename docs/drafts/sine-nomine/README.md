@@ -1,8 +1,10 @@
-# Sine Nomine ontology · draft 3
+# Sine Nomine ontology · draft 4
 
 **Who wants what, where is the pressure, and what actually happened?** Look for objectives on actors, situations on places, and history in events. A threatened galaxy needs no special schema: it is a place with a situation.
 
-This is an original sandbox model inspired by Stars, Worlds, Cities and Ashes Without Number. The [eight schemas](schemas/) are for **new test worlds**. Import just that directory, or pass its files keyed by bare type name as `definitions` to `validate_world` with ontology `sine-nomine`. Draft 3 is a design iteration, not package version 3 or a migration from the [shipped schemas](../../sine-nomine-legacy.md). The declarations use nouns, not `add_` actions.
+This is an original sandbox model inspired by Stars, Worlds, Cities and Ashes Without Number. The [eight schemas](schemas/) are for **new test worlds**. Import just that directory, or pass its files keyed by bare type name as `definitions` to `validate_world` with ontology `sine-nomine`. Draft 4 is a design iteration, not package version 4 or a migration from the [shipped schemas](../../sine-nomine-legacy.md). The declarations use nouns, not `add_` actions.
+
+The [draft 3 playtest](STRESS-TEST-RESULTS.md) used the [previous schemas](https://github.com/th3raid0r/u-forge.ai/tree/923deaa476115cc6b4ef3b3610f50caf1203a56d/docs/drafts/sine-nomine/schemas). Draft 4 changes `rumors` on Character and Place from strings to records. When reauthoring an old claim, wrap it as `{"claim": "…"}` without inventing a verdict. Keep the original readback as historical evidence.
 
 ## What gets a record?
 
@@ -45,7 +47,7 @@ A character and a faction can both want the same thing without sharing a charact
   "coordinates": { "x": -3, "y": 4 },
   "terrain": "debris",
   "traversal": "Double time under sail",
-  "rumors": ["The relay is empty"],
+  "rumors": [{ "claim": "The relay is empty", "credibility": "unverified" }],
   "encounters": [{ "scene": "A stranded courier", "trigger": "Someone answers the beacon" }]
 }
 ```
@@ -85,6 +87,49 @@ The Leaseholders  ──teaches──→ Signal sense     available through trai
 If Ilan depends entirely on the receiver, omit `can_use`. Instead record `The Needle → carried_by → Ilan` and `The Needle → held_by → The Leaseholders`. Losing the receiver then changes access without changing Ilan's learned abilities. The rule describes the effect; local stats describe a particular user's proficiency. A matching stat name is not a graph link.
 
 **Second vote bought** is an Event with `parties` pointing to The Leaseholders. Record the vote and update their progress separately. No event yet says the relay changed hands. The courier is still only a possible scene, and the rumor may be false. If the party answers the beacon, record the actual meeting as an Event `occurred_at` Relay 04.
+
+## Recording an action inside a larger event
+
+The playtest hearing linked two people and two identically named *Witness* shells. Those four links alone cannot tell us who wrote which recording. **Split the event when swapping two participants or assets would change the answer.** Keep the shared time, place and ruling on the hearing. Give each distinct recording its own Event with a specific `outcome`. Use actual IDs for links; the inventory numbers below distinguish the two shells for the reader.
+
+```text
+Copy the pledge ─part_of_event──→ The second seal
+                ├participants───→ Siv
+                ├involved_assets→ Witness #18
+                └derived_from───→ Cutting the Bread Song
+
+Record the ruling ─part_of_event──→ The second seal
+                   ├participants───→ Orra
+                   └involved_assets→ Witness #17
+```
+
+These pairings come from the GM's test key, **not** an inference from the old graph. Starting at the hearing, follow incoming `part_of_event` links, then read each child's participants, assets and outcome together. The old proof is on #18 even though Orra carries it now. No opening or closing custody link proves who held it during the hearing.
+
+- `part_of_event` gives an action one immediate parent. Walk upward for shared context. It does not impose sibling order or copy facts onto children. Avoid cycles.
+- `follows` means later. `derived_from` identifies the source of information. Neither implies the other. The two recording actions need no invented order.
+- Use `produced` for a new Asset and `copied_from` between an Asset and its source. For example, a printing Event produces a facsimile copied from a charter. The hearing did **not** produce the shells. For overwritable media, record each write as an Event rather than making the shell itself a permanent copy of its last source.
+
+## A skipped scene is not a retired scene
+
+Use `encounters[].dispositions` on Place for results bounded to specific occasions. The following Place properties distinguish an explicit absence from missing evidence:
+
+```json
+{
+  "encounters": [
+    {
+      "scene": "A masked fiddler challenges the bench.",
+      "dispositions": [{ "during": "Second seal hearing, Bell 26", "result": "skipped" }]
+    },
+    { "scene": "An eel seller offers to buy broken teeth." }
+  ],
+  "rumors": [
+    { "claim": "No one promised free passage.", "credibility": "refuted", "evidence": "The pledge on the lintel" },
+    { "claim": "The clerk sleeps in a floating barrel." }
+  ]
+}
+```
+
+The fiddler can still appear next time. For a later appearance, append an `occurred` result for that occasion and record the actual Event. The seller's appearance remains unknown. Do not create a fictitious Event for a skip. `during` and `evidence` are text, not graph references. Character and Place use the same rumor shape: `unverified` (also the meaning of an omitted verdict), `confirmed`, `refuted` or `mixed`. A verdict concerns the claim, not the speaker's honesty.
 
 ## When did the information come from?
 
@@ -153,6 +198,6 @@ A class, career, skill or spell can be a Rule when its definition matters across
 ## Boundaries to test in play
 
 - **Ownership:** use `owned_by` for individual owners and `held_by` for faction owners. Supply an owner for a complete asset; the schema permits an incomplete record because links are added after insertion. `carried_by` and `located_at` do not imply ownership. A ship can have a `represented_by` Place for its interior.
-- **Local detail vs. identity:** objectives, situations, stats and encounters are embedded records, not edge endpoints. Search can find their containing records, but cannot join two objectives by target. If several objectives mention Relay 04, renaming the place will not rewrite their prose. Test this tradeoff before adding more node types.
+- **Local detail vs. identity:** objectives, situations, stats and encounters are embedded records, not edge endpoints. Search can find their containing records, but cannot join two objectives by target. If several objectives mention Relay 04, renaming the place will not rewrite their prose. Stable nested endpoints are a [separate graph feature](https://github.com/th3raid0r/u-forge.ai/issues/346).
 - **Validation:** the schema checks nested shapes, required fields and numeric values. It does not enforce unique map coordinates, acyclic containment, stat limits or progress arithmetic. Unknown values should be omitted, not entered as zero.
-- **Snapshots vs. history:** links describe current state. Use events for history. The scratch authoring server can insert and connect but cannot replace existing values or links. Use an editor for updates. Nothing automatically advances objectives, grants effects or turns a rumor into a fact.
+- **Snapshots vs. history:** custody links describe current state. Use events for history. The scratch authoring server can insert and connect but [cannot replace existing values or links](https://github.com/th3raid0r/u-forge.ai/issues/347). Use an editor for updates. Nothing automatically advances objectives, grants effects or turns a rumor into a fact.

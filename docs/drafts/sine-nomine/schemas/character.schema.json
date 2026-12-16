@@ -121,8 +121,32 @@
     "rumors": {
       "type": "array",
       "items": {
-        "type": "string"
-      }
+        "type": "object",
+        "properties": {
+          "claim": {
+            "type": "string",
+            "required": true,
+            "validation": {
+              "min_length": 1
+            }
+          },
+          "credibility": {
+            "type": "enum",
+            "validation": {
+              "allowed_values": [
+                "unverified",
+                "confirmed",
+                "refuted",
+                "mixed"
+              ]
+            }
+          },
+          "evidence": {
+            "type": "text"
+          }
+        }
+      },
+      "description": "Claims, not established facts. Omitted credibility means unverified."
     },
     "secrets": {
       "type": "array",

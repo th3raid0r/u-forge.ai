@@ -128,6 +128,42 @@
           "inverseLabel": "ended_by"
         }
       }
+    },
+    "part_of_event": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "part_of_event",
+        "targetType": "event",
+        "description": "The larger occurrence containing this action. Does not imply order.",
+        "idField": {
+          "cardinality": "one",
+          "inverseLabel": "subevents"
+        }
+      }
+    },
+    "derived_from": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "derived_from",
+        "targetType": "event",
+        "description": "The source occurrence whose information this action reproduces or adapts, not merely an earlier event.",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "source_for"
+        }
+      }
+    },
+    "produced": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "produced",
+        "targetType": "asset",
+        "description": "An asset created by this event, not an existing carrier used in it.",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "produced_by"
+        }
+      }
     }
   }
 }
