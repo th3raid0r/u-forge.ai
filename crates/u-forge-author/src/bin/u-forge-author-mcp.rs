@@ -12,7 +12,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 use u_forge_author::{
-    Approval, Connect, Describe, DraftId, Edges, Edit, Export, Find, Insert, Issue, Node,
+    Approval, Connect, Describe, DraftId, Edges, Edit, Export, Find, Insert, Inspect, Issue, Node,
     Relationship, SchemaOperation, Session, Start, Targets, Types, Workspace, WorkspaceBinding,
 };
 
@@ -136,9 +136,9 @@ impl Author {
         self.schema(SchemaOperation::StartDraft(input)).await
     }
 
-    /// Compare external source before and after, including rules and assets.
+    /// Compare external source, rules and assets. Omit draft to recover the current ID.
     #[tool]
-    async fn inspect_draft(&self, Parameters(input): Parameters<DraftId>) -> CallToolResult {
+    async fn inspect_draft(&self, Parameters(input): Parameters<Inspect>) -> CallToolResult {
         self.schema(SchemaOperation::InspectDraft(input)).await
     }
 

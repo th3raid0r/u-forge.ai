@@ -285,6 +285,15 @@ fn canonical(value: &impl Serialize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// A migration default rejected by the target property's validator.
+#[derive(Debug, thiserror::Error)]
+#[error("Invalid default for {object}.{field}: {message}")]
+pub struct InvalidDefault {
+    pub object: String,
+    pub field: String,
+    pub message: String,
+}
+
 fn validate_rules(rules: &[Rule], old: &SchemaDefinition, new: &SchemaDefinition) -> Result<()> {
     let mut sources = BTreeSet::new();
     let mut targets = BTreeSet::new();
@@ -314,7 +323,12 @@ fn validate_rules(rules: &[Rule], old: &SchemaDefinition, new: &SchemaDefinition
                 let fields = [(field.clone(), target.clone())].into();
                 let validator = compiled::compile(&fields, &[])?;
                 if let Err(error) = validator.validate(&json!({(field): value})) {
-                    anyhow::bail!("Invalid default for {object}.{field}: {error}");
+                    return Err(InvalidDefault {
+                        object: object.clone(),
+                        field: field.clone(),
+                        message: error.to_string(),
+                    }
+                    .into());
                 }
             }
             Rule::Rename { from, .. } => {

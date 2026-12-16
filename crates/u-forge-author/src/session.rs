@@ -6,9 +6,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
-use u_forge_core::schema::package::{Candidate, Release};
+use u_forge_core::schema::package::{Candidate, InvalidDefault, Release};
 use u_forge_core::{
-    KnowledgeGraph,
+    KnowledgeGraph, PropertyIssue,
     graph::migration::MigrationPreview,
     queue::CancellationToken,
     schema::package::{Identity, load_chain},
@@ -62,7 +62,14 @@ fn copy_chain(from: &Path, to: &Path, target: &Identity) -> anyhow::Result<()> {
 }
 
 fn invalid(error: anyhow::Error) -> Issue {
-    Issue::new("invalid_draft", format!("{error:#}"))
+    let mut issue = Issue::new("invalid_draft", format!("{error:#}"));
+    if let Some(default) = error.downcast_ref::<InvalidDefault>() {
+        issue.fields.push(PropertyIssue::ValidationFailed {
+            key: default.field.clone(),
+            message: default.message.clone(),
+        });
+    }
+    issue
 }
 
 impl Draft {
@@ -148,6 +155,13 @@ pub struct DraftId {
     pub draft: Uuid,
 }
 
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Inspect {
+    /// Omit to inspect the session's current draft after a lost reply.
+    pub draft: Option<Uuid>,
+}
+
 #[derive(Deserialize)]
 #[serde(
     tag = "operation",
@@ -157,7 +171,7 @@ pub struct DraftId {
 )]
 pub enum SchemaOperation {
     StartDraft(Start),
-    InspectDraft(DraftId),
+    InspectDraft(Inspect),
     EditDraft(Edit),
     ValidateDraft(DraftId),
     PreviewDraft(DraftId),
@@ -260,7 +274,11 @@ impl Session {
                 Ok(reply)
             }
             InspectDraft(request) => {
-                let draft = self.draft(request.draft)?;
+                let draft = self
+                    .draft
+                    .as_ref()
+                    .filter(|d| request.draft.is_none_or(|id| id == d.id))
+                    .ok_or_else(|| Issue::new("stale_draft", "No matching draft revision"))?;
                 Ok(draft.inspect(draft.revision == world.status()?.revision))
             }
             EditDraft(request) => {
@@ -350,7 +368,7 @@ mod tests {
             right.execute(ApplyDraft(b)).unwrap_err().code,
             "stale_revision"
         );
-        let inspect = right.execute(InspectDraft(DraftId { draft }))?;
+        let inspect = right.execute(InspectDraft(Inspect { draft: Some(draft) }))?;
         assert_eq!(inspect["current"], false);
         assert_eq!(inspect["changed_types"], json!(["ship"]));
         assert!(inspect["after"]["definitions"]["ship"]["properties"]["sail"].is_object());
@@ -381,12 +399,14 @@ mod tests {
         let binding = WorkspaceBinding::bind(root.clone())?;
         let mut disabled = Session::launch(binding.clone(), None)?;
         assert_eq!(disabled.execute(start()).unwrap_err().code, "denied");
+        let recover = SchemaOperation::InspectDraft(Inspect { draft: None });
+        assert_eq!(disabled.execute(recover).unwrap_err().code, "denied");
         assert!(Session::launch(binding.clone(), Some(root.join("packages"))).is_err());
         let mut session = Session::launch(binding, Some(tmp.path().into()))?;
         let result = session.execute(start())?;
         let draft = serde_json::from_value(result["draft"].clone())?;
         assert_eq!(session.execute(start()).unwrap_err().code, "draft_exists");
-        let inspect = || SchemaOperation::InspectDraft(DraftId { draft });
+        let inspect = || SchemaOperation::InspectDraft(Inspect { draft: None });
         assert_eq!(session.execute(inspect())?["after"]["version"], 2);
         session.execute(SchemaOperation::DiscardDraft(DraftId { draft }))?;
         assert_eq!(session.execute(inspect()).unwrap_err().code, "stale_draft");

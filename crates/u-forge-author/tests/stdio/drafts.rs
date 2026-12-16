@@ -72,7 +72,13 @@ fn author(cli: bool) -> Result<(Value, Vec<Vec<u8>>)> {
     assert_eq!(std::fs::read_dir(root.join("packages"))?.count(), 1);
 
     draft = client.ok("start_draft", start)["draft"].clone();
-    client.edit(&mut draft,json!({"kind":"property","object":"npc","field":"on_duty","declaration":{"type":"boolean","required":true}}));
+    // The edit succeeded, but the caller lost its reply.
+    client.ok("edit_draft", json!({"draft":draft,"change":{"kind":"property","object":"npc","field":"on_duty","declaration":{"type":"boolean","required":true}}}));
+    client.reject("inspect_draft", json!({"draft":draft}), "stale_draft");
+    client.reject("discard_draft", json!({"draft":draft}), "stale_draft");
+    let recovered = client.ok("inspect_draft", json!({}));
+    assert_eq!(recovered["changed_types"], json!(["npc"]));
+    draft = recovered["draft"].clone();
     let blocked = client.ok("preview_draft", json!({"draft":draft}));
     assert!(
         !blocked["report"]["steps"][0]["conflicts"]
@@ -85,7 +91,11 @@ fn author(cli: bool) -> Result<(Value, Vec<Vec<u8>>)> {
     client.edit(&mut draft, rules(json!("false")));
     let invalid = client.reject("validate_draft", json!({"draft":draft}), "invalid_draft");
     assert!(invalid["message"].as_str().unwrap().contains("npc.on_duty"));
-    client.reject("preview_draft", json!({"draft":draft}), "invalid_draft");
+    assert_eq!(invalid["fields"][0]["key"], "on_duty");
+    assert_eq!(
+        client.reject("preview_draft", json!({"draft":draft}), "invalid_draft"),
+        invalid
+    );
     client.edit(&mut draft, rules(json!(false)));
     let obsolete = client.ok("preview_draft", json!({"draft":draft}));
     client.edit(

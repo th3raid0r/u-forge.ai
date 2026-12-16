@@ -173,7 +173,10 @@ each returned ID as you go:
   `draft` UUID, invalidating old edits and approvals. An incomplete draft
   never changes insert validation. Inspect compares the full external
   declarations, assets and rules (`before`, `after`, changed declaration
-  labels and whether the base is still current).
+  labels and whether the base is still current). If an edit reply was lost,
+  call `inspect_draft` with `{}` in the same authorized session to recover
+  the current UUID. An explicit stale UUID still fails. A rejected migration
+  default reports `invalid_draft` with the offending key in `error.fields`.
 - Edit `change.kind` is `object` (replace a complete external declaration
   at an internal `object` label), `property` (replace one `field` on it),
   `remove_object`, `remove_property`, or `relationship` (replace the
