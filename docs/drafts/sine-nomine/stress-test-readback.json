@@ -1,0 +1,857 @@
+{
+  "about": "MCP readback, not a backup or import file. Each component was walked by ID from its named entry using find, node and incident edges. Edges are deduplicated, in stored direction; storage timestamps omitted. Opening is an earlier snapshot, not additional nodes. No scenario key included.",
+  "schema_commit": "923deaa476115cc6b4ef3b3610f50caf1203a56d",
+  "created": {
+    "edge_count": 0,
+    "node_count": 0,
+    "package": {
+      "ontology": "sine-nomine",
+      "sha256": "de5fa3eee5c378a31394a716075e4b557ca20d4abce17cbe5330dce4d9a429c6",
+      "version": 1
+    },
+    "revision": "1bd4c727-a0f0-892a-2b92-9d34dbe8bd57:728d4e6d6cbf609cbb2a7ea95caef9af96c2722865b04a05f06d75a01e2b0710"
+  },
+  "opening": {
+    "nodes": [
+      {
+        "id": "c635906c-d5cf-47c1-8a8d-753bb7a6714a",
+        "name": "Eel Gate",
+        "object_type": "place",
+        "properties": {
+          "coordinates": {
+            "x": 2,
+            "y": -1
+          },
+          "encounters": [
+            {
+              "scene": "A masked fiddler challenges the bench to a duet.",
+              "trigger": "The chairman breaks a string during the hearing."
+            },
+            {
+              "scene": "An eel seller offers to buy the broken teeth.",
+              "trigger": "The winch stalls."
+            }
+          ],
+          "kind": "ferry hex",
+          "rumors": [
+            "Nobody ever promised free passage to bread boats here.",
+            "The toll clerk sleeps in a floating barrel."
+          ],
+          "situations": [
+            {
+              "if_ignored": "The skiff will be stranded at low tide.",
+              "issue": "The south winch is shedding teeth.",
+              "stakes": "The school skiff has no other lift."
+            }
+          ],
+          "terrain": "reed narrows"
+        }
+      },
+      {
+        "id": "98da7b30-1acd-4013-b522-2b1a72aeb223",
+        "name": "Cutting the Bread Song",
+        "object_type": "event",
+        "properties": {
+          "outcome": "The ferrymen promised that bread boats would cross here for free. The scribe cut their sung pledge, the Bread Song, into the pier lintel that day.",
+          "start": "Rush 81 / green knot"
+        }
+      },
+      {
+        "id": "45fedcc2-1c8c-4703-b4e9-f002072f359f",
+        "name": "Saffron Wash",
+        "object_type": "place",
+        "properties": {
+          "kind": "tidal basin",
+          "situations": [
+            {
+              "if_ignored": "The islands close the channel and the flour barges stop.",
+              "issue": "The peat islands are drifting together.",
+              "stakes": "Every ferry in the basin uses the main channel."
+            }
+          ]
+        }
+      },
+      {
+        "id": "a688b84c-3922-4080-95ef-06b5b9b997bc",
+        "name": "Undertone",
+        "object_type": "rule",
+        "properties": {
+          "cost": "1 breath",
+          "effect": "Hear the last three promises spoken at this gate, verbatim.",
+          "kind": "ability",
+          "scope": "All ferry gates in either era. Learned singers and carriers of a granting shell may invoke it.",
+          "source": {
+            "edition": "2",
+            "notes": "Fictional playtest text.",
+            "page": "19",
+            "publication": "Songs for the Ferryman",
+            "section": "Gate voices"
+          },
+          "trigger": "Touch the gate and hum."
+        }
+      },
+      {
+        "id": "06d7dac3-10e9-4535-ad77-eb70338f9165",
+        "name": "Reed Years",
+        "object_type": "temporal",
+        "properties": {
+          "calendar": "Marsh knots",
+          "end": "Rush 87 / last knot",
+          "kind": "era",
+          "units": [
+            {
+              "name": "rush",
+              "notes": "A knot was tied when the peat islands moved. No fixed length.",
+              "subunit": "knot"
+            }
+          ]
+        }
+      },
+      {
+        "id": "a4815099-375b-44cc-8d99-49e73ca7a7a9",
+        "name": "First Chime",
+        "object_type": "event",
+        "properties": {
+          "outcome": "The basin abandoned the knot calendar for the bell count. The gates were faced with iron."
+        }
+      },
+      {
+        "id": "90fda319-5979-4631-a65f-c49fd001693f",
+        "name": "Flax Gate",
+        "object_type": "place",
+        "properties": {
+          "coordinates": {
+            "x": 3,
+            "y": -1
+          },
+          "kind": "ferry hex"
+        }
+      },
+      {
+        "id": "1b3555e5-98d0-4890-959e-e35fb204db5c",
+        "name": "Brass Oars",
+        "object_type": "faction",
+        "properties": {
+          "kind": "ferry guild",
+          "objectives": [
+            {
+              "aim": "Collect a toll on every bread boat at Eel Gate.",
+              "stakes": "Pay the winter crews."
+            }
+          ]
+        }
+      },
+      {
+        "id": "35234136-60b9-4762-95ee-64e8357a1b84",
+        "name": "Orra",
+        "object_type": "character",
+        "properties": {
+          "control": "referee",
+          "role": "court singer"
+        }
+      },
+      {
+        "id": "4b98534d-8107-465f-ad13-1c812613c458",
+        "name": "Witness",
+        "object_type": "asset",
+        "properties": {
+          "kind": "echo shell",
+          "summary": "Ochre glaze; inventory 18. Holds a single recording."
+        }
+      },
+      {
+        "id": "be4116fb-3606-4903-866d-d8e2e76a7c3d",
+        "name": "Witness",
+        "object_type": "asset",
+        "properties": {
+          "kind": "echo shell",
+          "summary": "Cobalt glaze; inventory 17. Holds a single recording."
+        }
+      },
+      {
+        "id": "82a7605d-0ebc-4818-8f36-a2709a4741d5",
+        "name": "Iron Years",
+        "object_type": "temporal",
+        "properties": {
+          "calendar": "Bell count",
+          "kind": "era",
+          "start": "Bell 1",
+          "summary": "The current era."
+        }
+      },
+      {
+        "id": "7d9fbda2-e97f-446e-92de-01427b236098",
+        "name": "Siv",
+        "object_type": "character",
+        "properties": {
+          "control": "player",
+          "objectives": [
+            {
+              "aim": "Secure a permanent exemption from tolls for bread boats at Eel Gate.",
+              "approach": "Obtain both seals of the bench.",
+              "progress": 1,
+              "status": "At the party's departure",
+              "threshold": 2,
+              "unit": "seals"
+            }
+          ],
+          "role": "petitioner",
+          "stats": [
+            {
+              "kind": "skill",
+              "name": "Undertone",
+              "value": 2
+            }
+          ]
+        }
+      }
+    ],
+    "edges": [
+      {
+        "from": "98da7b30-1acd-4013-b522-2b1a72aeb223",
+        "edge_type": "occurred_at",
+        "to": "c635906c-d5cf-47c1-8a8d-753bb7a6714a"
+      },
+      {
+        "from": "c635906c-d5cf-47c1-8a8d-753bb7a6714a",
+        "edge_type": "within",
+        "to": "45fedcc2-1c8c-4703-b4e9-f002072f359f"
+      },
+      {
+        "from": "c635906c-d5cf-47c1-8a8d-753bb7a6714a",
+        "edge_type": "governed_by",
+        "to": "a688b84c-3922-4080-95ef-06b5b9b997bc"
+      },
+      {
+        "from": "98da7b30-1acd-4013-b522-2b1a72aeb223",
+        "edge_type": "occurred_in",
+        "to": "06d7dac3-10e9-4535-ad77-eb70338f9165"
+      },
+      {
+        "from": "a4815099-375b-44cc-8d99-49e73ca7a7a9",
+        "edge_type": "follows",
+        "to": "98da7b30-1acd-4013-b522-2b1a72aeb223"
+      },
+      {
+        "from": "90fda319-5979-4631-a65f-c49fd001693f",
+        "edge_type": "within",
+        "to": "45fedcc2-1c8c-4703-b4e9-f002072f359f"
+      },
+      {
+        "from": "a4815099-375b-44cc-8d99-49e73ca7a7a9",
+        "edge_type": "occurred_at",
+        "to": "45fedcc2-1c8c-4703-b4e9-f002072f359f"
+      },
+      {
+        "from": "1b3555e5-98d0-4890-959e-e35fb204db5c",
+        "edge_type": "teaches",
+        "to": "a688b84c-3922-4080-95ef-06b5b9b997bc"
+      },
+      {
+        "from": "35234136-60b9-4762-95ee-64e8357a1b84",
+        "edge_type": "can_use",
+        "to": "a688b84c-3922-4080-95ef-06b5b9b997bc"
+      },
+      {
+        "from": "4b98534d-8107-465f-ad13-1c812613c458",
+        "edge_type": "grants",
+        "to": "a688b84c-3922-4080-95ef-06b5b9b997bc"
+      },
+      {
+        "from": "90fda319-5979-4631-a65f-c49fd001693f",
+        "edge_type": "governed_by",
+        "to": "a688b84c-3922-4080-95ef-06b5b9b997bc"
+      },
+      {
+        "from": "be4116fb-3606-4903-866d-d8e2e76a7c3d",
+        "edge_type": "grants",
+        "to": "a688b84c-3922-4080-95ef-06b5b9b997bc"
+      },
+      {
+        "from": "06d7dac3-10e9-4535-ad77-eb70338f9165",
+        "edge_type": "precedes_span",
+        "to": "82a7605d-0ebc-4818-8f36-a2709a4741d5"
+      },
+      {
+        "from": "a4815099-375b-44cc-8d99-49e73ca7a7a9",
+        "edge_type": "ends",
+        "to": "06d7dac3-10e9-4535-ad77-eb70338f9165"
+      },
+      {
+        "from": "a4815099-375b-44cc-8d99-49e73ca7a7a9",
+        "edge_type": "begins",
+        "to": "82a7605d-0ebc-4818-8f36-a2709a4741d5"
+      },
+      {
+        "from": "4b98534d-8107-465f-ad13-1c812613c458",
+        "edge_type": "held_by",
+        "to": "1b3555e5-98d0-4890-959e-e35fb204db5c"
+      },
+      {
+        "from": "7d9fbda2-e97f-446e-92de-01427b236098",
+        "edge_type": "member_of",
+        "to": "1b3555e5-98d0-4890-959e-e35fb204db5c"
+      },
+      {
+        "from": "be4116fb-3606-4903-866d-d8e2e76a7c3d",
+        "edge_type": "held_by",
+        "to": "1b3555e5-98d0-4890-959e-e35fb204db5c"
+      },
+      {
+        "from": "4b98534d-8107-465f-ad13-1c812613c458",
+        "edge_type": "created_in",
+        "to": "82a7605d-0ebc-4818-8f36-a2709a4741d5"
+      },
+      {
+        "from": "be4116fb-3606-4903-866d-d8e2e76a7c3d",
+        "edge_type": "created_in",
+        "to": "82a7605d-0ebc-4818-8f36-a2709a4741d5"
+      }
+    ]
+  },
+  "handoff": {
+    "Eel Gate": {
+      "nodes": [
+        {
+          "id": "c635906c-d5cf-47c1-8a8d-753bb7a6714a",
+          "name": "Eel Gate",
+          "object_type": "place",
+          "properties": {
+            "coordinates": {
+              "x": 2,
+              "y": -1
+            },
+            "encounters": [
+              {
+                "scene": "A masked fiddler challenges the bench to a duet.",
+                "trigger": "The chairman breaks a string during the hearing."
+              },
+              {
+                "scene": "An eel seller offers to buy the broken teeth.",
+                "trigger": "The winch stalls."
+              }
+            ],
+            "kind": "ferry hex",
+            "rumors": [
+              "Nobody ever promised free passage to bread boats here.",
+              "The toll clerk sleeps in a floating barrel."
+            ],
+            "situations": [
+              {
+                "if_ignored": "The skiff will be stranded at low tide.",
+                "issue": "The south winch is shedding teeth.",
+                "stakes": "The school skiff has no other lift."
+              }
+            ],
+            "terrain": "reed narrows"
+          }
+        },
+        {
+          "id": "8a1a4ad3-8b19-4df3-9c0e-403faef774e1",
+          "name": "The second seal",
+          "object_type": "event",
+          "properties": {
+            "outcome": "The second and final seal made bread boats permanently toll-free here. Siv copied the Bread Song from the lintel onto the Witness she held at the hearing; Orra recorded the new ruling on the other Witness. Both shells went back into the common basket before reissue. No masked fiddler appeared during the hearing.",
+            "start": "Bell 26",
+            "summary": "Siv stayed behind when the party sailed. The bench heard her petition against the Brass Oars before the party returned."
+          }
+        },
+        {
+          "id": "98da7b30-1acd-4013-b522-2b1a72aeb223",
+          "name": "Cutting the Bread Song",
+          "object_type": "event",
+          "properties": {
+            "outcome": "The ferrymen promised that bread boats would cross here for free. The scribe cut their sung pledge, the Bread Song, into the pier lintel that day.",
+            "start": "Rush 81 / green knot"
+          }
+        },
+        {
+          "id": "45fedcc2-1c8c-4703-b4e9-f002072f359f",
+          "name": "Saffron Wash",
+          "object_type": "place",
+          "properties": {
+            "kind": "tidal basin",
+            "situations": [
+              {
+                "if_ignored": "The islands close the channel and the flour barges stop.",
+                "issue": "The peat islands are drifting together.",
+                "stakes": "Every ferry in the basin uses the main channel."
+              }
+            ]
+          }
+        },
+        {
+          "id": "a688b84c-3922-4080-95ef-06b5b9b997bc",
+          "name": "Undertone",
+          "object_type": "rule",
+          "properties": {
+            "cost": "1 breath",
+            "effect": "Hear the last three promises spoken at this gate, verbatim.",
+            "kind": "ability",
+            "scope": "All ferry gates in either era. Learned singers and carriers of a granting shell may invoke it.",
+            "source": {
+              "edition": "2",
+              "notes": "Fictional playtest text.",
+              "page": "19",
+              "publication": "Songs for the Ferryman",
+              "section": "Gate voices"
+            },
+            "trigger": "Touch the gate and hum."
+          }
+        },
+        {
+          "id": "e50d9068-16ca-490a-b0b2-5d5302674070",
+          "name": "One voice in the iron",
+          "object_type": "homebrew",
+          "properties": {
+            "author": "GM",
+            "effect": "Hear only the most recent promise, verbatim.",
+            "operation": "restrict",
+            "rationale": "At this gate a single surviving reed under the iron can keep just one voice."
+          }
+        },
+        {
+          "id": "1b3555e5-98d0-4890-959e-e35fb204db5c",
+          "name": "Brass Oars",
+          "object_type": "faction",
+          "properties": {
+            "kind": "ferry guild",
+            "objectives": [
+              {
+                "aim": "Collect a toll on every bread boat at Eel Gate.",
+                "stakes": "Pay the winter crews."
+              }
+            ]
+          }
+        },
+        {
+          "id": "35234136-60b9-4762-95ee-64e8357a1b84",
+          "name": "Orra",
+          "object_type": "character",
+          "properties": {
+            "control": "referee",
+            "role": "court singer"
+          }
+        },
+        {
+          "id": "4b98534d-8107-465f-ad13-1c812613c458",
+          "name": "Witness",
+          "object_type": "asset",
+          "properties": {
+            "kind": "echo shell",
+            "summary": "Ochre glaze; inventory 18. Holds a single recording."
+          }
+        },
+        {
+          "id": "7d9fbda2-e97f-446e-92de-01427b236098",
+          "name": "Siv",
+          "object_type": "character",
+          "properties": {
+            "control": "player",
+            "objectives": [
+              {
+                "aim": "Secure a permanent exemption from tolls for bread boats at Eel Gate.",
+                "approach": "Obtain both seals of the bench.",
+                "progress": 1,
+                "status": "At the party's departure",
+                "threshold": 2,
+                "unit": "seals"
+              }
+            ],
+            "role": "petitioner",
+            "stats": [
+              {
+                "kind": "skill",
+                "name": "Undertone",
+                "value": 2
+              }
+            ]
+          }
+        },
+        {
+          "id": "82a7605d-0ebc-4818-8f36-a2709a4741d5",
+          "name": "Iron Years",
+          "object_type": "temporal",
+          "properties": {
+            "calendar": "Bell count",
+            "kind": "era",
+            "start": "Bell 1",
+            "summary": "The current era."
+          }
+        },
+        {
+          "id": "a4815099-375b-44cc-8d99-49e73ca7a7a9",
+          "name": "First Chime",
+          "object_type": "event",
+          "properties": {
+            "outcome": "The basin abandoned the knot calendar for the bell count. The gates were faced with iron."
+          }
+        },
+        {
+          "id": "be4116fb-3606-4903-866d-d8e2e76a7c3d",
+          "name": "Witness",
+          "object_type": "asset",
+          "properties": {
+            "kind": "echo shell",
+            "summary": "Cobalt glaze; inventory 17. Holds a single recording."
+          }
+        },
+        {
+          "id": "06d7dac3-10e9-4535-ad77-eb70338f9165",
+          "name": "Reed Years",
+          "object_type": "temporal",
+          "properties": {
+            "calendar": "Marsh knots",
+            "end": "Rush 87 / last knot",
+            "kind": "era",
+            "units": [
+              {
+                "name": "rush",
+                "notes": "A knot was tied when the peat islands moved. No fixed length.",
+                "subunit": "knot"
+              }
+            ]
+          }
+        },
+        {
+          "id": "90fda319-5979-4631-a65f-c49fd001693f",
+          "name": "Flax Gate",
+          "object_type": "place",
+          "properties": {
+            "coordinates": {
+              "x": 3,
+              "y": -1
+            },
+            "kind": "ferry hex"
+          }
+        }
+      ],
+      "edges": [
+        {
+          "from": "8a1a4ad3-8b19-4df3-9c0e-403faef774e1",
+          "edge_type": "occurred_at",
+          "to": "c635906c-d5cf-47c1-8a8d-753bb7a6714a"
+        },
+        {
+          "from": "98da7b30-1acd-4013-b522-2b1a72aeb223",
+          "edge_type": "occurred_at",
+          "to": "c635906c-d5cf-47c1-8a8d-753bb7a6714a"
+        },
+        {
+          "from": "c635906c-d5cf-47c1-8a8d-753bb7a6714a",
+          "edge_type": "within",
+          "to": "45fedcc2-1c8c-4703-b4e9-f002072f359f"
+        },
+        {
+          "from": "c635906c-d5cf-47c1-8a8d-753bb7a6714a",
+          "edge_type": "governed_by",
+          "to": "a688b84c-3922-4080-95ef-06b5b9b997bc"
+        },
+        {
+          "from": "e50d9068-16ca-490a-b0b2-5d5302674070",
+          "edge_type": "applies_in",
+          "to": "c635906c-d5cf-47c1-8a8d-753bb7a6714a"
+        },
+        {
+          "from": "8a1a4ad3-8b19-4df3-9c0e-403faef774e1",
+          "edge_type": "parties",
+          "to": "1b3555e5-98d0-4890-959e-e35fb204db5c"
+        },
+        {
+          "from": "8a1a4ad3-8b19-4df3-9c0e-403faef774e1",
+          "edge_type": "participants",
+          "to": "35234136-60b9-4762-95ee-64e8357a1b84"
+        },
+        {
+          "from": "8a1a4ad3-8b19-4df3-9c0e-403faef774e1",
+          "edge_type": "involved_assets",
+          "to": "4b98534d-8107-465f-ad13-1c812613c458"
+        },
+        {
+          "from": "8a1a4ad3-8b19-4df3-9c0e-403faef774e1",
+          "edge_type": "participants",
+          "to": "7d9fbda2-e97f-446e-92de-01427b236098"
+        },
+        {
+          "from": "8a1a4ad3-8b19-4df3-9c0e-403faef774e1",
+          "edge_type": "occurred_in",
+          "to": "82a7605d-0ebc-4818-8f36-a2709a4741d5"
+        },
+        {
+          "from": "8a1a4ad3-8b19-4df3-9c0e-403faef774e1",
+          "edge_type": "follows",
+          "to": "a4815099-375b-44cc-8d99-49e73ca7a7a9"
+        },
+        {
+          "from": "8a1a4ad3-8b19-4df3-9c0e-403faef774e1",
+          "edge_type": "involved_assets",
+          "to": "be4116fb-3606-4903-866d-d8e2e76a7c3d"
+        },
+        {
+          "from": "98da7b30-1acd-4013-b522-2b1a72aeb223",
+          "edge_type": "occurred_in",
+          "to": "06d7dac3-10e9-4535-ad77-eb70338f9165"
+        },
+        {
+          "from": "a4815099-375b-44cc-8d99-49e73ca7a7a9",
+          "edge_type": "follows",
+          "to": "98da7b30-1acd-4013-b522-2b1a72aeb223"
+        },
+        {
+          "from": "90fda319-5979-4631-a65f-c49fd001693f",
+          "edge_type": "within",
+          "to": "45fedcc2-1c8c-4703-b4e9-f002072f359f"
+        },
+        {
+          "from": "a4815099-375b-44cc-8d99-49e73ca7a7a9",
+          "edge_type": "occurred_at",
+          "to": "45fedcc2-1c8c-4703-b4e9-f002072f359f"
+        },
+        {
+          "from": "1b3555e5-98d0-4890-959e-e35fb204db5c",
+          "edge_type": "teaches",
+          "to": "a688b84c-3922-4080-95ef-06b5b9b997bc"
+        },
+        {
+          "from": "35234136-60b9-4762-95ee-64e8357a1b84",
+          "edge_type": "can_use",
+          "to": "a688b84c-3922-4080-95ef-06b5b9b997bc"
+        },
+        {
+          "from": "4b98534d-8107-465f-ad13-1c812613c458",
+          "edge_type": "grants",
+          "to": "a688b84c-3922-4080-95ef-06b5b9b997bc"
+        },
+        {
+          "from": "90fda319-5979-4631-a65f-c49fd001693f",
+          "edge_type": "governed_by",
+          "to": "a688b84c-3922-4080-95ef-06b5b9b997bc"
+        },
+        {
+          "from": "be4116fb-3606-4903-866d-d8e2e76a7c3d",
+          "edge_type": "grants",
+          "to": "a688b84c-3922-4080-95ef-06b5b9b997bc"
+        },
+        {
+          "from": "e50d9068-16ca-490a-b0b2-5d5302674070",
+          "edge_type": "modifies_rule",
+          "to": "a688b84c-3922-4080-95ef-06b5b9b997bc"
+        },
+        {
+          "from": "e50d9068-16ca-490a-b0b2-5d5302674070",
+          "edge_type": "applies_during",
+          "to": "82a7605d-0ebc-4818-8f36-a2709a4741d5"
+        },
+        {
+          "from": "4b98534d-8107-465f-ad13-1c812613c458",
+          "edge_type": "held_by",
+          "to": "1b3555e5-98d0-4890-959e-e35fb204db5c"
+        },
+        {
+          "from": "7d9fbda2-e97f-446e-92de-01427b236098",
+          "edge_type": "member_of",
+          "to": "1b3555e5-98d0-4890-959e-e35fb204db5c"
+        },
+        {
+          "from": "be4116fb-3606-4903-866d-d8e2e76a7c3d",
+          "edge_type": "held_by",
+          "to": "1b3555e5-98d0-4890-959e-e35fb204db5c"
+        },
+        {
+          "from": "4b98534d-8107-465f-ad13-1c812613c458",
+          "edge_type": "carried_by",
+          "to": "35234136-60b9-4762-95ee-64e8357a1b84"
+        },
+        {
+          "from": "4b98534d-8107-465f-ad13-1c812613c458",
+          "edge_type": "created_in",
+          "to": "82a7605d-0ebc-4818-8f36-a2709a4741d5"
+        },
+        {
+          "from": "be4116fb-3606-4903-866d-d8e2e76a7c3d",
+          "edge_type": "carried_by",
+          "to": "7d9fbda2-e97f-446e-92de-01427b236098"
+        },
+        {
+          "from": "06d7dac3-10e9-4535-ad77-eb70338f9165",
+          "edge_type": "precedes_span",
+          "to": "82a7605d-0ebc-4818-8f36-a2709a4741d5"
+        },
+        {
+          "from": "a4815099-375b-44cc-8d99-49e73ca7a7a9",
+          "edge_type": "begins",
+          "to": "82a7605d-0ebc-4818-8f36-a2709a4741d5"
+        },
+        {
+          "from": "be4116fb-3606-4903-866d-d8e2e76a7c3d",
+          "edge_type": "created_in",
+          "to": "82a7605d-0ebc-4818-8f36-a2709a4741d5"
+        },
+        {
+          "from": "a4815099-375b-44cc-8d99-49e73ca7a7a9",
+          "edge_type": "ends",
+          "to": "06d7dac3-10e9-4535-ad77-eb70338f9165"
+        }
+      ]
+    },
+    "Tower lease signed": {
+      "nodes": [
+        {
+          "id": "b529d6f6-7c22-45d7-84b5-83fb186e76b7",
+          "name": "Tower lease signed",
+          "object_type": "event",
+          "properties": {
+            "outcome": "The new corporate landlord adopted fiscal quarters and issued a fresh price list for the lifts."
+          }
+        },
+        {
+          "id": "0d4b5df9-5149-42e1-8ad8-d15aa219d5c5",
+          "name": "Price list duplication",
+          "object_type": "event",
+          "properties": {
+            "outcome": "The union wrote the landlord's new lift prices to the linked chip's only slot."
+          }
+        },
+        {
+          "id": "1548aa20-6249-49ac-893d-6e2d6291fbd4",
+          "name": "Pass duplication",
+          "object_type": "event",
+          "properties": {
+            "outcome": "The union copied the city's original night pass into the linked chip's only slot."
+          }
+        },
+        {
+          "id": "3089aeca-face-4787-843b-8a82b34d9f0a",
+          "name": "Dividend Quarters",
+          "object_type": "temporal",
+          "properties": {
+            "calendar": "Lease fiscal calendar",
+            "kind": "era",
+            "start": "Q1 / float"
+          }
+        },
+        {
+          "id": "8818b868-af74-4c1e-9464-b134cd850007",
+          "name": "Civic Shifts",
+          "object_type": "temporal",
+          "properties": {
+            "calendar": "City rota",
+            "end": "Blue shift / sign-off",
+            "kind": "era"
+          }
+        },
+        {
+          "id": "9bf037b1-a866-4c9f-bd44-8f8998088285",
+          "name": "Night pass filed",
+          "object_type": "event",
+          "properties": {
+            "outcome": "The city recorded a lifetime promise of free lifts for night staff."
+          }
+        },
+        {
+          "id": "a94911b9-698a-4402-8a91-56a57915e7a6",
+          "name": "Fare Cache",
+          "object_type": "asset",
+          "properties": {
+            "kind": "ticket chip",
+            "summary": "Serial A. One file slot."
+          }
+        },
+        {
+          "id": "dc03c431-fdde-4da8-88da-b4c166d17a9e",
+          "name": "Fare Cache",
+          "object_type": "asset",
+          "properties": {
+            "kind": "ticket chip",
+            "summary": "Serial B. One file slot."
+          }
+        },
+        {
+          "id": "36636a11-e485-440f-8897-11290b6604d5",
+          "name": "Liftworkers Local 8",
+          "object_type": "faction",
+          "properties": {
+            "kind": "arcology union"
+          }
+        }
+      ],
+      "edges": [
+        {
+          "from": "0d4b5df9-5149-42e1-8ad8-d15aa219d5c5",
+          "edge_type": "follows",
+          "to": "b529d6f6-7c22-45d7-84b5-83fb186e76b7"
+        },
+        {
+          "from": "1548aa20-6249-49ac-893d-6e2d6291fbd4",
+          "edge_type": "follows",
+          "to": "b529d6f6-7c22-45d7-84b5-83fb186e76b7"
+        },
+        {
+          "from": "b529d6f6-7c22-45d7-84b5-83fb186e76b7",
+          "edge_type": "begins",
+          "to": "3089aeca-face-4787-843b-8a82b34d9f0a"
+        },
+        {
+          "from": "b529d6f6-7c22-45d7-84b5-83fb186e76b7",
+          "edge_type": "ends",
+          "to": "8818b868-af74-4c1e-9464-b134cd850007"
+        },
+        {
+          "from": "b529d6f6-7c22-45d7-84b5-83fb186e76b7",
+          "edge_type": "follows",
+          "to": "9bf037b1-a866-4c9f-bd44-8f8998088285"
+        },
+        {
+          "from": "0d4b5df9-5149-42e1-8ad8-d15aa219d5c5",
+          "edge_type": "occurred_in",
+          "to": "3089aeca-face-4787-843b-8a82b34d9f0a"
+        },
+        {
+          "from": "0d4b5df9-5149-42e1-8ad8-d15aa219d5c5",
+          "edge_type": "involved_assets",
+          "to": "a94911b9-698a-4402-8a91-56a57915e7a6"
+        },
+        {
+          "from": "1548aa20-6249-49ac-893d-6e2d6291fbd4",
+          "edge_type": "occurred_in",
+          "to": "3089aeca-face-4787-843b-8a82b34d9f0a"
+        },
+        {
+          "from": "1548aa20-6249-49ac-893d-6e2d6291fbd4",
+          "edge_type": "involved_assets",
+          "to": "dc03c431-fdde-4da8-88da-b4c166d17a9e"
+        },
+        {
+          "from": "8818b868-af74-4c1e-9464-b134cd850007",
+          "edge_type": "precedes_span",
+          "to": "3089aeca-face-4787-843b-8a82b34d9f0a"
+        },
+        {
+          "from": "a94911b9-698a-4402-8a91-56a57915e7a6",
+          "edge_type": "created_in",
+          "to": "3089aeca-face-4787-843b-8a82b34d9f0a"
+        },
+        {
+          "from": "dc03c431-fdde-4da8-88da-b4c166d17a9e",
+          "edge_type": "created_in",
+          "to": "3089aeca-face-4787-843b-8a82b34d9f0a"
+        },
+        {
+          "from": "9bf037b1-a866-4c9f-bd44-8f8998088285",
+          "edge_type": "occurred_in",
+          "to": "8818b868-af74-4c1e-9464-b134cd850007"
+        },
+        {
+          "from": "a94911b9-698a-4402-8a91-56a57915e7a6",
+          "edge_type": "held_by",
+          "to": "36636a11-e485-440f-8897-11290b6604d5"
+        },
+        {
+          "from": "dc03c431-fdde-4da8-88da-b4c166d17a9e",
+          "edge_type": "held_by",
+          "to": "36636a11-e485-440f-8897-11290b6604d5"
+        }
+      ]
+    }
+  }
+}
