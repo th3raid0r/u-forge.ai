@@ -14,9 +14,10 @@ enum Check {
     Button(&'static str, Option<(&'static str, bool)>),
     Resize(u32, u32),
     Capture,
+    DockWidth(u32),
 }
 
-pub(super) fn run(mut command: Command, artifacts: &Path) -> Result<()> {
+pub(super) fn run(command: Command, artifacts: &Path) -> Result<()> {
     use Check::*;
     let saved = || Button("Saved", Some(("disabled", true)));
     let steps = [
@@ -46,6 +47,47 @@ pub(super) fn run(mut command: Command, artifacts: &Path) -> Result<()> {
         ("find id:settings-save", saved()),
         ("screenshot narrow.png", Capture),
     ];
+    execute(command, artifacts, steps)?;
+    println!("Passed: setup closed, Search toggled, Saved disabled at both sizes");
+    Ok(())
+}
+
+pub(super) fn saved_chat(command: Command, artifacts: &Path) -> Result<()> {
+    use Check::*;
+    let history = || Button("Conversation history: Moonrise", None);
+    let steps = [
+        ("frame 2", Success),
+        ("click id:close within=dialog-close", Success),
+        ("resize 1440 1100", Resize(1440, 1100)),
+        ("frame 2", Success),
+        ("click id:status-assistant", Success),
+        ("frame 3", Success),
+        ("find id:world-setup-primary", Gone),
+        ("find id:right-panel-resize-handle", DockWidth(360)),
+        ("find id:history-selector-btn", history()),
+        ("find id:copy-1", Button("Copy message", None)),
+        ("screenshot encounter-narrow.png", Capture),
+        (
+            "drag id:right-panel-resize-handle 680 500 steps=10",
+            Success,
+        ),
+        ("frame 3", Success),
+        ("find id:right-panel-resize-handle", DockWidth(760)),
+        ("find id:history-selector-btn", history()),
+        ("find id:copy-1", Button("Copy message", None)),
+        ("screenshot encounter-wide.png", Capture),
+    ];
+    execute(command, artifacts, steps)?;
+    println!("Passed: reopened Moonrise at both Assistant dock widths");
+    Ok(())
+}
+
+fn execute<const N: usize>(
+    mut command: Command,
+    artifacts: &Path,
+    steps: [(&str, Check); N],
+) -> Result<()> {
+    use Check::*;
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -70,6 +112,22 @@ pub(super) fn run(mut command: Command, artifacts: &Path) -> Result<()> {
         ensure!(reply["ok"] == true, "{line}: {reply}");
         match check {
             Success => (),
+            DockWidth(expected) => {
+                let seam = &reply["elements"][0];
+                ensure!(
+                    reply["count"] == 1 && seam["visible"] == true,
+                    "{line}: {reply}"
+                );
+                // The resize hit band straddles the seam. Allow its thickness,
+                // not a change in viewport size, to account for the offset.
+                let x = seam["bounds"]["x"].as_f64().context("missing dock seam")?;
+                let width = f64::from(viewport.0) - x;
+                ensure!(
+                    (width - f64::from(expected)).abs() <= 10.,
+                    "expected ~{expected}px Assistant dock: {reply}"
+                );
+                println!("Assistant dock: ~{expected}px (resize band starts at x={x})");
+            }
             Resize(width, height) => viewport = (width, height),
             Gone => ensure!(reply["count"] == 0, "setup still open: {reply}"),
             Capture => {
@@ -123,6 +181,5 @@ pub(super) fn run(mut command: Command, artifacts: &Path) -> Result<()> {
         "UI driver exited with {}",
         output.status
     );
-    println!("Passed: setup closed, Search toggled, Saved disabled at both sizes");
     Ok(())
 }

@@ -27,6 +27,29 @@ Inspect the images for wrapping, clipping and contrast. Don't compare hashes:
 fonts, graphics drivers and temporary paths can differ. The directory is kept
 for inspection; delete it when finished. Don't commit generated PNGs.
 
+## Reopen a saved Assistant reply
+
+```sh
+env -u DISPLAY -u WAYLAND_DISPLAY CARGO_BUILD_JOBS=4 make test-ui-saved-chat
+```
+
+The [fixture](../crates/u-forge/src/ui_driver/fixture.rs) saves one synthetic
+**Moonrise** conversation through `ChatHistoryStore` before `AppView` opens.
+The workspace resumes its latest session normally. The scenario closes setup,
+opens Assistant and drags the right resize handle without changing the
+1440×1100 viewport. It checks the seam position (about 360 then 760 logical
+pixels from the right), the active history title and the second row's **Copy
+message** button at both widths.
+
+Inspect `encounter-narrow.png` and `encounter-wide.png` (2880×2200 each) in
+the reported artifact directory. The owl paragraph should wrap at the narrow
+width and reflow when widened. Check that the Café heading, both roll-table
+rows and the indented `λ = 42` below `roll:` are readable without clipping.
+The user row above should still show `**literal**`, including the asterisks,
+and neither row should overlap its neighbor or the composer. These are visual
+checks, not pixel comparisons. The [offline GPUI tests](../crates/u-forge/src/chat_panel/markdown_tests.rs)
+cover source preservation, selection and clipboard behavior separately.
+
 ## Drive it yourself
 
 ```sh
@@ -85,8 +108,8 @@ local UI tool, not a filesystem sandbox: use only synthetic data and commands.
 The `ui-driver` Cargo feature is off by default. `make lint-ui-driver` checks
 its gated target. The Kit `Session` integration is confined to
 [`ui_driver/main.rs`](../crates/u-forge/src/ui_driver/main.rs); `workspace()`
-prepares the isolated graph before constructing `AppView`. A future saved-chat
-check could seed synthetic data there before opening the view.
+prepares the isolated graph before constructing `AppView`. Only the saved-chat
+scenario seeds history.
 
 This verifies rendered content and simulated input, not native behavior. Check
 compositor scaling, window chrome, focus, real keyboard/pointer input and IME

@@ -27,7 +27,7 @@ fn main() -> Result<()> {
                 && env::var_os("HOME") == env::var_os("UFORGE_DRIVER_HOME"),
             "missing isolated driver home"
         );
-        return drive();
+        return drive(env::args().nth(2).as_deref() == Some("--saved-chat"));
     }
 
     // Re-exec before GPUI or Tokio starts threads. Don't mutate process-wide
@@ -49,19 +49,27 @@ fn main() -> Result<()> {
         .env("XDG_RUNTIME_DIR", home.path())
         .env("TMPDIR", home.path())
         .current_dir(&artifacts);
-    if env::args().nth(1).as_deref() == Some("--smoke") {
-        smoke::run(child, &artifacts)?;
-    } else {
-        let status = child.status()?;
-        ensure!(status.success(), "UI driver exited with {status}");
+    match env::args().nth(1).as_deref() {
+        Some("--smoke") => smoke::run(child, &artifacts)?,
+        Some("--saved-chat") => {
+            child.arg("--saved-chat");
+            smoke::saved_chat(child, &artifacts)?;
+        }
+        _ => {
+            let status = child.status()?;
+            ensure!(status.success(), "UI driver exited with {status}");
+        }
     }
     home.close()?;
     Ok(())
 }
 
-fn workspace() -> Result<(HeadlessAppContext, AnyWindowHandle)> {
+fn workspace(saved_chat: bool) -> Result<(HeadlessAppContext, AnyWindowHandle)> {
     let config = Arc::new(AppConfig::load_user(&packaged_defaults_dir()?)?);
     let prepared = prepare_app(&config, &StartupTimeline::default())?;
+    if saved_chat {
+        GraphOnlyDriver::seed_encounter(&config.storage.db_path)?;
+    }
     let runtime = Arc::new(tokio::runtime::Runtime::new()?);
     let mut cx = HeadlessAppContext::with_platform(
         gpui::platform::current_platform(true).text_system(),
@@ -112,8 +120,8 @@ fn workspace() -> Result<(HeadlessAppContext, AnyWindowHandle)> {
     Ok((cx, window))
 }
 
-fn drive() -> Result<()> {
-    let (mut cx, window) = workspace()?;
+fn drive(saved_chat: bool) -> Result<()> {
+    let (mut cx, window) = workspace(saved_chat)?;
     let mut session = Session::new();
     session.add_window(window);
     let mut failed = false;
