@@ -416,7 +416,7 @@ pub struct EmbeddingDeviceConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_cpu_standard_model: Option<String>,
 
-    /// Standard 768-dimensional embedding lane.
+    /// Standard embedding lane.
     #[serde(default)]
     pub standard: EmbeddingLaneConfig,
 
@@ -424,7 +424,7 @@ pub struct EmbeddingDeviceConfig {
     #[serde(default = "default_hq_lane")]
     pub high_quality: EmbeddingLaneConfig,
 
-    /// Enable high-quality 2560-dim embedding via `Qwen3-Embedding-4B-GGUF`.
+    /// Enable the high-quality embedding lane.
     ///
     /// When `true`, downloaded configured HQ models are eligible and embeddings
     /// are stored in the `chunks_vec_hq` 2560-dim index alongside the standard
@@ -1100,39 +1100,44 @@ impl Default for ChatConfig {
 ///
 /// Corresponds to the `[storage]` section of `u-forge.toml`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "StorageSettings")]
 pub struct StorageConfig {
-    /// Path to the SQLite database directory.
-    ///
-    /// Defaults to `./data/db/` relative to the working directory.
-    #[serde(default = "StorageConfig::default_db_path")]
+    /// Path to the SQLite database directory. Defaults to `./data/db/`.
     pub db_path: PathBuf,
 
-    /// Standard embedding vector width for the SQLite retrieval index.
-    ///
-    /// Defaults to 768. A different stored width disables standard and
-    /// dependent HQ retrieval, not graph access or keyword search.
-    #[serde(default = "StorageConfig::default_embedding_dimensions")]
+    /// Programmatic seed for initializing the standard index, not a user setting.
+    #[serde(skip_serializing)]
     pub embedding_dimensions: usize,
 
-    /// High-quality embedding vector width for the SQLite retrieval index.
-    ///
-    /// Defaults to 2560. A different stored width disables only HQ retrieval.
-    #[serde(default = "StorageConfig::default_high_quality_embedding_dimensions")]
+    /// Programmatic seed for initializing the high-quality index.
+    #[serde(skip_serializing)]
     pub high_quality_embedding_dimensions: usize,
+}
+
+// Recognize retired keys without letting profile values override index seeds.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StorageSettings {
+    #[serde(default = "StorageConfig::default_db_path")]
+    db_path: PathBuf,
+    #[serde(default, rename = "embedding_dimensions")]
+    _standard: serde::de::IgnoredAny,
+    #[serde(default, rename = "high_quality_embedding_dimensions")]
+    _high_quality: serde::de::IgnoredAny,
+}
+
+impl From<StorageSettings> for StorageConfig {
+    fn from(settings: StorageSettings) -> Self {
+        Self {
+            db_path: settings.db_path,
+            ..Self::default()
+        }
+    }
 }
 
 impl StorageConfig {
     fn default_db_path() -> PathBuf {
         PathBuf::from("./data/db")
-    }
-
-    fn default_embedding_dimensions() -> usize {
-        crate::EMBEDDING_DIMENSIONS
-    }
-
-    fn default_high_quality_embedding_dimensions() -> usize {
-        crate::HIGH_QUALITY_EMBEDDING_DIMENSIONS
     }
 }
 
@@ -1140,8 +1145,8 @@ impl Default for StorageConfig {
     fn default() -> Self {
         Self {
             db_path: Self::default_db_path(),
-            embedding_dimensions: Self::default_embedding_dimensions(),
-            high_quality_embedding_dimensions: Self::default_high_quality_embedding_dimensions(),
+            embedding_dimensions: crate::EMBEDDING_DIMENSIONS,
+            high_quality_embedding_dimensions: crate::HIGH_QUALITY_EMBEDDING_DIMENSIONS,
         }
     }
 }
@@ -1781,6 +1786,13 @@ impl AppConfig {
                     document[section] = source.clone();
                 }
             }
+        }
+        if let Some(storage) = document
+            .get_mut("storage")
+            .and_then(Item::as_table_like_mut)
+        {
+            storage.remove("embedding_dimensions");
+            storage.remove("high_quality_embedding_dimensions");
         }
         if let Some(embedding) = document.get_mut("embedding").and_then(Item::as_table_mut) {
             embedding.remove("npu_enabled");
@@ -2703,8 +2715,30 @@ high_quality_embedding_dimensions = 2048
         assert_eq!(cfg.embedding.cpu_weight, 5);
         assert_eq!(cfg.lemonade.max_loaded_models, 2);
         assert_eq!(cfg.storage.db_path, PathBuf::from("./tmp/kg"));
-        assert_eq!(cfg.storage.embedding_dimensions, 1024);
-        assert_eq!(cfg.storage.high_quality_embedding_dimensions, 2048);
+        assert_eq!(
+            cfg.storage.embedding_dimensions,
+            crate::EMBEDDING_DIMENSIONS
+        );
+        assert_eq!(
+            cfg.storage.high_quality_embedding_dimensions,
+            crate::HIGH_QUALITY_EMBEDDING_DIMENSIONS
+        );
+
+        let mut draft = cfg.clone();
+        draft.storage.embedding_dimensions = 32;
+        draft.storage.high_quality_embedding_dimensions = 64;
+        assert!(
+            !toml::to_string(&draft.storage)
+                .unwrap()
+                .contains("dimensions")
+        );
+        cfg.persist_settings(&draft).unwrap();
+        let saved = std::fs::read_to_string(f.path()).unwrap();
+        assert!(!saved.contains("embedding_dimensions"));
+        assert_eq!(
+            AppConfig::load(f.path()).unwrap().storage.db_path,
+            cfg.storage.db_path
+        );
     }
 
     #[test]

@@ -868,15 +868,7 @@ impl AppView {
                 return;
             }
         };
-        let restart_required = next_config.storage.db_path != self.state.app_config.storage.db_path
-            || next_config.storage.embedding_dimensions
-                != self.state.app_config.storage.embedding_dimensions
-            || next_config.storage.high_quality_embedding_dimensions
-                != self
-                    .state
-                    .app_config
-                    .storage
-                    .high_quality_embedding_dimensions;
+        let restart_required = next_config.storage.db_path != self.state.app_config.storage.db_path;
         let limit_changed = backend
             && next_config.lemonade.max_loaded_models
                 != self.saved_settings().lemonade.max_loaded_models;
@@ -927,7 +919,7 @@ impl AppView {
         self.refresh_native_menus(cx);
         let mut message = String::from("Settings saved.");
         if restart_required {
-            message.push_str(" Restart and rebuild the semantic index to apply storage changes.");
+            message.push_str(" Restart to use the new database directory.");
         }
         if agent_changed {
             message.push_str(" Restart to apply Assistant prompt or budget changes.");

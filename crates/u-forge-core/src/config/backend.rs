@@ -379,7 +379,10 @@ mod tests {
             assert_eq!(projection.backend_profiles(), pair);
             assert_eq!(projection.chat.mode(), mode);
             assert_eq!(projection.chat.system_prompt, "Campaign prompt");
-            assert_eq!(projection.storage.embedding_dimensions, 384);
+            assert_eq!(
+                projection.storage.embedding_dimensions,
+                crate::EMBEDDING_DIMENSIONS
+            );
             assert_eq!(projection.manual_routing_preference, Some(Performance));
             assert_eq!(
                 projection.selections.standard,
