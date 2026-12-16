@@ -210,6 +210,15 @@ impl KnowledgeGraph {
 
     /// Return the same verified release for callers that also need its assets.
     pub fn installed_release(&self, directory: &Path) -> Result<Option<Release>> {
+        self.installed_release_from(|_| directory.into())
+    }
+
+    /// For content-addressed hosts. The marker is unverified at lookup time;
+    /// never treat its strings as trusted paths. Verification follows resolution.
+    pub fn installed_release_from(
+        &self,
+        resolve: impl FnOnce(&Identity) -> PathBuf,
+    ) -> Result<Option<Release>> {
         let view = self.ontology();
         super::check_ontology(&self.storage.conn.lock(), &view)?;
         let Some(schema) = view.schema(NAMESPACE) else {
@@ -218,7 +227,7 @@ impl KnowledgeGraph {
         let Some(id) = marker(&schema)? else {
             return Ok(None);
         };
-        let release = chain(directory, &id)?
+        let release = chain(&resolve(&id), &id)?
             .pop()
             .context("Empty package chain")?;
         verify(&schema, &release)?;

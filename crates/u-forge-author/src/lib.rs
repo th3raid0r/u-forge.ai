@@ -40,6 +40,7 @@ pub struct Status<'a> {
 
 pub struct Workspace {
     graph: KnowledgeGraph,
+    packages: PathBuf,
     release: Release,
     world: String,
 }
@@ -67,6 +68,16 @@ impl WorkspaceBinding {
 
 const MARKER: &str = "scratch-world-id";
 const PACKAGES: &str = "packages";
+
+// The SQLite marker selects the chain; never infer "latest" from disk.
+fn chain_path(root: &Path, id: &Identity) -> PathBuf {
+    let packages = root.join(PACKAGES);
+    if id.sha256.len() == 64 && id.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+        packages.join(&id.sha256)
+    } else {
+        packages // Untrusted marker; core will reject the digest mismatch.
+    }
+}
 
 impl Workspace {
     /// Require exclusive creation, even for an existing empty directory. Publish
@@ -108,6 +119,7 @@ impl Workspace {
         )?;
         Ok(Self {
             graph,
+            packages,
             release,
             world,
         })
@@ -141,8 +153,15 @@ impl Workspace {
             graph.world_id()?.to_string() == world,
             "Scratch world ID mismatch"
         );
+        let mut packages = root.join(PACKAGES);
         let release = graph
-            .installed_release(&root.join(PACKAGES))?
+            .installed_release_from(|id| {
+                let addressed = chain_path(root, id);
+                if addressed.exists() {
+                    packages = addressed;
+                }
+                packages.clone()
+            })?
             .context("Scratch world has no activated package")?;
         ensure!(
             graph.list_schemas()?.len() == 1,
@@ -150,6 +169,7 @@ impl Workspace {
         );
         Ok(Self {
             graph,
+            packages,
             release,
             world,
         })
