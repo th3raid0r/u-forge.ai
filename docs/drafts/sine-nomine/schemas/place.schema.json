@@ -1,0 +1,59 @@
+{
+  "name": "add_place",
+  "description": "An addressable area or site at any scale, including a moving habitat.",
+  "properties": {
+    "name": {
+      "type": "string",
+      "required": true,
+      "validation": {
+        "min_length": 1
+      }
+    },
+    "summary": {
+      "type": "text"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "environment": {
+      "type": "text"
+    },
+    "population": {
+      "type": "number",
+      "validation": {
+        "min_value": 0
+      }
+    },
+    "technology": {
+      "type": "string"
+    },
+    "authority": {
+      "type": "text"
+    },
+    "access": {
+      "type": "text"
+    },
+    "within": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "within",
+        "targetType": "place",
+        "idField": {
+          "cardinality": "one",
+          "inverseLabel": "encloses"
+        }
+      }
+    },
+    "has_tag": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "has_tag",
+        "targetType": "tag",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "describes"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,135 @@
+{
+  "name": "add_event",
+  "description": "An occurrence recorded in the campaign chronology, not a forecast.",
+  "properties": {
+    "name": {
+      "type": "string",
+      "required": true,
+      "validation": {
+        "min_length": 1
+      }
+    },
+    "summary": {
+      "type": "text"
+    },
+    "when": {
+      "type": "string"
+    },
+    "sequence": {
+      "type": "number"
+    },
+    "outcome": {
+      "type": "text"
+    },
+    "occurred_at": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "occurred_at",
+        "targetType": "place",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "occurrences"
+        }
+      }
+    },
+    "participants": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "participants",
+        "targetType": "character",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "participated_in"
+        }
+      }
+    },
+    "parties": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "parties",
+        "targetType": "faction",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "party_to"
+        }
+      }
+    },
+    "changes": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "changes",
+        "targetType": "situation",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "changed_by"
+        }
+      }
+    },
+    "advances": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "advances",
+        "targetType": "project",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "advanced_by"
+        }
+      }
+    },
+    "follows": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "follows",
+        "targetType": "event",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "precedes"
+        }
+      }
+    },
+    "tests_claim": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "tests_claim",
+        "targetType": "lead",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "tested_by"
+        }
+      }
+    },
+    "witnessed_by": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "witnessed_by",
+        "targetType": "character",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "witnessed"
+        }
+      }
+    },
+    "moves_asset": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "moves_asset",
+        "targetType": "asset",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "moved_in"
+        }
+      }
+    },
+    "realizes": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "realizes",
+        "targetType": "encounter",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "played_as"
+        }
+      }
+    }
+  }
+}

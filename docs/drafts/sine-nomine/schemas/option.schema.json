@@ -1,0 +1,61 @@
+{
+  "name": "add_option",
+  "description": "A reusable character or equipment definition, not an individual acquisition.",
+  "properties": {
+    "name": {
+      "type": "string",
+      "required": true,
+      "validation": {
+        "min_length": 1
+      }
+    },
+    "summary": {
+      "type": "text"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "prerequisites": {
+      "type": "text"
+    },
+    "benefits": {
+      "type": "text"
+    },
+    "limitations": {
+      "type": "text"
+    },
+    "requires_option": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "requires_option",
+        "targetType": "option",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "unlocks"
+        }
+      }
+    },
+    "governed_by": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "governed_by",
+        "targetType": "rule",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "governs"
+        }
+      }
+    },
+    "grants": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "grants",
+        "targetType": "ability",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "granted_by"
+        }
+      }
+    }
+  }
+}

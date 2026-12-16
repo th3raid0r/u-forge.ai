@@ -1,0 +1,53 @@
+{
+  "name": "add_ability",
+  "description": "A named capability such as a spell, technique, implant function or innate gift.",
+  "properties": {
+    "name": {
+      "type": "string",
+      "required": true,
+      "validation": {
+        "min_length": 1
+      }
+    },
+    "summary": {
+      "type": "text"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "activation": {
+      "type": "text"
+    },
+    "cost": {
+      "type": "text"
+    },
+    "effect": {
+      "type": "text"
+    },
+    "duration": {
+      "type": "string"
+    },
+    "governed_by": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "governed_by",
+        "targetType": "rule",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "governs"
+        }
+      }
+    },
+    "draws_on": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "draws_on",
+        "targetType": "statistic",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "fuels"
+        }
+      }
+    }
+  }
+}

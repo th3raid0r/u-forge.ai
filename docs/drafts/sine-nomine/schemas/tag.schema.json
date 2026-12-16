@@ -1,0 +1,52 @@
+{
+  "name": "add_tag",
+  "description": "A reusable sandbox premise with prompts, not a claim that any particular prompt is true.",
+  "properties": {
+    "name": {
+      "type": "string",
+      "required": true,
+      "validation": {
+        "min_length": 1
+      }
+    },
+    "summary": {
+      "type": "text"
+    },
+    "pressures": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "allies": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "adversaries": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "complications": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "rewards": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "sites": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

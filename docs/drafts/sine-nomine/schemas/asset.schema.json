@@ -1,0 +1,128 @@
+{
+  "name": "add_asset",
+  "description": "A distinct resource in play: a vehicle, relic, facility, unit or stockpile.",
+  "properties": {
+    "name": {
+      "type": "string",
+      "required": true,
+      "validation": {
+        "min_length": 1
+      }
+    },
+    "summary": {
+      "type": "text"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "condition": {
+      "type": "string"
+    },
+    "quantity": {
+      "type": "number",
+      "validation": {
+        "min_value": 0
+      }
+    },
+    "unit": {
+      "type": "string"
+    },
+    "capacity": {
+      "type": "number",
+      "validation": {
+        "min_value": 0
+      }
+    },
+    "capacity_unit": {
+      "type": "string"
+    },
+    "owned_by": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "owned_by",
+        "targetType": "character",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "owns"
+        }
+      }
+    },
+    "held_by": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "held_by",
+        "targetType": "faction",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "holdings"
+        }
+      }
+    },
+    "carried_by": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "carried_by",
+        "targetType": "character",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "carries"
+        }
+      }
+    },
+    "aboard": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "aboard",
+        "targetType": "asset",
+        "idField": {
+          "cardinality": "one",
+          "inverseLabel": "cargo"
+        }
+      }
+    },
+    "located_at": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "located_at",
+        "targetType": "place",
+        "idField": {
+          "cardinality": "one",
+          "inverseLabel": "hosts"
+        }
+      }
+    },
+    "represented_by": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "represented_by",
+        "targetType": "place",
+        "idField": {
+          "cardinality": "one",
+          "inverseLabel": "represents"
+        }
+      }
+    },
+    "built_from": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "built_from",
+        "targetType": "option",
+        "idField": {
+          "cardinality": "one",
+          "inverseLabel": "instances"
+        }
+      }
+    },
+    "provides": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "provides",
+        "targetType": "ability",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "provided_by"
+        }
+      }
+    }
+  }
+}

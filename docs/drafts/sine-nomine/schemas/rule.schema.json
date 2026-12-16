@@ -1,0 +1,81 @@
+{
+  "name": "add_rule",
+  "description": "A reference procedure with explicit scope. Dice expressions are notation, not executable code.",
+  "properties": {
+    "name": {
+      "type": "string",
+      "required": true,
+      "validation": {
+        "min_length": 1
+      }
+    },
+    "summary": {
+      "type": "text"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "scope": {
+      "type": "text"
+    },
+    "trigger": {
+      "type": "text"
+    },
+    "expression": {
+      "type": "string"
+    },
+    "comparison": {
+      "type": "string"
+    },
+    "outcomes": {
+      "type": "text"
+    },
+    "source": {
+      "type": "string"
+    },
+    "consults": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "consults",
+        "targetType": "statistic",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "consulted_by"
+        }
+      }
+    },
+    "overrides": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "overrides",
+        "targetType": "rule",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "overridden_by"
+        }
+      }
+    },
+    "applies_in": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "applies_in",
+        "targetType": "place",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "local_rules"
+        }
+      }
+    },
+    "requires_rule": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "requires_rule",
+        "targetType": "rule",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "required_by"
+        }
+      }
+    }
+  }
+}

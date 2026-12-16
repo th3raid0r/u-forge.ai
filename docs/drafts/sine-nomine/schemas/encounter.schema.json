@@ -1,0 +1,89 @@
+{
+  "name": "add_encounter",
+  "description": "A possible interaction prepared for play. Record what actually occurs as an event.",
+  "properties": {
+    "name": {
+      "type": "string",
+      "required": true,
+      "validation": {
+        "min_length": 1
+      }
+    },
+    "summary": {
+      "type": "text"
+    },
+    "trigger": {
+      "type": "text"
+    },
+    "initial_reaction": {
+      "type": "string"
+    },
+    "intent": {
+      "type": "text"
+    },
+    "leverage": {
+      "type": "text"
+    },
+    "escalation": {
+      "type": "text"
+    },
+    "exit": {
+      "type": "text"
+    },
+    "possible_at": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "possible_at",
+        "targetType": "place",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "encounters"
+        }
+      }
+    },
+    "along": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "along",
+        "targetType": "route",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "possible_encounters"
+        }
+      }
+    },
+    "features": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "features",
+        "targetType": "character",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "appears_in"
+        }
+      }
+    },
+    "reveals": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "reveals",
+        "targetType": "lead",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "revealed_by"
+        }
+      }
+    },
+    "arises_from": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "arises_from",
+        "targetType": "situation",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "encounters"
+        }
+      }
+    }
+  }
+}

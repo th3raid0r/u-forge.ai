@@ -1,0 +1,122 @@
+{
+  "name": "add_faction",
+  "description": "An organized interest able to pursue goals, from a household to a polity.",
+  "properties": {
+    "name": {
+      "type": "string",
+      "required": true,
+      "validation": {
+        "min_length": 1
+      }
+    },
+    "summary": {
+      "type": "text"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "agenda": {
+      "type": "text"
+    },
+    "methods": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "scale": {
+      "type": "string"
+    },
+    "cohesion": {
+      "type": "number"
+    },
+    "based_in": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "based_in",
+        "targetType": "place",
+        "idField": {
+          "cardinality": "one",
+          "inverseLabel": "home_of"
+        }
+      }
+    },
+    "led_by": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "led_by",
+        "targetType": "character",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "leads"
+        }
+      }
+    },
+    "part_of": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "part_of",
+        "targetType": "faction",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "subdivisions"
+        }
+      }
+    },
+    "allied_with": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "allied_with",
+        "targetType": "faction",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "ally_of"
+        }
+      }
+    },
+    "rivals": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "rivals",
+        "targetType": "faction",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "rival_of"
+        }
+      }
+    },
+    "controls": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "controls",
+        "targetType": "place",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "controlled_by"
+        }
+      }
+    },
+    "has_tag": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "has_tag",
+        "targetType": "tag",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "describes"
+        }
+      }
+    },
+    "has_access_to": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "has_access_to",
+        "targetType": "asset",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "available_to"
+        }
+      }
+    }
+  }
+}

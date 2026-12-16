@@ -1,0 +1,132 @@
+{
+  "name": "add_character",
+  "description": "An individual with agency, including a player hero, contact, creature or synthetic mind.",
+  "properties": {
+    "name": {
+      "type": "string",
+      "required": true,
+      "validation": {
+        "min_length": 1
+      }
+    },
+    "summary": {
+      "type": "text"
+    },
+    "control": {
+      "type": "enum",
+      "validation": {
+        "allowed_values": [
+          "player",
+          "referee",
+          "shared"
+        ]
+      }
+    },
+    "role": {
+      "type": "string"
+    },
+    "motive": {
+      "type": "text"
+    },
+    "disposition": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string"
+    },
+    "level": {
+      "type": "number",
+      "validation": {
+        "min_value": 0
+      }
+    },
+    "based_in": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "based_in",
+        "targetType": "place",
+        "idField": {
+          "cardinality": "one",
+          "inverseLabel": "home_of"
+        }
+      }
+    },
+    "located_at": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "located_at",
+        "targetType": "place",
+        "idField": {
+          "cardinality": "one",
+          "inverseLabel": "hosts"
+        }
+      }
+    },
+    "member_of": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "member_of",
+        "targetType": "faction",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "members"
+        }
+      }
+    },
+    "trusts": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "trusts",
+        "targetType": "character",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "trusted_by"
+        }
+      }
+    },
+    "opposes": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "opposes",
+        "targetType": "character",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "opposed_by"
+        }
+      }
+    },
+    "has_option": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "has_option",
+        "targetType": "option",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "taken_by"
+        }
+      }
+    },
+    "can_use": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "can_use",
+        "targetType": "ability",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "users"
+        }
+      }
+    },
+    "travels_aboard": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "travels_aboard",
+        "targetType": "asset",
+        "idField": {
+          "cardinality": "one",
+          "inverseLabel": "passengers"
+        }
+      }
+    }
+  }
+}

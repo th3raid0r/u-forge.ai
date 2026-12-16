@@ -1,0 +1,91 @@
+{
+  "name": "add_lead",
+  "description": "An actionable claim or offer. The claim can be wrong without changing the world.",
+  "properties": {
+    "name": {
+      "type": "string",
+      "required": true,
+      "validation": {
+        "min_length": 1
+      }
+    },
+    "summary": {
+      "type": "text"
+    },
+    "claim": {
+      "type": "text"
+    },
+    "credibility": {
+      "type": "enum",
+      "validation": {
+        "allowed_values": [
+          "unverified",
+          "confirmed",
+          "refuted",
+          "mixed"
+        ]
+      }
+    },
+    "next_step": {
+      "type": "text"
+    },
+    "reward": {
+      "type": "text"
+    },
+    "reported_by": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "reported_by",
+        "targetType": "character",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "reports"
+        }
+      }
+    },
+    "points_to": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "points_to",
+        "targetType": "situation",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "leads"
+        }
+      }
+    },
+    "investigate_at": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "investigate_at",
+        "targetType": "place",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "inquiries"
+        }
+      }
+    },
+    "implicates": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "implicates",
+        "targetType": "faction",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "implicated_in"
+        }
+      }
+    },
+    "known_to": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "known_to",
+        "targetType": "character",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "knows"
+        }
+      }
+    }
+  }
+}

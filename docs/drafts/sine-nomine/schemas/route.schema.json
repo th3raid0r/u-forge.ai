@@ -1,0 +1,62 @@
+{
+  "name": "add_route",
+  "description": "One navigable leg with its own cost, conditions and hazards.",
+  "properties": {
+    "name": {
+      "type": "string",
+      "required": true,
+      "validation": {
+        "min_length": 1
+      }
+    },
+    "summary": {
+      "type": "text"
+    },
+    "mode": {
+      "type": "string"
+    },
+    "two_way": {
+      "type": "boolean"
+    },
+    "duration": {
+      "type": "number",
+      "validation": {
+        "min_value": 0
+      }
+    },
+    "time_unit": {
+      "type": "string"
+    },
+    "requirements": {
+      "type": "text"
+    },
+    "hazards": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "departs_from": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "departs_from",
+        "targetType": "place",
+        "idField": {
+          "cardinality": "one",
+          "inverseLabel": "departures"
+        }
+      }
+    },
+    "arrives_at": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "arrives_at",
+        "targetType": "place",
+        "idField": {
+          "cardinality": "one",
+          "inverseLabel": "arrivals"
+        }
+      }
+    }
+  }
+}
