@@ -69,12 +69,12 @@ text-splitter = { version = "=0.33.6", default-features = false, features = ["ti
 toml = "1.1.4"
 toml_edit = "0.25.11"
 tempfile = "3.27.0"
+sha2 = "0.10.9"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.183"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-sha2 = "0.10.9"
 # Staged owned HTTP on a preconnected, process-verified socket.
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
@@ -82,7 +82,6 @@ http-body-util = "0.1"
 
 [dev-dependencies]
 rusqlite = { version = "0.40.1", features = ["hooks", "backup"] }
-sha2 = "0.10.9"
 criterion = { version = "0.5.1", features = ["async_tokio"] }
 tokio = { version = "1.53.1", features = ["test-util"] }
 

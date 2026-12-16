@@ -109,6 +109,19 @@ impl SchemaIngestion {
         Ok(schema)
     }
 
+    /// Compile an editable source declaration without losing the original JSON.
+    pub(super) fn source_object(source: &Value) -> Result<ObjectTypeSchema> {
+        if !source.is_object() {
+            bail!("Schema file root must be a JSON object");
+        }
+        let file: JsonSchemaFile = serde_json::from_value(source.clone())?;
+        let object = Self::convert_json_to_object_schema(file)?;
+        if object.name.trim().is_empty() {
+            bail!("Empty object type after removing add_ prefix");
+        }
+        Ok(object)
+    }
+
     /// Convert a JSON schema to an ObjectTypeSchema
     fn convert_json_to_object_schema(json_schema: JsonSchemaFile) -> Result<ObjectTypeSchema> {
         let object_type_name = Self::extract_object_type_name(&json_schema.name);
@@ -601,7 +614,7 @@ impl SchemaIngestion {
     }
 
     /// Add edge types declared by relationship properties in the object schemas.
-    fn add_relationship_edge_types(schema_definition: &mut SchemaDefinition) {
+    pub(super) fn add_relationship_edge_types(schema_definition: &mut SchemaDefinition) {
         let mut relationship_sources: Vec<_> = schema_definition
             .object_types
             .iter()
