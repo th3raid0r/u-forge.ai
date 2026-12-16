@@ -302,6 +302,133 @@ fn copy_is_row_local_and_uses_the_rendered_selection(cx: &mut TestAppContext) {
     check(cx, "    λ");
 }
 
+// Match the workspace's always-mounted, cached right dock. Only the outer
+// clip changes on hide; changing the width of the inner view causes reflow.
+struct Dock {
+    panel: Entity<ChatPanel>,
+    open: bool,
+    width: f32,
+}
+
+impl Render for Dock {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .relative()
+            .h_full()
+            .overflow_hidden()
+            .w(px(if self.open { self.width } else { 0. }))
+            .when(!self.open, |outer| outer.invisible())
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .h_full()
+                    .w(px(self.width))
+                    .overflow_hidden()
+                    .child(
+                        gpui::AnyView::from(self.panel.clone())
+                            .cached(gpui::StyleRefinement::default().size_full()),
+                    ),
+            )
+    }
+}
+
+#[gpui::test]
+fn streaming_respects_the_cached_list_anchor(cx: &mut TestAppContext) {
+    cx.update(UiTheme::init);
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let panel = cx.new(|cx| {
+        let mut panel = ChatPanel::new("Offline".into(), dir.path(), runtime, false, cx);
+        for i in 0..50 {
+            let row =
+                panel.push_text_message(ChatMessageRole::Assistant, format!("**Message {i}**"), cx);
+            row.update(cx, |row, cx| row.finish_answer(row.text().len(), cx));
+        }
+        panel.run_reducer.begin();
+        panel.start_pending_assistant(cx);
+        panel
+    });
+    let dock = cx.new(|_| Dock {
+        panel: panel.clone(),
+        open: true,
+        width: 540.,
+    });
+    let (_, cx) =
+        cx.add_window_view(|window, cx| gpui::component::Root::new(dock.clone(), window, cx));
+    cx.run_until_parked();
+    let (list, row) = panel.read_with(cx, |panel, cx| {
+        assert!(panel.messages[0].read(cx).document().is_none());
+        (
+            panel.list_state.clone(),
+            panel.pending_assistant.clone().unwrap(),
+        )
+    });
+    let delta = |text: &str, cx: &mut VisualTestContext| {
+        panel.update(cx, |panel, cx| {
+            panel.apply_run_event(ChatRunEvent::TextDelta(text.into()), cx);
+        });
+        cx.run_until_parked();
+    };
+    delta("# Stream\n\n", cx);
+    let doc = row.read_with(cx, |row, _| row.document().unwrap());
+    let old = doc.read_with(cx, |doc, _| doc.bounds());
+    delta(
+        &"A long **story** with more text and detail.\n\n".repeat(30),
+        cx,
+    );
+    assert_eq!(list.logical_scroll_top().item_ix, list.item_count());
+    let new = doc.read_with(cx, |doc, _| doc.bounds());
+    assert!(new.size.height > old.size.height);
+    assert!(
+        (new.bottom() - old.bottom()).abs() < px(1.),
+        "{old:?} -> {new:?}"
+    );
+
+    let reveal = |ix, cx: &mut VisualTestContext| {
+        list.scroll_to(gpui::ListOffset {
+            item_ix: ix,
+            offset_in_item: px(0.),
+        });
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        list.bounds_for_item(ix).unwrap()
+    };
+    let before = reveal(2, cx);
+    delta("## More\n\nMore tokens", cx);
+    assert_eq!(list.bounds_for_item(2), Some(before));
+    assert_eq!(list.logical_scroll_top().item_ix, 2);
+    panel.read_with(cx, |panel, cx| {
+        assert!(panel.messages[25].read(cx).document().is_none())
+    });
+    let mount = |open, width, cx: &mut VisualTestContext| {
+        dock.update(cx, |dock, cx| {
+            dock.open = open;
+            dock.width = width;
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    mount(false, 540., cx);
+    delta(" while hidden", cx);
+    mount(true, 540., cx);
+    assert_eq!(list.bounds_for_item(2), Some(before));
+    let wide = reveal(50, cx);
+    reveal(2, cx);
+    assert_eq!(reveal(50, cx), wide);
+    cx.update(|_, cx| UiTheme::set_sizes(cx, 16., 20.));
+    mount(true, 320., cx);
+    let narrow = reveal(50, cx);
+    assert!(narrow.size.height > wide.size.height);
+    reveal(2, cx);
+    assert_eq!(reveal(50, cx), narrow);
+    row.read_with(cx, |row, cx| {
+        assert_eq!(row.document(), Some(doc.clone()));
+        assert_eq!(doc.read(cx).rendered_text().source(), row.text());
+    });
+}
+
 #[gpui::test]
 fn interrupted_fence_never_contains_the_diagnostic(cx: &mut TestAppContext) {
     let (_dir, panel, cx) = offline_panel(cx);
