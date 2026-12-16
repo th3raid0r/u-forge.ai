@@ -1,10 +1,15 @@
 //! Characterize legacy endpoint sets through the public write and import paths.
 
-use std::{collections::HashMap, fs, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::Path,
+};
 
 use anyhow::Result;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use u_forge_core::ingest::JsonEntry;
 use u_forge_core::{DataIngestion, KnowledgeGraph, ObjectBuilder, ObjectId, SchemaIngestion};
 
 fn reopen_with_schema(world: &Path, schemas: &Path) -> Result<KnowledgeGraph> {
@@ -120,6 +125,7 @@ async fn legacy_foundation_import_baseline_and_surviving_endpoint_pairs() -> Res
     let mut import = DataIngestion::new(&graph);
     import.import_json_data(file).await?;
     let stats = import.get_stats();
+    reconcile_foundation(&graph, stats.diagnostics_path.as_ref().unwrap())?;
     assert_eq!(stats.parse_errors, 0);
     // MemoryMesh let the calling model interpret relationships outside its
     // advisory schema. Skips here measure strict import, not invalid facts.
@@ -177,6 +183,106 @@ async fn legacy_foundation_import_baseline_and_surviving_endpoint_pairs() -> Res
         HashMap::from([("a_part_of", 48), ("located_in", 26)])
     );
     assert_eq!(unspecified, 137);
+    Ok(())
+}
+
+// This file uses unique literal names for every named node and edge endpoint.
+// Compare both directions of the audit: no silent loss and no added facts.
+fn reconcile_foundation(graph: &KnowledgeGraph, sidecar: &Path) -> Result<()> {
+    let mut diagnostics = fs::read_to_string(sidecar)?
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<serde_json::Result<Vec<Value>>>()?;
+    let mut take = |constraint: &str, prefix: String| {
+        let index = diagnostics.iter().position(|d| {
+            d["category"] == "validation"
+                && d["constraint"] == constraint
+                && d["item"].as_str().unwrap().starts_with(&prefix)
+        });
+        diagnostics.swap_remove(index.unwrap_or_else(|| panic!("missing {constraint}: {prefix}")))
+    };
+
+    let nodes = graph.get_all_objects()?;
+    let mut by_name = HashMap::new();
+    for node in &nodes {
+        assert!(by_name.insert(node.name.as_str(), node).is_none());
+    }
+    let mut edges = graph.get_all_edges()?;
+    let mut named = HashSet::new();
+    let mut unknown = HashSet::new();
+    let ontology = graph.ontology();
+    for (i, line) in FOUNDATION.lines().enumerate() {
+        let number = i + 1;
+        match serde_json::from_str(line)? {
+            JsonEntry::Node {
+                id,
+                node_type,
+                mut properties,
+            } => {
+                if matches!(number, 15 | 24 | 61 | 62 | 65 | 66) {
+                    assert!(!properties.contains_key("name"));
+                    take("object:<unknown>:property:name", format!("source_id={id};"));
+                    continue;
+                }
+                let name = properties.remove("name").unwrap();
+                let node = by_name[name.as_str().unwrap()];
+                assert_eq!(node.object_type, node_type, "line {number}");
+                assert_eq!(node.properties, Value::Object(properties), "line {number}");
+                assert!(named.insert(node.id));
+            }
+            JsonEntry::Edge {
+                from,
+                to,
+                edge_type,
+            } => {
+                if matches!(number, 304..=311 | 318) {
+                    let d = take(
+                        "edge_endpoint_resolves_uniquely",
+                        format!("{from} -[{edge_type}]-> {to}:"),
+                    );
+                    let missing = d["details"]["unresolved_endpoints"].as_array().unwrap();
+                    assert!(!missing.is_empty());
+                    for (role, name) in [("from", from), ("to", to)] {
+                        let unresolved = missing.iter().any(|e| {
+                            e["role"] == role && e["reference"] == name && e["reason"] == "missing"
+                        });
+                        assert_eq!(
+                            unresolved,
+                            !by_name.contains_key(name.as_str()),
+                            "line {number}"
+                        );
+                    }
+                    continue;
+                }
+                let source = by_name[from.as_str()];
+                let target = by_name[to.as_str()];
+                let undeclared = ontology.edge(&edge_type).is_none();
+                if undeclared || matches!(number, 241 | 327 | 509) {
+                    let prefix = format!(
+                        "{from}({}) -[{edge_type}]-> {to}({}): ",
+                        source.object_type, target.object_type
+                    );
+                    let d = take(&format!("edge:{edge_type}"), prefix);
+                    let item = d["item"].as_str().unwrap();
+                    if undeclared {
+                        assert!(item.contains("Unknown edge type"));
+                        unknown.insert(edge_type);
+                    } else {
+                        assert!(item.contains("does not allow source type"));
+                    }
+                    continue;
+                }
+                let index = edges.iter().position(|e| {
+                    e.from == source.id && e.to == target.id && e.edge_type.as_str() == edge_type
+                });
+                edges.swap_remove(index.unwrap_or_else(|| panic!("missing line {number}: {line}")));
+            }
+        }
+    }
+    assert_eq!(named.len(), nodes.len());
+    assert_eq!(unknown.len(), 61);
+    assert!(edges.is_empty());
+    assert!(diagnostics.is_empty());
     Ok(())
 }
 
