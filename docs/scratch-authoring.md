@@ -1,5 +1,32 @@
 # Author a scratch world
 
+The [world authoring skill](../.agents/skills/world-authoring/SKILL.md) can
+[build and configure the server](../.agents/skills/world-authoring/references/setup.md).
+**Every world operation must go through MCP**, including reads, verification,
+rule changes and exports. If a tool is missing, report the gap. The developer
+examples below are not a fallback for agents.
+
+## What MCP cannot do yet
+
+- **“Create a world and add Iva.”** The [server](../crates/u-forge-author/src/bin/u-forge-author-mcp.rs)
+  needs an existing world before it can start. It can add Iva but cannot
+  create a world, install rules into a new one, or switch worlds during a
+  session. The [Pi demo](../scripts/scratch-pi.mjs) creates its worlds
+  outside MCP, so it doesn’t prove a fresh start through MCP.
+- **“Move Iva from Ford to Hilltop.”** `insert` and `connect` add records and
+  links. There’s no tool to edit or delete an individual record or replace
+  or remove a link. Creating a second Iva isn’t a fix.
+- **“Export my world.”** `export_release` saves the rules and their history,
+  not the facts. MCP has no tool to export or import the people, places
+  and links as JSONL.
+
+Rule changes are different: MCP **does** support drafts, previews, approved
+changes and replay of an exported release on a matching existing world.
+Those tools require separate permission at setup. If they’re disabled,
+report that rather than treating the feature as missing.
+
+## Developer example: a ship visits a port
+
 `u-forge-author` is a development tool, not a desktop command. Run from the
 checkout with Bash and `jq`. This example uses the same tiny definitions and
 insert fixture as the offline tests. No model, desktop profile or server is
@@ -8,7 +35,7 @@ needed. Every invocation after `init` reopens the world.
 ```bash
 set -euo pipefail
 cargo build --locked -p u-forge-author
-world=$(mktemp -d)/harbor
+world=$(mktemp -d)/world
 fixture=crates/u-forge-author/tests/fixtures
 author() { target/debug/u-forge-author --workspace "$world" "$@"; }
 revision=$(author init "{\"source\":\"legacy\",\"directory\":\"$fixture/harbor\",\"ontology\":\"harbor\"}" | jq -er .revision)
@@ -61,31 +88,13 @@ successors see [Schema sessions](#schema-sessions).
 
 ## Pi code mode over stdio
 
-Build and initialize a **fresh** harbor from the checkout as above (stop
-after the `revision=...` line). The second development binary runs until
-its client closes stdin:
+Pi calls `u-forge-author-mcp` on one existing test world. The connection name
+`world_author` is just an example. `harbor` is the name of the sample rules
+for ships and ports, not the tool or a required connection name.
 
-```bash
-target/debug/u-forge-author-mcp --workspace "$world"
-```
-
-Let Pi launch it instead of running a separate process. For example, in a
-disposable trusted Pi project use this project-local `.pi/mcp.json`, replacing
-both absolute paths (use the value of `$world`, not the shell expression):
-
-```json
-{
-  "mcpServers": {
-    "harbor": {
-      "command": "/absolute/checkout/target/debug/u-forge-author-mcp",
-      "args": ["--workspace", "/absolute/scratch/harbor"]
-    }
-  }
-}
-```
-
-Start Pi there or use `/reload`. With Pi's default codemode exposure, try
-`return await api("harbor")` in codemode, then use this script body **once**
+For this example, connect Pi to an empty test world with those rules.
+With Pi's default codemode exposure, try
+`return await api("world_author")` in codemode, then use this script body **once**
 (each successful insert creates a new ID). Pi gets MCP CallToolResults;
 the helper throws structured operation errors. Invalid argument shapes or
 protocol errors need not have an authoring error code.
@@ -97,10 +106,10 @@ async function call(tool, args = {}) {
   return result.structuredContent
 }
 
-const { revision: expected_revision } = await call(tools.mcp__harbor__status)
-const types = await call(tools.mcp__harbor__types)
-const ship = await call(tools.mcp__harbor__describe, { object_type: "ship" })
-const targets = await call(tools.mcp__harbor__targets, {
+const { revision: expected_revision } = await call(tools.mcp__world_author__status)
+const types = await call(tools.mcp__world_author__types)
+const ship = await call(tools.mcp__world_author__describe, { object_type: "ship" })
+const targets = await call(tools.mcp__world_author__targets, {
   edge_type: "visits", source_type: "ship"
 })
 if (!ship.required_in_properties.includes("crew") || !targets.items.includes("port"))
@@ -108,7 +117,7 @@ if (!ship.required_in_properties.includes("crew") || !targets.items.includes("po
 
 const input = { expected_revision, object_type: "ship", name: "Wren", properties: { crew: "3" } }
 try {
-  await call(tools.mcp__harbor__insert, input)
+  await call(tools.mcp__world_author__insert, input)
   throw Error("Unexpected acceptance")
 } catch (e) {
   if (e.code !== "invalid_node" ||
@@ -119,11 +128,11 @@ try {
 
 const ids = []
 for (const node of [input, { expected_revision, object_type: "port", name: "Bay", properties: {} }]) {
-  ids.push((await call(tools.mcp__harbor__insert, node)).committed)
+  ids.push((await call(tools.mcp__world_author__insert, node)).committed)
 }
 const [from, to] = ids
-await call(tools.mcp__harbor__connect, { expected_revision, from, to, edge_type: "visits" })
-const edges = await call(tools.mcp__harbor__edges, { id: from })
+await call(tools.mcp__world_author__connect, { expected_revision, from, to, edge_type: "visits" })
+const edges = await call(tools.mcp__world_author__edges, { id: from })
 if (!edges.items.some(e => e.from === from && e.to === to && e.edge_type === "visits"))
   throw Error("Missing visit")
 return { types: types.items, ids, edges: edges.items }
@@ -185,8 +194,9 @@ each returned ID as you go:
   Replacing points affects **every** binding to that key. Use `rules` with
   a complete `rules` array of [package operations](ontology-packages.md#downstream-contracts).
   Validate checks the resulting package, not compatibility with existing lore.
-- Review the preview's base revision, installed and target identities, steps,
-  affected IDs, before/after values and conflicts. To decline, use
+- Show the exact preview, including the draft and preview IDs, base revision,
+  installed and target identities, steps, affected IDs, before/after values
+  and conflicts. Wait for explicit approval of that preview. To decline, use
   `discard_draft` with `{"draft":"D2"}`. To approve, use **only**
   `apply_draft` with `{"draft":"D2","preview":"PREVIEW_UUID"}`.
   This consumes the retained preview on its original handle. No automatic

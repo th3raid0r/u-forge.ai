@@ -6,5 +6,5 @@ decisions.
 
 ## Project skills
 
-- `/skill:gpui-driver` — [Reproduce a UI bug headlessly](.agents/skills/gpui-driver/SKILL.md)
-- `/skill:world-authoring` — [Author scratch worlds and review migrations](.agents/skills/world-authoring/SKILL.md)
+- `/skill:gpui-driver` — [Check a UI bug without opening a window](.agents/skills/gpui-driver/SKILL.md)
+- `/skill:world-authoring` — [Look up facts, add people and places, or change world rules](.agents/skills/world-authoring/SKILL.md) (MCP only)

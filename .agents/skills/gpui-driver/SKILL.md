@@ -1,59 +1,32 @@
 ---
 name: gpui-driver
-description: Reproduce GPUI layout or interaction bugs headlessly, run focused Assistant scenarios, and inspect PNG captures and simulated input.
+description: Reproduce desktop UI bugs without opening a window. Check clicks, layout, and Assistant replies using screenshots.
 ---
 
-# Reproduce a UI bug
+# Check the desktop without opening a window
 
-With the [Linux prerequisites](../../../BUILD.md#prerequisites), Make builds
-the driver on demand. No driver installation or MCP setup needed. Note the
-expected control, action and viewport, then run the closest check from the repo root:
+> /skill:gpui-driver Is the Saved button cut off at 800 × 700?
 
-```sh
-env -u DISPLAY -u WAYLAND_DISPLAY CARGO_BUILD_JOBS=4 make test-ui-driver
-```
+Run the closest check from the repository root. Make builds the
+[UI driver](../../../docs/ui-driver.md) as needed. It runs the real app with
+a temporary profile and can access local files, so use made-up data only.
 
-- The default check closes setup, toggles Search and opens Settings. Expect
-  a pass and a `UI driver artifacts:` directory on stderr. Compare `settings.png`
-  and `narrow.png`: Saved should be disabled but fully in view at both widths.
-- Substitute `test-ui-saved-chat` for wrapping after dragging the Assistant
-  divider. Compare the narrow and wide encounter images for clipped rows.
-- Substitute `test-ui-streaming-chat` for selection or scroll drift on append.
-  Compare each before/after pair and check the assertions: unchanged reader
-  images alone don't prove offscreen growth.
+| Question | Run | What you should see |
+| --- | --- | --- |
+| Does Saved fit? | `make test-ui-driver` | The disabled button is fully visible in both `settings.png` and `narrow.png`. |
+| Does a saved reply wrap when I resize Assistant? | `make test-ui-saved-chat` | In `encounter-narrow.png` the owl paragraph wraps. In `encounter-wide.png` it uses fewer lines. Neither view cuts off text. |
+| Does new text move my selection or scroll position? | `make test-ui-streaming-chat` | Compare the `selection` and `reader` before/after pairs. The highlight and lines stay put. Check the test result too: a screenshot alone can’t prove text arrived offscreen. |
 
-Use these Make targets with synthetic input only. The real AppView runs with
-a temporary profile and no inference, **not** in a filesystem sandbox.
+Open the images in the folder printed after `UI driver artifacts:`.
+The images are twice the window size, so 800 × 700 appears as 1600 × 1400.
 
-## Reduce to one interaction
+## “Does clicking Search turn it on?”
 
-Adapt this stdin session when a preset misses the bug:
+For a [single interaction](../../../docs/ui-driver.md#drive-it-yourself), close
+setup, find `id:status-search`, click it once, then find it again. Allow two
+frames to redraw after each click. Expect `checked` to change from `false`
+to `true`. If nothing matches, use `find role:button` to see what’s on screen.
 
-```sh
-env -u DISPLAY -u WAYLAND_DISPLAY make ui-driver <<'EOF'
-frame 2
-click id:close within=dialog-close
-frame 2
-find id:status-search
-click id:status-search
-frame 2
-find id:status-search
-screenshot search.png
-EOF
-```
-
-Expect one JSON reply per command and Search's `checked` to flip false → true.
-If `count` is zero, advance frames and use `find role:button` to check selectors
-and overlays. A miss isn't a protocol error. Locate the first `ok: false`
-even if later steps succeed: the run fails at EOF. Use bare PNG filenames.
-For startup or capture failures check stderr, system fonts and the headless
-WGPU adapter before diagnosing UI code.
-
-Open the PNGs at the reported path. Compare element bounds to the logical
-viewport (captures are 2×); inspect clipping and contrast, not image hashes.
-Report the smallest input, expected vs observed state and capture paths.
-Keep images out of Git and remove generated artifacts after review.
-
-This tests simulated input, not native timing, focus, compositor scaling,
-clipboard or IME. Flag those for separate human checks; don't launch a desktop.
-See [headless checks](../../../docs/ui-driver.md) for fixtures and protocol limits.
+Report the shortest steps, expected and actual behavior, and screenshot paths.
+Keep screenshots out of Git and delete them after review. Flag checks that
+need a real desktop, such as keyboard focus or display scaling.
