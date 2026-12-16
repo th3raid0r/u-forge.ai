@@ -65,7 +65,13 @@ impl From<EditError> for Issue {
                 issue.endpoint = Some(id);
                 "missing_endpoint"
             }
-            EditError::RequestConflict(_) => "request_conflict",
+            EditError::RequestConflict(_) => {
+                return Self::new(
+                    "request_conflict",
+                    "Request ID already committed a different edit",
+                );
+            }
+            EditError::Cancelled(_) => "cancelled",
             EditError::NodeChanged(id) => {
                 issue.endpoint = Some(id);
                 "stale_fact"

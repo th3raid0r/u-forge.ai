@@ -42,8 +42,9 @@ until null (under `candidates` for `find`). Resolve linked places with
    authorize changing it, ask before replacing the link.
 2. Use `insert` for missing records and `connect` for a new link. For an
    authorized move or change of carrier, use `replace_relationship` with the
-   exact old edge’s `from`, `old_to`, `edge_type`, `fact_version` (as
-   `expected_fact_version`) and the resolved `new_to`. This preserves
+   exact old edge’s `from` and `edge_type`, its `to` as `old_to` and its
+   `fact_version` as `expected_fact_version`. Set `new_to` to the resolved
+   replacement ID. This preserves
    ownership, Events and unrelated links. Pass the `revision` from `status`
    as `expected_revision` on each write.
 3. Check for `committed`, then read `edges` again. A failed link doesn't undo

@@ -115,16 +115,23 @@ fn nested_progress_is_guarded_and_replay_does_not_overwrite_new_facts() -> Resul
     for key in ["id", "name", "object_type", "schema_name", "created_at"] {
         assert_eq!(after[key], before[key], "{key}");
     }
-    let mut stale = patch.clone();
-    stale["request_id"] = json!(Uuid::new_v4());
+    // An edit outside objectives must also invalidate a token for the next patch.
+    let change_status = json!({"request_id":Uuid::new_v4(),"expected_revision":revision,
+        "id":actor,"expected_fact_version":after["fact_version"],
+        "change":{"kind":"patch","path":"/status","value":"returned"}});
+    client.ok("update_properties", change_status);
+    let current = node(&mut client, &actor);
+    let stale = json!({"request_id":Uuid::new_v4(),"expected_revision":revision,
+        "id":actor,"expected_fact_version":after["fact_version"],
+        "change":{"kind":"patch","path":"/objectives/0/progress","value":3}});
     client.reject("update_properties", stale, "stale_fact");
 
     // Replace is explicit: omitting status removes it; omitting required objectives fails.
     let mut replace = json!({"request_id":Uuid::new_v4(),"expected_revision":revision,
-        "id":actor,"expected_fact_version":after["fact_version"],
+        "id":actor,"expected_fact_version":current["fact_version"],
         "change":{"kind":"replace","properties":{}}});
     client.reject("update_properties", replace.clone(), "invalid_node");
-    assert_eq!(node(&mut client, &actor), after);
+    assert_eq!(node(&mut client, &actor), current);
     replace["change"]["properties"] = json!({"objectives":properties["objectives"]});
     client.ok("update_properties", replace.clone());
     let latest = node(&mut client, &actor);
@@ -138,9 +145,12 @@ fn nested_progress_is_guarded_and_replay_does_not_overwrite_new_facts() -> Resul
         replay,
         json!({"request_id":saved["request_id"],"committed":saved["committed"],"replayed":true})
     );
-    let mut different = patch;
+    let mut different = patch.clone();
     different["change"]["value"] = json!(3);
     reopened.reject("update_properties", different, "request_conflict");
+    let mut different_guard = patch;
+    different_guard["expected_fact_version"] = latest["fact_version"].clone();
+    reopened.reject("update_properties", different_guard, "request_conflict");
     assert_eq!(node(&mut reopened, &actor), latest);
     assert_eq!(edges(&mut reopened, &actor), history);
     assert_eq!(
@@ -169,6 +179,7 @@ fn carrier_swap_is_atomic_and_does_not_rewrite_other_relationships() -> Result<(
     let root = tmp.path().join("trial");
     let (mut client, revision) = campaign(&root);
     let asset = insert(&mut client, &revision, "asset", "Shell", json!({}));
+    let other_asset = insert(&mut client, &revision, "asset", "Basket", json!({}));
     let hearing = insert(
         &mut client,
         &revision,
@@ -185,6 +196,7 @@ fn carrier_swap_is_atomic_and_does_not_rewrite_other_relationships() -> Result<(
     for (from, to, label) in [
         (&asset, &old, "carried_by"),
         (&asset, &companion, "carried_by"),
+        (&other_asset, &old, "carried_by"),
         (&asset, &old, "owned_by"),
         (&hearing, &asset, "involved_assets"),
         (&hearing, &old, "participants"),
@@ -193,6 +205,7 @@ fn carrier_swap_is_atomic_and_does_not_rewrite_other_relationships() -> Result<(
     }
     let history = edges(&mut client, &hearing);
     let asset_node = node(&mut client, &asset);
+    let other_asset_links = edges(&mut client, &other_asset);
     let before = edges(&mut client, &asset);
     let find_old = |links: &Value| -> Value {
         links
@@ -268,12 +281,18 @@ fn carrier_swap_is_atomic_and_does_not_rewrite_other_relationships() -> Result<(
     let mut replay = saved;
     replay["replayed"] = json!(true);
     assert_eq!(reopened.ok("replace_relationship", swap.clone()), replay);
+    // Reusing a committed ID across edit tools also conflicts, even with valid guards.
+    let cross_tool = json!({"request_id":swap["request_id"],"expected_revision":revision,
+        "id":new,"expected_fact_version":node(&mut reopened, &new)["fact_version"],
+        "change":{"kind":"replace","properties":{"objectives":[],"status":"here"}}});
+    reopened.reject("update_properties", cross_tool, "request_conflict");
     let mut different = swap.clone();
     different["new_to"] = companion;
     reopened.reject("replace_relationship", different, "request_conflict");
     swap["request_id"] = json!(Uuid::new_v4());
     reopened.reject("replace_relationship", swap, "stale_fact");
     assert_eq!(edges(&mut reopened, &asset), json!(current));
+    assert_eq!(edges(&mut reopened, &other_asset), other_asset_links);
     assert_eq!(edges(&mut reopened, &hearing), history);
     assert_eq!(
         reopened.ok("search_status", json!({}))["projection_pending"],
@@ -300,11 +319,33 @@ fn replacement_of_a_single_link_checks_final_cardinality() -> Result<()> {
         "invalid_edge",
     );
     let old_link = edges(&mut client, &ship)[0].clone();
-    client.ok("replace_relationship", json!({"expected_revision":rev,"request_id":Uuid::new_v4(),
-        "expected_fact_version":old_link["fact_version"],"from":ship,"old_to":bay,"new_to":lake,"edge_type":"visits"}));
+    let swap = json!({"expected_revision":rev,"request_id":Uuid::new_v4(),
+        "expected_fact_version":old_link["fact_version"],"from":ship,"old_to":bay,"new_to":lake,"edge_type":"visits"});
+    let mut receipt = client.ok("replace_relationship", swap.clone());
     assert_eq!(edges(&mut client, &bay), json!([]));
-    assert_eq!(edges(&mut client, &ship), edges(&mut client, &lake));
-    assert_eq!(edges(&mut client, &ship)[0]["to"], lake);
+    let updated = edges(&mut client, &ship);
+    assert_eq!(updated, edges(&mut client, &lake));
+    assert_eq!(updated[0]["to"], lake);
     client.finish();
+
+    let graph = KnowledgeGraph::new(&root)?;
+    let packages = root.join("packages");
+    let base = graph.installed_release(&packages)?.unwrap();
+    let mut draft = base.successor()?;
+    draft.definitions.get_mut("ship").unwrap()["properties"]["flag"] = json!({"type":"string"});
+    let next = draft.validate(Some(&base))?;
+    next.publish(&packages)?;
+    let preview = graph.preview_migration(&packages, next.identity(), None)?;
+    graph.apply_migration(&preview, &CancellationToken::new())?;
+
+    let mut reopened = Client::start(&root);
+    assert_ne!(reopened.ok("status", json!({}))["revision"], rev);
+    receipt["replayed"] = json!(true);
+    assert_eq!(reopened.ok("replace_relationship", swap.clone()), receipt);
+    let mut new_request = swap;
+    new_request["request_id"] = json!(Uuid::new_v4());
+    reopened.reject("replace_relationship", new_request, "stale_revision");
+    assert_eq!(edges(&mut reopened, &ship), updated);
+    reopened.finish();
     Ok(())
 }

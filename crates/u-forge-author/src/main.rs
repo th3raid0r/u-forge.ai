@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 use std::{path::PathBuf, process::ExitCode};
 use u_forge_author::{Issue, Session, Workspace, WorkspaceBinding};
+use u_forge_core::queue::CancellationToken;
 
 fn command() -> Command {
     let mut cli = Command::new("u-forge-author")
@@ -111,8 +112,12 @@ fn data(world: &Workspace, name: &str, input: &str) -> Result<String, Issue> {
         "edges" => present(world.edges(parse(input)?)?),
         "insert" => present(world.insert(parse(input)?)?),
         "connect" => present(world.connect(parse(input)?)?),
-        "update_properties" => present(world.update_properties(parse(input)?)?),
-        "replace_relationship" => present(world.replace_relationship(parse(input)?)?),
+        "update_properties" => {
+            present(world.update_properties(parse(input)?, &CancellationToken::new())?)
+        }
+        "replace_relationship" => {
+            present(world.replace_relationship(parse(input)?, &CancellationToken::new())?)
+        }
         _ => Err(Issue::new("invalid_request", "Unknown operation")),
     }
 }

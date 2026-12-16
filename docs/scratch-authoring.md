@@ -254,7 +254,9 @@ If committed, the tool returns the original identities with `replayed: true`
 without applying anything again, even after later changes. Otherwise the
 original request can commit only if its original guards still pass. Reusing
 a committed ID with different arguments or a different edit tool returns
-`request_conflict`.
+`request_conflict`. MCP cancellation prevents a pending edit from committing
+if cancellation wins the commit boundary. It cannot undo a completed commit;
+use the same lost-reply procedure if the outcome is unclear.
 
 On `stale_revision`, rediscover the rules. On `stale_fact`, reread the node
 or edge and reconsider the intent. A missing endpoint, invalid properties,

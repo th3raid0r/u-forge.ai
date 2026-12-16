@@ -93,11 +93,13 @@ impl Workspace {
         request: &MutationRequest,
         expected: &str,
         subject: ObjectId,
+        token: &CancellationToken,
         prepare: impl FnOnce(&mut GraphEdit) -> Result<(), Issue>,
     ) -> Result<MutationReceipt, Issue> {
         if let Some(saved) = self.graph.lookup_mutation(request)? {
             return Ok(saved);
         }
+        token.check_cancelled().map_err(EditError::from)?;
         let edit = (|| {
             let mut edit = self.graph.begin_patch(subject)?;
             if self.revision(edit.ontology())? != expected {
@@ -112,24 +114,29 @@ impl Workspace {
             // first lookup and invalidated this submission's read baseline.
             Err(issue) => return self.graph.lookup_mutation(request)?.ok_or(issue),
         };
-        Ok(self
-            .graph
-            .commit_mutation(request, &edit, &CancellationToken::new())?)
+        Ok(self.graph.commit_mutation(request, &edit, token)?)
     }
 
     pub fn update_properties(
         &self,
         input: UpdateProperties,
+        token: &CancellationToken,
     ) -> Result<FactCommit<ObjectId>, Issue> {
         let request =
             self.graph
                 .explicit_mutation_request(input.request_id, "update_properties", &input)?;
-        let receipt = self.commit_once(&request, &input.expected_revision, input.id, |edit| {
-            if hex::encode(edit.node.revision_digest()?) != input.expected_fact_version {
-                return Err(EditError::NodeChanged(input.id).into());
-            }
-            input.change.apply(&mut edit.node.properties)
-        })?;
+        let receipt = self.commit_once(
+            &request,
+            &input.expected_revision,
+            input.id,
+            token,
+            |edit| {
+                if hex::encode(edit.node.revision_digest()?) != input.expected_fact_version {
+                    return Err(EditError::NodeChanged(input.id).into());
+                }
+                input.change.apply(&mut edit.node.properties)
+            },
+        )?;
         Ok(FactCommit {
             request_id: input.request_id,
             committed: receipt.node,
@@ -140,6 +147,7 @@ impl Workspace {
     pub fn replace_relationship(
         &self,
         input: ReplaceRelationship,
+        token: &CancellationToken,
     ) -> Result<FactCommit<ReplacedRelationship>, Issue> {
         let request = self.graph.explicit_mutation_request(
             input.request_id,
@@ -153,27 +161,33 @@ impl Workspace {
         };
         let edge = Edge::new(input.from, input.new_to, input.edge_type);
         let added = EdgeKey::from(&edge);
-        let receipt = self.commit_once(&request, &input.expected_revision, input.from, |edit| {
-            if removed == added {
-                return Err(Issue::new(
-                    "invalid_request",
-                    "Replacement must name a different new_to",
-                ));
-            }
-            let edges = edit.original().expect("patch has a baseline").edges();
-            let old = edges
-                .get(&removed)
-                .ok_or_else(|| EditError::EdgeChanged(removed.clone()))?;
-            if hex::encode(old.revision_digest()?) != input.expected_fact_version {
-                return Err(EditError::EdgeChanged(removed.clone()).into());
-            }
-            if edges.contains_key(&added) {
-                return Err(duplicate_edge(added.clone()));
-            }
-            edit.edges.push(EdgeEdit::Remove(removed.clone()));
-            edit.edges.push(EdgeEdit::Put(edge));
-            Ok(())
-        })?;
+        let receipt = self.commit_once(
+            &request,
+            &input.expected_revision,
+            input.from,
+            token,
+            |edit| {
+                if removed == added {
+                    return Err(Issue::new(
+                        "invalid_request",
+                        "Replacement must name a different new_to",
+                    ));
+                }
+                let edges = edit.original().expect("patch has a baseline").edges();
+                let old = edges
+                    .get(&removed)
+                    .ok_or_else(|| EditError::EdgeChanged(removed.clone()))?;
+                if hex::encode(old.revision_digest()?) != input.expected_fact_version {
+                    return Err(EditError::EdgeChanged(removed.clone()).into());
+                }
+                if edges.contains_key(&added) {
+                    return Err(duplicate_edge(added.clone()));
+                }
+                edit.edges.push(EdgeEdit::Remove(removed.clone()));
+                edit.edges.push(EdgeEdit::Put(edge));
+                Ok(())
+            },
+        )?;
         Ok(FactCommit {
             request_id: input.request_id,
             committed: ReplacedRelationship { removed, added },
