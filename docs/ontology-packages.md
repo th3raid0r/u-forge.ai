@@ -7,7 +7,7 @@ share version N, copy files 1 through N together. No checkout, loose files,
 database, inference runtime or agent state is needed. Keep the directory
 separate from loose schema imports: those read **every** JSON file.
 
-For fixed-schema graph operations and a copyable CLI session, see
+For scratch graph operations, opt-in draft sessions and offline replay, see
 [Author a scratch world](scratch-authoring.md).
 
 ## Authoring
