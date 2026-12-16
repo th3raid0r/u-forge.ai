@@ -1,3 +1,6 @@
+#[cfg(feature = "ui-driver")]
+#[path = "ui_driver/stream.rs"]
+mod driver_stream;
 mod history;
 mod render;
 mod run;

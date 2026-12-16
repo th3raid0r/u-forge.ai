@@ -77,6 +77,7 @@ help:
 	@printf '%s\n' '  make ui-driver                 Drive the headless desktop over stdin'
 	@printf '%s\n' '  make test-ui-driver            Check controls and capture desktop PNGs'
 	@printf '%s\n' '  make test-ui-saved-chat        Capture a reopened Assistant encounter'
+	@printf '%s\n' '  make test-ui-streaming-chat    Capture Assistant selection during streaming'
 	@printf '%s\n' '  make lint-ui-driver            Lint the development driver'
 	@printf '%s\n' '  make release    Build the x86_64 AppImage and checksum in dist/'
 	@printf '%s\n' '  make clean      Remove workspace build outputs'
@@ -110,7 +111,7 @@ help:
 	@printf '%s\n' '  make test-isolated-retirement    Test exact retirement and snapshot lifetime offline'
 
 UI_DRIVER := --locked -p u-forge --features ui-driver --bin ui-driver
-.PHONY: ui-driver test-ui-driver test-ui-saved-chat lint-ui-driver
+.PHONY: ui-driver test-ui-driver test-ui-saved-chat test-ui-streaming-chat lint-ui-driver
 ui-driver:
 	@$(CI_OFFLINE_ENV) $(CARGO) run -q $(UI_DRIVER)
 
@@ -119,6 +120,9 @@ test-ui-driver:
 
 test-ui-saved-chat:
 	@$(CI_OFFLINE_ENV) $(CARGO) run -q $(UI_DRIVER) -- --saved-chat
+
+test-ui-streaming-chat:
+	@$(CI_OFFLINE_ENV) $(CARGO) run -q $(UI_DRIVER) -- --streaming-chat
 
 lint-ui-driver:
 	$(call run_silent,UI driver lint,$(CI_OFFLINE_ENV) $(CARGO) clippy $(UI_DRIVER) --no-deps -- -D warnings)

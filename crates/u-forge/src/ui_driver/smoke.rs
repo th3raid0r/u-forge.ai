@@ -82,6 +82,33 @@ pub(super) fn saved_chat(command: Command, artifacts: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn streaming_chat(command: Command, artifacts: &Path) -> Result<()> {
+    use Check::*;
+    let steps = [
+        ("frame 2", Success),
+        ("click id:close within=dialog-close", Success),
+        ("frame 2", Success),
+        ("click id:status-assistant", Success),
+        ("frame 3", Success),
+        ("stream-start", Success),
+        ("frame 3", Success),
+        ("stream-focus", Success),
+        ("key ctrl-a", Success),
+        ("frame 2", Success),
+        ("key ctrl-c", Success),
+        ("stream-check", Success),
+        ("screenshot selection-before.png", Capture),
+        ("stream-append", Success),
+        ("frame 3", Success),
+        ("key ctrl-c", Success),
+        ("stream-check", Success),
+        ("screenshot selection-after.png", Capture),
+    ];
+    execute(command, artifacts, steps)?;
+    println!("Passed: original selection painted and copied before and after append");
+    Ok(())
+}
+
 fn execute<const N: usize>(
     mut command: Command,
     artifacts: &Path,

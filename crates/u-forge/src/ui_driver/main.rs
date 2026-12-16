@@ -1,5 +1,6 @@
 //! Development host only. Keep Kit's hidden Session API at this boundary.
 mod smoke;
+mod streaming;
 
 use std::{
     env,
@@ -27,7 +28,7 @@ fn main() -> Result<()> {
                 && env::var_os("HOME") == env::var_os("UFORGE_DRIVER_HOME"),
             "missing isolated driver home"
         );
-        return drive(env::args().nth(2).as_deref() == Some("--saved-chat"));
+        return drive(env::args().nth(2).as_deref());
     }
 
     // Re-exec before GPUI or Tokio starts threads. Don't mutate process-wide
@@ -51,6 +52,10 @@ fn main() -> Result<()> {
         .current_dir(&artifacts);
     match env::args().nth(1).as_deref() {
         Some("--smoke") => smoke::run(child, &artifacts)?,
+        Some("--streaming-chat") => {
+            child.arg("--streaming-chat");
+            smoke::streaming_chat(child, &artifacts)?;
+        }
         Some("--saved-chat") => {
             child.arg("--saved-chat");
             smoke::saved_chat(child, &artifacts)?;
@@ -64,7 +69,9 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn workspace(saved_chat: bool) -> Result<(HeadlessAppContext, AnyWindowHandle)> {
+fn workspace(
+    saved_chat: bool,
+) -> Result<(HeadlessAppContext, AnyWindowHandle, gpui::Entity<AppView>)> {
     let config = Arc::new(AppConfig::load_user(&packaged_defaults_dir()?)?);
     let prepared = prepare_app(&config, &StartupTimeline::default())?;
     if saved_chat {
@@ -113,15 +120,16 @@ fn workspace(saved_chat: bool) -> Result<(HeadlessAppContext, AnyWindowHandle)> 
         )
     });
     cx.run_until_parked();
-    let (window, _) = cx
+    let (window, view) = cx
         .foreground_executor()
         .block_test(opening)
         .context("opening headless workspace")?;
-    Ok((cx, window))
+    Ok((cx, window, view))
 }
 
-fn drive(saved_chat: bool) -> Result<()> {
-    let (mut cx, window) = workspace(saved_chat)?;
+fn drive(scenario: Option<&str>) -> Result<()> {
+    let (mut cx, window, view) = workspace(scenario == Some("--saved-chat"))?;
+    let mut stream = streaming::Stream::default();
     let mut session = Session::new();
     session.add_window(window);
     let mut failed = false;
@@ -140,6 +148,12 @@ fn drive(saved_chat: bool) -> Result<()> {
                     && words.next().is_none()
             }) {
             json!({"ok":false,"error":"screenshot needs a simple .png filename"})
+        } else if scenario == Some("--streaming-chat") && line.starts_with("stream-") {
+            cx.update_window(window, |_, window, cx| {
+                stream.step(&line, &view, window, cx)
+            })??;
+            cx.run_until_parked();
+            json!({"ok":true})
         } else {
             let Some(reply) = cx.update(|cx| session.execute(&line, cx)) else {
                 continue;
