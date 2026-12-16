@@ -34,6 +34,17 @@ fn author(cli: bool) -> Result<(Value, Vec<Vec<u8>>)> {
         },
     )?);
     let mut client = Client::launch(&root, cli, Some(&output));
+    if !cli {
+        let catalog = client.request("tools/list", json!({}));
+        let tools = catalog["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 18);
+        for tool in tools {
+            assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+            for key in ["workspace", "path", "directory", "output"] {
+                assert!(tool["inputSchema"]["properties"].get(key).is_none());
+            }
+        }
+    }
     let old = client.ok("status", json!({}));
     let revision = &old["revision"];
     let start = json!({"expected_revision":revision,"version":2});
@@ -87,6 +98,16 @@ fn author(cli: bool) -> Result<(Value, Vec<Vec<u8>>)> {
         json!({"draft":draft,"preview":obsolete["preview"]}),
         "stale_preview",
     );
+    #[cfg(unix)]
+    {
+        let redirected = client.ok("preview_draft", json!({"draft":draft}));
+        let digest = redirected["report"]["target"]["sha256"].as_str().unwrap();
+        let destination = root.join("packages").join(digest);
+        std::os::unix::fs::symlink(&output, &destination)?;
+        client.reject("apply_draft", approval(&redirected), "storage");
+        assert_eq!(std::fs::read_dir(&output)?.count(), 0);
+        std::fs::remove_file(destination)?;
+    }
     let stale = client.ok("preview_draft", json!({"draft":draft}));
     let other = client.ok("insert", location)["committed"].clone();
     client.reject("apply_draft", approval(&stale), "stale_preview");
@@ -184,7 +205,19 @@ fn author(cli: bool) -> Result<(Value, Vec<Vec<u8>>)> {
         false
     );
     assert_eq!(fresh.ok("describe", json!({"object_type":"npc"})), describe);
+    // A reopened content-addressed chain can itself become the base of v3.
     fresh.finish();
+    let mut next = Client::launch(&replay, cli, Some(&output));
+    let revision = next.ok("status", json!({}))["revision"].clone();
+    let third = next.ok(
+        "start_draft",
+        json!({"expected_revision":revision,"version":3}),
+    );
+    let preview = next.ok("preview_draft", json!({"draft":third["draft"]}));
+    assert_eq!(preview["report"]["installed"], json!(target));
+    next.ok("apply_draft", approval(&preview));
+    next.finish();
+    assert_eq!(Workspace::open(&replay)?.status()?.package.version, 3);
     Ok((
         affected,
         chain

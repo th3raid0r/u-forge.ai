@@ -122,7 +122,7 @@ impl Draft {
         // Make the verified chain durable *before* commit. A losing writer
         // can leave an unreferenced digest, never a reserved version or a
         // committed world whose source files still need to be moved.
-        let destination = chain_path(root, &report.target);
+        let destination = chain_path(root, &report.target)?;
         std::fs::create_dir_all(&destination).map_err(anyhow::Error::from)?;
         copy_chain(pending.staging.path(), &destination, &report.target)?;
         pending

@@ -70,13 +70,22 @@ const MARKER: &str = "scratch-world-id";
 const PACKAGES: &str = "packages";
 
 // The SQLite marker selects the chain; never infer "latest" from disk.
-fn chain_path(root: &Path, id: &Identity) -> PathBuf {
-    let packages = root.join(PACKAGES);
-    if id.sha256.len() == 64 && id.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
-        packages.join(&id.sha256)
-    } else {
-        packages // Untrusted marker; core will reject the digest mismatch.
+fn chain_path(root: &Path, id: &Identity) -> Result<PathBuf> {
+    ensure!(
+        id.sha256.len() == 64 && id.sha256.bytes().all(|b| b.is_ascii_hexdigit()),
+        "Invalid scratch package digest"
+    );
+    let path = root.join(PACKAGES).join(&id.sha256);
+    match path.symlink_metadata() {
+        Ok(kind) => ensure!(
+            kind.is_dir(),
+            "Invalid scratch chain directory: {}",
+            path.display()
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+        Err(error) => return Err(error.into()),
     }
+    Ok(path)
 }
 
 impl Workspace {
@@ -156,11 +165,11 @@ impl Workspace {
         let mut packages = root.join(PACKAGES);
         let release = graph
             .installed_release_from(|id| {
-                let addressed = chain_path(root, id);
-                if addressed.exists() {
+                let addressed = chain_path(root, id)?;
+                if addressed.try_exists()? {
                     packages = addressed;
                 }
-                packages.clone()
+                Ok(packages.clone())
             })?
             .context("Scratch world has no activated package")?;
         ensure!(
