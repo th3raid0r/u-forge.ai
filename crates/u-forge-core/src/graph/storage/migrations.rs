@@ -8,6 +8,7 @@ use rusqlite_migration::{HookError, M, Migrations};
 #[cfg(test)]
 mod tests;
 
+const ANCHORED_EDGES: &str = include_str!("migrations/004.sql");
 const RECEIPTS: &str = include_str!("migrations/003.sql");
 const OWNED_CHUNKS: &str = include_str!("migrations/002.sql");
 
@@ -16,6 +17,7 @@ pub(super) enum Baseline {
     Empty,
     Legacy,
     OwnedChunks,
+    Receipts,
     Current,
 }
 
@@ -26,7 +28,8 @@ impl Baseline {
             0 if !conn.prepare("SELECT 1 FROM sqlite_schema")?.exists([])? => Ok(Self::Empty),
             0 => Ok(Self::Legacy),
             2 => Ok(Self::OwnedChunks),
-            3 => Ok(Self::Current),
+            3 => Ok(Self::Receipts),
+            4 => Ok(Self::Current),
             _ => bail!("Unsupported graph schema version {version}"),
         }
     }
@@ -43,6 +46,8 @@ impl Baseline {
             let expected = LegacyCatalog::new(&reference)?;
             reference.execute_batch(OWNED_CHUNKS)?;
             let v2 = catalog(&reference)?;
+            reference.execute_batch(RECEIPTS)?;
+            let v3 = catalog(&reference)?;
             Migrations::new(vec![
                 // Check *inside* the same transaction as the table copy and version
                 // write. No guessing how to complete an unfamiliar partial schema.
@@ -68,12 +73,21 @@ impl Baseline {
                     tx.execute_batch(RECEIPTS)?;
                     Ok(())
                 }),
+                M::up_with_hook("", move |tx: &Transaction| {
+                    if catalog(tx)? != v3 {
+                        return Err(HookError::Hook("Unrecognized version 3 graph".into()));
+                    }
+                    tx.execute_batch(ANCHORED_EDGES)?;
+                    Ok(())
+                })
+                .foreign_key_check(),
             ])
             .to_latest(conn)?;
         } else {
             reference.execute_batch(OWNED_CHUNKS)?;
+            reference.execute_batch(RECEIPTS)?;
         }
-        reference.execute_batch(RECEIPTS)?;
+        reference.execute_batch(ANCHORED_EDGES)?;
         // A concurrent opener can initialize the world after our empty check,
         // making to_latest a no-op. Verify the actual DDL, including vec0 widths.
         verify_current(conn, &reference)
@@ -96,10 +110,13 @@ impl super::KnowledgeGraphStorage {
             Baseline::Legacy => Ok(LegacyCatalog::new(&reference)?
                 .journal_to_add(snapshot)?
                 .is_none()),
-            Baseline::OwnedChunks | Baseline::Current => {
+            Baseline::OwnedChunks | Baseline::Receipts | Baseline::Current => {
                 reference.execute_batch(OWNED_CHUNKS)?;
-                if baseline == Baseline::Current {
+                if baseline != Baseline::OwnedChunks {
                     reference.execute_batch(RECEIPTS)?;
+                }
+                if baseline == Baseline::Current {
+                    reference.execute_batch(ANCHORED_EDGES)?;
                 }
                 verify_current(snapshot, &reference)?;
                 Ok(true)
