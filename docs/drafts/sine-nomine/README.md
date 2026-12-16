@@ -1,66 +1,101 @@
-# Sine Nomine: a sandbox ontology draft
+# Sine Nomine ontology · draft 2
 
-**Design question:** If the party leaves for a month, who has the means to change this place, what will they try, and how might the party find out?
+**Who wants what, where is the pressure, and what actually happened?** Look for objectives on actors, situations on places, and history in events. A threatened galaxy needs no special schema: it is a place with a situation.
 
-Start with a place under pressure, not a character sheet or a quest log. The same graph should support a referee preparing a frontier, players following a lead, and the group reconstructing what actually happened. This is an original model inspired by the sandbox play of Stars, Worlds, Cities and Ashes Without Number. It contains no game tables or prescribed character builds.
+This is an original sandbox model inspired by Stars, Worlds, Cities and Ashes Without Number. The [seven schemas](schemas/) are for **new test worlds**. Import just that directory, or pass its files keyed by bare type name as `definitions` to `validate_world` with ontology `sine-nomine`. Draft 2 is a design iteration, not package version 2 or a migration from the [shipped schemas](../../sine-nomine-legacy.md). The declarations use nouns, not `add_` actions.
 
-The [schemas](schemas/) are an experimental **new-world** set. Import that directory alone into an empty test world, or pass the files keyed by filename stem (without `.schema.json`) as `definitions` to `validate_world` with ontology `sine-nomine`. This is neither a published release nor an upgrade to the [legacy set](../../sine-nomine-legacy.md). Do not import it over an existing campaign.
+## What gets a record?
 
-## What deserves an identity?
+| Type | Give it an identity when… | Keep on the record |
+| --- | --- | --- |
+| [Character](schemas/character.schema.json) | An individual can act, whether controlled by a player or referee. | Background, traits, disposition, objectives, stats, rumors and secrets. |
+| [Faction](schemas/faction.schema.json) | A group can act or own things independently of its members. | Agenda, methods, scale, objectives, stats and secrets. |
+| [Asset](schemas/asset.schema.json) | A possession or holding matters enough to track who owns or carries it. | Kind, condition, quantity, units and stats. |
+| [Place](schemas/place.schema.json) | Something has an address, extent or interior, from a galaxy to a map cell. | Coordinates, terrain, traversal conditions, situations, possible encounters, rumors and discoveries. |
+| [Event](schemas/event.schema.json) | Something actually begins or happens, even if its outcome is unknown. | Start, end, sequence and outcome. |
+| [Rule](schemas/rule.schema.json) | A definition or procedure is worth reusing. An ability is a rule with `kind: "ability"`. | Scope, prerequisites, trigger, cost, expression, effect and duration. |
+| [Tag](schemas/tag.schema.json) | A recurring theme supplies creative prompts across records. | Possible pressures, allies, adversaries, complications, rewards and sites. |
 
-Give something a node if it can be revisited, shared, contested, or changed independently. Use a field for local detail and an edge for a link to another identity. A salt cart can be scenery in a description. If two parties dispute its ownership, make it an asset.
+A character and a faction can both want the same thing without sharing a character sheet. Both use the same shape for `objectives` and `stats`. A leader's objective is not automatically the faction's agenda. A faction's holdings are not the leader's personal property.
 
-| Question at the table | Types and boundaries |
-| --- | --- |
-| Who can act? | **character** is an individual, regardless of who plays them. **faction** is a collective with an agenda, including the party if it acts as a unit. A change of player control does not create a new person. |
-| Where can we go? | **place** nests from sector to room. **route** is a journey between places, not containment. Two routes can connect the same places at different costs. Use separate legs for asymmetric journeys. |
-| What can change hands? | **asset** is a particular thing, unit or stockpile. Ownership, custody and location are distinct. A ship can have an interior represented by a place without making every vehicle a location. |
-| What makes this place playable? | **tag** is a reusable premise with prompts. **situation** is an actual local tension with stakes and consequences if ignored. Selecting a tag never instantiates its suggestions. |
-| Who is doing something about it? | **project** is one proposed intervention with a sponsor, means, opposition and measurable progress. Rival projects can address the same situation. A job offered to the party need not be their goal. |
-| What might the players discover? | **lead** carries a claim, source, audience and next step. **encounter** is a possible interaction with motives and exits. Neither asserts an occurrence. |
-| What happened? | **event** records an occurrence, its participants and consequences. `realizes` connects it to preparation when applicable. Improvised events need no encounter. |
-| What can someone do? | **option** is a reusable choice or template (background, class, talent, equipment design). **ability** is a capability. Multiple options and assets can grant the same ability. |
-| How good are they at it? | **statistic** defines a measure and its units. **rating** records one subject's value, optionally relative to a faction. A missing rating is unknown, not zero. |
-| How is it resolved? | **rule** describes a procedure, the statistics consulted, scope and exceptions. Keep dice, comparison direction and results here rather than baking a universal d20 check into every character. |
+## Play example: the last relay
 
-## Play through Salt Gate
+**The Reach** is a galaxy. Put the following in its Place properties:
 
-The Ninth Shift wants exclusive control of the only crossing before winter. A courier claims the gate has already closed. The party could investigate, bargain for passage, or go elsewhere.
-
-```text
-Salt Gate          ─has_tag──────→ Chokepoint
-The crossing will close ─centred_on→ Salt Gate
-                   └inspired_by──→ Chokepoint
-Buy the crossing   ─pursued_by───→ The Ninth Shift
-                   ├targets──────→ Salt Gate
-                   └addresses────→ The crossing will close
-A stranded courier ─reveals──────→ A warning
-A warning          ─points_to────→ The crossing will close
-Second vote bought ─advances─────→ Buy the crossing
+```json
+{
+  "situations": [
+    {
+      "issue": "The relay network is failing",
+      "stakes": "Twenty systems depend on it for navigation",
+      "if_ignored": "Systems lose contact"
+    }
+  ]
+}
 ```
 
-* **Before play:** `Chokepoint` suggests toll collectors and stranded travelers. The local situation says what happens without intervention. The project needs three votes. The lead's `claim` is “The gate is already sealed.” Do not write a closure event or a `controls` edge on that evidence.
-* **During play:** If the party meets the courier, record an event that `realizes` the encounter. If they cross the open gate, record that event separately; it `tests_claim` the warning. Mark the lead `refuted`. A false warning can still point to a real threat.
-* **Away from the party:** Record `Second vote bought` and set project progress to 2 of 3 votes. The project can advance without the courier scene ever occurring. At three votes, adjudicate the result before recording control. `advances` does not increment a counter automatically.
+**Relay 04** is a Place `within` The Reach. The map uses axial hexes. Only the local cell needs these notes:
 
-To answer **who could shut the gate?**, traverse incoming `targets` from Salt Gate, then outgoing `pursued_by` and `uses` from each project. To answer **who controls it now?**, follow incoming `controls` instead. For **what do we actually know?**, distinguish leads `known_to` a character from events `witnessed_by` them. These links describe knowledge, not access permissions.
+```json
+{
+  "coordinates": { "x": -3, "y": 4 },
+  "terrain": "debris",
+  "traversal": "Double time under sail",
+  "rumors": ["The relay is empty"],
+  "encounters": [{ "scene": "A stranded courier", "trigger": "Someone answers the beacon" }]
+}
+```
 
-## Change the genre, keep the questions
+Players choose a path through cells. No route record is needed. For a non-grid connection such as a portal, `connects_to` names the destination. It is directed; add the return link only if travel works both ways. To find the pressures relevant to a cell, read its situations and walk `within` up the map hierarchy. Don't copy the galactic situation into every cell.
 
-| Setting lens | Place and route | Who wants what? | Asset or constraint |
+**The Leaseholders** want to buy Relay 04. Their Faction properties include:
+
+```json
+{
+  "objectives": [
+    { "aim": "Buy the relay", "progress": 2, "threshold": 3, "unit": "votes" }
+  ]
+}
+```
+
+**Ilan**, a member, wants the relay to remain public. His Character properties include:
+
+```json
+{
+  "objectives": [{ "aim": "Keep the relay public" }],
+  "stats": [
+    { "name": "Signal sense", "kind": "skill", "value": 2 },
+    { "name": "Resolve", "kind": "pool", "value": 3, "maximum": 5 }
+  ]
+}
+```
+
+**Signal sense** is one Rule with `kind: "ability"` and `effect: "Locate the nearest active relay."` Distinguish three paths to the same definition:
+
+```text
+Ilan              ──can_use──→ Signal sense     learned personally
+The Needle        ──grants───→ Signal sense     provided by a receiver
+The Leaseholders  ──teaches──→ Signal sense     available through training
+```
+
+If Ilan depends entirely on the receiver, omit `can_use`. Instead record `The Needle → carried_by → Ilan` and `The Needle → held_by → The Leaseholders`. Losing the receiver then changes access without changing Ilan's learned abilities. The rule describes the effect; local stats describe a particular user's proficiency. A matching stat name is not a graph link.
+
+**Second vote bought** is an Event with `parties` pointing to The Leaseholders. Record the vote and update their progress separately. No event yet says the relay changed hands. The courier is still only a possible scene, and the rumor may be false. If the party answers the beacon, record the actual meeting as an Event `occurred_at` Relay 04.
+
+## Change the setting, not the schema
+
+| Setting | Place and situation | Actor and objective | Asset and granted rule |
 | --- | --- | --- | --- |
-| Stars | Orbital port and jump passage | A shipping combine wants exclusive docking rights | Tender, transit time, fuel stock |
-| Worlds | Mountain keep and pilgrim road | A temple wants to restore sanctuary | Charter, winter stores, oath |
-| Cities | Arcology and service tunnel | A tenants' union wants an independent exit | Access credentials, surveillance, favors |
-| Ashes | Reservoir and dry riverbed | A convoy wants the pumps running before drought | Filters, water volume, travel exposure |
+| Stars | Relay grid failing | Combine seeks a monopoly | Receiver → signal sense |
+| Worlds | Valley cut off by winter | Abbey seeks a safe crossing | Lantern → reveal hidden paths |
+| Cities | District losing public transit | Tenants seek independent access | Pass → bypass a checkpoint |
+| Ashes | Aquifer turning brackish | Convoy seeks another well | Test kit → identify clean water |
 
-Mechanics vary **within** a setting too. For example, a referee might use `d20 + bonus` against a defense, `2d6 + rank` against a difficulty for skilled work, and a roll under a rating for a hazard. These are three rule records, not three schema variants. A pilot's `rating` of 2 `measures` Navigation and links `of_character` to the pilot. The Navigation statistic can be consulted by several rules.
+A class, career, skill or spell can be a Rule when its definition matters across characters. A descriptive occupation can stay in `role`. A d20 check and a 2d6 check can coexist as different rules. Expressions are notation, not an evaluator.
 
-For a D&D-like game, populate options with classes and backgrounds, abilities with spells, and ratings with pools. For Pathfinder-like play, add prerequisite chains and proficiency measures. For Traveller-like play, record career terms as events and ship obligations as projects or liabilities in ratings. These are modeling sketches, not claims of full rules compatibility. Ranked choices, conditional prerequisites, scheduled payments and stacking modifiers would need more structure for automation.
+## Boundaries to test in play
 
-## Authoring limits to test next
-
-* The schema requires a name on each record and a number on each rating. This permits quick notes. Before using a rating, supply one `measures` edge and exactly one subject across `of_character`, `of_faction`, `of_asset`. Before routing, supply both endpoints. These completeness checks are **author conventions**, not enforced across fields.
-* Use the declared outgoing edges and IDs, not name strings or duplicate reverse links. `inverseLabel` describes the read from the other end. A faction's declaration of alliance does not prove reciprocity. Avoid cycles in containment and prerequisite chains; the draft does not detect them.
-* Current location, custody, progress and control are snapshots. Keep historical changes in events. The scratch MCP can add records and links but cannot replace them; use a graph editor for updates. No automatic clock, rule evaluator, truth propagation or historical replay is implied.
-* Stress-test two questions before promoting this draft: does a shared **rating** record make frequent character edits too cumbersome? When a party earns a specific option twice with different ranks or sources, should acquisition become its own record? Test real character and faction turns before adding more types.
+- **Ownership:** use `owned_by` for individual owners and `held_by` for faction owners. Supply an owner for a complete asset; the schema permits an incomplete record because links are added after insertion. `carried_by` and `located_at` do not imply ownership. A ship can have a `represented_by` Place for its interior.
+- **Local detail vs. identity:** objectives, situations, stats and encounters are embedded records, not edge endpoints. Search can find their containing records, but cannot join two objectives by target. If several objectives mention Relay 04, renaming the place will not rewrite their prose. Test this tradeoff before adding more node types.
+- **Validation:** the schema checks nested shapes, required fields and numeric values. It does not enforce unique map coordinates, acyclic containment, stat limits or progress arithmetic. Unknown values should be omitted, not entered as zero.
+- **Snapshots vs. history:** links describe current state. Use events for history. The scratch authoring server can insert and connect but cannot replace existing values or links. Use an editor for updates. Nothing automatically advances objectives, grants effects or turns a tag prompt into a fact.

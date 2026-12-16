@@ -1,6 +1,6 @@
 {
-  "name": "add_place",
-  "description": "An addressable area or site at any scale, including a moving habitat.",
+  "name": "place",
+  "description": "A region, map cell or site at any scale. Store conditions where they apply, not on an itinerary.",
   "properties": {
     "name": {
       "type": "string",
@@ -15,8 +15,35 @@
     "kind": {
       "type": "string"
     },
+    "coordinates": {
+      "type": "object",
+      "properties": {
+        "x": {
+          "type": "number",
+          "required": true
+        },
+        "y": {
+          "type": "number",
+          "required": true
+        },
+        "z": {
+          "type": "number"
+        }
+      },
+      "description": "Position relative to the containing map. For axial hexes use x = q and y = r."
+    },
+    "terrain": {
+      "type": "string"
+    },
     "environment": {
       "type": "text"
+    },
+    "traversal": {
+      "type": "text",
+      "description": "Local obstacles, costs and exceptions by travel mode."
+    },
+    "visibility": {
+      "type": "string"
     },
     "population": {
       "type": "number",
@@ -27,11 +54,70 @@
     "technology": {
       "type": "string"
     },
-    "authority": {
-      "type": "text"
-    },
     "access": {
       "type": "text"
+    },
+    "situations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "issue": {
+            "type": "string",
+            "required": true,
+            "validation": {
+              "min_length": 1
+            }
+          },
+          "stakes": {
+            "type": "text"
+          },
+          "if_ignored": {
+            "type": "text"
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "description": "Current pressures at this scale, not predictions recorded as history."
+    },
+    "encounters": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "scene": {
+            "type": "string",
+            "required": true,
+            "validation": {
+              "min_length": 1
+            }
+          },
+          "trigger": {
+            "type": "text"
+          },
+          "reaction": {
+            "type": "text"
+          },
+          "escalation": {
+            "type": "text"
+          }
+        }
+      },
+      "description": "Possible scenes, not occurrences."
+    },
+    "rumors": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "discoveries": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
     },
     "within": {
       "type": "string",
@@ -44,6 +130,17 @@
         }
       }
     },
+    "connects_to": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "connects_to",
+        "targetType": "place",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "reachable_from"
+        }
+      }
+    },
     "has_tag": {
       "type": "string",
       "relationship": {
@@ -52,6 +149,17 @@
         "idField": {
           "cardinality": "many",
           "inverseLabel": "describes"
+        }
+      }
+    },
+    "governed_by": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "governed_by",
+        "targetType": "rule",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "governs"
         }
       }
     }

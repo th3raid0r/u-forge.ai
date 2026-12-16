@@ -1,6 +1,6 @@
 {
-  "name": "add_character",
-  "description": "An individual with agency, including a player hero, contact, creature or synthetic mind.",
+  "name": "character",
+  "description": "An individual, regardless of who plays them.",
   "properties": {
     "name": {
       "type": "string",
@@ -25,8 +25,20 @@
     "role": {
       "type": "string"
     },
-    "motive": {
+    "background": {
       "type": "text"
+    },
+    "traits": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "level": {
+      "type": "number",
+      "validation": {
+        "min_value": 0
+      }
     },
     "disposition": {
       "type": "string"
@@ -34,10 +46,88 @@
     "status": {
       "type": "string"
     },
-    "level": {
-      "type": "number",
-      "validation": {
-        "min_value": 0
+    "objectives": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "aim": {
+            "type": "string",
+            "required": true,
+            "validation": {
+              "min_length": 1
+            }
+          },
+          "approach": {
+            "type": "text"
+          },
+          "stakes": {
+            "type": "text"
+          },
+          "progress": {
+            "type": "number",
+            "validation": {
+              "min_value": 0
+            }
+          },
+          "threshold": {
+            "type": "number",
+            "validation": {
+              "min_value": 0
+            }
+          },
+          "unit": {
+            "type": "string"
+          },
+          "deadline": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "description": "What this actor intends to change. Progress and threshold use the same unit."
+    },
+    "stats": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "required": true,
+            "validation": {
+              "min_length": 1
+            }
+          },
+          "kind": {
+            "type": "string"
+          },
+          "value": {
+            "type": "number",
+            "required": true
+          },
+          "maximum": {
+            "type": "number"
+          },
+          "unit": {
+            "type": "string"
+          }
+        }
+      },
+      "description": "Local numeric measures, including attributes, skills and resource pools. Omit unknown values."
+    },
+    "rumors": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "secrets": {
+      "type": "array",
+      "items": {
+        "type": "string"
       }
     },
     "based_in": {
@@ -95,22 +185,11 @@
         }
       }
     },
-    "has_option": {
-      "type": "string",
-      "relationship": {
-        "edgeType": "has_option",
-        "targetType": "option",
-        "idField": {
-          "cardinality": "many",
-          "inverseLabel": "taken_by"
-        }
-      }
-    },
     "can_use": {
       "type": "string",
       "relationship": {
         "edgeType": "can_use",
-        "targetType": "ability",
+        "targetType": "rule",
         "idField": {
           "cardinality": "many",
           "inverseLabel": "users"
@@ -125,6 +204,17 @@
         "idField": {
           "cardinality": "one",
           "inverseLabel": "passengers"
+        }
+      }
+    },
+    "has_tag": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "has_tag",
+        "targetType": "tag",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "describes"
         }
       }
     }

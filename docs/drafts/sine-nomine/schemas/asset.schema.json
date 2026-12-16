@@ -1,6 +1,6 @@
 {
-  "name": "add_asset",
-  "description": "A distinct resource in play: a vehicle, relic, facility, unit or stockpile.",
+  "name": "asset",
+  "description": "A particular possession or holding. Distinguish its owner from its carrier and location.",
   "properties": {
     "name": {
       "type": "string",
@@ -27,14 +27,34 @@
     "unit": {
       "type": "string"
     },
-    "capacity": {
-      "type": "number",
-      "validation": {
-        "min_value": 0
-      }
-    },
-    "capacity_unit": {
-      "type": "string"
+    "stats": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "required": true,
+            "validation": {
+              "min_length": 1
+            }
+          },
+          "kind": {
+            "type": "string"
+          },
+          "value": {
+            "type": "number",
+            "required": true
+          },
+          "maximum": {
+            "type": "number"
+          },
+          "unit": {
+            "type": "string"
+          }
+        }
+      },
+      "description": "Local numeric measures, including attributes, skills and resource pools. Omit unknown values."
     },
     "owned_by": {
       "type": "string",
@@ -102,25 +122,25 @@
         }
       }
     },
-    "built_from": {
+    "grants": {
       "type": "string",
       "relationship": {
-        "edgeType": "built_from",
-        "targetType": "option",
+        "edgeType": "grants",
+        "targetType": "rule",
         "idField": {
-          "cardinality": "one",
-          "inverseLabel": "instances"
+          "cardinality": "many",
+          "inverseLabel": "granted_by"
         }
       }
     },
-    "provides": {
+    "has_tag": {
       "type": "string",
       "relationship": {
-        "edgeType": "provides",
-        "targetType": "ability",
+        "edgeType": "has_tag",
+        "targetType": "tag",
         "idField": {
           "cardinality": "many",
-          "inverseLabel": "provided_by"
+          "inverseLabel": "describes"
         }
       }
     }

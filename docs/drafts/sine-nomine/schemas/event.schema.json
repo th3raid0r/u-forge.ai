@@ -1,6 +1,6 @@
 {
-  "name": "add_event",
-  "description": "An occurrence recorded in the campaign chronology, not a forecast.",
+  "name": "event",
+  "description": "Something that actually began or happened. Forecasts and possible scenes belong on places.",
   "properties": {
     "name": {
       "type": "string",
@@ -12,7 +12,10 @@
     "summary": {
       "type": "text"
     },
-    "when": {
+    "start": {
+      "type": "string"
+    },
+    "end": {
       "type": "string"
     },
     "sequence": {
@@ -54,25 +57,14 @@
         }
       }
     },
-    "changes": {
+    "involved_assets": {
       "type": "string",
       "relationship": {
-        "edgeType": "changes",
-        "targetType": "situation",
+        "edgeType": "involved_assets",
+        "targetType": "asset",
         "idField": {
           "cardinality": "many",
-          "inverseLabel": "changed_by"
-        }
-      }
-    },
-    "advances": {
-      "type": "string",
-      "relationship": {
-        "edgeType": "advances",
-        "targetType": "project",
-        "idField": {
-          "cardinality": "many",
-          "inverseLabel": "advanced_by"
+          "inverseLabel": "history"
         }
       }
     },
@@ -87,17 +79,6 @@
         }
       }
     },
-    "tests_claim": {
-      "type": "string",
-      "relationship": {
-        "edgeType": "tests_claim",
-        "targetType": "lead",
-        "idField": {
-          "cardinality": "many",
-          "inverseLabel": "tested_by"
-        }
-      }
-    },
     "witnessed_by": {
       "type": "string",
       "relationship": {
@@ -106,28 +87,6 @@
         "idField": {
           "cardinality": "many",
           "inverseLabel": "witnessed"
-        }
-      }
-    },
-    "moves_asset": {
-      "type": "string",
-      "relationship": {
-        "edgeType": "moves_asset",
-        "targetType": "asset",
-        "idField": {
-          "cardinality": "many",
-          "inverseLabel": "moved_in"
-        }
-      }
-    },
-    "realizes": {
-      "type": "string",
-      "relationship": {
-        "edgeType": "realizes",
-        "targetType": "encounter",
-        "idField": {
-          "cardinality": "many",
-          "inverseLabel": "played_as"
         }
       }
     }

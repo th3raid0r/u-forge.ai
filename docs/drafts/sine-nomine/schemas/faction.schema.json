@@ -1,6 +1,6 @@
 {
-  "name": "add_faction",
-  "description": "An organized interest able to pursue goals, from a household to a polity.",
+  "name": "faction",
+  "description": "A collective that can hold assets and pursue objectives independently of its members.",
   "properties": {
     "name": {
       "type": "string",
@@ -27,8 +27,83 @@
     "scale": {
       "type": "string"
     },
-    "cohesion": {
-      "type": "number"
+    "objectives": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "aim": {
+            "type": "string",
+            "required": true,
+            "validation": {
+              "min_length": 1
+            }
+          },
+          "approach": {
+            "type": "text"
+          },
+          "stakes": {
+            "type": "text"
+          },
+          "progress": {
+            "type": "number",
+            "validation": {
+              "min_value": 0
+            }
+          },
+          "threshold": {
+            "type": "number",
+            "validation": {
+              "min_value": 0
+            }
+          },
+          "unit": {
+            "type": "string"
+          },
+          "deadline": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "description": "What this actor intends to change. Progress and threshold use the same unit."
+    },
+    "stats": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "required": true,
+            "validation": {
+              "min_length": 1
+            }
+          },
+          "kind": {
+            "type": "string"
+          },
+          "value": {
+            "type": "number",
+            "required": true
+          },
+          "maximum": {
+            "type": "number"
+          },
+          "unit": {
+            "type": "string"
+          }
+        }
+      },
+      "description": "Local numeric measures, including attributes, skills and resource pools. Omit unknown values."
+    },
+    "secrets": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
     },
     "based_in": {
       "type": "string",
@@ -96,6 +171,17 @@
         }
       }
     },
+    "teaches": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "teaches",
+        "targetType": "rule",
+        "idField": {
+          "cardinality": "many",
+          "inverseLabel": "taught_by"
+        }
+      }
+    },
     "has_tag": {
       "type": "string",
       "relationship": {
@@ -104,17 +190,6 @@
         "idField": {
           "cardinality": "many",
           "inverseLabel": "describes"
-        }
-      }
-    },
-    "has_access_to": {
-      "type": "string",
-      "relationship": {
-        "edgeType": "has_access_to",
-        "targetType": "asset",
-        "idField": {
-          "cardinality": "many",
-          "inverseLabel": "available_to"
         }
       }
     }

@@ -1,6 +1,6 @@
 {
-  "name": "add_tag",
-  "description": "A reusable sandbox premise with prompts, not a claim that any particular prompt is true.",
+  "name": "tag",
+  "description": "A reusable sandbox theme with prompts. Applying a tag does not make its suggestions facts.",
   "properties": {
     "name": {
       "type": "string",
