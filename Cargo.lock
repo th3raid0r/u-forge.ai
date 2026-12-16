@@ -11562,6 +11562,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "u-forge-author"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "hex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "u-forge-core",
+]
+
+[[package]]
 name = "u-forge-core"
 version = "0.1.1"
 dependencies = [

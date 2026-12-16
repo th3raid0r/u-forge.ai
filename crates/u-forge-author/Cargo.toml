@@ -1,0 +1,16 @@
+[package]
+name = "u-forge-author"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", default-features = false, features = ["std", "help", "usage", "error-context"] }
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+u-forge-core = { path = "../u-forge-core" }
+
+[dev-dependencies]
+tempfile = "3"
