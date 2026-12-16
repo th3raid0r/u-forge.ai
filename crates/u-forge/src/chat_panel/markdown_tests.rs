@@ -26,6 +26,40 @@ fn answer(panel: &Entity<ChatPanel>, cx: &mut VisualTestContext) -> Entity<TextV
 }
 
 #[gpui::test]
+fn streaming_select_all_stops_at_the_original_end(cx: &mut TestAppContext) {
+    let (_dir, panel, cx) = offline_panel(cx);
+    panel.update(cx, |panel, cx| {
+        panel.push_text_message(ChatMessageRole::User, "other".into(), cx);
+        panel.run_reducer.begin();
+        panel.apply_run_event(ChatRunEvent::TextDelta("**Café 🧙**".into()), cx);
+        cx.notify(); // Mount the newly inserted rows.
+        // Probe the proposed Kit path before live mounting is wired in.
+        panel.messages[1].update(cx, |row, cx| row.finish_answer(row.text().len(), cx));
+    });
+    let doc = answer(&panel, cx);
+    cx.update(|window, cx| doc.read(cx).focus_handle().clone().focus(window, cx));
+    cx.simulate_keystrokes("ctrl-a ctrl-c");
+    // Kit serializes a paragraph separator. Compare the full clipboard bytes.
+    let check = |cx: &mut VisualTestContext| {
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some("Café 🧙\n")
+        );
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("stale".into()));
+    };
+    check(cx);
+    panel.update(cx, |panel, cx| {
+        panel.apply_run_event(ChatRunEvent::TextDelta(" continued".into()), cx);
+        doc.update(cx, |state, cx| state.push_str(" continued", cx));
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-c");
+    check(cx);
+    copy_button(cx, 1);
+    check(cx);
+}
+
+#[gpui::test]
 fn encounter_round_trips_and_reflows_offline(cx: &mut TestAppContext) {
     let (_dir, panel, cx) = offline_panel(cx);
     cx.simulate_resize(size(px(800.), px(1400.)));
