@@ -80,7 +80,8 @@ is `defaults/schemas/Sine Nomine`; `Candidate::legacy` reads it without
 modification and rejects an empty set or duplicate object labels. Compare
 `base.matches_legacy(installed)` against the world's actual `imported_schemas`
 namespace. This checks full compiled object and edge definitions and metadata,
-including nested rules and endpoint sets. It ignores only generated schema
+including nested rules and endpoint sets. Required-field and allowed-edge
+membership order is immaterial. It ignores generated schema
 identity/times, the path-bearing root description and the caller's version.
 A mismatch requires investigation, not automatic adoption. A match establishes
 runtime equivalence, **not** original source provenance: two external inputs
