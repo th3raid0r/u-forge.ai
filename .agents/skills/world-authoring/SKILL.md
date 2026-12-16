@@ -1,14 +1,18 @@
 ---
 name: world-authoring
-description: Install, configure or verify the u-forge MCP server for Pi, build the world authoring server, create a scratch world, look up facts, add people and places, or preview rule changes.
+description: Install, configure or verify world_author in Pi for this checkout, build the u-forge MCP server, create a scratch world, look up facts, add people and places, or preview rule changes.
 ---
 
 # Create or author a scratch world
 
-For “install the MCP server” or “configure MCP”, [set it up in this checkout](references/setup.md).
-Build, register, reload and verify the tools. Don't ask for paths, a setting
-or a separate configuration confirmation. Setup alone creates no world.
-After a user reload, [resume at verification](references/setup.md#check-the-connection).
+For “install the MCP server”, “configure MCP” or “make world_author available
+only in this project”, [run the setup yourself](references/setup.md). Build
+the server, register it in Pi's project-local `.pi/mcp.json` and verify it.
+Don't hand the user shell commands or ask for paths or confirmation. Use Pi
+regardless of the frontend. Setup alone creates no world.
+
+For a verification-only request or “reloaded”, [check the connection](references/setup.md#check-the-connection)
+without reinstalling.
 
 For a fresh world, [design a new ontology and initialize an empty world](references/setup.md#create-a-scratch-world).
 Start from the user’s setting and the questions the world should answer.

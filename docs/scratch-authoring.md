@@ -1,10 +1,14 @@
 # Author a scratch world
 
-Ask Pi to **“install the world authoring MCP server”**. The
-[skill](../.agents/skills/world-authoring/SKILL.md) builds the server,
-registers `world_author` in this checkout's ignored `.pi/mcp.json` (or T3's
-project settings) and checks tool visibility. If prompted, run `/reload`
-and reply “reloaded”. [Setup](../.agents/skills/world-authoring/references/setup.md)
+Start Pi at the repository root and ask it to **“install the world authoring
+MCP server”**. The [skill](../.agents/skills/world-authoring/SKILL.md) builds
+the server, runs `pi mcp add --local` and checks the connection. Pi reads
+this checkout's gitignored `.pi/mcp.json` when it starts in the trusted
+project root. Other projects don't inherit the server. No frontend or
+global registration is needed.
+
+If prompted, review Pi's project trust request or run `/reload` and reply
+“reloaded”. [Setup](../.agents/skills/world-authoring/references/setup.md)
 doesn't create a world. The first world defaults to `data/world-author`.
 The [launcher](../scripts/world-author-mcp.sh) reopens it on later starts.
 

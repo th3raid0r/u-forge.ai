@@ -1,10 +1,10 @@
 # Set up the world authoring server
 
-**Install, configure, or set up** means do all four steps below in this
-checkout. Don't ask where to install, which world to create, or whether to
-write project config. Don't install globally, start the desktop, enable
-inference or create a world. For a connection check or “reloaded”, go
-straight to [verification](#check-the-connection).
+**Install, configure, or set up** means execute the steps below in this
+checkout, not just explain them. Use Pi's project config only, never a
+frontend's server registry or a global install. Don't start the desktop,
+enable inference or create a world. For a connection check or “reloaded”,
+go straight to [verification](#check-the-connection).
 
 ## Build the server
 
@@ -29,30 +29,26 @@ straight to [verification](#check-the-connection).
    clears or adopts an existing directory. Report invalid scratch paths
    rather than deleting them or silently switching worlds.
 
-   Check project and user server names without printing credentials. Reuse
-   a matching project registration. Preserve explicit scratch paths, custom
-   options and disabled entries. If an unrelated server uses the name, pick
-   the first free `world_author_2`, `world_author_3`, etc. (`-` and `_`
-   collide). Use that name throughout. Don't work around a disabled tool.
+   Check server names in `.pi/mcp.json` and `~/.pi/agent/mcp.json` without
+   printing credentials. Don't overwrite malformed config or follow a
+   symlink out of the checkout. Reuse a matching project registration.
+   Preserve explicit scratch paths, custom options and disabled entries.
+   If an unrelated server uses the name, pick the first free `world_author_2`,
+   `world_author_3`, etc. (`-` and `_` collide). Use that name throughout.
+   Don't work around a disabled tool.
 
-   **Standalone Pi:** from the repo root use Pi's local command. This creates
-   or updates the gitignored `.pi/mcp.json` under `mcpServers`. `add` replaces
-   the named entry, so use it only for a free name or this exact registration.
+   For a free name, run this from the repo root. `--local` writes this
+   checkout's gitignored `.pi/mcp.json`. Never omit it. `add` replaces a
+   named entry. Substitute the absolute path from step 1 if using a new shell.
 
    ```bash
-   pi mcp add -l world_author -- "$PWD/scripts/world-author-mcp.sh" \
+   mkdir -p data
+   pi mcp add --local world_author -- "$PWD/scripts/world-author-mcp.sh" \
      "$server" "$PWD/data/world-author"
    ```
 
-   Substitute the absolute path from step 1 if using a new shell. If the
-   CLI is unavailable, merge the server object below into `mcpServers` in
-   `.pi/mcp.json`. Don't overwrite malformed config or follow a symlink out
-   of the checkout.
-
-   **T3 Code:** use its project equivalent **instead** of writing Pi files.
-   Find the current `projectId` with `t3_project_list` if needed, check names
-   with `t3_mcp_servers_read`, then use `t3_mcp_server_update` with that
-   `projectId`, `name` and this `server` (substitute absolute paths):
+   If the Pi CLI is unavailable, merge this object under
+   `mcpServers.world_author` in `.pi/mcp.json` yourself (use absolute paths):
 
    ```json
    {
@@ -63,13 +59,17 @@ straight to [verification](#check-the-connection).
 
 ## Reload Pi
 
-3. Use the host's live reload if available. If the host already picked up
-   the registration, go straight to verification. Otherwise ask once:
+3. Check discovery from the repo root with `pi mcp list --json` if available.
+   Inspect the chosen entry for project scope, connection state and tools.
+   An unrelated server can make the command exit nonzero. If Pi reports
+   the project isn't trusted, ask the user to review the trust prompt in
+   Pi at the repo root. Never grant trust on their behalf.
+
+   Check the active Pi session next. If the tool is missing, use live reload
+   if available. Only if a user action is still needed, ask once:
    **“Run `/reload` in Pi, then reply ‘reloaded’ so I can check the tools.”**
-   If Pi reports the project isn't trusted, ask the user to start Pi at the
-   repo root and review the trust prompt. In T3, if tools aren't refreshed live,
-   ask for a fresh project session to verify the connection instead.
-   Resume at step 4, not step 1. Don't claim success while reload is pending.
+   Resume at step 4, not step 1. Distinguish a successful install from
+   verification in the current session.
 
 ## Check the connection
 
