@@ -92,7 +92,7 @@ impl Probe {
 
 #[cfg(test)]
 #[tokio::test]
-async fn blocked_startup_reaches_verified_repair_only_through_explicit_probe() -> Result<()> {
+async fn activation_can_index_a_new_width_without_manual_repair_or_restart() -> Result<()> {
     use u_forge_core::{ChunkType, EmbeddingSpace, LlamaCppDevice, ObjectBuilder};
     let dir = tempfile::tempdir()?;
     let mut config = AppConfig::default();
@@ -128,8 +128,37 @@ async fn blocked_startup_reaches_verified_repair_only_through_explicit_probe() -
         )
     };
     let startup = activate().await?;
-    assert!(!startup.queue.has_embedding());
-    assert_eq!(server.request_count("/v1/embeddings"), 0);
+    let space = startup
+        .queue
+        .embedding_space()
+        .context("verified startup queue")?;
+    assert_eq!(space.dimensions, 768);
+    assert_eq!(server.request_count("/v1/embeddings"), 1);
+    original.check_embedding_space(EmbeddingTarget::Standard, &old)?;
+    assert!(
+        graph
+            .check_embedding_space(EmbeddingTarget::Standard, space)
+            .is_err()
+    );
+    assert!(super::super::state::needs_rebuild(
+        &graph,
+        &startup.queue,
+        None
+    )?);
+    let result = u_forge_core::EmbeddingPlan::embed_all()
+        .execute(&graph, &startup.queue, None, |_| {})
+        .await;
+    assert_eq!(result.stored, 1);
+    assert!(!super::super::state::needs_rebuild(
+        &graph,
+        &startup.queue,
+        None
+    )?);
+    assert_eq!(
+        graph.search_chunks_semantic(space, &[0.5; 768], 1)?[0].0,
+        note
+    );
+    // A manual refresh is still available, but probing it alone is read-only.
     let probe = Probe {
         graph: graph.clone(),
         config: config.clone(),
@@ -138,11 +167,8 @@ async fn blocked_startup_reaches_verified_repair_only_through_explicit_probe() -
         standard: Some(startup.queue),
         hq: None,
     };
-    let (repair, label) = probe.prepare(EmbeddingTarget::Standard).await?;
+    let (_, label) = probe.prepare(EmbeddingTarget::Standard).await?;
     assert!(label.contains("768 dimensions"));
-    assert_eq!(server.request_count("/v1/embeddings"), 1);
-    original.check_embedding_space(EmbeddingTarget::Standard, &old)?;
-    assert_eq!(repair.execute(CancellationToken::new()).await?.stored, 1);
     let resumed = activate().await?;
     let space = resumed
         .queue

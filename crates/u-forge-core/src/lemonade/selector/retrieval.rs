@@ -458,6 +458,9 @@ impl ModelSelector<'_> {
         if let SpacePolicy::Indexing(graph) = policy
             && exact.is_none()
             && logical.is_none()
+            // An unbound lane has no existing model to protect. Preserve
+            // ordinary fallback across viable candidates on first activation.
+            && !matches!(stored_space(graph, target), Ok(None))
         {
             // Resolve Auto before testing device readiness. Allow another device
             // for the same logical model, not a lower-ranked replacement index.

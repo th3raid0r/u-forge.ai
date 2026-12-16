@@ -356,7 +356,7 @@ async fn activate_lemonade_capabilities(
     let connection = chat.runtime.connection().clone();
     let plan = {
         let _phase = startup.phase("lemonade_model_selection");
-        RetrievalPlan::for_startup(&catalog, &app_config, graph)
+        RetrievalPlan::for_indexing(&catalog, &app_config, graph)
             .ok_or_else(|| anyhow::anyhow!("No compatible retrieval plan"))?
     };
     let mut build_specs = Vec::new();
@@ -390,8 +390,7 @@ async fn activate_lemonade_capabilities(
         match result {
             Ok(provider) => {
                 if let ProviderSlot::Embedding(embedding) = &provider.provider
-                    && let Err(reason) = plan.confirm_embedding(
-                        graph,
+                    && let Err(reason) = plan.confirm_repair_target(
                         EmbeddingTarget::Standard,
                         embedding.embedding_space().as_ref(),
                     )
@@ -437,7 +436,7 @@ async fn activate_lemonade_capabilities(
             .await
             .filter(|queue| {
                 hq_failure = plan
-                    .confirm_embedding(graph, EmbeddingTarget::HighQuality, queue.embedding_space())
+                    .confirm_repair_target(EmbeddingTarget::HighQuality, queue.embedding_space())
                     .err();
                 hq_failure.is_none()
             })
@@ -465,7 +464,7 @@ async fn activate_lemonade_capabilities(
         if matches!(plan.hq, Err(Skip::DeferredGpu))
             && let Ok(stats) = graph.get_stats()
         {
-            status.push_str(&format!(" At activation: {}/{} chunks with HQ vectors. Missing HQ work waits; no rebuild needed.", stats.embedded_hq_count, stats.chunk_count));
+            status.push_str(&format!(" At activation: {}/{} chunks with HQ vectors. HQ indexing will resume when the model is available.", stats.embedded_hq_count, stats.chunk_count));
         }
         if !queue.has_embedding() {
             status.push_str(" Keyword search remains available.");

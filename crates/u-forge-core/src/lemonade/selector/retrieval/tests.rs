@@ -360,7 +360,9 @@ fn explicit_8b_retains_its_space_across_a_default_width_open() -> anyhow::Result
                 .check_embedding_space(hq, &QwenProfile::DEFAULT.space())
                 .is_err()
         );
-        assert!(graph.check_embedding_space(hq, &space).is_err());
+        graph.check_embedding_space(hq, &space)?;
+        assert!(!graph.needs_embedding_rebuild(hq, &space)?);
+        assert!(graph.needs_embedding_rebuild(hq, &QwenProfile::DEFAULT.space())?);
         graph
             .check_embedding_space(EmbeddingTarget::Standard, &EmbeddingSpace::standard_gemma())?;
     }

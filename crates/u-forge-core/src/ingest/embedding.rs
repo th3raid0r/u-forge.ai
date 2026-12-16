@@ -55,6 +55,8 @@ pub struct EmbeddingOutcome {
     pub skipped: usize,
     /// Chunks successfully embedded at high quality (0 when no HQ queue).
     pub hq_stored: usize,
+    /// An indexing operation could not complete; retry on a later activation.
+    pub deferred: bool,
 }
 
 /// Progress event emitted by [`EmbeddingPlan::execute`].
@@ -231,6 +233,7 @@ impl EmbeddingPlan {
                     stored,
                     skipped,
                     hq_stored: 0,
+                    deferred: false,
                 }
             }
             EmbeddingTask::EmbedAll => {
@@ -267,6 +270,10 @@ impl EmbeddingPlan {
                     None
                 };
 
+                let deferred = std_result.is_err()
+                    || hq_result
+                        .as_ref()
+                        .is_some_and(|r| !r.as_ref().is_ok_and(|r| r.skipped == 0));
                 let (stored, skipped, total_chunks) = match std_result {
                     Ok(r) => (r.stored, r.skipped, r.total),
                     Err(_) if cancellation.is_cancelled() => (0, 0, 0),
@@ -296,6 +303,7 @@ impl EmbeddingPlan {
                     stored,
                     skipped,
                     hq_stored,
+                    deferred,
                 }
             }
         }
