@@ -1,4 +1,4 @@
-# Author a fixed-schema scratch world
+# Author a scratch world
 
 `u-forge-author` is a development tool, not a desktop command. Run from the
 checkout with Bash and `jq`. This example uses the same tiny definitions and
@@ -33,7 +33,8 @@ For a [released package](ontology-packages.md) pass `{"source":"package",
 The tool copies the verified chain into `packages/`, activates through core
 migration, and records the scratch world ID. Keep those files with the DB.
 Use trusted local scratch paths; this marker prevents mistakes, not hostile
-filesystem changes. There is no schema edit or migration command.
+filesystem changes. One-shot operations cannot edit schemas. For opt-in
+successors see [Schema sessions](#schema-sessions).
 
 ## Results and retries
 
@@ -132,9 +133,101 @@ Each call reopens the pinned world and verifies its active release, trading
 some package I/O for fresh definitions. After an external migration, call
 `status` again, then `types`, `describe` and `relationship` for changed rules
 and icons. Reconsider pending edits rather than just swapping their revision.
-Only `insert` and `connect` mutate facts. A failed connection doesn't roll
-back earlier inserts. No tool selects paths, initializes worlds, edits
-schemas, runs scripts or opens a listener.
+In this default mode only `insert` and `connect` mutate facts. A failed
+connection doesn't roll back earlier inserts. No tool selects paths,
+initializes worlds, runs scripts or opens a listener.
+
+## Schema sessions
+
+Use a disposable **existing** scratch world and a separate trusted package
+directory. Choose one adapter; do not restart it between preview and apply.
+
+```bash
+out=$(mktemp -d)
+target/debug/u-forge-author --workspace "$world" session --author-schema "$out"
+# or, as the command and args in the disposable Pi registration:
+target/debug/u-forge-author-mcp --workspace "$world" --author-schema "$out"
+```
+
+Omit `--author-schema` for data-only access. MCP then omits the eight
+schema tools. The shared Rust `Session::launch(binding, None)` also rejects
+direct schema operations with `denied`. Neither protocol accepts an output
+path, world selection or permission switch in an operation.
+
+The CLI reads one JSON request per line, replies with one JSON object and
+continues after errors (check `error.code`; EOF ends the session). Use
+the same names and arguments as MCP. For example on harbor v1, substituting
+each returned ID as you go:
+
+```jsonl
+{"operation":"status","arguments":{}}
+{"operation":"start_draft","arguments":{"expected_revision":"REVISION","version":2}}
+{"operation":"edit_draft","arguments":{"draft":"D1","change":{"kind":"property","object":"ship","field":"flag","declaration":{"type":"string"}}}}
+{"operation":"inspect_draft","arguments":{"draft":"D2"}}
+{"operation":"validate_draft","arguments":{"draft":"D2"}}
+{"operation":"preview_draft","arguments":{"draft":"D2"}}
+```
+
+- Start pins the active revision and accepts only the consecutive version.
+  A second start cannot overwrite work. Each successful edit returns a new
+  `draft` UUID, invalidating old edits and approvals. An incomplete draft
+  never changes insert validation. Inspect compares the full external
+  declarations, assets and rules (`before`, `after`, changed declaration
+  labels and whether the base is still current).
+- Edit `change.kind` is `object` (replace a complete external declaration
+  at an internal `object` label), `property` (replace one `field` on it),
+  `remove_object`, `remove_property`, or `relationship` (replace the
+  property's relationship declaration; null clears). Use `icon` with
+  `object`, `key` and optional polygon `points`; null key clears the binding.
+  Replacing points affects **every** binding to that key. Use `rules` with
+  a complete `rules` array of [package operations](ontology-packages.md#downstream-contracts).
+  Validate checks the resulting package, not compatibility with existing lore.
+- Review the preview's base revision, installed and target identities, steps,
+  affected IDs, before/after values and conflicts. To decline, use
+  `discard_draft` with `{"draft":"D2"}`. To approve, use **only**
+  `apply_draft` with `{"draft":"D2","preview":"PREVIEW_UUID"}`.
+  This consumes the retained preview on its original handle. No automatic
+  approval, regeneration or retry. After a fact change preview again;
+  after a base change inspect and discard the obsolete draft, then start
+  over. A blocked or failed apply leaves the draft for inspection.
+- After commit read `status` and rediscover definitions. Use
+  `export_release` with `{"expected_revision":"NEW_REVISION"}` to publish
+  the active chain, never an unaccepted draft. To replay in another
+  populated v1 workspace launch against that export directory and include
+  `"exported_sha256":"EXACT_V2_DIGEST"` in `start_draft`. This loads the
+  exact successor **instead** of copying v1. Verify the preview target
+  matches before approving. For a fresh empty installation use `init`
+  with the v2 identity instead.
+
+Previews use temporary package directories. On approval the complete
+chain is published under `packages/<target-sha256>/` before the guarded
+SQLite commit. The persisted marker selects the active chain; earlier
+flat `packages/` installations remain readable. A failed commit can leave
+an unreferenced chain, not a reserved version. Never select by filename
+order or copy the entire scratch layout as a release. Keep trusted paths
+stable for the lifetime of the session.
+
+### Reproduce the Pi migration without a model
+
+With both binaries built, Node 26 and an installed Pi SDK (tested with
+`@earendil-works/pi-coding-agent` 1.10.0), from the checkout:
+
+```bash
+sdk=/absolute/path/to/node_modules/@earendil-works/pi-coding-agent
+env -i PATH=/usr/bin:/bin node scripts/scratch-pi.mjs "$sdk"
+```
+
+[The smoke script](../scripts/scratch-pi.mjs) creates a disposable home,
+MCP registration, in-memory Pi session and synthetic assistant call to the
+real codemode extension. It never prompts a model. The `village` function
+is the sandbox program: it inserts Ford and Iva, links them by ID, then
+finds that Ash cannot have `on_duty`. The new watch starts today, so the
+old roster gets boolean false **only on upgrade**. It verifies the preview,
+applies, checks the original ID, edge and icon, rejects stale, missing and
+mistyped writes, and retries Ash with true. The host reopens the world
+then replays just the exported package in a fresh CLI process. Temporary
+files are removed on exit. Adapt the fixture and sandbox function for
+another disposable setting; keep the preview checks specific to its facts.
 
 ## Calling from another host
 
@@ -146,7 +239,9 @@ Development write access grants no GUI permissions. For a long session use
 and `reopen` for each operation (including `status`).
 Only the host handles paths and `Initialize`; deserialize operation inputs
 as `Types`, `Describe`, `Relationship`, `Targets`, `Find`, `Node`, `Edges`,
-`Insert` or `Connect`. Only the last two mutate facts. A workspace holds one
+`Insert` or `Connect`. Only the last two of these mutate facts. For schema
+work retain a `Session` and pass typed `SchemaOperation` values to `execute`;
+`ApplyDraft` can migrate facts too. A workspace holds one
 verified definition snapshot; reopen on external schema changes. Graph edits
 also check the persisted revision inside the transaction.
 
