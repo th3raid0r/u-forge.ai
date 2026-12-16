@@ -25,29 +25,27 @@ For a build or install alone, report the resulting path and finish.
 
 ## Create a scratch world
 
-Until MCP supports creation, use `u-forge-author init` to create the world
-and install its starting rules. Use the requested new directory under an
-existing parent and the chosen baseline or release. For a disposable Harbor
-example, run from the repository root in Bash:
+For an explicitly selected existing ruleset, go straight to
+[using that ruleset](../../../docs/scratch-authoring.md#using-a-selected-ruleset), then step 4.
 
-```bash
-set -euo pipefail
-scratch=$(mktemp -d)
-world="$scratch/world"
-printf 'Workspace: %s\n' "$world"
-source_json='{"source":"legacy","directory":"crates/u-forge-author/tests/fixtures/harbor","ontology":"harbor"}'
-cargo run --locked --quiet -p u-forge-author --bin u-forge-author -- \
-  --workspace "$world" init "$source_json"
-```
+Start with the setting brief. Identify the questions the GM wants to answer,
+the kinds of things involved, their distinguishing properties and the links
+between them. Use creative latitude the user has given you. If the setting
+is genuinely undecided, ask what kind of world they want to build.
 
-For [Sine Nomine or a versioned package](../../../docs/scratch-authoring.md#creating-a-world),
-replace `source_json` with the matching input. If setup fails, inspect any
-partial directory and use a fresh path for another attempt.
-
-Report the path, package and revision for creation alone. To continue
-authoring, [connect the server](#add-a-project-connection) to that exact path.
-Compare MCP `status` with the package and revision from `init` before
-continuing the request through MCP.
+1. Choose a new ontology ID (1–80 lowercase ASCII letters, digits or hyphens).
+   Choose a fresh workspace path under an existing parent. Keep the schema
+   source and release directory separate from that workspace.
+2. Author a new `definitions.json` object. Each key is an internal type label.
+   Its value is a complete [schema declaration](../../../.rulesdir/schema-system.mdc#schema-file-contract)
+   with `name` set to `add_<label>` and typed `properties`. Define relationships
+   on their source types and include each target type. Keep story facts for
+   the authoring step.
+3. [Publish version 1 and initialize the workspace](../../../docs/scratch-authoring.md#creating-a-world).
+4. For creation alone, report the empty world’s path, package and revision.
+   For further work, [connect MCP](#add-a-project-connection) to that path.
+   Match `status` to the `init` result and check `types`, `describe` and
+   `relationship` against the design before adding requested facts.
 
 ## Add a project connection
 

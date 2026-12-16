@@ -7,9 +7,11 @@ description: Create a scratch world, build, install or configure the authoring M
 
 For build, install or connection requests, follow the [setup guide](references/setup.md).
 
-For a new world, [initialize it with the CLI](references/setup.md#create-a-scratch-world)
-while [MCP creation is pending](../../../docs/scratch-authoring.md#creating-a-world).
-For follow-up world operations, connect MCP to the resulting directory.
+For a fresh world, [design a new ontology and initialize an empty world](references/setup.md#create-a-scratch-world).
+Start from the user’s setting and the questions the world should answer.
+Use an existing ruleset when the user selects one. Creation currently uses
+the CLI pending [MCP support](https://github.com/th3raid0r/u-forge.ai/issues/339).
+Connect MCP to the new workspace for subsequent operations.
 
 For an existing world, start with MCP `status`. Confirm the intended scratch
 world, then use MCP for discovery, reads, writes, verification and exports.
