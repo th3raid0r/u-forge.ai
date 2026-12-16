@@ -1,16 +1,19 @@
 ---
 name: world-authoring
-description: Build, install or configure the world authoring MCP server, look up facts, add people and places, or preview rule changes in a test world.
+description: Create a scratch world, build, install or configure the authoring MCP server, look up facts, add people and places, or preview rule changes in a test world.
 ---
 
-# Work in the connected world
+# Create or author a scratch world
 
 For build, install or connection requests, follow the [setup guide](references/setup.md).
 
-For world work, use the authoring MCP tools for all reads, writes, verification
-and exports. If a capability is missing, identify the blocked operation.
-Start with `status` to verify the approved test world. Use fictional data
-and check `types` and `describe` for the world’s rules.
+For a new world, [initialize it with the CLI](references/setup.md#create-a-scratch-world)
+while [MCP creation is pending](../../../docs/scratch-authoring.md#creating-a-world).
+For follow-up world operations, connect MCP to the resulting directory.
+
+For an existing world, start with MCP `status`. Confirm the intended scratch
+world, then use MCP for discovery, reads, writes, verification and exports.
+Check `types` and `describe` for the world’s rules and use fictional data.
 
 ## “Where does Iva live?”
 

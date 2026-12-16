@@ -2,17 +2,33 @@
 
 The [world authoring skill](../.agents/skills/world-authoring/SKILL.md) can
 [build and configure the server](../.agents/skills/world-authoring/references/setup.md).
-**Every world operation must go through MCP**, including reads, verification,
-rule changes and exports. If a tool is missing, report the gap. The developer
-examples below are not a fallback for agents.
+For an existing world, use MCP for discovery, reads, writes, verification,
+schema changes and exports.
+
+## Creating a world
+
+The [CLI setup recipe](../.agents/skills/world-authoring/references/setup.md#create-a-scratch-world)
+covers creation and initial rule installation. For “Create a world and add
+Iva,” run `init`, start MCP with that workspace, verify the package and
+revision with `status`, then look up and add Iva through MCP.
+
+**Open acceptance gap** ([#335](https://github.com/th3raid0r/u-forge.ai/issues/335),
+[#193](https://github.com/th3raid0r/u-forge.ai/issues/193)). The
+[server](../crates/u-forge-author/src/bin/u-forge-author-mcp.rs) opens an
+existing world at launch. The [Pi demo](../scripts/scratch-pi.mjs) creates
+its worlds outside MCP, so the demo falls short of end-to-end creation
+through MCP. Retire the CLI step when a fresh Pi session can create a scratch
+world, install its starting rules and verify the active package and revision
+through MCP alone.
+
+For the shipped baseline use
+`{"source":"legacy","directory":"defaults/schemas/Sine Nomine","ontology":"sine"}`.
+For a [released package](ontology-packages.md) pass `{"source":"package",
+"directory":"releases","target":{"ontology":"harbor","version":2,
+"sha256":"…"}}`, replacing the ellipsis with the trusted release digest.
 
 ## What MCP cannot do yet
 
-- **“Create a world and add Iva.”** The [server](../crates/u-forge-author/src/bin/u-forge-author-mcp.rs)
-  needs an existing world before it can start. It can add Iva but cannot
-  create a world, install rules into a new one, or switch worlds during a
-  session. The [Pi demo](../scripts/scratch-pi.mjs) creates its worlds
-  outside MCP, so it doesn’t prove a fresh start through MCP.
 - **“Move Iva from Ford to Hilltop.”** `insert` and `connect` add records and
   links. There’s no tool to edit or delete an individual record or replace
   or remove a link. Creating a second Iva isn’t a fix.
@@ -52,12 +68,9 @@ author edges "{\"id\":\"$port\"}"
 
 `init` requires a **new** directory under an existing parent. It never adopts,
 clears or retries over an existing path. After a setup failure inspect any
-partial directory and choose a fresh path. For the shipped baseline use
-`{"source":"legacy","directory":"defaults/schemas/Sine Nomine","ontology":"sine"}`.
-For a [released package](ontology-packages.md) pass `{"source":"package",
-"directory":"releases","target":{"ontology":"harbor","version":2,
-"sha256":"…"}}`, replacing the ellipsis with the trusted release digest.
-The tool copies the verified chain into `packages/`, activates through core
+partial directory and choose a fresh path.
+
+For a package install, the tool copies the verified chain into `packages/`, activates through core
 migration, and records the scratch world ID. Keep those files with the DB.
 Use trusted local scratch paths; this marker prevents mistakes, not hostile
 filesystem changes. One-shot operations cannot edit schemas. For opt-in
