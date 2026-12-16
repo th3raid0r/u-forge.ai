@@ -142,6 +142,130 @@ fn streaming_drag_anchors_the_second_occurrence_through_reflow(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn streamed_encounter_matches_one_shot_history(cx: &mut TestAppContext) {
+    let (_dir, panel, cx) = offline_panel(cx);
+    panel.update(cx, |panel, cx| {
+        panel.push_text_message(ChatMessageRole::User, "**literal**".into(), cx);
+        panel.start_pending_assistant(cx);
+        panel.run_reducer.begin();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let mut source = ENCOUNTER.to_owned();
+    source.push_str("\n[visit](https://example.invalid/)\n");
+    let mut start = 0;
+    let mut retained = None;
+    for end in [
+        "**Ow",
+        "- `tra",
+        "|---|---",
+        "White st",
+        "```unk",
+        "λ =",
+        "[visit](https:",
+    ]
+    .map(|part| source.find(part).unwrap() + part.len())
+    .into_iter()
+    .chain([source.len()])
+    {
+        panel.update(cx, |panel, cx| {
+            panel.apply_run_event(ChatRunEvent::TextDelta(source[start..end].into()), cx);
+        });
+        let doc = answer(&panel, cx);
+        assert_eq!(&doc, retained.get_or_insert_with(|| doc.clone()));
+        doc.read_with(cx, |doc, _| {
+            assert_eq!(doc.rendered_text().source(), &source[..end])
+        });
+        panel.read_with(cx, |panel, cx| {
+            let row = panel.messages[1].read(cx);
+            assert_eq!(row.copy_text_for_context(cx), &source[..end]);
+            assert_eq!(row.to_stored().text, &source[..end]);
+        });
+        start = end;
+    }
+    let doc = retained.unwrap();
+    let rendered = doc.read_with(cx, |doc, _| doc.rendered_text().as_str().to_owned());
+    panel.update(cx, |panel, cx| {
+        panel.apply_run_event(
+            ChatRunEvent::Terminal(ChatRunTerminal::Success {
+                full_text: Some(source.clone()),
+            }),
+            cx,
+        );
+        assert_eq!(panel.messages[1].read(cx).document(), Some(doc));
+        let id = panel.current_session_id.clone().unwrap();
+        panel.new_session(cx);
+        panel.load_session(&id, cx);
+        assert_eq!(panel.turn_history(cx)[1].content, source);
+    });
+    answer(&panel, cx).read_with(cx, |doc, _| {
+        assert_eq!(doc.rendered_text().as_str(), rendered);
+        assert_eq!(doc.rendered_text().source(), source);
+    });
+}
+
+#[gpui::test]
+fn outstanding_append_cannot_repopulate_deleted_or_retried_rows(cx: &mut TestAppContext) {
+    let (dir, panel, cx) = offline_panel(cx);
+    let graph = KnowledgeGraph::new(dir.path()).unwrap();
+    for retry in [false, true] {
+        panel.update(cx, |panel, cx| {
+            panel.new_session(cx);
+            let user = panel.push_text_message(ChatMessageRole::User, "ask".into(), cx);
+            user.update(cx, |user, _| {
+                user.mutation_run = Some(graph.begin_mutation_run(None, true).unwrap())
+            });
+            panel.run_reducer.begin();
+            panel.apply_run_event(ChatRunEvent::TextDelta("# Old".into()), cx);
+            cx.notify();
+        });
+        let old = answer(&panel, cx);
+        let (id, saved) = panel.update(cx, |panel, cx| {
+            panel.apply_run_event(ChatRunEvent::TextDelta("\n\n**pending**".repeat(500)), cx);
+            assert_eq!(old.read(cx).rendered_text().source(), "# Old");
+            panel.stop_stream(cx);
+            if retry {
+                panel.chat_provider = Some(LemonadeChatProvider::new(
+                    "http://127.0.0.1:1/v1",
+                    "offline",
+                ));
+                panel.begin_capability_initialization();
+                panel.retry_message(panel.messages[1].entity_id(), cx);
+                assert!(panel.queued_send.is_some());
+                panel.stop_stream(cx);
+                assert_eq!(panel.messages[1].read(cx).text(), "[Cancelled]");
+            } else {
+                panel.delete_message_at(1, cx);
+                assert_eq!(panel.messages.len(), 1);
+            }
+            let id = panel.current_session_id.clone().unwrap();
+            panel.new_session(cx);
+            let saved = ChatHistoryStore::open(dir.path())
+                .unwrap()
+                .load_messages(&id)
+                .unwrap();
+            (id, saved)
+        });
+        cx.run_until_parked();
+        // Keep the detached document alive so the late result actually lands.
+        assert!(old.read_with(cx, |doc, _| doc.rendered_text().source().len() > 4096));
+        panel.update(cx, |panel, cx| {
+            assert!(panel.messages.is_empty());
+            panel.load_session(&id, cx);
+            assert_eq!(panel.messages.len(), if retry { 2 } else { 1 });
+            assert_eq!(
+                panel
+                    .messages
+                    .iter()
+                    .map(|row| row.read(cx).to_stored())
+                    .collect::<Vec<_>>(),
+                saved
+            );
+        });
+    }
+}
+
+#[gpui::test]
 fn encounter_round_trips_and_reflows_offline(cx: &mut TestAppContext) {
     let (_dir, panel, cx) = offline_panel(cx);
     cx.simulate_resize(size(px(800.), px(1400.)));
