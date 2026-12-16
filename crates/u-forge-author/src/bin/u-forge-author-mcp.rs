@@ -14,9 +14,9 @@ use std::{
 };
 use u_forge_author::{
     Approval, Backfill, Connect, CreateWorld, Creation, Describe, DraftId, Edges, Edit, EmbedQuery,
-    Export, Find, Fts, Insert, Inspect, Issue, Node, Relationship, Rerank, SchemaOperation,
-    SearchSession, Semantic, Session, Start, Targets, Types, ValidateWorld, Workspace,
-    WorkspaceBinding,
+    Export, Find, Fts, Insert, Inspect, Issue, Node, Relationship, ReplaceRelationship, Rerank,
+    SchemaOperation, SearchSession, Semantic, Session, Start, Targets, Types, UpdateProperties,
+    ValidateWorld, Workspace, WorkspaceBinding,
 };
 use u_forge_core::{AppConfig, queue::CancellationToken};
 
@@ -220,6 +220,26 @@ impl Author {
     #[tool]
     async fn connect(&self, Parameters(input): Parameters<Connect>) -> CallToolResult {
         self.run(move |w| w.connect(input)).await
+    }
+
+    /// Patch one existing property value or replace the full properties object without changing identity.
+    /// Read node and status for the guards. Retry lost replies with the same request_id and input.
+    #[tool]
+    async fn update_properties(
+        &self,
+        Parameters(input): Parameters<UpdateProperties>,
+    ) -> CallToolResult {
+        self.run(move |w| w.update_properties(input)).await
+    }
+
+    /// Atomically replace one exact directed edge's target, preserving other edges.
+    /// Read edges and status for the guards. Retry lost replies with the same request_id and input.
+    #[tool]
+    async fn replace_relationship(
+        &self,
+        Parameters(input): Parameters<ReplaceRelationship>,
+    ) -> CallToolResult {
+        self.run(move |w| w.replace_relationship(input)).await
     }
 }
 

@@ -1,4 +1,4 @@
-//! Durable Assistant delivery. Run and slot come from the host, never the model.
+//! Durable delivery for Assistant turns and explicit guarded fact edits.
 use super::*;
 use anyhow::{Result, ensure};
 use rusqlite::OptionalExtension;
@@ -9,6 +9,20 @@ fn digest(value: impl Serialize) -> Result<[u8; 32]> {
     let mut value = serde_json::to_value(value)?;
     value.sort_all_objects();
     Ok(Sha256::digest(serde_json::to_vec(&value)?).into())
+}
+
+impl ObjectMetadata {
+    /// Value guard for a read of this node, not a world-wide revision.
+    pub fn revision_digest(&self) -> Result<[u8; 32]> {
+        digest(self)
+    }
+}
+
+impl Edge {
+    /// Value guard for this complete directed relationship row.
+    pub fn revision_digest(&self) -> Result<[u8; 32]> {
+        digest(self)
+    }
 }
 
 impl EffectiveOntology {
@@ -63,7 +77,7 @@ impl MutationRun {
         let id = Uuid::from_bytes(hash.finalize()[..16].try_into()?);
         Ok(MutationRequest {
             id,
-            run: self.clone(),
+            binding: Binding::Assistant(self.clone()),
             intent: digest((tool, args))?,
             names: Vec::new(),
         })
@@ -71,9 +85,15 @@ impl MutationRun {
 }
 
 #[derive(Clone, Debug)]
+enum Binding {
+    Assistant(MutationRun),
+    Explicit(Uuid),
+}
+
+#[derive(Clone, Debug)]
 pub struct MutationRequest {
     id: Uuid,
-    run: MutationRun,
+    binding: Binding,
     intent: [u8; 32],
     names: Vec<(String, ObjectId)>,
 }
@@ -82,7 +102,7 @@ impl MutationRequest {
     /// Advance only the requesting turn, from its own committed post-image.
     /// A replay must never adopt a newer live edit, even after restart.
     pub fn advance_selection(&self, run: &mut MutationRun, receipt: &MutationReceipt) {
-        if *run == self.run
+        if matches!(&self.binding, Binding::Assistant(bound) if run == bound)
             && receipt.operation_id == self.id
             && run.selection() == Some(receipt.node)
             && let Some(post_image) = receipt.selected_post_image
@@ -97,7 +117,15 @@ impl MutationRequest {
     }
 
     fn lookup(&self, conn: &Connection) -> Result<Option<MutationReceipt>, EditError> {
-        self.run.check_world(conn)?;
+        match &self.binding {
+            Binding::Assistant(run) => run.check_world(conn)?,
+            Binding::Explicit(id) if *id != world(conn)? => {
+                return Err(
+                    anyhow::anyhow!("World changed; open the original world to retry").into(),
+                );
+            }
+            Binding::Explicit(_) => {}
+        }
         let row = conn
             .query_row(
                 "SELECT intent_hash, outcome FROM mutation_receipts WHERE request_id=?1",
@@ -117,20 +145,8 @@ impl MutationRequest {
     }
 
     fn validate(&self, tx: &Transaction<'_>, edit: &GraphEdit) -> Result<(), EditError> {
-        if edit.ontology().revision_digest()? != self.run.ontology {
-            return Err(EditError::OntologyChanged);
-        }
-        if let Some((id, expected)) = self.run.selection
-            && (id == edit.subject
-                || edit.edges.iter().any(|op| match op {
-                    EdgeEdit::Put(edge) => edge.from == id || edge.to == id,
-                    EdgeEdit::Remove(key) => key.from == id || key.to == id,
-                }))
-        {
-            let node = Storage::get_node_on(tx, id)?.ok_or(EditError::Deleted(id))?;
-            if digest(node)? != expected {
-                return Err(EditError::NodeChanged(id));
-            }
+        if let Binding::Assistant(run) = &self.binding {
+            run.validate(tx, edit)?;
         }
         for (name, id) in &self.names {
             let unique: bool = tx.query_row(
@@ -150,6 +166,25 @@ impl MutationRequest {
 }
 
 impl MutationRun {
+    fn validate(&self, tx: &Transaction<'_>, edit: &GraphEdit) -> Result<(), EditError> {
+        if edit.ontology().revision_digest()? != self.ontology {
+            return Err(EditError::OntologyChanged);
+        }
+        if let Some((id, expected)) = self.selection
+            && (id == edit.subject
+                || edit.edges.iter().any(|op| match op {
+                    EdgeEdit::Put(edge) => edge.from == id || edge.to == id,
+                    EdgeEdit::Remove(key) => key.from == id || key.to == id,
+                }))
+        {
+            let node = Storage::get_node_on(tx, id)?.ok_or(EditError::Deleted(id))?;
+            if node.revision_digest()? != expected {
+                return Err(EditError::NodeChanged(id));
+            }
+        }
+        Ok(())
+    }
+
     fn check_world(&self, conn: &Connection) -> Result<()> {
         ensure!(
             self.world == world(conn)?,
@@ -188,7 +223,9 @@ impl KnowledgeGraph {
             None => None,
             Some(id) => Some((
                 id,
-                digest(Storage::get_node_on(&conn, id)?.ok_or(EditError::Deleted(id))?)?,
+                Storage::get_node_on(&conn, id)?
+                    .ok_or(EditError::Deleted(id))?
+                    .revision_digest()?,
             )),
         };
         Ok(MutationRun {
@@ -197,6 +234,27 @@ impl KnowledgeGraph {
             selection,
             ontology,
             writable,
+        })
+    }
+
+    /// Bind a host-authorized edit to a caller's delivery ID. The intent must
+    /// include all input guards. The host checks those guards against the edit
+    /// baseline; `commit_mutation` checks that baseline at the writer boundary.
+    /// A matching committed receipt takes precedence over current facts/rules.
+    pub fn explicit_mutation_request(
+        &self,
+        delivery_id: Uuid,
+        operation: &str,
+        args: impl Serialize,
+    ) -> Result<MutationRequest> {
+        let world = self.world_id()?;
+        let domain = "explicit-graph-edit-v1";
+        let id = Uuid::from_bytes(digest((domain, world, delivery_id))?[..16].try_into()?);
+        Ok(MutationRequest {
+            id,
+            binding: Binding::Explicit(world),
+            intent: digest((domain, operation, args))?,
+            names: Vec::new(),
         })
     }
 
@@ -234,10 +292,11 @@ impl KnowledgeGraph {
                             EdgeEdit::Remove(key) => key.clone(),
                         })
                         .collect(),
-                    selected_post_image: if request.run.selection() == Some(edit.subject) {
-                        Some(digest(publication.committed.node())?)
-                    } else {
-                        None
+                    selected_post_image: match &request.binding {
+                        Binding::Assistant(run) if run.selection() == Some(edit.subject) => {
+                            Some(publication.committed.node().revision_digest()?)
+                        }
+                        _ => None,
                     },
                     publication: Some(publication),
                 };

@@ -192,11 +192,82 @@ Compare the expected IDs (`safe`, `distractor`) with `lists`, `before` and
 two chunks; `{fts: false, lanes: ["hq"]}` searches only HQ. Use a fresh
 destination per fixture run. The script owns all joins, selection and ranking.
 
+## Update saved facts
+
+Resolve names to IDs using `find`, then read `status` and the current facts.
+An ontology `revision` is not a fact counter. Both edit tools require
+`expected_revision` from `status` and `expected_fact_version` from the exact
+row being edited. Keep the original arguments and generate a fresh UUID
+(`request_id`) for each new intent.
+
+### Advance one actor’s objective
+
+Read `node({id})` and confirm the objective and its current progress. For an
+actor whose first objective is at 1/2, the following updates only progress:
+
+```json
+{
+  "request_id": "6a4ea050-fe6e-4465-b51f-1f4a26473b69",
+  "expected_revision": "REVISION_FROM_STATUS",
+  "expected_fact_version": "FACT_VERSION_FROM_NODE",
+  "id": "00f635f5-2489-4ae1-a524-7d39243c0e6d",
+  "change": {"kind":"patch", "path":"/objectives/0/progress", "value":2}
+}
+```
+
+`update_properties` with `patch` replaces **one existing value** at a
+non-root JSON Pointer relative to `properties`. Array indices are zero-based;
+`~0` escapes `~` and `~1` escapes `/`. A missing path is an error. The value
+at the path is replaced, not merged, so point to the leaf to retain siblings.
+For additions, deletions or several coordinated changes, use
+`change: {kind: "replace", properties: {...}}` with the **complete** desired
+properties object. Omitted fields are removed. `null` is a value, not a
+removal instruction, and is accepted only where validation allows it.
+Both forms validate the complete resulting node against the active rules.
+The actor’s ID, name and type do not change. Read with `node` again to verify
+the values. Record departure and hearing as separate Events, not duplicate
+actor snapshots; no objective ID or anchor is required.
+
+### Replace a current carrier
+
+Read the asset’s `edges` and identify the exact outgoing `carried_by` link
+to replace. Resolve the new carrier’s ID and check `relationship` and
+`targets`. For `replace_relationship`, pass `from` (asset), `old_to`
+(current carrier), `new_to` (different carrier), `edge_type: "carried_by"`,
+`request_id`, `expected_revision` and `expected_fact_version` from the **old
+edge**. An already-present new key is rejected, not overwritten. The new
+edge uses the defaults of `connect`; it does not copy the old edge's payload.
+Other edges, even others with the same label, are not removed. The old link's
+full value and the new key's absence are protected; the graph validates the
+current endpoints and final cardinality in the same transaction as the swap.
+Read `edges` again to verify the removed and added keys and to confirm that
+ownership and historical Event links are unchanged.
+
+### Receipts and lost replies
+
+Success returns `request_id`, `committed` (the node ID or `{removed, added}`
+edge keys) and `replayed`. The receipt is stored with the edit in SQLite.
+It records a commit, not what is currently in the graph or search index.
+If the reply is lost, reconnect to the **same scratch world** and resend the
+**same request ID and original arguments**, without refreshing the guards.
+If committed, the tool returns the original identities with `replayed: true`
+without applying anything again, even after later changes. Otherwise the
+original request can commit only if its original guards still pass. Reusing
+a committed ID with different arguments or a different edit tool returns
+`request_conflict`.
+
+On `stale_revision`, rediscover the rules. On `stale_fact`, reread the node
+or edge and reconsider the intent. A missing endpoint, invalid properties,
+invalid edge or duplicate replacement also leaves the graph untouched. Never
+refresh guards and automatically resubmit on conflict. If you decide on a new
+edit after readback, use a new request ID. Use `refresh_search` separately;
+never reapply an edit to retry indexing. `insert` and `connect` do not have
+these replay receipts.
+
 ## What MCP cannot do yet
 
-- **“Move Iva from Ford to Hilltop.”** `insert` and `connect` add records and
-  links. There’s no tool to edit or delete an individual record or replace
-  or remove a link. Creating a second Iva isn’t a fix.
+- **“Delete Iva or just remove this link.”** There is no tool to delete
+  an individual node or remove a link without replacing it.
 - **“Export my world.”** `export_release` saves the rules and their history,
   not the facts. MCP has no tool to export or import the people, places
   and links as JSONL.
@@ -245,7 +316,7 @@ successors see [Schema sessions](#schema-sessions).
 
 - `status` returns the package identity and an opaque `revision` covering the
   world ID and all persisted definitions. It is not a fact counter. Pass it as
-  `expected_revision` on both writes. Reopen and rediscover after activation;
+  `expected_revision` on each fact write. Reopen and rediscover after activation;
   do not automatically retry a stale request.
 - `types` includes icon keys; `describe` includes the resolved outline (null
   key means fallback), field rules and `required_in_properties`. Always pass
@@ -256,7 +327,8 @@ successors see [Schema sessions](#schema-sessions).
   **all** exact matches. Duplicate names are legal. Each successful `insert`
   creates a new UUID, even on retry. Use IDs for `node`, `edges` and `connect`.
   A duplicate directed `(from,to,edge_type)` is rejected, never overwritten.
-  `edges` returns both directions with original orientation. Lists return
+  `node` and each `edges` row also return an opaque `fact_version`. `edges`
+  returns both directions with original orientation. Lists return
   at most 32 items; pass `next_offset` as `offset` until null (under
   `candidates` for `find`). Pages are not a snapshot across concurrent writes.
 - Only `committed` reports a successful write. A rejection returns nonzero
@@ -320,8 +392,9 @@ Each call reopens the pinned world and verifies its active release, trading
 some package I/O for fresh definitions. After an external migration, call
 `status` again, then `types`, `describe` and `relationship` for changed rules
 and icons. Reconsider pending edits rather than just swapping their revision.
-In this default mode only `insert` and `connect` mutate facts. A failed
-connection doesn't roll back earlier inserts. No tool selects paths,
+In this default mode `insert`, `connect`, `update_properties` and
+`replace_relationship` mutate facts. A failed connection doesn't roll back
+prior inserts. No tool selects paths,
 runs scripts or opens a listener. Only the separate
 `--create-workspace` mode exposes `validate_world` and `create_world`.
 
@@ -439,8 +512,9 @@ then `validate` and `create` with `ValidateWorld` and `CreateWorld` to get the
 pinned binding and receipt. Use `Initialize` for file-based installs.
 Deserialize fact and discovery inputs
 as `Types`, `Describe`, `Relationship`, `Targets`, `Find`, `Node`, `Edges`,
-`Insert` or `Connect`. Only the last two of these mutate facts. For schema
-work retain a `Session` and pass typed `SchemaOperation` values to `execute`;
+`Insert`, `Connect`, `UpdateProperties` or `ReplaceRelationship`. Only the
+last four mutate facts. For schema work retain a `Session` and pass typed
+`SchemaOperation` values to `execute`;
 `ApplyDraft` can migrate facts too. A workspace holds one
 verified definition snapshot; reopen on external schema changes. Graph edits
 also check the persisted revision inside the transaction.
@@ -450,7 +524,9 @@ add the current `expected_revision` to `insert.json` and `reject.json`, and
 compare each committed ID to its reopened node and the type error at `crew`
 to the direct `Issue`. See `tests/author.rs` for direct/CLI parity and
 `tests/stdio.rs` for real protocol calls, including rediscovery and stale
-revision rejection in one session. Run both offline with cached crates
+revision rejection in one session. `tests/stdio/fact_edits.rs` exercises
+nested patching, atomic carrier replacement, rejection, and receipt replay
+on disposable worlds over stdio. Run offline with cached crates
 (no Pi or inference; the Pi recipe above is a separate smoke check):
 
 ```bash

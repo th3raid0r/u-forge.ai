@@ -110,7 +110,7 @@ pub struct EditReceipt {
 
 #[derive(Debug, thiserror::Error)]
 pub enum EditError {
-    #[error("Request {0} already committed a different operation; start a new turn")]
+    #[error("Request {0} already committed a different operation")]
     RequestConflict(Uuid),
     #[error("Node {0} already exists")]
     AlreadyExists(ObjectId),

@@ -36,16 +36,40 @@ until null (under `candidates` for `find`). Resolve linked places with
 
 ## “Iva lives in Ford. Save that.”
 
-1. Resolve both names as above. Check that `lives_in` goes from a person to a place
-   with `relationship` and `targets`. If Iva already has a different home,
-   stop and report the conflict. The server can add links but can’t
-   replace them.
-2. Use `insert` for missing records. For a missing link, use `connect`
-   with Iva’s ID as `from` and Ford’s as `to`. Pass the `revision`
-   from `status` as `expected_revision` on each write.
-3. Check for `committed`, then read the link back. If a call fails or the
-   reply is lost, check what was saved before trying again. A failed link
-   doesn’t undo earlier inserts. If the rules changed, read them again.
+1. Resolve both names as above. Check that `lives_in` goes from a person to a
+   place with `relationship` and `targets`. If the link already exists, report
+   it. If Iva has a different recorded home and the request doesn’t clearly
+   authorize changing it, ask before replacing the link.
+2. Use `insert` for missing records and `connect` for a new link. For an
+   authorized move or change of carrier, use `replace_relationship` with the
+   exact old edge’s `from`, `old_to`, `edge_type`, `fact_version` (as
+   `expected_fact_version`) and the resolved `new_to`. This preserves
+   ownership, Events and unrelated links. Pass the `revision` from `status`
+   as `expected_revision` on each write.
+3. Check for `committed`, then read `edges` again. A failed link doesn't undo
+   earlier inserts. For a lost `insert` or `connect` reply, inspect what was
+   saved before retrying. For a lost replacement reply, use the receipt
+   recovery below.
+
+## “Siv has two proofs now. Update the objective.”
+
+Read `node` for the resolved actor. Check the objective, index, current
+progress and threshold. Use `update_properties` with the node ID,
+`expected_revision` from `status` and `expected_fact_version` from `node`.
+Use `change: {kind: "patch", path: "/objectives/0/progress", value: 2}` for
+an existing first objective. This replaces only that value. `replace` takes
+`properties` as the complete desired object and deletes omitted fields; use
+it only after retaining all intended fields. Validate through the tool and
+read `node` again after `committed`. Keep historical facts like departure
+and hearing as Events, not additional versions of the actor.
+
+For either edit tool, generate one fresh UUID as `request_id` and retain
+its original arguments. If only the reply is lost, resend those arguments
+with the same UUID to the same world, even after reopening. `replayed: true`
+confirms the earlier commit without rewriting it. Read back current facts;
+a receipt is not a snapshot. On `stale_revision` or `stale_fact`, rediscover
+and reconsider the edit before generating a new UUID. Do not automatically
+refresh a guard and retry. See [examples and receipts](../../../docs/scratch-authoring.md#update-saved-facts).
 
 ## “Can we track who’s on duty?”
 
