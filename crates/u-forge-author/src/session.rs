@@ -138,6 +138,8 @@ impl Draft {
 pub struct Start {
     pub expected_revision: String,
     pub version: u32,
+    /// Replay the exact next release from the designated package directory.
+    pub exported_sha256: Option<String>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -229,6 +231,23 @@ impl Session {
                         format!("Expected version {}", candidate.version),
                     ));
                 }
+                let candidate = if let Some(digest) = request.exported_sha256 {
+                    let mut chain = load_chain(output, &candidate.ontology, candidate.version)?;
+                    let target = chain
+                        .pop()
+                        .ok_or_else(|| Issue::new("invalid_draft", "Empty export"))?;
+                    if target.identity().sha256 != digest
+                        || chain.last().map(Release::identity) != Some(world.release.identity())
+                    {
+                        return Err(Issue::new(
+                            "invalid_draft",
+                            "Export does not match requested target and active predecessor",
+                        ));
+                    }
+                    target.source().clone()
+                } else {
+                    candidate
+                };
                 let id = Uuid::new_v4();
                 let reply = json!({"draft": id, "base": world.release.identity(), "version": candidate.version});
                 self.draft = Some(Draft {
@@ -308,6 +327,7 @@ mod tests {
             let start = session.execute(StartDraft(Start {
                 expected_revision: world.status()?.revision,
                 version: 2,
+                exported_sha256: None,
             }))?;
             let edits = session.execute(EditDraft(Edit {
                 draft: serde_json::from_value(start["draft"].clone())?,
@@ -355,6 +375,7 @@ mod tests {
             SchemaOperation::StartDraft(Start {
                 expected_revision: revision.clone(),
                 version: 2,
+                exported_sha256: None,
             })
         };
         let binding = WorkspaceBinding::bind(root.clone())?;

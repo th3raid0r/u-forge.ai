@@ -1,4 +1,6 @@
 //! Independent newline JSON-RPC client: exercise the shipped transport, not its router.
+#[path = "stdio/drafts.rs"]
+mod drafts;
 use anyhow::Result;
 use serde_json::{Value, from_value, json, to_value};
 use std::{

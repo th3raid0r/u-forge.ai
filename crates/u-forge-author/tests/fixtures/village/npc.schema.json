@@ -1,0 +1,16 @@
+{
+  "name": "add_npc",
+  "properties": {
+    "home": {
+      "type": "string",
+      "relationship": {
+        "edgeType": "lives_in",
+        "targetType": "location",
+        "idField": {
+          "cardinality": "one",
+          "inverseLabel": "residents"
+        }
+      }
+    }
+  }
+}
