@@ -116,13 +116,57 @@ certify compatibility. The executor must still diagnose incompatible types,
 removals, collisions and affected facts, preview, recheck and atomically apply
 through existing graph activation. No scripts or migration execution here.
 
-For presentation (#201), `assets.icons` maps internal labels to keys in
-`assets.polygons`, e.g. `{"icons":{"town":"peak"},"polygons":{"peak":[[0,255],[128,0],[255,255]]}}`.
-A polygon is a closed vector outline with 3–256 unsigned byte coordinate
-pairs in a 255×255 view box. Keys are opaque, never paths or URLs. Both maps
-are required and can be empty. Missing bindings leave fallback to the
-renderer. Assets are not lore properties or embedding inputs. No rendering
-or visual quality checks are performed here.
+## Type icons
+
+`assets.icons` maps internal object labels to keys in the same release's
+`assets.polygons`. Both maps are required and can be empty. For example:
+
+```json
+{"icons":{"town":"peak"},"polygons":{"peak":[[0,255],[128,0],[255,255]]}}
+```
+
+Each vector is a single closed outline: draw straight segments between
+successive `[x,y]` byte pairs and from last to first. The origin is top left,
+with x increasing right and y down, each from 0 to 255 inclusive. Scale both
+axes equally. Color and stroke width belong to the renderer. A missing
+binding (including a loose legacy type) uses a built-in diamond, not a
+name-based lookup. A declared binding with no polygon is an error. Keys are
+local identifiers, never paths or URLs; there is no SVG, script, font or
+external resource loader. Assets are not lore properties or embedding inputs.
+
+A release can hold up to 1,024 polygons and 4,096 bindings (object labels
+up to 256 UTF-8 bytes each). Polygon keys are 1–80 ASCII letters, digits,
+`-`, `_` or `.`, excluding `.` and `..` alone. Dotted keys such as `peak.v1`
+are preserved verbatim because they contribute to the release digest.
+Each polygon has 3–256 points including at least three that are not collinear.
+Self-crossings are fine; this is a stroke, not a fill rule.
+`Candidate::validate` checks these limits even for unused polygons. These
+are limits on accepted assets, not on the size of the JSON input to parse.
+
+```rust
+// base is a validated release that defines town.
+let mut draft = base.successor()?;
+let current = draft.assets.icons.get("town"); // None means fallback
+// Choose an unused key: replacing a polygon changes every binding to it.
+draft.assets.polygons.insert("peak".into(), vec![[0,255],[128,0],[255,255]]);
+draft.set_icon("town", Some("peak"))?; // None clears just this binding
+let next = draft.validate(Some(&base))?;
+let icon = next.resolve_icon("town");
+assert_eq!(icon.key, Some("peak"));
+assert_eq!(icon.points[1], [128, 0]);
+```
+
+Resolve against the release for the selected namespace, not a global label
+registry. Unknown labels also return `ResolvedIcon::FALLBACK`, the same
+outline available to callers without a package. An icon-only successor
+changes release identity, not the compiled fact rules. Leave the upgrade
+rules empty: no node rewrite or fact backfill is needed. Publish in order as
+above; earlier releases keep their own bindings and outlines.
+
+`crates/u-forge-core/tests/ontology_icons.rs` draws the outlines into 9×9
+pixel grids before export and after loading the copied history without the
+original directories. Run just that offline check with
+`make test-ci WORKSPACE_TESTS='cargo test --offline --locked -p u-forge-core --test ontology_icons --'`.
 
 `make test-ci` includes `crates/u-forge-core/tests/ontology_package.rs`:
 the child test starts in the exported directory with a cleared environment,

@@ -1,6 +1,8 @@
 //! Editable external declarations, separate from the merged runtime schema.
 //! See `docs/ontology-packages.md` for the format and publication contract.
+mod icons;
 mod store;
+pub use icons::ResolvedIcon;
 pub use store::load_chain;
 
 use super::{
@@ -52,7 +54,7 @@ pub enum Rule {
 }
 
 /// Asset IDs are local map keys, never filesystem paths. A vector is a closed
-/// polygon in a 0..=255 square. Rendering and fallback are presentation policy.
+/// polygon in a 0..=255 square. See [`Release::resolve_icon`].
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Assets {
@@ -220,22 +222,7 @@ impl Candidate {
         }
         SchemaIngestion::add_relationship_edge_types(&mut definition);
         EffectiveOntology::new(vec![definition.clone()])?;
-        for (object, asset) in &self.assets.icons {
-            ensure!(
-                self.definitions.contains_key(object),
-                "Icon for unknown object '{object}'"
-            );
-            ensure!(
-                self.assets.polygons.contains_key(asset),
-                "Missing icon '{asset}' for '{object}'"
-            );
-        }
-        for (id, points) in &self.assets.polygons {
-            ensure!(
-                !id.trim().is_empty() && (3..=256).contains(&points.len()),
-                "Invalid polygon '{id}': expected an ID and 3..=256 points"
-            );
-        }
+        self.validate_icons()?;
         match (&self.origin, previous) {
             (Origin::Initial | Origin::Legacy, None) => {
                 ensure!(self.version == 1, "Root release must be version 1")
