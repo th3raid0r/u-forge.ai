@@ -13,10 +13,11 @@ use crate::{
     SchemaDefinition,
 };
 
+pub mod migration;
 #[cfg(test)]
 mod tests;
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Facts {
     nodes: HashMap<ObjectId, ObjectMetadata>,
     edges: HashMap<EdgeKey, Edge>,
@@ -354,6 +355,19 @@ impl KnowledgeGraph {
         preview: &SchemaPreview,
         token: &CancellationToken,
     ) -> Result<PreviousSchemas> {
+        self.commit_activation(preview, None, token)?;
+        Ok(PreviousSchemas {
+            before: preview.before.clone(),
+            after: preview.after.clone(),
+        })
+    }
+
+    fn commit_activation(
+        &self,
+        preview: &SchemaPreview,
+        proposed: Option<&Facts>,
+        token: &CancellationToken,
+    ) -> Result<()> {
         if let Some(first) = preview.conflicts.first() {
             anyhow::bail!(
                 "Incompatible schemas: {first}. Correct the definition or facts manually and preview again."
@@ -372,6 +386,27 @@ impl KnowledgeGraph {
             Facts::read(&tx)? == preview.facts,
             "World changed; preview again"
         );
+        if Arc::ptr_eq(&preview.before, &preview.after) {
+            return Ok(());
+        }
+        if let Some(facts) = proposed {
+            let mut update =
+                tx.prepare("UPDATE nodes SET properties=?2, updated_at=?3 WHERE id=?1")?;
+            for node in facts.nodes.values() {
+                if node != &preview.facts.nodes[&node.id] {
+                    token.check_cancelled()?;
+                    ensure!(
+                        update.execute(params![
+                            node.id.to_string(),
+                            node.properties.to_string(),
+                            node.updated_at.to_rfc3339()
+                        ])? == 1,
+                        "Migration write ignored for {}",
+                        node.id
+                    );
+                }
+            }
+        }
         for schema in preview.before.definitions() {
             if preview.after.schema(&schema.name).is_none() {
                 tx.execute("DELETE FROM schemas WHERE name = ?1", [&schema.name])?;
@@ -387,6 +422,12 @@ impl KnowledgeGraph {
             }
         }
         check_ontology(&tx, &preview.after)?;
+        if let Some(expected) = proposed {
+            ensure!(
+                Facts::read(&tx)? == *expected,
+                "Migration fact readback mismatch"
+            );
+        }
         let _permit = token.publication_permit()?;
         tx.commit()?;
         *active = preview.after.clone();
@@ -396,9 +437,6 @@ impl KnowledgeGraph {
         } else {
             GraphChange::SchemasActivated
         });
-        Ok(PreviousSchemas {
-            before: preview.before.clone(),
-            after: preview.after.clone(),
-        })
+        Ok(())
     }
 }
