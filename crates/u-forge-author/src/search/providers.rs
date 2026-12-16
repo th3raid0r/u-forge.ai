@@ -41,16 +41,23 @@ impl Providers {
         }
     }
 
-    pub async fn embedding(&self, world: &Workspace, lane: Lane) -> Result<&InferenceQueue, Issue> {
+    pub async fn indexing_queue(
+        &self,
+        world: &Workspace,
+        lane: Lane,
+    ) -> Result<&InferenceQueue, Issue> {
         let cell = match lane {
             Lane::Standard => &self.standard,
             Lane::Hq => &self.hq,
         };
-        let queue = cell
-            .get_or_try_init(|| self.activate(world, Some(lane)))
-            .await?;
-        // Reopening may observe a new binding. Never schedule a replacement
-        // sweep (including legacy Gemma migration) from a missing-only tool.
+        cell.get_or_try_init(|| self.activate(world, Some(lane)))
+            .await
+    }
+
+    pub async fn embedding(&self, world: &Workspace, lane: Lane) -> Result<&InferenceQueue, Issue> {
+        // A cached provider is not evidence that the current world is indexed
+        // in its space. Queries must never repair or mix indexes.
+        let queue = self.indexing_queue(world, lane).await?;
         let space = queue.embedding_space().ok_or_else(incompatible)?;
         world
             .graph
@@ -74,7 +81,7 @@ impl Providers {
         let catalog = LemonadeServerCatalog::discover_with_connection(connection.clone())
             .await
             .map_err(|_| unavailable())?;
-        let plan = RetrievalPlan::for_startup(&catalog, &self.config, &world.graph)
+        let plan = RetrievalPlan::for_indexing(&catalog, &self.config, &world.graph)
             .ok_or_else(unavailable)?;
         let (model, capability) = match lane {
             Some(Lane::Standard) => (&plan.standard, Capability::Embedding),
@@ -96,7 +103,7 @@ impl Providers {
             .with_provider(provider)
             .build();
         if let Some(lane) = lane {
-            plan.confirm_embedding(&world.graph, lane.target(), queue.embedding_space())
+            plan.confirm_repair_target(lane.target(), queue.embedding_space())
                 .map_err(skipped)?;
         }
         Ok(queue)
@@ -120,7 +127,7 @@ fn unavailable() -> Issue {
 pub(super) fn incompatible() -> Issue {
     Issue::new(
         "incompatible_space",
-        "Check the lane, configured dimensions and verified model identity",
+        "Check the lane and verified model; run backfill_embeddings to refresh a stale index",
     )
 }
 

@@ -263,7 +263,7 @@ impl SearchSession {
                 ));
             }
         }
-        let queue = self.providers.embedding(world, input.lane).await?;
+        let queue = self.providers.indexing_queue(world, input.lane).await?;
         let result =
             embed_all_chunks_with_cancellation(&world.graph, queue, input.lane.target(), token)
                 .await
@@ -271,7 +271,7 @@ impl SearchSession {
         if result.skipped != 0 {
             return Err(failed());
         }
-        Ok(json!({"stored":result.stored,"index":world.search_status()?}))
+        Ok(json!({"stored":result.stored,"rebuilt":result.rebuilt,"index":world.search_status()?}))
     }
 
     pub async fn rerank(

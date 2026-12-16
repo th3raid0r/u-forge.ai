@@ -9,6 +9,7 @@ use std::{
 
 pub const STANDARD: &str = "ggml-org/embeddinggemma-300M-GGUF";
 pub const HQ: &str = "Qwen3-Embedding-4B-GGUF";
+pub const HQ_8B: &str = "Qwen3-Embedding-8B-GGUF";
 pub const RANK: &str = "bge-reranker-v2-m3-GGUF";
 
 fn model(id: &str) -> Value {
@@ -16,6 +17,7 @@ fn model(id: &str) -> Value {
     let checkpoint = match id {
         STANDARD => "ggml-org/embeddinggemma-300M-GGUF:Q8_0",
         HQ => "Qwen/Qwen3-Embedding-4B-GGUF:Qwen3-Embedding-4B-Q8_0.gguf",
+        HQ_8B => "Qwen/Qwen3-Embedding-8B-GGUF:Qwen3-Embedding-8B-Q8_0.gguf",
         RANK => "weights",
         _ => panic!("unexpected registration: {id}"),
     };
@@ -35,7 +37,9 @@ fn respond(
     calls: &Mutex<Vec<String>>,
 ) -> Value {
     match path {
-        "/v1/models?show_all=true" => json!({"data":[model(STANDARD),model(HQ),model(RANK)]}),
+        "/v1/models?show_all=true" => {
+            json!({"data":[model(STANDARD),model(HQ),model(HQ_8B),model(RANK)]})
+        }
         "/v1/system-info" => {
             json!({"devices":{"cpu":{"available":true,"family":"x86_64"},"amd_gpu":[{"available":true,"family":"gfx1151"}]},
             "recipes":{"llamacpp":{"backends":{"cpu":{"devices":["cpu"],"state":"installed"},"vulkan":{"devices":["amd_gpu"],"state":"installed"}}}}})
@@ -74,7 +78,9 @@ fn respond(
                 .map(|(i, text)| {
                     let mut embedding = vec![
                         0.;
-                        if id == HQ {
+                        if id == HQ_8B {
+                            4096
+                        } else if id == HQ {
                             u_forge_core::HIGH_QUALITY_EMBEDDING_DIMENSIONS
                         } else {
                             768
