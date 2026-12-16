@@ -42,6 +42,27 @@ pub struct Workspace {
     world: String,
 }
 
+/// Long-lived hosts pin the world, not an ontology snapshot. Revalidate on
+/// each operation so external activation is visible without changing worlds.
+#[derive(Clone)]
+pub struct WorkspaceBinding {
+    root: PathBuf,
+    world: String,
+}
+
+impl WorkspaceBinding {
+    pub fn bind(root: PathBuf) -> Result<Self> {
+        let world = Workspace::open(&root)?.world;
+        Ok(Self { root, world })
+    }
+
+    pub fn reopen(&self) -> Result<Workspace> {
+        let workspace = Workspace::open(&self.root)?;
+        ensure!(workspace.world == self.world, "Scratch world replaced");
+        Ok(workspace)
+    }
+}
+
 const MARKER: &str = "scratch-world-id";
 const PACKAGES: &str = "packages";
 

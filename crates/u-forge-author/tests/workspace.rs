@@ -1,7 +1,7 @@
 use anyhow::Result;
 use std::fs;
 use tempfile::tempdir;
-use u_forge_author::{Initialize, Workspace};
+use u_forge_author::{Initialize, Workspace, WorkspaceBinding};
 use u_forge_core::{KnowledgeGraph, schema::package::Candidate};
 
 #[test]
@@ -70,6 +70,12 @@ fn pin_package_and_world_and_reject_missing_or_unrelated_databases() -> Result<(
     assert!(graph.list_schemas()?.is_empty());
     drop(init(&root, next.identity().clone())?);
     assert_eq!(Workspace::open(&root)?.status()?.package, next.identity());
+    let binding = WorkspaceBinding::bind(root.clone())?;
+    assert_eq!(binding.reopen()?.status()?.package, next.identity());
+    let original = tmp.path().join("original");
+    fs::rename(&root, &original)?;
+    drop(init(&root, next.identity().clone())?);
+    assert!(binding.reopen().is_err());
     fs::write(root.join("scratch-world-id"), graph.world_id()?.to_string())?;
     assert!(Workspace::open(&root).is_err());
     fs::remove_file(root.join("knowledge.db"))?;
