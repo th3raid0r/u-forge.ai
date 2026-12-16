@@ -58,6 +58,47 @@ pub struct EmbeddingSpace {
     pub dimensions: usize,
 }
 
+/// Approved GPU registrations. Context is part of the persisted preprocessing identity.
+pub(crate) struct QwenProfile {
+    pub model: &'static str,
+    pub checkpoint: &'static str,
+    pub context: usize,
+    pub dimensions: usize,
+}
+
+impl QwenProfile {
+    pub const DEFAULT: Self = Self {
+        model: "Qwen3-Embedding-4B-GGUF",
+        checkpoint: "Qwen/Qwen3-Embedding-4B-GGUF:Qwen3-Embedding-4B-Q8_0.gguf",
+        context: 16384,
+        dimensions: 2560,
+    };
+
+    pub const LEGACY: Self = Self {
+        model: "Qwen3-Embedding-8B-GGUF",
+        checkpoint: "Qwen/Qwen3-Embedding-8B-GGUF:Qwen3-Embedding-8B-Q8_0.gguf",
+        context: 32768,
+        dimensions: 4096,
+    };
+
+    pub fn for_model(id: &str) -> Option<Self> {
+        [Self::DEFAULT, Self::LEGACY]
+            .into_iter()
+            .find(|p| p.model == id)
+    }
+
+    pub fn space(&self) -> EmbeddingSpace {
+        EmbeddingSpace {
+            model: self.model.into(),
+            checkpoint_revision: self.checkpoint.into(),
+            preprocessing: format!("qwen3-embedding:literal:{}:v1", self.context),
+            output_transform: "qwen3-embedding:default-pooling:cosine:v1".into(),
+            implementation: "lemonade:llamacpp:gpu:openai-embeddings:v1".into(),
+            dimensions: self.dimensions,
+        }
+    }
+}
+
 impl EmbeddingSpace {
     /// Application-approved equivalence class for ordinary standard retrieval.
     /// Serving names and hardware remain in the live profile, not the index.
@@ -69,22 +110,6 @@ impl EmbeddingSpace {
             output_transform: "embeddinggemma:default-pooling:cosine:v1".into(),
             implementation: "lemonade:openai-embeddings:standard:v1".into(),
             dimensions: 768,
-        }
-    }
-
-    pub(crate) const HQ_MODEL: &'static str = "Qwen3-Embedding-8B-GGUF";
-    pub(crate) const HQ_CHECKPOINT: &'static str =
-        "Qwen/Qwen3-Embedding-8B-GGUF:Qwen3-Embedding-8B-Q8_0.gguf";
-
-    /// Service-level identity, distinct from any prior process-attested CPU space.
-    pub(crate) fn hq_qwen() -> Self {
-        Self {
-            model: Self::HQ_MODEL.into(),
-            checkpoint_revision: Self::HQ_CHECKPOINT.into(),
-            preprocessing: "qwen3-embedding:literal:32768:v1".into(),
-            output_transform: "qwen3-embedding:default-pooling:cosine:v1".into(),
-            implementation: "lemonade:llamacpp:gpu:openai-embeddings:v1".into(),
-            dimensions: crate::HIGH_QUALITY_EMBEDDING_DIMENSIONS,
         }
     }
 

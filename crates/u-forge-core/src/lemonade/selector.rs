@@ -24,7 +24,7 @@ use crate::lemonade::load::ModelLoadOptions;
 
 /// Embedding quality tier.
 ///
-/// High-quality models produce larger embedding vectors (e.g. 4096-dim) and
+/// High-quality models produce larger embedding vectors (e.g. 2560-dim) and
 /// use a separate queue and index.  All other models are Standard.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QualityTier {
@@ -707,8 +707,8 @@ mod tests {
     }
 
     #[test]
-    fn qwen_embedding_4b_is_hq_but_not_an_auto_candidate() {
-        let id = "Qwen3-Embedding-4B-GGUF";
+    fn qwen_embedding_8b_is_hq_but_not_an_auto_candidate() {
+        let id = "Qwen3-Embedding-8B-GGUF";
         let catalog = catalog_with(
             vec![model(id, "llamacpp", &["embeddings"])],
             vec![installed_backend("llamacpp", "rocm", &["amd_igpu"])],
@@ -731,7 +731,7 @@ mod tests {
     fn test_select_embedding_assigns_hq_tier() {
         let catalog = catalog_with(
             vec![
-                model("Qwen3-Embedding-8B-GGUF", "llamacpp", &["embeddings"]),
+                model("Qwen3-Embedding-4B-GGUF", "llamacpp", &["embeddings"]),
                 model("embed-std", "llamacpp", &["embeddings"]),
             ],
             vec![installed_backend("llamacpp", "rocm", &["amd_igpu"])],
@@ -743,7 +743,7 @@ mod tests {
         let results = selector.select_embedding_models();
         let qwen = results
             .iter()
-            .find(|m| m.model_id == "Qwen3-Embedding-8B-GGUF")
+            .find(|m| m.model_id == "Qwen3-Embedding-4B-GGUF")
             .unwrap();
         let std_m = results.iter().find(|m| m.model_id == "embed-std").unwrap();
         assert_eq!(qwen.quality_tier, QualityTier::High);
@@ -830,7 +830,7 @@ mod tests {
         // both survive deduplication.
         let catalog = catalog_with(
             vec![
-                model("Qwen3-Embedding-8B-GGUF", "llamacpp", &["embeddings"]),
+                model("Qwen3-Embedding-4B-GGUF", "llamacpp", &["embeddings"]),
                 model("embed-std-GGUF", "llamacpp", &["embeddings"]),
             ],
             vec![installed_backend("llamacpp", "rocm", &["amd_igpu"])],
@@ -849,7 +849,7 @@ mod tests {
             .iter()
             .find(|m| m.quality_tier == QualityTier::Standard)
             .unwrap();
-        assert_eq!(hq.model_id, "Qwen3-Embedding-8B-GGUF");
+        assert_eq!(hq.model_id, "Qwen3-Embedding-4B-GGUF");
         assert_eq!(std.model_id, "embed-std-GGUF");
     }
 

@@ -300,7 +300,7 @@ fn inline_inventory_scrolls_and_never_selects_on_download(cx: &mut TestAppContex
             "cache-StandardEmbedding",
             "user.ggml-org/embeddinggemma-300M-GGUF",
         ),
-        ("cache-HighQualityEmbedding", "Qwen3-Embedding-8B-GGUF"),
+        ("cache-HighQualityEmbedding", "Qwen3-Embedding-4B-GGUF"),
         ("cache-Reranking", "bge-reranker-v2-m3-GGUF"),
         ("cache-NpuEmbedding", "embed-gemma-300m-FLM"),
     ] {

@@ -55,11 +55,12 @@ pub const DEFAULT_EMBEDDING_CONTEXT_TOKENS: usize = 2048;
 pub const MAX_CHUNK_TOKENS: usize = DEFAULT_EMBEDDING_CONTEXT_TOKENS / 2;
 
 /// Number of dimensions produced by high-quality embedding models
-/// (e.g. `Qwen3-Embedding-8B-GGUF`).
+/// (e.g. `Qwen3-Embedding-4B-GGUF`).
 ///
 /// This is the default `chunks_vec_hq` width. Stored alongside — not replacing —
 /// the standard [`EMBEDDING_DIMENSIONS`] index.
-pub const HIGH_QUALITY_EMBEDDING_DIMENSIONS: usize = 4096;
+pub const HIGH_QUALITY_EMBEDDING_DIMENSIONS: usize =
+    crate::ai::embeddings::QwenProfile::DEFAULT.dimensions;
 
 /// Register sqlite-vec once per process, before opening any connection
 /// that needs vec0 (including the in-memory reference catalog).

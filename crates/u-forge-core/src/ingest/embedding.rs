@@ -2,7 +2,7 @@
 //!
 //! [`embed_all_chunks`] embeds every un-embedded text chunk in a
 //! [`KnowledgeGraph`] using an [`InferenceQueue`], for both standard
-//! (768-dim) and high-quality (4096-dim) targets.
+//! (768-dim) and high-quality (2560-dim) targets.
 //!
 //! [`build_hq_embed_queue`] is a convenience constructor that builds a
 //! single-worker [`InferenceQueue`] for the first high-quality embedding model
@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use anyhow::Result;
 use tracing::{info, warn};
 
+#[cfg(test)]
 use crate::HIGH_QUALITY_EMBEDDING_DIMENSIONS;
 use crate::KnowledgeGraph;
 use crate::config::AppConfig;
@@ -28,7 +29,7 @@ use crate::queue::{CancellationToken, InferenceQueue, InferenceQueueBuilder};
 pub enum EmbeddingTarget {
     /// Standard 768-dim embeddings (`chunks_vec`).
     Standard,
-    /// High-quality 4096-dim embeddings (`chunks_vec_hq`).
+    /// High-quality 2560-dim embeddings (`chunks_vec_hq`).
     HighQuality,
 }
 
@@ -610,7 +611,7 @@ pub async fn embed_all_chunks_with_cancellation(
     }
 }
 
-/// Build a single-worker [`InferenceQueue`] for the high-quality (4096-dim)
+/// Build a single-worker [`InferenceQueue`] for the high-quality (2560-dim)
 /// embedding model, if the catalog advertises one and HQ embedding is
 /// enabled in `app_cfg`.
 ///
@@ -619,7 +620,7 @@ pub async fn embed_all_chunks_with_cancellation(
 /// - No suitable HQ embedding model is downloaded
 /// - The model fails to load
 /// - There is no additional embedding residency slot for HQ.
-/// - The model's dimensions don't match [`HIGH_QUALITY_EMBEDDING_DIMENSIONS`]
+/// - The model's dimensions don't match the configured HQ width
 pub async fn build_hq_embed_queue(
     catalog: &LemonadeServerCatalog,
     app_cfg: &AppConfig,
@@ -677,10 +678,12 @@ pub async fn build_hq_embed_queue_with_connection(
     if let crate::lemonade::provider_factory::ProviderSlot::Embedding(ref provider) = built.provider
     {
         let dims = provider.dimensions().unwrap_or(0);
-        if dims != HIGH_QUALITY_EMBEDDING_DIMENSIONS || provider.embedding_space().is_none() {
+        if dims != app_cfg.storage.high_quality_embedding_dimensions
+            || provider.embedding_space().is_none()
+        {
             warn!(
                 actual = dims,
-                expected = HIGH_QUALITY_EMBEDDING_DIMENSIONS,
+                expected = app_cfg.storage.high_quality_embedding_dimensions,
                 model = %hq_model_id,
                 "HQ model space unverified or dimension mismatch — skipped"
             );

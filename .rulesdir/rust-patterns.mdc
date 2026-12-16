@@ -146,7 +146,7 @@ Illegal characters must be stripped first — see `src/search/sanitize.rs`
 ## ANN vector search (sqlite-vec)
 
 Both `chunks_vec` (standard, default width 768) and `chunks_vec_hq`
-(high quality, default width 4096) use cosine distance. Widths are configured
+(high quality, default width 2560) use cosine distance. Widths are configured
 at database creation and fixed for that database. Do not mix incompatible
 embedding spaces in a lane.
 

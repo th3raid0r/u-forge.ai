@@ -122,7 +122,7 @@ pub struct HybridSearchConfig {
     /// overwhelming the context window.
     pub limit: usize,
 
-    /// Multiplier applied to HQ (4096-dim) semantic RRF contributions.
+    /// Multiplier applied to HQ (2560-dim) semantic RRF contributions.
     ///
     /// The HQ embedding model captures substantially more semantic nuance
     /// than the standard 768-dim path.  Boosting its RRF weight prevents
@@ -253,7 +253,7 @@ pub struct SearchSources {
     pub semantic_distance: Option<f32>,
 
     /// Best (lowest) cosine distance among the node's chunks from the
-    /// high-quality 4096-dim semantic ANN path, if available.
+    /// high-quality 2560-dim semantic ANN path, if available.
     pub hq_semantic_distance: Option<f32>,
 
     /// Cross-encoder relevance score assigned by the reranker, if reranking
@@ -582,18 +582,18 @@ mod tests {
     #[async_trait]
     impl EmbeddingProvider for MockHqEmbeddingProvider {
         async fn embed(&self, text: &str) -> anyhow::Result<Vec<f32>> {
-            Ok(mock_embedding(text, 4096))
+            Ok(mock_embedding(text, 2560))
         }
 
         async fn embed_batch(&self, texts: Vec<String>) -> anyhow::Result<Vec<Vec<f32>>> {
             Ok(texts
                 .iter()
-                .map(|text| mock_embedding(text, 4096))
+                .map(|text| mock_embedding(text, 2560))
                 .collect())
         }
 
         fn dimensions(&self) -> anyhow::Result<usize> {
-            Ok(4096)
+            Ok(2560)
         }
 
         fn max_tokens(&self) -> anyhow::Result<usize> {
@@ -742,7 +742,7 @@ mod tests {
         }
 
         fn dimensions(&self) -> anyhow::Result<usize> {
-            Ok(4096)
+            Ok(2560)
         }
 
         fn max_tokens(&self) -> anyhow::Result<usize> {
@@ -1056,10 +1056,10 @@ mod tests {
     fn populate_hq_embeddings(graph: &KnowledgeGraph) {
         for object in graph.get_all_objects().unwrap() {
             for chunk in graph.get_text_chunks(object.id).unwrap() {
-                let embedding = mock_embedding(&chunk.content, 4096);
+                let embedding = mock_embedding(&chunk.content, 2560);
                 graph
                     .upsert_chunk_embedding_hq(
-                        &EmbeddingSpace::fixture("mock-hq", 4096),
+                        &EmbeddingSpace::fixture("mock-hq", 2560),
                         chunk.id,
                         &embedding,
                     )

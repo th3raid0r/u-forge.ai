@@ -28,6 +28,20 @@ The [#208 live check](https://github.com/th3raid0r/u-forge.ai/issues/208)
 compares FLM, Vulkan and CPU on a disposable 24-pair corpus. This is evidence
 for the approved pair, not bitwise equivalence or a general transfer rule.
 
+## High-quality Qwen embeddings
+
+The GPU HQ default is `Qwen3-Embedding-4B-GGUF` (Q8_0, 16384-token context,
+2560 native dimensions). The 2048 batch sizes in the template are not vector
+widths. u-forge does not truncate vectors or convert stored indexes on open.
+
+To keep a verified 8B index, retain `[storage].high_quality_embedding_dimensions = 4096`
+and select `Qwen3-Embedding-8B-GGUF` (32768-token context). For Auto, set
+`high_quality_embedding_models = ["Qwen3-Embedding-8B-GGUF"]` in the active
+model configuration. To switch, set the storage width to 2560, restart,
+select the 4B registration and follow the HQ repair steps below. An old
+4096-wide lane remains unavailable with the new settings until rebuilt;
+standard search and keyword search are unaffected.
+
 ## Explicit index repair
 
 1. Before replacing an index, make an [offline checkpoint](graph-checkpoint.md).

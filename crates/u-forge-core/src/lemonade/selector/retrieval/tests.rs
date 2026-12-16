@@ -117,7 +117,7 @@ async fn cached_qwen_hq_typed_smoke() -> anyhow::Result<()> {
         .unwrap();
     for (target, queue, width) in [
         (EmbeddingTarget::Standard, &standard, 768),
-        (EmbeddingTarget::HighQuality, &hq, 4096),
+        (EmbeddingTarget::HighQuality, &hq, 2560),
     ] {
         plan.confirm_embedding(&graph, target, queue.embedding_space())
             .unwrap();
@@ -140,8 +140,8 @@ fn gpu_hq_requires_exact_qwen_registration_and_space() {
     let tmp = tempfile::tempdir().unwrap();
     let graph = KnowledgeGraph::new(tmp.path()).unwrap();
     let (mut catalog, mut config) = fixture();
-    let id = "Qwen3-Embedding-8B-GGUF";
-    let checkpoint = "Qwen/Qwen3-Embedding-8B-GGUF:Qwen3-Embedding-8B-Q8_0.gguf";
+    let id = "Qwen3-Embedding-4B-GGUF";
+    let checkpoint = "Qwen/Qwen3-Embedding-4B-GGUF:Qwen3-Embedding-4B-Q8_0.gguf";
     config.models.high_quality_embedding_models.push(id.into());
     let mut row = catalog.models[3].clone();
     row.id = id.into();
@@ -160,10 +160,15 @@ fn gpu_hq_requires_exact_qwen_registration_and_space() {
     plan.confirm_embedding(
         &graph,
         EmbeddingTarget::HighQuality,
-        Some(&EmbeddingSpace::hq_qwen()),
+        Some(&crate::ai::embeddings::QwenProfile::DEFAULT.space()),
     )
     .unwrap();
-    let wrong = EmbeddingSpace::fixture(id, 4096);
+    assert_eq!(model.load_opts.ctx_size, Some(16384));
+    let mut capped = model.clone();
+    capped.load_opts.ctx_size = None;
+    capped.max_context_window = Some(8192);
+    assert!(capped.registered_space().is_none());
+    let wrong = EmbeddingSpace::fixture(id, 2560);
     assert_eq!(
         plan.confirm_embedding(&graph, EmbeddingTarget::HighQuality, Some(&wrong)),
         Err(Skip::Incompatible)
@@ -189,6 +194,51 @@ fn gpu_hq_requires_exact_qwen_registration_and_space() {
                 .is_err()
         );
     }
+}
+
+#[test]
+fn explicit_8b_retains_its_space_across_a_default_width_open() -> anyhow::Result<()> {
+    use crate::{ChunkType, ObjectBuilder, ai::embeddings::QwenProfile};
+    let tmp = tempfile::tempdir()?;
+    let (mut catalog, mut config) = fixture();
+    let legacy = QwenProfile::LEGACY;
+    catalog.models[3].id = legacy.model.into();
+    catalog.models[3].checkpoint = legacy.checkpoint.into();
+    config.models.high_quality_embedding_models = vec![legacy.model.into()];
+    config.storage.db_path = tmp.path().into();
+    config.storage.high_quality_embedding_dimensions = 4096;
+    let hq = EmbeddingTarget::HighQuality;
+    let space = legacy.space();
+    assert_eq!(space.preprocessing, "qwen3-embedding:literal:32768:v1");
+    {
+        let graph = KnowledgeGraph::with_storage_config(&config.storage)?;
+        let plan = RetrievalPlan::for_startup(&catalog, &config, &graph).unwrap();
+        assert_eq!(plan.hq.as_ref().unwrap().model_id, legacy.model);
+        plan.confirm_embedding(&graph, hq, Some(&space)).unwrap();
+        let object = ObjectBuilder::character("Hardin".into()).add_to_graph(&graph)?;
+        let chunk = graph.add_text_chunk(object, "Vault".into(), ChunkType::Description)?[0];
+        graph.upsert_chunk_embedding(&EmbeddingSpace::standard_gemma(), chunk, &[0.5; 768])?;
+        graph.upsert_chunk_embedding_hq(&space, chunk, &[0.5; 4096])?;
+    }
+    {
+        let graph = KnowledgeGraph::new(tmp.path())?;
+        assert!(
+            graph
+                .check_embedding_space(hq, &QwenProfile::DEFAULT.space())
+                .is_err()
+        );
+        assert!(graph.check_embedding_space(hq, &space).is_err());
+        graph
+            .check_embedding_space(EmbeddingTarget::Standard, &EmbeddingSpace::standard_gemma())?;
+    }
+    let graph = KnowledgeGraph::with_storage_config(&config.storage)?;
+    assert_eq!(
+        graph
+            .search_chunks_semantic_hq(&space, &[0.5; 4096], 1)?
+            .len(),
+        1
+    );
+    Ok(())
 }
 
 #[test]
@@ -666,7 +716,7 @@ fn keep_bound_cpu_ahead_of_unverified_npu_and_newer_model_without_reindex() {
     let standard = EmbeddingTarget::Standard;
     let hq = EmbeddingTarget::HighQuality;
     let original = EmbeddingSpace::fixture("standard", 768);
-    let extra = EmbeddingSpace::fixture("hq", 4096);
+    let extra = EmbeddingSpace::fixture("hq", 2560);
     let empty = RetrievalPlan::for_startup(&catalog, &config, &graph).unwrap();
     assert_eq!(empty.standard.unwrap().model_id, "new");
     let object = ObjectBuilder::character("Hardin".into())
@@ -679,7 +729,7 @@ fn keep_bound_cpu_ahead_of_unverified_npu_and_newer_model_without_reindex() {
         .upsert_chunk_embedding(&original, chunk, &[0.5; 768])
         .unwrap();
     graph
-        .upsert_chunk_embedding_hq(&extra, chunk, &[0.5; 4096])
+        .upsert_chunk_embedding_hq(&extra, chunk, &[0.5; 2560])
         .unwrap();
     for mode in [Performance, PowerSaver, Performance] {
         config.chat.routing_preference = Some(mode);

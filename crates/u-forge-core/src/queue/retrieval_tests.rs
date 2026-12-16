@@ -1499,8 +1499,8 @@ async fn gpu_hq_qwen_backfill_query_and_live_revalidation() {
             selector::retrieval::RetrievalPlan,
         },
     };
-    const ID: &str = EmbeddingSpace::HQ_MODEL;
-    const CHECKPOINT: &str = EmbeddingSpace::HQ_CHECKPOINT;
+    const ID: &str = "Qwen3-Embedding-4B-GGUF";
+    const CHECKPOINT: &str = "Qwen/Qwen3-Embedding-4B-GGUF:Qwen3-Embedding-4B-Q8_0.gguf";
     let _guard = SHARED_OWNER_TEST.lock().await;
     let service = Service::new().await;
     service.bare_registration(ID, "user", "llamacpp", CHECKPOINT);
@@ -1568,18 +1568,18 @@ async fn gpu_hq_qwen_backfill_query_and_live_revalidation() {
         let load = service.next("POST /v1/load").await;
         assert_eq!(load.body["model_name"], ID);
         assert_eq!(load.body["llamacpp_backend"], "vulkan");
-        assert_eq!(load.body["ctx_size"], 32768);
+        assert_eq!(load.body["ctx_size"], 16384);
         load.selected_load(&service, ID, ID, "llamacpp", CHECKPOINT)
             .await;
         let post = service.next("POST /v1/embeddings").await;
         assert_eq!(post.body["model"], ID);
         post.vector_values(reported, vec![1.; width]).await;
     };
-    for (reported, width) in [("decoy", 4096), (ID, 768)] {
+    for (reported, width) in [("decoy", 2560), (ID, 768), (ID, 2048), (ID, 4096)] {
         let (invalid, ()) = tokio::join!(build(), respond(reported, width));
         assert!(invalid.is_none());
     }
-    let (queue, ()) = tokio::join!(build(), respond(ID, 4096));
+    let (queue, ()) = tokio::join!(build(), respond(ID, 2560));
     let queue = queue.unwrap();
     plan.confirm_embedding(&graph, target, queue.embedding_space())
         .unwrap();
@@ -1593,7 +1593,7 @@ async fn gpu_hq_qwen_backfill_query_and_live_revalidation() {
     graph
         .upsert_chunk_embedding(&EmbeddingSpace::standard_gemma(), chunk, &[1.; 768])
         .unwrap();
-    let (sweep, ()) = tokio::join!(embed_all_chunks(&graph, &queue, target), respond(ID, 4096));
+    let (sweep, ()) = tokio::join!(embed_all_chunks(&graph, &queue, target), respond(ID, 2560));
     assert_eq!(sweep.unwrap().stored, 1);
     assert_eq!(
         embed_all_chunks(&graph, &queue, target)
@@ -1618,12 +1618,12 @@ async fn gpu_hq_qwen_backfill_query_and_live_revalidation() {
     assert!(matches!(search().await, Err(InferenceError::FabricBusy)));
     assert!(futures::poll!(Box::pin(service.0.accept())).is_pending());
     drop(held);
-    let (query, ()) = tokio::join!(search(), respond(ID, 4096));
+    let (query, ()) = tokio::join!(search(), respond(ID, 2560));
     let hits = graph
         .search_chunks_semantic_hq(queue.embedding_space().unwrap(), &query.unwrap(), 1)
         .unwrap();
     assert_eq!(hits[0].2, "Seldon Vault");
-    let (wrong, ()) = tokio::join!(queue.embed("where?"), respond("decoy", 4096));
+    let (wrong, ()) = tokio::join!(queue.embed("where?"), respond("decoy", 2560));
     assert!(wrong.is_err());
     service.bare_registration(ID, "user", "llamacpp", "replaced");
     let job = queue.submit_embed("never sent");
