@@ -133,6 +133,18 @@ name. Two items with the same type and name can become one. Schemas, edge
 weights and edge metadata are not included. For recovery, use the
 [graph checkpoint procedure](BUILD.md#offline-graph-checkpoint-and-recovery-drill).
 
+### Read and copy Assistant replies
+
+Replies appear as plain text while the model is writing. Completed sections
+show Markdown headings, lists, tables and code, even when you reopen a chat
+offline. Scroll sideways over a wide table to see the remaining columns.
+Links are inactive, images use a local placeholder and HTML stays literal.
+
+Select text and use **Copy** to copy what you see. With nothing selected in
+that reply, its **Copy** button or right-click menu copies the original
+Markdown, including code indentation. If you select text during generation,
+the section stays plain until you clear the selection.
+
 ### Choose a chat model
 
 1. Open **File → Backend Settings…** and choose **Performance** or **Power
