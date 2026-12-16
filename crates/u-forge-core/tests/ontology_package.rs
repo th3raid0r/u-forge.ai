@@ -193,6 +193,22 @@ fn store_is_append_only_and_fails_closed() -> Result<()> {
 }
 
 #[test]
+fn both_legacy_readers_reject_duplicate_properties() -> Result<()> {
+    let loose = tempfile::tempdir()?;
+    fs::write(
+        loose.path().join("town.json"),
+        r#"{"name":"add_town","properties":{"population":{"type":"number","required":true}},"properties":{}}"#,
+    )?;
+    for error in [
+        SchemaIngestion::load_schemas_from_directory(loose.path(), "loom", "1").unwrap_err(),
+        Candidate::legacy("loom", loose.path()).unwrap_err(),
+    ] {
+        assert!(format!("{error:#}").contains("duplicate field `properties`"));
+    }
+    Ok(())
+}
+
+#[test]
 fn reject_ambiguous_sources_and_rule_destinations() -> Result<()> {
     let loose = tempfile::tempdir()?;
     for name in ["thread", "add_thread"] {

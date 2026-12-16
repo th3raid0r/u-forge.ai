@@ -97,16 +97,28 @@ impl SchemaIngestion {
         let content = fs::read_to_string(&file_path)
             .with_context(|| format!("Failed to read file: {:?}", file_path.as_ref()))?;
 
+        Self::parse_json_schema(&content)
+            .with_context(|| format!("Failed to parse JSON in file: {:?}", file_path.as_ref()))
+    }
+
+    fn parse_json_schema(content: &str) -> Result<JsonSchemaFile> {
         // Serde also accepts positional arrays for structs. Require named fields.
         if !content.trim_start().starts_with('{') {
             bail!("Schema file root must be a JSON object");
         }
-        let schema: JsonSchemaFile = serde_json::from_str(&content)
-            .with_context(|| format!("Failed to parse JSON in file: {:?}", file_path.as_ref()))?;
+        let schema: JsonSchemaFile = serde_json::from_str(content)?;
         if schema.name.is_empty() {
             bail!("Field 'name' must be a non-empty string");
         }
         Ok(schema)
+    }
+
+    pub(super) fn legacy_source(content: &str) -> Result<(String, Value)> {
+        // Check duplicate root fields before Value collapses them. Keep the
+        // authored JSON, not a reconstruction with inferred defaults.
+        let schema = Self::parse_json_schema(content)?;
+        let label = Self::extract_object_type_name(&schema.name);
+        Ok((label, serde_json::from_str(content)?))
     }
 
     /// Compile an editable source declaration without losing the original JSON.

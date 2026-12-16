@@ -142,8 +142,7 @@ impl Candidate {
         };
         for path in SchemaIngestion::list_schema_files(directory)? {
             let mut read = || -> Result<_> {
-                let source = serde_json::from_slice(&fs::read(&path)?)?;
-                let label = SchemaIngestion::source_object(&source)?.name;
+                let (label, source) = SchemaIngestion::legacy_source(&fs::read_to_string(&path)?)?;
                 ensure!(
                     candidate
                         .definitions
