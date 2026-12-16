@@ -1,9 +1,11 @@
 //! Development-only, scratch graph authoring. Hosts choose the scratch
 //! directory once. No operation accepts a path or exposes a graph handle.
 
+mod creation;
 mod discovery;
 mod facts;
 mod session;
+pub use creation::*;
 pub use discovery::*;
 pub use facts::*;
 pub use session::*;
@@ -92,7 +94,7 @@ impl Workspace {
     /// Require exclusive creation, even for an existing empty directory. Publish
     /// the scratch marker last: a partial setup cannot be reopened as a world.
     pub fn initialize(root: &Path, source: Initialize) -> Result<Self> {
-        let mut releases = match source {
+        let releases = match source {
             Initialize::Legacy {
                 directory,
                 ontology,
@@ -106,6 +108,10 @@ impl Workspace {
                 chain
             }
         };
+        Self::install(root, releases)
+    }
+
+    fn install(root: &Path, mut releases: Vec<Release>) -> Result<Self> {
         let release = releases.pop().context("Empty package chain")?;
         fs::create_dir(root).with_context(|| {
             format!(
