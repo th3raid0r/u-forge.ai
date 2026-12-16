@@ -1,203 +1,329 @@
 use anyhow::Result;
-use rusqlite::{Connection, params};
 use serde_json::json;
+use std::fs;
+use tempfile::TempDir;
 use u_forge_core::{
-    Edge, EdgeEdit, EdgeKey, EdgeType, EditError, KnowledgeGraph, ObjectMetadata,
-    queue::CancellationToken,
+    Edge, EdgeAnchor, EdgeEdit, EdgeKey, EdgeType, EditError, GraphChange, GraphMutation,
+    KnowledgeGraph, ObjectId, ObjectMetadata, SchemaDefinition, SchemaIngestion,
+    ingest::export_json_data, queue::CancellationToken,
 };
 
-#[test]
-fn objective_metadata_cannot_distinguish_parallel_graph_edits() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let graph = KnowledgeGraph::new(dir.path())?;
-    // No schema is loaded: isolate identity from the separate problem of
-    // declaring and validating anchors in a governed world.
-    let mut actor = ObjectMetadata::new("actor".into(), "Siv".into());
-    actor.properties["objectives"] = json!([
-        {"key": "toll-exemption", "aim": "Exempt bread boats"},
-        {"key": "winter-supply", "aim": "Secure winter supplies"}
+fn definition() -> Result<SchemaDefinition> {
+    let dir = TempDir::new()?;
+    let actor = json!({
+        "name":"add_actor",
+        "properties":{
+            "objectives":{"type":"array","items":{"type":"object","properties":{
+                "id":{"type":"string","required":true}, "aim":{"type":"string"},
+                "progress":{"type":"string"}, "retired":{"type":"boolean"}
+            }}}
+        },
+        "anchors":{"objectives":{"key":"id","retired":"retired"}},
+        "anchoredEdges":[
+            {"edgeType":"targets","sourceCollection":"objectives","targetType":"place"},
+            {"edgeType":"depends_on","sourceCollection":"objectives","targetType":"actor","targetCollection":"objectives"}
+        ]
+    });
+    let event = json!({
+        "name":"add_event",
+        "properties":{"result":{"type":"string","relationship":{"edgeType":"completes","targetType":"actor"}}},
+        "anchoredEdges":[{"edgeType":"completes","targetType":"actor","targetCollection":"objectives"}]
+    });
+    let place = json!({"name":"add_place", "properties":{}});
+    for (name, value) in [("actor", actor), ("event", event), ("place", place)] {
+        fs::write(
+            dir.path().join(format!("{name}.schema.json")),
+            value.to_string(),
+        )?;
+    }
+    SchemaIngestion::load_schemas_from_directory(dir.path(), "imported_schemas", "1")
+}
+
+fn actor(name: &str) -> ObjectMetadata {
+    let mut node = ObjectMetadata::new("actor".into(), name.into());
+    node.properties["objectives"] = json!([
+        {"id":"toll-exemption", "aim":"Exempt bread boats", "progress":"1/2"},
+        {"id":"winter-supply", "aim":"Provision the winter crews"}
     ]);
-    let actor_id = graph.add_object(actor)?;
-    let event = graph.add_object(ObjectMetadata::new(
+    node
+}
+
+fn objective(key: &str) -> EdgeAnchor {
+    EdgeAnchor::new("objectives", key)
+}
+
+fn edge(from: ObjectId, label: &str, to: ObjectId) -> Edge {
+    Edge::new(from, to, EdgeType::new(label))
+}
+
+fn world() -> Result<(TempDir, KnowledgeGraph, ObjectId, ObjectId, ObjectId)> {
+    let dir = TempDir::new()?;
+    let graph = KnowledgeGraph::new(dir.path())?;
+    graph.get_schema_manager().save_schema(&definition()?)?;
+    let siv = graph.add_object(actor("Siv"))?;
+    let gate = graph.add_object(ObjectMetadata::new("place".into(), "Eel Gate".into()))?;
+    let seal = graph.add_object(ObjectMetadata::new(
         "event".into(),
         "The second seal".into(),
     ))?;
-    let completes = |key: &str| {
-        Edge::new(event, actor_id, EdgeType::new("completes"))
-            .with_metadata("objective".into(), key.into())
-    };
-    let first = completes("toll-exemption");
-    let second = completes("winter-supply");
+    Ok((dir, graph, siv, gate, seal))
+}
 
-    let key = EdgeKey::from(&first);
+#[test]
+fn same_event_distinct_objectives_in_both_directions_after_reopen() -> Result<()> {
+    let (dir, graph, siv, gate, seal) = world()?;
+    let orra = graph.add_object(actor("Orra"))?;
     let token = CancellationToken::new();
-    let mut edit = graph.begin_patch(event)?;
+    let toll = objective("toll-exemption");
+    let winter = objective("winter-supply");
+    let plain = edge(seal, "completes", siv);
+    let first = plain.clone().with_to_anchor(toll.clone());
+    let second = plain.clone().with_to_anchor(winter.clone());
+    let target = edge(siv, "targets", gate).with_from_anchor(toll.clone());
+    let other = edge(orra, "targets", gate).with_from_anchor(toll.clone());
+    let mut edit = graph.begin_patch(seal)?;
     edit.edges
-        .extend([EdgeEdit::Put(first), EdgeEdit::Put(second.clone())]);
-
-    // The desired assertion is a successful commit with two edges. Today the
-    // edit is rejected before either edge can be written.
-    assert!(matches!(
-        graph.commit_edit(&edit, &token),
-        Err(EditError::InvalidOperation(conflict)) if conflict == key
-    ));
-    assert!(graph.get_relationships(event)?.is_empty());
-
-    // Separate edits do not help: the second is an update to the first key.
-    edit.edges.pop();
-    let mut edit = graph.commit_edit(&edit, &token)?.committed.patch();
-    edit.edges.push(EdgeEdit::Put(second.clone()));
+        .extend([first.clone(), second.clone(), plain.clone()].map(EdgeEdit::Put));
+    let mut changes = graph.subscribe_changes();
+    let receipt = graph.commit_edit(&edit, &token)?;
+    assert_eq!(receipt.committed.edges().len(), 3);
+    for e in [&first, &second, &plain] {
+        assert_eq!(changes.try_recv()?, GraphChange::EdgeUpserted(e.clone()));
+    }
+    for e in [&target, &other] {
+        graph.apply_mutation(GraphMutation::UpsertEdge(e.clone()))?;
+    }
+    let mut edit = graph.begin_patch(siv)?;
+    edit.node.name = "Siv of Eel Gate".into();
+    let items = edit.node.properties["objectives"].as_array_mut().unwrap();
+    assert_eq!(items[0]["progress"], "1/2");
+    items[0]["aim"] = json!("End the toll");
+    items.reverse();
     graph.commit_edit(&edit, &token)?;
     drop(graph);
 
     let graph = KnowledgeGraph::new(dir.path())?;
-    assert_eq!(graph.get_relationships(event)?, vec![second.clone()]);
-    assert_eq!(graph.get_relationships(actor_id)?, vec![second]);
+    let owner = graph.get_object(siv)?.unwrap();
+    assert_eq!(
+        graph.ontology().anchor_item(&owner, &toll)?["aim"],
+        "End the toll"
+    );
+    assert_eq!(
+        graph.ontology().anchor_item(&owner, &toll)?["progress"],
+        "1/2"
+    );
+    assert_eq!(graph.get_all_objects()?.len(), 4);
+    assert_eq!(graph.query_subgraph(seal, 3)?.edges.len(), 5);
+    assert_eq!(graph.canvas_rows()?.edges, std::slice::from_ref(&plain));
+    let completions = graph.get_relationships(seal)?;
+    assert_eq!(completions.len(), 3);
+    assert!(
+        completions.contains(&first)
+            && completions.contains(&second)
+            && completions.contains(&plain)
+    );
+    let targets = graph.get_relationships(gate)?;
+    assert_eq!(targets.len(), 2);
+    assert!(targets.contains(&target) && targets.contains(&other));
+    let links = graph.get_anchor_relationships(siv, &toll)?;
+    assert_eq!(links.len(), 2);
+    assert!(links.contains(&first) && links.contains(&target));
+    assert_eq!(graph.get_anchor_relationships(orra, &toll)?, [other]);
+    assert_eq!(
+        graph.get_anchor_relationships(siv, &winter)?,
+        std::slice::from_ref(&second)
+    );
+    graph.refresh_search(&token)?;
+    let text = &graph.get_text_chunks(seal)?[0].content;
+    for key in ["toll-exemption", "winter-supply"] {
+        assert!(text.contains(&format!("/to/objectives/{key}")), "{text}");
+    }
+    let export = dir.path().join("out.jsonl");
+    fs::write(&export, "previous export")?;
+    assert!(
+        export_json_data(&graph, &export)
+            .unwrap_err()
+            .to_string()
+            .contains("anchors")
+    );
+    assert_eq!(fs::read_to_string(export)?, "previous export");
+
+    let mut update = graph.begin_patch(seal)?;
+    let mut stale = update.clone();
+    let changed = first.clone().with_weight(0.5);
+    update.edges.push(EdgeEdit::Put(changed.clone()));
+    graph.commit_edit(&update, &token)?;
+    stale.edges.push(EdgeEdit::Remove(EdgeKey::from(&first)));
+    assert!(matches!(
+        graph.commit_edit(&stale, &token),
+        Err(EditError::EdgeChanged(_))
+    ));
+    graph.delete_edge(seal, siv, "completes")?;
+    assert_eq!(graph.get_relationships(seal)?.len(), 2);
+    let mut remove = graph.begin_patch(siv)?;
+    let key = EdgeKey::from(&changed);
+    remove.edges.push(EdgeEdit::Remove(key.clone()));
+    let receipt = graph.commit_edit(&remove, &token)?;
+    assert_eq!(receipt.changes, [GraphChange::AnchoredEdgeDeleted(key)]);
+    drop(graph);
+    let graph = KnowledgeGraph::new(dir.path())?;
+    assert_eq!(graph.get_relationships(seal)?, [second]);
+    assert_eq!(graph.get_anchor_relationships(siv, &toll)?, [target]);
+    graph.delete_object(siv)?;
+    assert!(graph.get_relationships(seal)?.is_empty());
+    assert_eq!(graph.get_relationships(gate)?.len(), 1);
     Ok(())
 }
 
-// A disposable SQLite model of the proposed key, NOT the world catalog or a
-// migration. Only one collection (objectives) is needed for the experiment.
-type Endpoint<'a> = (i64, &'a str); // owner, objective key (empty for the owner itself)
-type ProbeEdge = (i64, String, i64, String, String);
-
-fn insert_probe_edge(
-    db: &Connection,
-    from: Endpoint<'_>,
-    to: Endpoint<'_>,
-    label: &str,
-) -> Result<usize> {
-    Ok(db.execute(
-        "INSERT INTO edge
-         SELECT ?1, ?2, ?3, ?4, ?5
-         WHERE EXISTS (SELECT 1 FROM owner WHERE id = ?1 AND (?2 = '' OR
-             1 = (SELECT count(*) FROM json_each(objectives) WHERE value->>'key' = ?2)))
-           AND EXISTS (SELECT 1 FROM owner WHERE id = ?3 AND (?4 = '' OR
-             1 = (SELECT count(*) FROM json_each(objectives) WHERE value->>'key' = ?4)))",
-        params![from.0, from.1, to.0, to.1, label],
-    )?)
-}
-
-fn probe_incident(db: &Connection, endpoint: Endpoint<'_>) -> Result<Vec<ProbeEdge>> {
-    let mut stmt = db.prepare(
-        "SELECT src, src_key, dst, dst_key, label FROM edge
-         WHERE (src, src_key) = (?1, ?2) OR (dst, dst_key) = (?1, ?2)
-         ORDER BY src, src_key, dst, dst_key, label",
-    )?;
-    let rows = stmt.query_map(params![endpoint.0, endpoint.1], |row| {
-        Ok((
-            row.get(0)?,
-            row.get(1)?,
-            row.get(2)?,
-            row.get(3)?,
-            row.get(4)?,
-        ))
-    })?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
-}
-
-fn probe_aim(db: &Connection, (owner, key): Endpoint<'_>) -> Result<String> {
-    Ok(db.query_row(
-        "SELECT value->>'aim' FROM owner, json_each(objectives)
-         WHERE owner.id = ?1 AND value->>'key' = ?2",
-        params![owner, key],
-        |row| row.get(0),
-    )?)
+#[test]
+fn reject_ambiguous_or_undeclared_anchors_without_partial_changes() -> Result<()> {
+    let (_dir, graph, siv, gate, seal) = world()?;
+    let token = CancellationToken::new();
+    let mut changes = graph.subscribe_changes();
+    for items in [
+        json!([{}]),
+        json!([{"id":" "}]),
+        json!([{"id":"x"},{"id":"x","retired":true}]),
+    ] {
+        let mut edit = graph.begin_patch(siv)?;
+        edit.node.properties["objectives"] = items;
+        assert!(matches!(
+            graph.commit_edit(&edit, &token),
+            Err(EditError::InvalidNode(_))
+        ));
+    }
+    let valid = edge(seal, "completes", siv).with_to_anchor(objective("toll-exemption"));
+    for invalid in [
+        edge(seal, "completes", siv).with_to_anchor(objective("missing")),
+        edge(seal, "completes", siv).with_to_anchor(EdgeAnchor::new("other", "toll-exemption")),
+        edge(seal, "completes", siv).with_to_anchor(EdgeAnchor::new("", "")),
+        edge(siv, "completes", seal).with_from_anchor(objective("toll-exemption")),
+        edge(siv, "targets", seal).with_from_anchor(objective("toll-exemption")),
+    ] {
+        let mut edit = graph.begin_patch(seal)?;
+        edit.node.name = "Not committed".into();
+        edit.edges
+            .extend([EdgeEdit::Put(valid.clone()), EdgeEdit::Put(invalid)]);
+        assert!(matches!(
+            graph.commit_edit(&edit, &token),
+            Err(EditError::InvalidEdge { .. })
+        ));
+    }
+    assert!(graph.connect_objects_str(siv, gate, "targets").is_err());
+    assert!(
+        graph
+            .get_anchor_relationships(siv, &objective("missing"))
+            .is_err()
+    );
+    assert!(graph.get_all_edges()?.is_empty());
+    assert_eq!(graph.get_object(seal)?.unwrap().name, "The second seal");
+    assert!(changes.try_recv().is_err());
+    graph.clear_schemas()?;
+    assert!(
+        graph
+            .apply_mutation(GraphMutation::UpsertEdge(valid))
+            .is_err()
+    );
+    Ok(())
 }
 
 #[test]
-fn owner_local_key_probe_survives_reorder_rename_and_reopen() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("key-probe.sqlite");
-    let db = Connection::open(&path)?;
-    db.execute_batch(
-        r#"
-        PRAGMA foreign_keys = ON;
-        CREATE TABLE owner (id INTEGER PRIMARY KEY, name TEXT NOT NULL, objectives TEXT NOT NULL);
-        CREATE TABLE edge (
-            src INTEGER NOT NULL REFERENCES owner(id), src_key TEXT NOT NULL,
-            dst INTEGER NOT NULL REFERENCES owner(id), dst_key TEXT NOT NULL,
-            label TEXT NOT NULL, PRIMARY KEY (src, src_key, dst, dst_key, label)
-        );
-        INSERT INTO owner VALUES
-            (1, 'The second seal', '[]'),
-            (2, 'Siv', '[{"key":"toll-exemption","aim":"Exempt bread boats"},{"key":"winter-supply","aim":"Secure winter supplies"}]'),
-            (3, 'Orra', '[{"key":"toll-exemption","aim":"Exempt bread boats"}]'),
-            (4, 'Eel Gate', '[]'),
-            (5, 'Invalid actor', '[{"key":"duplicate"},{"key":"duplicate"}]');
-        "#,
-    )?;
-    let (seal, siv, orra, gate) = (
-        (1, ""),
-        (2, "toll-exemption"),
-        (3, "toll-exemption"),
-        (4, ""),
-    );
-    let (winter, siv_node) = ((2, "winter-supply"), (2, ""));
-    for (from, to, label) in [
-        (seal, siv, "completes"),
-        (seal, winter, "completes"),
-        (seal, siv_node, "completes"),
-        (siv, gate, "targets"),
-        (orra, gate, "targets"),
-    ] {
-        assert_eq!(insert_probe_edge(&db, from, to, label)?, 1);
+fn retirement_and_unlink_across_connections() -> Result<()> {
+    let (dir, graph, siv, gate, seal) = world()?;
+    let peer = KnowledgeGraph::new(dir.path())?;
+    let token = CancellationToken::new();
+    let toll = objective("toll-exemption");
+    let winter = objective("winter-supply");
+    let mut remove = graph.begin_patch(siv)?;
+    remove.node.properties["objectives"]
+        .as_array_mut()
+        .unwrap()
+        .remove(0);
+    let first = edge(seal, "completes", siv).with_to_anchor(toll.clone());
+    let both = edge(siv, "depends_on", siv)
+        .with_from_anchor(toll.clone())
+        .with_to_anchor(winter.clone());
+    for e in [&first, &both] {
+        peer.apply_mutation(GraphMutation::UpsertEdge(e.clone()))?;
     }
+    assert!(matches!(
+        graph.commit_edit(&remove, &token),
+        Err(EditError::InvalidEdge { .. })
+    ));
+    // Check a peer's new link as well as those present when the draft opened.
+    let mut late = peer.begin_patch(gate)?;
+    late.edges.push(EdgeEdit::Put(
+        edge(siv, "targets", gate).with_from_anchor(toll.clone()),
+    ));
+    let mut retire = graph.begin_patch(siv)?;
+    retire.node.properties["objectives"][0]["retired"] = json!(true);
+    graph.commit_edit(&retire, &token)?;
+    assert!(matches!(
+        peer.commit_edit(&late, &token),
+        Err(EditError::InvalidEdge { .. })
+    ));
+    drop(graph);
+    let graph = KnowledgeGraph::new(dir.path())?;
+    let links = graph.get_anchor_relationships(siv, &toll)?;
+    assert_eq!(links.len(), 2);
+    assert!(links.contains(&first) && links.contains(&both));
     assert_eq!(
-        insert_probe_edge(&db, seal, (2, "missing"), "completes")?,
-        0
+        graph.get_anchor_relationships(siv, &winter)?,
+        std::slice::from_ref(&both)
     );
-    assert_eq!(
-        insert_probe_edge(&db, (5, "duplicate"), gate, "targets")?,
-        0
-    );
-    assert_eq!(probe_aim(&db, siv)?, probe_aim(&db, orra)?);
-    db.execute_batch(
-        r#"UPDATE owner SET name = 'Siv of Eel Gate', objectives =
-        '[{"key":"winter-supply","aim":"Secure winter supplies"},{"key":"toll-exemption","aim":"End the toll"}]'
-        WHERE id = 2;"#,
-    )?;
-    drop(db);
+    let mut unlink = graph.begin_patch(siv)?;
+    unlink.node.properties = remove.node.properties;
+    unlink.edges.push(EdgeEdit::Remove(EdgeKey::from(&first)));
+    assert!(graph.commit_edit(&unlink, &token).is_err());
+    assert_eq!(graph.get_relationships(seal)?, [first]);
+    unlink.edges.push(EdgeEdit::Remove(EdgeKey::from(&both)));
+    graph.commit_edit(&unlink, &token)?;
+    assert!(graph.get_all_edges()?.is_empty());
+    assert!(graph.get_anchor_relationships(siv, &toll).is_err());
+    Ok(())
+}
 
-    let db = Connection::open(&path)?;
-    assert_eq!(probe_aim(&db, siv)?, "End the toll");
-    assert_eq!(probe_aim(&db, orra)?, "Exempt bread boats");
-    let edge = |(src, src_key): Endpoint<'_>, (dst, dst_key): Endpoint<'_>, label: &str| {
-        (
-            src,
-            src_key.to_owned(),
-            dst,
-            dst_key.to_owned(),
-            label.to_owned(),
-        )
-    };
-    let completion = edge(seal, siv, "completes");
-    let owner_edge = edge(seal, siv_node, "completes");
-    let winter_edge = edge(seal, winter, "completes");
-    let siv_target = edge(siv, gate, "targets");
-    let orra_target = edge(orra, gate, "targets");
-    assert_eq!(
-        probe_incident(&db, seal)?,
-        [owner_edge.clone(), completion.clone(), winter_edge.clone()]
-    );
-    assert_eq!(probe_incident(&db, siv)?, [completion, siv_target.clone()]);
-    assert_eq!(
-        probe_incident(&db, orra)?,
-        std::slice::from_ref(&orra_target)
-    );
-    assert_eq!(probe_incident(&db, gate)?, [siv_target, orra_target]);
-    assert_eq!(
-        probe_incident(&db, winter)?,
-        std::slice::from_ref(&winter_edge)
-    );
-
-    assert_eq!(
-        db.execute(
-            "DELETE FROM edge WHERE (src, src_key, dst, dst_key, label) = (?1, ?2, ?3, ?4, ?5)",
-            params![seal.0, seal.1, siv.0, siv.1, "completes"],
-        )?,
-        1
-    );
-    assert_eq!(probe_incident(&db, seal)?, [owner_edge, winter_edge]);
+#[test]
+fn schema_changes_cannot_reinterpret_or_strand_links() -> Result<()> {
+    let (dir, graph, siv, gate, _) = world()?;
+    let token = CancellationToken::new();
+    let peer = KnowledgeGraph::new(dir.path())?;
+    let mut stale = peer.begin_patch(siv)?;
+    let link = edge(siv, "targets", gate).with_from_anchor(objective("toll-exemption"));
+    stale.edges.push(EdgeEdit::Put(link.clone()));
+    graph.apply_mutation(GraphMutation::UpsertEdge(link))?;
+    let manager = graph.get_schema_manager();
+    let mut invalid = definition()?;
+    invalid
+        .object_types
+        .get_mut("actor")
+        .unwrap()
+        .anchors
+        .get_mut("objectives")
+        .unwrap()
+        .key = "aim".into();
+    assert!(manager.save_schema(&invalid).is_err());
+    let mut changed = definition()?;
+    changed
+        .object_types
+        .get_mut("actor")
+        .unwrap()
+        .anchors
+        .get_mut("objectives")
+        .unwrap()
+        .retired = None;
+    let preview = graph.preview_imported_schemas(changed.clone())?;
+    assert!(!preview.conflicts().is_empty());
+    assert!(graph.activate_schemas(&preview, &token).is_err());
+    assert!(manager.save_schema(&changed).is_err());
+    assert!(manager.delete_schema("imported_schemas").is_err());
+    assert!(graph.clear_schemas().is_err());
+    let compatible = graph.preview_imported_schemas(definition()?)?;
+    graph.activate_schemas(&compatible, &token)?;
+    assert!(matches!(
+        peer.commit_edit(&stale, &token),
+        Err(EditError::OntologyChanged)
+    ));
+    assert_eq!(graph.get_all_edges()?.len(), 1);
     Ok(())
 }

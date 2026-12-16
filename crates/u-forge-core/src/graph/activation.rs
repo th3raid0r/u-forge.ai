@@ -38,6 +38,71 @@ impl Facts {
     }
 }
 
+impl Storage {
+    /// Low-level schema registration historically allows unrelated legacy
+    /// violations. It must not strand an embedded identity or introduce
+    /// ambiguous keys, even when a second connection is editing this world.
+    pub(crate) fn publish_schema(
+        &self,
+        before: &EffectiveOntology,
+        after: &EffectiveOntology,
+        name: &str,
+    ) -> Result<()> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        check_ontology(&tx, before)?;
+        if before
+            .definitions()
+            .chain(after.definitions())
+            .any(|s| s.object_types.values().any(|o| !o.anchors.is_empty()))
+        {
+            let facts = Facts::read(&tx)?;
+            for node in facts.nodes.values() {
+                if let Some(selected) = after.object(&node.object_type, node.schema_name.as_deref())
+                    && !selected.definition.anchors.is_empty()
+                {
+                    let properties = node
+                        .properties
+                        .as_object()
+                        .ok_or_else(|| anyhow::anyhow!("Invalid owner properties"))?;
+                    let result = selected.normalize(
+                        properties,
+                        crate::schema::validation::NormalizationPolicy::STRICT,
+                    );
+                    ensure!(
+                        result.errors.is_empty(),
+                        "Invalid anchor owner {}: {:?}",
+                        node.id,
+                        result.errors
+                    );
+                }
+            }
+            for edge in facts.edges.values().filter(|edge| edge.is_anchored()) {
+                let source = facts
+                    .nodes
+                    .get(&edge.from)
+                    .ok_or(crate::EditError::MissingEndpoint(edge.from))?;
+                let target = facts
+                    .nodes
+                    .get(&edge.to)
+                    .ok_or(crate::EditError::MissingEndpoint(edge.to))?;
+                after.check_anchor_transition(before, edge, source, target)?;
+                after.check_anchor_endpoints(edge, source, target, true)?;
+            }
+        }
+        if let Some(schema) = after.schema(name) {
+            tx.execute(
+                "INSERT OR REPLACE INTO schemas(name, definition) VALUES (?1, ?2)",
+                params![name, serde_json::to_string(&schema)?],
+            )?;
+        } else {
+            tx.execute("DELETE FROM schemas WHERE name = ?1", [name])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}
+
 /// A one-step return route, not a backup. Re-preview against current lore.
 pub struct PreviousSchemas {
     before: Arc<EffectiveOntology>,
@@ -246,6 +311,7 @@ impl KnowledgeGraph {
         let mut conflicts = Vec::new();
         let mut edges = Vec::new();
         self.check_activation(
+            &before,
             &after,
             &facts,
             |_, message| conflicts.push(message),
@@ -275,6 +341,7 @@ impl KnowledgeGraph {
 
     fn check_activation(
         &self,
+        before: &EffectiveOntology,
         after: &EffectiveOntology,
         facts: &Facts,
         mut on_node: impl FnMut(&ObjectMetadata, String),
@@ -320,7 +387,8 @@ impl KnowledgeGraph {
                 .ok_or(crate::EditError::MissingEndpoint(edge.to))?;
             if let Err(error) = self
                 .schema_manager
-                .validate_edge_strict(after, edge, source, target)
+                .validate_retained_edge(after, edge, source, target)
+                .and_then(|()| after.check_anchor_transition(before, edge, source, target))
                 .and_then(|()| {
                     let peers = groups
                         .get(&(edge.from, edge.edge_type.as_str()))

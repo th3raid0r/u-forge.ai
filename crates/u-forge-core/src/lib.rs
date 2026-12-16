@@ -354,7 +354,8 @@ impl KnowledgeGraph {
         Ok(())
     }
 
-    /// All edges incident to `id` (both outgoing and incoming).
+    /// All directed edges incident to this owner, including its embedded items.
+    /// For an exact selector, use [Self::get_anchor_relationships].
     pub fn get_relationships(&self, id: ObjectId) -> Result<Vec<Edge>> {
         self.storage.get_edges(id)
     }
@@ -378,7 +379,7 @@ impl KnowledgeGraph {
                 } else {
                     self.get_object(e.to).ok().flatten()?.name
                 };
-                Some(format!("{} {} {}", from, e.edge_type.as_str(), to))
+                Some(e.display_line(&from, &to))
             })
             .collect()
     }
@@ -391,7 +392,8 @@ impl KnowledgeGraph {
         self.storage.get_all_edges()
     }
 
-    /// Delete a specific edge by its (from, to, edge_type) triplet.
+    /// Delete only the unanchored edge by its (from, to, edge_type) triplet.
+    /// Use [EdgeEdit::Remove] for an exact key with embedded endpoints.
     ///
     /// This is idempotent — deleting a non-existent edge succeeds silently.
     pub fn delete_edge(&self, from: ObjectId, to: ObjectId, edge_type: &str) -> Result<()> {

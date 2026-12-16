@@ -29,6 +29,7 @@ pub enum GraphChange {
         id: ObjectId,
     },
     EdgeUpserted(Edge),
+    AnchoredEdgeDeleted(crate::EdgeKey),
     EdgeDeleted {
         from: ObjectId,
         to: ObjectId,

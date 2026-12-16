@@ -171,7 +171,20 @@ impl Workspace {
         self.node(Node { id: request.id })?;
         let mut edges = self.graph.get_relationships(request.id)?;
         edges.sort_by(|a, b| {
-            (a.from.0, a.to.0, a.edge_type.as_str()).cmp(&(b.from.0, b.to.0, b.edge_type.as_str()))
+            (
+                a.from.0,
+                a.to.0,
+                &a.edge_type.0,
+                &a.from_anchor,
+                &a.to_anchor,
+            )
+                .cmp(&(
+                    b.from.0,
+                    b.to.0,
+                    &b.edge_type.0,
+                    &b.from_anchor,
+                    &b.to_anchor,
+                ))
         });
         Ok(page(edges.into_iter(), request.offset))
     }

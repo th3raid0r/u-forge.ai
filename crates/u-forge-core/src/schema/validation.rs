@@ -98,6 +98,7 @@ fn normalize(
     let Value::Object(normalized) = instance else {
         unreachable!()
     };
+    schema.check_anchor_keys(&normalized, &mut errors);
     ObjectNormalization {
         normalized,
         errors,

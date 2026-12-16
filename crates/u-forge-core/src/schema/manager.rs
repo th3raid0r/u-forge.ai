@@ -61,7 +61,7 @@ impl SchemaManager {
         }));
         let candidate = current.replacing(name, Some(schema.clone()))?;
         if create {
-            self.storage.save_schema(&schema)?;
+            self.storage.publish_schema(&current, &candidate, name)?;
         }
         *current = Arc::new(candidate);
         Ok(schema)
@@ -71,7 +71,8 @@ impl SchemaManager {
     pub fn save_schema(&self, schema: &SchemaDefinition) -> Result<()> {
         let mut current = self.ontology.write();
         let candidate = current.replacing(&schema.name, Some(Arc::new(schema.clone())))?;
-        self.storage.save_schema(schema)?;
+        self.storage
+            .publish_schema(&current, &candidate, &schema.name)?;
         *current = Arc::new(candidate);
         Ok(())
     }
@@ -165,8 +166,7 @@ impl SchemaManager {
         target_object: &ObjectMetadata,
     ) -> Result<ValidationResult> {
         let ontology = self.validation_ontology().await?;
-        let selected = ontology.edge(edge.edge_type.as_str());
-        self.validate_edge_type(edge, source_object, target_object, selected.as_ref())
+        self.validate_edge_type(&ontology, edge, source_object, target_object, false)
     }
 
     /// Validate an edge against a specific schema
@@ -177,26 +177,39 @@ impl SchemaManager {
         target_object: &ObjectMetadata,
         schema: &SchemaDefinition,
     ) -> Result<ValidationResult> {
-        self.validate_edge_type(
-            edge,
-            source_object,
-            target_object,
-            self.preview(schema)?
-                .edge_bound(edge.edge_type.as_str(), &schema.name)
-                .as_ref(),
-        )
+        let preview = self.preview(schema)?;
+        // A detached preview must honor the requested binding regardless of
+        // the active namespace order.
+        if preview
+            .edge(edge.edge_type.as_str())
+            .is_some_and(|s| s.schema.name != schema.name)
+            || (edge.is_anchored() && preview.definitions().count() > 1)
+        {
+            let detached = EffectiveOntology::try_from(schema.clone())?;
+            return self.validate_edge_type(&detached, edge, source_object, target_object, false);
+        }
+        self.validate_edge_type(&preview, edge, source_object, target_object, false)
     }
 
     fn validate_edge_type(
         &self,
+        ontology: &EffectiveOntology,
         edge: &Edge,
         source_object: &ObjectMetadata,
         target_object: &ObjectMetadata,
-        definition: Option<&Selected<'_, EdgeTypeSchema>>,
+        retained: bool,
     ) -> Result<ValidationResult> {
         let mut result = ValidationResult::valid();
         let edge_type_str = edge.edge_type.as_str();
-        let selected = match definition {
+        let selected = match ontology.edge(edge_type_str) {
+            None if edge.is_anchored() => {
+                result.add_error(ValidationError {
+                    property: "edge_type".into(),
+                    message: format!("Unknown anchored relationship {edge_type_str}"),
+                    error_type: ValidationErrorType::InvalidValue,
+                });
+                return Ok(result);
+            }
             Some(schema) => schema,
             None => {
                 result.add_warning(ValidationWarning {
@@ -208,9 +221,17 @@ impl SchemaManager {
         };
 
         let edge_schema = selected.definition;
-        for (property, message) in
+        let endpoint_errors = if edge.is_anchored() {
+            ontology
+                .check_anchor_endpoints(edge, source_object, target_object, retained)
+                .err()
+                .map(|error| ("anchor", error.to_string()))
+                .into_iter()
+                .collect()
+        } else {
             selected.endpoint_errors(&source_object.object_type, &target_object.object_type)
-        {
+        };
+        for (property, message) in endpoint_errors {
             result.add_error(ValidationError {
                 property: property.into(),
                 message,
@@ -333,7 +354,29 @@ impl SchemaManager {
         source: &ObjectMetadata,
         target: &ObjectMetadata,
     ) -> Result<()> {
-        if ontology.is_empty() {
+        self.check_edge(ontology, edge, source, target, false)
+    }
+
+    /// Existing links can continue to reference retired items.
+    pub(crate) fn validate_retained_edge(
+        &self,
+        ontology: &EffectiveOntology,
+        edge: &Edge,
+        source: &ObjectMetadata,
+        target: &ObjectMetadata,
+    ) -> Result<()> {
+        self.check_edge(ontology, edge, source, target, true)
+    }
+
+    fn check_edge(
+        &self,
+        ontology: &EffectiveOntology,
+        edge: &Edge,
+        source: &ObjectMetadata,
+        target: &ObjectMetadata,
+        retained: bool,
+    ) -> Result<()> {
+        if ontology.is_empty() && !edge.is_anchored() {
             return Ok(());
         }
         let selected = ontology.edge(edge.edge_type.as_str()).ok_or_else(|| {
@@ -342,7 +385,7 @@ impl SchemaManager {
                 edge.edge_type.as_str()
             )
         })?;
-        let validation = self.validate_edge_type(edge, source, target, Some(&selected))?;
+        let validation = self.validate_edge_type(ontology, edge, source, target, retained)?;
         if !validation.valid {
             let messages = validation
                 .errors
@@ -405,7 +448,7 @@ impl SchemaManager {
     pub fn delete_schema(&self, name: &str) -> Result<()> {
         let mut current = self.ontology.write();
         let candidate = current.replacing(name, None)?;
-        self.storage.delete_schema(name)?;
+        self.storage.publish_schema(&current, &candidate, name)?;
         *current = Arc::new(candidate);
         Ok(())
     }

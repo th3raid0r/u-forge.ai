@@ -55,10 +55,15 @@ pub enum JsonEntry {
 ///
 /// Endpoints refer to the exported node IDs, not display names. These IDs
 /// are import-local aliases; this format does not preserve graph identity,
-/// schemas, edge weights or metadata.
+/// schemas, edge weights or metadata. Fail before touching the destination if
+/// an embedded endpoint cannot be represented by this node-only format.
 pub fn export_json_data(graph: &KnowledgeGraph, path: impl AsRef<Path>) -> Result<(usize, usize)> {
     let objects = graph.get_all_objects()?;
     let edges = graph.get_all_edges()?;
+    anyhow::ensure!(
+        !edges.iter().any(Edge::is_anchored),
+        "JSONL cannot preserve embedded edge anchors; use a graph checkpoint instead"
+    );
     let counts = (objects.len(), edges.len());
 
     let nodes = objects.into_iter().map(|object| {

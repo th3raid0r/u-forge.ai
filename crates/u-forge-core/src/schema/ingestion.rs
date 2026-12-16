@@ -19,6 +19,10 @@ struct JsonSchemaFile {
     #[serde(default = "default_description")]
     description: String,
     properties: Map<String, Value>,
+    #[serde(default)]
+    anchors: std::collections::BTreeMap<String, super::AnchorDefinition>,
+    #[serde(default, rename = "anchoredEdges")]
+    anchored_edges: Vec<super::AnchoredRelationship>,
     #[serde(default, rename = "additionalProperties")]
     _additional_properties: bool,
 }
@@ -83,6 +87,7 @@ impl SchemaIngestion {
         // in the schema files. The owning object type is the edge source; an
         // optional relationship.targetType narrows the target endpoint.
         Self::add_relationship_edge_types(&mut schema_definition);
+        schema_definition.check_anchor_definitions()?;
 
         println!(
             "✅ Loaded {} object types from schema directory",
@@ -138,6 +143,8 @@ impl SchemaIngestion {
     fn convert_json_to_object_schema(json_schema: JsonSchemaFile) -> Result<ObjectTypeSchema> {
         let object_type_name = Self::extract_object_type_name(&json_schema.name);
         let mut object_schema = ObjectTypeSchema::new(object_type_name, json_schema.description);
+        object_schema.anchors = json_schema.anchors;
+        object_schema.anchored_edges = json_schema.anchored_edges;
 
         for (prop_name, prop_value) in json_schema.properties {
             let prop_obj = prop_value
@@ -671,6 +678,20 @@ impl SchemaIngestion {
 
             edge_schema.allowed_source_types.sort();
             edge_schema.allowed_target_types.sort();
+        }
+        // An existing legacy declaration still governs plain node pairs. Never
+        // merge the anchored pairs into those independent type sets.
+        for object in schema_definition.object_types.values() {
+            for rule in &object.anchored_edges {
+                schema_definition
+                    .edge_types
+                    .entry(rule.edge_type.clone())
+                    .or_insert_with(|| {
+                        let mut edge = EdgeTypeSchema::new(rule.edge_type.clone(), String::new());
+                        edge.anchor_only = true;
+                        edge
+                    });
+            }
         }
     }
 

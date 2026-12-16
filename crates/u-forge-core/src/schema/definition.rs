@@ -88,6 +88,10 @@ pub struct ObjectTypeSchema {
     pub properties: HashMap<String, PropertySchema>,
     pub required_properties: Vec<String>,
     pub allowed_edges: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub anchors: std::collections::BTreeMap<String, super::AnchorDefinition>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub anchored_edges: Vec<super::AnchoredRelationship>,
     pub metadata: HashMap<String, String>,
 }
 
@@ -99,6 +103,8 @@ impl ObjectTypeSchema {
             properties: HashMap::new(),
             required_properties: Vec::new(),
             allowed_edges: Vec::new(),
+            anchors: Default::default(),
+            anchored_edges: Vec::new(),
             metadata: HashMap::new(),
         }
     }
@@ -501,6 +507,9 @@ pub struct EdgeTypeSchema {
     pub allowed_target_types: Vec<String>,
     pub properties: HashMap<String, PropertySchema>,
     pub bidirectional: bool,
+    /// A label derived only from anchored declarations grants no node-only pairs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub anchor_only: bool,
     pub metadata: HashMap<String, String>,
 }
 
@@ -513,6 +522,7 @@ impl EdgeTypeSchema {
             allowed_target_types: Vec::new(),
             properties: HashMap::new(),
             bidirectional: false,
+            anchor_only: false,
             metadata: HashMap::new(),
         }
     }
@@ -523,6 +533,12 @@ impl EdgeTypeSchema {
         source: &str,
         target: &str,
     ) -> Vec<(&'static str, String)> {
+        if self.anchor_only {
+            return vec![(
+                "endpoint_pair",
+                format!("Edge type '{}' requires an embedded endpoint", self.name),
+            )];
+        }
         let mut errors = Vec::new();
         for (property, role, kind, allowed) in [
             ("source_type", "source", source, &self.allowed_source_types),

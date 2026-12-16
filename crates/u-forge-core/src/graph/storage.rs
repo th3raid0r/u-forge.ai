@@ -300,7 +300,7 @@ impl RawChunkRow {
     }
 }
 
-/// Raw values in the canonical six-column edge projection.
+/// Raw values in the canonical edge projection (owners, payload, selectors).
 pub(super) struct RawEdgeRow {
     source_id: String,
     target_id: String,
@@ -308,6 +308,10 @@ pub(super) struct RawEdgeRow {
     weight: f64,
     metadata: String,
     created_at: String,
+    source_collection: String,
+    source_key: String,
+    target_collection: String,
+    target_key: String,
 }
 
 impl RawEdgeRow {
@@ -319,6 +323,10 @@ impl RawEdgeRow {
             weight: row.get(3)?,
             metadata: row.get(4)?,
             created_at: row.get(5)?,
+            source_collection: row.get(6)?,
+            source_key: row.get(7)?,
+            target_collection: row.get(8)?,
+            target_key: row.get(9)?,
         })
     }
 
@@ -339,7 +347,15 @@ impl RawEdgeRow {
     }
 
     fn with_metadata(self, metadata: std::collections::HashMap<String, String>) -> Result<Edge> {
+        let anchor = |collection: String, key: String| -> Result<_> {
+            let value = (!collection.is_empty() || !key.is_empty())
+                .then(|| Box::new(crate::EdgeAnchor::new(collection, key)));
+            crate::EdgeAnchor::columns(value.as_deref())?;
+            Ok(value)
+        };
         Ok(Edge {
+            from_anchor: anchor(self.source_collection, self.source_key)?,
+            to_anchor: anchor(self.target_collection, self.target_key)?,
             from: ObjectId::parse_str(&self.source_id).with_context(|| {
                 format!("Invalid source UUID in edges table: '{}'", self.source_id)
             })?,

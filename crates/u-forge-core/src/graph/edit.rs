@@ -10,7 +10,8 @@ use uuid::Uuid;
 use super::KnowledgeGraphStorage as Storage;
 use crate::queue::{CancellationToken, InferenceError};
 use crate::{
-    Edge, EdgeType, EffectiveOntology, GraphChange, KnowledgeGraph, ObjectId, ObjectMetadata,
+    Edge, EdgeAnchor, EdgeType, EffectiveOntology, GraphChange, KnowledgeGraph, ObjectId,
+    ObjectMetadata,
 };
 
 mod mutation;
@@ -25,6 +26,26 @@ pub struct EdgeKey {
     pub from: ObjectId,
     pub to: ObjectId,
     pub edge_type: EdgeType,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_anchor: Option<Box<EdgeAnchor>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_anchor: Option<Box<EdgeAnchor>>,
+}
+
+impl EdgeKey {
+    pub fn plain(from: ObjectId, to: ObjectId, edge_type: EdgeType) -> Self {
+        Self {
+            from,
+            to,
+            edge_type,
+            from_anchor: None,
+            to_anchor: None,
+        }
+    }
+
+    pub fn is_anchored(&self) -> bool {
+        self.from_anchor.is_some() || self.to_anchor.is_some()
+    }
 }
 
 impl From<&Edge> for EdgeKey {
@@ -33,6 +54,8 @@ impl From<&Edge> for EdgeKey {
             from: edge.from,
             to: edge.to,
             edge_type: edge.edge_type.clone(),
+            from_anchor: edge.from_anchor.clone(),
+            to_anchor: edge.to_anchor.clone(),
         }
     }
 }
@@ -255,6 +278,11 @@ impl KnowledgeGraph {
         edit.check_resolution_baseline(&edges)?;
         let retyped = original.is_some_and(|old| old.node.object_type != edit.node.object_type);
         let renamed = original.is_some_and(|old| old.node.name != edit.node.name);
+        let owner_changed = original.is_some_and(|old| {
+            retyped
+                || old.node.schema_name != edit.node.schema_name
+                || old.node.properties != edit.node.properties
+        });
         let operations = edit.checked_operations(&edges, retyped)?;
         self.schema_manager
             .validate_object_strict(&edit.ontology, &edit.node)
@@ -288,13 +316,17 @@ impl KnowledgeGraph {
                     if edges.remove(&key).is_none() {
                         continue;
                     }
-                    if Storage::delete_edge_on(tx, key.from, key.to, key.edge_type.as_str())? != 1 {
+                    if Storage::delete_edge_on(tx, &key)? != 1 {
                         return Err(anyhow::anyhow!("Edge removal was ignored").into());
                     }
-                    changes.push(GraphChange::EdgeDeleted {
-                        from: key.from,
-                        to: key.to,
-                        edge_type: key.edge_type.to_string(),
+                    changes.push(if key.is_anchored() {
+                        GraphChange::AnchoredEdgeDeleted(key.clone())
+                    } else {
+                        GraphChange::EdgeDeleted {
+                            from: key.from,
+                            to: key.to,
+                            edge_type: key.edge_type.to_string(),
+                        }
                     });
                 }
             }
@@ -306,7 +338,11 @@ impl KnowledgeGraph {
                     affected_ids.extend([key.from, key.to]);
                 }
                 // A retained edge can become invalid without an explicit Put.
-                if retyped && before.edges.get(key) == Some(edge) {
+                // Collection edits must also protect links added by a peer since
+                // begin_patch, not only those present in the original snapshot.
+                if (owner_changed && edge.is_anchored())
+                    || (retyped && before.edges.get(key) == Some(edge))
+                {
                     self.validate_incident(tx, edit, edge, Some(&before.node))?;
                 }
             }
@@ -373,8 +409,13 @@ impl KnowledgeGraph {
             } else {
                 (peer, node)
             };
-            self.schema_manager
-                .validate_edge_strict(&edit.ontology, edge, source, target)
+            if previous.is_some() {
+                self.schema_manager
+                    .validate_retained_edge(&edit.ontology, edge, source, target)
+            } else {
+                self.schema_manager
+                    .validate_edge_strict(&edit.ontology, edge, source, target)
+            }
         };
         validate(&edit.node).map_err(|reason| {
             let key = EdgeKey::from(edge);

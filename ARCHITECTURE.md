@@ -72,9 +72,11 @@ version-zero world must match one of two complete catalogs: released
 only difference is `pending_import_index`: step 1 creates an empty journal
 for the release and preserves existing development tickets. Both require
 matching triggers, FTS, both vec0 definitions and both stored widths.
-The baseline step (1), explicit chunk identity/ownership step (2) and
-Assistant mutation receipts (3) commit together. Recognized version 2
-worlds add only a random world ID and the receipt table. Only version 3 reopens as current.
+The baseline step (1), explicit chunk identity/ownership step (2),
+Assistant mutation receipts (3) and embedded endpoint selectors (4) commit
+together. Recognized version 2 and 3 worlds apply only later steps. Step 4
+copies existing edges as plain node relationships, preserving raw payloads
+and rowids. Only version 4 reopens as current.
 Unknown, incomplete or newer schemas stop without attempted repair.
 Connection pragmas, sqlite-vec registration and embedding compatibility
 are separate from ordered DDL.
@@ -103,7 +105,9 @@ source_id TEXT REFERENCES nodes(id) ON DELETE CASCADE,
 target_id TEXT REFERENCES nodes(id) ON DELETE CASCADE,
 edge_type TEXT NOT NULL, weight REAL DEFAULT 1.0, metadata TEXT DEFAULT '{}',
 created_at TEXT NOT NULL,
-UNIQUE(source_id, target_id, edge_type)
+source_collection TEXT NOT NULL DEFAULT '', source_key TEXT NOT NULL DEFAULT '',
+target_collection TEXT NOT NULL DEFAULT '', target_key TEXT NOT NULL DEFAULT '',
+UNIQUE(source_id, target_id, edge_type, source_collection, source_key, target_collection, target_key)
 ```
 
 **`chunks`**
@@ -151,7 +155,7 @@ Ordinary edits and deletes still invalidate obsolete vectors.
 ### Storage Design Notes
 
 - `ON DELETE CASCADE` on both `edges` and `chunks` — node deletion is a single `DELETE FROM nodes WHERE id = ?`; the database removes all dependent rows automatically. O(log N), not O(N).
-- Edge uniqueness `UNIQUE(source_id, target_id, edge_type)` replaces old manual adjacency-list deduplication.
+- [Embedded edge anchors](docs/edge-anchor-design.md) use owner-local, schema-declared item keys. Either endpoint can carry a collection/key pair. Empty pairs mean plain nodes; edge metadata and display labels never participate in identity.
 - `ON CONFLICT DO UPDATE` on `chunks` — preserves the explicit SQLite `rowid` that `chunks_fts` and both vector lanes reference. Do not use `INSERT OR REPLACE` on chunks.
 - `ON CONFLICT(id) DO UPDATE` on `nodes` preserves dependent edges and chunks. Do not use `INSERT OR REPLACE`: SQLite deletes the conflicting row before inserting its replacement, so the delete activates foreign-key cascades even though dependents reference the node by UUID rather than rowid.
 - `add_text_chunk` and generated documents use `text-splitter` with ordinary `o200k_harmony` counts (≤1,024 tokens). Outer whitespace is trimmed once; interior whitespace and UTF-8 source ranges are preserved.
@@ -711,8 +715,9 @@ retain stale legacy terms; guessing which prose to delete would risk data loss.
 Search and Assistant receive the owning object ID and matched text. The
 renderer uses `/properties/...` JSON Pointers (sorted keys, array indices in
 order), omits `_` keys at every depth and skips nulls and empty strings.
-Relationships use `/relationships/type/source-id/target-id` plus readable
-endpoint labels and sorted public metadata. The reranker uses the same renderer.
+Relationships use `/relationships/type/source-id/target-id` plus optional
+`/from/collection/key` and `/to/collection/key` segments, readable endpoint
+labels and sorted public metadata. The reranker uses the same renderer.
 For oversized generated documents, the splitter leaves 128 tokens for a
 continuation citation. UTF-8 byte ranges recorded while rendering locate the
 field without interpreting lore as a path. If the path itself exceeds the

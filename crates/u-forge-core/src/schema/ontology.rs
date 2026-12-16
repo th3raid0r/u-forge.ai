@@ -30,6 +30,7 @@ struct Revision {
 
 impl Revision {
     fn compile(schema: Arc<SchemaDefinition>) -> Result<Arc<Self>> {
+        schema.check_anchor_definitions()?;
         let mut objects = HashMap::new();
         let mut edges = HashMap::new();
         let mut pairs = HashMap::new();
