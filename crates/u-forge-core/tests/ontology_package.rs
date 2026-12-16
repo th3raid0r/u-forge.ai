@@ -173,20 +173,60 @@ fn store_is_append_only_and_fails_closed() -> Result<()> {
     fs::write(&file, conflict.render()?)?;
     assert!(format!("{:#}", load_chain(dir, "loom", 2).unwrap_err()).contains("predecessor"));
     fs::write(&file, root.render()?)?;
-    for (key, value) in [
-        ("format", json!(42)),
-        ("definitions", json!({})),
-        ("origin", json!("initial")),
+    for (key, value, diagnostic) in [
+        ("format", json!(42), "Unsupported ontology package format"),
+        ("definitions", json!({}), "no definitions"),
+        ("origin", json!("initial"), "predecessor"),
+        ("assets", json!({"icons": {}, "polygons": {}}), "SHA-256"),
     ] {
         let mut corrupt: serde_json::Value = serde_json::from_slice(&next.render()?)?;
         corrupt["release"][key] = value;
         fs::write(&head, serde_json::to_vec(&corrupt)?)?;
-        assert!(load_chain(dir, "loom", 2).is_err());
+        let message = format!("{:#}", load_chain(dir, "loom", 2).unwrap_err());
+        assert!(message.contains(diagnostic), "{message}");
     }
     fs::write(&head, next.render()?)?;
     fs::remove_file(file)?;
     assert!(load_chain(dir, "loom", 2).is_err());
     assert!(load_chain(dir, "../loom", 1).is_err());
+    Ok(())
+}
+
+#[test]
+fn reject_ambiguous_sources_and_rule_destinations() -> Result<()> {
+    let loose = tempfile::tempdir()?;
+    for name in ["thread", "add_thread"] {
+        fs::write(
+            loose.path().join(format!("{name}.schema.json")),
+            json!({"name":name, "properties":{}}).to_string(),
+        )?;
+    }
+    let error = Candidate::legacy("loom", loose.path()).unwrap_err();
+    assert!(format!("{error:#}").contains("Duplicate object type 'thread'"));
+
+    let root = initial()?;
+    let mut missing = root.source().clone();
+    missing.definitions.remove("cloth");
+    assert!(
+        format!("{:#}", missing.validate(None).unwrap_err())
+            .contains("Unknown relationship target 'cloth'")
+    );
+    let mut draft = edit(&root)?;
+    let Origin::Upgrade { rules, .. } = &mut draft.origin else {
+        unreachable!()
+    };
+    rules.push(Rule::DefaultIfAbsent {
+        object: "thread".into(),
+        field: "color".into(),
+        value: json!("red"),
+    });
+    assert!(
+        draft
+            .validate(Some(&root))
+            .unwrap_err()
+            .to_string()
+            .contains("repeated target thread.color")
+    );
     Ok(())
 }
 
