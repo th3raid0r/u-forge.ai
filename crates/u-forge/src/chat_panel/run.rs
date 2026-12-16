@@ -401,7 +401,7 @@ impl ChatPanel {
             .position(|message| message.entity_id() == pending.entity_id())
         {
             self.messages.remove(index);
-            self.list_state.reset(self.messages.len());
+            self.list_state.splice(index..index + 1, 0);
         }
         None
     }

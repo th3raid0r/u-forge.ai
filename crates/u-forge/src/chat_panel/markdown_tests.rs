@@ -474,6 +474,63 @@ impl Render for Dock {
 }
 
 #[gpui::test]
+fn pending_replacement_preserves_reader_and_bottom(cx: &mut TestAppContext) {
+    let (_dir, panel, cx) = offline_panel(cx);
+    let list = panel.update(cx, |panel, cx| {
+        for i in 0..60 {
+            panel.push_text_message(ChatMessageRole::User, format!("Message {i}"), cx);
+        }
+        panel.list_state.clone()
+    });
+    for pinned in [true, false] {
+        for event in [
+            ChatRunEvent::ReasoningDelta("thinking".into()),
+            ChatRunEvent::ToolCallStart {
+                internal_id: "1".into(),
+                name: "search".into(),
+                args_display: "{}".into(),
+            },
+        ] {
+            panel.update(cx, |panel, cx| {
+                panel.streaming = true;
+                panel.run_reducer.begin();
+                panel.start_pending_assistant(cx);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            if !pinned {
+                list.scroll_to(gpui::ListOffset {
+                    item_ix: 3,
+                    offset_in_item: px(5.),
+                });
+                cx.update(|window, _| window.refresh());
+                cx.run_until_parked();
+            }
+            let before = list.bounds_for_item(3);
+            panel.update(cx, |panel, cx| {
+                panel.apply_run_event(event, cx);
+            });
+            cx.run_until_parked();
+            if pinned {
+                assert_eq!(list.logical_scroll_top().item_ix, list.item_count());
+            } else {
+                assert_eq!(list.logical_scroll_top().item_ix, 3);
+                assert_eq!(
+                    list.bounds_for_item(3).unwrap().origin,
+                    before.unwrap().origin
+                );
+            }
+            panel.update(cx, |panel, cx| {
+                panel.apply_run_event(
+                    ChatRunEvent::Terminal(ChatRunTerminal::Success { full_text: None }),
+                    cx,
+                );
+            });
+        }
+    }
+}
+
+#[gpui::test]
 fn streaming_respects_the_cached_list_anchor(cx: &mut TestAppContext) {
     cx.update(UiTheme::init);
     let dir = tempfile::tempdir().unwrap();
