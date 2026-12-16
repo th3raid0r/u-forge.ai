@@ -223,6 +223,7 @@ impl ChatPanel {
         };
         match event {
             ChatRunEvent::ReasoningDelta(delta) => {
+                self.finish_last_answer(cx);
                 self.take_pending_assistant(false, cx);
                 let message = self.streaming_thinking.clone().unwrap_or_else(|| {
                     let message =
@@ -247,6 +248,7 @@ impl ChatPanel {
                 name,
                 args_display,
             } => {
+                self.finish_last_answer(cx);
                 self.take_pending_assistant(false, cx);
                 let message =
                     self.push_tool_call_message(internal_id.clone(), name, args_display, cx);
@@ -271,6 +273,15 @@ impl ChatPanel {
                 cx.notify();
                 true
             }
+        }
+    }
+
+    // Keep the handle across reasoning: it also suppresses terminal fallback.
+    fn finish_last_answer(&self, cx: &mut App) {
+        if let Some(row) = &self.streaming_assistant
+            && Some(row) == self.messages.last()
+        {
+            row.update(cx, |row, cx| row.finish_answer(row.text().len(), cx));
         }
     }
 
@@ -307,6 +318,7 @@ impl ChatPanel {
                 let message = self.ensure_assistant_message(cx);
                 message.update(cx, |message, cx| message.replace_text(text, cx));
             }
+            self.finish_last_answer(cx);
             tracing::info!(
                 model = self
                     .available_models
@@ -324,16 +336,20 @@ impl ChatPanel {
             );
         } else if let Some(text) = terminal.assistant_text() {
             let message = self.ensure_assistant_message(cx);
-            message.update(cx, |message, cx| match terminal {
-                ChatRunTerminal::Cancelled | ChatRunTerminal::Superseded
-                    if message.text().is_empty() =>
-                {
-                    message.replace_text(text, cx);
+            message.update(cx, |message, cx| {
+                let end = message.text().len();
+                match terminal {
+                    ChatRunTerminal::Cancelled | ChatRunTerminal::Superseded
+                        if message.text().is_empty() =>
+                    {
+                        message.replace_text(text, cx);
+                    }
+                    ChatRunTerminal::Cancelled | ChatRunTerminal::Superseded => {
+                        message.append_text(&format!("\n{text}"), cx);
+                    }
+                    _ => message.append_text(&text, cx),
                 }
-                ChatRunTerminal::Cancelled | ChatRunTerminal::Superseded => {
-                    message.append_text(&format!("\n{text}"), cx);
-                }
-                _ => message.append_text(&text, cx),
+                message.finish_answer(end, cx);
             });
         }
         self.finalize_run(cx);

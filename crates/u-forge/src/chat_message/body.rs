@@ -110,6 +110,10 @@ impl MessageBody {
         }
     }
 
+    pub(super) fn selection_active(&self) -> bool {
+        self.drag_anchor.is_some() || self.selection.as_ref().is_some_and(|s| s.start != s.end)
+    }
+
     /// Returns the selected substring, or None if there is no non-empty selection.
     pub(super) fn selected_text(&self) -> Option<String> {
         let sel = self.selection.as_ref()?;
