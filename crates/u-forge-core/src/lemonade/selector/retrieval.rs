@@ -462,21 +462,44 @@ impl ModelSelector<'_> {
             // ordinary fallback across viable candidates on first activation.
             && !matches!(stored_space(graph, target), Ok(None))
         {
-            // Resolve Auto before testing device readiness. Allow another device
-            // for the same logical model, not a lower-ranked replacement index.
-            let first = models.first().ok_or(Skip::NoProfile)?;
-            let preferences = &self.config.embedding_model_preferences;
-            if preferences.contains(&first.model_id)
-                || (target == EmbeddingTarget::HighQuality
-                    && self.config.high_quality_embedding_models.len() == 1)
-            {
-                preferred = Some(
-                    self.catalog
-                        .logical_id_for(Capability::Embedding, &first.model_id)
-                        .ok_or(Skip::NoProfile)?,
-                );
-            } else {
-                // Catalog order alone is not a request to replace a bound lane.
+            // Resolve intent from the saved order, not the subset downloaded
+            // today. A missing preferred registration is not a model change.
+            let hq = &self.config.high_quality_embedding_models;
+            let requested = self
+                .config
+                .embedding_model_preferences
+                .iter()
+                .find(|id| match target {
+                    EmbeddingTarget::Standard => !self.config.is_high_quality_embedding(id),
+                    EmbeddingTarget::HighQuality => hq.contains(id),
+                })
+                .or_else(|| match (target, hq.as_slice()) {
+                    (EmbeddingTarget::HighQuality, [only]) => Some(only),
+                    _ => None,
+                });
+            if let Some(id) = requested {
+                preferred = self.catalog.logical_id_for(Capability::Embedding, id);
+                if preferred.is_none()
+                    && target == EmbeddingTarget::Standard
+                    && crate::config::STANDARD_GEMMA_REGISTRATIONS.contains(&id.as_str())
+                {
+                    // A machine may advertise only one of the approved Gemma
+                    // implementations. Require checkpoint evidence, not an alias.
+                    preferred = models
+                        .iter()
+                        .find(|model| {
+                            model
+                                .registered_space()
+                                .is_some_and(|space| space == EmbeddingSpace::standard_gemma())
+                        })
+                        .and_then(|model| {
+                            self.catalog
+                                .logical_id_for(Capability::Embedding, &model.model_id)
+                        });
+                }
+            }
+            if preferred.is_none() {
+                // Catalog order alone cannot authorize a replacement.
                 stored = stored_space(graph, target)?;
             }
         }

@@ -1854,12 +1854,17 @@ fn default_llamacpp_backend_preference() -> Vec<String> {
     vec!["rocm".to_string(), "vulkan".to_string(), "cpu".to_string()]
 }
 
+pub(crate) const STANDARD_GEMMA_REGISTRATIONS: &[&str] = &[
+    "embed-gemma-300m-FLM",
+    "ggml-org/embeddinggemma-300M-GGUF",
+    "user.ggml-org/embeddinggemma-300M-GGUF",
+];
+
 fn default_embedding_model_preferences() -> Vec<String> {
-    vec![
-        "embed-gemma-300m-FLM".to_string(),
-        "ggml-org/embeddinggemma-300M-GGUF".to_string(),
-        "user.ggml-org/embeddinggemma-300M-GGUF".to_string(),
-    ]
+    STANDARD_GEMMA_REGISTRATIONS
+        .iter()
+        .map(|id| (*id).to_owned())
+        .collect()
 }
 
 fn default_reranker_model_preferences() -> Vec<String> {

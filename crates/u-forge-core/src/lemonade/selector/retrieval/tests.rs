@@ -245,6 +245,28 @@ fn indexing_prefers_requested_native_hq_space_in_both_directions() -> anyhow::Re
             Err(Skip::Incompatible)
         );
 
+        // Losing the preferred download is not a request to replace it
+        // with another allowed, lower-ranked model.
+        config.models.embedding_model_preferences.reverse();
+        let bound = catalog.models.len() - 2;
+        catalog.models[bound].downloaded = false;
+        let outage = RetrievalPlan::for_indexing(&catalog, &config, &graph).unwrap();
+        assert!(
+            outage.hq.is_err(),
+            "must not rewrite the missing model's index"
+        );
+        let mut missing = catalog.clone();
+        missing.models.remove(bound);
+        assert!(
+            RetrievalPlan::for_indexing(&missing, &config, &graph)
+                .unwrap()
+                .hq
+                .is_err()
+        );
+        catalog.models[bound].downloaded = true;
+        let recovered = RetrievalPlan::for_indexing(&catalog, &config, &graph).unwrap();
+        assert_eq!(recovered.hq.unwrap().model_id, old.model);
+
         // A changed sole Auto registration also applies without a preference list.
         config.models.embedding_model_preferences.clear();
         config.models.high_quality_embedding_models = vec![wanted.model.into()];
