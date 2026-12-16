@@ -20,6 +20,7 @@ struct Client {
     child: Child,
     stdout: Receiver<String>,
     id: u32,
+    cli: bool,
 }
 
 impl Drop for Client {
@@ -31,10 +32,23 @@ impl Drop for Client {
 
 impl Client {
     fn start(root: &Path) -> Self {
-        let mut child = Command::new(BIN)
-            .env_clear()
-            .arg("--workspace")
-            .arg(root)
+        Self::launch(root, false, None)
+    }
+
+    fn launch(root: &Path, cli: bool, output: Option<&Path>) -> Self {
+        let mut command = Command::new(if cli {
+            env!("CARGO_BIN_EXE_u-forge-author")
+        } else {
+            BIN
+        });
+        command.env_clear().arg("--workspace").arg(root);
+        if cli {
+            command.arg("session");
+        }
+        if let Some(path) = output {
+            command.arg("--author-schema").arg(path);
+        }
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -52,7 +66,11 @@ impl Client {
             child,
             stdout,
             id: 0,
+            cli,
         };
+        if cli {
+            return client;
+        }
         let init = client.request(
             "initialize",
             json!({
@@ -81,6 +99,13 @@ impl Client {
     }
 
     fn call(&mut self, name: &str, args: Value, error: bool) -> Value {
+        if self.cli {
+            self.send(json!({"operation":name,"arguments":args}));
+            let line = self.stdout.recv_timeout(TIMEOUT).unwrap();
+            let value: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(value.get("error").is_some(), error, "{name}: {value}");
+            return value;
+        }
         let response = self.request("tools/call", json!({"name":name,"arguments":args}));
         let result = &response["result"];
         assert_eq!(result["isError"], error, "{response}");
@@ -125,6 +150,21 @@ fn launch_and_tool_schemas_limit_access_to_one_world() -> Result<()> {
     assert!(!root.exists());
     drop(harbor(&root)?);
     let mut client = Client::start(&root);
+    let start = json!({"expected_revision":"old","version":2});
+    let denied = client.request(
+        "tools/call",
+        json!({"name":"start_draft","arguments":start}),
+    );
+    assert!(
+        denied.get("error").is_some() || denied["result"]["isError"] == true,
+        "{denied}"
+    );
+    let mut cli = Client::launch(&root, true, None);
+    assert_eq!(
+        cli.call("start_draft", start, true)["error"]["code"],
+        "denied"
+    );
+    cli.finish();
     let list = client.request("tools/list", json!({}));
     let tools = list["result"]["tools"].as_array().unwrap();
     let mut names = Vec::new();

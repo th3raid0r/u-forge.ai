@@ -1,18 +1,26 @@
 //! Development-only MCP transport. The host selects one existing world.
 use clap::{Arg, Command, value_parser};
+use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::{
     ServerHandler, ServiceExt, handler::server::wrapper::Parameters, model::CallToolResult, tool,
     tool_handler, tool_router, transport::stdio,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 use u_forge_author::{
-    Connect, Describe, Edges, Find, Insert, Issue, Node, Relationship, Targets, Types, Workspace,
-    WorkspaceBinding,
+    Approval, Connect, Describe, DraftId, Edges, Edit, Export, Find, Insert, Issue, Node,
+    Relationship, SchemaOperation, Session, Start, Targets, Types, Workspace, WorkspaceBinding,
 };
 
-struct Author(WorkspaceBinding);
+struct Author {
+    binding: WorkspaceBinding,
+    session: Arc<Mutex<Session>>,
+    router: ToolRouter<Self>,
+}
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -25,13 +33,31 @@ impl Author {
         &self,
         operation: impl FnOnce(&Workspace) -> Result<T, Issue> + Send + 'static,
     ) -> CallToolResult {
-        let binding = self.0.clone();
-        let result = tokio::task::spawn_blocking(move || {
+        let binding = self.binding.clone();
+        Self::blocking(move || {
             let value = operation(&binding.reopen()?)?;
             serde_json::to_value(value).map_err(|e| Issue::new("serialization", e.to_string()))
         })
         .await
-        .unwrap_or_else(|e| Err(Issue::new("internal", e.to_string())));
+    }
+
+    async fn schema(&self, operation: SchemaOperation) -> CallToolResult {
+        let session = self.session.clone();
+        Self::blocking(move || {
+            session
+                .lock()
+                .map_err(|_| Issue::new("internal", "Session unavailable"))?
+                .execute(operation)
+        })
+        .await
+    }
+
+    async fn blocking(
+        operation: impl FnOnce() -> Result<serde_json::Value, Issue> + Send + 'static,
+    ) -> CallToolResult {
+        let result = tokio::task::spawn_blocking(operation)
+            .await
+            .unwrap_or_else(|e| Err(Issue::new("internal", e.to_string())));
         match result {
             Ok(value) => CallToolResult::structured(value),
             Err(error) => CallToolResult::structured_error(json!({ "error": error })),
@@ -102,7 +128,58 @@ impl Author {
     }
 }
 
-#[tool_handler(name = "u-forge-author-mcp")]
+#[tool_router(router = schema_router)]
+impl Author {
+    /// Pin the active revision and assign its next consecutive version.
+    #[tool]
+    async fn start_draft(&self, Parameters(input): Parameters<Start>) -> CallToolResult {
+        self.schema(SchemaOperation::StartDraft(input)).await
+    }
+
+    /// Compare external source before and after, including rules and assets.
+    #[tool]
+    async fn inspect_draft(&self, Parameters(input): Parameters<DraftId>) -> CallToolResult {
+        self.schema(SchemaOperation::InspectDraft(input)).await
+    }
+
+    /// Edit one declaration, icon or rule list. Use the returned draft ID for all further calls.
+    #[tool]
+    async fn edit_draft(&self, Parameters(input): Parameters<Edit>) -> CallToolResult {
+        self.schema(SchemaOperation::EditDraft(input)).await
+    }
+
+    /// Compile the draft and check typed migration rules without activation.
+    #[tool]
+    async fn validate_draft(&self, Parameters(input): Parameters<DraftId>) -> CallToolResult {
+        self.schema(SchemaOperation::ValidateDraft(input)).await
+    }
+
+    /// Review exact base, target, affected facts and conflicts. Supersedes earlier previews.
+    #[tool]
+    async fn preview_draft(&self, Parameters(input): Parameters<DraftId>) -> CallToolResult {
+        self.schema(SchemaOperation::PreviewDraft(input)).await
+    }
+
+    /// Explicitly approve the reviewed draft and preview IDs. Migrates facts and rules.
+    #[tool]
+    async fn apply_draft(&self, Parameters(input): Parameters<Approval>) -> CallToolResult {
+        self.schema(SchemaOperation::ApplyDraft(input)).await
+    }
+
+    /// Drop the draft and its preview without activation.
+    #[tool]
+    async fn discard_draft(&self, Parameters(input): Parameters<DraftId>) -> CallToolResult {
+        self.schema(SchemaOperation::DiscardDraft(input)).await
+    }
+
+    /// Publish the active release and all ancestors to the host-selected directory.
+    #[tool]
+    async fn export_release(&self, Parameters(input): Parameters<Export>) -> CallToolResult {
+        self.schema(SchemaOperation::ExportRelease(input)).await
+    }
+}
+
+#[tool_handler(name = "u-forge-author-mcp", router = self.router)]
 impl ServerHandler for Author {}
 
 #[tokio::main(flavor = "current_thread")]
@@ -114,11 +191,31 @@ async fn main() -> anyhow::Result<()> {
                 .required(true)
                 .value_parser(value_parser!(PathBuf)),
         )
+        .arg(
+            Arg::new("author-schema")
+                .long("author-schema")
+                .value_name("EXPORT_DIR")
+                .help("Enable schema authoring with this existing output directory")
+                .value_parser(value_parser!(PathBuf)),
+        )
         .get_matches();
     let root = args
         .remove_one::<PathBuf>("workspace")
         .expect("required workspace");
-    let service = Author(WorkspaceBinding::bind(root)?).serve(stdio()).await?;
+    let binding = WorkspaceBinding::bind(root)?;
+    let output = args.remove_one::<PathBuf>("author-schema");
+    let mut router = Author::tool_router();
+    if output.is_some() {
+        router += Author::schema_router();
+    }
+    let session = Arc::new(Mutex::new(Session::launch(binding.clone(), output)?));
+    let service = Author {
+        binding,
+        session,
+        router,
+    }
+    .serve(stdio())
+    .await?;
     service.waiting().await?;
     Ok(())
 }
