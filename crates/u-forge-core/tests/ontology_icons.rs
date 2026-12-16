@@ -1,6 +1,8 @@
 use anyhow::Result;
 use serde_json::json;
-use u_forge_core::schema::package::{Assets, Candidate};
+use std::fs;
+use tempfile::tempdir;
+use u_forge_core::schema::package::{Assets, Candidate, Origin, ResolvedIcon, load_chain};
 
 const PEAK: [[u8; 2]; 3] = [[0, 255], [128, 0], [255, 255]];
 
@@ -17,6 +19,103 @@ fn draft() -> Candidate {
     }
     draft.assets.polygons.insert("peak".into(), PEAK.into());
     draft
+}
+
+// Nine rows of nine pixels, bit x in row y. Sample each scaled line once
+// per pixel on its longer axis, including the closing segment.
+fn raster(icon: ResolvedIcon<'_>) -> [u16; 9] {
+    let mut rows = [0; 9];
+    let scale = |p: &[u8; 2]| p.map(|v| (i32::from(v) * 8 + 127) / 255);
+    let mut from = scale(icon.points.last().unwrap());
+    for to in icon.points.iter().map(scale) {
+        let steps = (from[0] - to[0]).abs().max((from[1] - to[1]).abs()).max(1);
+        for i in 0..=steps {
+            let pixel = |axis: usize| {
+                ((from[axis] * (steps - i) + to[axis] * i + steps / 2) / steps) as usize
+            };
+            rows[pixel(1)] |= 1 << pixel(0);
+        }
+        from = to;
+    }
+    rows
+}
+
+#[test]
+fn render_custom_and_legacy_icons_before_and_after_portable_rebinding() -> Result<()> {
+    let loose = tempdir()?;
+    for (label, source) in draft().definitions {
+        fs::write(
+            loose.path().join(format!("{label}.json")),
+            source.to_string(),
+        )?;
+    }
+    let legacy = Candidate::legacy("skies", loose.path())?;
+    loose.close()?;
+    assert!(legacy.source().assets.icons.is_empty());
+    assert_eq!(legacy.resolve_icon("cloudwright"), ResolvedIcon::FALLBACK);
+    assert_eq!(legacy.resolve_icon("unknown"), ResolvedIcon::FALLBACK);
+    let diamond = raster(legacy.resolve_icon("town"));
+    assert_eq!(diamond, [16, 40, 68, 130, 257, 130, 68, 40, 16]);
+
+    let mut with_icons = legacy.successor()?;
+    with_icons
+        .assets
+        .polygons
+        .insert("peak".into(), PEAK.into());
+    let square = [[0, 0], [255, 0], [255, 255], [0, 255]];
+    with_icons
+        .assets
+        .polygons
+        .insert("keep".into(), square.into());
+    with_icons.set_icon("cloudwright", Some("peak"))?;
+    let first = with_icons.validate(Some(&legacy))?;
+    let peak = first.resolve_icon("cloudwright");
+    assert_eq!(peak.key, Some("peak"));
+    assert_eq!(peak.points, PEAK);
+    let triangle = raster(peak);
+    assert_eq!(triangle[0], 1 << 4);
+    assert_eq!(triangle[4], (1 << 2) | (1 << 6));
+    assert_eq!(triangle[8], 511);
+    assert_eq!(raster(first.resolve_icon("town")), diamond);
+
+    let mut changed = first.successor()?;
+    assert_eq!(
+        changed.set_icon("cloudwright", Some("keep"))?.as_deref(),
+        Some("peak")
+    );
+    let next = changed.validate(Some(&first))?;
+    let keep = raster(next.resolve_icon("cloudwright"));
+    assert_eq!(keep, [511, 257, 257, 257, 257, 257, 257, 257, 511]);
+    assert_eq!(raster(next.resolve_icon("town")), diamond);
+
+    let out = tempdir()?;
+    let copied = tempdir()?;
+    for release in [&legacy, &first, &next] {
+        let file = release.publish(out.path())?;
+        fs::copy(&file, copied.path().join(file.file_name().unwrap()))?;
+    }
+    out.close()?;
+    let history = load_chain(copied.path(), "skies", 3)?;
+    let [base, before, after] = history.as_slice() else {
+        panic!("expected three releases")
+    };
+    assert_eq!(before.identity(), first.identity());
+    assert_eq!(after.identity(), next.identity());
+    assert_eq!(before.resolve_icon("cloudwright"), peak);
+    assert_eq!(raster(before.resolve_icon("cloudwright")), triangle);
+    let rebound = after.resolve_icon("cloudwright");
+    assert_eq!(rebound.key, Some("keep"));
+    assert_eq!(rebound.points, square);
+    assert_eq!(raster(rebound), keep);
+    for release in [before, after] {
+        assert_eq!(release.resolve_icon("town"), ResolvedIcon::FALLBACK);
+        assert_eq!(raster(release.resolve_icon("town")), diamond);
+        assert!(base.matches_legacy(release.definition()));
+        assert!(
+            matches!(&release.source().origin, Origin::Upgrade { rules, .. } if rules.is_empty())
+        );
+    }
+    Ok(())
 }
 
 #[test]
