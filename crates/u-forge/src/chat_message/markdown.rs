@@ -1,10 +1,11 @@
 //! Presentation only. Never use the document as the source of a turn.
 use super::*;
 use gpui::base::text::{
-    MarkdownNode, MarkdownParseContext, MarkdownPlugin, SelectionFormat, TextView, TextViewState,
-    TextViewStyle, markdown_ast::Node,
+    MarkdownNode, MarkdownParseContext, MarkdownPlugin, RangeHighlight, RenderedText,
+    SelectionFormat, TextView, TextViewState, TextViewStyle, markdown_ast::Node,
 };
 use gpui::{AnyElement, Image, ImageFormat, ImageSource, Overflow, StyleRefinement, Subscription};
+use std::ops::Range;
 use std::sync::{
     Arc, LazyLock,
     atomic::{AtomicBool, Ordering},
@@ -34,17 +35,53 @@ pub(super) struct Answer {
     document: Option<Entity<TextViewState>>,
     images: ImagePresence,
     observer: Option<Subscription>,
+    // Source bytes, not window coordinates or a search for repeated words.
+    selection: Option<AnchoredSelection>,
+}
+
+struct AnchoredSelection {
+    source: Range<usize>,
+    rendered: RenderedText,
+    range: Range<usize>,
+}
+
+impl AnchoredSelection {
+    fn paint(source: Range<usize>, doc: &Entity<TextViewState>, cx: &mut App) -> Option<Self> {
+        let rendered = doc.read(cx).rendered_text();
+        let range = rendered.range_for_source(source.clone())?;
+        let color = gpui::base::Theme::global(cx).tokens.colors.selection;
+        doc.update(cx, |state, cx| {
+            state.clear_selection(cx);
+            state.set_range_highlights([RangeHighlight::new(range.clone(), color)], cx)
+        })
+        .ok()?;
+        Some(Self {
+            source,
+            rendered,
+            range,
+        })
+    }
 }
 
 impl Answer {
     pub(super) fn selected_text(&self, cx: &App) -> Option<String> {
+        if let Some(selection) = &self.selection {
+            return Some(selection.rendered.as_str()[selection.range.clone()].to_owned());
+        }
         let doc = self.document.as_ref()?.read(cx);
         let mut text = doc.selected_text();
         // Base serializes a block separator even for a drag inside one
         // line. Remove only a provably synthetic newline, never indentation.
         if let Some(line) = text.strip_suffix('\n')
             && let Some(range) = doc.selected_source_range()
-            && doc.rendered_text().source().get(range) == Some(line)
+            && {
+                let rendered = doc.rendered_text();
+                rendered.source().get(range.clone()) == Some(line)
+                    || (!rendered.source().ends_with('\n')
+                        && rendered
+                            .range_for_source(range)
+                            .is_some_and(|r| &rendered.as_str()[r] == line))
+            }
         {
             text.pop();
         }
@@ -98,8 +135,55 @@ impl ChatMessageView {
         self.answer.as_ref()?.document.clone()
     }
 
+    #[cfg(test)]
+    pub(crate) fn highlight(&self) -> Option<Range<usize>> {
+        Some(self.answer.as_ref()?.selection.as_ref()?.range.clone())
+    }
+
+    pub(crate) fn append_answer(&mut self, delta: &str, cx: &mut Context<Self>) {
+        self.append_text(delta, cx);
+        self.live_answer = true;
+        self.anchor_selection(cx);
+        if let Some(answer) = &mut self.answer {
+            answer.end = self.text.len();
+            if let Some(doc) = &answer.document {
+                doc.update(cx, |state, cx| state.push_str(delta, cx));
+            }
+        }
+    }
+
+    // Base Select All covers the current document and drag endpoints can
+    // move on reflow. Hand a settled selection back as a fixed Kit highlight.
+    fn anchor_selection(&mut self, cx: &mut App) {
+        if let Some(answer) = &mut self.answer
+            && answer.selection.is_none()
+            && let Some(doc) = &answer.document
+            && !doc.read(cx).is_selecting()
+            && let Some(source) = doc.read(cx).selected_source_range()
+        {
+            answer.selection = AnchoredSelection::paint(source, doc, cx);
+        }
+    }
+
+    pub(crate) fn clear_anchor(&mut self, cx: &mut App) {
+        if let Some(answer) = &mut self.answer
+            && answer.selection.take().is_some()
+            && let Some(doc) = &answer.document
+        {
+            doc.update(cx, |state, cx| state.clear_range_highlights(cx));
+        }
+    }
+
     pub(crate) fn finish_answer(&mut self, end: usize, cx: &mut Context<Self>) {
         debug_assert_eq!(self.role, ChatMessageRole::Assistant);
+        self.live_answer = false;
+        if self.answer.is_none() {
+            self.prepare_answer(end, cx);
+        }
+        cx.notify();
+    }
+
+    fn prepare_answer(&mut self, end: usize, cx: &mut Context<Self>) {
         if self.text[..end].trim().is_empty() {
             return;
         }
@@ -108,6 +192,7 @@ impl ChatMessageView {
             document: None,
             images: ImagePresence::default(),
             observer: None,
+            selection: None,
         };
         // Keep literal byte offsets valid through mouse-up and until deselection.
         if let Some(body) = &self.body
@@ -120,10 +205,12 @@ impl ChatMessageView {
             }));
         }
         self.answer = Some(answer);
-        cx.notify();
     }
 
     pub(super) fn render_answer(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.live_answer && self.answer.is_none() {
+            self.prepare_answer(self.text.len(), cx);
+        }
         let answer = self.answer.as_mut()?;
         if self
             .body
@@ -148,18 +235,36 @@ impl ChatMessageView {
                 if state.is_parsing() {
                     return;
                 }
-                // Failed parses leave the initial empty document in place.
+                let Some(answer) = &mut row.answer else {
+                    return;
+                };
+                if answer.document.as_ref() != Some(&doc) {
+                    return;
+                }
                 let rendered = state.rendered_text();
+                if let Some(selection) = &answer.selection
+                    && selection.rendered != rendered
+                {
+                    answer.selection = AnchoredSelection::paint(selection.source.clone(), &doc, cx);
+                }
+                if rendered.source().len() < answer.end && !rendered.source().is_empty() {
+                    return;
+                }
+                // Failed parses leave the initial empty document in place.
                 if rendered.is_empty()
                     && (rendered.source().is_empty() || !images.0.load(Ordering::Relaxed))
                 {
                     row.answer = None;
+                    row.live_answer = false;
+                    if row.body.is_none() {
+                        row.body =
+                            Some(cx.new(|cx| {
+                                MessageBody::new(&row.text, rgba(0xcdd6f4ff).into(), cx)
+                            }));
+                    }
                     cx.notify();
                 } else {
                     row.body = None;
-                    if let Some(answer) = &mut row.answer {
-                        answer.observer = None;
-                    }
                 }
             }));
             answer.document = Some(state);
@@ -167,10 +272,20 @@ impl ChatMessageView {
         let mut table = StyleRefinement::default();
         table.overflow.x = Some(Overflow::Scroll);
         let style = TextViewStyle::from_theme(&gpui::base::Theme::global(cx)).with_table(table);
+        let row = cx.weak_entity();
         let view = TextView::new(answer.document.as_ref()?)
             .style(style)
             .selectable(true)
             .selection_format(SelectionFormat::Plain)
+            .on_selection_change(move |selection, _, cx| {
+                if selection.is_some() {
+                    let _ = row.update(cx, |row, cx| {
+                        if row.live_answer {
+                            row.anchor_selection(cx);
+                        }
+                    });
+                }
+            })
             .scrollable(false)
             .markdown_raw_html(false)
             .plugin(answer.images.clone())
@@ -181,6 +296,14 @@ impl ChatMessageView {
         let mut content = div()
             .w_full()
             .min_w_0()
+            .capture_any_mouse_down(cx.listener(|row, event: &gpui::MouseDownEvent, _, cx| {
+                if event.button == gpui::MouseButton::Left {
+                    row.clear_anchor(cx);
+                }
+            }))
+            .capture_action(cx.listener(|row, _: &gpui::base::input::SelectAll, _, cx| {
+                row.clear_anchor(cx);
+            }))
             .capture_action(cx.listener(|row, _: &gpui::base::input::Copy, _, cx| {
                 if let Some(text) = row.answer.as_ref().and_then(|a| a.selected_text(cx)) {
                     cx.stop_propagation();

@@ -217,6 +217,15 @@ impl ChatPanel {
 
                 row = row.child(action_bar);
             }
+            // A new gesture outside this row releases its streamed highlight.
+            // Keep the Copy button inside this boundary until its click runs.
+            if role == ChatMessageRole::Assistant {
+                row = row.on_mouse_down_out(move |event, _, cx| {
+                    if event.button == MouseButton::Left {
+                        msg.update(cx, |row, cx| row.clear_anchor(cx));
+                    }
+                });
+            }
             row.into_any_element()
         })
     }

@@ -240,7 +240,7 @@ impl ChatPanel {
                 }
                 self.streaming_thinking = None;
                 let message = self.ensure_assistant_message(cx);
-                message.update(cx, |message, cx| message.append_text(&delta, cx));
+                message.update(cx, |message, cx| message.append_answer(&delta, cx));
                 false
             }
             ChatRunEvent::ToolCallStart {

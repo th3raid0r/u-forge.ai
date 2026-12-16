@@ -55,6 +55,7 @@ pub(crate) struct ChatMessageView {
     /// ToolCall messages keep plain div rendering and have no body entity.
     body: Option<Entity<MessageBody>>,
     answer: Option<Answer>,
+    live_answer: bool,
 }
 
 impl ChatMessageView {
@@ -77,6 +78,7 @@ impl ChatMessageView {
             collapsed: is_thinking,
             body,
             answer: None,
+            live_answer: false,
         }
     }
 
@@ -96,6 +98,7 @@ impl ChatMessageView {
             collapsed: true,
             body: None,
             answer: None,
+            live_answer: false,
         }
     }
 

@@ -33,30 +33,112 @@ fn streaming_select_all_stops_at_the_original_end(cx: &mut TestAppContext) {
         panel.run_reducer.begin();
         panel.apply_run_event(ChatRunEvent::TextDelta("**Café 🧙**".into()), cx);
         cx.notify(); // Mount the newly inserted rows.
-        // Probe the proposed Kit path before live mounting is wired in.
-        panel.messages[1].update(cx, |row, cx| row.finish_answer(row.text().len(), cx));
     });
     let doc = answer(&panel, cx);
     cx.update(|window, cx| doc.read(cx).focus_handle().clone().focus(window, cx));
     cx.simulate_keystrokes("ctrl-a ctrl-c");
-    // Kit serializes a paragraph separator. Compare the full clipboard bytes.
     let check = |cx: &mut VisualTestContext| {
         assert_eq!(
             cx.read_from_clipboard().unwrap().text().as_deref(),
-            Some("Café 🧙\n")
+            Some("Café 🧙")
         );
         cx.write_to_clipboard(gpui::ClipboardItem::new_string("stale".into()));
     };
     check(cx);
     panel.update(cx, |panel, cx| {
         panel.apply_run_event(ChatRunEvent::TextDelta(" continued".into()), cx);
-        doc.update(cx, |state, cx| state.push_str(" continued", cx));
     });
     cx.run_until_parked();
+    assert_eq!(answer(&panel, cx), doc);
+    doc.read_with(cx, |doc, _| {
+        assert_eq!(doc.rendered_text().as_str(), "Café 🧙 continued\n");
+    });
     cx.simulate_keystrokes("ctrl-c");
     check(cx);
     copy_button(cx, 1);
     check(cx);
+    panel.read_with(cx, |panel, cx| {
+        assert_eq!(
+            panel.messages[1].read(cx).highlight(),
+            Some(0.."Café 🧙".len())
+        );
+    });
+    let pos = doc.read_with(cx, |doc, _| doc.bounds().center());
+    cx.simulate_mouse_down(pos, gpui::MouseButton::Right, Default::default());
+    cx.simulate_mouse_up(pos, gpui::MouseButton::Right, Default::default());
+    panel.update(cx, |panel, cx| {
+        panel.apply_run_event(ChatRunEvent::TextDelta(" again".into()), cx);
+    });
+    cx.run_until_parked();
+    crate::ui::click_control(cx, "Copy");
+    check(cx);
+    cx.simulate_click(pos, Default::default());
+    copy_button(cx, 1);
+    assert_eq!(
+        cx.read_from_clipboard().unwrap().text().as_deref(),
+        Some("**Café 🧙** continued again")
+    );
+}
+
+#[gpui::test]
+fn streaming_drag_anchors_the_second_occurrence_through_reflow(cx: &mut TestAppContext) {
+    let (_dir, panel, cx) = offline_panel(cx);
+    let prefix = "**echo 🧙 echo";
+    panel.update(cx, |panel, cx| {
+        panel.push_text_message(ChatMessageRole::Assistant, "other".into(), cx);
+        panel.run_reducer.begin();
+        panel.apply_run_event(ChatRunEvent::TextDelta(prefix.into()), cx);
+        cx.notify();
+    });
+    let doc = answer(&panel, cx);
+    doc.update(cx, |doc, cx| doc.set_hit_testable(true, cx));
+    cx.run_until_parked();
+    let (start, end) = doc.read_with(cx, |doc, _| {
+        let start = doc
+            .bounds_for_source_offset(prefix.rfind("echo").unwrap(), Default::default())
+            .unwrap()
+            .center();
+        (start, gpui::point(doc.bounds().right() - px(2.), start.y))
+    });
+    cx.simulate_mouse_down(start, gpui::MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(end, gpui::MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(end, gpui::MouseButton::Left, Default::default());
+    cx.run_until_parked();
+    let check = |cx: &mut VisualTestContext| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("stale".into()));
+        cx.simulate_keystrokes("ctrl-c");
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some("echo")
+        );
+    };
+    check(cx);
+    panel.update(cx, |panel, cx| {
+        panel.apply_run_event(ChatRunEvent::TextDelta("** and echo again".into()), cx);
+        panel.apply_run_event(
+            ChatRunEvent::Terminal(ChatRunTerminal::Success { full_text: None }),
+            cx,
+        );
+    });
+    cx.simulate_resize(size(px(325.), px(720.)));
+    cx.run_until_parked();
+    check(cx);
+    panel.read_with(cx, |panel, cx| {
+        let row = panel.messages[1].read(cx);
+        let start = "echo 🧙 ".len();
+        assert_eq!(row.highlight(), Some(start..start + 4));
+        assert_eq!(row.document().unwrap(), doc);
+    });
+    copy_button(cx, 1);
+    assert_eq!(
+        cx.read_from_clipboard().unwrap().text().as_deref(),
+        Some("echo")
+    );
+    copy_button(cx, 0);
+    assert_eq!(
+        cx.read_from_clipboard().unwrap().text().as_deref(),
+        Some("other")
+    );
 }
 
 #[gpui::test]
