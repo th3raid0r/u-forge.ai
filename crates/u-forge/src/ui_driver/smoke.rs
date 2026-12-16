@@ -103,9 +103,30 @@ pub(super) fn streaming_chat(command: Command, artifacts: &Path) -> Result<()> {
         ("key ctrl-c", Success),
         ("stream-check", Success),
         ("screenshot selection-after.png", Capture),
+        ("stream-grow", Success),
+        ("frame 3", Success),
+        ("stream-bottom", Success),
+        // Scroll to the start, then partway into the user row. Keep the
+        // original selection in view while the tail grows below the fold.
+        ("scroll 1000 400 0 4000", Success),
+        ("frame 2", Success),
+        ("scroll 1000 400 0 -20", Success),
+        ("frame 2", Success),
+        ("key ctrl-c", Success),
+        ("stream-reader-before", Success),
+        ("screenshot reader-before.png", Capture),
+        ("stream-bells", Success),
+        ("frame 3", Success),
+        ("key ctrl-c", Success),
+        ("stream-reader-middle", Success),
+        ("stream-owl", Success),
+        ("frame 3", Success),
+        ("key ctrl-c", Success),
+        ("stream-reader-after", Success),
+        ("screenshot reader-after.png", Capture),
     ];
     execute(command, artifacts, steps)?;
-    println!("Passed: original selection painted and copied before and after append");
+    println!("Passed: original selection painted and copied, reader held through two more deltas");
     Ok(())
 }
 

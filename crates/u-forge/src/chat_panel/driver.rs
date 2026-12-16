@@ -15,6 +15,14 @@ impl GraphOnlyDriver {
         });
     }
 
+    pub fn stream_scroll_top(view: &Entity<AppView>, cx: &App) -> gpui::ListOffset {
+        view.read(cx)
+            .chat_panel
+            .read(cx)
+            .list_state
+            .logical_scroll_top()
+    }
+
     pub fn streaming_document(view: &Entity<AppView>, cx: &App) -> Option<Entity<TextViewState>> {
         let panel = view.read(cx).chat_panel.read(cx);
         panel.streaming_assistant.as_ref()?.read(cx).document()

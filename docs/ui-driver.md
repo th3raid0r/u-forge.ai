@@ -50,6 +50,33 @@ and neither row should overlap its neighbor or the composer. These are visual
 checks, not pixel comparisons. The [offline GPUI tests](../crates/u-forge/src/chat_panel/markdown_tests.rs)
 cover source preservation, selection and clipboard behavior separately.
 
+## Capture a streaming selection and reader position
+
+```sh
+env -u DISPLAY -u WAYLAND_DISPLAY CARGO_BUILD_JOBS=4 make test-ui-streaming-chat
+```
+
+The [scenario](../crates/u-forge/src/ui_driver/smoke.rs) opens Assistant in
+a fresh 1200×800 workspace. It feeds synthetic `TextDelta` events through the
+[panel reducer](../crates/u-forge/src/chat_panel/driver.rs), focuses the live
+Markdown document and sends Ctrl+A once. Inspect the four 2400×1600 PNGs:
+
+- `selection-before.png` and `selection-after.png`: **Café at dusk** stays
+  highlighted. The new “beside the bell tower.” should be visible but unselected.
+- `reader-before.png` and `reader-after.png`: after 32 numbered paragraphs,
+  Kit scrolls up from the bottom and partway into the first row. The selection
+  and numbered lines should stay in place as two more paragraphs arrive offscreen.
+
+The driver drains GPUI tasks and advances frames, checks the completed parse
+against the accumulated source, probes painted highlights and requires a fresh
+Ctrl+C to copy exactly `Café at dusk` (no markup or newline). For each offscreen
+append it also checks that document height grows while the list row, pixel
+offset and document origin stay fixed. The reader images alone can't prove growth.
+
+On a native Linux desktop, separately drag-select during streaming, paste into
+another app, and scroll away and back with a wheel or touchpad. Check focus,
+highlight placement and clipping at the compositor's actual scale.
+
 ## Drive it yourself
 
 ```sh
