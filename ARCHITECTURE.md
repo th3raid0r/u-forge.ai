@@ -14,7 +14,7 @@ wiring and the separation between graph and inference.
 | `u-forge-graph-view` | lib | Complete | Graph snapshots, force-directed layout, R-tree queries, viewport transforms and zoom levels |
 | `u-forge` | lib + bin | Alpha | Authoritative application package; currently the GPUI native desktop app — DM workspace, World Canvas, Details editing, search, chat, and managed setup |
 | `u-forge-agent` | lib | Complete | Rig-based LLM agent with five graph tools and streaming event loop |
-| `u-forge-author` | lib + bin | Development only | [Fixed-schema scratch graph operations and JSON CLI](docs/scratch-authoring.md); not a desktop dependency |
+| `u-forge-author` | lib + bins | Development only | [Fixed-schema scratch graph operations, JSON CLI and stdio MCP for Pi](docs/scratch-authoring.md); not a desktop dependency |
 
 All first-party crates are internal workspace packages with `publish = false`.
 Their Rust visibility supports workspace boundaries and is not a stable SDK
