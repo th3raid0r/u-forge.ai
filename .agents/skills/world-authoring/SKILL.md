@@ -6,39 +6,60 @@ description: Create a disposable scratch world, add and verify facts via CLI or 
 # Author a scratch world
 
 Use only trusted scratch paths and synthetic data. Never edit SQLite, personal
-profiles or shipped worlds. No desktop, inference or persistent Pi configuration.
-If already connected, skip setup and verify the binding below.
+profiles or shipped worlds. Offer to build the tools and set up a fresh harbor
+or reconnect to an approved one. No desktop or inference needed.
 
-## Start from the repository root
+## First run from the trusted repository root
 
-In Bash with jq, create a new harbor and discover what a ship requires:
+Use Bash, stable Rust/Cargo and jq. Build both binaries locally (no `cargo install`).
+Read Cargo's actual executable paths even with a custom target directory:
 
 ```bash
 set -euo pipefail
-cargo build --locked -p u-forge-author
-world=$(mktemp -d)/harbor
-author() { target/debug/u-forge-author --workspace "$world" "$@"; }
+bins=$(cargo build --locked -p u-forge-author --bins --message-format=json |
+  jq -s 'map(select(.reason == "compiler-artifact" and .executable) |
+    {key:.target.name,value:.executable}) | from_entries')
+cli=$(jq -er '."u-forge-author"' <<<"$bins")
+mcp=$(jq -er '."u-forge-author-mcp"' <<<"$bins")
+world=$(realpath "$(mktemp -d)")/harbor
+printf 'cli=%q\nmcp=%q\nworld=%q\n' "$cli" "$mcp" "$world"
+author() { "$cli" --workspace "$world" "$@"; }
 author init '{"source":"legacy","directory":"crates/u-forge-author/tests/fixtures/harbor","ontology":"harbor"}'
 author status
-author describe '{"object_type":"ship"}' | jq -e '.required_in_properties | index("crew") != null'
 ```
 
-Expect a package and revision, then `true`. If init fails, inspect the error
-and choose a fresh nonexistent child directory; never clear or adopt one.
+Record the three absolute paths, package and revision. In later shells restore
+the printed assignments and redefine `author`; variables and functions don't
+persist. On init failure inspect the error and choose a new nonexistent child;
+never clear or adopt one. **Reconnect:** reuse the recorded paths and run
+`author status`, not `init`. Confirm the workspace with the user if uncertain.
 
-## Use Pi or continue with the CLI
+## Optional standalone Pi connection
 
-For an existing approved scratch connection, discover the namespace with
-`return await api("harbor")` in codemode (substitute its registered name).
-Confirm the intended scratch workspace with the host. Stop if unsure.
-Try `return await tools.mcp__harbor__status({})` and check package and revision.
-Check `isError` before reading `structuredContent`; inspect its `error` or
-fall back to `content` for protocol failures.
+Offer CLI-only via `author` if declined or Pi's built-in MCP is unavailable.
+For T3 Code managed servers use `t3_mcp_server_update`, never edit settings.
+In standalone Pi, check names in `/mcp` and both configs without printing
+secrets. Never replace or shadow an entry (including disabled servers);
+agree on an unused name if needed. `--local` writes the trusted repo's
+`.pi/mcp.json`; omitting it changes global `~/.pi/agent/mcp.json`.
 
-If disconnected, use the [stdio registration and examples](../../../docs/scratch-authoring.md)
-only in a disposable trusted Pi project. Give Pi absolute binary and workspace
-paths, then reload before starting work. Let Pi own the process. Remove the
-temporary registration when done. Alternatively keep using `author` above.
+**Only with explicit consent**, from that root with the recorded paths restored:
+
+```bash
+pi mcp add harbor --local -- "$mcp" --workspace "$world"
+```
+
+Let Pi launch it data-only. Only with separate approval append
+`--author-schema "$out"` at launch using the absolute export path below.
+Preserve unrelated configuration and never commit it. Ask the user to run
+`/reload` then `/mcp` (reconnect there for an existing binding). In codemode
+run `return await api("harbor")`, then `return await tools.mcp__harbor__status({})`
+using the agreed name. Check `isError` and compare `structuredContent` package
+and revision with CLI status before writes. Stop on mismatch or error; inspect
+`structuredContent.error` or `content`. For approved cleanup remove only your
+unchanged entry with `pi mcp remove harbor --local` from the same root, then reload.
+
+## Author facts
 
 - Discover `types`, `describe`, `relationship` and `targets`. For harbor, insert
   Wren with a separate name and numeric `crew: 3`, then a port and a directed

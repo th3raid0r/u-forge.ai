@@ -5,8 +5,9 @@ description: Reproduce GPUI layout or interaction bugs headlessly, run focused A
 
 # Reproduce a UI bug
 
-Note the expected control, action and viewport. From the repository root with
-[Linux prerequisites](../../../BUILD.md#prerequisites), pick the closest check:
+With the [Linux prerequisites](../../../BUILD.md#prerequisites), Make builds
+the driver on demand. No driver installation or MCP setup needed. Note the
+expected control, action and viewport, then run the closest check from the repo root:
 
 ```sh
 env -u DISPLAY -u WAYLAND_DISPLAY CARGO_BUILD_JOBS=4 make test-ui-driver
