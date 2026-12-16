@@ -13,7 +13,11 @@ path = "src/lib.rs"
 name = "u-forge"
 path = "src/main.rs"
 
+[features]
+ui-driver = ["gpui/driver", "dep:image"]
+
 [dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png"], optional = true }
 u-forge-core = { path = "../u-forge-core" }
 u-forge-agent = { path = "../u-forge-agent" }
 u-forge-graph-view = { path = "../u-forge-graph-view" }

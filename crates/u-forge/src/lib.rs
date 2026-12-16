@@ -25,6 +25,13 @@ mod world_setup;
 #[cfg(test)]
 mod startup_tests;
 
+/// Install before constructing AppView to keep the development driver offline.
+#[cfg(feature = "ui-driver")]
+pub struct GraphOnlyDriver;
+
+#[cfg(feature = "ui-driver")]
+impl gpui::Global for GraphOnlyDriver {}
+
 pub use actions::*;
 pub use app_view::AppView;
 pub use assets::Assets;
