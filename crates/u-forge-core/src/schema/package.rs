@@ -1,6 +1,11 @@
 //! Editable external declarations, separate from the merged runtime schema.
 //! See `docs/ontology-packages.md` for the format and publication contract.
-use super::{EffectiveOntology, SchemaDefinition, SchemaIngestion, compiled};
+mod store;
+pub use store::load_chain;
+
+use super::{
+    EffectiveOntology, PropertySchema, PropertyType, SchemaDefinition, SchemaIngestion, compiled,
+};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -86,6 +91,16 @@ impl Release {
         &self.definition
     }
 
+    /// Compare the imported namespace's rules, not its generated ID, path or
+    /// timestamps. This does not establish provenance or check other bindings.
+    pub fn matches_legacy(&self, installed: &SchemaDefinition) -> bool {
+        matches!(self.source.origin, Origin::Legacy)
+            && installed.name == self.definition.name
+            && installed.metadata == self.definition.metadata
+            && installed.edge_types == self.definition.edge_types
+            && installed.object_types == self.definition.object_types
+    }
+
     pub fn successor(&self) -> Result<Candidate> {
         Ok(Candidate {
             version: self
@@ -139,6 +154,37 @@ impl Candidate {
         candidate.validate(None)
     }
 
+    fn check_property(&self, property: &PropertySchema) -> Result<()> {
+        if let Some(target) = property
+            .relationship
+            .as_ref()
+            .and_then(|r| r.target_type.as_ref())
+        {
+            ensure!(
+                self.definitions.contains_key(target),
+                "Unknown relationship target '{target}'"
+            );
+        }
+        let mut kind = &property.property_type;
+        while let PropertyType::Array(item) = kind {
+            kind = item;
+        }
+        match kind {
+            PropertyType::Reference(target) => ensure!(
+                self.definitions.contains_key(target),
+                "Unknown reference target '{target}'"
+            ),
+            PropertyType::Object(fields) => {
+                for (field, nested) in fields {
+                    self.check_property(nested)
+                        .with_context(|| format!("Nested field '{field}'"))?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     pub fn validate(self, previous: Option<&Release>) -> Result<Release> {
         ensure!(
             self.format == FORMAT,
@@ -161,6 +207,12 @@ impl Candidate {
                 object.name
             );
             definition.add_object_type(label.clone(), object);
+        }
+        for (label, object) in &definition.object_types {
+            for (field, property) in &object.properties {
+                self.check_property(property)
+                    .with_context(|| format!("Invalid target in {label}.{field}"))?;
+            }
         }
         SchemaIngestion::add_relationship_edge_types(&mut definition);
         EffectiveOntology::new(vec![definition.clone()])?;

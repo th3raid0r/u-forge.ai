@@ -1,6 +1,8 @@
 use anyhow::Result;
 use serde_json::json;
+use std::{fs, path::Path, process::Command};
 use u_forge_core::schema::package::{Candidate, Origin, Release, Rule};
+use u_forge_core::schema::{SchemaIngestion, package::load_chain};
 
 fn initial() -> Result<Release> {
     let mut candidate = Candidate::initial("loom");
@@ -55,6 +57,140 @@ fn edit(root: &Release) -> Result<Candidate> {
 }
 
 #[test]
+fn fresh_process_round_trip() -> Result<()> {
+    const CHILD: &str = "UFORGE_PACKAGE_ROUND_TRIP_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let exported = Path::new("copy");
+        fs::create_dir(exported)?;
+        for id in ["loom", "sine-nomine"] {
+            let chain = load_chain(Path::new("."), id, 2)?;
+            for release in &chain {
+                release.publish(exported)?;
+            }
+            let edited = &chain[1];
+            if id == "loom" {
+                let source = edited.source();
+                assert_eq!(
+                    source.assets.polygons[&source.assets.icons["cloth"]][1],
+                    [255, 0]
+                );
+                assert_eq!(
+                    source.definitions["thread"]["properties"]["color"]["enum"],
+                    json!(["red", "blue"])
+                );
+                assert_eq!(
+                    source.definitions["thread"]["properties"]["weave"]["relationship"]["description"],
+                    "Warp"
+                );
+                assert_eq!(
+                    source.definitions["cloth"]["properties"]["trim"]["relationship"]["description"],
+                    "Hem"
+                );
+                assert_eq!(
+                    edited.definition().edge_types["joins"].allowed_source_types,
+                    ["cloth", "thread"]
+                );
+                assert!(
+                    matches!(&source.origin, Origin::Upgrade { rules, .. } if matches!(&rules[1], Rule::DefaultIfAbsent {value, ..} if value == &json!(0)))
+                );
+            } else {
+                assert_eq!(
+                    edited.definition().object_types["npc"].description,
+                    "Edited locally"
+                );
+            }
+        }
+        return Ok(());
+    }
+    let dir = tempfile::tempdir()?;
+    let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults/schemas/Sine Nomine");
+    let baseline = Candidate::legacy("sine-nomine", &shipped)?;
+    let mut installed =
+        SchemaIngestion::load_schemas_from_directory(&shipped, "imported_schemas", "arbitrary")?;
+    assert!(baseline.matches_legacy(&installed));
+    installed.object_types.remove("npc");
+    assert!(!baseline.matches_legacy(&installed));
+    let mut changed = baseline.successor()?;
+    changed.definitions.get_mut("npc").unwrap()["description"] = json!("Edited locally");
+    let root = initial()?;
+    let releases = [
+        &root,
+        &edit(&root)?.validate(Some(&root))?,
+        &baseline,
+        &changed.validate(Some(&baseline))?,
+    ];
+    for release in releases {
+        release.publish(dir.path())?;
+    }
+    let status = Command::new(std::env::current_exe()?)
+        .env_clear()
+        .env(CHILD, "1")
+        .current_dir(dir.path())
+        .args(["--exact", "fresh_process_round_trip"])
+        .status()?;
+    assert!(status.success());
+    for release in releases {
+        let id = release.identity();
+        let copy = dir.path().join("copy");
+        let loaded = load_chain(&copy, &id.ontology, id.version)?.pop().unwrap();
+        assert_eq!(loaded.identity(), id);
+        assert_eq!(
+            loaded.definition().object_types,
+            release.definition().object_types
+        );
+        assert_eq!(
+            loaded.definition().edge_types,
+            release.definition().edge_types
+        );
+        assert_eq!(fs::read(release.publish(&copy)?)?, release.render()?);
+    }
+    Ok(())
+}
+
+#[test]
+fn store_is_append_only_and_fails_closed() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let dir = dir.path();
+    let root = initial()?;
+    let next = edit(&root)?.validate(Some(&root))?;
+    assert!(next.publish(dir).is_err());
+    assert_eq!(fs::read_dir(dir)?.count(), 0);
+    let file = root.publish(dir)?;
+    let mut conflict = root.source().clone();
+    conflict.definitions.get_mut("thread").unwrap()["description"] = json!("Other");
+    let conflict = conflict.validate(None)?;
+    assert!(
+        conflict
+            .publish(dir)
+            .unwrap_err()
+            .to_string()
+            .contains("Conflicting")
+    );
+    assert_eq!(fs::read(&file)?, root.render()?);
+    let head = next.publish(dir)?;
+    assert_eq!(next.publish(dir)?, head);
+    assert_eq!(fs::read_dir(dir)?.count(), 2);
+    fs::write(&file, conflict.render()?)?;
+    assert!(format!("{:#}", load_chain(dir, "loom", 2).unwrap_err()).contains("predecessor"));
+    fs::write(&file, root.render()?)?;
+    for (key, value) in [
+        ("format", json!(42)),
+        ("definitions", json!({})),
+        ("origin", json!("initial")),
+    ] {
+        let mut corrupt: serde_json::Value = serde_json::from_slice(&next.render()?)?;
+        corrupt["release"][key] = value;
+        fs::write(&head, serde_json::to_vec(&corrupt)?)?;
+        assert!(load_chain(dir, "loom", 2).is_err());
+    }
+    fs::write(&head, next.render()?)?;
+    fs::remove_file(file)?;
+    assert!(load_chain(dir, "loom", 2).is_err());
+    assert!(load_chain(dir, "../loom", 1).is_err());
+    Ok(())
+}
+
+#[test]
 fn candidate_checks_exact_base_rules_and_assets() -> Result<()> {
     let root = initial()?;
     let draft = edit(&root)?;
@@ -66,7 +202,7 @@ fn candidate_checks_exact_base_rules_and_assets() -> Result<()> {
     );
     assert!(draft.clone().validate(None).is_err());
     let mut other = root.source().clone();
-    other.definitions.remove("cloth");
+    other.definitions.get_mut("cloth").unwrap()["description"] = json!("Different");
     let other = other.validate(None)?;
     assert!(
         draft
