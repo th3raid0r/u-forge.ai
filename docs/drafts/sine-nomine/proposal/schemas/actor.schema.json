@@ -1,11 +1,17 @@
 {
-  "name": "character",
-  "description": "An individual, regardless of who plays them.",
+  "name": "actor",
+  "description": "An individual that can act, whether a person, monster, god or animal.",
   "properties": {
     "name": {"type": "string", "required": true, "validation": {"min_length": 1}, "visibility": "public"},
     "summary": {"type": "text", "visibility": "private"},
+    "kind": {
+      "type": "string",
+      "description": "What this actor is, in the GM’s words. Their true nature may be secret.",
+      "visibility": "private"
+    },
     "control": {
       "type": "enum",
+      "description": "Who plays this actor at the table. A human player controls a player character.",
       "validation": {"allowed_values": ["player", "referee", "shared"]},
       "visibility": "private"
     },
@@ -99,7 +105,7 @@
       "properties": {"role": {"type": "string"}, "since": {"type": "string"}}
     },
     "stance_toward": {
-      "endpoints": [{"targetType": "character"}, {"targetType": "faction"}],
+      "endpoints": [{"targetType": "actor"}, {"targetType": "faction"}],
       "inverseLabel": "regarded by",
       "description": "A directed attitude, promise or obligation. No reciprocal stance is implied.",
       "visibility": "private",
@@ -111,7 +117,7 @@
     "targets": {
       "endpoints": [
         {"sourceCollection": "objectives", "targetType": "place"},
-        {"sourceCollection": "objectives", "targetType": "character"},
+        {"sourceCollection": "objectives", "targetType": "actor"},
         {"sourceCollection": "objectives", "targetType": "faction"},
         {"sourceCollection": "objectives", "targetType": "asset"}
       ],
@@ -121,7 +127,7 @@
       "properties": {"reason": {"type": "text"}}
     },
     "shared_with": {
-      "endpoints": [{"sourceCollection": "secrets", "targetType": "character"}],
+      "endpoints": [{"sourceCollection": "secrets", "targetType": "actor"}],
       "inverseLabel": "was told by",
       "description": "What the recipient heard about one private fact. Not necessarily true or complete.",
       "visibility": "private",

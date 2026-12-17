@@ -27,7 +27,7 @@
       "type": "array",
       "items": {
         "type": "enum",
-        "validation": {"allowed_values": ["world", "place", "temporal", "character", "faction", "asset"]}
+        "validation": {"allowed_values": ["world", "place", "temporal", "actor", "faction", "asset"]}
       },
       "description": "Intended dimensions of applies_to. Only world by itself means everywhere. Absent or incomplete means draft.",
       "visibility": "private"
@@ -46,7 +46,7 @@
       "endpoints": [
         {"targetType": "place"},
         {"targetType": "temporal"},
-        {"targetType": "character"},
+        {"targetType": "actor"},
         {"targetType": "faction"},
         {"targetType": "asset"}
       ],

@@ -2,10 +2,18 @@
 
 Let a GM write in ordinary language and another recover **who wants what, what changed and which rules apply**. Missing evidence means unknown.
 
+## Prepare precisely. Leave room for the dice.
+
+Be exact about what the GM prepared and what happened at the table. Leave what happens next to the players, the GM and the dice. The graph helps the GM run a fun session; it doesn't simulate the world or pick the most likely outcome.
+
+For a knowledge check, an agent can point to clues, training or contacts and suggest a difficulty class (DC) under the table’s rules. Explain the suggestion. Don’t turn a missing link into a veto or a strong connection into automatic success. Sometimes the unlikely result is the fun one. Record the outcome the table actually reached.
+
 ## Complexity budget
 
-- **Up to 10 object types.** Start with Character, Faction, Asset, Place, Temporal, Event, Rule and Homebrew. Keep the other two slots in reserve.
+- **Up to 10 object types.** Start with Actor, Faction, Asset, Place, Temporal, Event, Rule and Homebrew. Keep the other two slots in reserve.
 - **About 25 edge types.** Count distinct relationship names, not endpoint combinations, anchors or inverse display labels.
+
+An **Actor** is an individual who can act: a person, monster, god or animal. A **player character** is an Actor controlled by a human player. Hand a dragon to a player mid-session and it’s still the same dragon, with the same history. A group that acts independently of its members is a Faction.
 
 ## Facts, connections and point of view
 
@@ -24,6 +32,8 @@ Mara’s occupation as miller is public. The tunnel entrance and its password ar
 > **When:** During the siege. **What Mara told Ivo:** “Look beneath the mill’s third floorboard.”
 
 Ivo’s viewpoint includes the tip, not the password. A stranger sees neither the secrets nor the disclosure. **Sharing is a relationship, not a third visibility setting.**
+
+If Ivo and a stranger each try to recall where the old tunnel runs, Mara’s tip might justify an easier check for Ivo. The stranger can still roll well and remember an old survey. That success doesn’t mean Mara told the stranger anything.
 
 **Core status:** Anchors work on keyed collection items. Rich edges and property-level visibility for point-of-view projections still need core support.
 

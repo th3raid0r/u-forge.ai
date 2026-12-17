@@ -25,7 +25,7 @@
           "retired": {"type": "boolean"}
         }
       },
-      "description": "What this actor intends. Progress, completion and retirement are independent.",
+      "description": "What this faction intends. Progress, completion and retirement are independent.",
       "visibility": "private"
     },
     "stats": {
@@ -65,7 +65,7 @@
   },
   "edgeRules": {
     "stance_toward": {
-      "endpoints": [{"targetType": "character"}, {"targetType": "faction"}],
+      "endpoints": [{"targetType": "actor"}, {"targetType": "faction"}],
       "inverseLabel": "regarded by",
       "description": "A directed attitude, promise or obligation. No reciprocal stance is implied.",
       "visibility": "private",
@@ -77,7 +77,7 @@
     "targets": {
       "endpoints": [
         {"sourceCollection": "objectives", "targetType": "place"},
-        {"sourceCollection": "objectives", "targetType": "character"},
+        {"sourceCollection": "objectives", "targetType": "actor"},
         {"sourceCollection": "objectives", "targetType": "faction"},
         {"sourceCollection": "objectives", "targetType": "asset"}
       ],
@@ -87,7 +87,7 @@
       "properties": {"reason": {"type": "text"}}
     },
     "shared_with": {
-      "endpoints": [{"sourceCollection": "secrets", "targetType": "character"}],
+      "endpoints": [{"sourceCollection": "secrets", "targetType": "actor"}],
       "inverseLabel": "was told by",
       "description": "What the recipient heard about one private fact. Not necessarily true or complete.",
       "visibility": "private",

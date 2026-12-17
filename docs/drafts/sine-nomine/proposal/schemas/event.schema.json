@@ -54,7 +54,7 @@
       }
     },
     "involves": {
-      "endpoints": [{"targetType": "character"}, {"targetType": "faction"}, {"targetType": "asset"}],
+      "endpoints": [{"targetType": "actor"}, {"targetType": "faction"}, {"targetType": "asset"}],
       "inverseLabel": "involved in",
       "description": "Part played on this occasion. Describe roles in the GM’s words.",
       "visibility": "private",
@@ -76,7 +76,7 @@
     },
     "completes": {
       "endpoints": [
-        {"targetType": "character", "targetCollection": "objectives"},
+        {"targetType": "actor", "targetCollection": "objectives"},
         {"targetType": "faction", "targetCollection": "objectives"}
       ],
       "inverseLabel": "completed by",
@@ -100,7 +100,7 @@
     },
     "evidence": {
       "endpoints": [
-        {"targetType": "character", "targetCollection": "rumors"},
+        {"targetType": "actor", "targetCollection": "rumors"},
         {"targetType": "place", "targetCollection": "rumors"}
       ],
       "inverseLabel": "has evidence from",
@@ -117,7 +117,7 @@
     },
     "adjudicates": {
       "endpoints": [
-        {"targetType": "character", "targetCollection": "rumors"},
+        {"targetType": "actor", "targetCollection": "rumors"},
         {"targetType": "place", "targetCollection": "rumors"}
       ],
       "inverseLabel": "judged at",

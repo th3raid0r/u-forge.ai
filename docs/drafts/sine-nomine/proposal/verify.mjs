@@ -10,7 +10,14 @@ for (const file of readdirSync(dir)) {
   objects.set(schema.name, schema)
 }
 assert.deepEqual([...objects.keys()].sort(),
-  ['asset', 'character', 'event', 'faction', 'homebrew', 'place', 'rule', 'temporal'])
+  ['actor', 'asset', 'event', 'faction', 'homebrew', 'place', 'rule', 'temporal'])
+
+const actor = objects.get('actor')
+assert.ok(!actor.properties.control.required)
+assert.ok(actor.properties.control.validation.allowed_values.includes('player'))
+const homebrew = objects.get('homebrew')
+assert.deepEqual(new Set(homebrew.properties.scope.items.validation.allowed_values),
+  new Set(['world', ...homebrew.edgeRules.applies_to.endpoints.map(e => e.targetType)]))
 
 const labels = new Map()
 const pairs = new Set()
@@ -57,20 +64,19 @@ for (const [owner, schema] of objects) {
   }
 }
 assert.equal(labels.size, 25)
-assert.ok(pairs.has('event//completes/character/objectives'))
+assert.ok(pairs.has('event//completes/actor/objectives'))
 assert.ok(pairs.has('event//scene_result/place/encounters'))
 assert.ok(pairs.has('event//evidence/place/rumors'))
 assert.ok(!pairs.has('event//within/temporal/'))
-assert.ok(!pairs.has('character//shared_with/character/'))
+assert.ok(!pairs.has('actor//shared_with/actor/'))
 
 // Keep the two examples in the GM walkthrough tied to the actual declaration.
 const guide = readFileSync(new URL('README.md', import.meta.url), 'utf8')
 const [secrets, edge] = [...guide.matchAll(/```json\n([\s\S]*?)```/g)].map(m => JSON.parse(m[1]))
 const {collection, key} = edge.from_anchor
-const character = objects.get('character')
-assert.equal(character.properties.role.visibility, 'public')
-assert.ok(pairs.has(['character', collection, edge.edge_type, 'character', ''].join('/')))
-const {key: id} = character.anchors[collection]
+assert.equal(actor.properties.role.visibility, 'public')
+assert.ok(pairs.has(['actor', collection, edge.edge_type, 'actor', ''].join('/')))
+const {key: id} = actor.anchors[collection]
 assert.equal(new Set(secrets.map(item => item[id])).size, 2)
 assert.equal(secrets.find(item => item[id] === key).title, 'Tunnel entrance')
 const {properties, disclosure} = labels.get(edge.edge_type)

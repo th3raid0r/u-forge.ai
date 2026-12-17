@@ -32,14 +32,14 @@
   },
   "edgeRules": {
     "owned_by": {
-      "endpoints": [{"targetType": "character"}, {"targetType": "faction"}],
+      "endpoints": [{"targetType": "actor"}, {"targetType": "faction"}],
       "inverseLabel": "owns",
       "description": "Current title, distinct from possession.",
       "visibility": "private",
       "properties": {"terms": {"type": "text"}}
     },
     "carried_by": {
-      "endpoints": [{"targetType": "character"}],
+      "endpoints": [{"targetType": "actor"}],
       "inverseLabel": "carries",
       "description": "Present carrier, not past operator or permission to borrow.",
       "visibility": "public",

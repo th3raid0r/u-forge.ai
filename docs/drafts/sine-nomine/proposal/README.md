@@ -1,7 +1,7 @@
 # Sine Nomine · fresh v1 proposal
 
 **One GM, one complete graph.** Edit a relationship from either end. Ask what
-a character could know using the agent or the graph's Viewpoint toggle.
+an actor could know using the agent or the graph's Viewpoint toggle.
 Neither changes what the GM can inspect or edit.
 
 These [eight definitions](schemas/) are design inputs for
@@ -14,6 +14,14 @@ history. No predecessor, migration, generated package or change to defaults.
 From the repository root, `node docs/drafts/sine-nomine/proposal/verify.mjs`
 checks the vocabulary, endpoint references, shared declarations and example
 below. It doesn't install a world or test runtime support.
+
+## Who acts and who plays them?
+
+An [Actor](schemas/actor.schema.json) can be a miller, a wolf or a river god.
+Optional `kind` describes what the actor is in the GM's words. `control`
+describes who plays them at the table. A wolf with `control: "player"` is
+a player character. If the GM takes over, change control to `"referee"`;
+keep the same actor, relationships and history. Omit control if unknown.
 
 ## One relationship, two ways in
 
@@ -103,6 +111,10 @@ chunks. Without a subject, page the immediate neighborhood. An unknown ID
 is an error. Ordinary search and editing don't change. Use names when
 pronouns are missing.
 
+Use viewpoint as evidence when [setting a knowledge check](../DESIGN.md#prepare-precisely-leave-room-for-the-dice).
+Grey means “outside this viewpoint,” not “cannot succeed.”
+The agent can suggest a DC and explain why; the table resolves the check.
+
 ## Proposed schema contract
 
 Keep the [current property dialect](../../../../.rulesdir/schema-system.mdc)
@@ -149,7 +161,7 @@ validation or a decision get separate structure.
 
 | GM question | Relationships | How to read the answer |
 | --- | --- | --- |
-| Who wants what? | `member_of`, `stance_toward`, `targets`, `completes`, `shared_with` | [Characters](schemas/character.schema.json) and [factions](schemas/faction.schema.json) own their own aims. Membership doesn't transfer motives. A full counter, retirement and completion are independent. |
+| Who wants what? | `member_of`, `stance_toward`, `targets`, `completes`, `shared_with` | [Actors](schemas/actor.schema.json) and [factions](schemas/faction.schema.json) have independent aims. Membership doesn't transfer motives. A full counter, retirement and completion are independent. |
 | Where and when? | `within`, `located_at`, `connects_to`, `during`, `follows`, `marks_boundary` | Walk [place](schemas/place.schema.json) containment for regional pressures. A [span](schemas/temporal.schema.json) isn't an occurrence. Record boundary direction and local dates, not inferred conversions or sibling order. |
 | What changed? | `involves`, `scene_result`, `evidence`, `adjudicates` | An [Event](schemas/event.schema.json) can resolve two preparations on one owner. Missing isn't skipped. Evidence can cut both ways; only an explicit ruling sets a verdict for that occasion. |
 | Which proof survives? | `writes_to`, `derived_from`, `current_recording`, `owned_by`, `carried_by` | Follow the [medium](schemas/asset.schema.json) to its current write, then the source chain. A historical write alone doesn't establish retention or erasure. Title isn't custody. |
