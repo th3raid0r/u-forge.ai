@@ -4,7 +4,7 @@
 
 This is an original sandbox model inspired by Stars, Worlds, Cities and Ashes Without Number. For a new test world use the [eight loose schemas](schemas/) or [build the versioned package](MIGRATION.md). The latter continues the playtest lineage, **not** the [shipped schemas](../../sine-nomine-legacy.md) or the separate icon demo below. Loose imports do not carry package ancestry.
 
-The [first handoff](STRESS-TEST-RESULTS.md) exposed ambiguous recordings. [Test 2](stress-test-2/RESULTS.md) recovered the pairings with child Events and proved that links to individual objectives survive edits. But “during the hearing” would not identify *which* of two same-named hearings. [Test 3](stress-test-3/READER.md) asks the next GM to distinguish repeated occasions and find the surviving proof after a recording is overwritten.
+The [first handoff](STRESS-TEST-RESULTS.md) exposed ambiguous recordings. [Test 2](stress-test-2/RESULTS.md) recovered the pairings with child Events and proved that links to individual objectives survive edits. But “during the hearing” would not identify *which* of two same-named hearings. [Test 3](stress-test-3/RESULTS.md) asks the next GM to distinguish repeated occasions and find the surviving proof after a recording is overwritten. The [schema assessment](ASSESSMENT.md) shows what still goes wrong even when the graph accepts every write.
 
 ## Try the embedded icons (Draft 4 only)
 

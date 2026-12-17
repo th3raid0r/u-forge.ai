@@ -1,0 +1,780 @@
+{
+  "status": {
+    "package": {
+      "ontology": "sine-nomine",
+      "sha256": "8134aac9f734b34a485855567f2d3ce95dffef9ba94b8580e7c1d26a559391ca",
+      "version": 5
+    },
+    "revision": "d9e94cfe-8c2a-89ca-0028-ba095a954bb3:4eff048ab6d933b4e6848c1eccf56f65d25c83fa618f0e0f2da98f87910aca1d"
+  },
+  "nodes": [
+    {
+      "id": "78f30c94-bd9c-4757-b0aa-7544c7370a3d",
+      "name": "Plume Yard",
+      "object_type": "place",
+      "properties": {
+        "encounters": [
+          {
+            "id": "k2",
+            "scene": "A courier fires a flare.",
+            "trigger": "West signal"
+          },
+          {
+            "id": "k3",
+            "scene": "The tallyman arrives."
+          },
+          {
+            "id": "k1",
+            "scene": "A courier fires a flare.",
+            "trigger": "East signal"
+          }
+        ],
+        "kind": "foundry yard",
+        "rumors": [
+          {
+            "claim": "The well hides an ingot.",
+            "id": "k3"
+          },
+          {
+            "claim": "The east shaft is venting.",
+            "credibility": "mixed",
+            "id": "k1"
+          },
+          {
+            "claim": "The west shaft is venting.",
+            "id": "k2"
+          }
+        ],
+        "situations": [
+          {
+            "issue": "The hoist is cracked.",
+            "stakes": "The clinic depends on it for supplies."
+          }
+        ]
+      }
+    },
+    {
+      "id": "3fb5b2a5-ebee-4a28-9155-16f82b58e41f",
+      "name": "Marrow Yard",
+      "object_type": "place",
+      "properties": {
+        "kind": "foundry yard"
+      }
+    },
+    {
+      "id": "4ce654ff-f44a-4bde-9470-f6b1686ac650",
+      "name": "Silt Fold",
+      "object_type": "place",
+      "properties": {
+        "situations": [
+          {
+            "issue": "Ash fall is spreading.",
+            "stakes": "Grain harvest across the Fold."
+          }
+        ]
+      }
+    },
+    {
+      "id": "ec5dda61-c9cd-4581-b6b2-7efab46f663f",
+      "name": "Rua",
+      "object_type": "character",
+      "properties": {
+        "objectives": [
+          {
+            "aim": "Win permanent public access.",
+            "id": "k2",
+            "progress": 2,
+            "threshold": 2,
+            "unit": "votes"
+          },
+          {
+            "aim": "Win permanent public access.",
+            "id": "k1",
+            "progress": 2,
+            "retired": true,
+            "threshold": 2,
+            "unit": "votes"
+          }
+        ],
+        "rumors": [
+          {
+            "claim": "Rua forged a stamp.",
+            "credibility": "refuted",
+            "id": "k1"
+          },
+          {
+            "claim": "Rua owns a spare stamp.",
+            "id": "k2"
+          }
+        ],
+        "stats": [
+          {
+            "kind": "skill",
+            "name": "Ink Lift",
+            "value": 3
+          }
+        ]
+      }
+    },
+    {
+      "id": "03b437cd-123e-41f5-97da-b8b2818b20d5",
+      "name": "Fen",
+      "object_type": "character",
+      "properties": {}
+    },
+    {
+      "id": "f8b4a503-356e-4d3e-8685-9c66c1ac2ea1",
+      "name": "Kiln Union",
+      "object_type": "faction",
+      "properties": {
+        "objectives": [
+          {
+            "aim": "Reserve entry for members alone.",
+            "id": "k1",
+            "progress": 1,
+            "threshold": 2,
+            "unit": "votes"
+          }
+        ]
+      }
+    },
+    {
+      "id": "30603473-e75f-49bd-894d-2bf8cf8daaee",
+      "name": "Drift Reckoning",
+      "object_type": "temporal",
+      "properties": {
+        "calendar": "Drifts",
+        "kind": "era",
+        "units": [
+          {
+            "name": "Drift",
+            "notes": "Lasted until the prevailing wind changed."
+          }
+        ]
+      }
+    },
+    {
+      "id": "9f4803b0-f23c-4b86-97cb-9be442b44160",
+      "name": "Wheel Reckoning",
+      "object_type": "temporal",
+      "properties": {
+        "calendar": "Turns",
+        "kind": "era"
+      }
+    },
+    {
+      "id": "96ba1e9a-2f89-48ca-94e8-f38ad0ee5588",
+      "name": "Sealing",
+      "object_type": "event",
+      "properties": {
+        "outcome": "The original charter was impressed in clay.",
+        "start": "Drift 38"
+      }
+    },
+    {
+      "id": "e3825e47-9751-4ea4-96bd-190b6cbafcea",
+      "name": "Installation",
+      "object_type": "event",
+      "properties": {
+        "outcome": "The wheel clock replaced the wind flags."
+      }
+    },
+    {
+      "id": "e67003da-f99a-42b0-a33a-69130e1d06a8",
+      "name": "Ink Lift",
+      "object_type": "rule",
+      "properties": {
+        "cost": "One wick per use.",
+        "effect": "Print two impressions per use.",
+        "kind": "ability",
+        "source": {
+          "edition": "2",
+          "page": "16",
+          "publication": "Ash Tables",
+          "section": "Prints"
+        },
+        "trigger": "Press a seal."
+      }
+    },
+    {
+      "id": "ce18e406-42ca-4714-a520-0b622a5d7b00",
+      "name": "Shallow cut",
+      "object_type": "homebrew",
+      "properties": {
+        "effect": "Print only one impression per use.",
+        "operation": "restrict",
+        "rationale": "Ash has clogged one die."
+      }
+    },
+    {
+      "id": "e7e311eb-372b-4fc0-815b-c4ffa3e583e1",
+      "name": "Deep cut",
+      "object_type": "homebrew",
+      "properties": {
+        "effect": "Print three impressions per use.",
+        "operation": "extend",
+        "rationale": "The old triple press is still in service."
+      }
+    },
+    {
+      "id": "4e3e5696-5c02-40bd-aa41-dac5058f59cf",
+      "name": "Cinderfoil",
+      "object_type": "asset",
+      "properties": {
+        "kind": "Single-recording foil",
+        "summary": "Inventory mark 3E"
+      }
+    },
+    {
+      "id": "e60f98f9-1a89-4142-8491-9f8245a946db",
+      "name": "Cinderfoil",
+      "object_type": "asset",
+      "properties": {
+        "kind": "Single-recording foil",
+        "summary": "Inventory mark 7C"
+      }
+    },
+    {
+      "id": "5e61c878-8f90-4d68-b8e7-d559e5cd39c1",
+      "name": "Cinderfoil",
+      "object_type": "asset",
+      "properties": {
+        "kind": "Single-recording foil",
+        "summary": "Inventory mark E3"
+      }
+    },
+    {
+      "id": "c5d3bd5f-ba9a-4d93-8e58-109387ee7fd7",
+      "name": "Transfer",
+      "object_type": "event",
+      "properties": {
+        "outcome": "The operator made a faithful foil copy.",
+        "start": "Turn 2"
+      }
+    },
+    {
+      "id": "1969d2a0-a4b4-41e5-a20a-11ddc87d45f5",
+      "name": "Shade muster",
+      "object_type": "event",
+      "properties": {
+        "start": "Turn 5"
+      }
+    },
+    {
+      "id": "2a936488-cf85-4ec1-ba83-c6970541cba4",
+      "name": "Shade muster",
+      "object_type": "event",
+      "properties": {
+        "start": "Turn 5"
+      }
+    },
+    {
+      "id": "9282034c-7509-4a91-b38b-2e2135178476",
+      "name": "Transfer",
+      "object_type": "event",
+      "properties": {
+        "outcome": "The operator wrote the current tariffs."
+      }
+    },
+    {
+      "id": "59ca784b-45c4-4fa6-ae57-8a84d1689c0a",
+      "name": "Transfer",
+      "object_type": "event",
+      "properties": {
+        "outcome": "The operator made a faithful foil copy."
+      }
+    },
+    {
+      "id": "4f396442-9f02-40c1-b5d0-2c6ec04102f2",
+      "name": "Transfer",
+      "object_type": "event",
+      "properties": {
+        "outcome": "The operator made a faithful foil copy."
+      }
+    },
+    {
+      "id": "b4717b3e-6334-4a3d-9331-955102482ecf",
+      "name": "Transfer",
+      "object_type": "event",
+      "properties": {
+        "outcome": "The operator wrote the shift roster."
+      }
+    }
+  ],
+  "common": [
+    {
+      "edge_type": "applies_during",
+      "from": "ce18e406-42ca-4714-a520-0b622a5d7b00",
+      "to": "9f4803b0-f23c-4b86-97cb-9be442b44160"
+    },
+    {
+      "edge_type": "applies_during",
+      "from": "e7e311eb-372b-4fc0-815b-c4ffa3e583e1",
+      "to": "30603473-e75f-49bd-894d-2bf8cf8daaee"
+    },
+    {
+      "edge_type": "applies_in",
+      "from": "ce18e406-42ca-4714-a520-0b622a5d7b00",
+      "to": "78f30c94-bd9c-4757-b0aa-7544c7370a3d"
+    },
+    {
+      "edge_type": "applies_in",
+      "from": "e7e311eb-372b-4fc0-815b-c4ffa3e583e1",
+      "to": "3fb5b2a5-ebee-4a28-9155-16f82b58e41f"
+    },
+    {
+      "edge_type": "begins",
+      "from": "e3825e47-9751-4ea4-96bd-190b6cbafcea",
+      "to": "9f4803b0-f23c-4b86-97cb-9be442b44160"
+    },
+    {
+      "edge_type": "can_use",
+      "from": "03b437cd-123e-41f5-97da-b8b2818b20d5",
+      "to": "e67003da-f99a-42b0-a33a-69130e1d06a8"
+    },
+    {
+      "edge_type": "carried_by",
+      "from": "4e3e5696-5c02-40bd-aa41-dac5058f59cf",
+      "to": "03b437cd-123e-41f5-97da-b8b2818b20d5"
+    },
+    {
+      "edge_type": "carried_by",
+      "from": "5e61c878-8f90-4d68-b8e7-d559e5cd39c1",
+      "to": "ec5dda61-c9cd-4581-b6b2-7efab46f663f"
+    },
+    {
+      "edge_type": "carried_by",
+      "from": "e60f98f9-1a89-4142-8491-9f8245a946db",
+      "to": "ec5dda61-c9cd-4581-b6b2-7efab46f663f"
+    },
+    {
+      "edge_type": "completes",
+      "from": "1969d2a0-a4b4-41e5-a20a-11ddc87d45f5",
+      "to": "ec5dda61-c9cd-4581-b6b2-7efab46f663f",
+      "to_anchor": {
+        "collection": "objectives",
+        "key": "k1"
+      }
+    },
+    {
+      "edge_type": "contradicts_claim",
+      "from": "2a936488-cf85-4ec1-ba83-c6970541cba4",
+      "to": "ec5dda61-c9cd-4581-b6b2-7efab46f663f",
+      "to_anchor": {
+        "collection": "rumors",
+        "key": "k1"
+      }
+    },
+    {
+      "edge_type": "created_in",
+      "from": "4e3e5696-5c02-40bd-aa41-dac5058f59cf",
+      "to": "9f4803b0-f23c-4b86-97cb-9be442b44160"
+    },
+    {
+      "edge_type": "created_in",
+      "from": "5e61c878-8f90-4d68-b8e7-d559e5cd39c1",
+      "to": "9f4803b0-f23c-4b86-97cb-9be442b44160"
+    },
+    {
+      "edge_type": "created_in",
+      "from": "e60f98f9-1a89-4142-8491-9f8245a946db",
+      "to": "9f4803b0-f23c-4b86-97cb-9be442b44160"
+    },
+    {
+      "edge_type": "current_recording",
+      "from": "4e3e5696-5c02-40bd-aa41-dac5058f59cf",
+      "to": "4f396442-9f02-40c1-b5d0-2c6ec04102f2"
+    },
+    {
+      "edge_type": "current_recording",
+      "from": "5e61c878-8f90-4d68-b8e7-d559e5cd39c1",
+      "to": "9282034c-7509-4a91-b38b-2e2135178476"
+    },
+    {
+      "edge_type": "derived_from",
+      "from": "4f396442-9f02-40c1-b5d0-2c6ec04102f2",
+      "to": "59ca784b-45c4-4fa6-ae57-8a84d1689c0a"
+    },
+    {
+      "edge_type": "derived_from",
+      "from": "59ca784b-45c4-4fa6-ae57-8a84d1689c0a",
+      "to": "96ba1e9a-2f89-48ca-94e8-f38ad0ee5588"
+    },
+    {
+      "edge_type": "derived_from",
+      "from": "c5d3bd5f-ba9a-4d93-8e58-109387ee7fd7",
+      "to": "96ba1e9a-2f89-48ca-94e8-f38ad0ee5588"
+    },
+    {
+      "edge_type": "ends",
+      "from": "e3825e47-9751-4ea4-96bd-190b6cbafcea",
+      "to": "30603473-e75f-49bd-894d-2bf8cf8daaee"
+    },
+    {
+      "edge_type": "follows",
+      "from": "1969d2a0-a4b4-41e5-a20a-11ddc87d45f5",
+      "to": "2a936488-cf85-4ec1-ba83-c6970541cba4"
+    },
+    {
+      "edge_type": "follows",
+      "from": "2a936488-cf85-4ec1-ba83-c6970541cba4",
+      "to": "c5d3bd5f-ba9a-4d93-8e58-109387ee7fd7"
+    },
+    {
+      "edge_type": "follows",
+      "from": "c5d3bd5f-ba9a-4d93-8e58-109387ee7fd7",
+      "to": "e3825e47-9751-4ea4-96bd-190b6cbafcea"
+    },
+    {
+      "edge_type": "follows",
+      "from": "e3825e47-9751-4ea4-96bd-190b6cbafcea",
+      "to": "96ba1e9a-2f89-48ca-94e8-f38ad0ee5588"
+    },
+    {
+      "edge_type": "grants",
+      "from": "4e3e5696-5c02-40bd-aa41-dac5058f59cf",
+      "to": "e67003da-f99a-42b0-a33a-69130e1d06a8"
+    },
+    {
+      "edge_type": "grants",
+      "from": "5e61c878-8f90-4d68-b8e7-d559e5cd39c1",
+      "to": "e67003da-f99a-42b0-a33a-69130e1d06a8"
+    },
+    {
+      "edge_type": "grants",
+      "from": "e60f98f9-1a89-4142-8491-9f8245a946db",
+      "to": "e67003da-f99a-42b0-a33a-69130e1d06a8"
+    },
+    {
+      "edge_type": "held_by",
+      "from": "4e3e5696-5c02-40bd-aa41-dac5058f59cf",
+      "to": "f8b4a503-356e-4d3e-8685-9c66c1ac2ea1"
+    },
+    {
+      "edge_type": "held_by",
+      "from": "5e61c878-8f90-4d68-b8e7-d559e5cd39c1",
+      "to": "f8b4a503-356e-4d3e-8685-9c66c1ac2ea1"
+    },
+    {
+      "edge_type": "held_by",
+      "from": "e60f98f9-1a89-4142-8491-9f8245a946db",
+      "to": "f8b4a503-356e-4d3e-8685-9c66c1ac2ea1"
+    },
+    {
+      "edge_type": "involved_assets",
+      "from": "4f396442-9f02-40c1-b5d0-2c6ec04102f2",
+      "to": "4e3e5696-5c02-40bd-aa41-dac5058f59cf"
+    },
+    {
+      "edge_type": "involved_assets",
+      "from": "59ca784b-45c4-4fa6-ae57-8a84d1689c0a",
+      "to": "5e61c878-8f90-4d68-b8e7-d559e5cd39c1"
+    },
+    {
+      "edge_type": "involved_assets",
+      "from": "9282034c-7509-4a91-b38b-2e2135178476",
+      "to": "5e61c878-8f90-4d68-b8e7-d559e5cd39c1"
+    },
+    {
+      "edge_type": "involved_assets",
+      "from": "b4717b3e-6334-4a3d-9331-955102482ecf",
+      "to": "4e3e5696-5c02-40bd-aa41-dac5058f59cf"
+    },
+    {
+      "edge_type": "involved_assets",
+      "from": "c5d3bd5f-ba9a-4d93-8e58-109387ee7fd7",
+      "to": "e60f98f9-1a89-4142-8491-9f8245a946db"
+    },
+    {
+      "edge_type": "member_of",
+      "from": "ec5dda61-c9cd-4581-b6b2-7efab46f663f",
+      "to": "f8b4a503-356e-4d3e-8685-9c66c1ac2ea1"
+    },
+    {
+      "edge_type": "modifies_rule",
+      "from": "ce18e406-42ca-4714-a520-0b622a5d7b00",
+      "to": "e67003da-f99a-42b0-a33a-69130e1d06a8"
+    },
+    {
+      "edge_type": "modifies_rule",
+      "from": "e7e311eb-372b-4fc0-815b-c4ffa3e583e1",
+      "to": "e67003da-f99a-42b0-a33a-69130e1d06a8"
+    },
+    {
+      "edge_type": "occurred_at",
+      "from": "1969d2a0-a4b4-41e5-a20a-11ddc87d45f5",
+      "to": "78f30c94-bd9c-4757-b0aa-7544c7370a3d"
+    },
+    {
+      "edge_type": "occurred_at",
+      "from": "2a936488-cf85-4ec1-ba83-c6970541cba4",
+      "to": "78f30c94-bd9c-4757-b0aa-7544c7370a3d"
+    },
+    {
+      "edge_type": "occurred_in",
+      "from": "1969d2a0-a4b4-41e5-a20a-11ddc87d45f5",
+      "to": "9f4803b0-f23c-4b86-97cb-9be442b44160"
+    },
+    {
+      "edge_type": "occurred_in",
+      "from": "2a936488-cf85-4ec1-ba83-c6970541cba4",
+      "to": "9f4803b0-f23c-4b86-97cb-9be442b44160"
+    },
+    {
+      "edge_type": "occurred_in",
+      "from": "96ba1e9a-2f89-48ca-94e8-f38ad0ee5588",
+      "to": "30603473-e75f-49bd-894d-2bf8cf8daaee"
+    },
+    {
+      "edge_type": "occurred_in",
+      "from": "c5d3bd5f-ba9a-4d93-8e58-109387ee7fd7",
+      "to": "9f4803b0-f23c-4b86-97cb-9be442b44160"
+    },
+    {
+      "edge_type": "part_of_event",
+      "from": "4f396442-9f02-40c1-b5d0-2c6ec04102f2",
+      "to": "1969d2a0-a4b4-41e5-a20a-11ddc87d45f5"
+    },
+    {
+      "edge_type": "part_of_event",
+      "from": "59ca784b-45c4-4fa6-ae57-8a84d1689c0a",
+      "to": "2a936488-cf85-4ec1-ba83-c6970541cba4"
+    },
+    {
+      "edge_type": "part_of_event",
+      "from": "9282034c-7509-4a91-b38b-2e2135178476",
+      "to": "1969d2a0-a4b4-41e5-a20a-11ddc87d45f5"
+    },
+    {
+      "edge_type": "part_of_event",
+      "from": "b4717b3e-6334-4a3d-9331-955102482ecf",
+      "to": "2a936488-cf85-4ec1-ba83-c6970541cba4"
+    },
+    {
+      "edge_type": "participants",
+      "from": "4f396442-9f02-40c1-b5d0-2c6ec04102f2",
+      "to": "ec5dda61-c9cd-4581-b6b2-7efab46f663f"
+    },
+    {
+      "edge_type": "participants",
+      "from": "59ca784b-45c4-4fa6-ae57-8a84d1689c0a",
+      "to": "ec5dda61-c9cd-4581-b6b2-7efab46f663f"
+    },
+    {
+      "edge_type": "participants",
+      "from": "9282034c-7509-4a91-b38b-2e2135178476",
+      "to": "03b437cd-123e-41f5-97da-b8b2818b20d5"
+    },
+    {
+      "edge_type": "participants",
+      "from": "b4717b3e-6334-4a3d-9331-955102482ecf",
+      "to": "03b437cd-123e-41f5-97da-b8b2818b20d5"
+    },
+    {
+      "edge_type": "precedes_span",
+      "from": "30603473-e75f-49bd-894d-2bf8cf8daaee",
+      "to": "9f4803b0-f23c-4b86-97cb-9be442b44160"
+    },
+    {
+      "edge_type": "supports_claim",
+      "from": "1969d2a0-a4b4-41e5-a20a-11ddc87d45f5",
+      "to": "ec5dda61-c9cd-4581-b6b2-7efab46f663f",
+      "to_anchor": {
+        "collection": "rumors",
+        "key": "k2"
+      }
+    },
+    {
+      "edge_type": "targets",
+      "from": "ec5dda61-c9cd-4581-b6b2-7efab46f663f",
+      "from_anchor": {
+        "collection": "objectives",
+        "key": "k1"
+      },
+      "to": "78f30c94-bd9c-4757-b0aa-7544c7370a3d"
+    },
+    {
+      "edge_type": "targets",
+      "from": "ec5dda61-c9cd-4581-b6b2-7efab46f663f",
+      "from_anchor": {
+        "collection": "objectives",
+        "key": "k2"
+      },
+      "to": "3fb5b2a5-ebee-4a28-9155-16f82b58e41f"
+    },
+    {
+      "edge_type": "targets",
+      "from": "f8b4a503-356e-4d3e-8685-9c66c1ac2ea1",
+      "from_anchor": {
+        "collection": "objectives",
+        "key": "k1"
+      },
+      "to": "78f30c94-bd9c-4757-b0aa-7544c7370a3d"
+    },
+    {
+      "edge_type": "teaches",
+      "from": "f8b4a503-356e-4d3e-8685-9c66c1ac2ea1",
+      "to": "e67003da-f99a-42b0-a33a-69130e1d06a8"
+    },
+    {
+      "edge_type": "within",
+      "from": "3fb5b2a5-ebee-4a28-9155-16f82b58e41f",
+      "to": "4ce654ff-f44a-4bde-9470-f6b1686ac650"
+    },
+    {
+      "edge_type": "within",
+      "from": "78f30c94-bd9c-4757-b0aa-7544c7370a3d",
+      "to": "4ce654ff-f44a-4bde-9470-f6b1686ac650"
+    }
+  ],
+  "histories": {
+    "A": [
+      {
+        "edge_type": "contradicts_claim",
+        "from": "1969d2a0-a4b4-41e5-a20a-11ddc87d45f5",
+        "to": "78f30c94-bd9c-4757-b0aa-7544c7370a3d",
+        "to_anchor": {
+          "collection": "rumors",
+          "key": "k1"
+        }
+      },
+      {
+        "edge_type": "contradicts_claim",
+        "from": "2a936488-cf85-4ec1-ba83-c6970541cba4",
+        "to": "78f30c94-bd9c-4757-b0aa-7544c7370a3d",
+        "to_anchor": {
+          "collection": "rumors",
+          "key": "k2"
+        }
+      },
+      {
+        "edge_type": "includes_scene",
+        "from": "1969d2a0-a4b4-41e5-a20a-11ddc87d45f5",
+        "to": "78f30c94-bd9c-4757-b0aa-7544c7370a3d",
+        "to_anchor": {
+          "collection": "encounters",
+          "key": "k1"
+        }
+      },
+      {
+        "edge_type": "includes_scene",
+        "from": "2a936488-cf85-4ec1-ba83-c6970541cba4",
+        "to": "78f30c94-bd9c-4757-b0aa-7544c7370a3d",
+        "to_anchor": {
+          "collection": "encounters",
+          "key": "k2"
+        }
+      },
+      {
+        "edge_type": "skips_scene",
+        "from": "1969d2a0-a4b4-41e5-a20a-11ddc87d45f5",
+        "to": "78f30c94-bd9c-4757-b0aa-7544c7370a3d",
+        "to_anchor": {
+          "collection": "encounters",
+          "key": "k2"
+        }
+      },
+      {
+        "edge_type": "skips_scene",
+        "from": "2a936488-cf85-4ec1-ba83-c6970541cba4",
+        "to": "78f30c94-bd9c-4757-b0aa-7544c7370a3d",
+        "to_anchor": {
+          "collection": "encounters",
+          "key": "k1"
+        }
+      },
+      {
+        "edge_type": "supports_claim",
+        "from": "1969d2a0-a4b4-41e5-a20a-11ddc87d45f5",
+        "to": "78f30c94-bd9c-4757-b0aa-7544c7370a3d",
+        "to_anchor": {
+          "collection": "rumors",
+          "key": "k2"
+        }
+      },
+      {
+        "edge_type": "supports_claim",
+        "from": "2a936488-cf85-4ec1-ba83-c6970541cba4",
+        "to": "78f30c94-bd9c-4757-b0aa-7544c7370a3d",
+        "to_anchor": {
+          "collection": "rumors",
+          "key": "k1"
+        }
+      }
+    ],
+    "B": [
+      {
+        "edge_type": "contradicts_claim",
+        "from": "1969d2a0-a4b4-41e5-a20a-11ddc87d45f5",
+        "to": "78f30c94-bd9c-4757-b0aa-7544c7370a3d",
+        "to_anchor": {
+          "collection": "rumors",
+          "key": "k2"
+        }
+      },
+      {
+        "edge_type": "contradicts_claim",
+        "from": "2a936488-cf85-4ec1-ba83-c6970541cba4",
+        "to": "78f30c94-bd9c-4757-b0aa-7544c7370a3d",
+        "to_anchor": {
+          "collection": "rumors",
+          "key": "k1"
+        }
+      },
+      {
+        "edge_type": "includes_scene",
+        "from": "1969d2a0-a4b4-41e5-a20a-11ddc87d45f5",
+        "to": "78f30c94-bd9c-4757-b0aa-7544c7370a3d",
+        "to_anchor": {
+          "collection": "encounters",
+          "key": "k2"
+        }
+      },
+      {
+        "edge_type": "includes_scene",
+        "from": "2a936488-cf85-4ec1-ba83-c6970541cba4",
+        "to": "78f30c94-bd9c-4757-b0aa-7544c7370a3d",
+        "to_anchor": {
+          "collection": "encounters",
+          "key": "k1"
+        }
+      },
+      {
+        "edge_type": "skips_scene",
+        "from": "1969d2a0-a4b4-41e5-a20a-11ddc87d45f5",
+        "to": "78f30c94-bd9c-4757-b0aa-7544c7370a3d",
+        "to_anchor": {
+          "collection": "encounters",
+          "key": "k1"
+        }
+      },
+      {
+        "edge_type": "skips_scene",
+        "from": "2a936488-cf85-4ec1-ba83-c6970541cba4",
+        "to": "78f30c94-bd9c-4757-b0aa-7544c7370a3d",
+        "to_anchor": {
+          "collection": "encounters",
+          "key": "k2"
+        }
+      },
+      {
+        "edge_type": "supports_claim",
+        "from": "1969d2a0-a4b4-41e5-a20a-11ddc87d45f5",
+        "to": "78f30c94-bd9c-4757-b0aa-7544c7370a3d",
+        "to_anchor": {
+          "collection": "rumors",
+          "key": "k1"
+        }
+      },
+      {
+        "edge_type": "supports_claim",
+        "from": "2a936488-cf85-4ec1-ba83-c6970541cba4",
+        "to": "78f30c94-bd9c-4757-b0aa-7544c7370a3d",
+        "to_anchor": {
+          "collection": "rumors",
+          "key": "k2"
+        }
+      }
+    ]
+  }
+}
