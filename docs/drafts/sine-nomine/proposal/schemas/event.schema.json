@@ -1,0 +1,136 @@
+{
+  "name": "event",
+  "description": "Something that actually began or happened. Forecasts and possible scenes belong on places.",
+  "properties": {
+    "name": {"type": "string", "required": true, "validation": {"min_length": 1}, "visibility": "public"},
+    "summary": {"type": "text", "visibility": "private"},
+    "tags": {"type": "array", "items": {"type": "string"}, "visibility": "private"},
+    "start": {"type": "string", "visibility": "public"},
+    "end": {"type": "string", "visibility": "public"},
+    "sequence": {"type": "number", "visibility": "private"},
+    "outcome": {"type": "text", "visibility": "private"}
+  },
+  "edgeRules": {
+    "within": {
+      "endpoints": [{"targetType": "event"}],
+      "inverseLabel": "contains",
+      "description": "Immediate containment or shared context. No order between siblings.",
+      "visibility": "public",
+      "cardinality": "one",
+      "properties": {"detail": {"type": "text"}}
+    },
+    "located_at": {
+      "endpoints": [{"targetType": "place"}],
+      "inverseLabel": "site of",
+      "description": "A location, not ownership or authority.",
+      "visibility": "public",
+      "properties": {"detail": {"type": "text"}}
+    },
+    "during": {
+      "endpoints": [{"targetType": "temporal"}],
+      "inverseLabel": "time context for",
+      "description": "Dates an occurrence, the creation of a medium or the validity of a rule.",
+      "visibility": "public",
+      "properties": {"date": {"type": "string"}}
+    },
+    "follows": {
+      "endpoints": [{"targetType": "event"}],
+      "inverseLabel": "precedes",
+      "description": "Known relative order, not elapsed time or provenance.",
+      "visibility": "public",
+      "properties": {"interval": {"type": "string"}}
+    },
+    "marks_boundary": {
+      "endpoints": [{"targetType": "temporal"}],
+      "inverseLabel": "boundary marked by",
+      "description": "How this occurrence bounds the span.",
+      "visibility": "public",
+      "properties": {
+        "boundary": {
+          "type": "enum",
+          "required": true,
+          "validation": {"allowed_values": ["begins", "ends"]}
+        }
+      }
+    },
+    "involves": {
+      "endpoints": [{"targetType": "character"}, {"targetType": "faction"}, {"targetType": "asset"}],
+      "inverseLabel": "involved in",
+      "description": "Part played on this occasion. Describe roles in the GM’s words.",
+      "visibility": "private",
+      "properties": {"role": {"type": "text"}, "motive": {"type": "text"}}
+    },
+    "writes_to": {
+      "endpoints": [{"targetType": "asset"}],
+      "inverseLabel": "written by",
+      "description": "This action recorded information on the target medium.",
+      "visibility": "private",
+      "properties": {"content": {"type": "text"}}
+    },
+    "derived_from": {
+      "endpoints": [{"targetType": "event"}],
+      "inverseLabel": "source for",
+      "description": "Source of information, not necessarily the physical input or previous event.",
+      "visibility": "private",
+      "properties": {"method": {"type": "text"}}
+    },
+    "completes": {
+      "endpoints": [
+        {"targetType": "character", "targetCollection": "objectives"},
+        {"targetType": "faction", "targetCollection": "objectives"}
+      ],
+      "inverseLabel": "completed by",
+      "description": "A recorded completion, not a counter update.",
+      "visibility": "private",
+      "properties": {"outcome": {"type": "text"}}
+    },
+    "scene_result": {
+      "endpoints": [{"targetType": "place", "targetCollection": "encounters"}],
+      "inverseLabel": "resolved at",
+      "description": "One outcome of this preparation for this occasion only.",
+      "visibility": "private",
+      "properties": {
+        "result": {
+          "type": "enum",
+          "required": true,
+          "validation": {"allowed_values": ["occurred", "skipped", "disputed"]}
+        },
+        "note": {"type": "text"}
+      }
+    },
+    "evidence": {
+      "endpoints": [
+        {"targetType": "character", "targetCollection": "rumors"},
+        {"targetType": "place", "targetCollection": "rumors"}
+      ],
+      "inverseLabel": "has evidence from",
+      "description": "Which way this episode bears on the claim, not a ruling.",
+      "visibility": "private",
+      "properties": {
+        "direction": {
+          "type": "enum",
+          "required": true,
+          "validation": {"allowed_values": ["for", "against", "both"]}
+        },
+        "basis": {"type": "text"}
+      }
+    },
+    "adjudicates": {
+      "endpoints": [
+        {"targetType": "character", "targetCollection": "rumors"},
+        {"targetType": "place", "targetCollection": "rumors"}
+      ],
+      "inverseLabel": "judged at",
+      "description": "What the GM ruled on that occasion. No automatic verdict from evidence.",
+      "visibility": "private",
+      "properties": {
+        "verdict": {
+          "type": "enum",
+          "required": true,
+          "validation": {"allowed_values": ["confirmed", "refuted", "mixed", "unverified"]}
+        },
+        "reason": {"type": "text"}
+      }
+    }
+  }
+}

@@ -27,6 +27,10 @@ Ivo’s viewpoint includes the tip, not the password. A stranger sees neither th
 
 **Core status:** Anchors work on keyed collection items. Rich edges and property-level visibility for point-of-view projections still need core support.
 
+**One GM, two uses of viewpoint:** a read-only tool for the agent and a graph toggle. Highlight available connections, leave unrelated public context neutral and grey out unavailable facts. The GM can still inspect and edit everything. Open the same relationship panel from either endpoint.
+
+See the [fresh v1 proposal](proposal/README.md) and [feature issues](https://github.com/th3raid0r/u-forge.ai/issues/354).
+
 ## When to add a type
 
 Add an object type only for something the GM manages independently. Add an edge type only when the application must traverse, validate or act on it differently.

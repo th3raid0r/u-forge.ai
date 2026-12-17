@@ -1,6 +1,6 @@
 # Sine Nomine ontology · draft 5
 
-**Start here:** [v1 design brief and complexity budget](DESIGN.md).
+**Start here:** [v1 design brief and complexity budget](DESIGN.md) · [Fresh v1 proposal: relationships and viewpoints](proposal/README.md) (design only; not importable).
 
 **Who wants what, where is the pressure, and what actually happened?** Look for objectives on actors, situations on places, and history in events. A threatened galaxy needs no special schema: it is a place with a situation.
 

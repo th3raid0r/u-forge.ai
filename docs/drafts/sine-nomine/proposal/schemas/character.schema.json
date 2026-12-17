@@ -1,0 +1,149 @@
+{
+  "name": "character",
+  "description": "An individual, regardless of who plays them.",
+  "properties": {
+    "name": {"type": "string", "required": true, "validation": {"min_length": 1}, "visibility": "public"},
+    "summary": {"type": "text", "visibility": "private"},
+    "control": {
+      "type": "enum",
+      "validation": {"allowed_values": ["player", "referee", "shared"]},
+      "visibility": "private"
+    },
+    "role": {"type": "string", "visibility": "public"},
+    "background": {"type": "text", "visibility": "private"},
+    "traits": {"type": "array", "items": {"type": "string"}, "visibility": "private"},
+    "level": {"type": "number", "validation": {"min_value": 0}, "visibility": "private"},
+    "disposition": {"type": "string", "visibility": "private"},
+    "status": {"type": "string", "visibility": "public"},
+    "objectives": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "string", "required": true},
+          "aim": {"type": "string", "required": true, "validation": {"min_length": 1}},
+          "approach": {"type": "text"},
+          "stakes": {"type": "text"},
+          "progress": {"type": "number", "validation": {"min_value": 0}},
+          "threshold": {"type": "number", "validation": {"min_value": 0}},
+          "unit": {"type": "string"},
+          "deadline": {"type": "string"},
+          "status": {"type": "string"},
+          "retired": {"type": "boolean"}
+        }
+      },
+      "description": "What this actor intends. Progress, completion and retirement are independent.",
+      "visibility": "private"
+    },
+    "stats": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string", "required": true, "validation": {"min_length": 1}},
+          "kind": {"type": "string"},
+          "value": {"type": "number", "required": true},
+          "maximum": {"type": "number"},
+          "unit": {"type": "string"}
+        }
+      },
+      "description": "Local numeric measures, including attributes, skills and resource pools. Omit unknown values.",
+      "visibility": "private"
+    },
+    "rumors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "string", "required": true},
+          "claim": {"type": "text", "required": true, "validation": {"pattern": "\\S"}},
+          "source": {"type": "text"},
+          "retired": {"type": "boolean"}
+        }
+      },
+      "description": "A reported claim, not a verdict. Link evidence and dated rulings separately.",
+      "visibility": "private"
+    },
+    "secrets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "string", "required": true},
+          "title": {"type": "string"},
+          "fact": {"type": "text", "required": true, "validation": {"pattern": "\\S"}},
+          "retired": {"type": "boolean"}
+        }
+      },
+      "description": "One private fact per item. Record what was said on the disclosure, not here.",
+      "visibility": "private"
+    },
+    "tags": {"type": "array", "items": {"type": "string"}, "visibility": "private"},
+    "pronouns": {
+      "type": "string",
+      "description": "If absent, use the name rather than guessing.",
+      "visibility": "public"
+    }
+  },
+  "anchors": {
+    "objectives": {"key": "id", "retired": "retired"},
+    "secrets": {"key": "id", "retired": "retired"},
+    "rumors": {"key": "id", "retired": "retired"}
+  },
+  "edgeRules": {
+    "member_of": {
+      "endpoints": [{"targetType": "faction"}],
+      "inverseLabel": "has member",
+      "description": "Affiliation, not agreement with the faction.",
+      "visibility": "public",
+      "properties": {"role": {"type": "string"}, "since": {"type": "string"}}
+    },
+    "stance_toward": {
+      "endpoints": [{"targetType": "character"}, {"targetType": "faction"}],
+      "inverseLabel": "regarded by",
+      "description": "A directed attitude, promise or obligation. No reciprocal stance is implied.",
+      "visibility": "private",
+      "properties": {
+        "stance": {"type": "text", "required": true, "validation": {"pattern": "\\S"}},
+        "motive": {"type": "text"}
+      }
+    },
+    "targets": {
+      "endpoints": [
+        {"sourceCollection": "objectives", "targetType": "place"},
+        {"sourceCollection": "objectives", "targetType": "character"},
+        {"sourceCollection": "objectives", "targetType": "faction"},
+        {"sourceCollection": "objectives", "targetType": "asset"}
+      ],
+      "inverseLabel": "targeted by",
+      "description": "The object of one particular aim.",
+      "visibility": "private",
+      "properties": {"reason": {"type": "text"}}
+    },
+    "shared_with": {
+      "endpoints": [{"sourceCollection": "secrets", "targetType": "character"}],
+      "inverseLabel": "was told by",
+      "description": "What the recipient heard about one private fact. Not necessarily true or complete.",
+      "visibility": "private",
+      "disclosure": {"message": "message", "when": "when"},
+      "properties": {
+        "message": {"type": "text", "required": true, "validation": {"pattern": "\\S"}},
+        "when": {"type": "string"}
+      }
+    },
+    "located_at": {
+      "endpoints": [{"targetType": "place"}],
+      "inverseLabel": "site of",
+      "description": "A location, not ownership or authority.",
+      "visibility": "public",
+      "properties": {"detail": {"type": "text"}}
+    },
+    "can_use": {
+      "endpoints": [{"targetType": "rule"}],
+      "inverseLabel": "known independently by",
+      "description": "Personal ability independent of holdings or training offered.",
+      "visibility": "private",
+      "properties": {"basis": {"type": "text"}}
+    }
+  }
+}

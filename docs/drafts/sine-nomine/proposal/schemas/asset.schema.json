@@ -1,0 +1,79 @@
+{
+  "name": "asset",
+  "description": "A particular possession or holding. Distinguish its owner from its carrier and location.",
+  "properties": {
+    "name": {"type": "string", "required": true, "validation": {"min_length": 1}, "visibility": "public"},
+    "summary": {"type": "text", "visibility": "private"},
+    "kind": {"type": "string", "visibility": "public"},
+    "condition": {"type": "string", "visibility": "private"},
+    "quantity": {"type": "number", "validation": {"min_value": 0}, "visibility": "private"},
+    "unit": {"type": "string", "visibility": "private"},
+    "stats": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string", "required": true, "validation": {"min_length": 1}},
+          "kind": {"type": "string"},
+          "value": {"type": "number", "required": true},
+          "maximum": {"type": "number"},
+          "unit": {"type": "string"}
+        }
+      },
+      "description": "Local numeric measures, including attributes, skills and resource pools. Omit unknown values.",
+      "visibility": "private"
+    },
+    "tags": {"type": "array", "items": {"type": "string"}, "visibility": "private"},
+    "mark": {
+      "type": "string",
+      "description": "Inventory mark, not a unique identity.",
+      "visibility": "public"
+    }
+  },
+  "edgeRules": {
+    "owned_by": {
+      "endpoints": [{"targetType": "character"}, {"targetType": "faction"}],
+      "inverseLabel": "owns",
+      "description": "Current title, distinct from possession.",
+      "visibility": "private",
+      "properties": {"terms": {"type": "text"}}
+    },
+    "carried_by": {
+      "endpoints": [{"targetType": "character"}],
+      "inverseLabel": "carries",
+      "description": "Present carrier, not past operator or permission to borrow.",
+      "visibility": "public",
+      "cardinality": "one",
+      "properties": {"detail": {"type": "text"}}
+    },
+    "located_at": {
+      "endpoints": [{"targetType": "place"}],
+      "inverseLabel": "site of",
+      "description": "A location, not ownership or authority.",
+      "visibility": "public",
+      "properties": {"detail": {"type": "text"}}
+    },
+    "during": {
+      "endpoints": [{"targetType": "temporal"}],
+      "inverseLabel": "time context for",
+      "description": "Dates an occurrence, the creation of a medium or the validity of a rule.",
+      "visibility": "public",
+      "properties": {"date": {"type": "string"}}
+    },
+    "grants": {
+      "endpoints": [{"targetType": "rule"}],
+      "inverseLabel": "granted by",
+      "description": "A capability provided by this item.",
+      "visibility": "public",
+      "properties": {"conditions": {"type": "text"}}
+    },
+    "current_recording": {
+      "endpoints": [{"targetType": "event"}],
+      "inverseLabel": "current on",
+      "description": "The particular write now on this single-slot medium. Absence says nothing about erasure.",
+      "visibility": "private",
+      "cardinality": "one",
+      "properties": {"basis": {"type": "text"}}
+    }
+  }
+}

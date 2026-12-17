@@ -1,0 +1,48 @@
+{
+  "name": "rule",
+  "description": "An editable system definition or procedure, including an ability. Record table-specific changes separately as homebrew.",
+  "properties": {
+    "name": {"type": "string", "required": true, "validation": {"min_length": 1}, "visibility": "public"},
+    "summary": {"type": "text", "visibility": "private"},
+    "tags": {"type": "array", "items": {"type": "string"}, "visibility": "private"},
+    "kind": {
+      "type": "string",
+      "required": true,
+      "validation": {"min_length": 1},
+      "description": "For example: ability, skill, background, attribute, check or exception.",
+      "visibility": "public"
+    },
+    "scope": {"type": "text", "visibility": "public"},
+    "prerequisites": {"type": "text", "visibility": "public"},
+    "trigger": {"type": "text", "visibility": "public"},
+    "cost": {"type": "text", "visibility": "public"},
+    "expression": {
+      "type": "string",
+      "description": "Optional dice notation, not executable code.",
+      "visibility": "public"
+    },
+    "effect": {"type": "text", "visibility": "public"},
+    "duration": {"type": "string", "visibility": "public"},
+    "source": {
+      "type": "object",
+      "properties": {
+        "publication": {"type": "string"},
+        "edition": {"type": "string"},
+        "page": {"type": "string"},
+        "section": {"type": "string"},
+        "document_hash": {"type": "string"},
+        "notes": {"type": "text"}
+      },
+      "visibility": "public"
+    }
+  },
+  "edgeRules": {
+    "during": {
+      "endpoints": [{"targetType": "temporal"}],
+      "inverseLabel": "time context for",
+      "description": "Dates an occurrence, the creation of a medium or the validity of a rule.",
+      "visibility": "public",
+      "properties": {"date": {"type": "string"}}
+    }
+  }
+}
