@@ -226,7 +226,57 @@ removal instruction, and is accepted only where validation allows it.
 Both forms validate the complete resulting node against the active rules.
 The actor’s ID, name and type do not change. Read with `node` again to verify
 the values. Record departure and hearing as separate Events, not duplicate
-actor snapshots; no objective ID or anchor is required.
+actor snapshots. Updating progress alone does not record completion evidence.
+
+### Link an Event to one objective
+
+Use an [opt-in ontology](edge-anchor-design.md#declare-the-endpoints).
+An array alone does not enable links. Check `relationship({edge_type:"completes"})`
+for `anchored_pairs`. Each entry is one legal combination of `source` and
+`target`, each with `object_type`, `collection`, `key_field` and
+`retired_field`. A null collection means the owner itself. Don't mix
+endpoints from different pairs. `definition.anchor_only: true` excludes
+plain links; otherwise check `targets` for plain pairs independently.
+
+Read the owner's `node` and find the item in that collection. For example,
+if `key_field` is `id`, copy the item's literal ID, not the word “id”,
+the display text or the array index. For a hearing that completed two
+objectives on Siv, call `connect` twice with distinct keys:
+
+```json
+{
+  "expected_revision": "<status revision>",
+  "from": "<hearing UUID>", "to": "<Siv UUID>", "edge_type": "completes",
+  "to_anchor": {"collection": "objectives", "key": "seal"}
+}
+```
+
+For an objective that targets a place, use Siv as `from`, the place as
+`to`, `edge_type: "targets"` and **from_anchor** instead. Supply both
+selectors if the pair requires both. Missing selectors mean plain endpoints,
+never wildcards. Read `edges` on either owner; direction and selectors are
+preserved across array reorder. No link changes numeric progress.
+
+To correct only the hearing's `seal` link, use `replace_relationship`:
+
+```json
+{
+  "request_id": "<fresh UUID>", "expected_revision": "<status revision>",
+  "expected_fact_version": "<seal edge fact_version>",
+  "from": "<hearing UUID>", "edge_type": "completes",
+  "old_to": "<Siv UUID>", "new_to": "<Siv UUID>",
+  "old_to_anchor": {"collection": "objectives", "key": "seal"},
+  "new_to_anchor": {"collection": "objectives", "key": "gate"}
+}
+```
+
+Copy any `from_anchor` unchanged. Source owner, source selector and label
+are fixed. Set the full desired target, even if only its owner changes:
+omitting `new_to_anchor` requests a plain target. Missing or retired items
+cannot receive new links. Retiring an item keeps its history; removing a
+referenced key is not a way to unlink it. Only atomic replacement is
+supported, not standalone removal. The same guards, defaults and receipts
+as for carrier changes below apply.
 
 ### Replace a current carrier
 
@@ -323,7 +373,7 @@ successors see [Schema sessions](#schema-sessions).
 - `types` includes icon keys; `describe` includes the resolved outline (null
   key means fallback), field rules and `required_in_properties`. Always pass
   the separate node `name`. `relationship` shows edge rules and directed ID
-  pairs; `targets` checks type compatibility, not a specific node's remaining
+  pairs plus exact anchored pairs; `targets` checks plain type compatibility, not a specific node's remaining
   cardinality. Text evidence never resolves itself to an ID.
 - `find '{"name":"Wren"}'` reports `missing`, `unique` or `ambiguous` across
   **all** exact matches. Duplicate names are legal. Each successful `insert`
