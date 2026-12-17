@@ -140,9 +140,25 @@ pub struct Insert {
     pub properties: Map<String, Value>,
 }
 
+/// A literal owner-local item key, not the key field name or array index.
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AnchorInput {
+    pub collection: String,
+    pub key: String,
+}
+
+impl From<AnchorInput> for Box<u_forge_core::EdgeAnchor> {
+    fn from(value: AnchorInput) -> Self {
+        Box::new(u_forge_core::EdgeAnchor::new(value.collection, value.key))
+    }
+}
+
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Connect {
+    pub from_anchor: Option<AnchorInput>,
+    pub to_anchor: Option<AnchorInput>,
     pub expected_revision: String,
     #[schemars(with = "uuid::Uuid")]
     pub from: ObjectId,
@@ -262,7 +278,9 @@ impl Workspace {
 
     pub fn connect(&self, request: Connect) -> Result<Committed<EdgeKey>, Issue> {
         let mut edit = self.graph.begin_patch(request.from)?;
-        let edge = Edge::new(request.from, request.to, request.edge_type);
+        let mut edge = Edge::new(request.from, request.to, request.edge_type);
+        edge.from_anchor = request.from_anchor.map(Into::into);
+        edge.to_anchor = request.to_anchor.map(Into::into);
         let key = EdgeKey::from(&edge);
         if edit
             .original()
