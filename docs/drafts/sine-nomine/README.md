@@ -1,5 +1,7 @@
 # Sine Nomine ontology · draft 5
 
+**Start here:** [v1 design brief and complexity budget](DESIGN.md).
+
 **Who wants what, where is the pressure, and what actually happened?** Look for objectives on actors, situations on places, and history in events. A threatened galaxy needs no special schema: it is a place with a situation.
 
 This is an original sandbox model inspired by Stars, Worlds, Cities and Ashes Without Number. For a new test world use the [eight loose schemas](schemas/) or [build the versioned package](MIGRATION.md). The latter continues the playtest lineage, **not** the [shipped schemas](../../sine-nomine-legacy.md) or the separate icon demo below. Loose imports do not carry package ancestry.
