@@ -2,6 +2,8 @@
 
 **Author brief. Give the reader only [READER.md](READER.md).** Continue the [first MCP playtest](../STRESS-TEST-RESULTS.md). Can the next GM distinguish what happened, what is true now and what was never recorded after an ontology upgrade, two more sessions and a restart?
 
+[Completed populated upgrade and blind handoff results](RESULTS.md) · [MCP readback](readback.json)
+
 ## One campaign, two upgrade steps
 
 The source is **only** the first stress test's `sine-nomine` v1 (`923deaa`). The target uses the Draft 4 changes from `b66c54d` plus objective anchors. Neither the pre-MCP schema nor the separate icon package participates. All three releases have empty icon and polygon maps.
