@@ -6,6 +6,8 @@ This is an original sandbox model inspired by Stars, Worlds, Cities and Ashes Wi
 
 The [draft 3 playtest](STRESS-TEST-RESULTS.md) used the [previous schemas](https://github.com/th3raid0r/u-forge.ai/tree/923deaa476115cc6b4ef3b3610f50caf1203a56d/docs/drafts/sine-nomine/schemas). Draft 4 changes `rumors` on Character and Place from strings to records. When reauthoring an old claim, wrap it as `{"claim": "…"}` without inventing a verdict. Keep the original readback as historical evidence.
 
+**[Stress test 2: mid-campaign handoff](stress-test-2/README.md)** replays the first MCP playtest in a new workspace and provides a two-step migration to objective anchors. It uses the pre-icon Draft 4 definitions, not the separate icon package below or the shipped legacy schemas.
+
 ## Try the embedded icons
 
 ![Character bust, faction keep, asset crate, place peaks, temporal hourglass, event bolt, rule book and homebrew flask](icons.svg)
@@ -218,6 +220,6 @@ A class, career, skill or spell can be a Rule when its definition matters across
 ## Boundaries to test in play
 
 - **Ownership:** use `owned_by` for individual owners and `held_by` for faction owners. Supply an owner for a complete asset; the schema permits an incomplete record because links are added after insertion. `carried_by` and `located_at` do not imply ownership. A ship can have a `represented_by` Place for its interior.
-- **Local detail vs. identity:** objectives, situations, stats and encounters are embedded records, not edge endpoints. Search can find their containing records, but cannot join two objectives by target. If several objectives mention Relay 04, renaming the place will not rewrite their prose. Stable nested endpoints are a [separate graph feature](https://github.com/th3raid0r/u-forge.ai/issues/346).
+- **Local detail vs. identity:** Draft 4 stores objectives, situations, stats and encounters as embedded records. A text match is not a join. Only the [second trial](stress-test-2/README.md) opts objectives into [anchored endpoints](../../edge-anchor-design.md); the unmodified v1 package has no such links.
 - **Validation:** the schema checks nested shapes, required fields and numeric values. It does not enforce unique map coordinates, acyclic containment, stat limits or progress arithmetic. Unknown values should be omitted, not entered as zero.
-- **Snapshots vs. history:** custody links describe current state. Use events for history. The scratch authoring server can insert and connect but [cannot replace existing values or links](https://github.com/th3raid0r/u-forge.ai/issues/347). Use an editor for updates. Nothing automatically advances objectives, grants effects or turns a rumor into a fact.
+- **Snapshots vs. history:** custody links describe current state. Use events for history. The scratch authoring server supports [guarded property edits and exact relationship replacement](../../scratch-authoring.md#update-saved-facts). Nothing automatically advances objectives, grants effects or turns a rumor into a fact.

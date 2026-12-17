@@ -1,5 +1,7 @@
 # Stress-test brief · Sine Nomine draft 3
 
+**Historical brief.** For the next session, use [stress test 2](stress-test-2/README.md). The tool limitations below describe [round one](STRESS-TEST-RESULTS.md).
+
 ## The promise
 
 A GM should be able to put down a campaign for six months, come back, and ask: **Who wants what here, what changed while the party was away, and which rules apply tonight?** Another GM or an assistant should be able to answer from the saved world, without the author's memory or the original chat. Where the evidence runs out, the answer should be “unknown.”
