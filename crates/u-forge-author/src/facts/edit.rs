@@ -154,11 +154,7 @@ impl Workspace {
             "replace_relationship",
             &input,
         )?;
-        let removed = EdgeKey {
-            from: input.from,
-            to: input.old_to,
-            edge_type: input.edge_type.clone(),
-        };
+        let removed = EdgeKey::plain(input.from, input.old_to, input.edge_type.clone());
         let edge = Edge::new(input.from, input.new_to, input.edge_type);
         let added = EdgeKey::from(&edge);
         let receipt = self.commit_once(
