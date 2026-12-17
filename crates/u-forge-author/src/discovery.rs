@@ -55,6 +55,21 @@ pub struct Relationship {
 pub struct RelationshipDescription {
     pub definition: EdgeTypeSchema,
     pub directed_pairs: Vec<IdField>,
+    pub anchored_pairs: Vec<AnchoredPair>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AnchoredPair {
+    pub source: Endpoint,
+    pub target: Endpoint,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Endpoint {
+    pub object_type: String,
+    pub collection: Option<String>,
+    pub key_field: Option<String>,
+    pub retired_field: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -109,7 +124,32 @@ impl Workspace {
         let edge = view
             .edge(&request.edge_type)
             .ok_or_else(|| unknown("edge", &request.edge_type))?;
+        // Core requires both owners in the selected edge namespace. Only
+        // project its validated declarations; never combine endpoint sets.
+        let objects = &edge.schema.object_types;
+        let endpoint = |name: &str, collection: &Option<String>| {
+            let anchor = collection.as_ref().map(|c| &objects[name].anchors[c]);
+            Endpoint {
+                object_type: name.to_owned(),
+                collection: collection.clone(),
+                key_field: anchor.map(|a| a.key.clone()),
+                retired_field: anchor.and_then(|a| a.retired.clone()),
+            }
+        };
+        let mut anchored_pairs = Vec::new();
+        for (source, object) in objects {
+            for rule in &object.anchored_edges {
+                if rule.edge_type == request.edge_type {
+                    anchored_pairs.push(AnchoredPair {
+                        source: endpoint(source, &rule.source_collection),
+                        target: endpoint(&rule.target_type, &rule.target_collection),
+                    });
+                }
+            }
+        }
+        anchored_pairs.sort_by(|a, b| a.source.object_type.cmp(&b.source.object_type));
         Ok(RelationshipDescription {
+            anchored_pairs,
             definition: edge.definition.clone(),
             directed_pairs: edge.pairs.to_vec(),
         })

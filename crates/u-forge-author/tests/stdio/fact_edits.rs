@@ -1,3 +1,5 @@
+#[path = "anchors.rs"]
+mod anchors;
 use super::*;
 use u_forge_core::EdgeEdit;
 use uuid::Uuid;
@@ -246,6 +248,14 @@ fn carrier_swap_is_atomic_and_does_not_rewrite_other_relationships() -> Result<(
     assert_eq!(edges(&mut client, &asset), fresh);
     swap["expected_fact_version"] = find_old(&fresh)["fact_version"].clone();
     let saved = client.ok("replace_relationship", swap.clone());
+    // The pre-anchor receipt hashed exactly these seven fields. A new
+    // serializer adding null selectors would conflict with that intent.
+    let legacy = graph.explicit_mutation_request(
+        from_value(swap["request_id"].clone())?,
+        "replace_relationship",
+        &swap,
+    )?;
+    assert!(graph.lookup_mutation(&legacy)?.is_some());
     assert_eq!(
         saved,
         json!({"request_id":swap["request_id"],"replayed":false,"committed":{

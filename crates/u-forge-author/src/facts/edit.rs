@@ -1,4 +1,4 @@
-use super::{Issue, Workspace, duplicate_edge};
+use super::{AnchorInput, Issue, Workspace, duplicate_edge};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use u_forge_core::{
@@ -72,6 +72,15 @@ pub struct ReplaceRelationship {
     pub new_to: ObjectId,
     #[schemars(with = "String")]
     pub edge_type: EdgeType,
+    /// Fixed source selector for both edges. Omit for a plain source.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from_anchor: Option<AnchorInput>,
+    /// Exact old target selector; omitted means the owner itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_to_anchor: Option<AnchorInput>,
+    /// Desired target selector; omitted means the owner itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_to_anchor: Option<AnchorInput>,
 }
 
 #[derive(Debug, Serialize)]
@@ -154,12 +163,14 @@ impl Workspace {
             "replace_relationship",
             &input,
         )?;
+        let mut edge = Edge::new(input.from, input.new_to, input.edge_type);
+        edge.from_anchor = input.from_anchor.map(Into::into);
+        edge.to_anchor = input.new_to_anchor.map(Into::into);
         let removed = EdgeKey {
-            from: input.from,
-            to: input.old_to,
-            edge_type: input.edge_type.clone(),
+            from_anchor: edge.from_anchor.clone(),
+            to_anchor: input.old_to_anchor.map(Into::into),
+            ..EdgeKey::plain(input.from, input.old_to, edge.edge_type.clone())
         };
-        let edge = Edge::new(input.from, input.new_to, input.edge_type);
         let added = EdgeKey::from(&edge);
         let receipt = self.commit_once(
             &request,
@@ -170,7 +181,7 @@ impl Workspace {
                 if removed == added {
                     return Err(Issue::new(
                         "invalid_request",
-                        "Replacement must name a different new_to",
+                        "Replacement must change the target owner or selector",
                     ));
                 }
                 let edges = edit.original().expect("patch has a baseline").edges();

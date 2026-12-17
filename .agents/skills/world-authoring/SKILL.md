@@ -64,6 +64,27 @@ it only after retaining all intended fields. Validate through the tool and
 read `node` again after `committed`. Keep historical facts like departure
 and hearing as Events, not additional versions of the actor.
 
+## “Which objective did the hearing complete?”
+
+Check `relationship` for an exact `anchored_pairs` entry. `targets` lists
+plain pairs only. If the ontology lacks the rule, report the gap; never
+substitute a plain edge or a progress patch. Read the owner's `node` and
+use the value of `key_field` in the declared collection, not an index or
+display name. Check `retired_field` before creating links.
+
+For each authorized completion, `connect` the Event to the actor with
+`to_anchor: {collection:"objectives", key:"seal"}` using the real key.
+For an objective → place link use `from_anchor` instead. Verify the exact
+selectors with `edges` from both owners. Progress is independent.
+
+To correct one target, copy the old edge's `from_anchor` if present and
+`to_anchor` as `old_to_anchor` into `replace_relationship`. Supply
+`new_to` and the desired `new_to_anchor` even for the same owner. Omission
+means plain, not unchanged. Keep the source fixed. There is no standalone
+unlink. [Examples](../../../docs/scratch-authoring.md#link-an-event-to-one-objective).
+
+## Recover a guarded edit
+
 For either edit tool, generate one fresh UUID as `request_id` and retain
 its original arguments. If only the reply is lost, resend those arguments
 with the same UUID to the same world, even after reopening. `replayed: true`

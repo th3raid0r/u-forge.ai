@@ -107,8 +107,9 @@ only for an explicitly requested existing package or schema directory.
 2. Call `validate_world` with a new `ontology` ID (1–80 lowercase ASCII
    letters, digits or hyphens) and a nonempty `definitions` object. Map
    each type label to a [declaration](../../../../.rulesdir/schema-system.mdc#schema-file-contract)
-   with `name: "add_<label>"` and typed `properties`. Declare relationships
-   on source fields and include their targets. Send the rules, not facts.
+   with `name: "add_<label>"` and typed `properties`. Declare plain relationships
+   on source fields and include their targets. For item endpoints declare
+   [anchors and anchoredEdges](../../../../docs/edge-anchor-design.md#declare-the-endpoints). Send the rules, not facts.
    Correct any errors and validate the complete design again.
 3. In the same connection call `create_world` with `{"sha256":"…"}` using
    the returned `package.sha256`. Check `node_count` and `edge_count` are zero.

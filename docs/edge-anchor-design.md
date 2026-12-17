@@ -117,8 +117,9 @@ JSONL only represents node-to-node edges. **Export refuses a world with
 anchored edges before touching the output file** rather than silently changing
 its facts. Use a checkpoint for lossless transfer. The desktop canvas and
 Details relationship controls omit anchored rows, and saving plain rows
-does not delete hidden links. Scratch edge readback includes selectors;
-`connect` and Assistant relationship writes remain node-only.
+does not delete hidden links. [Scratch authoring](scratch-authoring.md#link-an-event-to-one-objective)
+supports discovery, readback, creation and guarded target replacement with
+selectors. Assistant relationship writes remain node-only.
 
 [Production regression tests](../crates/u-forge-core/tests/edge_anchor_identity.rs)
 exercise reordering, duplicate aims, parallel and plain edges, inverse reads,

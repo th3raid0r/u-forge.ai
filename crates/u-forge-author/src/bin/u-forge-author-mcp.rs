@@ -191,13 +191,13 @@ impl Author {
         self.run(move |w| w.describe(input)).await
     }
 
-    /// Inspect one edge definition and its directed ID pairs.
+    /// Inspect plain rules, directed ID pairs and exact anchored_pairs with collection and key fields.
     #[tool]
     async fn relationship(&self, Parameters(input): Parameters<Relationship>) -> CallToolResult {
         self.run(move |w| w.relationship(input)).await
     }
 
-    /// List legal target types for a directed edge from a source type.
+    /// List plain node targets only. For anchored endpoints use relationship.
     #[tool]
     async fn targets(&self, Parameters(input): Parameters<Targets>) -> CallToolResult {
         self.run(move |w| w.targets(input)).await
@@ -227,7 +227,7 @@ impl Author {
         self.run(move |w| w.insert(input)).await
     }
 
-    /// Create one directed edge between existing IDs at the expected revision.
+    /// Create a directed edge. Use relationship for legal from_anchor/to_anchor selectors; omitted means plain.
     #[tool]
     async fn connect(&self, Parameters(input): Parameters<Connect>) -> CallToolResult {
         self.run(move |w| w.connect(input)).await
@@ -245,7 +245,7 @@ impl Author {
             .await
     }
 
-    /// Atomically replace one exact directed edge's target, preserving other edges.
+    /// Replace one exact target owner or selector. Keep from_anchor fixed; specify old_to_anchor and new_to_anchor for items.
     /// Read edges and status for the guards. Retry lost replies with the same request_id and input.
     #[tool]
     async fn replace_relationship(
