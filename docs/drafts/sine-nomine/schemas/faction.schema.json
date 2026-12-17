@@ -32,6 +32,10 @@
       "items": {
         "type": "object",
         "properties": {
+          "id": {
+            "type": "string",
+            "required": true
+          },
           "aim": {
             "type": "string",
             "required": true,
@@ -65,10 +69,13 @@
           },
           "status": {
             "type": "string"
+          },
+          "retired": {
+            "type": "boolean"
           }
         }
       },
-      "description": "What this actor intends to change. Progress and threshold use the same unit."
+      "description": "Actor intentions. Link targets by item ID. Counters, completion events and retirement are independent."
     },
     "stats": {
       "type": "array",
@@ -199,5 +206,18 @@
         }
       }
     }
-  }
+  },
+  "anchors": {
+    "objectives": {
+      "key": "id",
+      "retired": "retired"
+    }
+  },
+  "anchoredEdges": [
+    {
+      "edgeType": "targets",
+      "sourceCollection": "objectives",
+      "targetType": "place"
+    }
+  ]
 }

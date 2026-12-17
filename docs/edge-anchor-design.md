@@ -5,7 +5,7 @@ In the [Sine Nomine handoff](drafts/sine-nomine/STRESS-TEST-RESULTS.md#where-the
 `participants` identifies Siv but not the objective that reached 2/2. With
 anchors the hearing can complete two different objectives on Siv, and one
 of those objectives can target Eel Gate. Neither relationship changes the
-recorded progress. No shipped or draft ontology opts in automatically.
+recorded progress. The [Draft 5 playtest](drafts/sine-nomine/README.md) opts in explicitly; the shipped schemas do not.
 
 ## Declare the endpoints
 

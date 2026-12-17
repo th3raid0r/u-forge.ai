@@ -150,6 +150,18 @@
         }
       }
     },
+    "current_recording": {
+      "type": "string",
+      "description": "For a single-recording medium, the write Event whose payload is on it now. Not its original source. Omit if unknown.",
+      "relationship": {
+        "edgeType": "current_recording",
+        "targetType": "event",
+        "idField": {
+          "cardinality": "one",
+          "inverseLabel": "stored_on"
+        }
+      }
+    },
     "copied_from": {
       "type": "string",
       "relationship": {

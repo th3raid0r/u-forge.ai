@@ -51,6 +51,10 @@
       "items": {
         "type": "object",
         "properties": {
+          "id": {
+            "type": "string",
+            "required": true
+          },
           "aim": {
             "type": "string",
             "required": true,
@@ -84,10 +88,13 @@
           },
           "status": {
             "type": "string"
+          },
+          "retired": {
+            "type": "boolean"
           }
         }
       },
-      "description": "What this actor intends to change. Progress and threshold use the same unit."
+      "description": "Actor intentions. Link targets by item ID. Counters, completion events and retirement are independent."
     },
     "stats": {
       "type": "array",
@@ -123,6 +130,10 @@
       "items": {
         "type": "object",
         "properties": {
+          "id": {
+            "type": "string",
+            "required": true
+          },
           "claim": {
             "type": "string",
             "required": true,
@@ -143,10 +154,13 @@
           },
           "evidence": {
             "type": "text"
+          },
+          "retired": {
+            "type": "boolean"
           }
         }
       },
-      "description": "Claims, not established facts. Omitted credibility means unverified."
+      "description": "Each claim belongs to this record. An Event supports_claim or contradicts_claim by item ID. Evidence does not set the GM verdict (credibility); omission means unverified."
     },
     "secrets": {
       "type": "array",
@@ -247,6 +261,30 @@
           "inverseLabel": "origins"
         }
       }
+    },
+    "legacy_rumors": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Original unkeyed claims. Preserve as written; add new claims to rumors."
     }
-  }
+  },
+  "anchors": {
+    "objectives": {
+      "key": "id",
+      "retired": "retired"
+    },
+    "rumors": {
+      "key": "id",
+      "retired": "retired"
+    }
+  },
+  "anchoredEdges": [
+    {
+      "edgeType": "targets",
+      "sourceCollection": "objectives",
+      "targetType": "place"
+    }
+  ]
 }

@@ -165,5 +165,47 @@
         }
       }
     }
-  }
+  },
+  "anchoredEdges": [
+    {
+      "edgeType": "completes",
+      "targetType": "character",
+      "targetCollection": "objectives"
+    },
+    {
+      "edgeType": "completes",
+      "targetType": "faction",
+      "targetCollection": "objectives"
+    },
+    {
+      "edgeType": "includes_scene",
+      "targetType": "place",
+      "targetCollection": "encounters"
+    },
+    {
+      "edgeType": "skips_scene",
+      "targetType": "place",
+      "targetCollection": "encounters"
+    },
+    {
+      "edgeType": "supports_claim",
+      "targetType": "character",
+      "targetCollection": "rumors"
+    },
+    {
+      "edgeType": "supports_claim",
+      "targetType": "place",
+      "targetCollection": "rumors"
+    },
+    {
+      "edgeType": "contradicts_claim",
+      "targetType": "character",
+      "targetCollection": "rumors"
+    },
+    {
+      "edgeType": "contradicts_claim",
+      "targetType": "place",
+      "targetCollection": "rumors"
+    }
+  ]
 }

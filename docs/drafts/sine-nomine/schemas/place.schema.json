@@ -87,6 +87,10 @@
       "items": {
         "type": "object",
         "properties": {
+          "id": {
+            "type": "string",
+            "required": true
+          },
           "scene": {
             "type": "string",
             "required": true,
@@ -130,17 +134,24 @@
                 }
               }
             },
-            "description": "One result per observed occasion. Missing means unknown; a skip does not retire the scene."
+            "description": "Earlier notes without Event identity. Preserve as written; use scene links for new results."
+          },
+          "retired": {
+            "type": "boolean"
           }
         }
       },
-      "description": "Possible scenes, not occurrences."
+      "description": "Prepared scenes. An Event includes_scene or skips_scene by item ID for that occasion only. No result means unknown."
     },
     "rumors": {
       "type": "array",
       "items": {
         "type": "object",
         "properties": {
+          "id": {
+            "type": "string",
+            "required": true
+          },
           "claim": {
             "type": "string",
             "required": true,
@@ -161,10 +172,13 @@
           },
           "evidence": {
             "type": "text"
+          },
+          "retired": {
+            "type": "boolean"
           }
         }
       },
-      "description": "Claims, not established facts. Omitted credibility means unverified."
+      "description": "Each claim belongs to this record. An Event supports_claim or contradicts_claim by item ID. Evidence does not set the GM verdict (credibility); omission means unverified."
     },
     "discoveries": {
       "type": "array",
@@ -210,6 +224,23 @@
           "inverseLabel": "governs"
         }
       }
+    },
+    "legacy_rumors": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Original unkeyed claims. Preserve as written; add new claims to rumors."
+    }
+  },
+  "anchors": {
+    "encounters": {
+      "key": "id",
+      "retired": "retired"
+    },
+    "rumors": {
+      "key": "id",
+      "retired": "retired"
     }
   }
 }
