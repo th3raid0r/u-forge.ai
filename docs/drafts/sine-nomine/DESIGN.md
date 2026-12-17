@@ -7,15 +7,25 @@ Let a GM write in ordinary language and another recover **who wants what, what c
 - **Up to 10 object types.** Start with Character, Faction, Asset, Place, Temporal, Event, Rule and Homebrew. Keep the other two slots in reserve.
 - **About 25 edge types.** Count distinct relationship names, not endpoint combinations, anchors or inverse display labels.
 
-## Two ways to express nuance
+## Facts, connections and point of view
 
-**Anchored edges identify which fact.** Link directly to an owner’s property or embedded item by stable key, never by display text or array position.
+**Public and private node properties** set what each viewpoint can see by default. Public information is available to everyone, not necessarily known by everyone.
 
-**Rich edges explain the connection.** Define narrative fields on the relationship itself. Require only the detail needed to understand it.
+**Anchored edges** identify the exact fact a connection concerns by stable key, never by display text or array position.
 
-> Mara → supports → Harbor Guild’s *Open the port* objective
+**Rich edges** carry schema-defined narrative details specific to the connection.
+
+### A shared secret
+
+Mara’s occupation as miller is public. The tunnel entrance and its password are separate private facts.
+
+> `Mara.secrets[entrance] → shared_with → Ivo`
 >
-> **Role:** Lender. **Motive:** The blockade is starving her village.
+> **When:** During the siege. **What Mara told Ivo:** “Look beneath the mill’s third floorboard.”
+
+Ivo’s viewpoint includes the tip, not the password. A stranger sees neither the secrets nor the disclosure. **Sharing is a relationship, not a third visibility setting.**
+
+**Core status:** Anchors work on keyed collection items. Rich edges and property-level visibility for point-of-view projections still need core support.
 
 ## When to add a type
 
