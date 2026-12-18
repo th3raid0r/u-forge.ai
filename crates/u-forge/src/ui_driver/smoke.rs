@@ -103,6 +103,24 @@ pub(super) fn viewpoint(command: Command, artifacts: &Path) -> Result<()> {
     Ok(())
 }
 
+// Pinned is the fixed 2×, 1200×800 viewport. Look for the interior of
+// the bust, not just its outline. Allow a few pixels of layout variation.
+fn check_bust(image: &image::RgbaImage, x: u32, y: u32, label: &str) -> Result<()> {
+    let ink = |x, y| image.get_pixel(x, y).0[1] < 50;
+    let mint = |x, y| image.get_pixel(x, y).0[1] > 210;
+    let found = (x - 6..=x + 6).any(|x| {
+        (y - 6..=y + 6).any(|y| {
+            // A solid head and shoulders between two patches of node color.
+            mint(x - 10, y - 5)
+                && mint(x + 10, y - 5)
+                && (y - 7..=y + 8).all(|row| ink(x, row))
+                && (x - 8..=x + 8).all(|col| ink(col, y + 8))
+        })
+    });
+    ensure!(found, "missing filled actor icon in {label}");
+    Ok(())
+}
+
 pub(super) fn saved_chat(command: Command, artifacts: &Path) -> Result<()> {
     use Check::*;
     let history = || Button("Conversation history: Moonrise", None);
@@ -246,6 +264,10 @@ fn execute<const N: usize>(
                     image.pixels().any(|p| p != image.get_pixel(0, 0)),
                     "blank frame: {file}"
                 );
+                if file == "pinned.png" {
+                    check_bust(&image, 1486, 837, "Mara's node")?;
+                    check_bust(&image, 2096, 1433, "the legend")?;
+                }
                 println!("{file}: {}×{}", image.width(), image.height());
             }
             Button(label, state) => {
