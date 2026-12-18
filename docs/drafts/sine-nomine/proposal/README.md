@@ -4,9 +4,11 @@
 an actor could know using the agent or the graph's Viewpoint toggle.
 Neither changes what the GM can inspect or edit.
 
-These [eight definitions](schemas/) are design inputs for
-[#354](https://github.com/th3raid0r/u-forge.ai/issues/354). Core accepts them as a fresh
-schema directory or package source, not a populated upgrade. They start from the [first trial's v1](https://github.com/th3raid0r/u-forge.ai/tree/923deaa476115cc6b4ef3b3610f50caf1203a56d/docs/drafts/sine-nomine/schemas)
+These [eight definitions](schemas/) are the fresh candidate for
+[#354](https://github.com/th3raid0r/u-forge.ai/issues/354). The
+[blind playtest](playtest/README.md) used every relationship name and
+two readings of the same story with only three item keys changed.
+This is a fresh start, not a populated upgrade. They start from the [first trial's v1](https://github.com/th3raid0r/u-forge.ai/tree/923deaa476115cc6b4ef3b3610f50caf1203a56d/docs/drafts/sine-nomine/schemas)
 and follow the [new brief](../DESIGN.md). They keep the keyed items that
 worked in [Draft 5](../README.md), not its compatibility fields or release
 history. No predecessor, populated migration or change to defaults.
@@ -43,7 +45,8 @@ checks the embedded definitions, icons, vocabulary, endpoints and example
 below. It doesn't install a world or test runtime support. The [offline core
 suite](../../../../crates/u-forge-core/tests/narrative.rs) loads these files,
 activates them in temporary worlds and exercises the reads and writes below.
-The editor and agent interactions describe the intended consumers.
+Run `make test-ui-viewpoint` for a [headless desktop check](../../../ui-driver.md#inspect-the-world-canvas-from-an-actors-viewpoint)
+of the icons and viewpoint example.
 
 ## Who acts and who plays them?
 

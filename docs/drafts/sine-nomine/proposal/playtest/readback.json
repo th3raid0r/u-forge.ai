@@ -1,0 +1,249 @@
+{
+  "identity": {"ontology":"sine-nomine","sha256":"8ac2e93af54ac316df2fcea7b14263147df15baa56298fe14d6e1cea6de19377","version":1},
+  "nodes": [
+    {"id":"0a28e7db-4ec8-4633-b503-95192d798bab","object_type":"homebrew","name":"Fen","properties":{"effect":"Store two phrases.","operation":"override","scope":["place","temporal"]}},
+    {"id":"27bce33f-1b12-48fe-bb1d-149f44bf8edb","object_type":"actor","name":"Fin","properties":{"control":"referee","role":"steward"}},
+    {"id":"27f93252-6858-4195-90cc-f6ea99114ac4","object_type":"place","name":"Salt","properties":{"encounters":[{"id":"v2","scene":"Signal at the gate"},{"id":"a6","scene":"Signal at the gate"},{"id":"m8","scene":"Signal at the gate"}],"rumors":[{"claim":"The toll was forged.","id":"k7"},{"claim":"The toll was forged.","id":"c1"}]}},
+    {"id":"3d7cc9ac-7047-4daf-893b-450bc03b269a","object_type":"asset","name":"Ink","properties":{"kind":"sound cylinder"}},
+    {"id":"4c82abdd-e7d1-4a66-b681-87ee58b46eff","object_type":"event","name":"Session","properties":{"sequence":12}},
+    {"id":"5098e2d7-9047-49f9-8a70-6307ce967ee8","object_type":"rule","name":"Echo","properties":{"cost":"One bead","effect":"Store five phrases.","kind":"recording","source":{"page":"17","publication":"Low Tide"}}},
+    {"id":"5b9792bc-119d-4dd9-b499-33cbc054e9bb","object_type":"event","name":"Inspection","properties":{}},
+    {"id":"6caacc2b-b981-46b0-91a6-4f7bc351f567","object_type":"temporal","name":"Frost","properties":{}},
+    {"id":"6e9d5bb6-c8f9-4e35-8411-ed78d1720a22","object_type":"actor","name":"Orla","properties":{"role":"ferrier","secrets":[{"fact":"A flooded shaft bypasses the locks at low water.","id":"j5"},{"fact":"The pass is bone chime.","id":"q4"}]}},
+    {"id":"6f43dbbe-1c00-4c5a-9a5c-9f76b197cd07","object_type":"event","name":"Appeal","properties":{}},
+    {"id":"884d0c51-1987-4ceb-ba8d-9ecb187043d3","object_type":"place","name":"Lime","properties":{}},
+    {"id":"92932179-8de5-4979-b2c3-fa4a6532323a","object_type":"actor","name":"Fin","properties":{"control":"player","kind":"otter","objectives":[{"aim":"Prove the toll was forged","id":"e9","progress":2,"threshold":2},{"aim":"Return the witness","id":"f8","progress":0,"threshold":1}],"role":"diver"}},
+    {"id":"99720cc9-5d25-4aff-bffa-a83ec1f59586","object_type":"asset","name":"Amber","properties":{"kind":"sound cylinder"}},
+    {"id":"ae870720-b13d-4580-b52d-074004ae71ce","object_type":"event","name":"Old oath","properties":{}},
+    {"id":"b13bfaa2-3b4f-4eae-8e35-802e92d070c0","object_type":"event","name":"Session","properties":{"sequence":11}},
+    {"id":"b87a9d5b-5e34-450b-994f-34d43dda2701","object_type":"faction","name":"Bell Court","properties":{"objectives":[{"aim":"Collect the toll","id":"e9"}]}},
+    {"id":"c05b2de7-d8f2-4c6b-8fea-b5f47d20b3ab","object_type":"homebrew","name":"Ice","properties":{"effect":"Store seven phrases.","operation":"override","scope":["place","temporal"]}},
+    {"id":"d2ce4911-9473-44c3-baee-b392b88ecc1d","object_type":"homebrew","name":"Unfinished","properties":{"effect":"Store ten phrases.","operation":"override","scope":["place","temporal"]}},
+    {"id":"ef9a1e4f-8583-4ba5-9e55-83fb59981a71","object_type":"temporal","name":"Fog","properties":{}}
+  ],
+  "common": [
+    {"from":"0a28e7db-4ec8-4633-b503-95192d798bab","edge_type":"applies_to","to":"27f93252-6858-4195-90cc-f6ea99114ac4"},
+    {"from":"0a28e7db-4ec8-4633-b503-95192d798bab","edge_type":"modifies_rule","to":"5098e2d7-9047-49f9-8a70-6307ce967ee8"},
+    {"from":"0a28e7db-4ec8-4633-b503-95192d798bab","edge_type":"applies_to","to":"ef9a1e4f-8583-4ba5-9e55-83fb59981a71"},
+    {"from":"27bce33f-1b12-48fe-bb1d-149f44bf8edb","edge_type":"member_of","to":"b87a9d5b-5e34-450b-994f-34d43dda2701","metadata":{"role":"auditor"}},
+    {"from":"3d7cc9ac-7047-4daf-893b-450bc03b269a","edge_type":"carried_by","to":"27bce33f-1b12-48fe-bb1d-149f44bf8edb"},
+    {"from":"4c82abdd-e7d1-4a66-b681-87ee58b46eff","edge_type":"involves","to":"27bce33f-1b12-48fe-bb1d-149f44bf8edb","metadata":{"role":"operator"}},
+    {"from":"b13bfaa2-3b4f-4eae-8e35-802e92d070c0","edge_type":"involves","to":"27bce33f-1b12-48fe-bb1d-149f44bf8edb","metadata":{"role":"witness"}},
+    {"from":"27f93252-6858-4195-90cc-f6ea99114ac4","edge_type":"connects_to","to":"884d0c51-1987-4ceb-ba8d-9ecb187043d3","metadata":{"route":"canal"}},
+    {"from":"5b9792bc-119d-4dd9-b499-33cbc054e9bb","edge_type":"adjudicates","to":"27f93252-6858-4195-90cc-f6ea99114ac4","to_anchor":{"collection":"rumors","key":"k7"},"metadata":{"verdict":"confirmed"}},
+    {"from":"5b9792bc-119d-4dd9-b499-33cbc054e9bb","edge_type":"located_at","to":"27f93252-6858-4195-90cc-f6ea99114ac4"},
+    {"from":"5b9792bc-119d-4dd9-b499-33cbc054e9bb","edge_type":"scene_result","to":"27f93252-6858-4195-90cc-f6ea99114ac4","to_anchor":{"collection":"encounters","key":"v2"},"metadata":{"result":"skipped"}},
+    {"from":"6f43dbbe-1c00-4c5a-9a5c-9f76b197cd07","edge_type":"adjudicates","to":"27f93252-6858-4195-90cc-f6ea99114ac4","to_anchor":{"collection":"rumors","key":"k7"},"metadata":{"verdict":"refuted"}},
+    {"from":"6f43dbbe-1c00-4c5a-9a5c-9f76b197cd07","edge_type":"scene_result","to":"27f93252-6858-4195-90cc-f6ea99114ac4","to_anchor":{"collection":"encounters","key":"m8"},"metadata":{"result":"disputed"}},
+    {"from":"d2ce4911-9473-44c3-baee-b392b88ecc1d","edge_type":"applies_to","to":"27f93252-6858-4195-90cc-f6ea99114ac4"},
+    {"from":"3d7cc9ac-7047-4daf-893b-450bc03b269a","edge_type":"current_recording","to":"b13bfaa2-3b4f-4eae-8e35-802e92d070c0"},
+    {"from":"3d7cc9ac-7047-4daf-893b-450bc03b269a","edge_type":"owned_by","to":"b87a9d5b-5e34-450b-994f-34d43dda2701"},
+    {"from":"b13bfaa2-3b4f-4eae-8e35-802e92d070c0","edge_type":"writes_to","to":"3d7cc9ac-7047-4daf-893b-450bc03b269a"},
+    {"from":"4c82abdd-e7d1-4a66-b681-87ee58b46eff","edge_type":"within","to":"5b9792bc-119d-4dd9-b499-33cbc054e9bb"},
+    {"from":"4c82abdd-e7d1-4a66-b681-87ee58b46eff","edge_type":"involves","to":"92932179-8de5-4979-b2c3-fa4a6532323a","metadata":{"role":"witness"}},
+    {"from":"4c82abdd-e7d1-4a66-b681-87ee58b46eff","edge_type":"writes_to","to":"99720cc9-5d25-4aff-bffa-a83ec1f59586"},
+    {"from":"4c82abdd-e7d1-4a66-b681-87ee58b46eff","edge_type":"derived_from","to":"ae870720-b13d-4580-b52d-074004ae71ce"},
+    {"from":"92932179-8de5-4979-b2c3-fa4a6532323a","edge_type":"can_use","to":"5098e2d7-9047-49f9-8a70-6307ce967ee8"},
+    {"from":"99720cc9-5d25-4aff-bffa-a83ec1f59586","edge_type":"grants","to":"5098e2d7-9047-49f9-8a70-6307ce967ee8","metadata":{"conditions":"only while wound"}},
+    {"from":"b87a9d5b-5e34-450b-994f-34d43dda2701","edge_type":"teaches","to":"5098e2d7-9047-49f9-8a70-6307ce967ee8"},
+    {"from":"c05b2de7-d8f2-4c6b-8fea-b5f47d20b3ab","edge_type":"modifies_rule","to":"5098e2d7-9047-49f9-8a70-6307ce967ee8"},
+    {"from":"d2ce4911-9473-44c3-baee-b392b88ecc1d","edge_type":"modifies_rule","to":"5098e2d7-9047-49f9-8a70-6307ce967ee8"},
+    {"from":"5b9792bc-119d-4dd9-b499-33cbc054e9bb","edge_type":"completes","to":"92932179-8de5-4979-b2c3-fa4a6532323a","to_anchor":{"collection":"objectives","key":"f8"}},
+    {"from":"5b9792bc-119d-4dd9-b499-33cbc054e9bb","edge_type":"during","to":"ef9a1e4f-8583-4ba5-9e55-83fb59981a71"},
+    {"from":"6f43dbbe-1c00-4c5a-9a5c-9f76b197cd07","edge_type":"follows","to":"5b9792bc-119d-4dd9-b499-33cbc054e9bb"},
+    {"from":"b13bfaa2-3b4f-4eae-8e35-802e92d070c0","edge_type":"derived_from","to":"5b9792bc-119d-4dd9-b499-33cbc054e9bb"},
+    {"from":"b13bfaa2-3b4f-4eae-8e35-802e92d070c0","edge_type":"within","to":"5b9792bc-119d-4dd9-b499-33cbc054e9bb"},
+    {"from":"6f43dbbe-1c00-4c5a-9a5c-9f76b197cd07","edge_type":"marks_boundary","to":"6caacc2b-b981-46b0-91a6-4f7bc351f567","metadata":{"boundary":"begins"}},
+    {"from":"c05b2de7-d8f2-4c6b-8fea-b5f47d20b3ab","edge_type":"applies_to","to":"6caacc2b-b981-46b0-91a6-4f7bc351f567"},
+    {"from":"6e9d5bb6-c8f9-4e35-8411-ed78d1720a22","edge_type":"shared_with","to":"92932179-8de5-4979-b2c3-fa4a6532323a","from_anchor":{"collection":"secrets","key":"j5"},"metadata":{"message":"Listen under the third arch.","when":"Just before dusk"}},
+    {"from":"c05b2de7-d8f2-4c6b-8fea-b5f47d20b3ab","edge_type":"applies_to","to":"884d0c51-1987-4ceb-ba8d-9ecb187043d3"},
+    {"from":"92932179-8de5-4979-b2c3-fa4a6532323a","edge_type":"targets","to":"99720cc9-5d25-4aff-bffa-a83ec1f59586","from_anchor":{"collection":"objectives","key":"e9"}},
+    {"from":"92932179-8de5-4979-b2c3-fa4a6532323a","edge_type":"member_of","to":"b87a9d5b-5e34-450b-994f-34d43dda2701","metadata":{"role":"scout"}},
+    {"from":"92932179-8de5-4979-b2c3-fa4a6532323a","edge_type":"stance_toward","to":"b87a9d5b-5e34-450b-994f-34d43dda2701","metadata":{"stance":"hostile"}},
+    {"from":"99720cc9-5d25-4aff-bffa-a83ec1f59586","edge_type":"carried_by","to":"92932179-8de5-4979-b2c3-fa4a6532323a"},
+    {"from":"b13bfaa2-3b4f-4eae-8e35-802e92d070c0","edge_type":"involves","to":"92932179-8de5-4979-b2c3-fa4a6532323a","metadata":{"role":"operator"}},
+    {"from":"99720cc9-5d25-4aff-bffa-a83ec1f59586","edge_type":"current_recording","to":"ae870720-b13d-4580-b52d-074004ae71ce"},
+    {"from":"99720cc9-5d25-4aff-bffa-a83ec1f59586","edge_type":"owned_by","to":"b87a9d5b-5e34-450b-994f-34d43dda2701"},
+    {"from":"ae870720-b13d-4580-b52d-074004ae71ce","edge_type":"writes_to","to":"99720cc9-5d25-4aff-bffa-a83ec1f59586"}
+  ],
+  "ash": [
+    {"from":"5b9792bc-119d-4dd9-b499-33cbc054e9bb","edge_type":"evidence","to":"27f93252-6858-4195-90cc-f6ea99114ac4","to_anchor":{"collection":"rumors","key":"c1"},"metadata":{"direction":"against"}},
+    {"from":"5b9792bc-119d-4dd9-b499-33cbc054e9bb","edge_type":"scene_result","to":"27f93252-6858-4195-90cc-f6ea99114ac4","to_anchor":{"collection":"encounters","key":"a6"},"metadata":{"result":"occurred"}},
+    {"from":"6f43dbbe-1c00-4c5a-9a5c-9f76b197cd07","edge_type":"evidence","to":"27f93252-6858-4195-90cc-f6ea99114ac4","to_anchor":{"collection":"rumors","key":"k7"},"metadata":{"direction":"both"}}
+  ],
+  "elm": [
+    {"from":"5b9792bc-119d-4dd9-b499-33cbc054e9bb","edge_type":"evidence","to":"27f93252-6858-4195-90cc-f6ea99114ac4","to_anchor":{"collection":"rumors","key":"k7"},"metadata":{"direction":"against"}},
+    {"from":"5b9792bc-119d-4dd9-b499-33cbc054e9bb","edge_type":"scene_result","to":"27f93252-6858-4195-90cc-f6ea99114ac4","to_anchor":{"collection":"encounters","key":"m8"},"metadata":{"result":"occurred"}},
+    {"from":"6f43dbbe-1c00-4c5a-9a5c-9f76b197cd07","edge_type":"evidence","to":"27f93252-6858-4195-90cc-f6ea99114ac4","to_anchor":{"collection":"rumors","key":"c1"},"metadata":{"direction":"both"}}
+  ],
+  "viewpoints": [
+    {
+      "viewpoint_id": "92932179-8de5-4979-b2c3-fa4a6532323a",
+      "subject_id": "6e9d5bb6-c8f9-4e35-8411-ed78d1720a22",
+      "records": [
+        {
+          "cue": {
+            "availability": "connected",
+            "basis": "disclosure"
+          },
+          "kind": "identity",
+          "subject": {
+            "id": "6e9d5bb6-c8f9-4e35-8411-ed78d1720a22",
+            "name": "Orla",
+            "object_type": "actor"
+          }
+        },
+        {
+          "cue": {
+            "availability": "background",
+            "basis": "public"
+          },
+          "field": "role",
+          "kind": "property",
+          "subject": {
+            "id": "6e9d5bb6-c8f9-4e35-8411-ed78d1720a22",
+            "name": "Orla",
+            "object_type": "actor"
+          },
+          "value": "ferrier"
+        },
+        {
+          "cue": {
+            "availability": "connected",
+            "basis": "disclosure"
+          },
+          "kind": "speech",
+          "message": "Listen under the third arch.",
+          "recipient": {
+            "id": "92932179-8de5-4979-b2c3-fa4a6532323a",
+            "name": "Fin",
+            "object_type": "actor"
+          },
+          "sender": {
+            "id": "6e9d5bb6-c8f9-4e35-8411-ed78d1720a22",
+            "name": "Orla",
+            "object_type": "actor"
+          },
+          "when": "Just before dusk"
+        }
+      ]
+    },
+    {
+      "viewpoint_id": "27bce33f-1b12-48fe-bb1d-149f44bf8edb",
+      "subject_id": "6e9d5bb6-c8f9-4e35-8411-ed78d1720a22",
+      "records": [
+        {
+          "cue": {
+            "availability": "background",
+            "basis": "public"
+          },
+          "kind": "identity",
+          "subject": {
+            "id": "6e9d5bb6-c8f9-4e35-8411-ed78d1720a22",
+            "name": "Orla",
+            "object_type": "actor"
+          }
+        },
+        {
+          "cue": {
+            "availability": "background",
+            "basis": "public"
+          },
+          "field": "role",
+          "kind": "property",
+          "subject": {
+            "id": "6e9d5bb6-c8f9-4e35-8411-ed78d1720a22",
+            "name": "Orla",
+            "object_type": "actor"
+          },
+          "value": "ferrier"
+        }
+      ]
+    },
+    {
+      "viewpoint_id": "6e9d5bb6-c8f9-4e35-8411-ed78d1720a22",
+      "subject_id": "6e9d5bb6-c8f9-4e35-8411-ed78d1720a22",
+      "records": [
+        {
+          "cue": {
+            "availability": "connected",
+            "basis": "viewpoint"
+          },
+          "kind": "identity",
+          "subject": {
+            "id": "6e9d5bb6-c8f9-4e35-8411-ed78d1720a22",
+            "name": "Orla",
+            "object_type": "actor"
+          }
+        },
+        {
+          "cue": {
+            "availability": "background",
+            "basis": "public"
+          },
+          "field": "role",
+          "kind": "property",
+          "subject": {
+            "id": "6e9d5bb6-c8f9-4e35-8411-ed78d1720a22",
+            "name": "Orla",
+            "object_type": "actor"
+          },
+          "value": "ferrier"
+        },
+        {
+          "cue": {
+            "availability": "connected",
+            "basis": "own_private"
+          },
+          "field": "secrets",
+          "kind": "property",
+          "subject": {
+            "id": "6e9d5bb6-c8f9-4e35-8411-ed78d1720a22",
+            "name": "Orla",
+            "object_type": "actor"
+          },
+          "value": [
+            {
+              "fact": "A flooded shaft bypasses the locks at low water.",
+              "id": "j5"
+            },
+            {
+              "fact": "The pass is bone chime.",
+              "id": "q4"
+            }
+          ]
+        },
+        {
+          "cue": {
+            "availability": "connected",
+            "basis": "own_private"
+          },
+          "key": {
+            "edge_type": "shared_with",
+            "from": "6e9d5bb6-c8f9-4e35-8411-ed78d1720a22",
+            "from_anchor": {
+              "collection": "secrets",
+              "key": "j5"
+            },
+            "to": "92932179-8de5-4979-b2c3-fa4a6532323a"
+          },
+          "kind": "relationship",
+          "metadata": {
+            "message": "Listen under the third arch.",
+            "when": "Just before dusk"
+          },
+          "source": {
+            "id": "6e9d5bb6-c8f9-4e35-8411-ed78d1720a22",
+            "name": "Orla",
+            "object_type": "actor"
+          },
+          "target": {
+            "id": "92932179-8de5-4979-b2c3-fa4a6532323a",
+            "name": "Fin",
+            "object_type": "actor"
+          }
+        }
+      ]
+    }
+  ]
+}
