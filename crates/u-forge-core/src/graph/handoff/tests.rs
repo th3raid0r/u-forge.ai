@@ -52,7 +52,8 @@ fn handoff_restores_retired_history_bindings_times_and_full_keys() -> Result<()>
     let cancel = CancellationToken::new();
     let preview = graph.preview_migration(package(), release.identity(), None)?;
     graph.apply_migration(&preview, &cancel)?;
-    let facts = history();
+    let mut facts = history();
+    facts.edges[0].weight = 0.0;
     facts.restore(&graph, &cancel)?;
     let bundle = dir.path().join("world");
     let exported = graph.export_world(&release, &bundle, &cancel)?;
@@ -72,6 +73,7 @@ fn handoff_restores_retired_history_bindings_times_and_full_keys() -> Result<()>
     let readback = Snapshot::capture(&copy, &release, &cancel)?;
     assert_eq!(facts.nodes, readback.nodes);
     assert_eq!(facts.edges, readback.edges);
+    assert_eq!(readback.edges[0].weight.to_bits(), 0.0_f32.to_bits());
     let second = copy.export_world(&release, &dir.path().join("second"), &cancel)?;
     assert_eq!(exported.sha256, second.sha256);
     Ok(())
