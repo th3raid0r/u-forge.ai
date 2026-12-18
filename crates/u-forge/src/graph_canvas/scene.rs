@@ -23,7 +23,7 @@ pub(super) struct NodeCmd {
 pub(super) struct IconCmd {
     pub(super) center: Vec2,
     pub(super) side: f32,
-    pub(super) points: Arc<[[u8; 2]]>,
+    pub(super) artwork: Arc<u_forge_graph_view::NodeIcon>,
 }
 
 /// An edge primitive (straight line) in screen space.
@@ -166,12 +166,12 @@ pub(super) fn prepare_scene(
             .icon
             .as_ref()
             .filter(|_| lod == LodLevel::Full)
-            .map(|points| {
+            .map(|artwork| {
                 let (offset, side) = if show_label { (-0.37, 1.) } else { (0., 1.6) };
                 IconCmd {
                     center: screen_pos + Vec2::Y * (offset * screen_radius),
                     side: side * screen_radius,
-                    points: points.clone(),
+                    artwork: artwork.clone(),
                 }
             });
         let has_icon = icon.is_some();

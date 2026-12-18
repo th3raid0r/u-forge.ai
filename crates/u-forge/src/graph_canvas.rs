@@ -24,9 +24,18 @@ use scene::{NODE_RADIUS, prepare_scene};
 
 // ── Graph canvas ─────────────────────────────────────────────────────────────
 
-fn paint_icon(window: &mut Window, center: Point<Pixels>, side: f32, points: &[[u8; 2]]) {
-    let mut path = PathBuilder::fill();
-    for (i, &[x, y]) in points.iter().enumerate() {
+fn paint_icon(
+    window: &mut Window,
+    center: Point<Pixels>,
+    side: f32,
+    icon: &u_forge_graph_view::NodeIcon,
+) {
+    let mut path = if icon.filled {
+        PathBuilder::fill()
+    } else {
+        PathBuilder::stroke(px((side * 0.06).max(1.)))
+    };
+    for (i, &[x, y]) in icon.points.iter().enumerate() {
         let scale = |v: u8| px((f32::from(v) / 255. - 0.5) * side);
         let p = center + point(scale(x), scale(y));
         if i == 0 {
@@ -438,7 +447,7 @@ impl Render for GraphCanvas {
                                     window,
                                     point(px(icon.center.x + ox), px(icon.center.y + oy)),
                                     icon.side,
-                                    &icon.points,
+                                    &icon.artwork,
                                 );
                             }
                             // A cap above the node stays separate from the white selection ring.

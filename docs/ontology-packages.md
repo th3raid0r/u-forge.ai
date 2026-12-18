@@ -212,7 +212,10 @@ up to 256 UTF-8 bytes each). Polygon keys are 1–80 ASCII letters, digits,
 `-`, `_` or `.`, excluding `.` and `..` alone. Dotted keys such as `peak.v1`
 are preserved verbatim because they contribute to the release digest.
 Each polygon has 3–256 points including at least three that are not collinear.
-Self-crossings are fine; this is a stroke, not a fill rule.
+Self-crossings are valid. For the desktop canvas, use a simple silhouette
+without repeating the closing point. The canvas fills these shapes with
+the even-odd rule. It strokes paths with repeated vertices to preserve
+retraced details such as the older draft's crate seams.
 `Candidate::validate` checks these limits even for unused polygons. These
 are limits on accepted assets, not on the size of the JSON input to parse.
 

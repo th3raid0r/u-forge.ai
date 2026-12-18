@@ -64,7 +64,19 @@ impl SchemaIngestion {
                 .and_then(|s| s.to_str())
                 .and_then(|s| s.strip_suffix(".v1.ontology.json"))
         {
-            let chain = super::package::load_chain(directory, id, 1)?;
+            // The loose format has always accepted any .json filename.
+            // Its strict root fields are disjoint from the package envelope.
+            let chain = match super::package::load_chain(directory, id, 1) {
+                Ok(chain) => chain,
+                Err(error) => {
+                    return Self::load_schemas_from_directory(
+                        directory,
+                        "imported_schemas",
+                        "1.0.0",
+                    )
+                    .map_err(|_| error);
+                }
+            };
             let release = &chain[0];
             anyhow::ensure!(
                 matches!(release.source().origin, super::package::Origin::Initial),

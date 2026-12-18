@@ -107,6 +107,18 @@ fn fresh_source_matches_loose_and_defines_identity() -> Result<()> {
 }
 
 #[test]
+fn a_loose_declaration_can_have_a_package_like_filename() -> Result<()> {
+    let files = TempDir::new()?;
+    fs::write(
+        files.path().join("town.v1.ontology.json"),
+        r#"{"name":"add_town","properties":{}}"#,
+    )?;
+    let schema = SchemaIngestion::load_import_directory(files.path())?;
+    assert!(schema.object_types.contains_key("town"));
+    Ok(())
+}
+
+#[test]
 fn desktop_import_keeps_the_icon_not_a_package_installation() -> Result<()> {
     let files = TempDir::new()?;
     let name = "sine-nomine.v1.ontology.json";
