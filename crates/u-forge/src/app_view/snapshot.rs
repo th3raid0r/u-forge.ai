@@ -154,7 +154,9 @@ impl AppView {
     }
 
     fn notify_snapshot_changed(&mut self, cx: &mut Context<Self>) {
-        self.graph_canvas.update(cx, |_, cx| cx.notify());
+        self.graph_canvas.update(cx, |canvas, cx| {
+            canvas.refresh_viewpoint(&self.state.graph, cx)
+        });
         self.node_editor.update(cx, |_, cx| cx.notify());
         cx.notify();
     }

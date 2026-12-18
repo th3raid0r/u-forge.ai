@@ -1,4 +1,6 @@
 mod scene;
+mod viewpoint;
+use u_forge_core::graph::viewpoint::Availability;
 
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
@@ -24,6 +26,7 @@ const EDGE_BATCH_SIZE: usize = 500;
 
 pub(crate) struct GraphCanvas {
     focus: FocusHandle,
+    lens: viewpoint::Lens,
     pub(crate) snapshot: Arc<RwLock<GraphSnapshot>>,
     graph: Arc<KnowledgeGraph>,
     selection: Entity<SelectionModel>,
@@ -66,6 +69,7 @@ impl GraphCanvas {
         });
         Self {
             focus: cx.focus_handle(),
+            lens: Default::default(),
             snapshot,
             graph,
             selection,
@@ -175,7 +179,8 @@ impl Render for GraphCanvas {
         let canvas_bounds_arc = self.canvas_bounds.clone();
         let focused = self.focus.contains_focused(window, cx);
 
-        div()
+        let lens = self.lens.view.clone();
+        let graph = div()
             .id("graph-root")
             .key_context("WorldCanvas")
             .track_focus(&self.focus)
@@ -323,7 +328,13 @@ impl Render for GraphCanvas {
                         let snap = snapshot.read();
                         let selected_idx =
                             selected_node_id.and_then(|id| snap.id_to_idx.get(&id).copied());
-                        let commands = prepare_scene(&snap, &viewport, selected_idx, font_scale);
+                        let commands = prepare_scene(
+                            &snap,
+                            &viewport,
+                            selected_idx,
+                            font_scale,
+                            lens.as_deref(),
+                        );
                         Some((commands, snap.legend_types.clone()))
                     },
                     move |bounds, scene, window, cx| {
@@ -335,28 +346,29 @@ impl Render for GraphCanvas {
                         let oy = f32::from(bounds.origin.y);
 
                         // ── Edges (batched paths) ────────────────────────────────────
-                        if !commands.edges.is_empty() {
-                            let mut builder = PathBuilder::stroke(px(1.0));
-                            let mut count = 0;
-                            let edge_color = rgb(0x585b70);
-
-                            for edge in &commands.edges {
-                                builder.move_to(point(px(edge.from.x + ox), px(edge.from.y + oy)));
-                                builder.line_to(point(px(edge.to.x + ox), px(edge.to.y + oy)));
-                                count += 1;
-
-                                if count >= EDGE_BATCH_SIZE {
-                                    if let Ok(path) = builder.build() {
-                                        window.paint_path(path, edge_color);
+                        for batch in commands.edges.chunk_by(|a, b| a.emphasis == b.emphasis) {
+                            let (width, color) = match batch[0].emphasis {
+                                Availability::Background => (1., 0x585b70),
+                                Availability::Connected => (3., 0xf9e2af),
+                                Availability::Unavailable => (1., 0x81818b),
+                            };
+                            for lines in batch.chunks(EDGE_BATCH_SIZE) {
+                                let mut builder = PathBuilder::stroke(px(width));
+                                let at = |v: Vec2| point(px(v.x + ox), px(v.y + oy));
+                                for edge in lines {
+                                    builder.move_to(at(edge.from));
+                                    builder.line_to(at(edge.to));
+                                    if edge.emphasis == Availability::Unavailable {
+                                        let mid = (edge.from + edge.to) * 0.5;
+                                        let tick =
+                                            (edge.to - edge.from).normalize_or_zero().perp() * 5.;
+                                        builder.move_to(at(mid - tick));
+                                        builder.line_to(at(mid + tick));
                                     }
-                                    builder = PathBuilder::stroke(px(1.0));
-                                    count = 0;
                                 }
-                            }
-                            if count > 0
-                                && let Ok(path) = builder.build()
-                            {
-                                window.paint_path(path, edge_color);
+                                if let Ok(path) = builder.build() {
+                                    window.paint_path(path, rgb(color));
+                                }
                             }
                         }
 
@@ -369,24 +381,29 @@ impl Render for GraphCanvas {
                                 Bounds::new(point(c.x - r, c.y - r), size(r * 2.0, r * 2.0));
                             let col = node.color;
 
-                            if use_dots {
-                                window.paint_quad(fill(node_bounds, rgb(col)));
+                            let radius = if use_dots || node.emphasis == Availability::Unavailable {
+                                px(0.)
                             } else {
-                                let sq_radii = r * 0.6;
-
-                                if node.selected {
-                                    let hr = r * 1.45;
-                                    let ring_bounds = Bounds::new(
-                                        point(c.x - hr, c.y - hr),
-                                        size(hr * 2.0, hr * 2.0),
-                                    );
-                                    window.paint_quad(
-                                        fill(ring_bounds, rgb(0xffffff)).corner_radii(hr * 0.6),
-                                    );
-                                }
-
-                                window
-                                    .paint_quad(fill(node_bounds, rgb(col)).corner_radii(sq_radii));
+                                r * 0.6
+                            };
+                            if node.selected && !use_dots {
+                                let hr = r * 1.45;
+                                let ring_bounds = Bounds::new(
+                                    point(c.x - hr, c.y - hr),
+                                    size(hr * 2.0, hr * 2.0),
+                                );
+                                window.paint_quad(
+                                    fill(ring_bounds, rgb(0xffffff)).corner_radii(hr * 0.6),
+                                );
+                            }
+                            window.paint_quad(fill(node_bounds, rgb(col)).corner_radii(radius));
+                            // A cap above the node stays separate from the white selection ring.
+                            if node.emphasis == Availability::Connected {
+                                let y = c.y - r * 1.45 - px(5.);
+                                window.paint_quad(fill(
+                                    Bounds::new(point(c.x - r, y), size(r * 2., px(3.))),
+                                    rgb(0xf9e2af),
+                                ));
                             }
                         }
 
@@ -493,7 +510,12 @@ impl Render for GraphCanvas {
                     },
                 )
                 .size_full(),
-            )
+            );
+        div()
+            .relative()
+            .size_full()
+            .child(graph)
+            .child(self.viewpoint_controls(cx))
     }
 }
 
