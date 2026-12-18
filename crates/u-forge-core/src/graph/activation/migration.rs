@@ -187,7 +187,7 @@ fn marker(schema: &SchemaDefinition) -> Result<Option<Identity>> {
         .context("Invalid installed package identity")
 }
 
-fn verify(schema: &SchemaDefinition, release: &Release) -> Result<()> {
+pub(crate) fn verify(schema: &SchemaDefinition, release: &Release) -> Result<()> {
     let mut expected = marked(release)?;
     // Compilation generates these bookkeeping values anew on every load.
     expected.id = schema.id;

@@ -95,6 +95,7 @@ help:
 	@printf '%s\n' '  make check-lemonade-routes       Check the owned runtime pin (see BUILD.md)'
 	@printf '%s\n' '  make test-route-contract         Test pin comparison offline'
 	@printf '%s\n' '  make graph-checkpoint            ACTION=backup|restore|restore-original SOURCE_DIR=... DEST_DIR=... (see BUILD.md)'
+	@printf '%s\n' '  make test-handoff                Verify offline world handoff and MCP'
 	@printf '%s\n' '  make test-graph-checkpoint       Drill offline recovery in disposable directories'
 	@printf '%s\n' '  make fmt        Format the workspace'
 	@printf '%s\n' '  make fmt-check  Verify workspace formatting'
@@ -194,6 +195,10 @@ test-flm-preparation:
 	$(call run_tests,offline speech preparation,$(CI_OFFLINE_ENV) $(CARGO) test --locked --offline -p u-forge-core --example with_embedded_lemonade)
 	$(call run_tests,offline speech selection,$(CI_OFFLINE_ENV) $(CARGO) test --locked --offline -p u-forge-core --lib -- lemonade::transcription::tests lemonade::selector::tests::test_select_stt lemonade::topology::tests test_helpers::live_speech reject_llamacpp_chat_as_standalone_transcription buffered_audio_requires_decoded_samples)
 	$(call run_silent,owned runner lint,$(CI_OFFLINE_ENV) $(CARGO) clippy --locked --offline -p u-forge-core --example with_embedded_lemonade -- -D warnings)
+
+.PHONY: test-handoff
+test-handoff:
+	$(call run_silent,world handoff,$(CI_OFFLINE_ENV) $(CARGO) test --locked -p u-forge-core -p u-forge-author handoff)
 
 .PHONY: graph-checkpoint test-graph-checkpoint
 # Export literal paths: recursive Make expansion would turn Campaign$2 into Campaign.

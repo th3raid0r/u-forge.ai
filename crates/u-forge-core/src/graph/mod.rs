@@ -30,6 +30,7 @@ mod chunks;
 mod edges;
 pub(crate) mod edit;
 mod fts;
+pub mod handoff;
 mod nodes;
 mod positions;
 mod projection;

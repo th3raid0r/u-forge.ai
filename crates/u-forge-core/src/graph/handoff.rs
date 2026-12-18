@@ -1,0 +1,227 @@
+//! Logical GM snapshots. Never import into an open graph: even a valid
+//! snapshot must get a new world identity and an empty receipt history.
+#[cfg(test)]
+mod tests;
+mod wire;
+
+use super::{KnowledgeGraphStorage as Storage, edit::check_ontology, migration};
+use crate::{
+    Edge, KnowledgeGraph, ObjectMetadata, StorageConfig,
+    queue::CancellationToken,
+    schema::package::{Identity, Release, load_chain},
+};
+use anyhow::{Context, Result, ensure};
+use serde::Serialize;
+use std::{collections::HashMap, fs, path::Path};
+
+pub const PACKAGES: &str = "packages";
+pub const MARKER: &str = "scratch-world-id";
+
+#[derive(Debug, Serialize)]
+pub struct Summary {
+    /// Digest of the complete manifest, to convey out of band.
+    pub sha256: String,
+    pub package: Identity,
+    pub node_count: usize,
+    pub edge_count: usize,
+}
+
+struct Snapshot {
+    nodes: Vec<ObjectMetadata>,
+    edges: Vec<Edge>,
+}
+
+// Put each cardinality group together. None sorts before a keyed item.
+type EdgeOrder<'a> = (
+    uuid::Uuid,
+    Option<&'a crate::EdgeAnchor>,
+    &'a str,
+    uuid::Uuid,
+    Option<&'a crate::EdgeAnchor>,
+);
+
+fn edge_order(e: &Edge) -> EdgeOrder<'_> {
+    (
+        e.from.0,
+        e.from_anchor.as_deref(),
+        e.edge_type.as_str(),
+        e.to.0,
+        e.to_anchor.as_deref(),
+    )
+}
+
+impl Snapshot {
+    fn capture(graph: &KnowledgeGraph, release: &Release) -> Result<Self> {
+        let ontology = graph.ontology();
+        let mut schemas = ontology.definitions();
+        migration::verify(schemas.next().context("Missing package")?, release)?;
+        ensure!(
+            schemas.next().is_none(),
+            "Additional namespaces are not portable"
+        );
+        let mut conn = graph.storage.conn.lock();
+        let tx = conn.transaction()?;
+        // This SELECT pins the same SQLite snapshot for both subsequent reads.
+        check_ontology(&tx, &ontology)?;
+        let mut nodes = Storage::get_all_objects_on(&tx)?;
+        let mut edges = Storage::get_all_edges_on(&tx)?;
+        tx.commit()?;
+        drop(conn);
+        nodes.sort_unstable_by_key(|n| n.id.0);
+        edges.sort_unstable_by(|a, b| edge_order(a).cmp(&edge_order(b)));
+        let snapshot = Self { nodes, edges };
+        snapshot.validate(graph, &ontology)?;
+        Ok(snapshot)
+    }
+
+    fn validate(&self, graph: &KnowledgeGraph, view: &crate::EffectiveOntology) -> Result<()> {
+        let mut owners = HashMap::new();
+        ensure!(
+            self.nodes.windows(2).all(|w| w[0].id.0 < w[1].id.0),
+            "Duplicate or unordered node"
+        );
+        for node in &self.nodes {
+            ensure!(
+                !node.name.trim().is_empty() && node.properties.get("name").is_none(),
+                "Expected a single node name"
+            );
+            graph
+                .schema_manager
+                .validate_object_strict(view, node)
+                .with_context(|| format!("Invalid node {}", node.id))?;
+            owners.insert(node.id, node);
+        }
+        let mut previous = None;
+        for edge in &self.edges {
+            ensure!(edge.weight.is_finite(), "Invalid edge weight");
+            let source = owners.get(&edge.from).context("Missing source")?;
+            let target = owners.get(&edge.to).context("Missing target")?;
+            graph
+                .schema_manager
+                .validate_retained_edge(view, edge, source, target)?;
+            if let Some(prev) = previous {
+                ensure!(
+                    edge_order(prev) < edge_order(edge),
+                    "Duplicate or unordered edge"
+                );
+                view.check_cardinality(edge, &source.object_type, std::iter::once(prev))?;
+            }
+            previous = Some(edge);
+        }
+        Ok(())
+    }
+
+    // Only called on a private, newly installed graph. The ordinary edit
+    // path deliberately refuses new links to retired items and touches times.
+    fn restore(&self, graph: &KnowledgeGraph) -> Result<()> {
+        self.validate(graph, &graph.ontology())?;
+        graph.storage.upsert_nodes(&self.nodes)?;
+        let mut conn = graph.storage.conn.lock();
+        let tx = conn.transaction()?;
+        for edge in &self.edges {
+            Storage::upsert_edge_on(&tx, edge)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+impl KnowledgeGraph {
+    /// Export a single committed revision to a new host-selected directory.
+    pub fn export_world(
+        &self,
+        release: &Release,
+        destination: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<Summary> {
+        wire::check_package(release.identity())?;
+        let snapshot = Snapshot::capture(self, release)?;
+        publish(destination, cancel, |dir| {
+            wire::write(dir, release, &snapshot)
+        })
+    }
+}
+
+/// Validate an independently pinned handoff and publish a new workspace.
+/// The returned ID belongs to the destination, never the source.
+pub fn import_world(
+    source: &Path,
+    sha256: &str,
+    storage: &StorageConfig,
+    cancel: &CancellationToken,
+) -> Result<(Summary, uuid::Uuid)> {
+    let parent = storage
+        .db_path
+        .parent()
+        .context("Expected a new workspace")?;
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    ensure!(
+        !parent.canonicalize()?.starts_with(source.canonicalize()?),
+        "Destination inside handoff"
+    );
+    let (summary, snapshot, package) = wire::read(source, sha256)?;
+    publish(&storage.db_path, cancel, |dir| {
+        let packages = dir.join(PACKAGES);
+        fs::create_dir(&packages)?;
+        fs::write(packages.join(wire::PACKAGE_FILE), package)?;
+        let target = &summary.package;
+        let release = load_chain(&packages, &target.ontology, target.version)?
+            .pop()
+            .context("Missing package")?;
+        ensure!(release.identity() == target, "Mismatched ontology");
+        let config = StorageConfig {
+            db_path: dir.into(),
+            ..storage.clone()
+        };
+        let graph = KnowledgeGraph::with_storage_config(&config)?;
+        let preview = graph.preview_migration(&packages, target, None)?;
+        graph.apply_migration(&preview, cancel)?;
+        snapshot.restore(&graph)?;
+        let id = graph.world_id()?;
+        drop(graph);
+        // Prove that the closed database, not an in-memory projection, matches.
+        let reopened = KnowledgeGraph::with_storage_config(&config)?;
+        let saved = Snapshot::capture(&reopened, &release)?;
+        ensure!(
+            saved.nodes == snapshot.nodes && saved.edges == snapshot.edges,
+            "World readback mismatch"
+        );
+        fs::write(dir.join(MARKER), id.to_string())?;
+        Ok((summary, id))
+    })
+}
+
+fn publish<T>(
+    destination: &Path,
+    cancel: &CancellationToken,
+    build: impl FnOnce(&Path) -> Result<T>,
+) -> Result<T> {
+    let parent = destination.parent().context("Expected a new destination")?;
+    ensure!(
+        destination.file_name().is_some() && !destination.try_exists()?,
+        "Destination exists or is invalid"
+    );
+    let stage = tempfile::Builder::new()
+        .prefix(".handoff-")
+        .tempdir_in(parent)?;
+    let result = build(stage.path())?;
+    let _permit = cancel.publication_permit()?;
+    rename_new(stage.path(), destination)?;
+    Ok(result)
+}
+
+#[cfg(target_os = "linux")]
+fn rename_new(from: &Path, to: &Path) -> Result<()> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)
+        .context("Cannot publish world without replacing an existing destination")
+}
+
+#[cfg(not(target_os = "linux"))]
+fn rename_new(_: &Path, _: &Path) -> Result<()> {
+    anyhow::bail!("World handoff requires atomic no-replace directory publication on Linux")
+}
