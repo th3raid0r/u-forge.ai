@@ -6,7 +6,7 @@ pub(super) use editor::ItemForm;
 use editor::{Action, Control};
 use gpui::{
     Window,
-    component::{Sizable, button::Button, checkbox::Checkbox, select::Select},
+    component::{Sizable, button::Button, checkbox::Checkbox, label::Label, select::Select},
     div,
 };
 use serde_json::Value;
@@ -65,15 +65,20 @@ impl EditorTab {
                 .flex_none()
                 .gap_1()
                 .min_w_0()
-                .child(format!(
-                    "{status}{} · {} links",
-                    summary(row, definition),
-                    links.len()
-                ))
                 .child(
-                    div()
-                        .text_color(UiTheme::get(cx).colors.text_muted)
-                        .child(id.to_owned()),
+                    Label::new(format!(
+                        "{status}{} · {} links",
+                        summary(row, definition),
+                        links.len()
+                    ))
+                    .w_full()
+                    .whitespace_normal(),
+                )
+                .child(
+                    Label::new(id.to_owned())
+                        .w_full()
+                        .whitespace_normal()
+                        .text_color(UiTheme::get(cx).colors.text_muted),
                 );
             let focus = trigger(owner, &item, window, cx);
             if let Some(open) = form.filter(|f| f.item == item) {
@@ -99,20 +104,24 @@ impl EditorTab {
                 if !links.is_empty() {
                     card = card.child("Linked items cannot be deleted. Corrections keep these links; a new item starts unlinked.");
                     let snapshot = snapshot.read();
-                    for key in links {
-                        card = card.child(occasion(key, Some(&snapshot)));
+                    for key in &links {
+                        card = card.child(
+                            Label::new(occasion(key, Some(&snapshot)))
+                                .w_full()
+                                .whitespace_normal(),
+                        );
                     }
                 }
                 let mut actions = div().flex().flex_wrap().gap_1();
                 let button = |label, action| item_button(owner, &item, label, action, &focus, cx);
                 if open.controls.is_none() {
                     actions = actions
-                        .child(button("Collapse", Action::Done))
+                        .child(button("Collapse", Action::Done).track_focus(&focus))
                         .child(button("Correct", Action::Correct));
                     if !retired && definition.retired.is_some() {
                         actions = actions.child(button("Retire + new", Action::Replace));
                     }
-                    if !retired && self.occasions(&item).is_empty() {
+                    if !retired && links.is_empty() {
                         actions = actions.child(button("Delete", Action::Delete));
                     }
                 } else {
@@ -169,7 +178,11 @@ impl EditorTab {
                                 Value::Null => "—".into(),
                                 _ => "Structured value retained".into(),
                             };
-                            card.child(format!("{label}: {text}"))
+                            card.child(
+                                Label::new(format!("{label}: {text}"))
+                                    .w_full()
+                                    .whitespace_normal(),
+                            )
                         }
                     };
                 }

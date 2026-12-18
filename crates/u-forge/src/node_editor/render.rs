@@ -309,7 +309,11 @@ impl Render for NodeEditorPanel {
                     let text = message.clone();
                     move |window, cx| Tooltip::new(text.clone()).build(window, cx)
                 })
-                .child(message);
+                .child(
+                    gpui::component::label::Label::new(message)
+                        .w_full()
+                        .whitespace_normal(),
+                );
             (outer.child(warning), detail_tab_height + subtab_bar_height)
         } else {
             (outer, detail_tab_height)

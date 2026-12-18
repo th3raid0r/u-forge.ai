@@ -1,6 +1,171 @@
 use super::*;
 use u_forge_core::{EdgeAnchor, EdgeType, SchemaIngestion};
 
+#[gpui::test]
+fn keyboard_and_narrow_item_errors_keep_the_draft(cx: &mut TestAppContext) {
+    use gpui::{
+        base::test_support::{snapshots, texts},
+        px, size,
+    };
+    let (_temp, graph, id, edge) = world();
+    let (panel, cx) = open_panel(graph.clone(), id, cx);
+    let viewport = size(px(260.), px(1800.));
+    cx.update(|window, cx| {
+        UiTheme::set_sizes(cx, 24., 22.);
+        window.set_rem_size(px(22.));
+    });
+    cx.simulate_resize(viewport);
+    cx.run_until_parked();
+    panel.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    let button = |cx: &mut VisualTestContext, name: &str| {
+        cx.update(|window, _| {
+            snapshots(window)
+                .into_iter()
+                .find(|s| s.label() == Some(name))
+                .unwrap_or_else(|| panic!("missing {name}"))
+        })
+    };
+    let inside = |bounds: gpui::Bounds<gpui::Pixels>| {
+        assert!(
+            bounds.left() >= px(0.)
+                && bounds.right() <= viewport.width
+                && bounds.size.width > px(0.),
+            "{bounds:?}"
+        )
+    };
+    for _ in 0..30 {
+        if button(cx, "Inspect secrets a").focused() == Some(true) {
+            break;
+        }
+        cx.simulate_keystrokes("tab");
+    }
+    assert_eq!(button(cx, "Inspect secrets a").focused(), Some(true));
+    let enter = |cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        cx.run_until_parked();
+    };
+    enter(cx);
+    cx.run_until_parked();
+    for label in [
+        "Collapse secrets a",
+        "Correct secrets a",
+        "Retire + new secrets a",
+        "Down secrets a",
+    ] {
+        inside(button(cx, label).bounds());
+    }
+    cx.update(|window, _| {
+        assert!(
+            !snapshots(window)
+                .iter()
+                .any(|s| s.label() == Some("Delete secrets a"))
+        );
+        let links = texts(window);
+        let link = links
+            .iter()
+            .find(|s| s.text().contains("supports"))
+            .unwrap();
+        assert!(
+            link.text().contains(&edge.to.to_string())
+                && link.text().contains("Ivo")
+                && link.text().contains("rumors [a]"),
+            "{link:?}"
+        );
+        inside(link.bounds());
+        assert!(link.visible());
+    });
+    assert_eq!(button(cx, "Collapse secrets a").focused(), Some(true));
+    cx.simulate_keystrokes("tab");
+    enter(cx);
+    cx.simulate_input("change");
+    assert!(panel.read_with(cx, |p, _| p.tabs[0].dirty));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(button(cx, "Inspect secrets a").focused(), Some(true));
+    assert!(!panel.read_with(cx, |p, _| p.tabs[0].dirty));
+    click_control(cx, "Add item secrets");
+    panel.update(cx, |p, cx| {
+        let result = p.save_active_tab(cx);
+        assert!(result.has_failures());
+        assert!(p.tabs[0].dirty);
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| {
+        let labels = texts(window);
+        let error = labels
+            .iter()
+            .find(|s| s.text().contains("secrets[2].fact"))
+            .unwrap();
+        inside(error.bounds());
+        assert!(
+            error.visible() && error.bounds().size.height > px(30.),
+            "{error:?}"
+        );
+    });
+    cx.simulate_input("Third");
+    let key = panel.read_with(cx, |p, _| {
+        p.tabs[0].edited_values["secrets"][2]["token"].clone()
+    });
+    panel.update(cx, |p, cx| {
+        let result = p.save_active_tab(cx);
+        assert_eq!(result.saved_ids, [id], "{result:?}");
+    });
+    let saved = graph.get_object(id).unwrap().unwrap();
+    assert_eq!(
+        saved.properties["secrets"][2],
+        json!({"token":key,"fact":"Third"})
+    );
+}
+
+#[gpui::test]
+fn stale_item_edit_stays_in_its_own_tab(cx: &mut TestAppContext) {
+    let (_temp, graph, id, edge) = world();
+    let (panel, cx) = open_panel(graph.clone(), id, cx);
+    cx.simulate_resize(gpui::size(gpui::px(440.), gpui::px(1200.)));
+    cx.run_until_parked();
+    click_control(cx, "Inspect secrets a");
+    click_control(cx, "Retire + new secrets a");
+    cx.simulate_input("Different intent");
+    cx.simulate_keystrokes("escape");
+    assert!(!panel.read_with(cx, |p, _| p.tabs[0].dirty));
+    click_control(cx, "Inspect secrets b");
+    click_control(cx, "Correct secrets b");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("Local");
+    panel.update(cx, |p, cx| {
+        p.open_or_focus_tab(edge.to, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click_control(cx, "Inspect secrets a");
+    click_control(cx, "Delete secrets a");
+    panel.update(cx, |p, cx| {
+        assert_eq!(p.tabs[1].edited_values["secrets"][0]["token"], "b");
+        assert_eq!(p.tabs[0].edited_values["secrets"][0]["token"], "a");
+        p.activate_tab(0, cx);
+        let mut other = graph.get_object(id).unwrap().unwrap();
+        other.properties["secrets"][1]["fact"] = json!("Remote");
+        graph.update_object(other.clone()).unwrap();
+        let result = p.save_active_tab(cx);
+        assert!(result.has_failures());
+        assert_eq!(result.failures[0].stage, EditorSaveFailureStage::Conflict);
+        assert!(p.tabs[0].dirty && p.tabs[1].dirty);
+        assert_eq!(p.tabs[0].edited_values["secrets"][1]["fact"], "Local");
+        assert_eq!(
+            graph.get_object(id).unwrap().unwrap().properties,
+            other.properties
+        );
+        assert_eq!(
+            graph.get_object(edge.to).unwrap().unwrap().properties["secrets"][0]["token"],
+            "a"
+        );
+    });
+}
+
 fn world() -> (TempDir, Arc<KnowledgeGraph>, ObjectId, Edge) {
     let temp = TempDir::new().unwrap();
     let graph = Arc::new(KnowledgeGraph::new(temp.path()).unwrap());
@@ -89,7 +254,10 @@ fn correct_reorder_cancel_and_retire_keep_exact_links(cx: &mut TestAppContext) {
     assert_eq!(rows[0], before.properties["secrets"][1]);
     assert_eq!(rows[1]["fact"], "Corrected");
     assert_eq!(rows[1]["details"]["note"], "Keep");
-    assert_eq!(graph.get_relationships(id).unwrap(), [edge.clone()]);
+    assert_eq!(
+        graph.get_relationships(id).unwrap(),
+        std::slice::from_ref(&edge)
+    );
     click_control(cx, "Inspect secrets a");
     click_control(cx, "Retire + new secrets a");
     cx.simulate_input("New intention");

@@ -135,6 +135,7 @@ impl EditorTab {
                     },
                 );
                 if matches!(action, Action::Inspect) {
+                    self.item_forms[&collection].return_to.focus(window, cx);
                     return;
                 }
             }
