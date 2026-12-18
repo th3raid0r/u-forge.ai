@@ -9,10 +9,33 @@ These [eight definitions](schemas/) are design inputs for
 schema directory or package source, not a populated upgrade. They start from the [first trial's v1](https://github.com/th3raid0r/u-forge.ai/tree/923deaa476115cc6b4ef3b3610f50caf1203a56d/docs/drafts/sine-nomine/schemas)
 and follow the [new brief](../DESIGN.md). They keep the keyed items that
 worked in [Draft 5](../README.md), not its compatibility fields or release
-history. No predecessor, migration, generated package or change to defaults.
+history. No predecessor, populated migration or change to defaults.
+
+## Try the candidate
+
+![Actor bust, asset crate, event bolt, faction keep, homebrew flask, place peaks, rule book and temporal hourglass](icons.svg)
+
+The [fresh v1 package](package/sine-nomine.v1.ontology.json) includes the
+same definitions and eight filled silhouettes. The bust now belongs to Actor.
+The crate and book use cutouts rather than retraced strokes. The SVG is only
+a preview; the [package](../../../ontology-packages.md#type-icons) stores
+closed polygons. The loose `schemas/` directory has no icons.
+
+For a [scratch world](../../../scratch-authoring.md#using-a-selected-ruleset)
+use a **new** destination. Don't mix this candidate with earlier playtest
+packages: even the old `sine-nomine` v1 has a different digest.
+
+```bash
+pkg=docs/drafts/sine-nomine/proposal/package
+world=$(mktemp -d)/world
+source_json=$(jq -c --arg directory "$pkg" '{source:"package",directory:$directory,
+  target:{ontology:.release.ontology, version:.release.version, sha256}}' "$pkg/sine-nomine.v1.ontology.json")
+cargo run --locked --quiet -p u-forge-author --bin u-forge-author -- \
+  --workspace "$world" init "$source_json"
+```
 
 From the repository root, `node docs/drafts/sine-nomine/proposal/verify.mjs`
-checks the vocabulary, endpoint references, shared declarations and example
+checks the embedded definitions, icons, vocabulary, endpoints and example
 below. It doesn't install a world or test runtime support. The [offline core
 suite](../../../../crates/u-forge-core/tests/narrative.rs) loads these files,
 activates them in temporary worlds and exercises the reads and writes below.

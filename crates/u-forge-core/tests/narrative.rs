@@ -58,6 +58,16 @@ fn fresh_source_matches_loose_and_defines_identity() -> Result<()> {
     let loose = schema()?;
     let c = candidate()?;
     let release = c.clone().validate(None)?;
+    let chain = u_forge_core::schema::package::load_chain(
+        &proposal().join("../package"),
+        "sine-nomine",
+        1,
+    )?;
+    let packaged = &chain[0];
+    assert_eq!(packaged.source().definitions, c.definitions);
+    for label in c.definitions.keys() {
+        assert!(packaged.resolve_icon(label).key.is_some(), "{label}");
+    }
     let roundtrip: Candidate = serde_json::from_slice(&serde_json::to_vec(release.source())?)?;
     assert_eq!(release.identity(), roundtrip.validate(None)?.identity());
     assert_eq!(loose.object_types.len(), 8);

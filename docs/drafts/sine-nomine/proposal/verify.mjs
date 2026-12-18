@@ -12,6 +12,18 @@ for (const file of readdirSync(dir)) {
 assert.deepEqual([...objects.keys()].sort(),
   ['actor', 'asset', 'event', 'faction', 'homebrew', 'place', 'rule', 'temporal'])
 
+// The package and the illustrated key must describe the same fresh world.
+const {release} = JSON.parse(readFileSync(new URL('package/sine-nomine.v1.ontology.json', import.meta.url)))
+assert.equal(release.origin, 'initial')
+assert.deepEqual(release.definitions, Object.fromEntries(objects))
+const {icons, polygons} = release.assets
+assert.deepEqual(Object.keys(icons).sort(), [...objects.keys()].sort())
+assert.equal(new Set(Object.values(icons)).size, objects.size)
+const preview = readFileSync(new URL('icons.svg', import.meta.url), 'utf8')
+const swatches = [...preview.matchAll(/<polygon [^>]*points="([^"]+)" fill="#[\da-f]+"\/>\s*<text [^>]*>(\w+)<\/text>/g)]
+assert.deepEqual(Object.fromEntries(swatches.map(([, points, label]) => [label.toLowerCase(), points])),
+  Object.fromEntries(Object.entries(icons).map(([label, key]) => [label, polygons[key].join(' ')])))
+
 const actor = objects.get('actor')
 assert.ok(!actor.properties.control.required)
 assert.ok(actor.properties.control.validation.allowed_values.includes('player'))
@@ -83,4 +95,4 @@ const {properties, disclosure} = labels.get(edge.edge_type)
 assert.deepEqual(Object.keys(edge.metadata).sort(), Object.values(disclosure).sort())
 const pattern = new RegExp(properties[disclosure.message].validation.pattern)
 assert.ok(pattern.test(edge.metadata[disclosure.message]) && !pattern.test('   '))
-console.log(`${objects.size} types, ${labels.size} labels, ${pairs.size} exact pairs; disclosure example OK`)
+console.log(`${objects.size} types, ${labels.size} labels, ${pairs.size} exact pairs; package, icons and disclosure example OK`)
