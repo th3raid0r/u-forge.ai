@@ -27,6 +27,22 @@ Inspect the images for wrapping, clipping and contrast. Don't compare hashes:
 fonts, graphics drivers and temporary paths can differ. The directory is kept
 for inspection; delete it when finished. Don't commit generated PNGs.
 
+## Inspect the World Canvas from an actor’s viewpoint
+
+Run `make test-ui-viewpoint` to seed the fresh Sine Nomine proposal in the
+isolated profile. In `choose.png`, the two Ivos have different IDs. In
+`pinned.png`, caps mark Ivo, Mara and the Mill, but not the Yard one hop
+farther away. A diamond identifies an item link; a cross marks a private
+row. Selecting Mara adds a white ring without moving the pin.
+
+Compare `why.png` at 1200×800 and `narrow.png` at 800×700. The attributed
+floorboard tip is highlighted, not the source link. Scroll the explanation
+(or use Page Up/Down with a control focused) to see the private notes in
+`private.png`. In `stranger.png` the other Ivo has no highlighted tip.
+`off.png` keeps the lines, Details and selection. After repinning the
+recipient, the driver removes the exact disclosure via a graph edit.
+`unlinked.png` should show public Mara and her private notes, but no tip.
+
 ## Reopen a saved Assistant reply
 
 ```sh

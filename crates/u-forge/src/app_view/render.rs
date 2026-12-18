@@ -222,7 +222,7 @@ impl Render for AppView {
         // Read graph stats for the status bar and menu grey-out logic.
         let snap = self.state.snapshot.read();
         let node_count = snap.nodes.len();
-        let edge_count = snap.edges.len();
+        let edge_count = snap.edges.len() + snap.item_links.len();
         drop(snap);
         let action_context = self.action_context(cx);
 

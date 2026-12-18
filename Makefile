@@ -78,6 +78,7 @@ help:
 	@printf '%s\n' '  make test-author-mcp           Run the offline Pi smoke with PI_SDK=/path/to/pi-coding-agent'
 	@printf '%s\n' '  make ui-driver                 Drive the headless desktop over stdin'
 	@printf '%s\n' '  make test-ui-driver            Check controls and capture desktop PNGs'
+	@printf '%s\n' '  make test-ui-viewpoint         Capture pinned canvas evidence and unlink'
 	@printf '%s\n' '  make test-ui-saved-chat        Capture a reopened Assistant encounter'
 	@printf '%s\n' '  make test-ui-streaming-chat    Capture Assistant selection during streaming'
 	@printf '%s\n' '  make lint-ui-driver            Lint the development driver'
@@ -113,12 +114,15 @@ help:
 	@printf '%s\n' '  make test-isolated-retirement    Test exact retirement and snapshot lifetime offline'
 
 UI_DRIVER := --locked -p u-forge --features ui-driver --bin ui-driver
-.PHONY: ui-driver test-ui-driver test-ui-saved-chat test-ui-streaming-chat lint-ui-driver
+.PHONY: ui-driver test-ui-driver test-ui-viewpoint test-ui-saved-chat test-ui-streaming-chat lint-ui-driver
 ui-driver:
 	@$(CI_OFFLINE_ENV) $(CARGO) run -q $(UI_DRIVER)
 
 test-ui-driver:
 	@$(CI_OFFLINE_ENV) $(CARGO) run -q $(UI_DRIVER) -- --smoke
+
+test-ui-viewpoint:
+	@$(CI_OFFLINE_ENV) $(CARGO) run -q $(UI_DRIVER) -- --viewpoint
 
 test-ui-saved-chat:
 	@$(CI_OFFLINE_ENV) $(CARGO) run -q $(UI_DRIVER) -- --saved-chat

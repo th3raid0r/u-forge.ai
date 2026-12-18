@@ -36,6 +36,8 @@ pub struct EdgeView {
 pub struct GraphSnapshot {
     pub nodes: Vec<NodeView>,
     pub edges: Vec<EdgeView>,
+    /// Item relationships are display-only, not owner-to-owner layout springs.
+    pub item_links: Vec<u_forge_core::EdgeKey>,
     pub spatial_index: RTree<NodeEntry>,
     /// Unique node `object_type` values, sorted case-insensitively. Precomputed
     /// at snapshot build time so renderers can draw the color legend without
@@ -198,7 +200,28 @@ pub fn build_snapshot(graph: &KnowledgeGraph) -> Result<GraphSnapshot> {
         objects,
         edges: raw_edges,
         positions: saved_positions,
-    } = graph.canvas_rows()?;
+    } = {
+        // Use one transaction for both kinds of line in narrative worlds.
+        // Do not require classification for legacy or invalid worlds: the
+        // GM must still be able to open them and repair their definitions.
+        let ontology = graph.ontology();
+        let narrative = ontology.edge_names().any(|name| {
+            ontology
+                .edge(name)
+                .is_some_and(|edge| edge.definition.rule.is_some())
+        });
+        if narrative {
+            graph
+                .viewpoint_canvas(None)
+                .map(|(rows, _)| rows)
+                .or_else(|error| {
+                    tracing::warn!(%error, "Showing ordinary canvas without item links");
+                    graph.canvas_rows()
+                })?
+        } else {
+            graph.canvas_rows()?
+        }
+    };
     let read_duration_us = read_start.elapsed().as_micros() as u64;
 
     // Build ObjectId → usize index map
@@ -221,11 +244,16 @@ pub fn build_snapshot(graph: &KnowledgeGraph) -> Result<GraphSnapshot> {
         .collect();
 
     // Convert edges — skip any referencing unknown nodes
+    let mut item_links = Vec::new();
     let edges: Vec<EdgeView> = raw_edges
         .into_iter()
         .filter_map(|e| {
             let src = *id_to_idx.get(&e.from)?;
             let tgt = *id_to_idx.get(&e.to)?;
+            if e.is_anchored() {
+                item_links.push(u_forge_core::EdgeKey::from(&e));
+                return None;
+            }
             Some(EdgeView {
                 source_idx: src,
                 target_idx: tgt,
@@ -265,6 +293,7 @@ pub fn build_snapshot(graph: &KnowledgeGraph) -> Result<GraphSnapshot> {
     Ok(GraphSnapshot {
         nodes,
         edges,
+        item_links,
         spatial_index,
         legend_types,
         id_to_idx,
