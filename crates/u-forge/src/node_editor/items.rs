@@ -76,8 +76,9 @@ impl EditorTab {
                 .min_w_0()
                 .child(
                     Label::new(format!(
-                        "{status}{} · {} links",
+                        "{status}{} · {} · {} links",
                         summary(row, &fields),
+                        self.visibility(collection),
                         links.len()
                     ))
                     .w_full()

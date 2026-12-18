@@ -417,6 +417,7 @@ impl Render for NodeEditorPanel {
                     spec.label.clone()
                 };
 
+                let label_text = format!("{label_text} · {}", tab.visibility(&spec.key));
                 let label = (!matches!(spec.field_kind, PropertyType::Boolean)).then(|| {
                     gpui::component::label::Label::new(label_text.clone())
                         .text_color(theme.colors.text_muted)
@@ -475,7 +476,7 @@ impl Render for NodeEditorPanel {
                             (state, sub)
                         });
                         let select = Select::new(&state)
-                            .accessibility_label(spec.label.clone())
+                            .accessibility_label(label_text.clone())
                             .placeholder(if current.is_empty() {
                                 "Select…".to_string()
                             } else {

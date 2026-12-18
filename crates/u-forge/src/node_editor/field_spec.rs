@@ -238,6 +238,21 @@ impl EditorTab {
         }
     }
 
+    pub(super) fn visibility(&self, field: &str) -> &'static str {
+        use u_forge_core::schema::Visibility;
+        match self
+            .baseline
+            .ontology()
+            .object(&self.object_type, self.baseline.node.schema_name.as_deref())
+            .and_then(|s| s.definition.properties.get(field))
+            .and_then(|p| p.visibility)
+        {
+            Some(Visibility::Private) => "Private",
+            Some(Visibility::Public) => "Public",
+            None => "Unmarked",
+        }
+    }
+
     /// Build the ordered list of field specs from the schema + edited values.
     pub(crate) fn field_specs(&self) -> Vec<FieldSpec> {
         let mut specs = Vec::new();
