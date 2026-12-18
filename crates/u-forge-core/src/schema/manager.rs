@@ -183,7 +183,12 @@ impl SchemaManager {
         if preview
             .edge(edge.edge_type.as_str())
             .is_some_and(|s| s.schema.name != schema.name)
-            || (edge.is_anchored() && preview.definitions().count() > 1)
+            || ((edge.is_anchored()
+                || schema
+                    .edge_types
+                    .get(edge.edge_type.as_str())
+                    .is_some_and(|e| e.rule.is_some()))
+                && preview.definitions().count() > 1)
         {
             let detached = EffectiveOntology::try_from(schema.clone())?;
             return Self::validate_edge_type(&detached, edge, source_object, target_object, false);

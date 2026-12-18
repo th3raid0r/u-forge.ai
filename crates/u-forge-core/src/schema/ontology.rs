@@ -69,7 +69,7 @@ pub struct EffectiveOntology {
 }
 
 impl EffectiveOntology {
-    pub(super) fn new(definitions: Vec<SchemaDefinition>) -> Result<Self> {
+    pub(crate) fn new(definitions: Vec<SchemaDefinition>) -> Result<Self> {
         let mut schemas = HashMap::new();
         for schema in definitions {
             schemas.insert(schema.name.clone(), Revision::compile(Arc::new(schema))?);

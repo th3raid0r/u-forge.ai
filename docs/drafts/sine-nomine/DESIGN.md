@@ -35,7 +35,7 @@ Ivo’s viewpoint includes the tip, not the password. A stranger sees neither th
 
 If Ivo and a stranger each try to recall where the old tunnel runs, Mara’s tip might justify an easier check for Ivo. The stranger can still roll well and remember an old survey. That success doesn’t mean Mara told the stranger anything.
 
-**Core status:** Anchors work on keyed collection items. Rich edges and property-level visibility for point-of-view projections still need core support.
+**Core status:** The [fresh proposal](proposal/README.md) exercises keyed anchors, exact narrative relationships and visibility-based viewpoint reads in core. It does not replace installed defaults.
 
 **One GM, two uses of viewpoint:** a read-only tool for the agent and a graph toggle. Highlight available connections, leave unrelated public context neutral and grey out unavailable facts. The GM can still inspect and edit everything. Open the same relationship panel from either endpoint.
 

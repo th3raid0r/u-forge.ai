@@ -100,6 +100,34 @@ Root-level `anchors` declares keyed arrays of objects. `anchoredEdges`
 declares exact directed pairs with a source or target collection (or both).
 These rules never widen ordinary relationship sets. See
 [embedded edge anchors](../docs/edge-anchor-design.md) for syntax and history.
+### Exact narrative relationships
+
+The optional root `edgeRules` map is keyed by relationship label. Each source
+type contributes exact `endpoints` tuples (`targetType`, optional
+`sourceCollection` and `targetCollection`). Omitted collections mean plain
+nodes; present ones must name anchors. All sources of a label must agree on
+description, display-only `inverseLabel`, `properties`, `cardinality`,
+`visibility` and `disclosure`. Do not mix this label with relationship
+properties, ID fields or `anchoredEdges` in the same namespace.
+
+Edge fields use the string/text/enum subset, with requiredness and validation.
+Write them to `Edge.metadata`, never to an object property. A payload change
+does not change the directed key. Use a baseline-backed GraphEdit to replace or
+clear fields. Outgoing `cardinality: "one"` counts targets across all permitted
+types and selectors per full source endpoint and label; the default is many.
+Discover pairs in `ontology.edge(label).definition.rule` (grouped by source),
+and fields in `definition.properties`; empty legacy sets are not wildcards
+for these rules.
+
+Top-level properties (including name) and whole rules can declare
+`visibility: "public"` or `"private"`. Unmarked facts are omitted from
+viewpoint queries, not from GM reads. A private rule from a private keyed
+collection to a plain recipient may map `disclosure.message` and optionally
+`disclosure.when` to distinct metadata fields. The message must be required;
+blank speech is invalid. See the [Actor example](../docs/drafts/sine-nomine/proposal/schemas/actor.schema.json).
+
+### File loading
+
 At the file root, `name` and
 `properties` are required; `description` and the legacy boolean
 `additionalProperties` field are accepted. `additionalProperties` does not

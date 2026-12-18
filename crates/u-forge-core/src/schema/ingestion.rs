@@ -82,7 +82,7 @@ impl SchemaIngestion {
             let object_type_schema =
                 Self::convert_json_to_object_schema(json_schema, &mut schema_definition)
                     .with_context(|| format!("Invalid schema file '{}'", path.display()))?;
-            let object_type_name = Self::extract_object_type_name(&object_type_schema.name);
+            let object_type_name = object_type_schema.name.clone();
             anyhow::ensure!(
                 !schema_definition
                     .object_types

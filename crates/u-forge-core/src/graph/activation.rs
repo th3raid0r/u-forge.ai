@@ -180,7 +180,35 @@ impl SchemaPreview {
         }
         let mut paired = false;
         for name in self.after.edge_names() {
-            for pair in self.after.edge(name).unwrap().pairs {
+            let selected = self.after.edge(name).unwrap();
+            if let Some(rule) = &selected.definition.rule {
+                let mut fields = selected
+                    .definition
+                    .properties
+                    .iter()
+                    .map(|(key, property)| {
+                        let required = if property.validation.as_ref().is_some_and(|v| v.required) {
+                            " required"
+                        } else {
+                            ""
+                        };
+                        format!("{key}: {}{required}", property.property_type.name())
+                    })
+                    .collect::<Vec<_>>();
+                fields.sort();
+                let visibility = match rule.visibility {
+                    Some(crate::schema::Visibility::Public) => "public",
+                    Some(crate::schema::Visibility::Private) => "private",
+                    None => "unmarked",
+                };
+                self.changes.push(format!(
+                    "Relationship {name} ({:?}, {visibility}): {}; fields [{}]",
+                    rule.cardinality,
+                    rule.display_pairs(),
+                    fields.join(", ")
+                ));
+            }
+            for pair in selected.pairs {
                 paired = true;
                 self.changes.push(format!(
                     "ID field {}.{} —{name}→ {} ({}; inverse: {})",

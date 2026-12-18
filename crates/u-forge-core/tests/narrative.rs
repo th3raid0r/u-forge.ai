@@ -465,3 +465,105 @@ fn bindings_private_names_unmarked_and_stale_ontology_fail_closed() -> Result<()
     assert!(unsupported.viewpoint(None, None, 0, 5).is_err());
     Ok(())
 }
+
+#[test]
+fn one_per_source_item_across_target_types_and_raw_batches() -> Result<()> {
+    let mut candidate = candidate()?;
+    let actor = candidate.definitions.get_mut("actor").unwrap();
+    actor["edgeRules"]["assign"] = json!({
+        "endpoints":[{"targetType":"actor","sourceCollection":"secrets"},{"targetType":"place","sourceCollection":"secrets"}],
+        "cardinality":"one","visibility":"public",
+        "properties":{"name":{"type":"string","required":true,"validation":{"min_length":2}}}
+    });
+    let release = candidate.validate(None)?;
+    let dir = TempDir::new()?;
+    let g = KnowledgeGraph::new(dir.path())?;
+    let preview = g.preview_imported_schemas(release.definition().clone())?;
+    assert!(preview.changes().iter().any(|s| s.contains("assign")
+        && s.contains("actor.secrets[]")
+        && s.contains("name: string required")));
+    g.activate_schemas(&preview, &CancellationToken::new())?;
+    let a = mara(&g)?;
+    let b = add(&g, "actor", "Ivo")?;
+    let place = add(&g, "place", "Mill")?;
+    let assign =
+        |key: &str, to| edge(a, "assign", to).with_from_anchor(EdgeAnchor::new("secrets", key));
+    let named = |key: &str, to| assign(key, to).with_metadata("name".into(), "same words".into());
+    let storage = u_forge_core::KnowledgeGraphStorage::new(dir.path())?;
+    assert!(storage.upsert_edge(assign("entrance", b)).is_err());
+    assert!(
+        storage
+            .upsert_edges(&[named("entrance", b), named("entrance", place)])
+            .is_err()
+    );
+    assert!(g.get_all_edges()?.is_empty());
+    storage.upsert_edges(&[named("entrance", b), named("password", place)])?;
+    assert_eq!(g.get_all_edges()?.len(), 2);
+    // Public row, private selector. Even direct incident availability requires the selector.
+    let (_, cues) = g.viewpoint_canvas(Some(b))?;
+    let key = EdgeKey::from(&assign("entrance", b));
+    assert_eq!(
+        cues.edges[&key].row.basis,
+        u_forge_core::graph::viewpoint::Basis::HiddenEndpoint
+    );
+    assert!(
+        !serde_json::to_string(&g.viewpoint(Some(b), Some(a), 0, 100)?)?.contains("same words")
+    );
+    assert!(serde_json::to_string(&g.viewpoint(Some(a), Some(b), 0, 100)?)?.contains("same words"));
+    Ok(())
+}
+
+#[test]
+fn parallel_edges_with_the_same_owners_obey_individual_selector_visibility() -> Result<()> {
+    use u_forge_core::graph::viewpoint::{Availability::*, ContextRecord};
+    let mut c = candidate()?;
+    let actor = c.definitions.get_mut("actor").unwrap();
+    actor["properties"]["rumors"]["visibility"] = json!("public");
+    actor["edgeRules"]["mentions"] = json!({
+        "endpoints":[
+            {"targetType":"actor","sourceCollection":"rumors"},
+            {"targetType":"actor","sourceCollection":"secrets"}
+        ],"visibility":"public"
+    });
+    let dir = TempDir::new()?;
+    let g = KnowledgeGraph::new(dir.path())?;
+    g.get_schema_manager()
+        .save_schema(c.validate(None)?.definition())?;
+    let a = mara(&g)?;
+    let b = add(&g, "actor", "Ivo")?;
+    let mut actor = g.get_object(a)?.unwrap();
+    actor.properties["rumors"] = json!([{"id":"entrance","claim":"public tale"}]);
+    g.update_object(actor)?;
+    let link = |collection: &str| {
+        edge(a, "mentions", b).with_from_anchor(EdgeAnchor::new(collection, "entrance"))
+    };
+    let public = link("rumors");
+    let private = link("secrets");
+    put(&g, public.clone())?;
+    put(&g, private.clone())?;
+    let (rows, cues) = g.viewpoint_canvas(Some(b))?;
+    assert_eq!(rows.edges.len(), 2);
+    assert_eq!(
+        cues.edges[&EdgeKey::from(&public)].row.availability,
+        Connected
+    );
+    assert_eq!(
+        cues.edges[&EdgeKey::from(&private)].row.availability,
+        Unavailable
+    );
+    let page = g.viewpoint(Some(b), Some(a), 0, 100)?;
+    assert!(page.records.iter().any(|r|matches!(r, ContextRecord::Property{field,value,..} if field=="rumors" && value[0]["claim"]=="public tale")));
+    let projected = page
+        .records
+        .iter()
+        .filter_map(|r| {
+            if let ContextRecord::Relationship { key, .. } = r {
+                Some(key.clone())
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(projected, [EdgeKey::from(&public)]);
+    Ok(())
+}

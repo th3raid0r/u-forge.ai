@@ -36,6 +36,7 @@ fn constraints(property: &PropertySchema, required: bool) -> Value {
     };
     rules["relationship"] = json!(property.relationship);
     rules["default"] = json!(property.default_value);
+    rules["visibility"] = json!(property.visibility);
     rules.sort_all_objects();
     rules
 }
@@ -45,7 +46,13 @@ fn endpoints(view: &EffectiveOntology, label: &str) -> Value {
         return Value::Null;
     };
     if let Some(rule) = &edge.definition.rule {
-        return json!({"edgeRules":rule});
+        let mut contract = json!({
+            "edgeRules":rule,
+            "description":edge.definition.description,
+            "properties":edge.definition.properties,
+        });
+        contract.sort_all_objects();
+        return contract;
     }
     if !edge.pairs.is_empty() {
         let mut pairs: Vec<_> = edge.pairs.iter().collect();

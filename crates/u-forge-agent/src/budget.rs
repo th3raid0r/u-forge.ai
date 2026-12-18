@@ -218,24 +218,7 @@ pub fn bounded_schema_summary(
         #[cfg(test)]
         record_work(|work| work.schema_records += 1);
         let text = if let Some(rule) = &edge.rule {
-            let pairs = rule
-                .endpoints
-                .iter()
-                .flat_map(|(source, endpoints)| {
-                    endpoints.iter().map(move |p| {
-                        let endpoint = |name: &str, collection: Option<&str>| match collection {
-                            Some(c) => format!("{name}.{c}[]"),
-                            None => name.to_owned(),
-                        };
-                        format!(
-                            "{} → {}",
-                            endpoint(source, p.source_collection.as_deref()),
-                            endpoint(&p.target_type, p.target_collection.as_deref())
-                        )
-                    })
-                })
-                .collect::<Vec<_>>()
-                .join("; ");
+            let pairs = rule.display_pairs();
             format!(
                 "- edge `{name}`: exact pairs {pairs}; use Details for item selectors or narrative fields\n"
             )

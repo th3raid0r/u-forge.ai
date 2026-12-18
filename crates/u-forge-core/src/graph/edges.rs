@@ -126,8 +126,28 @@ impl KnowledgeGraphStorage {
     /// Atomically insert or update a batch of edges.
     pub fn upsert_edges(&self, edges: &[Edge]) -> Result<()> {
         let mut conn = self.conn.lock();
-        let tx = conn.transaction().context("Failed to begin edge batch")?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .context("Failed to begin edge batch")?;
+        // Raw storage historically permits ungoverned legacy rows. Exact
+        // contracts opt in even here; compile the persisted view under lock.
+        let schemas = Self::load_schemas_on(&tx)?;
+        let view = schemas
+            .iter()
+            .any(|s| s.edge_types.values().any(|e| e.rule.is_some()))
+            .then(|| crate::EffectiveOntology::new(schemas))
+            .transpose()?;
         for edge in edges {
+            if let Some(ontology) = &view
+                && ontology
+                    .edge(edge.edge_type.as_str())
+                    .is_some_and(|s| s.definition.rule.is_some())
+            {
+                let source = endpoint(&tx, edge.from)?;
+                let target = endpoint(&tx, edge.to)?;
+                crate::SchemaManager::check_edge(ontology, edge, &source, &target, false)?;
+                check_outgoing(&tx, ontology, edge, &source.object_type)?;
+            }
             Self::upsert_edge_on(&tx, edge)?;
         }
         tx.commit().context("Failed to commit edge batch")?;
@@ -143,7 +163,7 @@ impl KnowledgeGraphStorage {
     /// `EdgeType` is stored via `as_str()` and read back via `EdgeType::new(s)`,
     /// which round-trips correctly.
     pub fn upsert_edge(&self, edge: Edge) -> Result<()> {
-        Self::upsert_edge_on(&self.conn.lock(), &edge)
+        self.upsert_edges(&[edge])
     }
 
     pub(super) fn upsert_edge_on(conn: &Connection, edge: &Edge) -> Result<()> {

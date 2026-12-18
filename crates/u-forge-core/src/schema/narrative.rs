@@ -49,6 +49,27 @@ pub struct EdgeRule {
 }
 
 impl EdgeRule {
+    /// Stable display text for schema previews and budgeted discovery.
+    pub fn display_pairs(&self) -> String {
+        let endpoint = |name: &str, collection: Option<&str>| match collection {
+            Some(c) => format!("{name}.{c}[]"),
+            None => name.to_owned(),
+        };
+        self.endpoints
+            .iter()
+            .flat_map(|(source, pairs)| {
+                pairs.iter().map(move |p| {
+                    format!(
+                        "{} → {}",
+                        endpoint(source, p.source_collection.as_deref()),
+                        endpoint(&p.target_type, p.target_collection.as_deref())
+                    )
+                })
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
     pub fn allows(&self, source: &str, from: Option<&str>, target: &str, to: Option<&str>) -> bool {
         self.endpoints.get(source).is_some_and(|pairs| {
             pairs.iter().any(|p| {
@@ -88,7 +109,16 @@ impl SchemaIngestion {
                     && value["endpoints"]
                         .as_array()
                         .is_some_and(|a| a.iter().all(Value::is_object))
-                    && value.get("disclosure").is_none_or(Value::is_object),
+                    && value.get("disclosure").is_none_or(Value::is_object)
+                    && value.get("visibility").is_none_or(Value::is_string)
+                    && value["endpoints"]
+                        .as_array()
+                        .is_some_and(|pairs| pairs.iter().all(|pair| [
+                            "sourceCollection",
+                            "targetCollection"
+                        ]
+                        .iter()
+                        .all(|key| pair.get(key).is_none_or(Value::is_string)))),
                 "{path}: expected named fields"
             );
             let mut d: Declaration = serde_json::from_value(value).with_context(|| path.clone())?;
