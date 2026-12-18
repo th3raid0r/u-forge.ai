@@ -192,7 +192,7 @@ fn binding_changes_protect_existing_and_concurrently_added_plain_rules() -> Resu
             matches!(g.commit_edit(&edit, &cancel), Err(u_forge_core::EditError::InvalidEdge { key: invalid, .. }) if invalid == key)
         );
         assert_eq!(peer.get_object(before.id)?.unwrap(), before);
-        assert_eq!(peer.get_all_edges()?, [fact.clone()]);
+        assert_eq!(peer.get_all_edges()?, std::slice::from_ref(&fact));
     }
     let mut edit = g.begin_patch(b)?;
     edit.node.schema_name = Some("alternate".into());
