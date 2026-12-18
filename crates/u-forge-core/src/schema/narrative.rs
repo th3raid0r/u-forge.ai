@@ -1,5 +1,5 @@
 //! Exact directed endpoint tuples and one payload contract per namespace/label.
-use super::{EdgeTypeSchema, PropertyType, SchemaDefinition, SchemaIngestion};
+use super::{EdgeTypeSchema, PropertySchema, PropertyType, SchemaDefinition, SchemaIngestion};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -165,9 +165,37 @@ impl SchemaIngestion {
     }
 }
 
+// Projection includes or withholds a whole top-level property. Typed
+// definitions bypass the source parser, so reject misleading child flags here too.
+fn check_visibility(field: &PropertySchema, mut path: String, top_level: bool) -> Result<()> {
+    ensure!(
+        top_level || field.visibility.is_none(),
+        "{path}.visibility is only supported on top-level node properties"
+    );
+    let mut kind = &field.property_type;
+    while let PropertyType::Array(item) = kind {
+        path.push_str(".items");
+        kind = item;
+    }
+    if let PropertyType::Object(children) = kind {
+        for (name, child) in children {
+            check_visibility(child, format!("{path}.properties.{name}"), false)?;
+        }
+    }
+    Ok(())
+}
+
 impl SchemaDefinition {
     pub(super) fn check_rules(&self) -> Result<()> {
+        for (label, object) in &self.object_types {
+            for (name, field) in &object.properties {
+                check_visibility(field, format!("{label}.properties.{name}"), true)?;
+            }
+        }
         for (label, edge) in &self.edge_types {
+            for (name, field) in &edge.properties {
+                check_visibility(field, format!("edgeRules.{label}.properties.{name}"), false)?;
+            }
             let Some(rule) = &edge.rule else { continue };
             ensure!(
                 !label.trim().is_empty()
@@ -194,8 +222,7 @@ impl SchemaDefinition {
                             p.property_type,
                             PropertyType::String | PropertyType::Text | PropertyType::Enum(_)
                         )
-                        && p.relationship.is_none()
-                        && p.visibility.is_none(),
+                        && p.relationship.is_none(),
                     "edgeRules.{label}.properties.{field}: expected string, text or enum without relationship"
                 );
             }

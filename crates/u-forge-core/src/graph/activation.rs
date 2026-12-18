@@ -94,6 +94,13 @@ impl Storage {
                     .ok_or(crate::EditError::MissingEndpoint(edge.to))?;
                 after.check_anchor_transition(before, edge, source, target)?;
                 if rich(before) || rich(after) {
+                    // Empty worlds permit untyped writes, but deleting the last
+                    // schema must not silently drop a retained fact's contract.
+                    ensure!(
+                        !after.is_empty(),
+                        "Cannot remove schema for retained {}",
+                        edge.edge_type.as_str()
+                    );
                     crate::SchemaManager::check_edge(after, edge, source, target, true)?;
                     after.check_cardinality(edge, &source.object_type, facts.edges.values())?;
                 } else {

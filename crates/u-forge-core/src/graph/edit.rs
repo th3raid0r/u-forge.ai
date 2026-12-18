@@ -278,11 +278,10 @@ impl KnowledgeGraph {
         edit.check_resolution_baseline(&edges)?;
         let retyped = original.is_some_and(|old| old.node.object_type != edit.node.object_type);
         let renamed = original.is_some_and(|old| old.node.name != edit.node.name);
-        let owner_changed = original.is_some_and(|old| {
-            retyped
-                || old.node.schema_name != edit.node.schema_name
-                || old.node.properties != edit.node.properties
-        });
+        let rebound = original.is_some_and(|old| old.node.schema_name != edit.node.schema_name);
+        let owner_changed = retyped
+            || rebound
+            || original.is_some_and(|old| old.node.properties != edit.node.properties);
         let operations = edit.checked_operations(&edges, retyped)?;
         self.schema_manager
             .validate_object_strict(&edit.ontology, &edit.node)
@@ -356,9 +355,15 @@ impl KnowledgeGraph {
                     }
                 }
                 // A retained edge can become invalid without an explicit Put.
-                // Collection edits must also protect links added by a peer since
-                // begin_patch, not only those present in the original snapshot.
-                if (owner_changed && edge.is_anchored())
+                // Check current rows, including peer writes since begin_patch.
+                // Even plain exact rules bind both endpoints to their namespace.
+                let rebound_exact = rebound
+                    && edit
+                        .ontology
+                        .edge(edge.edge_type.as_str())
+                        .is_some_and(|s| s.definition.rule.is_some());
+                if rebound_exact
+                    || (owner_changed && edge.is_anchored())
                     || (retyped && before.edges.get(key) == Some(edge))
                 {
                     self.validate_incident(tx, edit, edge, Some(&before.node))?;

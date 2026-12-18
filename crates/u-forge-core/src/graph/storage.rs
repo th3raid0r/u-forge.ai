@@ -636,23 +636,19 @@ impl KnowledgeGraphStorage {
 
     /// Persist a schema definition, inserting or replacing by name.
     pub fn save_schema(&self, schema: &SchemaDefinition) -> Result<()> {
-        let conn = self.conn.lock();
-        let json = serde_json::to_string(schema)
-            .context("Failed to serialise SchemaDefinition to JSON")?;
-        conn.execute(
-            "INSERT OR REPLACE INTO schemas (name, definition) VALUES (?1, ?2)",
-            params![schema.name, json],
-        )
-        .context("Failed to save schema")?;
-        Ok(())
+        self.replace_schema(&schema.name, Some(Arc::new(schema.clone())))
     }
 
     /// Delete a schema by name.  No-ops silently if the name does not exist.
     pub fn delete_schema(&self, name: &str) -> Result<()> {
-        let conn = self.conn.lock();
-        conn.execute("DELETE FROM schemas WHERE name = ?1", params![name])
-            .context("Failed to delete schema")?;
-        Ok(())
+        self.replace_schema(name, None)
+    }
+
+    fn replace_schema(&self, name: &str, schema: Option<Arc<SchemaDefinition>>) -> Result<()> {
+        let before = crate::schema::EffectiveOntology::new(self.load_schemas()?)?;
+        let after = before.replacing(name, schema)?;
+        // Publication compares this snapshot again under the writer reservation.
+        self.publish_schema(&before, &after, name)
     }
 
     /// Return the names of all stored schemas, sorted alphabetically.

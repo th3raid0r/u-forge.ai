@@ -121,6 +121,10 @@ fn conflicting_mixed_or_dangling_rules_fail_load() -> Result<()> {
             json!([{"edgeType":"member_of","sourceCollection":"secrets","targetType":"faction"}]),
         ),
         ("properties.name.visibility", json!("secret")),
+        (
+            "properties.rumors.items.properties.source.visibility",
+            json!("private"),
+        ),
         ("properties.secrets.visibility", json!("public")),
         ("edgeRules.shared_with.visibility", json!("public")),
         ("edgeRules.shared_with.disclosure.when", json!("unknown")),
@@ -145,8 +149,66 @@ fn conflicting_mixed_or_dangling_rules_fail_load() -> Result<()> {
 }
 
 #[test]
-fn validate_empty_unknown_enum_and_retained_payloads() -> Result<()> {
+fn typed_schema_rejects_nested_visibility() -> Result<()> {
+    use u_forge_core::schema::{PropertyType, Visibility};
     let (_dir, g) = world()?;
+    let mut definition = schema()?;
+    let actor = definition.object_types.get_mut("actor").unwrap();
+    let rumors = actor.properties.get_mut("rumors").unwrap();
+    rumors.visibility = Some(Visibility::Public);
+    let PropertyType::Array(item) = &mut rumors.property_type else {
+        panic!()
+    };
+    let PropertyType::Object(fields) = item.as_mut() else {
+        panic!()
+    };
+    fields.get_mut("source").unwrap().visibility = Some(Visibility::Private);
+    let error = g.get_schema_manager().save_schema(&definition).unwrap_err();
+    assert!(format!("{error:#}").contains("rumors.items.properties.source.visibility"));
+    Ok(())
+}
+
+#[test]
+fn binding_changes_protect_existing_and_concurrently_added_plain_rules() -> Result<()> {
+    let (dir, g) = world()?;
+    let mut alternate = schema()?;
+    alternate.name = "alternate".into();
+    g.get_schema_manager().save_schema(&alternate)?;
+    let peer = KnowledgeGraph::new(dir.path())?;
+    let a = add(&g, "event", "Siege")?;
+    let b = add(&g, "temporal", "Winter")?;
+    let fact = edge(a, "marks_boundary", b).with_metadata("boundary".into(), "begins".into());
+    let key = EdgeKey::from(&fact);
+    let cancel = CancellationToken::new();
+    let pending = [g.begin_patch(a)?, g.begin_patch(b)?];
+    put(&peer, fact.clone())?;
+    for mut edit in pending
+        .into_iter()
+        .chain([g.begin_patch(a)?, g.begin_patch(b)?])
+    {
+        let before = edit.node.clone();
+        edit.node.schema_name = Some("alternate".into());
+        assert!(
+            matches!(g.commit_edit(&edit, &cancel), Err(u_forge_core::EditError::InvalidEdge { key: invalid, .. }) if invalid == key)
+        );
+        assert_eq!(peer.get_object(before.id)?.unwrap(), before);
+        assert_eq!(peer.get_all_edges()?, [fact.clone()]);
+    }
+    let mut edit = g.begin_patch(b)?;
+    edit.node.schema_name = Some("alternate".into());
+    edit.edges.push(EdgeEdit::Remove(key));
+    g.commit_edit(&edit, &cancel)?;
+    assert_eq!(
+        peer.get_object(b)?.unwrap().schema_name.as_deref(),
+        Some("alternate")
+    );
+    assert!(peer.get_all_edges()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn validate_empty_unknown_enum_and_retained_payloads() -> Result<()> {
+    let (dir, g) = world()?;
     let a = add(&g, "event", "Siege")?;
     let b = add(&g, "temporal", "Winter")?;
     let plain = edge(a, "marks_boundary", b);
@@ -186,7 +248,18 @@ fn validate_empty_unknown_enum_and_retained_payloads() -> Result<()> {
             .save_schema(release.definition())
             .is_err()
     );
-    assert_eq!(g.get_all_edges()?, [valid]);
+    let storage = u_forge_core::KnowledgeGraphStorage::new(dir.path())?;
+    let before = storage.get_schema("imported_schemas")?.unwrap();
+    assert!(storage.save_schema(release.definition()).is_err());
+    assert!(storage.delete_schema("imported_schemas").is_err());
+    drop(storage);
+    drop(g);
+    let reopened = KnowledgeGraph::new(dir.path())?;
+    assert_eq!(
+        reopened.ontology().edge("marks_boundary").unwrap().schema,
+        &before
+    );
+    assert_eq!(reopened.get_all_edges()?, [valid]);
     Ok(())
 }
 
