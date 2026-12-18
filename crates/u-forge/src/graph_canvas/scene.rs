@@ -1,5 +1,6 @@
 //! Owned canvas-local geometry. Painting needs no snapshot borrow.
 use glam::Vec2;
+use std::sync::Arc;
 use u_forge_core::graph::viewpoint::Availability;
 use u_forge_graph_view::viewpoint::Viewpoint;
 use u_forge_graph_view::{GraphSnapshot, LodLevel, Viewport};
@@ -12,9 +13,17 @@ pub(super) struct NodeCmd {
     pub(super) center: Vec2,
     pub(super) radius: f32,
     pub(super) color: u32,
+    pub(super) icon: Option<IconCmd>,
     /// Whether this node is the currently selected node.
     pub(super) selected: bool,
     pub(super) emphasis: Availability,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct IconCmd {
+    pub(super) center: Vec2,
+    pub(super) side: f32,
+    pub(super) points: Arc<[[u8; 2]]>,
 }
 
 /// An edge primitive (straight line) in screen space.
@@ -150,7 +159,24 @@ pub(super) fn prepare_scene(
             base_color
         };
 
+        let show_label = !out.use_dots && screen_radius > 10.;
+        // Keep the original dot and small-node paths cheap. At normal
+        // zoom use the whole face; above it reserve a row for the name.
+        let icon = node
+            .icon
+            .as_ref()
+            .filter(|_| lod == LodLevel::Full)
+            .map(|points| {
+                let (offset, side) = if show_label { (-0.37, 1.) } else { (0., 1.6) };
+                IconCmd {
+                    center: screen_pos + Vec2::Y * (offset * screen_radius),
+                    side: side * screen_radius,
+                    points: points.clone(),
+                }
+            });
+        let has_icon = icon.is_some();
         out.nodes.push(NodeCmd {
+            icon,
             center: screen_pos,
             radius: screen_radius,
             color,
@@ -159,10 +185,15 @@ pub(super) fn prepare_scene(
         });
 
         // Node label — rendered inside the squircle when the node is large enough on screen.
-        if lod != LodLevel::Dot && screen_radius > 10.0 {
+        if show_label {
             // Font size proportional to node screen size, clamped to a readable range.
             // Clamp bounds scale with font_scale so labels stay proportional to the UI font size.
-            let font_size = (screen_radius * 0.75).clamp(7.0 * font_scale, 16.0 * font_scale);
+            let mut font_size = (screen_radius * 0.75).clamp(7.0 * font_scale, 16.0 * font_scale);
+            let mut position = screen_pos;
+            if has_icon {
+                position.y += screen_radius * 0.5;
+                font_size = font_size.min(screen_radius * 0.6);
+            }
             // Approximate max chars that fit horizontally inside the squircle.
             let max_chars = ((screen_radius * 2.0 * 0.8) / (font_size * 0.55)) as usize;
             let max_chars = max_chars.max(2);
@@ -179,7 +210,7 @@ pub(super) fn prepare_scene(
             };
             out.labels.push(TextCmd {
                 // Center position — the renderer centers the text here.
-                position: screen_pos,
+                position,
                 content: display_name,
                 size: font_size,
                 // Dark text for contrast against the pastel node fills.
@@ -203,6 +234,62 @@ mod tests {
     use tempfile::TempDir;
     use u_forge_core::{EdgeType, KnowledgeGraph, ObjectBuilder};
     use u_forge_graph_view::build_snapshot;
+
+    #[test]
+    fn package_icons_share_geometry_and_leave_room_for_labels() -> anyhow::Result<()> {
+        use u_forge_core::{ObjectMetadata, queue::CancellationToken};
+        let temp = TempDir::new()?;
+        let graph = KnowledgeGraph::new(temp.path())?;
+        let schema = super::super::viewpoint_fixture::proposal()?;
+        graph.activate_schemas(
+            &graph.preview_imported_schemas(schema)?,
+            &CancellationToken::new(),
+        )?;
+        let mut positions = Vec::new();
+        for (i, kind) in [
+            "actor", "actor", "asset", "event", "faction", "homebrew", "place", "rule", "temporal",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut node = ObjectMetadata::new(kind.into(), format!("Test {i}"));
+            match kind {
+                "rule" => node.properties = serde_json::json!({"kind":"test"}),
+                "homebrew" => {
+                    node.properties = serde_json::json!({"operation":"introduce","effect":"test"})
+                }
+                _ => {}
+            }
+            positions.push((graph.add_object(node)?, i as f32 * 30., 0.));
+        }
+        graph.save_layout(&positions)?;
+        let snap = build_snapshot(&graph)?;
+        assert_eq!(snap.legend_icons.len(), 8);
+        for node in &snap.nodes {
+            assert!(Arc::ptr_eq(
+                node.icon.as_ref().unwrap(),
+                &snap.legend_icons[&node.object_type]
+            ));
+        }
+        let at = |zoom| {
+            let viewport = Viewport::new(Vec2::new(120., 0.), Vec2::splat(800.), zoom).unwrap();
+            prepare_scene(&snap, &viewport, None, 1., None)
+        };
+        assert!(at(0.2).nodes.iter().all(|n| n.icon.is_none()));
+        let normal = at(1.);
+        assert_eq!(normal.nodes.len(), 9);
+        assert!(normal.labels.is_empty());
+        for node in normal.nodes {
+            assert_eq!(node.icon.unwrap().center, node.center);
+        }
+        let close = at(2.);
+        assert_eq!(close.labels.len(), 9);
+        for (node, label) in close.nodes.iter().zip(close.labels) {
+            let icon = node.icon.as_ref().unwrap();
+            assert!(icon.center.y + icon.side / 2. <= label.position.y - label.size * 0.6);
+        }
+        Ok(())
+    }
 
     #[test]
     fn scene_keeps_partial_nodes_and_edges_with_one_visible_endpoint() {
@@ -230,6 +317,7 @@ mod tests {
         let node = &scene.nodes[0];
         assert_eq!(node.center, Vec2::new(210.0, 100.0));
         assert_eq!(node.radius, 20.0);
+        assert!(node.icon.is_none());
         assert_eq!(node.color, 0x94f0ac);
         assert_eq!(node.color, node_type_color("character"));
         assert_eq!(scene.edges.len(), 1);

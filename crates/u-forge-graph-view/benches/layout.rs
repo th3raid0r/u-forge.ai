@@ -12,6 +12,7 @@ fn graph(node_count: usize) -> (Vec<NodeView>, Vec<EdgeView>) {
             name: format!("Node {index}"),
             object_type: "benchmark".to_string(),
             position: Vec2::ZERO,
+            icon: None,
             properties: serde_json::Value::Object(Default::default()),
         })
         .collect::<Vec<_>>();

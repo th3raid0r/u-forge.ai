@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use anyhow::{Result, ensure};
 use glam::{DVec2, Vec2};
@@ -15,6 +16,8 @@ pub struct NodeView {
     pub id: ObjectId,
     pub name: String,
     pub object_type: String,
+    /// Shared by nodes of the same type in the same schema revision.
+    pub icon: Option<Arc<[[u8; 2]]>>,
     pub position: Vec2,
     /// All schema-defined properties, including `"description"` and `"tags"`.
     pub properties: JsonValue,
@@ -43,6 +46,8 @@ pub struct GraphSnapshot {
     /// at snapshot build time so renderers can draw the color legend without
     /// iterating `nodes` every paint frame.
     pub legend_types: Vec<String>,
+    /// Only show a type-wide symbol when its label is unambiguous.
+    pub legend_icons: HashMap<String, Arc<[[u8; 2]]>>,
     /// Maps each node's `ObjectId` to its index in `nodes`. Used by
     /// `nodes_in_viewport` to resolve spatial-index entries to `nodes` indices,
     /// and by `refresh_node_metadata` to locate existing nodes cheaply.
@@ -65,6 +70,7 @@ impl GraphSnapshot {
         graph: &KnowledgeGraph,
         ids: &HashSet<ObjectId>,
     ) -> Result<bool> {
+        let ontology = graph.ontology();
         let mut updates = Vec::with_capacity(ids.len());
         for id in ids {
             let Some(&idx) = self.id_to_idx.get(id) else {
@@ -74,7 +80,12 @@ impl GraphSnapshot {
             let Some(metadata) = graph.get_object(*id)? else {
                 return Ok(false);
             };
-            if self.nodes[idx].object_type != metadata.object_type {
+            let icon = ontology
+                .object(&metadata.object_type, metadata.schema_name.as_deref())
+                .and_then(|selected| selected.definition.canvas_icon());
+            if self.nodes[idx].object_type != metadata.object_type
+                || self.nodes[idx].icon.as_deref() != icon.as_deref()
+            {
                 return Ok(false);
             }
             updates.push((idx, metadata.name, metadata.properties));
@@ -196,6 +207,7 @@ fn build_spatial_index(nodes: &[NodeView]) -> RTree<NodeEntry> {
 pub fn build_snapshot(graph: &KnowledgeGraph) -> Result<GraphSnapshot> {
     let total_start = std::time::Instant::now();
     let read_start = std::time::Instant::now();
+    let ontology = graph.ontology();
     let u_forge_core::CanvasRows {
         objects,
         edges: raw_edges,
@@ -204,7 +216,6 @@ pub fn build_snapshot(graph: &KnowledgeGraph) -> Result<GraphSnapshot> {
         // Use one transaction for both kinds of line in narrative worlds.
         // Do not require classification for legacy or invalid worlds: the
         // GM must still be able to open them and repair their definitions.
-        let ontology = graph.ontology();
         let narrative = ontology.edge_names().any(|name| {
             ontology
                 .edge(name)
@@ -232,9 +243,21 @@ pub fn build_snapshot(graph: &KnowledgeGraph) -> Result<GraphSnapshot> {
         .collect();
 
     // Convert to NodeViews (positions will be set below)
+    let mut icons = HashMap::new();
     let mut nodes: Vec<NodeView> = objects
         .into_iter()
         .map(|obj| NodeView {
+            icon: ontology
+                .object(&obj.object_type, obj.schema_name.as_deref())
+                .and_then(|selected| {
+                    icons
+                        .entry((
+                            selected.schema.name.as_str(),
+                            selected.definition.name.as_str(),
+                        ))
+                        .or_insert_with(|| selected.definition.canvas_icon().map(Arc::from))
+                        .clone()
+                }),
             id: obj.id,
             name: obj.name,
             object_type: obj.object_type,
@@ -276,6 +299,12 @@ pub fn build_snapshot(graph: &KnowledgeGraph) -> Result<GraphSnapshot> {
     // Precompute type counts and the sorted unique type list for the legend.
     let legend_start = std::time::Instant::now();
     let (legend_types, type_counts) = build_legend(&nodes);
+    let legend_icons = icons
+        .into_iter()
+        .filter_map(|((_, label), icon)| Some((label, icon?)))
+        .filter(|(label, _)| ontology.object_variants(label).len() == 1)
+        .map(|(label, icon)| (label.to_owned(), icon))
+        .collect();
     let legend_duration_us = legend_start.elapsed().as_micros() as u64;
 
     tracing::info!(
@@ -296,6 +325,7 @@ pub fn build_snapshot(graph: &KnowledgeGraph) -> Result<GraphSnapshot> {
         item_links,
         spatial_index,
         legend_types,
+        legend_icons,
         id_to_idx,
         type_counts,
     })
