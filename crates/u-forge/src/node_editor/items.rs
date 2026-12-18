@@ -22,16 +22,21 @@ impl EditorTab {
             .get(collection)
     }
 
-    fn occasions(&self, item: &EdgeAnchor) -> Vec<&EdgeKey> {
-        let mut links: Vec<_> = self
+    /// One row per full key, including self-links. #358 can supply the
+    /// relationship draft's effective keys here without changing item storage.
+    fn occasions(&self) -> HashMap<&EdgeAnchor, Vec<&EdgeKey>> {
+        let mut result = HashMap::<_, Vec<_>>::new();
+        for key in self
             .baseline
             .original()
             .into_iter()
             .flat_map(|s| s.edges().keys())
-            .filter(|key| incident(key, self.node_id, item))
-            .collect();
-        links.sort_by_cached_key(|key| occasion(key, None));
-        links
+        {
+            for item in local_items(key, self.node_id) {
+                result.entry(item).or_default().push(key);
+            }
+        }
+        result
     }
 
     pub(super) fn render_items(
@@ -44,6 +49,8 @@ impl EditorTab {
         let definition = self.anchor(collection).unwrap();
         let owner = self.node_id;
         let form = self.item_forms.get(collection);
+        let occasions = self.occasions();
+        let fields = self.fields(collection);
         let mut list = div().flex().flex_col().min_w_0().gap_2();
         let rows = self
             .edited_values
@@ -57,7 +64,7 @@ impl EditorTab {
             };
             let item = EdgeAnchor::new(collection, id);
             let retired = definition.retired.as_ref().is_some_and(|r| row[r] == true);
-            let links = self.occasions(&item);
+            let links = occasions.get(&item).map_or(&[][..], Vec::as_slice);
             let status = if retired { "Retired · " } else { "" };
             let mut card = div()
                 .flex()
@@ -68,7 +75,7 @@ impl EditorTab {
                 .child(
                     Label::new(format!(
                         "{status}{} · {} links",
-                        summary(row, definition),
+                        summary(row, &fields),
                         links.len()
                     ))
                     .w_full()
@@ -104,9 +111,11 @@ impl EditorTab {
                 if !links.is_empty() {
                     card = card.child("Linked items cannot be deleted. Corrections keep these links; a new item starts unlinked.");
                     let snapshot = snapshot.read();
-                    for key in &links {
+                    let mut ordered = links.to_vec();
+                    ordered.sort_by_cached_key(|key| occasion(key, &snapshot));
+                    for key in ordered {
                         card = card.child(
-                            Label::new(occasion(key, Some(&snapshot)))
+                            Label::new(occasion(key, &snapshot))
                                 .w_full()
                                 .whitespace_normal(),
                         );
@@ -136,7 +145,7 @@ impl EditorTab {
                     actions = actions.child(button("Down", Action::Move(1)));
                 }
                 card = card.child(actions);
-                for (name, field) in self.fields(collection) {
+                for &(name, field) in &fields {
                     let value = &row[name];
                     let required = field.validation.as_ref().is_some_and(|v| v.required);
                     let label = if required {
@@ -145,46 +154,50 @@ impl EditorTab {
                         name.clone()
                     };
                     let control = open.controls.as_ref().and_then(|map| map.get(name));
-                    card = match control {
-                        Some(Control::Text { field, .. }) => card.child(label).child(field.clone()),
-                        Some(Control::Choice((state, _))) => card
-                            .child(label.clone())
-                            .child(Select::new(state).accessibility_label(label)),
-                        None if open.controls.is_some()
-                            && field.property_type == PropertyType::Boolean =>
-                        {
-                            let key = name.clone();
-                            let item = item.clone();
-                            card.child(
-                                Checkbox::new(gpui::SharedString::from(format!(
-                                    "item-{item:?}-{name}"
-                                )))
-                                .label(label)
-                                .checked(value == true)
-                                .on_change(cx.listener(
-                                    move |panel, checked: &bool, _, cx| {
+                    card =
+                        match control {
+                            Some(Control::Text { field, .. }) => card.child(label).child(
+                                div()
+                                    .debug_selector(|| format!("item-{collection}-{id}-{name}"))
+                                    .min_w_0()
+                                    .child(field.clone()),
+                            ),
+                            Some(Control::Choice((state, _))) => card
+                                .child(label.clone())
+                                .child(Select::new(state).accessibility_label(label)),
+                            None if open.controls.is_some()
+                                && field.property_type == PropertyType::Boolean =>
+                            {
+                                let key = name.clone();
+                                let item = item.clone();
+                                card.child(
+                                    Checkbox::new(gpui::SharedString::from(format!(
+                                        "item-{item:?}-{name}"
+                                    )))
+                                    .label(label)
+                                    .checked(value == true)
+                                    .on_change(cx.listener(move |panel, checked: &bool, _, cx| {
                                         if let Some(tab) = panel.item_tab(owner) {
                                             tab.set_item_field(&item, &key, Value::Bool(*checked));
                                             cx.notify();
                                         }
-                                    },
-                                )),
-                            )
-                        }
-                        None => {
-                            let text = match value {
-                                Value::String(s) => s.clone(),
-                                Value::Number(_) | Value::Bool(_) => value.to_string(),
-                                Value::Null => "—".into(),
-                                _ => "Structured value retained".into(),
-                            };
-                            card.child(
-                                Label::new(format!("{label}: {text}"))
-                                    .w_full()
-                                    .whitespace_normal(),
-                            )
-                        }
-                    };
+                                    })),
+                                )
+                            }
+                            None => {
+                                let text = match value {
+                                    Value::String(s) => s.clone(),
+                                    Value::Number(_) | Value::Bool(_) => value.to_string(),
+                                    Value::Null => "—".into(),
+                                    _ => "Structured value retained".into(),
+                                };
+                                card.child(
+                                    Label::new(format!("{label}: {text}"))
+                                        .w_full()
+                                        .whitespace_normal(),
+                                )
+                            }
+                        };
                 }
             } else if form.is_none() {
                 card = card.child(
@@ -253,15 +266,20 @@ fn item_button(
         }))
 }
 
-fn incident(key: &EdgeKey, owner: ObjectId, item: &EdgeAnchor) -> bool {
-    (key.from == owner && key.from_anchor.as_deref() == Some(item))
-        || (key.to == owner && key.to_anchor.as_deref() == Some(item))
+fn local_items(key: &EdgeKey, owner: ObjectId) -> impl Iterator<Item = &EdgeAnchor> {
+    let source = key.from_anchor.as_deref().filter(|_| key.from == owner);
+    let target = key.to_anchor.as_deref().filter(|_| key.to == owner);
+    source
+        .into_iter()
+        .chain(target.filter(|item| Some(*item) != source))
 }
 
-fn occasion(key: &EdgeKey, snapshot: Option<&GraphSnapshot>) -> String {
+fn occasion(key: &EdgeKey, snapshot: &GraphSnapshot) -> String {
     let endpoint = |id: ObjectId, anchor: Option<&EdgeAnchor>| {
         let name = snapshot
-            .and_then(|s| s.id_to_idx.get(&id).map(|i| s.nodes[*i].name.as_str()))
+            .id_to_idx
+            .get(&id)
+            .map(|i| snapshot.nodes[*i].name.as_str())
             .unwrap_or_default();
         match anchor {
             Some(a) => format!("{name} [{id}] · {} [{}]", a.collection, a.key),
@@ -276,15 +294,13 @@ fn occasion(key: &EdgeKey, snapshot: Option<&GraphSnapshot>) -> String {
     )
 }
 
-fn summary(row: &Value, definition: &AnchorDefinition) -> String {
-    let first = row
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter(|(k, _)| *k != &definition.key)
-        .filter_map(|(k, v)| Some((k, v.as_str()?.trim())))
+fn summary(row: &Value, fields: &[(&String, &u_forge_core::PropertySchema)]) -> String {
+    // Prefer a display title, then the schema's required prose over optional notes.
+    let first = fields
+        .iter()
+        .filter_map(|(name, _)| Some((name.as_str(), row[*name].as_str()?.trim())))
         .filter(|(_, v)| !v.is_empty())
-        .min_by_key(|(k, _)| (!matches!(k.as_str(), "title" | "name"), *k));
+        .min_by_key(|(name, _)| !matches!(*name, "title" | "name"));
     first.map_or_else(
         || "Untitled".into(),
         |(_, text)| {
@@ -306,9 +322,10 @@ fn same_item_key_is_scoped_to_its_owner_collection_and_side() {
     let mut key = EdgeKey::plain(a, b, u_forge_core::EdgeType::new("supports"));
     key.from_anchor = Some(Box::new(secret.clone()));
     key.to_anchor = Some(Box::new(claim.clone()));
-    assert!(incident(&key, a, &secret));
-    assert!(incident(&key, b, &claim));
-    assert!(!incident(&key, b, &secret));
-    assert!(!incident(&key, a, &claim));
-    assert!(!incident(&key, a, &EdgeAnchor::new("secrets", "two")));
+    assert!(local_items(&key, a).eq([&secret]));
+    assert!(local_items(&key, b).eq([&claim]));
+    key.to = a;
+    assert!(local_items(&key, a).eq([&secret, &claim]));
+    key.to_anchor = key.from_anchor.clone();
+    assert!(local_items(&key, a).eq([&secret]));
 }

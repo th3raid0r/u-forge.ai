@@ -141,7 +141,7 @@ impl EditorTab {
             }
             Action::Done | Action::Cancel | Action::Delete => {
                 if matches!(action, Action::Delete) {
-                    if !self.occasions(&item).is_empty() {
+                    if self.occasions().contains_key(&item) {
                         return;
                     }
                     let Some(index) = index else { return };
@@ -161,7 +161,9 @@ impl EditorTab {
                     }
                 }
                 form.return_to.focus(window, cx);
-                self.recompute_dirty();
+                if !matches!(action, Action::Done) {
+                    self.recompute_dirty();
+                }
                 return;
             }
             Action::Move(delta) => {
@@ -206,6 +208,17 @@ impl EditorTab {
         let Some(index) = self.index(&item) else {
             return;
         };
+        self.mount_item_fields(item, index, window, cx);
+    }
+
+    fn mount_item_fields(
+        &mut self,
+        item: EdgeAnchor,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<NodeEditorPanel>,
+    ) {
+        let collection = item.collection.clone();
         let row = &self.edited_values[&collection][index];
         let mut controls = HashMap::new();
         let mut first = None;
@@ -221,13 +234,16 @@ impl EditorTab {
                         cx.new(|cx| SelectState::new(choices.clone(), selected, window, cx));
                     let item = item.clone();
                     let name = name.clone();
-                    let sub = cx.subscribe(&state,move |panel,source,event,cx| {
-                        if let SelectEvent::Confirm(Some(choice)) = event
-                            && let Some(tab) = panel.editing_item(&item)
-                            && matches!(tab.item_forms[&item.collection].controls.as_ref().and_then(|m|m.get(&name)), Some(Control::Choice((s,_))) if *s == source) {
-                                tab.set_item_field(&item,&name,choice.clone().into());
-                                cx.notify();
-                            }
+                    let sub = cx.subscribe(&state, move |panel, source, event, cx| {
+                        if let SelectEvent::Confirm(Some(choice)) = event {
+                            panel.input_changed(
+                                &item,
+                                &name,
+                                source.entity_id(),
+                                choice.clone().into(),
+                                cx,
+                            );
+                        }
                     });
                     Control::Choice((state, sub))
                 }
@@ -250,13 +266,16 @@ impl EditorTab {
                     first.get_or_insert_with(|| entity.focus_handle(cx));
                     let item = item.clone();
                     let name = name.clone();
-                    let sub = cx.subscribe(&entity,move |panel,source,event:&TextChanged,cx| {
-                        if let Some(tab) = panel.editing_item(&item)
-                            && matches!(tab.item_forms[&item.collection].controls.as_ref().and_then(|m|m.get(&name)), Some(Control::Text { field: s, .. }) if *s == source) {
-                            tab.set_item_field(&item,&name,event.0.clone().into());
-                            cx.notify();
-                        }
-                    });
+                    let sub =
+                        cx.subscribe(&entity, move |panel, source, event: &TextChanged, cx| {
+                            panel.input_changed(
+                                &item,
+                                &name,
+                                source.entity_id(),
+                                event.0.clone().into(),
+                                cx,
+                            );
+                        });
                     Control::Text {
                         field: entity,
                         _change: sub,
@@ -276,11 +295,33 @@ impl EditorTab {
 }
 
 impl NodeEditorPanel {
-    fn editing_item(&mut self, item: &EdgeAnchor) -> Option<&mut EditorTab> {
-        self.tabs.get_mut(self.active_tab?).filter(|tab| {
-            tab.item_forms
-                .get(&item.collection)
-                .is_some_and(|f| f.item == *item)
-        })
+    fn input_changed(
+        &mut self,
+        item: &EdgeAnchor,
+        name: &str,
+        source: gpui::EntityId,
+        value: Value,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.active_tab.and_then(|i| self.tabs.get_mut(i)) else {
+            return;
+        };
+        // Ignore events from a closed form or a different tab with the same keys.
+        let Some(control) = tab
+            .item_forms
+            .get(&item.collection)
+            .and_then(|form| form.controls.as_ref())
+            .and_then(|controls| controls.get(name))
+        else {
+            return;
+        };
+        let current = match control {
+            Control::Text { field, .. } => field.entity_id(),
+            Control::Choice((state, _)) => state.entity_id(),
+        };
+        if current == source {
+            tab.set_item_field(item, name, value);
+            cx.notify();
+        }
     }
 }

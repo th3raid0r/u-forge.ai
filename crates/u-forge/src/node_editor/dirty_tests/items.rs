@@ -166,6 +166,29 @@ fn stale_item_edit_stays_in_its_own_tab(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui::test]
+fn keyed_number_and_checkbox_use_schema_types_on_save(cx: &mut TestAppContext) {
+    let (_temp, graph, id, _) = world();
+    let (panel, cx) = open_panel(graph.clone(), id, cx);
+    cx.simulate_resize(gpui::size(gpui::px(440.), gpui::px(1200.)));
+    cx.run_until_parked();
+    click_control(cx, "Inspect rumors a");
+    click_control(cx, "Correct rumors a");
+    click(cx, "item-rumors-a-progress");
+    cx.simulate_input("2");
+    click_control(cx, "disputed");
+    click_control(cx, "Done rumors a");
+    panel.update(cx, |p, cx| {
+        let result = p.save_active_tab(cx);
+        assert_eq!(result.saved_ids, [id], "{result:?}");
+    });
+    let saved = graph.get_object(id).unwrap().unwrap();
+    assert_eq!(
+        saved.properties["rumors"][0],
+        json!({"id":"a","claim":"Door","progress":2.0,"disputed":true})
+    );
+}
+
 fn world() -> (TempDir, Arc<KnowledgeGraph>, ObjectId, Edge) {
     let temp = TempDir::new().unwrap();
     let graph = Arc::new(KnowledgeGraph::new(temp.path()).unwrap());
@@ -181,7 +204,9 @@ fn world() -> (TempDir, Arc<KnowledgeGraph>, ObjectId, Edge) {
                 "archived":{"type":"boolean"}
             }}},
             "rumors":{"type":"array","items":{"type":"object","properties":{
-                "id":{"type":"string","required":true},"claim":{"type":"text"}
+                "id":{"type":"string","required":true},"claim":{"type":"text"},
+                "progress":{"type":"number","validation":{"min_value":0}},
+                "disputed":{"type":"boolean"}
             }}}
         },
         "anchors":{"secrets":{"key":"token","retired":"archived"},"rumors":{"key":"id"}},
@@ -232,13 +257,8 @@ fn correct_reorder_cancel_and_retire_keep_exact_links(cx: &mut TestAppContext) {
     click_control(cx, "Inspect secrets a");
     click_control(cx, "Correct secrets a");
     click_control(cx, "Down secrets a");
-    let field = panel.read_with(cx, |p, _| {
-        p.tabs[0].edited_values["secrets"][1]["token"].clone()
-    });
-    assert_eq!(field, "a");
-    click_control(cx, "Done secrets a");
-    click_control(cx, "Inspect secrets a");
-    click_control(cx, "Correct secrets a");
+    // Keep typing in the same live control after the row moves.
+    click(cx, "item-secrets-a-fact");
     cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("Corrected");
     assert_eq!(graph.get_object(id).unwrap().unwrap(), before);
@@ -275,6 +295,25 @@ fn correct_reorder_cancel_and_retire_keep_exact_links(cx: &mut TestAppContext) {
         assert_eq!(rows[1]["archived"], true);
         assert_eq!(rows[1]["fact"], "Corrected");
         assert_eq!(rows[2], json!({"token":key,"fact":"New intention"}));
+    });
+    cx.run_until_parked();
+    click_control(cx, "Inspect secrets a");
+    cx.update(|window, _| {
+        let labels = gpui::base::test_support::texts(window);
+        assert!(
+            labels
+                .iter()
+                .any(|t| t.text().contains("Retired") && t.text().contains("Same"))
+        );
+        assert!(labels.iter().any(|t| t.text().contains("Corrected")));
+        assert!(
+            !gpui::base::test_support::snapshots(window)
+                .iter()
+                .any(|s| matches!(
+                    s.label(),
+                    Some("Delete secrets a" | "Retire + new secrets a")
+                ))
+        );
     });
     assert_eq!(graph.get_relationships(id).unwrap(), [edge]);
     assert!(
