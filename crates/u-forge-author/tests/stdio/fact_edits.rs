@@ -35,7 +35,13 @@ fn campaign(root: &Path) -> (Client, Value) {
     (client, created["revision"].clone())
 }
 
-fn insert(client: &mut Client, rev: &Value, kind: &str, name: &str, properties: Value) -> Value {
+pub(super) fn insert(
+    client: &mut Client,
+    rev: &Value,
+    kind: &str,
+    name: &str,
+    properties: Value,
+) -> Value {
     client.ok(
         "insert",
         json!({"expected_revision":rev,"object_type":kind,"name":name,"properties":properties}),
@@ -47,11 +53,11 @@ fn link(rev: &Value, from: &Value, to: &Value, label: &str) -> Value {
     json!({"expected_revision":rev,"from":from,"to":to,"edge_type":label})
 }
 
-fn node(client: &mut Client, id: &Value) -> Value {
+pub(super) fn node(client: &mut Client, id: &Value) -> Value {
     client.ok("node", json!({"id":id}))
 }
 
-fn edges(client: &mut Client, id: &Value) -> Value {
+pub(super) fn edges(client: &mut Client, id: &Value) -> Value {
     client.ok("edges", json!({"id":id}))["items"].clone()
 }
 

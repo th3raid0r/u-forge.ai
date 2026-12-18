@@ -192,13 +192,63 @@ Compare the expected IDs (`safe`, `distractor`) with `lists`, `before` and
 two chunks; `{fts: false, lanes: ["hq"]}` searches only HQ. Use a fresh
 destination per fixture run. The script owns all joins, selection and ranking.
 
+## Narrative facts and viewpoint
+
+These operations work over MCP and the scratch CLI. For example, in a fresh
+[Sine Nomine proposal](drafts/sine-nomine/proposal/) world, `describe` actor.
+Read `definition.properties.<field>.visibility` for **any** top-level field,
+including name, scalars, nested objects and keyed arrays. A marker covers
+the whole value. Public is available background, private is available to
+its owner and unmarked is withheld. These are viewpoint annotations, not
+permissions: the GM still reads the full `node`, `edges` and search results.
+
+Follow `incoming_rules` and `outgoing_rules` with `relationship`. For
+`edgeRules`, use `definition.rule.endpoints` grouped by source type. Each
+entry is one exact combination; an absent collection means the plain owner.
+Use `anchored_pairs` for key and retirement fields, `targets` for plain
+targets only. Read `inverseLabel`, outgoing `cardinality`, `visibility` and
+`disclosure` on the rule. Read `definition.properties` for string-valued
+metadata, including `validation.required`, enum choices and constraints.
+
+For example, after resolving both actors and checking Mara's item key, call
+`connect` with the real IDs, revision and a fresh request UUID:
+
+```json
+{"request_id":"UUID","expected_revision":"REVISION","from":"MARA_ID","to":"IVO_ID",
+ "edge_type":"shared_with","from_anchor":{"collection":"secrets","key":"entrance"},
+ "metadata":{"message":"Look beneath the mill’s third floorboard.","when":"During the siege."}}
+```
+
+Record what was said, not a copy of the private note. A field error names
+its path, e.g. `metadata.message`. For a missing or retired anchor inspect the
+owner's items; for an undeclared endpoint pair check the direction, types and
+collections instead. Never drop a selector to make a rejected write pass.
+
+Ask `viewpoint` with `{"viewpoint_id":"IVO_ID","subject_id":"MARA_ID"}`.
+Omit the subject for the immediate neighborhood. Page `records` using
+`next_offset` as `offset` until null. Read `kind: "speech"` separately from
+properties and relationships: it identifies sender, recipient, message and
+optional time, not the underlying private item. An unrelated actor can see
+Mara’s public role but not this disclosure. No result proves belief, truth
+or forgetting. This read changes no session state. Verify facts by ID and
+full directed keys, not search hits.
+
 ## Update saved facts
 
 Resolve names to IDs using `find`, then read `status` and the current facts.
-An ontology `revision` is not a fact counter. Both edit tools require
+An ontology `revision` is not a fact counter. Edits to saved rows require
 `expected_revision` from `status` and `expected_fact_version` from the exact
 row being edited. Keep the original arguments and generate a fresh UUID
 (`request_id`) for each new intent.
+
+### Correct a message or unlink
+
+Read `edges` from either end. For `update_relationship`, use the same shape
+as the `connect` example above with a **new** request UUID and add
+`expected_fact_version` from that row. Give the complete desired `metadata`
+map; include optional fields to keep. This preserves the key. For `unlink`,
+use the same guards and exact directed key but omit `metadata`. It removes
+only that row, not the source item, sibling links or either owner.
 
 ### Advance one actor’s objective
 
@@ -274,8 +324,8 @@ Copy any `from_anchor` unchanged. Source owner, source selector and label
 are fixed. Set the full desired target, even if only its owner changes:
 omitting `new_to_anchor` requests a plain target. Missing or retired items
 cannot receive new links. Retiring an item keeps its history; removing a
-referenced key is not a way to unlink it. Only atomic replacement is
-supported, not standalone removal. The same guards, defaults and receipts
+referenced key is not a way to unlink it. Use `unlink` for explicit removal.
+The same guards, defaults and receipts
 as for carrier changes below apply.
 
 ### Replace a current carrier
@@ -285,8 +335,12 @@ to replace. Resolve the new carrier’s ID and check `relationship` and
 `targets`. For `replace_relationship`, pass `from` (asset), `old_to`
 (current carrier), `new_to` (different carrier), `edge_type: "carried_by"`,
 `request_id`, `expected_revision` and `expected_fact_version` from the **old
-edge**. An already-present new key is rejected, not overwritten. The new
-edge uses the defaults of `connect`; it does not copy the old edge's payload.
+edge**. An already-present new key is rejected, not overwritten. Ordinary
+replacements preserve metadata unless you supply a complete replacement
+map. Core revalidates it at the destination. Legacy edges retain their
+fresh-row weight default. Moving a disclosure without explicitly supplying
+reviewed `metadata` returns `review_required`. Confirm the new recipient
+and exact words first; the source selector cannot change.
 Other edges, even others with the same label, are not removed. The old link's
 full value and the new key's absence are protected; the graph validates the
 current endpoints and final cardinality in the same transaction as the swap.
@@ -295,7 +349,7 @@ ownership and historical Event links are unchanged.
 
 ### Receipts and lost replies
 
-Success returns `request_id`, `committed` (the node ID or `{removed, added}`
+Success returns `request_id`, `committed` (the node ID, directed key or `{removed, added}`
 edge keys) and `replayed`. The receipt is stored with the edit in SQLite.
 It records a commit, not what is currently in the graph or search index.
 If the reply is lost, reconnect to the **same scratch world** and resend the
@@ -313,13 +367,12 @@ or edge and reconsider the intent. A missing endpoint, invalid properties,
 invalid edge or duplicate replacement also leaves the graph untouched. Never
 refresh guards and automatically resubmit on conflict. If you decide on a new
 edit after readback, use a new request ID. Use `refresh_search` separately;
-never reapply an edit to retry indexing. `insert` and `connect` do not have
-these replay receipts.
+never reapply an edit to retry indexing. `insert` and `connect` without a `request_id`
+do not have replay receipts. Supply a UUID on `connect` for guarded replay.
 
 ## What MCP cannot do yet
 
-- **“Delete Iva or just remove this link.”** There is no tool to delete
-  an individual node or remove a link without replacing it.
+- **“Delete Iva.”** There is no tool to delete an individual node.
 - **“Export my world.”** `export_release` saves the rules and their history,
   not the facts. MCP has no tool to export or import the people, places
   and links as JSONL.
@@ -444,8 +497,8 @@ Each call reopens the pinned world and verifies its active release, trading
 some package I/O for fresh definitions. After an external migration, call
 `status` again, then `types`, `describe` and `relationship` for changed rules
 and icons. Reconsider pending edits rather than just swapping their revision.
-In this default mode `insert`, `connect`, `update_properties` and
-`replace_relationship` mutate facts. A failed connection doesn't roll back
+In this default mode `insert`, `connect`, `update_properties`, `update_relationship`,
+`unlink` and `replace_relationship` mutate facts. A failed connection doesn't roll back
 prior inserts. No tool selects paths,
 runs scripts or opens a listener. Only the separate
 `--create-workspace` mode exposes `validate_world` and `create_world`.
@@ -498,6 +551,12 @@ each returned ID as you go:
   Replacing points affects **every** binding to that key. Use `rules` with
   a complete `rules` array of [package operations](ontology-packages.md#downstream-contracts).
   Validate checks the resulting package, not compatibility with existing lore.
+- For a single marker use `{"kind":"visibility","object":"actor","field":"stats","visibility":"private"}`
+  (public/private; null clears). To set one source-side rule use
+  `{"kind":"edge_rule","object":"actor","edge_type":"visits","declaration":{"endpoints":[{"targetType":"place"}],"visibility":"public","properties":{"since":{"type":"string"}}}}`.
+  Supply the complete declaration for this label on this source; null
+  removes it. Other labels and property declarations stay intact. Shared
+  contracts must agree across sources. See [exact narrative relationships](../.rulesdir/schema-system.mdc#exact-narrative-relationships).
 - Show the exact preview, including the draft and preview IDs, base revision,
   installed and target identities, steps, affected IDs, before/after values
   and conflicts. Wait for explicit approval of that preview. To decline, use

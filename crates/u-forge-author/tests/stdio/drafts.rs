@@ -2,7 +2,7 @@ use super::*;
 use u_forge_core::schema::package::{Identity, load_chain};
 
 impl Client {
-    fn edit(&mut self, draft: &mut Value, change: Value) {
+    pub(super) fn edit(&mut self, draft: &mut Value, change: Value) {
         *draft = self.ok("edit_draft", json!({"draft":draft,"change":change}))["draft"].clone();
     }
 }
@@ -27,7 +27,7 @@ fn author(cli: bool) -> Result<(Value, Vec<Vec<u8>>)> {
     if !cli {
         let catalog = client.request("tools/list", json!({}));
         let tools = catalog["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 27);
+        assert_eq!(tools.len(), 30);
         for tool in tools {
             assert_eq!(tool["inputSchema"]["additionalProperties"], false);
             for key in ["workspace", "path", "directory", "output"] {

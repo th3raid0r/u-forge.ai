@@ -48,8 +48,8 @@ until null (under `candidates` for `find`). Resolve linked places with
    ownership, Events and unrelated links. Pass the `revision` from `status`
    as `expected_revision` on each write.
 3. Check for `committed`, then read `edges` again. A failed link doesn't undo
-   earlier inserts. For a lost `insert` or `connect` reply, inspect what was
-   saved before retrying. For a lost replacement reply, use the receipt
+   earlier inserts. For a lost `insert` or unguarded `connect` reply, inspect what was
+   saved before retrying. For a guarded write, use the receipt
    recovery below.
 
 ## “Siv has two proofs now. Update the objective.”
@@ -80,12 +80,28 @@ selectors with `edges` from both owners. Progress is independent.
 To correct one target, copy the old edge's `from_anchor` if present and
 `to_anchor` as `old_to_anchor` into `replace_relationship`. Supply
 `new_to` and the desired `new_to_anchor` even for the same owner. Omission
-means plain, not unchanged. Keep the source fixed. There is no standalone
-unlink. [Examples](../../../docs/scratch-authoring.md#link-an-event-to-one-objective).
+means plain, not unchanged. Keep the source fixed. Use `unlink` with the exact directed key and guards for explicit removal. [Examples](../../../docs/scratch-authoring.md#link-an-event-to-one-objective).
+
+## “What did Mara tell Ivo?”
+
+Resolve IDs, then use `viewpoint` with `viewpoint_id` Ivo and `subject_id`
+Mara. Follow `next_offset`. Separate attributed speech from public context;
+neither establishes belief. Don't substitute the GM's full notes or search
+for this read. Use `node` and `edges` for complete GM inspection.
+
+To record speech, check `describe` for field visibility and incoming/outgoing
+rules. Check `relationship` for exact endpoint combinations, disclosure
+fields and required metadata. Use `connect` with the source item key,
+recipient ID, fresh request UUID and the words actually spoken as `metadata`.
+Never fill the message from the source note. For `update_relationship` or
+`unlink`, copy direction, both selectors and fact version from the exact row.
+Supply the full desired metadata for an update, none for unlink. Never move
+speech implicitly: confirm recipient and wording before `replace_relationship`
+and supply reviewed metadata. [Examples](../../../docs/scratch-authoring.md#narrative-facts-and-viewpoint).
 
 ## Recover a guarded edit
 
-For either edit tool, generate one fresh UUID as `request_id` and retain
+For a guarded write, generate one fresh UUID as `request_id` and retain
 its original arguments. If only the reply is lost, resend those arguments
 with the same UUID to the same world, even after reopening. `replayed: true`
 confirms the earlier commit without rewriting it. Read back current facts;
@@ -100,6 +116,9 @@ for existing people. If it’s unspecified, ask whether Iva starts off duty
 or her status stays unknown.
 
 With permission, call `start_draft` for the next version, then `edit_draft`.
+To mark any top-level property, use change kind `visibility` with `object`,
+`field` and `visibility` (public/private). For one source `edgeRules` entry,
+use `edge_rule` with `object`, `edge_type` and its complete `declaration`.
 Use the latest draft ID for `inspect_draft`, `validate_draft` and `preview_draft`.
 Show the exact preview. Explain whose records would change and flag conflicts.
 

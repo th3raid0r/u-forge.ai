@@ -41,6 +41,9 @@ pub struct Describe {
 pub struct ObjectDescription {
     pub definition: ObjectTypeSchema,
     pub required_in_properties: Vec<String>,
+    /// Exact rules in which this type participates. Inspect each with relationship.
+    pub incoming_rules: Vec<String>,
+    pub outgoing_rules: Vec<String>,
     pub icon: Option<String>,
     pub points: Vec<[u8; 2]>,
 }
@@ -107,7 +110,30 @@ impl Workspace {
             .object(&request.object_type, None)
             .ok_or_else(|| unknown("object", &request.object_type))?;
         let icon = self.release.resolve_icon(&request.object_type);
+        let mut incoming_rules = Vec::new();
+        let mut outgoing_rules = Vec::new();
+        for name in view.edge_names() {
+            let Some(rule) = view
+                .edge(name)
+                .and_then(|edge| edge.definition.rule.as_ref())
+            else {
+                continue;
+            };
+            if rule.endpoints.contains_key(&request.object_type) {
+                outgoing_rules.push(name.to_owned());
+            }
+            if rule
+                .endpoints
+                .values()
+                .flatten()
+                .any(|p| p.target_type == request.object_type)
+            {
+                incoming_rules.push(name.to_owned());
+            }
+        }
         Ok(ObjectDescription {
+            incoming_rules,
+            outgoing_rules,
             definition: object.definition.clone(),
             required_in_properties: object
                 .definition
@@ -137,6 +163,18 @@ impl Workspace {
             }
         };
         let mut anchored_pairs = Vec::new();
+        if let Some(rule) = &edge.definition.rule {
+            for (source, pairs) in &rule.endpoints {
+                for pair in pairs {
+                    if pair.source_collection.is_some() || pair.target_collection.is_some() {
+                        anchored_pairs.push(AnchoredPair {
+                            source: endpoint(source, &pair.source_collection),
+                            target: endpoint(&pair.target_type, &pair.target_collection),
+                        });
+                    }
+                }
+            }
+        }
         for (source, object) in objects {
             for rule in &object.anchored_edges {
                 if rule.edge_type == request.edge_type {

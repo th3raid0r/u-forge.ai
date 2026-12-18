@@ -14,9 +14,10 @@ use std::{
 };
 use u_forge_author::{
     Approval, Backfill, Connect, CreateWorld, Creation, Describe, DraftId, Edges, Edit, EmbedQuery,
-    Export, Find, Fts, Insert, Inspect, Issue, Node, Relationship, ReplaceRelationship, Rerank,
-    SchemaOperation, SearchSession, Semantic, Session, Start, Targets, Types, UpdateProperties,
-    ValidateWorld, Workspace, WorkspaceBinding,
+    ExactRelationship, Export, Find, Fts, Insert, Inspect, Issue, Node, Relationship,
+    ReplaceRelationship, Rerank, SchemaOperation, SearchSession, Semantic, Session, Start, Targets,
+    Types, UpdateProperties, UpdateRelationship, ValidateWorld, Viewpoint, Workspace,
+    WorkspaceBinding,
 };
 use u_forge_core::{AppConfig, queue::CancellationToken};
 
@@ -185,13 +186,13 @@ impl Author {
         self.run(move |w| Ok(w.types(input))).await
     }
 
-    /// Inspect one object definition, required properties and resolved icon.
+    /// Inspect property visibility, required fields, incoming/outgoing exact rules and icon.
     #[tool]
     async fn describe(&self, Parameters(input): Parameters<Describe>) -> CallToolResult {
         self.run(move |w| w.describe(input)).await
     }
 
-    /// Inspect plain rules, directed ID pairs and exact anchored_pairs with collection and key fields.
+    /// Inspect directed endpoint combinations, selectors, metadata fields, cardinality and disclosure.
     #[tool]
     async fn relationship(&self, Parameters(input): Parameters<Relationship>) -> CallToolResult {
         self.run(move |w| w.relationship(input)).await
@@ -227,10 +228,45 @@ impl Author {
         self.run(move |w| w.insert(input)).await
     }
 
-    /// Create a directed edge. Use relationship for legal from_anchor/to_anchor selectors; omitted means plain.
+    /// Read available context by ID, not beliefs. Speech is attributed, not the private source. Omit subject for neighborhood.
     #[tool]
-    async fn connect(&self, Parameters(input): Parameters<Connect>) -> CallToolResult {
-        self.run(move |w| w.connect(input)).await
+    async fn viewpoint(&self, Parameters(input): Parameters<Viewpoint>) -> CallToolResult {
+        self.run(move |w| w.viewpoint(input)).await
+    }
+
+    /// Create a directed edge. Inspect relationship for selectors and declared metadata. Supply request_id for retries.
+    #[tool]
+    async fn connect(
+        &self,
+        context: RequestContext<RoleServer>,
+        Parameters(input): Parameters<Connect>,
+    ) -> CallToolResult {
+        self.cancellable(context, move |w, token| w.connect(input, &token))
+            .await
+    }
+
+    /// Replace metadata only. Copy the directed key including selectors and fact_version from edges. Retry with identical arguments.
+    #[tool]
+    async fn update_relationship(
+        &self,
+        context: RequestContext<RoleServer>,
+        Parameters(input): Parameters<UpdateRelationship>,
+    ) -> CallToolResult {
+        self.cancellable(context, move |w, token| {
+            w.update_relationship(input, &token)
+        })
+        .await
+    }
+
+    /// Remove only this directed key including selectors. Read edges and status for guards; retry with identical arguments.
+    #[tool]
+    async fn unlink(
+        &self,
+        context: RequestContext<RoleServer>,
+        Parameters(input): Parameters<ExactRelationship>,
+    ) -> CallToolResult {
+        self.cancellable(context, move |w, token| w.unlink(input, &token))
+            .await
     }
 
     /// Patch one existing property value or replace the full properties object without changing identity.

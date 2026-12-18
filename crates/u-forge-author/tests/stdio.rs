@@ -5,6 +5,8 @@ mod creation;
 mod drafts;
 #[path = "stdio/fact_edits.rs"]
 mod fact_edits;
+#[path = "stdio/narrative.rs"]
+mod narrative;
 #[path = "stdio/search.rs"]
 mod search;
 use anyhow::Result;
@@ -204,7 +206,12 @@ fn launch_and_tool_schemas_limit_access_to_one_world() -> Result<()> {
         assert!(schema["properties"].get("workspace").is_none());
         if matches!(
             name,
-            "insert" | "connect" | "update_properties" | "replace_relationship"
+            "insert"
+                | "connect"
+                | "update_relationship"
+                | "unlink"
+                | "update_properties"
+                | "replace_relationship"
         ) {
             assert!(
                 schema["required"]
@@ -216,7 +223,10 @@ fn launch_and_tool_schemas_limit_access_to_one_world() -> Result<()> {
         if matches!(name, "connect" | "replace_relationship") {
             assert_eq!(schema["properties"]["from"]["format"], "uuid");
         }
-        if matches!(name, "update_properties" | "replace_relationship") {
+        if matches!(
+            name,
+            "update_relationship" | "unlink" | "update_properties" | "replace_relationship"
+        ) {
             assert_eq!(schema["properties"]["request_id"]["format"], "uuid");
             let required = schema["required"].as_array().unwrap();
             assert!(required.contains(&json!("request_id")));
@@ -245,7 +255,10 @@ fn launch_and_tool_schemas_limit_access_to_one_world() -> Result<()> {
             "status",
             "targets",
             "types",
-            "update_properties"
+            "unlink",
+            "update_properties",
+            "update_relationship",
+            "viewpoint"
         ]
     );
     for (name, arguments) in [

@@ -30,6 +30,18 @@ pub enum Change {
         object: String,
         field: String,
     },
+    /// Mark a whole top-level value public or private. Null clears the marker.
+    Visibility {
+        object: String,
+        field: String,
+        visibility: Option<String>,
+    },
+    /// Set one source-side edgeRules entry. Null removes that label.
+    EdgeRule {
+        object: String,
+        edge_type: String,
+        declaration: Option<Map<String, Value>>,
+    },
     /// Replace or clear the relationship on an existing property.
     Relationship {
         object: String,
@@ -87,6 +99,49 @@ impl Change {
                 properties(candidate, &object)?
                     .remove(&field)
                     .context("Unknown field")?;
+            }
+            Self::Visibility {
+                object,
+                field,
+                visibility,
+            } => {
+                let property = properties(candidate, &object)?
+                    .get_mut(&field)
+                    .and_then(Value::as_object_mut)
+                    .with_context(|| format!("Missing declaration for {object}.{field}"))?;
+                if let Some(value) = visibility {
+                    if !matches!(value.as_str(), "public" | "private") {
+                        bail!("Expected public or private for {object}.{field}.visibility");
+                    }
+                    property.insert("visibility".into(), value.into());
+                } else {
+                    property.remove("visibility");
+                }
+            }
+            Self::EdgeRule {
+                object,
+                edge_type,
+                declaration,
+            } => {
+                let definition = candidate
+                    .definitions
+                    .get_mut(&object)
+                    .and_then(Value::as_object_mut)
+                    .context("Unknown type")?;
+                if let Some(value) = declaration {
+                    definition
+                        .entry("edgeRules")
+                        .or_insert_with(|| Value::Object(Map::new()))
+                        .as_object_mut()
+                        .context("Expected edgeRules map")?
+                        .insert(edge_type, value.into());
+                } else {
+                    definition
+                        .get_mut("edgeRules")
+                        .and_then(Value::as_object_mut)
+                        .and_then(|rules| rules.remove(&edge_type))
+                        .context("Unknown edge rule")?;
+                }
             }
             Self::Relationship {
                 object,

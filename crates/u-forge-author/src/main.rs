@@ -42,6 +42,10 @@ fn command() -> Command {
         ),
         ("find", "Find all exact name candidates {name,offset?}"),
         ("node", "Read one node {id}"),
+        (
+            "viewpoint",
+            "Read available context {viewpoint_id,subject_id?,offset?}",
+        ),
         ("edges", "Read incident edges {id,offset?}"),
         (
             "insert",
@@ -49,11 +53,19 @@ fn command() -> Command {
         ),
         (
             "connect",
-            "Commit an edge {expected_revision,from,to,edge_type}",
+            "Commit an edge {expected_revision,from,to,edge_type,from_anchor?,to_anchor?,metadata?,request_id?}",
         ),
         (
             "update_properties",
             "Update properties {request_id,expected_revision,expected_fact_version,id,change}",
+        ),
+        (
+            "update_relationship",
+            "Replace metadata on an exact guarded edge; use edges for direction and selectors",
+        ),
+        (
+            "unlink",
+            "Remove an exact guarded edge; use edges for direction and selectors",
         ),
         (
             "replace_relationship",
@@ -111,7 +123,12 @@ fn data(world: &Workspace, name: &str, input: &str) -> Result<String, Issue> {
         "node" => present(world.node(parse(input)?)?),
         "edges" => present(world.edges(parse(input)?)?),
         "insert" => present(world.insert(parse(input)?)?),
-        "connect" => present(world.connect(parse(input)?)?),
+        "viewpoint" => present(world.viewpoint(parse(input)?)?),
+        "connect" => present(world.connect(parse(input)?, &CancellationToken::new())?),
+        "update_relationship" => {
+            present(world.update_relationship(parse(input)?, &CancellationToken::new())?)
+        }
+        "unlink" => present(world.unlink(parse(input)?, &CancellationToken::new())?),
         "update_properties" => {
             present(world.update_properties(parse(input)?, &CancellationToken::new())?)
         }
