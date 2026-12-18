@@ -1,5 +1,5 @@
-//! Logical GM snapshots. Never import into an open graph: even a valid
-//! snapshot must get a new world identity and an empty receipt history.
+//! Logical GM snapshots always restore to a fresh world. Desktop setup can
+//! also seed the pinned example while activating rules in a pristine graph.
 #[cfg(test)]
 mod tests;
 mod wire;
@@ -26,7 +26,8 @@ pub struct Summary {
     pub edge_count: usize,
 }
 
-struct Snapshot {
+#[derive(PartialEq)]
+pub(super) struct Snapshot {
     nodes: Vec<ObjectMetadata>,
     edges: Vec<Edge>,
 }
@@ -68,19 +69,40 @@ impl Snapshot {
         let tx = conn.transaction()?;
         // This SELECT pins the same SQLite snapshot for both subsequent reads.
         check_ontology(&tx, &ontology)?;
-        let mut nodes = Storage::get_all_objects_on(&tx)?;
-        cancel.check_cancelled()?;
-        let mut edges = Storage::get_all_edges_on(&tx)?;
+        let mut snapshot = Self::read_on(&tx, cancel)?;
         tx.commit()?;
         drop(conn);
-        nodes.sort_unstable_by_key(|n| n.id.0);
-        edges.sort_unstable_by(|a, b| edge_order(a).cmp(&edge_order(b)));
-        let snapshot = Self { nodes, edges };
+        snapshot.sort();
         snapshot.validate(graph, &ontology, cancel)?;
         Ok(snapshot)
     }
 
-    fn validate(
+    fn read_on(tx: &rusqlite::Transaction<'_>, cancel: &CancellationToken) -> Result<Self> {
+        let nodes = Storage::get_all_objects_on(tx)?;
+        cancel.check_cancelled()?;
+        let edges = Storage::get_all_edges_on(tx)?;
+        Ok(Self { nodes, edges })
+    }
+
+    fn sort(&mut self) {
+        self.nodes.sort_unstable_by_key(|n| n.id.0);
+        self.edges
+            .sort_unstable_by(|a, b| edge_order(a).cmp(&edge_order(b)));
+    }
+
+    pub(super) fn seed(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        self.insert(tx, cancel)?;
+        let mut readback = Self::read_on(tx, cancel)?;
+        readback.sort();
+        ensure!(self == &readback, "Starter fact readback mismatch");
+        Ok(())
+    }
+
+    pub(super) fn validate(
         &self,
         graph: &KnowledgeGraph,
         view: &crate::EffectiveOntology,
@@ -139,19 +161,58 @@ impl Snapshot {
     // path deliberately refuses new links to retired items and touches times.
     fn restore(&self, graph: &KnowledgeGraph, cancel: &CancellationToken) -> Result<()> {
         self.validate(graph, &graph.ontology(), cancel)?;
-        for batch in self.nodes.chunks(512) {
-            cancel.check_cancelled()?;
-            graph.storage.upsert_nodes(batch)?;
-        }
         let mut conn = graph.storage.conn.lock();
         let tx = conn.transaction()?;
-        for edge in &self.edges {
-            cancel.check_cancelled()?;
-            Storage::upsert_edge_on(&tx, edge)?;
-        }
+        self.insert(&tx, cancel)?;
         tx.commit()?;
         Ok(())
     }
+
+    fn insert(&self, tx: &rusqlite::Transaction<'_>, cancel: &CancellationToken) -> Result<()> {
+        for batch in self.nodes.chunks(512) {
+            cancel.check_cancelled()?;
+            Storage::upsert_nodes_on(tx, batch)?;
+        }
+        for edge in &self.edges {
+            cancel.check_cancelled()?;
+            Storage::upsert_edge_on(tx, edge)?;
+        }
+        Ok(())
+    }
+}
+
+/// The bundled example is independently pinned, not a general file picker
+/// for importing untrusted handoffs into an existing desktop database.
+pub const EEL_GATE_SHA256: &str =
+    "a1e6c81f5c83bdad421e9d6d325ffdf6a99127cc7631e2750d26e2d7405518ad";
+
+pub fn is_world_manifest(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name == "manifest.json")
+}
+
+pub(super) fn starter(
+    manifest: &Path,
+    selected: &crate::SchemaDefinition,
+    cancel: &CancellationToken,
+) -> Result<(Summary, Snapshot)> {
+    ensure!(
+        is_world_manifest(manifest),
+        "Expected the Eel Gate manifest"
+    );
+    let root = std::path::absolute(manifest)?;
+    let dir = root.parent().context("Expected a handoff directory")?;
+    let (summary, snapshot, _) = wire::read(dir, EEL_GATE_SHA256, cancel)?;
+    let release = load_chain(&dir.join("ontology"), "sine-nomine", 1)?.remove(0);
+    wire::check_package(release.identity())?;
+    let mut expected = release.canvas_definition()?;
+    expected.id = selected.id;
+    expected.created_at = selected.created_at;
+    expected.updated_at = selected.updated_at;
+    ensure!(
+        &expected == selected,
+        "Eel Gate requires its Sine Nomine schema. Choose the bundled ontology or start without initial data."
+    );
+    Ok((summary, snapshot))
 }
 
 impl KnowledgeGraph {

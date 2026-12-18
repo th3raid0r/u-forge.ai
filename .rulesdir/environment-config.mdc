@@ -11,7 +11,7 @@ globs: *.toml,*.yaml,*.yml,config.*
 export LEMONADE_URL="http://localhost:13305/api/v1"  # Explicit external server instead of the owned runtime
 export LEMONADE_API_KEY="..."                        # Optional inference key override
 export LEMONADE_ADMIN_API_KEY="..."                  # Optional management key override
-export UFORGE_SCHEMA_DIR="./defaults/schemas/Sine Nomine"  # load_default_schemas() override
+export UFORGE_SCHEMA_DIR="./defaults/example_data/eel-gate/ontology"  # load_default_schemas() override
 export RUST_LOG=info                                 # Log verbosity
 
 export UFORGE_SKIP_EMBEDDED_LEMONADE=1   # Skip automatic runtime provisioning
@@ -58,8 +58,8 @@ The desktop app reads `[data].schema_dir` and `[data].import_file` from its XDG
 configuration to pre-populate the new-world flow and explicit import dialogs.
 The lower-level
 `SchemaIngestion::load_default_schemas()` helper checks `UFORGE_SCHEMA_DIR`
-and otherwise uses `./defaults/schemas`. It does not descend into subdirectories;
-select the schema set directory itself, such as `defaults/schemas/Sine Nomine`.
+and otherwise uses `./defaults/example_data/eel-gate/ontology`. Select the
+package or loose schema directory itself; the loader does not recurse.
 
 ## Database Location
 

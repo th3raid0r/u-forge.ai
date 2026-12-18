@@ -24,8 +24,8 @@ db_path = "./data/db"
 
 [data]
 # Launch rewrites these packaged placeholders to the seeded XDG data directory.
-import_file = "./defaults/example_data/foundation-example.jsonl"
-schema_dir  = "./defaults/schemas/Sine Nomine"
+import_file = "./defaults/example_data/eel-gate/manifest.json"
+schema_dir  = "./defaults/example_data/eel-gate/ontology"
 
 [embedding]
 high_quality_embedding = false

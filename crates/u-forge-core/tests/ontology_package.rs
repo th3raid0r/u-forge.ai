@@ -62,7 +62,7 @@ fn fresh_process_round_trip() -> Result<()> {
     if std::env::var_os(CHILD).is_some() {
         let exported = Path::new("copy");
         fs::create_dir(exported)?;
-        for id in ["loom", "sine-nomine"] {
+        for id in ["loom", "harbor"] {
             let chain = load_chain(Path::new("."), id, 2)?;
             for release in &chain {
                 release.publish(exported)?;
@@ -95,7 +95,7 @@ fn fresh_process_round_trip() -> Result<()> {
                 );
             } else {
                 assert_eq!(
-                    edited.definition().object_types["npc"].description,
+                    edited.definition().object_types["boat"].description,
                     "Edited locally"
                 );
             }
@@ -103,15 +103,20 @@ fn fresh_process_round_trip() -> Result<()> {
         return Ok(());
     }
     let dir = tempfile::tempdir()?;
-    let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults/schemas/Sine Nomine");
-    let baseline = Candidate::legacy("sine-nomine", &shipped)?;
+    let legacy = dir.path().join("loose");
+    fs::create_dir(&legacy)?;
+    fs::write(
+        legacy.join("boat.schema.json"),
+        r#"{"name":"add_boat","properties":{"name":{"type":"string","required":true}}}"#,
+    )?;
+    let baseline = Candidate::legacy("harbor", &legacy)?;
     let mut installed =
-        SchemaIngestion::load_schemas_from_directory(&shipped, "imported_schemas", "arbitrary")?;
+        SchemaIngestion::load_schemas_from_directory(&legacy, "imported_schemas", "arbitrary")?;
     assert!(baseline.matches_legacy(&installed));
-    installed.object_types.remove("npc");
+    installed.object_types.remove("boat");
     assert!(!baseline.matches_legacy(&installed));
     let mut changed = baseline.successor()?;
-    changed.definitions.get_mut("npc").unwrap()["description"] = json!("Edited locally");
+    changed.definitions.get_mut("boat").unwrap()["description"] = json!("Edited locally");
     let root = initial()?;
     let releases = [
         &root,

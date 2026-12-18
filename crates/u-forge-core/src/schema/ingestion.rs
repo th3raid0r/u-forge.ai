@@ -34,23 +34,12 @@ fn default_description() -> String {
 }
 
 impl SchemaIngestion {
-    /// Load schemas using environment variable or default path
-    ///
-    /// Uses UFORGE_SCHEMA_DIR environment variable if set, otherwise defaults to ./defaults/schemas
+    /// Load the packaged rules or a directory selected by the host.
     pub fn load_default_schemas() -> Result<SchemaDefinition> {
-        let schema_dir =
-            std::env::var("UFORGE_SCHEMA_DIR").unwrap_or_else(|_| "./defaults/schemas".to_string());
-
-        println!("Attempting to load schemas from: {}", schema_dir);
-
-        if !std::path::Path::new(&schema_dir).exists() {
-            return Err(anyhow::anyhow!(
-                "Schema directory not found: {}. Set UFORGE_SCHEMA_DIR environment variable or place schemas at ./defaults/schemas",
-                schema_dir
-            ));
-        }
-
-        Self::load_schemas_from_directory(&schema_dir, "default", "1.0")
+        let dir = std::env::var_os("UFORGE_SCHEMA_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| crate::DataConfig::default().schema_dir);
+        Self::load_import_directory(&dir)
     }
 
     /// Desktop import is a definition snapshot, not package installation.
@@ -1213,12 +1202,12 @@ mod tests {
 
     #[test]
     fn shipped_schemas_conform_to_external_contract() {
-        let schema_dir =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults/schemas/Sine Nomine");
-        let schema =
-            SchemaIngestion::load_schemas_from_directory(schema_dir, "imported_schemas", "1.0.0")
-                .unwrap();
-        assert_eq!(schema.object_types.len(), 13);
+        let schema_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../defaults/example_data/eel-gate/ontology");
+        let schema = SchemaIngestion::load_import_directory(&schema_dir).unwrap();
+        assert_eq!(schema.object_types.len(), 8);
+        assert_eq!(schema.edge_types.len(), 25);
+        assert!(schema.object_types["actor"].canvas_icon().is_some());
     }
 
     #[test]

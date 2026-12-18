@@ -1,11 +1,7 @@
 # Sine Nomine before migration
 
-Baseline: `652dcaad87b964df624a9d823fa8dfbd2538de25`. Run `git rev-parse
-'HEAD:defaults/schemas/Sine Nomine' HEAD:defaults/example_data/foundation-example.jsonl`
-from the repository root to compare the [schema tree](../defaults/schemas/Sine%20Nomine/)
-(`e36512908d43c7fe8c615126d43578a58c4c749b`) and [Foundation blob](../defaults/example_data/foundation-example.jsonl)
-(`7d66f604ef6e24ca24d0fed9a18b10d9b12a52ad`). These identify the shipped
-inputs, not a package version or an unconverted MemoryMesh export.
+Historical audit at `652dcaad87b964df624a9d823fa8dfbd2538de25`. The retired
+dataset and definitions were removed. New worlds use [Sine Nomine v1](world-handoff.md).
 
 ## What an author must supply
 
@@ -99,20 +95,8 @@ is unknown.
 | `npc.currentLocation` is required. Line 79 says `Haven, The Grand Bazaar`; 321 loses Serena Volk → Grand Bazaar (`operates_in`). By contrast 63 says `Unknown Location` and 489 stores Z-Rho → the explicit placeholder on 64. | Neither split text nor a real placeholder ID proves a precise location. Preserve qualifiers and distinguish unknown from missing. |
 | Inventory 81 includes `Basic medkits (3) - 120 credits each`; player 82 has age `"103"` and qualified affiliations. Edges 328–330 from Eris Solara use `is monitored by`, `is former participant of`, `is loosely affiliated with`; all three are skipped. | No typed quantity, price, age or affiliation role is checked. Keep the literal values; treating those three predicates as current `member_of` assertions would erase distinctions. |
 
-## Reproduce offline
+## Current offline coverage
 
-With cached dependencies, run from the repository root:
-
-```sh
-CARGO_BUILD_JOBS=4 make test-ci WORKSPACE_TESTS='cargo test --offline --locked -p u-forge-core --test legacy_relationships -- --test-threads=1'
-# Inspect any original record without modifying it (example: line 496).
-jq 'select(input_line_number == 496)' defaults/example_data/foundation-example.jsonl
-```
-
-[The test](../crates/u-forge-core/tests/legacy_relationships.rs) persists and
-reopens the legacy definitions in a temporary world and imports a copy. It
-matches each record to stored values or a sidecar entry, consuming directed
-edges and diagnostics once. Named nodes happen to have unique names here;
-this is not an identity rule. Inspect any changed outcome rather than restoring
-losses to satisfy the test. No successor, preview or migration has run; those
-comparisons and release decisions await [#202](https://github.com/th3raid0r/u-forge.ai/issues/202).
+`make test-ci` runs the [legacy relationship tests](../crates/u-forge-core/tests/legacy_relationships.rs)
+with synthetic Rust records. They reconcile stored facts and diagnostics, not
+the historical counts above.

@@ -3,6 +3,9 @@ mod directed;
 mod dirty_tests;
 pub(crate) mod field_spec;
 mod items;
+#[cfg(test)]
+#[path = "../../../u-forge-core/tests/support/quantity.rs"]
+mod quantity;
 mod relationships;
 mod render;
 
@@ -1005,14 +1008,7 @@ mod tests {
     fn currency_details_save_preserves_string_quantity_without_synthetic_tags() {
         let temp = tempfile::tempdir().unwrap();
         let graph = KnowledgeGraph::new(temp.path()).unwrap();
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../defaults/schemas/Sine Nomine");
-        let schema = u_forge_core::SchemaIngestion::load_schemas_from_directory(
-            path,
-            "imported_schemas",
-            "1",
-        )
-        .unwrap();
+        let schema = super::quantity::schema();
         graph.get_schema_manager().save_schema(&schema).unwrap();
         let original = ObjectMetadata::new("currency".into(), "Crowns".into())
             .with_schema("imported_schemas".into())

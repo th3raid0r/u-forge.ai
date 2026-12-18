@@ -81,7 +81,7 @@ fn shipped_example_opens_in_a_new_workspace() -> Result<()> {
         .env_clear()
         .current_dir(tmp.path())
         .args(["--create-workspace", "file:copy", "--import-world"])
-        .arg(Path::new("../../examples/eel-gate").canonicalize()?);
+        .arg(Path::new("../../defaults/example_data/eel-gate").canonicalize()?);
     let mut client = Client::spawn(command, false);
     let args = json!({"sha256":"a1e6c81f5c83bdad421e9d6d325ffdf6a99127cc7631e2750d26e2d7405518ad"});
     client.ok("import_world", args.clone());

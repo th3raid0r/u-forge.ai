@@ -108,37 +108,54 @@ async fn strict_import_accepts_declared_and_crossed_pairs() -> Result<()> {
     assert_cross_product(&graph, &ids)
 }
 
-const FOUNDATION: &str = include_str!("../../../defaults/example_data/foundation-example.jsonl");
+#[path = "support/location_rows.rs"]
+mod rows;
+use rows::{VAULT, WARDEN, edge, place, warden};
 
-fn sine_nomine(temp: &TempDir) -> Result<KnowledgeGraph> {
-    let schemas = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults/schemas/Sine Nomine");
-    reopen_with_schema(temp.path(), &schemas)
+fn legacy_graph(temp: &TempDir) -> Result<KnowledgeGraph> {
+    for schema in rows::definitions() {
+        let name = schema["name"].as_str().unwrap();
+        fs::write(
+            temp.path().join(format!("{name}.schema.json")),
+            schema.to_string(),
+        )?;
+    }
+    reopen_with_schema(temp.path(), temp.path())
 }
 
 #[tokio::test]
-async fn legacy_foundation_import_baseline_and_surviving_endpoint_pairs() -> Result<()> {
+async fn strict_legacy_import_audits_every_record_and_surviving_pair() -> Result<()> {
     let temp = TempDir::new()?;
-    let graph = sine_nomine(&temp)?;
-    // Keep the diagnostics sidecar out of the shipped example directory.
-    let file = temp.path().join("foundation.jsonl");
-    fs::write(&file, FOUNDATION)?;
+    let graph = legacy_graph(&temp)?;
+    let file = temp.path().join("audit.jsonl");
+    let rows = [
+        warden(Some("Windport")),
+        place("Windport"),
+        place(VAULT),
+        json!({"entitytype":"node","id":"unnamed","nodetype":"location","properties":{}}),
+        edge(WARDEN, "located_in", "Windport"),
+        edge(VAULT, "a_part_of", "Windport"),
+        edge("Windport", "present_in", WARDEN),
+        edge(WARDEN, "located_in", "Missing"),
+        edge("Missing", "located_in", "Nowhere"),
+        edge(WARDEN, "maintains", VAULT),
+        edge(WARDEN, "a_part_of", "Windport"),
+    ];
+    fs::write(
+        &file,
+        rows.iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )?;
     let mut import = DataIngestion::new(&graph);
     import.import_json_data(file).await?;
     let stats = import.get_stats();
-    reconcile_foundation(&graph, stats.diagnostics_path.as_ref().unwrap())?;
+    reconcile_import(&graph, &rows, stats.diagnostics_path.as_ref().unwrap())?;
     assert_eq!(stats.parse_errors, 0);
-    // MemoryMesh let the calling model interpret relationships outside its
-    // advisory schema. Skips here measure strict import, not invalid facts.
-    // Both converted data and legacy definitions have known defects (#193);
-    // this fixture is neither representative nor a target for acceptable loss.
-    // The A–D tests expose crossed pairs absent from the surviving edges.
-    assert_eq!(
-        (stats.edges_parsed, stats.edge_records_skipped),
-        (312, 101),
-        "Legacy baseline changed: inspect the affected records and explain data, schema or \
-         importer changes in docs/legacy-relationships.md; do not restore skips to match the count"
-    );
-    assert_eq!(stats.relationships_created, 211);
+    assert_eq!(stats.objects_created, 3);
+    assert_eq!((stats.edges_parsed, stats.edge_records_skipped), (7, 4));
+    assert_eq!(stats.relationships_created, 3);
     let nodes: HashMap<_, _> = graph
         .get_all_objects()?
         .into_iter()
@@ -180,15 +197,15 @@ async fn legacy_foundation_import_baseline_and_surviving_endpoint_pairs() -> Res
     }
     assert_eq!(
         explicit,
-        HashMap::from([("a_part_of", 48), ("located_in", 26)])
+        HashMap::from([("a_part_of", 1), ("located_in", 1)])
     );
-    assert_eq!(unspecified, 137);
+    assert_eq!(unspecified, 1);
     Ok(())
 }
 
 // This file uses unique literal names for every named node and edge endpoint.
 // Compare both directions of the audit: no silent loss and no added facts.
-fn reconcile_foundation(graph: &KnowledgeGraph, sidecar: &Path) -> Result<()> {
+fn reconcile_import(graph: &KnowledgeGraph, rows: &[Value], sidecar: &Path) -> Result<()> {
     let mut diagnostics = fs::read_to_string(sidecar)?
         .lines()
         .map(serde_json::from_str)
@@ -211,15 +228,15 @@ fn reconcile_foundation(graph: &KnowledgeGraph, sidecar: &Path) -> Result<()> {
     let mut named = HashSet::new();
     let mut unknown = HashSet::new();
     let ontology = graph.ontology();
-    for (i, line) in FOUNDATION.lines().enumerate() {
+    for (i, row) in rows.iter().enumerate() {
         let number = i + 1;
-        match serde_json::from_str(line)? {
+        match serde_json::from_value(row.clone())? {
             JsonEntry::Node {
                 id,
                 node_type,
                 mut properties,
             } => {
-                if matches!(number, 15 | 24 | 61 | 62 | 65 | 66) {
+                if id == "unnamed" {
                     assert!(!properties.contains_key("name"));
                     take("object:<unknown>:property:name", format!("source_id={id};"));
                     continue;
@@ -235,7 +252,7 @@ fn reconcile_foundation(graph: &KnowledgeGraph, sidecar: &Path) -> Result<()> {
                 to,
                 edge_type,
             } => {
-                if matches!(number, 304..=311 | 318) {
+                if from == "Missing" || to == "Missing" {
                     let d = take(
                         "edge_endpoint_resolves_uniquely",
                         format!("{from} -[{edge_type}]-> {to}:"),
@@ -257,7 +274,7 @@ fn reconcile_foundation(graph: &KnowledgeGraph, sidecar: &Path) -> Result<()> {
                 let source = by_name[from.as_str()];
                 let target = by_name[to.as_str()];
                 let undeclared = ontology.edge(&edge_type).is_none();
-                if undeclared || matches!(number, 241 | 327 | 509) {
+                if undeclared || (from == WARDEN && edge_type == "a_part_of") {
                     let prefix = format!(
                         "{from}({}) -[{edge_type}]-> {to}({}): ",
                         source.object_type, target.object_type
@@ -275,66 +292,44 @@ fn reconcile_foundation(graph: &KnowledgeGraph, sidecar: &Path) -> Result<()> {
                 let index = edges.iter().position(|e| {
                     e.from == source.id && e.to == target.id && e.edge_type.as_str() == edge_type
                 });
-                edges.swap_remove(index.unwrap_or_else(|| panic!("missing line {number}: {line}")));
+                edges.swap_remove(index.unwrap_or_else(|| panic!("missing line {number}: {row}")));
             }
         }
     }
     assert_eq!(named.len(), nodes.len());
-    assert_eq!(unknown.len(), 61);
+    assert_eq!(unknown, HashSet::from(["maintains".to_owned()]));
     assert!(edges.is_empty());
     assert!(diagnostics.is_empty());
     Ok(())
 }
 
 #[tokio::test]
-async fn hardin_location_text_and_explicit_edges_remain_independent() -> Result<()> {
-    const HARDIN: &str = "Mayor Salvor Hardin";
-    let rows = FOUNDATION
-        .lines()
-        .map(serde_json::from_str)
-        .collect::<serde_json::Result<Vec<Value>>>()?;
-    let node = |name: &str| {
-        rows.iter()
-            .find(|row| row["properties"]["name"] == name)
-            .unwrap()
-    };
-    let original = node(HARDIN);
-    let location = rows
-        .iter()
-        .find(|row| row["from"] == HARDIN && row["edgeType"] == "located_in")
-        .unwrap();
-    assert_eq!(original["properties"]["currentLocation"], "Terminus");
-    assert_eq!(location["to"], "Terminus");
-
-    // Each variant starts with the same real locations and NPC, never a repaired world.
+async fn location_text_and_explicit_edges_remain_independent() -> Result<()> {
+    let original = warden(Some("Windport"));
     for (edge_target, ambiguous) in [
-        (Some("Terminus"), false),     // matching
-        (None, false),                 // text only
-        (Some("Seldon Vault"), false), // conflicting
-        (Some("Terminus"), true),      // two distinct location IDs
+        (Some("Windport"), false), // matching
+        (None, false),             // text only
+        (Some(VAULT), false),      // conflicting
+        (Some("Windport"), true),  // two distinct location IDs
     ] {
         let temp = TempDir::new()?;
-        let graph = sine_nomine(&temp)?;
+        let graph = legacy_graph(&temp)?;
         let places = temp.path().join("places.jsonl");
-        fs::write(
-            &places,
-            format!("{}\n{}", node("Terminus"), node("Seldon Vault")),
-        )?;
+        fs::write(&places, format!("{}\n{}", place("Windport"), place(VAULT)))?;
         DataIngestion::new(&graph).import_json_data(places).await?;
-        let mut terminus = graph.find_by_name("location", "Terminus")?;
-        assert_eq!(terminus.len(), 1); // Even text alone has a unique candidate here.
+        let mut windport = graph.find_by_name("location", "Windport")?;
+        assert_eq!(windport.len(), 1); // Even text alone has a unique candidate here.
         if ambiguous {
             // Repeated JSONL nodes with the same type and name would be reused.
-            let mut second = terminus.remove(0);
+            let mut second = windport.remove(0);
             second.id = ObjectId::new_v4();
             graph.add_object(second)?;
         }
 
-        let file = temp.path().join("hardin.jsonl");
+        let file = temp.path().join("keeper.jsonl");
         let mut input = original.to_string();
         if let Some(name) = edge_target {
-            let mut edge = location.clone();
-            edge["to"] = json!(name);
+            let edge = edge(WARDEN, "located_in", name);
             input.push('\n');
             input.push_str(&edge.to_string());
         }
@@ -345,25 +340,25 @@ async fn hardin_location_text_and_explicit_edges_remain_independent() -> Result<
         assert_eq!(stats.objects_created, 1);
         assert_eq!(stats.edge_records_skipped, usize::from(ambiguous));
         if ambiguous {
-            assert_ambiguous_terminus(&graph, stats.diagnostics_path.as_ref().unwrap())?;
+            assert_ambiguous_windport(&graph, stats.diagnostics_path.as_ref().unwrap())?;
         } else {
             assert!(stats.diagnostics_path.is_none());
         }
 
         drop(graph);
         let reopened = KnowledgeGraph::new(temp.path())?;
-        let hardin = reopened.find_by_name("npc", HARDIN)?.remove(0);
-        assert_eq!(hardin.properties["currentLocation"], "Terminus");
-        assert_eq!(hardin.properties["role"], "Mayor of Terminus");
+        let keeper = reopened.find_by_name("npc", WARDEN)?.remove(0);
+        assert_eq!(keeper.properties["currentLocation"], "Windport");
+        assert_eq!(keeper.properties["role"], "Warden of Windport");
         assert_eq!(
-            hardin.properties["description"],
+            keeper.properties["description"],
             original["properties"]["description"]
         );
         let edges = reopened.get_all_edges()?;
         if let Some(name) = edge_target.filter(|_| !ambiguous) {
             let target = reopened.find_by_name("location", name)?.remove(0);
             assert_eq!(edges.len(), 1);
-            assert_eq!(edges[0].from, hardin.id);
+            assert_eq!(edges[0].from, keeper.id);
             assert_eq!(edges[0].to, target.id);
             assert_eq!(edges[0].edge_type.as_str(), "located_in");
         } else {
@@ -373,15 +368,15 @@ async fn hardin_location_text_and_explicit_edges_remain_independent() -> Result<
     Ok(())
 }
 
-fn assert_ambiguous_terminus(graph: &KnowledgeGraph, sidecar: &Path) -> Result<()> {
+fn assert_ambiguous_windport(graph: &KnowledgeGraph, sidecar: &Path) -> Result<()> {
     let diag: Value = serde_json::from_str(&fs::read_to_string(sidecar)?)?;
     assert_eq!(diag["constraint"], "edge_endpoint_resolves_uniquely");
     let unresolved = &diag["details"]["unresolved_endpoints"][0];
     assert_eq!(unresolved["reason"], "ambiguous");
     assert_eq!(unresolved["role"], "to");
-    assert_eq!(unresolved["reference"], "Terminus");
+    assert_eq!(unresolved["reference"], "Windport");
     let candidates = unresolved["candidates"].as_array().unwrap();
-    let places = graph.find_by_name("location", "Terminus")?;
+    let places = graph.find_by_name("location", "Windport")?;
     assert_eq!(places.len(), 2);
     assert_eq!(candidates.len(), 2);
     for place in places {

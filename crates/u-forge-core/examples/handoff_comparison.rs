@@ -22,11 +22,11 @@ struct Graph {
 
 fn fixture(copies: usize) -> Result<Graph> {
     let mut graph = Graph::default();
-    let nodes = include_str!("../../../examples/eel-gate/nodes.jsonl")
+    let nodes = include_str!("../../../defaults/example_data/eel-gate/nodes.jsonl")
         .lines()
         .map(serde_json::from_str)
         .collect::<serde_json::Result<Vec<ObjectMetadata>>>()?;
-    let edges = include_str!("../../../examples/eel-gate/edges.jsonl")
+    let edges = include_str!("../../../defaults/example_data/eel-gate/edges.jsonl")
         .lines()
         .map(serde_json::from_str)
         .collect::<serde_json::Result<Vec<Edge>>>()?;

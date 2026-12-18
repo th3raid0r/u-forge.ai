@@ -158,7 +158,7 @@ impl WorldSetupModal {
                 self.invalidate_browse();
                 self.page = WorldSetupPage::Data;
                 self.status =
-                    "Optionally choose initial JSONL data, or start with the schema alone."
+                    "Use the Eel Gate manifest, choose a JSONL file, or start with rules only."
                         .to_string();
             }
             Err(error) => self.status = format!("Schema validation failed: {error}"),
@@ -294,8 +294,8 @@ mod tests {
     #[gpui::test]
     fn setup_validates_and_keeps_creation_explicit_across_pages(cx: &mut TestAppContext) {
         cx.update(UiTheme::init);
-        let schema =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../defaults/schemas/Sine Nomine");
+        let schema = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../defaults/example_data/eel-gate/ontology");
         let setup = cx.new(|cx| WorldSetupModal::new("missing-schema", "missing-data", cx));
         let mut requests = cx.events::<WorldCreateRequested, _>(&setup);
         let mut closed = cx.events::<WorldSetupClosed, _>(&setup);

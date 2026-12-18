@@ -1985,21 +1985,10 @@ impl AppView {
         modal.update(cx, |modal, cx| modal.set_busy(true, "Creating world…", cx));
 
         let task = cx.spawn(async move |this, cx| {
-            let previous = graph.activate_schemas(&preview, &cancellation);
-            let result = match (previous, data_file) {
-                (Err(error), _) => Err(error),
-                (Ok(previous), file) => {
-                    // Data import is a later phase. A data error cannot roll back
-                    // committed definitions or leave the desktop claiming otherwise.
-                    let stats = match file {
-                        Some(file) => u_forge_core::import_data_only_with_cancellation(
-                            &graph, file, cancellation,
-                        ).await.map(Some),
-                        None => Ok(None),
-                    };
-                    Ok((previous, stats))
-                }
-            };
+            let starter = data_file.as_deref().is_some_and(u_forge_core::graph::handoff::is_world_manifest);
+            let result = u_forge_core::ingest::pipeline::create_world(
+                &graph, &preview, data_file.as_deref(), &cancellation,
+            ).await;
             this.update(cx, |view: &mut AppView, cx| {
                 if generation != view.import_generation {
                     return;
@@ -2020,6 +2009,7 @@ impl AppView {
                                 stats.objects_created, stats.relationships_created
                             ),
                             Ok(None) => "World created with an empty schema-backed graph".to_string(),
+                            Err(error) if starter => format!("World created; search indexing failed: {error:#}."),
                             Err(error) => format!("Definitions applied; data import failed: {error:#}. Retry via File → Import Data."),
                         });
                         if imported_data {

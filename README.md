@@ -57,7 +57,7 @@ Auto and non-chat inference still select local models. See
 [remote chat and its limits](docs/ordinary-generation-admission.md#local-models-only).
 
 World, Search, Details, Assistant, and the permanent World Canvas stay together
-in one native workspace. Explore the included Foundation setting to see it in
+in one native workspace. Explore the included Eel Gate setting to see it in
 action, or begin with your own schemas and JSONL data.
 
 ## The road to 1.0
@@ -117,11 +117,11 @@ copy remain yours across later launches.
 
 ### Start a world
 
-A new profile opens a guided world-creation flow. Choose a schema directory
-and, optionally, an initial JSONL data file. Lemonade discovery and downloads
-continue in the background, so a schema-only world can be created without
-waiting for AI models. The included defaults are the quickest way to start
-exploring.
+A new profile opens with [Sine Nomine v1](defaults/example_data/eel-gate/ontology/)
+and [Eel Gate](defaults/example_data/eel-gate/) selected. Keep both paths to
+explore the 16 items and 31 relationships, or clear the initial data field to
+start with the same rules and no facts. You can also choose your own schema
+directory and optional JSONL file. Setup does not wait for AI models.
 
 Use **File → Import Schema…** and **File → Import Data…** for later imports.
 Select an item in World or on the canvas, edit it in Details, and save the

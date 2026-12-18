@@ -2,7 +2,7 @@ use serde_json::json;
 use tempfile::TempDir;
 use u_forge_core::{
     DataIngestion, EdgeTypeSchema, KnowledgeGraph, ObjectMetadata, ObjectTypeSchema,
-    PropertySchema, SchemaDefinition, SchemaIngestion,
+    PropertySchema, SchemaDefinition,
 };
 
 fn services(namespace: &str, field: &str) -> SchemaDefinition {
@@ -201,32 +201,29 @@ fn fallback_is_per_label_and_old_snapshots_keep_their_revision() {
 }
 
 #[test]
-fn shipped_sine_nomine_definitions_resolve_after_offline_reopen() {
+fn imported_definitions_resolve_after_offline_reopen() {
     let temp = TempDir::new().unwrap();
-    let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults/schemas/Sine Nomine");
-    let shipped =
-        SchemaIngestion::load_schemas_from_directory(path, "imported_schemas", "1").unwrap();
+    let imported = services("imported_schemas", "replicas");
     {
         let graph = KnowledgeGraph::new(temp.path()).unwrap();
         graph
             .get_schema_manager()
-            .save_schema(&SchemaDefinition::create_default())
+            .save_schema(&services("default", "latency"))
             .unwrap();
-        graph.get_schema_manager().save_schema(&shipped).unwrap();
+        graph.get_schema_manager().save_schema(&imported).unwrap();
     }
     let graph = KnowledgeGraph::new(temp.path()).unwrap();
     let view = graph.ontology();
-    assert_eq!(view.object("location", None).unwrap().schema.id, shipped.id);
+    assert_eq!(view.object("Service", None).unwrap().schema.id, imported.id);
     assert_eq!(
-        view.object("location", Some("default"))
-            .unwrap()
-            .schema
-            .name,
+        view.object("Service", Some("default")).unwrap().schema.name,
         "default"
     );
-    assert_eq!(view.edge("located_in").unwrap().schema.id, shipped.id);
-    let mut npc = ObjectMetadata::new("npc".into(), "Mayor".into());
-    npc.properties = json!({"role":"Mayor","status":"active","currentLocation":"Terminus","description":"Mayor of Terminus"});
-    graph.add_object(npc).unwrap();
+    assert_eq!(view.edge("owned_by").unwrap().schema.id, imported.id);
+    graph
+        .add_object(
+            ObjectMetadata::new("Service".into(), "Store".into())
+                .with_json_property("replicas".into(), json!(2)),
+        )
+        .unwrap();
 }

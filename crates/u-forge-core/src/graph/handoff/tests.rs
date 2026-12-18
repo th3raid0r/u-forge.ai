@@ -79,6 +79,91 @@ fn handoff_restores_retired_history_bindings_times_and_full_keys() -> Result<()>
     Ok(())
 }
 
+#[tokio::test]
+async fn desktop_starter_commits_only_the_exact_example_with_its_rules() -> Result<()> {
+    use crate::{SchemaIngestion, ingest::pipeline::create_world};
+    let temp = tempfile::tempdir()?;
+    let starter =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults/example_data/eel-gate");
+    let manifest = starter.join("manifest.json");
+    let rules = SchemaIngestion::load_import_directory(&starter.join("ontology"))?;
+    let token = CancellationToken::new();
+    let dir = temp.path().join("world");
+    let graph = KnowledgeGraph::new(&dir)?;
+    let preview = graph.preview_imported_schemas(rules.clone())?;
+    let mut different = rules.clone();
+    different.description.push_str(" modified");
+    let wrong = graph.preview_imported_schemas(different)?;
+    assert!(
+        create_world(&graph, &wrong, Some(&manifest), &token)
+            .await
+            .is_err()
+    );
+    assert!(graph.ontology().schema("imported_schemas").is_none());
+
+    // A failed insert must not leave a populated or even schema-only world.
+    graph.storage.conn.lock().execute_batch(
+        "CREATE TEMP TRIGGER skip_edges BEFORE INSERT ON edges BEGIN SELECT RAISE(IGNORE); END;",
+    )?;
+    assert!(
+        create_world(&graph, &preview, Some(&manifest), &token)
+            .await
+            .is_err()
+    );
+    assert_eq!(graph.get_stats()?.node_count, 0);
+    assert!(graph.ontology().schema("imported_schemas").is_none());
+    graph
+        .storage
+        .conn
+        .lock()
+        .execute_batch("DROP TRIGGER skip_edges")?;
+    let (_, stats) = create_world(&graph, &preview, Some(&manifest), &token).await?;
+    let stats = stats?.unwrap();
+    assert_eq!(
+        (stats.objects_created, stats.relationships_created),
+        (16, 31)
+    );
+    assert!(stats.chunks_indexed > 0);
+    assert!(
+        create_world(&graph, &preview, Some(&manifest), &token)
+            .await
+            .is_err()
+    );
+    drop(graph);
+
+    let graph = KnowledgeGraph::new(&dir)?;
+    let (_, expected, _) = wire::read(&starter, EEL_GATE_SHA256, &token)?;
+    let mut saved = Snapshot::read_on(&graph.storage.conn.lock().transaction()?, &token)?;
+    saved.sort();
+    assert_eq!(saved.nodes, expected.nodes);
+    assert_eq!(saved.edges, expected.edges);
+    assert!(
+        graph
+            .ontology()
+            .schema("imported_schemas")
+            .unwrap()
+            .object_types["actor"]
+            .canvas_icon()
+            .is_some()
+    );
+
+    let empty = KnowledgeGraph::new(temp.path().join("empty"))?;
+    let preview = empty.preview_imported_schemas(rules)?;
+    let (_, stats) = create_world(&empty, &preview, None, &token).await?;
+    assert!(stats?.is_none());
+    assert_eq!(empty.get_stats()?.node_count, 0);
+    assert_eq!(
+        empty
+            .ontology()
+            .schema("imported_schemas")
+            .unwrap()
+            .object_types
+            .len(),
+        8
+    );
+    Ok(())
+}
+
 #[test]
 fn handoff_one_revision_even_when_an_edit_commits_between_table_reads() -> Result<()> {
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};

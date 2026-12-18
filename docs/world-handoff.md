@@ -8,8 +8,15 @@ for rules without facts. Desktop **Import Data** is a different reader.
 
 ## Try the included universe
 
-[**Eel Gate**](../examples/eel-gate/) is a complete v1 handoff: 16 nodes, 31
+[**Eel Gate**](../defaults/example_data/eel-gate/) is a complete v1 handoff: 16 nodes, 31
 relationships, eight definitions and their icons. Copy the whole directory.
+New desktop profiles select its `ontology/` directory and `manifest.json` by
+default. Create World verifies the pinned example and saves the rules, icons
+and facts together. Clear the initial data field to use just the rules. Existing
+profiles keep their own settings and worlds. The desktop stores a definition
+snapshot, not an authoring workspace. Use MCP for portable import and re-export;
+do not feed the two streams separately to **Import Data**.
+
 Once built, the Rust server needs neither this checkout nor a model to import it.
 
 On Linux, build with `UFORGE_SKIP_EMBEDDED_LEMONADE=1 make author-mcp`.
@@ -18,7 +25,7 @@ choose an unused workspace path under an existing parent and the example's
 absolute directory:
 
 ```text
---create-workspace /home/gm/worlds/first --import-world /path/to/examples/eel-gate
+--create-workspace /home/gm/worlds/first --import-world /path/to/defaults/example_data/eel-gate
 ```
 
 Call **`import_world`** with:
@@ -27,7 +34,7 @@ Call **`import_world`** with:
 {"sha256":"a1e6c81f5c83bdad421e9d6d325ffdf6a99127cc7631e2750d26e2d7405518ad"}
 ```
 
-This pins [manifest.json](../examples/eel-gate/manifest.json), **not** the
+This pins [manifest.json](../defaults/example_data/eel-gate/manifest.json), **not** the
 ontology alone. Check the returned counts, package and new revision. Call
 `find` with `{"name":"Witness"}`. Follow `current_recording` to the
 write, then `involves` (role: operator) and `derived_from`. Siv recorded
@@ -71,10 +78,10 @@ fields and files. A changed contract needs a new version, not silent defaults.
 
 | Source | Portable representation |
 |---|---|
-| Active ontology | [Exact initial release](../examples/eel-gate/ontology/sine-nomine.v1.ontology.json), including assets, under `ontology/`. The chain has one entry. Require the package marker and equal compiled definitions in the sole `imported_schemas` namespace. Reject loose schemas, other packages and extra namespaces. |
-| [Nodes](../examples/eel-gate/nodes.jsonl) | `id` (lowercase hyphenated UUID), `object_type`, `name`, `schema_name` (explicit namespace or null for unbound), `properties`, `created_at`, `updated_at`. No second name in properties. No matching by type or display name. |
+| Active ontology | [Exact initial release](../defaults/example_data/eel-gate/ontology/sine-nomine.v1.ontology.json), including assets, under `ontology/`. The chain has one entry. Require the package marker and equal compiled definitions in the sole `imported_schemas` namespace. Reject loose schemas, other packages and extra namespaces. |
+| [Nodes](../defaults/example_data/eel-gate/nodes.jsonl) | `id` (lowercase hyphenated UUID), `object_type`, `name`, `schema_name` (explicit namespace or null for unbound), `properties`, `created_at`, `updated_at`. No second name in properties. No matching by type or display name. |
 | Properties | Native schema-validated JSON. Keep array order, absent fields, zero, false, nested keys, retirement and fictional coordinates. No coercion, defaults or flattening. Preserve rules, exceptions, calendars, events and authored history as ordinary nodes. No inferred history. |
-| [Edges](../examples/eel-gate/edges.jsonl) | `from`, optional `from_anchor`, `edge_type`, `to`, optional `to_anchor` form the entire directed key. Also preserve finite f32 `weight` (zero must be positive; SQLite can lose the sign), string map `metadata` and `created_at`. Only edges express relationships; the proposal declares no property projections. |
+| [Edges](../defaults/example_data/eel-gate/edges.jsonl) | `from`, optional `from_anchor`, `edge_type`, `to`, optional `to_anchor` form the entire directed key. Also preserve finite f32 `weight` (zero must be positive; SQLite can lose the sign), string map `metadata` and `created_at`. Only edges express relationships; the proposal declares no property projections. |
 | [Selectors](edge-anchor-design.md) | Omit for plain owners. Otherwise `{"collection":"objectives","key":"toll"}` selects one declared, owner-local item, never an index. A retained link may address a retired item. Enforce exact endpoint pairs and outgoing cardinality. |
 | Local only | Fresh workspace ID, rule revision and empty retry ledger. No source authority, physical rows, canvas layout, indexes, vectors, UI state, chats, credentials, local configuration, binaries, attachments or implicit document/PDF copies. Authored text and citations are not scrubbed. |
 

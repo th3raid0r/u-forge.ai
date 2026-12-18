@@ -480,17 +480,46 @@ impl KnowledgeGraph {
         preview: &SchemaPreview,
         token: &CancellationToken,
     ) -> Result<PreviousSchemas> {
-        self.commit_activation(preview, None, token)?;
+        self.commit_activation(preview, None, None, token)?;
         Ok(PreviousSchemas {
             before: preview.before.clone(),
             after: preview.after.clone(),
         })
     }
 
+    /// Desktop first run already has a graph handle. Publish the exact example
+    /// and the chosen rules together, behind the normal bootstrap recheck.
+    pub(crate) fn activate_eel_gate(
+        &self,
+        preview: &SchemaPreview,
+        manifest: &std::path::Path,
+        token: &CancellationToken,
+    ) -> Result<(PreviousSchemas, super::handoff::Summary)> {
+        ensure!(
+            preview.is_bootstrap(),
+            "A starter world requires an empty graph"
+        );
+        let selected = preview
+            .after
+            .schema("imported_schemas")
+            .ok_or_else(|| anyhow::anyhow!("Missing starter ontology"))?;
+        let (summary, seed) = super::handoff::starter(manifest, &selected, token)?;
+        seed.validate(self, &preview.after, token)?;
+        self.commit_activation(preview, None, Some(&seed), token)?;
+        Ok((
+            PreviousSchemas {
+                before: preview.before.clone(),
+                after: preview.after.clone(),
+            },
+            summary,
+        ))
+    }
+
     fn commit_activation(
         &self,
         preview: &SchemaPreview,
         proposed: Option<&Facts>,
+        seed: Option<&super::handoff::Snapshot>,
         token: &CancellationToken,
     ) -> Result<()> {
         if let Some(first) = preview.conflicts.first() {
@@ -547,6 +576,9 @@ impl KnowledgeGraph {
             }
         }
         check_ontology(&tx, &preview.after)?;
+        if let Some(seed) = seed {
+            seed.seed(&tx, token)?;
+        }
         if let Some(expected) = proposed {
             ensure!(
                 Facts::read(&tx)? == *expected,

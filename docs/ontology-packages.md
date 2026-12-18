@@ -78,8 +78,8 @@ ancestors out of band. This is not a filesystem backup or crash-recovery log.
 
 ## Matching an existing world
 
-Choose the trusted loose source directory explicitly. For Sine Nomine this
-is `defaults/schemas/Sine Nomine`; `Candidate::legacy` reads it without
+Choose the trusted loose source directory explicitly. The bundled Sine Nomine
+package is a fresh release, not a loose directory or migration. `Candidate::legacy` reads a loose directory without
 modification and rejects an empty set or duplicate object labels. Compare
 `base.matches_legacy(installed)` against the world's actual `imported_schemas`
 namespace. This checks full compiled object and edge definitions and metadata,

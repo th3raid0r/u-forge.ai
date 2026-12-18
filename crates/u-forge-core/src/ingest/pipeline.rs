@@ -8,13 +8,14 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 use tracing::{info, warn};
 
-use crate::KnowledgeGraph;
+use crate::graph::handoff::is_world_manifest;
 use crate::ingest::DataIngestion;
 use crate::queue::CancellationToken;
 use crate::schema::SchemaIngestion;
+use crate::{KnowledgeGraph, PreviousSchemas, SchemaPreview};
 
 /// Outcome of a [`setup_and_index`] call.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct SetupResult {
     /// `true` when data was actually imported (vs. loaded from an existing DB).
     pub fresh_import: bool,
@@ -89,8 +90,61 @@ pub async fn import_schemas_and_data_with_cancellation(
     data_file: &Path,
     cancellation: CancellationToken,
 ) -> Result<SetupResult> {
+    if is_world_manifest(data_file) {
+        return setup_starter(graph, schema_dir, data_file, &cancellation).await;
+    }
     load_schemas_into_graph(graph, schema_dir, true, &cancellation).await?;
     import_loaded_data(graph, data_file, &cancellation).await
+}
+
+/// The outer result reports whether activation committed. After that point,
+/// indexing or a separate custom JSONL import can still fail. The pinned
+/// starter's facts, unlike a custom import, commit with the rules.
+pub async fn create_world(
+    graph: &KnowledgeGraph,
+    preview: &SchemaPreview,
+    data: Option<&Path>,
+    token: &CancellationToken,
+) -> Result<(PreviousSchemas, Result<Option<SetupResult>>)> {
+    anyhow::ensure!(
+        preview.is_bootstrap(),
+        "World creation requires an empty graph"
+    );
+    if let Some(manifest) = data.filter(|p| is_world_manifest(p)) {
+        let (previous, summary) = graph.activate_eel_gate(preview, manifest, token)?;
+        let indexed = graph
+            .storage
+            .project_pending_chunks(token)
+            .map(|chunks_indexed| {
+                Some(SetupResult {
+                    fresh_import: true,
+                    objects_created: summary.node_count,
+                    relationships_created: summary.edge_count,
+                    chunks_indexed,
+                    ..Default::default()
+                })
+            });
+        return Ok((previous, indexed));
+    }
+    let previous = graph.activate_schemas(preview, token)?;
+    let stats = match data {
+        Some(file) => import_loaded_data(graph, file, token).await.map(Some),
+        None => Ok(None),
+    };
+    Ok((previous, stats))
+}
+
+async fn setup_starter(
+    graph: &KnowledgeGraph,
+    schema_dir: &Path,
+    manifest: &Path,
+    token: &CancellationToken,
+) -> Result<SetupResult> {
+    token.check_cancelled()?;
+    let preview =
+        graph.preview_imported_schemas(SchemaIngestion::load_import_directory(schema_dir)?)?;
+    let (_, stats) = create_world(graph, &preview, Some(manifest), token).await?;
+    stats?.ok_or_else(|| anyhow::anyhow!("Expected starter data"))
 }
 
 async fn import_loaded_data<P: AsRef<Path>>(
@@ -99,6 +153,10 @@ async fn import_loaded_data<P: AsRef<Path>>(
     cancellation: &CancellationToken,
 ) -> Result<SetupResult> {
     let data_file = data_file.as_ref();
+    anyhow::ensure!(
+        !is_world_manifest(data_file),
+        "Use Create World for Eel Gate. Import Data accepts JSONL only."
+    );
     info!(data_file = %data_file.display(), "Importing data");
     let import_start = Instant::now();
     let mut ingestion = DataIngestion::new(graph);
@@ -197,6 +255,15 @@ pub async fn setup_and_index_with_cancellation(
 
     // ── Schemas ──────────────────────────────────────────────────────────────
 
+    if is_world_manifest(Path::new(data_file)) {
+        return setup_starter(
+            graph,
+            Path::new(schema_dir),
+            Path::new(data_file),
+            &cancellation,
+        )
+        .await;
+    }
     load_schemas_into_graph(graph, Path::new(schema_dir), false, &cancellation).await?;
 
     // ── Data import ─────────────────────────────────────────────────────────
@@ -212,7 +279,7 @@ async fn load_schemas_into_graph(
 ) -> Result<()> {
     cancellation.check_cancelled()?;
     info!(schema_dir = %schema_dir.display(), "Loading schemas");
-    match SchemaIngestion::load_schemas_from_directory(schema_dir, "imported_schemas", "1.0.0") {
+    match SchemaIngestion::load_import_directory(schema_dir) {
         Ok(schema_def) => {
             let count = schema_def.object_types.len();
             let result = graph

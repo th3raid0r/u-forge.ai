@@ -6,35 +6,42 @@ use u_forge_core::{
     SchemaDefinition, SchemaIngestion, schema::ValidationRule,
 };
 
-fn shipped() -> SchemaDefinition {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults/schemas/Sine Nomine");
-    SchemaIngestion::load_schemas_from_directory(path, "imported_schemas", "1").unwrap()
+#[path = "support/quantity.rs"]
+mod quantity;
+
+fn example(kind: &PropertyType) -> Value {
+    match kind {
+        PropertyType::String | PropertyType::Text | PropertyType::Reference(_) => json!("example"),
+        PropertyType::Enum(options) => json!(options[0]),
+        PropertyType::Number => json!(1.0),
+        PropertyType::Boolean => json!(true),
+        PropertyType::Array(_) => json!([]),
+        PropertyType::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(key, field)| (key.clone(), example(&field.property_type)))
+                .collect(),
+        ),
+    }
 }
 
 #[tokio::test]
-async fn every_shipped_type_uses_its_rules_in_preview_preflight_and_persistence() {
+async fn every_default_type_uses_its_rules_in_preview_preflight_and_persistence() {
     let temp = TempDir::new().unwrap();
     let graph = KnowledgeGraph::new(temp.path()).unwrap();
-    let schema = shipped();
+    let dir =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../defaults/example_data/eel-gate/ontology");
+    let schema = SchemaIngestion::load_import_directory(&dir).unwrap();
     let manager = graph.get_schema_manager();
     manager.save_schema(&schema).unwrap();
-    assert_eq!(schema.object_types.len(), 13);
+    assert_eq!(schema.object_types.len(), 8);
     for (label, definition) in &schema.object_types {
         let mut node = ObjectMetadata::new(label.clone(), label.clone());
         for (key, field) in &definition.properties {
             if key == "name" {
                 continue;
             }
-            node.properties[key] = match &field.property_type {
-                PropertyType::String | PropertyType::Text | PropertyType::Reference(_) => {
-                    json!("example")
-                }
-                PropertyType::Enum(options) => json!(options[0]),
-                PropertyType::Number => json!(1),
-                PropertyType::Boolean => json!(true),
-                PropertyType::Array(_) => json!([]),
-                PropertyType::Object(_) => json!({}),
-            };
+            node.properties[key] = example(&field.property_type);
         }
         assert!(graph.validate_object(&node).await.unwrap().valid, "{label}");
         assert!(
@@ -68,7 +75,10 @@ async fn every_shipped_type_uses_its_rules_in_preview_preflight_and_persistence(
 async fn currency_import_keeps_string_quantity_and_accounts_for_dropped_tags() {
     let temp = TempDir::new().unwrap();
     let graph = KnowledgeGraph::new(temp.path()).unwrap();
-    graph.get_schema_manager().save_schema(&shipped()).unwrap();
+    graph
+        .get_schema_manager()
+        .save_schema(&quantity::schema())
+        .unwrap();
     let file = temp.path().join("currency.jsonl");
     std::fs::write(&file, r#"{"entitytype":"node","id":"00000000-0000-0000-0000-000000000001","nodetype":"currency","properties":{"name":"Crowns","quantity":"42","tags":[]}}
 {"entitytype":"node","id":"00000000-0000-0000-0000-000000000002","nodetype":"currency","properties":{"name":"Invalid","quantity":42}}"#).unwrap();

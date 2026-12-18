@@ -1,8 +1,8 @@
 # Legacy relationship compatibility
 
 A string with a `relationship` annotation is still a string. For example,
-[the NPC definition](../defaults/schemas/Sine%20Nomine/npc.schema.json)
-requires `currentLocation`, but neither the text nor the existence of an NPC
+the [test NPC](../crates/u-forge-core/tests/support/location_rows.rs)
+can specify `currentLocation`, but neither the text nor the existence of an NPC
 requires a `located_in` edge. JSONL edge records are separate evidence.
 
 ## What the graph accepts
@@ -32,7 +32,7 @@ The lists are `[A, C]` and `[B, D]`. Sorting or zipping the lists cannot
 recover the author's pairings. Selecting the same definition in both paths
 does not change that.
 
-## Impact on the shipped example
+## Historical impact on the retired example
 
 Early MemoryMesh treated schemas as advisory. A calling model could use
 names, prose and surrounding facts to interpret a record even when it did
@@ -40,24 +40,9 @@ not match the declared schema. The maintainer recalls that this happened
 more often with edges than with nodes. A relationship could be useful in
 MemoryMesh even if today's strict importer cannot store it.
 
-The repeatedly converted [Foundation data](../defaults/example_data/foundation-example.jsonl)
-and the original [Sine Nomine definitions](../defaults/schemas/Sine%20Nomine/)
-both have known quality problems. They are legacy compatibility fixtures,
-**not representative of future u-forge.ai worlds**. A skip records an import
-outcome, not a verdict on the source assertion. To investigate a missing
-relationship, compare the original directed edge and surrounding text with
-the declaration and import diagnostic. The stored graph alone omits that
-evidence. A plausible reading is not proof of the intended target ID.
-
-The counts below describe this import, not acceptable loss. If they change,
-inspect the affected records and explain why. Do not reintroduce a skip to
-keep the baseline unchanged.
-
-[The authoring epic](https://github.com/th3raid0r/u-forge.ai/issues/193)
-separates [data errors from gaps in the definitions](https://github.com/th3raid0r/u-forge.ai/issues/203).
-Its [original example](https://github.com/th3raid0r/u-forge.ai/issues/196)
-will be checked against intended story facts under the revised ontology, not
-against Foundation's counts.
+The [historical audit](sine-nomine-legacy.md) describes the retired Foundation
+dataset. It is no longer included. These counts are not acceptance criteria
+for [Eel Gate](world-handoff.md) or the synthetic compatibility tests.
 
 With only that schema set loaded in a fresh world, strict import stores
 214 of 220 nodes and **211 of 312** edge records. The importer already skips
@@ -92,23 +77,14 @@ are crossed but because their declarations lack that information.
 | `sourced_from` | 22 | 442–463 |
 | `subfaction_of` | 3 | 333–335 |
 
-## Mayor Salvor Hardin: text and edge evidence
+## Text and edge evidence
 
-Foundation line 8 says `currentLocation: "Terminus"`; line 221 separately
-asserts `located_in` → Terminus. The tests import the locations on lines 5–6
-and vary the edge or the available candidates in disposable worlds. In **all**
-cases, after reopening, the string is still `Terminus`, the role is still
-`Mayor of Terminus`, and the description is unchanged.
-
-| Evidence | Legacy result | What ID field review distinguishes |
-| --- | --- | --- |
-| Matching (as shipped) | One explicit edge to Terminus | Two agreeing sources, not consent to convert |
-| Text only (omit line 221) | No edge, even with one Terminus | Text and a possible target, not a selected ID |
-| Conflicting (edge to Seldon Vault) | One edge to the Vault; no conflict diagnostic | Both destinations; neither silently wins |
-| Ambiguous (two location IDs named Terminus) | Edge skipped; sidecar lists both candidates | Unresolved reference, not an absent assertion; show both IDs |
-
-Run `make test-ci` for these offline checks. The tests use copies of the
-example, not a user's campaign, and write diagnostics only in temporary directories.
+The [synthetic fixtures](../crates/u-forge-core/tests/support/location_rows.rs)
+give Mira Reed a location string, Windport. Tests vary the explicit edge
+and available destinations. A missing edge stays missing; a conflicting
+edge to Copper Vault does not rewrite the text. When two Windport IDs
+match a name, the sidecar reports the ambiguity. Run `make test-ci` to
+exercise these cases in temporary worlds.
 
 ## Opt in through a candidate revision
 
@@ -161,5 +137,5 @@ or historical evidence can still mention a former destination. For a current
 fact use the cited `/relationships/<label>/<source ID>/<target ID>` path.
 
 See [offline cases](../crates/u-forge-core/tests/id_fields.rs) and the
-[disposable candidate](../crates/u-forge-core/tests/support/foundation.rs).
+[disposable candidate](../crates/u-forge-core/tests/support/location_world.rs).
 Returning to a previous revision always requires another compatible preview.

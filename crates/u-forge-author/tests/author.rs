@@ -179,14 +179,20 @@ fn discovery_matches_strict_commits_and_rejections_leave_facts_intact() -> Resul
 }
 
 #[test]
-fn shipped_legacy_requires_separate_name_and_supports_bounded_candidates() -> Result<()> {
+fn legacy_requires_separate_name_and_supports_bounded_candidates() -> Result<()> {
     let tmp = tempdir()?;
     let root = tmp.path().join("scratch");
+    let directory = tmp.path().join("loose");
+    std::fs::create_dir(&directory)?;
+    std::fs::write(
+        directory.join("currency.schema.json"),
+        r#"{"name":"add_currency","properties":{"name":{"type":"string","required":true}}}"#,
+    )?;
     let world = Workspace::initialize(
         &root,
         Initialize::Legacy {
-            directory: "../../defaults/schemas/Sine Nomine".into(),
-            ontology: "shipped".into(),
+            directory,
+            ontology: "legacy".into(),
         },
     )?;
     let description = world.describe(Describe {

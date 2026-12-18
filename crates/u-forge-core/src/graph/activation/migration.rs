@@ -317,6 +317,6 @@ impl KnowledgeGraph {
     ) -> Result<()> {
         token.check_cancelled()?;
         chain(&preview.directory, &preview.report.target)?;
-        self.commit_activation(&preview.activation, Some(&preview.proposed), token)
+        self.commit_activation(&preview.activation, Some(&preview.proposed), None, token)
     }
 }

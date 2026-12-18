@@ -1,9 +1,9 @@
 use super::*;
-use foundation::{HARDIN, VAULT};
+use location_world::{VAULT, WARDEN};
 use u_forge_core::{EdgeEdit, EditError, MutationRun, queue::CancellationToken};
 
-#[path = "../../../../tests/support/foundation.rs"]
-mod foundation;
+#[path = "../../../../tests/support/location_world.rs"]
+mod location_world;
 
 #[tokio::test]
 async fn restored_resolution_replays_without_rewriting_or_claiming_search_is_ready() -> Result<()> {
@@ -11,39 +11,39 @@ async fn restored_resolution_replays_without_rewriting_or_claiming_search_is_rea
     let world = root.path().join("world");
     let checkpoint = root.path().join("checkpoint");
     let restored = root.path().join("restored");
-    let graph = foundation::world(&world, Some("Terminus"), Some("Terminus")).await?;
-    let hardin = graph.find_by_name("npc", HARDIN)?[0].id;
+    let graph = location_world::world(&world, Some("Windport"), Some("Windport")).await?;
+    let warden = graph.find_by_name("npc", WARDEN)?[0].id;
     let vault = graph.find_by_name("location", VAULT)?[0].id;
-    let old = graph.get_relationships(hardin)?.remove(0);
+    let old = graph.get_relationships(warden)?.remove(0);
     let token = CancellationToken::new();
     graph.refresh_search(&token)?;
     assert!(!graph.search_pending()?);
     let authored = graph.add_text_chunks(vec![
         (
-            hardin,
+            warden,
             "Private note:\nkeep the key.".into(),
             ChunkType::UserNote,
         ),
         (
-            hardin,
-            "Mayor of Terminus — still.".into(),
+            warden,
+            "Warden of Windport — still.".into(),
             ChunkType::Description,
         ),
     ])?;
     let notes = graph
-        .get_text_chunks(hardin)?
+        .get_text_chunks(warden)?
         .into_iter()
         .filter(|chunk| authored.contains(&chunk.id))
         .collect::<Vec<_>>();
     assert_eq!(notes.len(), 2);
 
     // Explicit user confirmation at the graph boundary, not an inferred tool permission.
-    let binding = graph.begin_mutation_run(Some(hardin), true)?;
+    let binding = graph.begin_mutation_run(Some(warden), true)?;
     let saved_turn = serde_json::to_vec(&binding)?;
     let request =
-        |turn: &MutationRun, target| turn.request(0, "resolve_location", (hardin, target));
-    let edge = Edge::new(hardin, vault, EdgeType::new("located_in"));
-    let mut edit = graph.begin_patch(hardin)?;
+        |turn: &MutationRun, target| turn.request(0, "resolve_location", (warden, target));
+    let edge = Edge::new(warden, vault, EdgeType::new("located_in"));
+    let mut edit = graph.begin_patch(warden)?;
     edit.confirm_field("located_in", Some(vault));
     edit.edges.push(EdgeEdit::Remove((&old).into()));
     edit.edges.push(EdgeEdit::Put(edge.clone()));
@@ -55,7 +55,7 @@ async fn restored_resolution_replays_without_rewriting_or_claiming_search_is_rea
     interrupted.cancel();
     assert!(graph.refresh_search(&interrupted).is_err());
     assert!(graph.search_pending()?);
-    let query = "\"Hardin located_in Seldon Vault\"";
+    let query = "\"Reed located_in Copper Vault\"";
     assert!(graph.search_chunks_fts(query, 10)?.is_empty());
     run(Action::Backup, &world, &checkpoint, || Ok(()))?;
     drop(graph);
@@ -72,7 +72,7 @@ async fn restored_resolution_replays_without_rewriting_or_claiming_search_is_rea
     // Even an in-flight writer carrying the stale patch must see the same outcome.
     let replay = graph.commit_mutation(&retry, &edit, &token)?;
     assert_eq!(replay.operation_id, operation);
-    assert_eq!(replay.node, hardin);
+    assert_eq!(replay.node, warden);
     assert_eq!(replay.edges, vec![(&old).into(), (&edge).into()]);
     assert!(replay.publication.is_none());
     assert!(matches!(
@@ -86,15 +86,15 @@ async fn restored_resolution_replays_without_rewriting_or_claiming_search_is_rea
     assert!(graph.search_pending()?);
     assert!(graph.search_chunks_fts(query, 10)?.is_empty());
     assert_eq!(graph.get_all_edges()?, vec![edge]);
-    let node = graph.get_object(hardin)?.unwrap();
-    assert_eq!(node.properties["role"], "Mayor of Terminus");
+    let node = graph.get_object(warden)?.unwrap();
+    assert_eq!(node.properties["role"], "Warden of Windport");
     assert!(node.properties.get("currentLocation").is_none());
     let archive: Value = serde_json::from_str(
         node.properties["originalLocationEvidence"]
             .as_str()
             .unwrap(),
     )?;
-    assert_eq!(archive, json!({"text":"Terminus", "originalEdges":[old]}));
+    assert_eq!(archive, json!({"text":"Windport", "originalEdges":[old]}));
 
     graph.refresh_search(&token)?;
     assert!(!graph.search_pending()?);
@@ -102,8 +102,8 @@ async fn restored_resolution_replays_without_rewriting_or_claiming_search_is_rea
     let hits = graph.search_chunks_fts(query, 10)?;
     assert_eq!(hits.len(), 2);
     let citation =
-        format!("/relationships/located_in/{hardin}/{vault}: {HARDIN} located_in {VAULT}");
-    for owner in [hardin, vault] {
+        format!("/relationships/located_in/{warden}/{vault}: {WARDEN} located_in {VAULT}");
+    for owner in [warden, vault] {
         let (id, _, text) = hits.iter().find(|hit| hit.1 == owner).unwrap();
         assert_eq!(text.matches(&citation).count(), 1);
         assert!(
@@ -113,7 +113,7 @@ async fn restored_resolution_replays_without_rewriting_or_claiming_search_is_rea
                 .any(|chunk| chunk.id == *id && chunk.content == *text)
         );
     }
-    let chunks = graph.get_text_chunks(hardin)?;
+    let chunks = graph.get_text_chunks(warden)?;
     for note in notes {
         let saved = chunks.iter().find(|chunk| chunk.id == note.id).unwrap();
         assert_eq!(json!(saved), json!(note));
@@ -130,7 +130,7 @@ async fn restored_resolution_replays_without_rewriting_or_claiming_search_is_rea
     assert_eq!(
         relationship,
         json!({
-            "entitytype":"edge", "from":hardin, "to":vault, "edgeType":"located_in"
+            "entitytype":"edge", "from":warden, "to":vault, "edgeType":"located_in"
         })
     );
     Ok(())
