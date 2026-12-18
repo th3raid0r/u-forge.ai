@@ -6,6 +6,7 @@
 mod layout;
 mod snapshot;
 mod spatial;
+pub mod viewpoint;
 mod viewport;
 pub use viewport::{LodLevel, Viewport, ViewportError};
 

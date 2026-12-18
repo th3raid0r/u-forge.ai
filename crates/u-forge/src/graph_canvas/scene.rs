@@ -1,5 +1,7 @@
 //! Owned canvas-local geometry. Painting needs no snapshot borrow.
 use glam::Vec2;
+use u_forge_core::graph::viewpoint::Availability;
+use u_forge_graph_view::viewpoint::Viewpoint;
 use u_forge_graph_view::{GraphSnapshot, LodLevel, Viewport};
 
 use crate::ui::graph_colors::node_type_color;
@@ -12,6 +14,7 @@ pub(super) struct NodeCmd {
     pub(super) color: u32,
     /// Whether this node is the currently selected node.
     pub(super) selected: bool,
+    pub(super) emphasis: Availability,
 }
 
 /// An edge primitive (straight line) in screen space.
@@ -19,6 +22,8 @@ pub(super) struct NodeCmd {
 pub(super) struct LineCmd {
     pub(super) from: Vec2,
     pub(super) to: Vec2,
+    pub(super) item: bool,
+    pub(super) emphasis: Availability,
 }
 
 /// A text primitive (node label, etc.) in screen space.
@@ -53,6 +58,7 @@ pub(super) fn prepare_scene(
     viewport: &Viewport,
     selected_idx: Option<usize>,
     font_scale: f32,
+    lens: Option<&Viewpoint>,
 ) -> PreparedScene {
     let (world_min, world_max) = viewport.world_rect();
     let lod = viewport.lod_level();
@@ -76,13 +82,46 @@ pub(super) fn prepare_scene(
 
     // Edges first (drawn behind nodes)
     if lod != LodLevel::Dot {
-        let visible_edge_indices = snapshot.edges_in_viewport(&visible_set);
-        out.edges.reserve(visible_edge_indices.len());
-        for idx in visible_edge_indices {
-            let edge = &snapshot.edges[idx];
-            let from = viewport.world_to_screen(snapshot.nodes[edge.source_idx].position);
-            let to = viewport.world_to_screen(snapshot.nodes[edge.target_idx].position);
-            out.edges.push(LineCmd { from, to });
+        let mut line = |source: usize, target: usize, emphasis, item| {
+            let from = viewport.world_to_screen(snapshot.nodes[source].position);
+            let to = viewport.world_to_screen(snapshot.nodes[target].position);
+            out.edges.push(LineCmd {
+                from,
+                to,
+                emphasis,
+                item,
+            });
+        };
+        if let Some(view) = lens {
+            // Draw the strongest coincident stroke last. Inspection retains
+            // every sibling; speech never promotes the underlying private row.
+            for (key, link) in &view.links {
+                if let (Some(&from), Some(&to)) = (
+                    snapshot.id_to_idx.get(&key.from),
+                    snapshot.id_to_idx.get(&key.to),
+                ) && (visible_set[from] || visible_set[to])
+                {
+                    line(from, to, link.cue.row.availability, key.is_anchored());
+                }
+            }
+            out.edges.sort_unstable_by_key(|e| e.emphasis);
+        } else {
+            for idx in snapshot.edges_in_viewport(&visible_set) {
+                let edge = &snapshot.edges[idx];
+                line(
+                    edge.source_idx,
+                    edge.target_idx,
+                    Availability::Background,
+                    false,
+                );
+            }
+            for key in &snapshot.item_links {
+                let from = snapshot.id_to_idx[&key.from];
+                let to = snapshot.id_to_idx[&key.to];
+                if visible_set[from] || visible_set[to] {
+                    line(from, to, Availability::Background, true);
+                }
+            }
         }
     }
 
@@ -97,7 +136,14 @@ pub(super) fn prepare_scene(
         let node = &snapshot.nodes[idx];
         let screen_pos = viewport.world_to_screen(node.position);
         let is_selected = selected_idx == Some(idx);
-        let base_color = node_type_color(&node.object_type);
+        let emphasis = lens
+            .and_then(|view| view.nodes.get(&node.id))
+            .map_or(Availability::Background, |n| n.cue.strongest.availability);
+        let base_color = if emphasis == Availability::Unavailable {
+            0x9395a4
+        } else {
+            node_type_color(&node.object_type)
+        };
         let color = if is_selected {
             brighten(base_color, 1.45)
         } else {
@@ -109,6 +155,7 @@ pub(super) fn prepare_scene(
             radius: screen_radius,
             color,
             selected: is_selected,
+            emphasis,
         });
 
         // Node label — rendered inside the squircle when the node is large enough on screen.
@@ -176,7 +223,7 @@ mod tests {
         }
         let snapshot = build_snapshot(&graph).unwrap();
         let viewport = Viewport::new(Vec2::ZERO, Vec2::splat(200.0), 2.0).unwrap();
-        let scene = prepare_scene(&snapshot, &viewport, None, 1.0);
+        let scene = prepare_scene(&snapshot, &viewport, None, 1.0, None);
         // The circle crosses the right clip boundary. Both endpoints of
         // the second edge are outside, even though it crosses the viewport.
         assert_eq!(scene.nodes.len(), 1);
@@ -198,13 +245,13 @@ mod tests {
             NODE_RADIUS * 1.5,
         );
         assert_eq!(hit, Some(snapshot.id_to_idx[&near]));
-        let selected = prepare_scene(&snapshot, &viewport, hit, 1.0);
+        let selected = prepare_scene(&snapshot, &viewport, hit, 1.0, None);
         assert!(selected.nodes[0].selected);
         assert_ne!(selected.nodes[0].color, node.color);
 
         let zoomed_out = |zoom| {
             let vp = Viewport::new(Vec2::ZERO, Vec2::splat(200.0), zoom).unwrap();
-            prepare_scene(&snapshot, &vp, None, 1.0)
+            prepare_scene(&snapshot, &vp, None, 1.0, None)
         };
         let normal = zoomed_out(1.0);
         assert_eq!(normal.edges.len(), 2);
