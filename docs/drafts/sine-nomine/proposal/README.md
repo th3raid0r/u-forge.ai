@@ -25,9 +25,9 @@ closed polygons. The loose `schemas/` directory has no icons.
 
 In the desktop, point **Create your world** or **File → Import Schema** at
 [`package/`](package/) rather than `schemas/` for icons in the World
-groups, graph and legend. This imports a snapshot of the rules and artwork,
-not package ancestry. With loose files the World groups still show type
-colors.
+groups, graph and legend. World shows the filled silhouettes above in
+each type's color, without a tile. This imports a snapshot of the rules
+and artwork, not package ancestry. Loose files still show type colors.
 
 For a [scratch world](../../../scratch-authoring.md#using-a-selected-ruleset)
 use a **new** destination. Don't mix this candidate with earlier playtest

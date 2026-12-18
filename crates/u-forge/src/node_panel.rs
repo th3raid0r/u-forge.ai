@@ -20,7 +20,7 @@ use u_forge_graph_view::GraphSnapshot;
 use crate::actions::{ContextActionId, ContextActionState, ContextScope};
 use crate::selection_model::SelectionModel;
 use crate::ui::graph_colors::node_type_color;
-use crate::ui::graph_icon::paint_swatch;
+use crate::ui::graph_icon::paint_world_icon;
 use crate::ui::popup::{Popup, context_items};
 
 use crate::ui::theme::UiTheme;
@@ -381,10 +381,10 @@ impl Render for NodePanel {
                         let add_tooltip = format!("Add {type_name}");
                         let color = node_type_color(&type_name);
                         let icon = panel.snapshot.read().legend_icons.get(&type_name).cloned();
-                        let swatch = gpui::canvas(
+                        let symbol = gpui::canvas(
                             |_, _, _| (),
                             move |bounds, _, window, _| {
-                                paint_swatch(window, bounds, color, icon.as_deref());
+                                paint_world_icon(window, bounds, color, icon.as_deref());
                             },
                         )
                         .size(theme.typography.icon_medium.min(px(18.)))
@@ -408,7 +408,7 @@ impl Render for NodePanel {
                                         IconName::ChevronDown
                                     })
                                     .accessibility_label(format!("{type_name} ({count})"))
-                                    .child(swatch)
+                                    .child(symbol)
                                     .child(
                                         div()
                                             .min_w_0()

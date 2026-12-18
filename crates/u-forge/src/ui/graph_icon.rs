@@ -2,6 +2,25 @@
 use gpui::{Bounds, PathBuilder, Pixels, Point, Window, fill, point, px, rgb};
 use u_forge_graph_view::NodeIcon;
 
+pub(crate) fn paint_world_icon(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    color: u32,
+    icon: Option<&NodeIcon>,
+) {
+    if let Some(icon) = icon {
+        paint_polygon(
+            window,
+            bounds.center(),
+            f32::from(bounds.size.width),
+            icon,
+            color,
+        );
+    } else {
+        paint_swatch(window, bounds, color, None);
+    }
+}
+
 pub(crate) fn paint_swatch(
     window: &mut Window,
     bounds: Bounds<Pixels>,
@@ -20,6 +39,16 @@ pub(crate) fn paint_swatch(
 }
 
 pub(crate) fn paint_icon(window: &mut Window, center: Point<Pixels>, side: f32, icon: &NodeIcon) {
+    paint_polygon(window, center, side, icon, 0x100e20);
+}
+
+fn paint_polygon(
+    window: &mut Window,
+    center: Point<Pixels>,
+    side: f32,
+    icon: &NodeIcon,
+    color: u32,
+) {
     let mut path = if icon.filled {
         PathBuilder::fill()
     } else {
@@ -36,6 +65,6 @@ pub(crate) fn paint_icon(window: &mut Window, center: Point<Pixels>, side: f32, 
     }
     path.close();
     if let Ok(path) = path.build() {
-        window.paint_path(path, rgb(0x100e20));
+        window.paint_path(path, rgb(color));
     }
 }

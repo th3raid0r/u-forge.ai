@@ -105,17 +105,20 @@ pub(super) fn viewpoint(command: Command, artifacts: &Path) -> Result<()> {
 
 // Pinned is the fixed 2×, 1200×800 viewport. Look for the interior of
 // the bust, not just its outline. Allow a few pixels of layout variation.
-fn check_bust(image: &image::RgbaImage, x: u32, y: u32, label: &str) -> Result<()> {
-    let ink = |x, y| image.get_pixel(x, y).0[1] < 50;
+fn check_bust(image: &image::RgbaImage, x: u32, y: u32, label: &str, sidebar: bool) -> Result<()> {
+    let dark = |x, y| image.get_pixel(x, y).0[1] < 50;
     let mint = |x, y| {
         let [r, g, b, _] = image.get_pixel(x, y).0;
         r < 170 && g > 210 && b > 210
     };
+    // The sidebar has a mint silhouette on the panel itself; the canvas
+    // and legend have dark silhouettes on mint swatches.
+    let ink = |x, y| if sidebar { mint(x, y) } else { dark(x, y) };
+    let background = |x, y| if sidebar { dark(x, y) } else { mint(x, y) };
     let found = (x - 6..=x + 6).any(|x| {
         (y - 6..=y + 6).any(|y| {
-            // A solid head and shoulders between two patches of node color.
-            mint(x - 10, y - 5)
-                && mint(x + 10, y - 5)
+            background(x - 10, y - 5)
+                && background(x + 10, y - 5)
                 && (y - 7..=y + 8).all(|row| ink(x, row))
                 && (x - 8..=x + 8).all(|col| ink(col, y + 8))
         })
@@ -268,9 +271,9 @@ fn execute<const N: usize>(
                     "blank frame: {file}"
                 );
                 if file == "pinned.png" {
-                    check_bust(&image, 72, 174, "the World group")?;
-                    check_bust(&image, 1486, 837, "Mara's node")?;
-                    check_bust(&image, 2096, 1433, "the legend")?;
+                    check_bust(&image, 74, 174, "the World group", true)?;
+                    check_bust(&image, 1486, 837, "Mara's node", false)?;
+                    check_bust(&image, 2096, 1433, "the legend", false)?;
                 }
                 println!("{file}: {}×{}", image.width(), image.height());
             }
