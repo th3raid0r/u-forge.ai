@@ -214,8 +214,45 @@ impl Form {
         }
     }
 
+    // Reordering or editing a sibling is not a change to the chosen fact.
+    fn same_endpoint(
+        &self,
+        tab: &EditorTab,
+        before: &ObjectMetadata,
+        after: &ObjectMetadata,
+    ) -> bool {
+        if before.object_type != after.object_type
+            || before.schema_name != after.schema_name
+            || before.name != after.name
+        {
+            return false;
+        }
+        let Some(anchor) = &self.remote else {
+            return true;
+        };
+        let Some(def) = tab
+            .baseline
+            .ontology()
+            .object(&before.object_type, before.schema_name.as_deref())
+            .and_then(|s| s.definition.anchors.get(&anchor.collection))
+        else {
+            return false;
+        };
+        let find = |properties: &serde_json::Value| {
+            properties
+                .get(&anchor.collection)
+                .and_then(serde_json::Value::as_array)
+                .and_then(|rows| rows.iter().find(|row| row[&def.key] == anchor.key))
+                .cloned()
+        };
+        find(&before.properties) == find(&after.properties)
+    }
+
     fn candidate(&self, tab: &EditorTab, cx: &gpui::App) -> Result<Edge, String> {
         let peer = self.peer.as_ref().ok_or("Choose the opposite owner")?;
+        if peer.object_type != self.route.peer_type {
+            return Err("This owner changed type. Choose a compatible owner.".into());
+        }
         let (from, to, source, target) = if self.route.incoming {
             (peer.id, tab.node_id, &self.remote, &self.local)
         } else {
@@ -434,6 +471,11 @@ impl NodeEditorPanel {
         let incident = self.incident(index);
         if old.as_ref() != Some(&key)
             && (incident.contains_key(&key)
+                || (old.is_some()
+                    && tab
+                        .baseline
+                        .original()
+                        .is_some_and(|s| s.edges().contains_key(&key)))
                 || self.tabs.iter().enumerate().any(|(i, t)| {
                     i != index
                         && (t.baseline.edges.iter().any(|op| operation_key(op) == key)
@@ -461,7 +503,10 @@ impl NodeEditorPanel {
             && peer.id != tab.node_id
         {
             let current = self.graph.get_object(peer.id).map_err(|e| e.to_string())?;
-            if current.as_ref() != Some(peer) {
+            if !current
+                .as_ref()
+                .is_some_and(|saved| form.same_endpoint(tab, peer, saved))
+            {
                 return Err(
                     "The other owner changed. Select it again to review its saved facts.".into(),
                 );

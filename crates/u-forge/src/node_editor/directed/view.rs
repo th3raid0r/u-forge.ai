@@ -120,7 +120,12 @@ impl EditorTab {
         Some(self.opener(
             route,
             Some(edge.clone()),
-            format!("Open {item:?} · {}", items::occasion(&key, snapshot)),
+            format!(
+                "Open {} [{}] · {}",
+                item.collection,
+                item.key,
+                items::occasion(&key, snapshot)
+            ),
             "Open relationship",
             cx,
         ))
@@ -275,6 +280,33 @@ impl NodeEditorPanel {
             actions = actions.child(action("Unlink", Finish::Unlink));
         }
         body = body.child(actions);
+        for alternative in tab.routes().into_iter().filter(|other| {
+            other.label == route.label && other.incoming == route.incoming && other != route
+        }) {
+            let caption = alternative.caption(tab);
+            body = body.child(line(&caption)).child(
+                Button::new(format!("route-{alternative:?}"))
+                    .xsmall()
+                    .label("Switch endpoint")
+                    .accessibility_label(format!("Switch to {caption}"))
+                    .on_click(cx.listener(move |panel, _, _, cx| {
+                        let form = panel.tabs[index].relationship.as_mut().unwrap();
+                        if form.route.local != alternative.local {
+                            form.local = None;
+                        }
+                        if form.route.peer_type != alternative.peer_type {
+                            form.peer = None;
+                        }
+                        form.remote = None;
+                        form.route = alternative.clone();
+                        form.review = None;
+                        form.error = None;
+                        form.search
+                            .update(cx, |input, cx| input.set_content("", cx));
+                        cx.notify();
+                    })),
+            );
+        }
         let query = form.search.read(cx).value(cx).to_lowercase();
         let mut owners = snapshot
             .nodes
@@ -309,7 +341,12 @@ impl NodeEditorPanel {
         if owners.is_empty() {
             list = list.child(line("No compatible owner matches this search."));
         }
-        for (id, name) in owners {
+        if owners.len() > 40 {
+            list = list.child(line(
+                "Showing 40 owners. Search by name or ID to narrow the list.",
+            ));
+        }
+        for (id, name) in owners.into_iter().take(40) {
             let label = format!("{name} [{id}]");
             list = list.child(
                 div().flex_none().child(line(&label)).child(

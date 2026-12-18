@@ -312,3 +312,149 @@ fn single_target_self_link_keyboard_conflict_retains_input(cx: &mut TestAppConte
     });
     assert_eq!(g.get_relationships(a).unwrap(), vec![peer]);
 }
+
+#[gpui::test]
+fn two_pickers_use_saved_peer_facts_and_enum_and_follow_keys_through_remote_reorder(
+    cx: &mut TestAppContext,
+) {
+    use u_forge_core::schema::package::Candidate;
+    let temp = TempDir::new().unwrap();
+    let g = Arc::new(KnowledgeGraph::new(temp.path()).unwrap());
+    let mut candidate = Candidate::initial("sine-nomine");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/drafts/sine-nomine/proposal/schemas");
+    for path in SchemaIngestion::list_schema_files(path).unwrap() {
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        candidate
+            .definitions
+            .insert(v["name"].as_str().unwrap().into(), v);
+    }
+    let actor = candidate.definitions.get_mut("actor").unwrap();
+    actor["properties"]["rumors"]["visibility"] = json!("public");
+    actor["properties"]["unclassified"] = json!({"type":"string"});
+    actor["edgeRules"]["compares"] = json!({
+        "endpoints":[{"sourceCollection":"rumors","targetType":"actor","targetCollection":"objectives"}],
+        "properties":{"direction":{"type":"enum","required":true,"validation":{"allowed_values":["for","against"]}}}
+    });
+    g.get_schema_manager()
+        .save_schema(candidate.validate(None).unwrap().definition())
+        .unwrap();
+    let source = add(
+        &g,
+        "actor",
+        "Witness",
+        json!({"rumors":[{"id":"same","claim":"Saved report"},{"id":"other","claim":"Another"}]}),
+    );
+    let target = add(
+        &g,
+        "actor",
+        "Reader",
+        json!({"objectives":[{"id":"same","aim":"Locate records"}]}),
+    );
+    let empty = add(
+        &g,
+        "actor",
+        "Empty",
+        json!({"rumors":[{"id":"same","claim":"Old","retired":true}]}),
+    );
+    let (panel, cx) = open_panel(g.clone(), source, cx);
+    cx.simulate_resize(size(px(540.), px(3600.)));
+    cx.run_until_parked();
+    panel.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert!(contains(cx, "unclassified · Unmarked"));
+    assert!(contains(cx, "Saved report · Public"));
+    click_control(cx, "Inspect rumors same");
+    click_control(cx, "Correct rumors same");
+    type_field(cx, "item-rumors-same-claim", "Unsaved report");
+    panel.update(cx, |p, cx| {
+        assert!(p.tabs[0].dirty);
+        p.open_or_focus_tab(target, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click_control(cx, "Relationships");
+    click_control(
+        cx,
+        "Incoming compares · actor · here: objectives · there: rumors",
+    );
+    type_field(cx, "relationship-search", &empty.to_string());
+    choose(cx, "Empty", empty);
+    assert!(contains(cx, "No active rumors item"));
+    click_control(cx, "Stage");
+    assert!(g.get_relationships(target).unwrap().is_empty());
+    type_field(cx, "relationship-search", &source.to_string());
+    choose(cx, "Witness", source);
+    click_control(cx, "From rumors same");
+    click_control(cx, "To objectives same");
+    assert!(contains(cx, "Saved report"));
+    assert!(!contains(cx, "Unsaved report"));
+    click_control(cx, "for");
+    let mut saved = g.get_object(source).unwrap().unwrap();
+    saved.properties["rumors"].as_array_mut().unwrap().reverse();
+    g.update_object(saved).unwrap();
+    click_control(cx, "Stage");
+    save(&panel, cx);
+    panel.read_with(cx, |p, _| {
+        assert!(p.tabs[0].dirty);
+        assert_eq!(
+            p.tabs[0].edited_values["rumors"][0]["claim"],
+            "Unsaved report"
+        );
+    });
+    let edge = g.get_relationships(source).unwrap().remove(0);
+    assert_eq!(edge.metadata["direction"], "for");
+    assert_eq!(
+        edge.from_anchor.as_deref(),
+        Some(&EdgeAnchor::new("rumors", "same"))
+    );
+    assert_eq!(
+        edge.to_anchor.as_deref(),
+        Some(&EdgeAnchor::new("objectives", "same"))
+    );
+    assert_eq!(
+        g.get_object(source).unwrap().unwrap().properties["rumors"][1]["claim"],
+        "Saved report"
+    );
+}
+
+#[gpui::test]
+fn inactive_unsupported_and_untouched_exact_rows_survive_unrelated_save(cx: &mut TestAppContext) {
+    let (_temp, g) = proposal();
+    let a = add(
+        &g,
+        "actor",
+        "A",
+        json!({"secrets":[{"id":"key","fact":"A note"}]}),
+    );
+    let b = add(&g, "actor", "B", json!({}));
+    put(
+        &g,
+        Edge::new(a, b, EdgeType::new("shared_with"))
+            .with_from_anchor(EdgeAnchor::new("secrets", "key"))
+            .with_metadata("message".into(), "A story".into()),
+    );
+    put(
+        &g,
+        Edge::new(a, b, EdgeType::new("stance_toward"))
+            .with_metadata("stance".into(), "Friendly".into()),
+    );
+    let before = g.get_relationships(a).unwrap();
+    let (panel, cx) = open_panel(g.clone(), a, cx);
+    relationships(cx);
+    panel.update(cx, |p, cx| {
+        // The shared graph view may temporarily omit the peer.
+        p.snapshot.write().id_to_idx.remove(&b);
+        p.tabs[0]
+            .edited_values
+            .insert("role".into(), json!("miller"));
+        p.tabs[0].recompute_dirty();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(contains(cx, "retained"));
+    save(&panel, cx);
+    let after = g.get_relationships(a).unwrap();
+    assert_eq!(after.len(), 2);
+    assert!(before.iter().all(|e| after.contains(e)));
+}
