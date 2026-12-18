@@ -1,0 +1,281 @@
+use anyhow::Result;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::Path,
+    sync::{Arc, Barrier},
+};
+use tempfile::TempDir;
+use u_forge_core::{
+    Edge, EdgeAnchor, EdgeEdit, EdgeKey, EdgeType, GraphMutation, KnowledgeGraph, ObjectId,
+    ObjectMetadata, SchemaDefinition, SchemaIngestion, queue::CancellationToken,
+    schema::package::Candidate,
+};
+
+fn proposal() -> &'static Path {
+    Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/drafts/sine-nomine/proposal/schemas"
+    ))
+}
+
+fn candidate() -> Result<Candidate> {
+    let mut c = Candidate::initial("sine-nomine");
+    for path in SchemaIngestion::list_schema_files(proposal())? {
+        let v: Value = serde_json::from_slice(&fs::read(path)?)?;
+        c.definitions.insert(v["name"].as_str().unwrap().into(), v);
+    }
+    Ok(c)
+}
+
+fn schema() -> Result<SchemaDefinition> {
+    SchemaIngestion::load_schemas_from_directory(proposal(), "imported_schemas", "1")
+}
+
+fn world() -> Result<(TempDir, KnowledgeGraph)> {
+    let dir = TempDir::new()?;
+    let g = KnowledgeGraph::new(dir.path())?;
+    let preview = g.preview_imported_schemas(schema()?)?;
+    g.activate_schemas(&preview, &CancellationToken::new())?;
+    Ok((dir, g))
+}
+
+fn add(g: &KnowledgeGraph, kind: &str, name: &str) -> Result<ObjectId> {
+    g.add_object(ObjectMetadata::new(kind.into(), name.into()))
+}
+
+fn edge(from: ObjectId, label: &str, to: ObjectId) -> Edge {
+    Edge::new(from, to, EdgeType::new(label))
+}
+
+fn put(g: &KnowledgeGraph, e: Edge) -> Result<()> {
+    g.apply_mutation(GraphMutation::UpsertEdge(e))?;
+    Ok(())
+}
+
+#[test]
+fn fresh_source_matches_loose_and_defines_identity() -> Result<()> {
+    let loose = schema()?;
+    let c = candidate()?;
+    let release = c.clone().validate(None)?;
+    let roundtrip: Candidate = serde_json::from_slice(&serde_json::to_vec(release.source())?)?;
+    assert_eq!(release.identity(), roundtrip.validate(None)?.identity());
+    assert_eq!(loose.object_types.len(), 8);
+    assert_eq!(loose.edge_types.len(), 25);
+    assert_eq!(release.definition().edge_types, loose.edge_types);
+    assert_eq!(release.definition().object_types, loose.object_types);
+    for (path, value) in [
+        ("/edgeRules/member_of/inverseLabel", "other"),
+        ("/properties/role/visibility", "private"),
+    ] {
+        let mut edited = c.clone();
+        *edited
+            .definitions
+            .get_mut("actor")
+            .unwrap()
+            .pointer_mut(path)
+            .unwrap() = json!(value);
+        assert_ne!(release.identity(), edited.validate(None)?.identity());
+    }
+    let (_dir, g) = world()?;
+    let view = g.ontology();
+    let within = view.edge("within").unwrap();
+    assert!(
+        within.allows_endpoints("event", "event")
+            && within.allows_endpoints("temporal", "temporal")
+    );
+    assert!(!within.allows_endpoints("event", "temporal"));
+    let (event, span) = (add(&g, "event", "Siege")?, add(&g, "temporal", "Winter")?);
+    assert!(put(&g, edge(event, "within", span)).is_err());
+    assert!(
+        !view
+            .edge("scene_result")
+            .unwrap()
+            .allows_endpoints("event", "place")
+    );
+    Ok(())
+}
+
+#[test]
+fn conflicting_mixed_or_dangling_rules_fail_load() -> Result<()> {
+    let c = candidate()?;
+    for (key, value) in [
+        ("edgeRules.located_at.description", json!("conflict")),
+        ("edgeRules.member_of.endpoints", json!([])),
+        (
+            "edgeRules.member_of.endpoints",
+            json!([{"targetType":"actor","targetCollection":"missing"}]),
+        ),
+        ("edgeRules.member_of.properties.role.type", json!("object")),
+        ("edgeRules.member_of.properties.role.type", json!("number")),
+        (
+            "properties.role.relationship",
+            json!({"edgeType":"member_of","targetType":"faction"}),
+        ),
+        (
+            "properties.role.relationship",
+            json!({"edgeType":"member_of","targetType":"faction","idField":{"cardinality":"one","inverseLabel":"owner"}}),
+        ),
+        (
+            "anchoredEdges",
+            json!([{"edgeType":"member_of","sourceCollection":"secrets","targetType":"faction"}]),
+        ),
+        ("properties.name.visibility", json!("secret")),
+        ("properties.secrets.visibility", json!("public")),
+        ("edgeRules.shared_with.visibility", json!("public")),
+        ("edgeRules.shared_with.disclosure.when", json!("unknown")),
+        (
+            "edgeRules.shared_with.properties.message.required",
+            json!(false),
+        ),
+        (
+            "edgeRules.shared_with.endpoints",
+            json!([{"targetType":"actor","sourceCollection":"secrets","targetCollection":"secrets"}]),
+        ),
+    ] {
+        let mut edited = c.clone();
+        let mut field = edited.definitions.get_mut("actor").unwrap();
+        for segment in key.split('.') {
+            field = &mut field[segment];
+        }
+        *field = value;
+        assert!(edited.validate(None).is_err(), "{key}");
+    }
+    Ok(())
+}
+
+#[test]
+fn validate_empty_unknown_enum_and_retained_payloads() -> Result<()> {
+    let (_dir, g) = world()?;
+    let a = add(&g, "event", "Siege")?;
+    let b = add(&g, "temporal", "Winter")?;
+    let plain = edge(a, "marks_boundary", b);
+    for bad in [
+        plain.clone(),
+        plain
+            .clone()
+            .with_metadata("boundary".into(), "maybe".into()),
+        plain
+            .clone()
+            .with_metadata("boundary".into(), "begins".into())
+            .with_metadata("extra".into(), "x".into()),
+    ] {
+        assert!(put(&g, bad).unwrap_err().to_string().contains("metadata."));
+    }
+    let mut edit = g.begin_patch(a)?;
+    edit.node.name = "Changed".into();
+    edit.edges.push(EdgeEdit::Put(edge(a, "during", b)));
+    edit.edges.push(EdgeEdit::Put(plain.clone()));
+    assert!(g.commit_edit(&edit, &CancellationToken::new()).is_err());
+    assert_eq!(g.get_object(a)?.unwrap().name, "Siege");
+    assert!(g.get_all_edges()?.is_empty());
+    let valid = plain.with_metadata("boundary".into(), "begins".into());
+    put(&g, valid.clone())?;
+    let mut c = candidate()?;
+    c.definitions.get_mut("event").unwrap()["edgeRules"]["marks_boundary"]["properties"]["boundary"]
+        ["validation"]["allowed_values"] = json!(["ends"]);
+    let release = c.validate(None)?;
+    let preview = g.preview_imported_schemas(release.definition().clone())?;
+    assert!(!preview.conflicts().is_empty());
+    assert!(
+        g.activate_schemas(&preview, &CancellationToken::new())
+            .is_err()
+    );
+    assert!(
+        g.get_schema_manager()
+            .save_schema(release.definition())
+            .is_err()
+    );
+    assert_eq!(g.get_all_edges()?, [valid]);
+    Ok(())
+}
+
+#[test]
+fn single_target_reserved_even_when_edited_from_recipient() -> Result<()> {
+    let (dir, g) = world()?;
+    let source = add(&g, "asset", "Seal")?;
+    let a = add(&g, "actor", "A")?;
+    let b = add(&g, "actor", "B")?;
+    let barrier = Arc::new(Barrier::new(2));
+    let writers = [a, b].map(|id| {
+        let graph = KnowledgeGraph::new(dir.path()).unwrap();
+        let barrier = barrier.clone();
+        std::thread::spawn(move || {
+            let mut edit = graph.begin_patch(id).unwrap();
+            edit.edges
+                .push(EdgeEdit::Put(edge(source, "carried_by", id)));
+            barrier.wait();
+            graph.commit_edit(&edit, &CancellationToken::new()).is_ok()
+        })
+    });
+    assert_eq!(
+        writers
+            .into_iter()
+            .map(|w| w.join().unwrap())
+            .filter(|ok| *ok)
+            .count(),
+        1
+    );
+    assert_eq!(g.get_all_edges()?.len(), 1);
+    Ok(())
+}
+
+fn mara(g: &KnowledgeGraph) -> Result<ObjectId> {
+    let mut n = ObjectMetadata::new("actor".into(), "Mara".into());
+    n.properties = json!({"role":"miller","secrets":[
+        {"id":"entrance","fact":"latch to west bank"},
+        {"id":"password","fact":"Nine crows."}
+    ]});
+    g.add_object(n)
+}
+
+fn disclosure(a: ObjectId, b: ObjectId, key: &str) -> Edge {
+    edge(a, "shared_with", b)
+        .with_from_anchor(EdgeAnchor::new("secrets", key))
+        .with_metadata("message".into(), "Look beneath the mill".into())
+        .with_metadata("when".into(), "During the siege".into())
+}
+
+#[test]
+fn parallel_payloads_reopen_and_preserve_revision_and_retirement() -> Result<()> {
+    let (dir, g) = world()?;
+    let a = mara(&g)?;
+    let b = add(&g, "actor", "Ivo")?;
+    let group = add(&g, "faction", "Guild")?;
+    let membership = edge(a, "member_of", group).with_metadata("role".into(), "master".into());
+    let first = disclosure(a, b, "entrance");
+    let second = disclosure(a, b, "password");
+    let mut edit = g.begin_patch(a)?;
+    edit.edges
+        .extend([first.clone(), second.clone(), membership.clone()].map(EdgeEdit::Put));
+    let token = CancellationToken::new();
+    g.commit_edit(&edit, &token)?;
+    drop(g);
+    let g = KnowledgeGraph::new(dir.path())?;
+    for e in [&first, &second, &membership] {
+        for id in [e.from, e.to] {
+            assert!(g.get_relationships(id)?.contains(e));
+        }
+    }
+    let mut stale = g.begin_patch(b)?;
+    stale.edges.push(EdgeEdit::Remove(EdgeKey::from(&first)));
+    let changed = first
+        .clone()
+        .with_metadata("message".into(), "Correction".into());
+    put(&g, changed.clone())?;
+    assert!(g.commit_edit(&stale, &token).is_err());
+    let mut retire = g.begin_patch(a)?;
+    retire.node.properties["secrets"][0]["retired"] = json!(true);
+    g.commit_edit(&retire, &token)?;
+    assert!(put(&g, first.clone()).is_err());
+    let mut unlink = g.begin_patch(b)?;
+    assert_eq!(
+        unlink.original().unwrap().edges()[&EdgeKey::from(&first)],
+        changed
+    );
+    unlink.edges.push(EdgeEdit::Remove(EdgeKey::from(&first)));
+    g.commit_edit(&unlink, &token)?;
+    assert_eq!(g.get_relationships(b)?, [second]);
+    assert!(put(&g, first).is_err());
+    Ok(())
+}

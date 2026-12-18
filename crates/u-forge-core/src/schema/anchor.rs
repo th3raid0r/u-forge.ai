@@ -191,15 +191,26 @@ impl EffectiveOntology {
                 && edge.to == target.id
                 && from.schema.name == selected.schema.name
                 && to.schema.name == selected.schema.name
-                && from.definition.anchored_edges.iter().any(|rule| {
-                    rule.edge_type == edge.edge_type.as_str()
-                        && rule.target_type == target.object_type
-                        && rule.source_collection.as_deref()
-                            == edge.from_anchor.as_ref().map(|a| a.collection.as_str())
-                        && rule.target_collection.as_deref()
-                            == edge.to_anchor.as_ref().map(|a| a.collection.as_str())
-                }),
-            "Undeclared anchored endpoint pair for {}",
+                && (selected
+                    .definition
+                    .rule
+                    .as_ref()
+                    .is_some_and(|rule| rule.allows(
+                        &source.object_type,
+                        edge.from_anchor.as_ref().map(|a| a.collection.as_str()),
+                        &target.object_type,
+                        edge.to_anchor.as_ref().map(|a| a.collection.as_str())
+                    ))
+                    || from.definition.anchored_edges.iter().any(|rule| {
+                        rule.edge_type == edge.edge_type.as_str()
+                            && rule.target_type == target.object_type
+                            && rule.source_collection.as_deref()
+                                == edge.from_anchor.as_ref().map(|a| a.collection.as_str())
+                            && rule.target_collection.as_deref()
+                                == edge.to_anchor.as_ref().map(|a| a.collection.as_str())
+                    })),
+            "Undeclared {}endpoint pair for {}",
+            if edge.is_anchored() { "anchored " } else { "" },
             edge.edge_type
         );
         for (node, schema, anchor) in [

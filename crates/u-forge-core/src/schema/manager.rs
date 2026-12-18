@@ -166,7 +166,7 @@ impl SchemaManager {
         target_object: &ObjectMetadata,
     ) -> Result<ValidationResult> {
         let ontology = self.validation_ontology().await?;
-        self.validate_edge_type(&ontology, edge, source_object, target_object, false)
+        Self::validate_edge_type(&ontology, edge, source_object, target_object, false)
     }
 
     /// Validate an edge against a specific schema
@@ -186,13 +186,12 @@ impl SchemaManager {
             || (edge.is_anchored() && preview.definitions().count() > 1)
         {
             let detached = EffectiveOntology::try_from(schema.clone())?;
-            return self.validate_edge_type(&detached, edge, source_object, target_object, false);
+            return Self::validate_edge_type(&detached, edge, source_object, target_object, false);
         }
-        self.validate_edge_type(&preview, edge, source_object, target_object, false)
+        Self::validate_edge_type(&preview, edge, source_object, target_object, false)
     }
 
     fn validate_edge_type(
-        &self,
         ontology: &EffectiveOntology,
         edge: &Edge,
         source_object: &ObjectMetadata,
@@ -221,7 +220,7 @@ impl SchemaManager {
         };
 
         let edge_schema = selected.definition;
-        let endpoint_errors = if edge.is_anchored() {
+        let endpoint_errors = if edge.is_anchored() || edge_schema.rule.is_some() {
             ontology
                 .check_anchor_endpoints(edge, source_object, target_object, retained)
                 .err()
@@ -243,13 +242,34 @@ impl SchemaManager {
         let metadata = serde_json::to_value(&edge.metadata)?;
         let mut previous = None;
         for issue in diagnostics(selected.validator, &edge_schema.properties, &[], &metadata) {
-            if matches!(issue, PropertyIssue::UnknownProperty { .. })
+            if (edge_schema.rule.is_none()
+                && matches!(issue, PropertyIssue::UnknownProperty { .. }))
                 || previous.as_deref() == Some(issue.key())
             {
                 continue;
             }
             previous = Some(issue.key().to_owned());
-            result.add_error(validation_error_from_issue(&issue));
+            let mut error = validation_error_from_issue(&issue);
+            if edge_schema.rule.is_some() {
+                error.property = format!("metadata.{}", error.property);
+                error.message = format!("{}: {}", error.property, error.message);
+            }
+            result.add_error(error);
+        }
+        if let Some(d) = edge_schema
+            .rule
+            .as_ref()
+            .and_then(|r| r.disclosure.as_ref())
+            && edge
+                .metadata
+                .get(&d.message)
+                .is_some_and(|s| s.trim().is_empty())
+        {
+            result.add_error(ValidationError {
+                property: format!("metadata.{}", d.message),
+                message: format!("metadata.{}: disclosure message cannot be blank", d.message),
+                error_type: ValidationErrorType::InvalidValue,
+            });
         }
 
         Ok(result)
@@ -354,7 +374,7 @@ impl SchemaManager {
         source: &ObjectMetadata,
         target: &ObjectMetadata,
     ) -> Result<()> {
-        self.check_edge(ontology, edge, source, target, false)
+        Self::check_edge(ontology, edge, source, target, false)
     }
 
     /// Existing links can continue to reference retired items.
@@ -365,11 +385,10 @@ impl SchemaManager {
         source: &ObjectMetadata,
         target: &ObjectMetadata,
     ) -> Result<()> {
-        self.check_edge(ontology, edge, source, target, true)
+        Self::check_edge(ontology, edge, source, target, true)
     }
 
-    fn check_edge(
-        &self,
+    pub(crate) fn check_edge(
         ontology: &EffectiveOntology,
         edge: &Edge,
         source: &ObjectMetadata,
@@ -385,7 +404,7 @@ impl SchemaManager {
                 edge.edge_type.as_str()
             )
         })?;
-        let validation = self.validate_edge_type(ontology, edge, source, target, retained)?;
+        let validation = Self::validate_edge_type(ontology, edge, source, target, retained)?;
         if !validation.valid {
             let messages = validation
                 .errors

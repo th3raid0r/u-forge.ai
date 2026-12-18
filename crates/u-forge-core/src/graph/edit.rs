@@ -377,7 +377,7 @@ impl KnowledgeGraph {
             } else if edit
                 .ontology
                 .edge(edge.edge_type.as_str())
-                .is_some_and(|s| !s.pairs.is_empty())
+                .is_some_and(|s| !s.pairs.is_empty() || s.definition.rule.is_some())
             {
                 let source = endpoint(tx, edge.from)?;
                 super::edges::check_outgoing(tx, &edit.ontology, edge, &source.object_type)

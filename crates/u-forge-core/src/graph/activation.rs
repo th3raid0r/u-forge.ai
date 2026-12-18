@@ -51,11 +51,10 @@ impl Storage {
         let mut conn = self.conn.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         check_ontology(&tx, before)?;
-        if before
-            .definitions()
-            .chain(after.definitions())
-            .any(|s| s.object_types.values().any(|o| !o.anchors.is_empty()))
-        {
+        if before.definitions().chain(after.definitions()).any(|s| {
+            s.object_types.values().any(|o| !o.anchors.is_empty())
+                || s.edge_types.values().any(|e| e.rule.is_some())
+        }) {
             let facts = Facts::read(&tx)?;
             for node in facts.nodes.values() {
                 if let Some(selected) = after.object(&node.object_type, node.schema_name.as_deref())
@@ -77,7 +76,14 @@ impl Storage {
                     );
                 }
             }
-            for edge in facts.edges.values().filter(|edge| edge.is_anchored()) {
+            for edge in facts.edges.values() {
+                let rich = |view: &EffectiveOntology| {
+                    view.edge(edge.edge_type.as_str())
+                        .is_some_and(|e| e.definition.rule.is_some())
+                };
+                if !edge.is_anchored() && !rich(before) && !rich(after) {
+                    continue;
+                }
                 let source = facts
                     .nodes
                     .get(&edge.from)
@@ -87,7 +93,12 @@ impl Storage {
                     .get(&edge.to)
                     .ok_or(crate::EditError::MissingEndpoint(edge.to))?;
                 after.check_anchor_transition(before, edge, source, target)?;
-                after.check_anchor_endpoints(edge, source, target, true)?;
+                if rich(before) || rich(after) {
+                    crate::SchemaManager::check_edge(after, edge, source, target, true)?;
+                    after.check_cardinality(edge, &source.object_type, facts.edges.values())?;
+                } else {
+                    after.check_anchor_endpoints(edge, source, target, true)?;
+                }
             }
         }
         if let Some(schema) = after.schema(name) {
@@ -365,7 +376,7 @@ impl KnowledgeGraph {
         for edge in facts.edges.values() {
             if after
                 .edge(edge.edge_type.as_str())
-                .is_some_and(|s| !s.pairs.is_empty())
+                .is_some_and(|s| !s.pairs.is_empty() || s.definition.rule.is_some())
             {
                 groups
                     .entry((edge.from, edge.edge_type.as_str()))

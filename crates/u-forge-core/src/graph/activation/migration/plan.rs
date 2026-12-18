@@ -44,6 +44,9 @@ fn endpoints(view: &EffectiveOntology, label: &str) -> Value {
     let Some(edge) = view.edge(label).filter(|e| e.schema.name == NAMESPACE) else {
         return Value::Null;
     };
+    if let Some(rule) = &edge.definition.rule {
+        return json!({"edgeRules":rule});
+    }
     if !edge.pairs.is_empty() {
         let mut pairs: Vec<_> = edge.pairs.iter().collect();
         pairs.sort_by_key(|p| (&p.source, &p.field, &p.target, p.single));
@@ -266,7 +269,23 @@ impl Step {
             }
             // Legacy sets are independent (empty means unrestricted). ID fields
             // instead specify exact directed pairs and outgoing cardinality.
-            let narrowed = if source.definition.anchor_only {
+            let narrowed = if let Some(old) = &source.definition.rule {
+                old.endpoints.iter().any(|(from, pairs)| {
+                    (!source.single_target(from) && target.single_target(from))
+                        || pairs.iter().any(|p| {
+                            !target.definition.rule.as_ref().is_some_and(|r| {
+                                r.allows(
+                                    from,
+                                    p.source_collection.as_deref(),
+                                    &p.target_type,
+                                    p.target_collection.as_deref(),
+                                )
+                            })
+                        })
+                })
+            } else if target.definition.rule.is_some() {
+                true
+            } else if source.definition.anchor_only {
                 false
             } else if target.definition.anchor_only {
                 true

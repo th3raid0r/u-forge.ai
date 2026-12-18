@@ -31,6 +31,7 @@ struct Revision {
 impl Revision {
     fn compile(schema: Arc<SchemaDefinition>) -> Result<Arc<Self>> {
         schema.check_anchor_definitions()?;
+        schema.check_rules()?;
         let mut objects = HashMap::new();
         let mut edges = HashMap::new();
         let mut pairs = HashMap::new();
@@ -40,7 +41,11 @@ impl Revision {
             objects.insert(label.clone(), validator);
         }
         for (label, edge) in &schema.edge_types {
-            let validator = compile(&edge.properties, &[])
+            let required = edge.properties.iter().filter_map(|(k, p)| {
+                (edge.rule.is_some() && p.validation.as_ref().is_some_and(|v| v.required))
+                    .then_some(k)
+            });
+            let validator = super::compiled::compile_fields(&edge.properties, required)
                 .with_context(|| format!("Invalid edge {}/{label}", schema.name))?;
             pairs.insert(label.clone(), compile_pairs(&schema, label)?);
             edges.insert(label.clone(), validator);
